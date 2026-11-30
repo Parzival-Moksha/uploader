@@ -121,6 +121,7 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
   const failed = useFailedAttachments(mission.body)
   const join = (base: string, spoken: string) => (base.trim() && spoken.trim() ? `${base.trim()} ${spoken.trim()}` : `${base}${spoken}`)
   const voice = useAgentVoiceInput({
+    keepAs: 'Carbon missions', // the kept voice-typing file says where it was said (Debugger, 29 Nov)
     onLiveText: spoken => {
       if (voiceBase.current === null) voiceBase.current = draftRef.current
       setDraft(join(voiceBase.current, spoken))

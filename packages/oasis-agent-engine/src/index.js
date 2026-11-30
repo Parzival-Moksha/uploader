@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Agent } from './agent.js';
-import { HermesAgent, ACP_RUNTIMES } from './hermes.js';
+import { HermesAgent, ACP_RUNTIMES, resolveHermesHome } from './hermes.js';
 import { Observer } from './observe.js';
 import { HookObserver } from './hooks.js';
 import { listSessions, isTranscriptPath, readLiveRegistry, readLiveEntries, pidAlive, findSessionFile } from './sessions.js';
@@ -175,6 +175,8 @@ const hub = {
   isFullLogin: (id) => accounts.isFullLogin(id),
   /** The owner's main permission settings, for an agent on an account's own Claude folder (accounts.js). */
   inheritedSettingsArgs: () => inheritedSettingsArgs(),
+  /** The owner's main permission settings for an account's own Claude folder (merged into the session's one --settings, agent.js). */
+  inheritedSettings: () => inheritedPermissions()?.settings || null,
   accountLabel: (id) => accountLabel(id),
   noteAccount: (id, account) => accounts.noteAccount(id, account),
   recordRateLimit: (id, info) => accounts.record(id, info),
@@ -530,6 +532,12 @@ if (PORT === 4530) ensureDefaultMarker();
 const scratch = new ScratchKeeper({
   log: (...a) => console.log(new Date().toISOString().slice(11, 19), ...a),
   say: (line) => telegram?.say(line),
+  // A swept test install's agent hears where it went (the scratch folder is the agent's name, lowercase, dashes).
+  notify: (folder, line) => {
+    const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const a = [...agents.values()].find((x) => slug(x.name) === folder);
+    if (a?.kind === 'owned') void Promise.resolve(commands.send({ agentId: a.id, text: line, source: 'scratch sweep' })).catch(() => {});
+  },
 });
 scratch.checkDisk();
 setInterval(() => scratch.checkDisk(), 10 * 60_000).unref();
@@ -810,6 +818,18 @@ const commands = {
       if (!createCwd || sessionId) throw new Error(`cwd does not exist: ${cwd}`);
       fs.mkdirSync(cwd, { recursive: true });
     }
+    // A Hermes home that `hermes status` says cannot start (its provider not signed in, no key): no villager that can
+    // only fail (the owner, 29 Nov: '4060 Hermes' stood in error, main home's OpenAI Codex not signed in). Said before
+    // spawning, with the line that fixes it; a home not read yet, or one Hermes cannot judge (local endpoint), goes on.
+    if (runtime === 'hermes' && !remote && !command) {
+      const home = resolveHermesHome(hermesHome);
+      const norm = (p) => path.resolve(String(p || '')).toLowerCase();
+      const known = home.ok ? (runtimesCached()?.hermes?.profiles || []).find((p) => norm(p.path) === norm(home.path)) : null;
+      if (known && known.ready === false) {
+        const ready = (runtimesCached()?.hermes?.profiles || []).filter((p) => p.ready === true).map((p) => p.name);
+        throw new Error(`Hermes ${known.name === 'main' ? 'main home' : `profile "${known.name}"`} can't start: ${known.provider || 'its provider'} is not signed in or has no key. Fix: run \`${known.fix || 'hermes model'}\` in a terminal${ready.length ? `, or summon with a profile that is ready (${ready.join(', ')})` : ''}.`);
+      }
+    }
     if (sessionId && !fork) {
       const dup = ownedAgents().find((a) => a.sessionId === sessionId);
       if (dup) throw new Error(`session ${sessionId} is already driven by agent ${dup.name}; use fork:true for a copy`);
@@ -822,7 +842,7 @@ const commands = {
       }
     }
     const agent = ACP_RUNTIMES[runtime]
-      ? new HermesAgent({ id: newId('agent'), runtime, name: name || (remote?.host ?? path.basename(cwd)), cwd, sessionId, model, permissionMode, worldTools, command, hermesHome, remote }, hub)
+      ? new HermesAgent({ id: newId('agent'), runtime, name: name || (remote?.host ?? path.basename(cwd)), cwd, sessionId, continueSession: Boolean(sessionId), model, permissionMode, worldTools, command, hermesHome, remote }, hub)
       : new Agent({ id: newId('agent'), name: name || path.basename(cwd), cwd, sessionId, model, permissionMode, effort, fork, worldTools, chrome: chrome === true }, hub);
     addAgent(agent);
     agent.start();

@@ -101,13 +101,10 @@ export function computePlayerStats(skills: PlayerSkillSet, level = 1): PlayerCom
   }
 }
 
-// ░▒▓ Mana regen base rate. The multiplier from PlayerComputedStats defaults
-// to 1.0 (focus skill = 0); a base interval of 100ms means default 10
-// mana/sec, matching the test-friendly cadence requested. Focus skill scales
-// from there: multiplier 1.35 (focus 1) → 13.5 mana/sec, multiplier 2.05
-// (focus 3) → 20.5 mana/sec, capped by the 0.1..10 multiplier clamp below
-// at 100 mana/sec max. Cast costs (1 mana/spell) are unchanged.
-const MANA_REGEN_BASE_INTERVAL_MS = 100
+// ░▒▓ The mana dance (hold M, or the phone's Mana button): 20 mana a second at Focus 0 (a tick every 50 ms), times
+// the Focus multiplier, capped by the 0.1..10 clamp below. Twice the old 10 a second (the owner, 30 Nov: "maybe it
+// should be twice as fast"); an empty bar says so ("Out: hold M"). Passive regen is apart (passiveManaPerSecond).
+const MANA_REGEN_BASE_INTERVAL_MS = 50
 
 export function computeManaRechargeTicks(elapsedMs: number, manaRegenMultiplier: number): number {
   const safeElapsedMs = Math.max(0, Math.min(5000, Math.floor(elapsedMs)))

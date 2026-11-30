@@ -21,9 +21,9 @@ import {
   resetAllControls,
   resetControl,
   setControlCode,
-  useControlCodes,
   type ControlId,
 } from '@/lib/controls/keybindings'
+import { useControlCodes } from '@/lib/controls/use-keybindings'
 
 const MODIFIER_CODES = new Set(['ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight'])
 
@@ -48,12 +48,18 @@ function KeyboardControls() {
       event.preventDefault()
       event.stopImmediatePropagation()
       if (event.code === 'Escape') { setCapturing(null); return }
-      // Keys the fixed controls need (walking, Esc, E, F, T...) are refused, so nobody breaks their own walking.
-      const refused = event.code !== REBINDABLE[capturing].code ? reservedReason(event.code) : null
-      if (refused) { setWarning({ id: capturing, text: refused }); setCapturing(null); return }
+      // Keys the fixed controls and typing need (Esc, Enter, Tab, Backspace, the arrows...) are refused, so nobody
+      // breaks their own walking or typing. A key another action had is moved, and the line says which.
       const hits = conflictsFor(capturing, event.code)
-      setControlCode(capturing, event.code)
-      setWarning(hits.length ? { id: capturing, text: `${keyLabel(event.code)} also does: ${hits.join('; ')}` } : null)
+      const result = setControlCode(capturing, event.code)
+      const key = keyLabel(event.code)
+      const lines = !result.ok
+        ? [reservedReason(event.code) ?? `${key} can't be used`]
+        : [
+            ...(result.moved.length ? [`${key} moved here: ${result.moved.join(', ')} now ${result.moved.length > 1 ? 'have' : 'has'} no key (Change or Reset it)`] : []),
+            ...(hits.length ? [`${key} also does: ${hits.join('; ')}`] : []),
+          ]
+      setWarning(lines.length ? { id: capturing, text: lines.join('. ') } : null)
       setCapturing(null)
     }
     window.addEventListener('keydown', onKey, true)
@@ -65,7 +71,7 @@ function KeyboardControls() {
   return (
     <div className="space-y-3" data-controls-keyboard>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="kit-hint !mt-0">Press Change, then the key you want. The rest are listed as they work today; they become changeable as the controls move to one mode.</p>
+        <p className="kit-hint !mt-0">Press Change, then the key you want. The mouse, Esc, Enter and the Ctrl keys stay as they are.</p>
         <KitButton onClick={() => { resetAllControls(); setWarning(null) }} disabled={!changed} data-controls-reset-all>Reset all</KitButton>
       </div>
       {CONTROL_GROUPS.map(group => {
@@ -81,7 +87,16 @@ function KeyboardControls() {
                   <div key={id} className="py-1" data-control={id}>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="min-w-0 flex-1 text-[13px]">{REBINDABLE[id].label}</span>
-                      {capturing === id ? <span className="kit-label !mb-0 animate-pulse">Press a key… (Esc cancels)</span> : <Kbd>{keyLabel(codes[id])}</Kbd>}
+                      {capturing === id
+                        ? <span className="kit-label !mb-0 animate-pulse">Press a key… (Esc cancels)</span>
+                        : (
+                          <span className="flex items-center gap-1">
+                            <Kbd>{keyLabel(codes[id])}</Kbd>
+                            {(REBINDABLE[id].alt ?? []).filter(code => code !== codes[id]).map(code => (
+                              <span key={code} className="opacity-70" title="Also does it (not changeable)"><Kbd>{keyLabel(code)}</Kbd></span>
+                            ))}
+                          </span>
+                        )}
                       <KitChip pressed={capturing === id} onClick={() => { setWarning(null); setCapturing(capturing === id ? null : id) }}>{capturing === id ? 'Cancel' : 'Change'}</KitChip>
                       <KitChip onClick={() => { resetControl(id); if (warning?.id === id) setWarning(null) }} disabled={isDefault} title={`Back to ${keyLabel(REBINDABLE[id].code!)}`}>Reset</KitChip>
                     </div>

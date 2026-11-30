@@ -81,7 +81,8 @@ export interface EngineRuntimeState {
   loggedIn?: boolean | null
   /** Codex: logged in and the Oasis's Codex adapter present. */
   ready?: boolean
-  adapter?: { found: boolean; version?: string | null; installing?: boolean }
+  /** Codex's bridge: bytes so far while it downloads (null once found), expected about 540e6, the last setup error. */
+  adapter?: { found: boolean; version?: string | null; installing?: boolean; bytes?: number | null; expected?: number | null; error?: string | null }
   /** The one line to tell the person when it is missing. */
   install?: string
   login?: string

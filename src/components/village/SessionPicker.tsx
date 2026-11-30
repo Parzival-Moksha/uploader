@@ -553,8 +553,9 @@ function NewCodex({ folder, folderNote, onBrowse, state, mode, model, onMode, on
       </div>
       {extras}
       <div className="text-[12px] opacity-55">
-        Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key). It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.{state.hint ? ` ${state.hint}` : ''}
+        Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key). It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.
       </div>
+      {state.hint && <div className={`rounded-lg px-3 py-2 text-[12.5px] ${/^(Getting Codex ready|Setting Codex up failed)/.test(state.hint) ? 'border border-amber-300/40 bg-amber-400/10 text-amber-100' : 'opacity-60'}`} data-summon-codex-setup>{state.hint}</div>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <FolderLine folder={folder.path} note={folderNote} onChange={onBrowse} />
         <KitButton type="submit" variant="primary" disabled={busy || !ready} className="min-w-[160px] !py-3 !text-[14px]">{busy ? 'Summoning…' : 'Summon'}</KitButton>
@@ -689,6 +690,62 @@ function ContinueClaude({ choices, onDone, onError, loader }: { choices: SpawnCh
           {moreHere || moreThere ? (sessions.status === 'loading' ? 'Loading older sessions…' : 'Scroll for more') : list.length ? 'That is all of them' : ''}
         </div>
       </div>
+    </div>
+  )
+}
+
+/** A past Codex session, as /api/local/codex-sessions lists it (titles and dates only, nothing of its contents). */
+type CodexSessionRow = import('../../lib/village/codex-sessions').CodexSessionMeta
+
+/** The bridge refuses a session still open in the Codex app, the CLI or an editor (codex-acp: thread_active_writer). */
+export function codexContinueError(message: string): string {
+  if (/in use by another Codex client|thread_active_writer/i.test(message)) return 'This session is still open in Codex (the app, the CLI or an editor): close it there first, then pick it again.'
+  if (/cwd does not exist/i.test(message)) return 'Its folder is not on this computer any more, so it cannot be continued here.'
+  return `Continuing failed: ${message}`
+}
+
+function ContinueCodex({ onDone, onError }: { onDone: (agentId: string) => void; onError: ErrorSink }) {
+  const [rows, setRows] = useState<CodexSessionRow[] | null>(null)
+  const [busy, setBusy] = useState('')
+  const owned = useOasisStore(s => Object.values(s.agentEngine.agents).filter(a => a && a.runtime === 'codex' && a.sessionId).map(a => [a.sessionId as string, a.id] as const))
+  useEffect(() => {
+    let live = true
+    fetch(`${BASE}/api/local/codex-sessions?limit=40`, { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : { sessions: [] }))
+      .then((data: { sessions?: CodexSessionRow[] }) => { if (live) setRows(Array.isArray(data.sessions) ? data.sessions : []) })
+      .catch(() => { if (live) setRows([]) })
+    return () => { live = false }
+  }, [])
+  const resume = (row: CodexSessionRow) => {
+    setBusy(row.id)
+    onError(null)
+    const name = (row.title || cwdLabel(row.cwd) || 'Codex').slice(0, 60)
+    spawnWith({ runtime: 'codex', name, cwd: row.cwd, sessionId: row.id }, { model: '', permissionMode: '', account: 'auto' })
+      .then(agent => onDone(agent.id))
+      .catch(error => onError({ message: codexContinueError(describeError(error)) }))
+      .finally(() => setBusy(''))
+  }
+  if (rows === null) return <div className="px-1 py-3 text-[13px] opacity-60">Looking for your Codex sessions…</div>
+  if (!rows.length) return <div className="px-1 py-3 text-[13px] opacity-70" data-summon-codex-none>No Codex sessions on this computer yet. Start one with New session, or in Codex itself.</div>
+  return (
+    <div className="flex flex-col" data-summon-codex-sessions>
+      <div className="px-1 pb-1 text-[12px] opacity-60">Your Codex sessions on this computer, newest first. Continue one here and it carries on in the village, on your Codex sign-in. One still open in the Codex app or CLI has to be closed there first.</div>
+      {rows.map(row => {
+        const inVillage = owned.find(([sessionId]) => sessionId === row.id)?.[1]
+        return (
+          <div key={row.id} className="flex items-center justify-between gap-3 px-1 py-2.5" style={{ borderBottom: HAIRLINE }} data-summon-codex-session>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[13.5px] font-bold">{row.title || '(nothing typed yet)'}</div>
+              <div className="mt-0.5 truncate text-[11px] opacity-50" title={row.cwd}>{cwdLabel(row.cwd) || row.cwd} · {formatAgo(row.mtime)}{row.source ? ` · ${row.source}` : ''}</div>
+            </div>
+            {inVillage ? (
+              <KitButton onClick={() => onDone(inVillage)} title="Walk to it">In the village · go</KitButton>
+            ) : (
+              <KitButton variant="primary" disabled={busy !== ''} onClick={() => resume(row)} title="Carry it on as a Codex agent you can talk to">{busy === row.id ? '…' : 'Continue'}</KitButton>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
@@ -883,7 +940,7 @@ export function SessionPicker() {
   )
 
   return (
-    <SummonFrame onClose={close} tall={half === 'continue' && kind === 'claude'}>
+    <SummonFrame onClose={close} tall={half === 'continue' && (kind === 'claude' || kind === 'codex')}>
       {!connected ? (
         <div className="rounded-xl border border-amber-300/30 bg-amber-400/10 px-4 py-3 text-[13px] text-amber-100">
           {ENGINE_OFFLINE}
@@ -897,9 +954,10 @@ export function SessionPicker() {
             <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><Missing name={KINDS.find(item => item.id === kind)?.name || kind} state={states[kind]} onRecheck={() => setRecheck(n => n + 1)} /></div>
           ) : kind === 'codex' ? (
             <>
+              <HalfTabs half={half} onPick={pickHalf} />
               <ErrorBox error={error} onClear={() => setError(null)} />
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
-                <NewCodex
+                {half === 'continue' ? <ContinueCodex onDone={id => onDone(id)} onError={setError} /> : <NewCodex
                   folder={folder}
                   folderNote={folderNote}
                   onBrowse={() => setBrowsing(true)}
@@ -911,7 +969,7 @@ export function SessionPicker() {
                   onDone={onDone}
                   onError={setError}
                   extras={extras}
-                />
+                />}
               </div>
             </>
           ) : (

@@ -136,6 +136,7 @@ export function AnorakContent({
 
   // ░▒▓ Voice input — Whisper transcription drops into the prompt (oasisspec3) ▓▒░
   const voiceInput = useAgentVoiceInput({
+    keepAs: 'a Claude Code window', // the kept voice-typing file says where it was said (Debugger, 29 Nov)
     enabled: true,
     transcribeEndpoint: '/api/voice/transcribe',
     onTranscript: transcript => setInput(current => joinAnorakPrompt(current, transcript)),

@@ -50,8 +50,10 @@ export class VrFrameMeter {
   }
 }
 
+/** "52 fps (under 60)"; between 60 and the hide point just "61 fps" (VR visionary, 29 Nov: it said "61 fps (under 60)"). */
 export function vrFpsText(fps: number): string {
-  return `${Math.round(fps)} fps (under ${VR_FPS_WARN})`
+  const n = Math.round(fps)
+  return n < VR_FPS_WARN ? `${n} fps (under ${VR_FPS_WARN})` : `${n} fps`
 }
 
 /** Is a body at (x, z) drawn for a head at (hx, hz)? */

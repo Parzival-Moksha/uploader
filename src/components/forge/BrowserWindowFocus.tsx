@@ -1,5 +1,7 @@
 'use client'
 
+import { matchesControl } from '@/lib/controls/keybindings'
+
 // ░▒▓ BROWSER WINDOW FOCUS — E opens a browser window in the world, Esc leaves it on the first press ▓▒░
 // What E means and what a key does while one is focused: lib/browser-window-focus.ts. Here:
 // - one keydown listener on window, capture, added when this module loads, so it hears E and Esc before the
@@ -30,6 +32,9 @@ import {
 import { addVillageProximityRival } from '../village/village-actions'
 import { getAudioElement } from './WorldObjects'
 import { VIDEO_STEP_S, arrowsStepVideo, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys, type PlayState, type VideoSpot } from '../../lib/video-keys'
+import { pickKeysTarget, type Thing } from '../../lib/one-mode/keys-target'
+import { getOneMode, getSelection, setKeysTarget, subscribeOneMode } from '../../lib/one-mode/one-mode'
+import { useOneMode } from '../../lib/one-mode/use-one-mode'
 
 function frameFor(id: string): HTMLIFrameElement | null {
   if (typeof document === 'undefined') return null
@@ -169,6 +174,49 @@ function applyVideoKey(id: string, action: 'toggle' | 'back' | 'forward'): void 
   if (el) el.currentTime = steppedTime(el.currentTime, el.duration, action === 'back' ? -VIDEO_STEP_S : VIDEO_STEP_S)
 }
 
+// ── one mode: what the keys act on, for the action bar (lib/one-mode/keys-target.ts; only with the switch on) ──
+
+function agentThing(id: string): Thing {
+  return { kind: 'agent', id, name: useOasisStore.getState().agentEngine.agents[id]?.name || 'Agent' }
+}
+
+function videoThing(id: string): Thing {
+  const p = useOasisStore.getState().placedCatalogAssets.find(a => a.id === id)
+  return { kind: 'video', id, name: p?.name || 'Video', state: videoPlayState(id), arrows: arrowsOn(id) }
+}
+
+/** The selected object as the keys see it: a video, a functional object, or any other object. */
+function selectedObjectThing(id: string): Thing {
+  const s = useOasisStore.getState()
+  const placed = s.placedCatalogAssets.find(a => a.id === id)
+  if (placed?.videoUrl) return videoThing(id)
+  const functional = s.spatialWebObjects.find(o => o.id === id)
+  if (functional) return { kind: 'functional', id, name: functional.label || 'Control' }
+  const name = placed?.name || s.craftedScenes.find(c => c.id === id)?.name || 'Object'
+  return { kind: 'object', id, name }
+}
+
+/** What the keys act on now, as E acts today (onKeyDown below, then the village's keys). */
+function keysTargetNow() {
+  const store = useOasisStore.getState()
+  const input = useInputManager.getState()
+  if (!input.can().enterFocuses || input._uiLayerStack.length > 0) return null
+  const selection = getSelection()
+  const nearbyAgentId = store.agentEngine.nearbyAgentId
+  const video = videoForKeys()
+  const functional = nearbyAgentId ? null : nearestFunctionalObject()
+  const windowId = browserWindowUnderE()
+  const win = windowId ? store.placedAgentWindows.find(w => w.id === windowId) : null
+  return pickKeysTarget({
+    agentViewOpen: Boolean(store.agentEngine.focusedAgentId),
+    selected: selection ? (selection.kind === 'agent' ? agentThing(selection.id) : selectedObjectThing(selection.id)) : null,
+    video: video ? videoThing(video.id) : null,
+    functional: functional ? { kind: 'functional', id: functional.id, name: store.spatialWebObjects.find(o => o.id === functional.id)?.label || 'Control' } : null,
+    window: windowId ? { kind: 'window', id: windowId, name: win?.label || 'Browser window' } : null,
+    nearbyAgent: nearbyAgentId ? agentThing(nearbyAgentId) : null,
+  })
+}
+
 /** The browser window E means now, or null (then E stays the village's / the world's). */
 export function browserWindowUnderE(): string | null {
   const windows = browserWindowShapes()
@@ -255,7 +303,7 @@ function onKeyDown(event: KeyboardEvent): void {
       return
     }
   }
-  if (event.code !== 'KeyE' || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+  if (!matchesControl(event.code, 'use') || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
   if (isTypingTarget(event.target)) return
   const input = useInputManager.getState()
   if (!input.can().enterFocuses || input._uiLayerStack.length > 0) return
@@ -312,6 +360,7 @@ export function BrowserWindowFocus() {
 
   // The hint while a video holds the keys: four times a second, like the browser window's prompt.
   const [videoHint, setVideoHint] = useState('')
+  const oneMode = useOneMode()
   useEffect(() => {
     const tick = () => {
       const input = useInputManager.getState()
@@ -323,6 +372,25 @@ export function BrowserWindowFocus() {
     tick()
     const timer = setInterval(tick, 250)
     return () => clearInterval(timer)
+  }, [])
+
+  // One mode (off by default): what the keys act on, four times a second, for the action bar. Nothing runs while off.
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | null = null
+    const follow = () => {
+      if (getOneMode() && !timer) {
+        const tick = () => setKeysTarget(keysTargetNow())
+        tick()
+        timer = setInterval(tick, 250)
+      } else if (!getOneMode() && timer) {
+        clearInterval(timer)
+        timer = null
+        setKeysTarget(null)
+      }
+    }
+    follow()
+    const stop = subscribeOneMode(follow)
+    return () => { stop(); if (timer) clearInterval(timer); setKeysTarget(null) }
   }, [])
 
   const focusedId = useOasisStore(s => {
@@ -385,7 +453,8 @@ export function BrowserWindowFocus() {
     }
   }, [focusedId])
 
-  if (!videoHint) return null
+  // With one mode on, the action bar shows these keys (Hipster's OneModeActionBar).
+  if (!videoHint || oneMode) return null
   return (
     <div data-video-keys-hint className="pointer-events-none fixed bottom-24 left-1/2 z-[var(--z-hud)] -translate-x-1/2 rounded-full border border-white/20 bg-black/65 px-3 py-1 text-[12px] font-bold tracking-wide text-white/90 shadow">
       {videoHint}

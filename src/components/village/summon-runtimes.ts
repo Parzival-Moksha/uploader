@@ -62,7 +62,8 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
         out.codex = {
           ...out.codex,
           ready: true,
-          hint: x.adapter && !x.adapter.found ? x.setup || CODEX_SETUP_HINT : '',
+          hint: x.adapter && !x.adapter.found ? (x.adapter.installing || x.adapter.error ? codexSetupLine(x.adapter) : x.setup || CODEX_SETUP_HINT) : '',
+          line: x.adapter?.installing ? codexSetupLine(x.adapter, true) : LINES.codex,
           models: (x.models?.list || []).map(model => ({ value: model.id, displayName: model.name })),
           modes: (x.modes || []).map(mode => [mode.id, mode.name || mode.id] as [string, string]),
           defaultMode: x.modes?.find(mode => mode.default)?.id || '',
@@ -156,4 +157,21 @@ export function pickHermesProfile(saved: string, options: string[], mainPath: st
 export function hermesProfileLabel(name: string, model: string | null | undefined, state: EngineHermesProfileState | null): string {
   if (state?.ready === false) return `${name} · can't start yet${state.fix ? ` (run ${state.fix})` : ''}`
   return `${name}${model ? ` · ${model}` : ''}${state?.ready === true ? ' ✓' : ''}`
+}
+
+/**
+ * Codex's first summon downloads its bridge once (about 540 MB): how far it is, in words, from the engine's
+ * runtimes.codex.adapter (Hermes builder's b2dae574). '' when there is nothing to say. short: for the tile's one line.
+ * For the first quests too (quest 4's hint reads the same field).
+ */
+export function codexSetupLine(adapter: { found?: boolean; installing?: boolean; bytes?: number | null; expected?: number | null; error?: string | null } | null | undefined, short = false): string {
+  if (!adapter || adapter.found) return ''
+  const mb = (n: number) => Math.round(n / 1e6)
+  const expected = adapter.expected || 540e6
+  if (adapter.installing) {
+    const so = typeof adapter.bytes === 'number' && adapter.bytes > 0 ? `${mb(adapter.bytes)} of about ${mb(expected)} MB` : `about ${mb(expected)} MB`
+    return short ? `Getting ready: ${so}` : `Getting Codex ready for the Oasis, once: ${so}. It starts by itself when that is done.`
+  }
+  if (adapter.error) return short ? 'Setup failed: see below' : `Setting Codex up failed: ${adapter.error}`
+  return short ? '' : CODEX_SETUP_HINT
 }

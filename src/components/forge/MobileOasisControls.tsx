@@ -13,6 +13,7 @@ import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { canRequestFullscreen, isFullscreenActive, requestOasisFullscreen } from '@/lib/fullscreen-controls'
 import { dispatch } from '@/lib/event-bus'
 import { readProfile } from '@/lib/profile-client'
+import { firstMinuteTapsCast } from '@/lib/first-minute'
 
 const PAD_RADIUS = 48
 const MOBILE_LOOK_MULTIPLIER = 2.1
@@ -237,7 +238,8 @@ export function MobileOasisControls({
     if (active?.id === event.pointerId) {
       lookPointerRef.current = null
       setLookActive(false)
-      if (!active.moved && event.pointerType !== 'mouse' && canLook()) {
+      // (The first-minute prototype's guided taps cast instead: they select nothing. lib/first-minute.ts)
+      if (!active.moved && event.pointerType !== 'mouse' && canLook() && !firstMinuteTapsCast()) {
         window.dispatchEvent(new CustomEvent('oasis:select-at-crosshair', {
           detail: { clientX: event.clientX, clientY: event.clientY },
         }))
@@ -284,6 +286,7 @@ export function MobileOasisControls({
           so the canvas/gizmo underneath receives the drag. */}
       <div
         aria-hidden="true"
+        data-look-surface=""
         className={`absolute inset-0 touch-none ${canvasNeedsTouch ? 'pointer-events-none' : 'pointer-events-auto'}`}
         onPointerDown={beginLook}
         onPointerMove={updateLook}

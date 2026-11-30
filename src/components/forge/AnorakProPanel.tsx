@@ -499,6 +499,7 @@ const StreamTab = React.memo(function StreamTab({ entries, onSend, isChatting, i
 
   // Voice input — reuses same hook as Merlin
   const voiceInput = useAgentVoiceInput({
+    keepAs: 'the Anorak Pro panel', // the kept voice-typing file says where it was said (Debugger, 29 Nov)
     enabled: true,
     transcribeEndpoint: '/api/voice/transcribe',
     onTranscript: transcript => {

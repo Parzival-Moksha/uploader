@@ -4,6 +4,7 @@
 // that agent next to the 2D session panel. Leaving focus (Esc, a canvas click, the close button)
 // restores the exact camera pose from before, so third-person / orbit / noclip resume seamlessly.
 
+import { controlCode, keyLabel, matchesControl } from '@/lib/controls/keybindings'
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager, type InputState } from '../../lib/input-manager'
@@ -766,7 +767,7 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
   if (isVillageConfirmOpen()) return false
   // Delete: dismiss the agent whose panel is open, else the one selected (a click on it), through the same dialog
   // and leaving effect as the panel's Dismiss button.
-  if ((event.code === 'Delete' || event.key === 'Delete') && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !isTypingTarget(event.target)) {
+  if (matchesControl(event.code, 'delete') && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !isTypingTarget(event.target)) {
     const target = village.focusedAgentId || getSelectedVillageAgent()
     if (target && village.agents[target]) {
       const wasFocused = village.focusedAgentId === target
@@ -802,7 +803,7 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
   })
   // E next to a helper (a subagent mini) opens its work in the parent's panel; it wins over the parent.
   const mini = places.nearbyMini
-  if (mini && event.code === 'KeyE' && !village.focusedAgentId && (action === 'view' || action === 'no-target' || (action === null && !event.ctrlKey && !event.metaKey && !event.altKey
+  if (mini && matchesControl(event.code, 'use') && !village.focusedAgentId && (action === 'view' || action === 'no-target' || (action === null && !event.ctrlKey && !event.metaKey && !event.altKey
     && !event.repeat && !isTypingTarget(event.target) && (input.can().enterFocuses || input.inputState === 'agent-focus' || inSessionView)))) {
     focusVillageSubagent(mini.agentId, mini.key)
     return true
@@ -830,7 +831,8 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
       // one quiet line now and then says how.
       if (input.inputState !== 'noclip' && Date.now() - lastNoTargetHint > 8000) {
         lastNoTargetHint = Date.now()
-        showNotice(`Walk up to an agent first: ${event.code === 'KeyF' ? 'F' : 'E'} opens the one whose T / E / F keys show.`, 'info')
+        const [kt, ke, kf] = (['talk', 'use', 'focus'] as const).map(id => keyLabel(controlCode(id)))
+        showNotice(`Walk up to an agent first: ${matchesControl(event.code, 'focus') ? kf : ke} opens the one whose ${kt} / ${ke} / ${kf} keys show.`, 'info')
       }
       return false
     case 'next': {

@@ -6,6 +6,7 @@
 // A trainee is an agent, keyed by its session id. Per skill it has: none | claimed | verified.
 // Level = verified XP + half of the claimed XP (rounded down), then the highest level whose XP it reaches.
 
+import { matchesControl } from '@/lib/controls/keybindings'
 import type { Vec3 } from './village-layout'
 
 export type AcademySkillState = 'none' | 'claimed' | 'verified'
@@ -306,10 +307,13 @@ export function levelFor(levels: AcademyLevel[], score: number): AcademyLevelVie
 /** A body needs these two before it moves. */
 export const ACADEMY_WAKE_SKILLS = ['spirit', 'body']
 
-export function isStone(skills: AcademySkill[], record: Pick<AcademyTraineeRecord, 'training' | 'skills'> | null | undefined): boolean {
-  if (!record?.training) return false
-  const wake = skills.filter(skill => ACADEMY_WAKE_SKILLS.includes(skill.id))
-  return wake.length > 0 && wake.some(skill => skillState(record.skills, skill.id) !== 'verified')
+/**
+ * Nobody is stone any more (the owner, 30 Nov: "why would I turn you into stone? It makes no sense, so let's
+ * delete that"). Kept as a function so the views and old progress files read the same; always false, so an
+ * agent that was stone before stands up at once.
+ */
+export function isStone(_skills: AcademySkill[], _record: Pick<AcademyTraineeRecord, 'training' | 'skills'> | null | undefined): boolean {
+  return false
 }
 
 export function traineeView(content: Pick<AcademyContent, 'skills' | 'levels'>, key: string, record: AcademyTraineeRecord | null | undefined): AcademyTraineeView {
@@ -494,6 +498,35 @@ export function academyNextStep(trainee: Pick<AcademyTraineeView, 'skills' | 'av
   return { kind: 'done' }
 }
 
+// ─── the agents you can build ───────────────────────────────────────────────
+
+/**
+ * "What agent do you want to build?" (the owner, 30 Nov; Anorak's call): five agents, each a lane of the tree.
+ * Money, Ears, Synapse and the rest are skill groups, not agents. Picking one lights its lane and the core.
+ */
+export const ACADEMY_AGENTS: ReadonlyArray<{ lane: string; name: string; what: string }> = [
+  { lane: 'tyler', name: 'Tyler', what: 'cuts your videos: clean cuts, captions, shorts, thumbnails' },
+  { lane: 'creator', name: 'Creator', what: 'pictures, music and video, and posts them for you' },
+  { lane: 'sally', name: 'Sally', what: 'receipts, books, invoices, contracts and taxes' },
+  { lane: 'builder', name: 'Builder', what: 'websites and apps, from a voice prompt to live (Rick)' },
+  { lane: 'sales', name: 'Sales', what: 'finds leads, writes to them, keeps the pipeline' },
+]
+
+/** The lanes every agent needs, lit whatever agent is picked. */
+export const ACADEMY_SHARED_LANES = ['core']
+
+/** The agents this set of skills has (in the order above), with how many skills each lane holds. */
+export function academyAgentsIn(skills: readonly Pick<AcademySkill, 'lane'>[]): Array<{ lane: string; name: string; what: string; count: number }> {
+  return ACADEMY_AGENTS
+    .map(agent => ({ ...agent, count: skills.filter(skill => skill.lane === agent.lane).length }))
+    .filter(agent => agent.count > 0)
+}
+
+/** Is this skill part of the picked agent's path (its lane, or a lane every agent needs)? No pick: every skill. */
+export function inAgentPath(skill: Pick<AcademySkill, 'lane'>, lane: string | null): boolean {
+  return !lane || skill.lane === lane || ACADEMY_SHARED_LANES.includes(skill.lane)
+}
+
 export interface AcademyCheckerCandidate {
   id: string
   name: string
@@ -505,13 +538,14 @@ export interface AcademyCheckerCandidate {
 }
 
 /**
- * Who checks a trainee's skill: an agent named Anorak if there is one, else another agent of yours
+ * Who checks a skill: Sensei if there is one, else an agent named Anorak, else another agent of yours
  * (any coding agent can look at the proof), never the trainee itself. Null: nobody to ask, so the
  * player looks at the proof themselves (a newcomer's village often holds one agent).
  */
 export function pickAcademyChecker<T extends AcademyCheckerCandidate>(agents: readonly T[], traineeKey: string): T | null {
   const others = agents.filter(agent => agent.reachable && agent.key !== traineeKey)
-  const rank = (agent: T) => (/anorak/i.test(agent.name) ? 0 : 2) + (agent.owned ? 0 : 1)
+  // Sensei, the Academy's own trainer, first (Anorak, 30 Nov); then Anorak; then any other agent of yours.
+  const rank = (agent: T) => (/sensei/i.test(agent.name) ? 0 : /anorak/i.test(agent.name) ? 2 : 4) + (agent.owned ? 0 : 1)
   return [...others].sort((a, b) => rank(a) - rank(b))[0] || null
 }
 
@@ -664,9 +698,9 @@ export function academyKeyAction(c: AcademyKeyContext): AcademyKeyAction | null 
   if (c.ctrl || c.meta || c.alt || c.repeat) return null
   if (c.readerOpen) {
     if (c.code === 'Escape') return 'close'
-    if (c.code === 'KeyE' && !c.typing) return 'close'
+    if (matchesControl(c.code, 'use') && !c.typing) return 'close'
     return null
   }
   if (c.typing || c.agent || !c.nearby || !c.worldKeysFree) return null
-  return c.code === 'KeyE' ? 'open' : null
+  return matchesControl(c.code, 'use') ? 'open' : null
 }

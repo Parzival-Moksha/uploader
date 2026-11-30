@@ -13,6 +13,7 @@
 // Cost: one or two draw calls per agent for the name, one for the status word, two for a marker (body and rim);
 // no per-agent frame callbacks: one loop (VillageTagDriver) moves every tag.
 
+import { controlCode, keyShort } from '@/lib/controls/keybindings'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { Text } from '@react-three/drei'
@@ -262,10 +263,12 @@ interface TagEntry {
 
 // ─── the T / E / F keys over the agent the owner is near (the bottom banner's three keys, in the world) ─────
 
+// The letters are the keys Settings > Controls has when the row is first built (V talks by default since 30 Nov; a
+// rebinding shows after a reload: the row is one cached geometry).
 const KEYS = [
-  { key: 'T', word: 'talk', accent: '#34d399' },
-  { key: 'E', word: 'write', accent: '#38bdf8' },
-  { key: 'F', word: 'full', accent: '#c084fc' },
+  { id: 'talk', word: 'talk', accent: '#34d399' },
+  { id: 'use', word: 'write', accent: '#38bdf8' },
+  { id: 'focus', word: 'full', accent: '#c084fc' },
 ] as const
 let keysGeometry: THREE.BufferGeometry | null = null
 
@@ -286,7 +289,7 @@ function keysRowGeometry(bold: Font, regular: Font): THREE.BufferGeometry {
         // An accent plate behind the cap (its rim), the dark cap, the letter on it in the accent colour.
         parts.push(paint(new THREE.BoxGeometry(cap + 0.03, cap + 0.03, 0.02).translate(mid, cap / 2, -0.035), item.accent))
         parts.push(paint(new RoundedBoxGeometry(cap, cap, 0.06, 2, 0.03).translate(mid, cap / 2, 0), '#0f172a'))
-        const letter = new TextGeometry(item.key, { font: bold, size: 0.12, height: 0.02, curveSegments: 3, bevelEnabled: false })
+        const letter = new TextGeometry(keyShort(controlCode(item.id)), { font: bold, size: 0.12, height: 0.02, curveSegments: 3, bevelEnabled: false })
         letter.computeBoundingBox()
         const lb = letter.boundingBox as THREE.Box3
         letter.translate(mid - (lb.min.x + lb.max.x) / 2, cap / 2 - (lb.min.y + lb.max.y) / 2, 0.032)

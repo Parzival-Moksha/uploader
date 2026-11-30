@@ -1,5 +1,7 @@
 'use client'
 
+import { matchesControl } from '@/lib/controls/keybindings'
+
 import { Html } from '@react-three/drei'
 import { useFrame } from '@react-three/fiber'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -138,7 +140,7 @@ export function PortalZeroCanonicalButton() {
     if (!enabled) return
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== 'KeyF') return
+      if (!matchesControl(event.code, 'focus')) return
       if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return
       if (isTypingTarget(event.target)) return
       if (hasActiveUILayer()) return

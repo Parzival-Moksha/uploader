@@ -8,6 +8,7 @@ import { getCameraSnapshot } from '@/lib/camera-bridge'
 import { getPlayerAnimationState, getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import {
   connectToWorldRoom,
+  isJoinRateLimited,
   isMultiplayerRoomConfigured,
   type MultiplayerRoomConnection,
   type MultiplayerRoomPlayer,
@@ -712,12 +713,15 @@ export function MultiplayerPresenceLayer() {
 
     setPlayers([])
 
-    const scheduleReconnect = () => {
+    const scheduleReconnect = (rateLimited = false) => {
       if (disposed) return
       const attempt = reconnectAttemptRef.current + 1
       reconnectAttemptRef.current = attempt
-      // Exponential backoff capped at 15s: 1s, 2s, 4s, 8s, 15s, 15s...
-      const delayMs = Math.min(15000, 1000 * Math.pow(2, attempt - 1))
+      // Exponential backoff capped at 15s: 1s, 2s, 4s, 8s, 15s, 15s... Told 'too often' (the doorman's join cap): wait
+      // the cap's whole window share at once, 15 s, plus a little spread so a hall's phones don't retry in step.
+      const delayMs = rateLimited
+        ? 15000 + Math.floor(Math.random() * 5000)
+        : Math.min(15000, 1000 * Math.pow(2, attempt - 1))
       if (typeof window === 'undefined') return
       reconnectTimer = window.setTimeout(() => {
         if (!disposed) setReconnectTick(t => t + 1)
@@ -883,7 +887,7 @@ export function MultiplayerPresenceLayer() {
           })
           return
         }
-        scheduleReconnect()
+        scheduleReconnect(isJoinRateLimited(error))
       })
 
     return () => {

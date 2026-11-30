@@ -76,8 +76,11 @@ const GRIP_ROTATION: [number, number, number] = [0, 0, 0]
  * (the barrel along the body's forward), the quarter turn went the wrong way (the rifle's top pointed at the
  * ground, upside down): it is -90 degrees about the barrel.
  */
-const MODEL_FIX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
-  .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI))
+// 30 Nov, measured again in the shot's pose (now also the pose held while armed, standing and walking: the
+// animation controller's upper-body hold) and seen in close-ups from the side: barrel back past the body, top down,
+// a half turn about the rifle's side axis (its +Z). That half turn and the one above about its up axis make a half
+// turn about the barrel, which cancels the barrel quarter turn: what is left is a quarter turn about the barrel.
+const MODEL_FIX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2)
 const RIFLE_SCALE = 0.85
 
 let rifle: Promise<THREE.Object3D | null> | null = null

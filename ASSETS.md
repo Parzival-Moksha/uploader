@@ -102,6 +102,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/splash/` | 15 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/thumbs/` | 2045 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
 | `public/ui/` | 234 | the Oasis | Made for the Oasis (generated art); MIT with the code |
+| `public/ui/keys-open/` | 32 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
 | `public/voice/` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/audio/spells-cc0/cc0-bubbles.ogg` | 1 | 100 CC0 SFX other_01 (rubberduck, OpenGameArt) | CC0 1.0 |
 | `public/audio/spells-cc0/cc0-cast-whoosh.ogg` | 1 | 80 CC0 RPG SFX spell_01 (rubberduck, OpenGameArt) | CC0 1.0 |

@@ -96,6 +96,8 @@ export interface WorkDay {
   runs?: WorkRunRecord[]
   /** XP from committed missions kept this day (their bonus on top of their minutes). */
   commitBonusXp?: number
+  /** XP for the first quests finished this day (a newcomer's chain, src/lib/first-quests): each quest once, ever. */
+  questXp?: WorkQuestXp[]
   /**
    * Time put back after the book was lost (24 Nov: a test run overwrote it), from the figures recorded elsewhere: his
    * seconds and XP, and the agents' seconds (also in `hours` as "Agents, rebuilt"), each with where it came from.
@@ -111,6 +113,8 @@ export interface WorkTabRecord {
   /** The browser, from its user agent: "Edge 131", "Chrome 131 headless". */
   client?: string
 }
+
+export interface WorkQuestXp { id: string; title: string; xp: number; at: number }
 
 export interface WorkManualEntry {
   seconds: number
@@ -234,6 +238,11 @@ export function parseWorkFile(value: unknown): WorkFile {
       if (t && typeof t === 'object' && num(t.seconds)) (parsed.tabs ||= {})[tab] = { seconds: num(t.seconds), from: num(t.from), to: num(t.to), ...(typeof t.client === 'string' && t.client ? { client: t.client } : {}) }
     }
     if (num(day.commitBonusXp)) parsed.commitBonusXp = num(day.commitBonusXp)
+    // The first quests' XP (addQuestXp). Without this every read of the book dropped it, and the next write lost it:
+    // the profile showed 0 and only the last booked quest survived (Hustler's 0.7.3 gate, 30 Nov).
+    for (const q of Array.isArray(day.questXp) ? day.questXp : []) {
+      if (q && typeof q === 'object' && typeof q.id === 'string' && q.id && num(q.xp)) (parsed.questXp ||= []).push({ id: q.id, title: String(q.title || q.id), xp: num(q.xp), at: num(q.at) })
+    }
     if (day.rebuilt && typeof day.rebuilt === 'object') parsed.rebuilt = { seconds: num(day.rebuilt.seconds), xp: num(day.rebuilt.xp), agentSeconds: num(day.rebuilt.agentSeconds), source: String(day.rebuilt.source || 'rebuilt') }
     for (const r of Array.isArray(day.runs) ? day.runs : []) {
       const run = parseRun(r)
@@ -316,6 +325,17 @@ function manualSeconds(day: WorkDay | undefined): number {
  * Add time to a day by hand, with a reason; it counts like counted time (valor 1 unless given) and
  * stays marked as manual everywhere it shows. At most a day's worth per entry.
  */
+/** A first quest's XP, once ever (a replay of the chain pays nothing again). */
+export function addQuestXp(input: WorkFile, entry: { date: string; id: string; title: string; xp: number }, now: number): { file: WorkFile; awarded: boolean } {
+  const xp = Math.floor(entry.xp)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date) || !entry.id || !(xp > 0) || xp > 1000) return { file: input, awarded: false }
+  if (Object.values(input.days).some(day => (day.questXp || []).some(q => q.id === entry.id))) return { file: input, awarded: false }
+  const file: WorkFile = JSON.parse(JSON.stringify(input))
+  const day = file.days[entry.date] || (file.days[entry.date] = { freeSeconds: 0, freeXp: 0, missions: {} })
+  ;(day.questXp ||= []).push({ id: entry.id, title: entry.title.replace(/\s+/g, ' ').trim().slice(0, 120), xp, at: now })
+  return { file, awarded: true }
+}
+
 export function addManualTime(input: WorkFile, entry: { date: string; seconds: number; reason: string; valor?: number }, now: number): WorkFile {
   const seconds = Math.floor(entry.seconds)
   const reason = entry.reason.replace(/\s+/g, ' ').trim()
@@ -343,7 +363,7 @@ export function daySeconds(day: WorkDay | undefined): number {
 
 function rawDayXp(day: WorkDay | undefined): number {
   if (!day) return 0
-  return day.freeXp + (day.agentXp || 0) + (day.commitBonusXp || 0) + (day.rebuilt?.xp || 0) + (day.manual || []).reduce((sum, m) => sum + m.xp, 0) + Object.values(day.missions).reduce((sum, mission) => sum + mission.xp, 0)
+  return day.freeXp + (day.agentXp || 0) + (day.commitBonusXp || 0) + (day.rebuilt?.xp || 0) + (day.manual || []).reduce((sum, m) => sum + m.xp, 0) + (day.questXp || []).reduce((sum, q) => sum + q.xp, 0) + Object.values(day.missions).reduce((sum, mission) => sum + mission.xp, 0)
 }
 
 export function dayXp(day: WorkDay | undefined): number {
@@ -1031,6 +1051,8 @@ export function mindcraftBook(file: WorkFile, today = localDay(Date.now())): Min
       ...(day.manual || []).map((m, manualIndex) => ({ kind: 'manual' as const, label: `Added by hand: ${m.reason}`, seconds: m.seconds, xp: round1(m.xp), manualIndex })),
       // Put back after the 24 Nov loss: not removable, and says where it came from.
       ...(day.rebuilt?.seconds ? [{ kind: 'manual' as const, label: `Rebuilt: ${day.rebuilt.source}`, seconds: day.rebuilt.seconds, xp: round1(day.rebuilt.xp) }] : []),
+      // The first quests' XP: no time, not removable.
+      ...(day.questXp || []).map(q => ({ kind: 'manual' as const, label: `Quest: ${q.title}`, seconds: 0, xp: round1(q.xp) })),
     ].sort((a, b) => b.seconds - a.seconds)
     const stake = vowDays.get(date)
     const bonusXp = stake?.status === 'hit' ? stake.bonusXp : 0

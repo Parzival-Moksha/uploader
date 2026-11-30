@@ -5,6 +5,11 @@
 // The canvas upon which worlds are built
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { keyShort, matchesControl, type ControlId } from '@/lib/controls/keybindings'
+import { useControlCodes } from '@/lib/controls/use-keybindings'
+import { OneModeActionBar } from './forge/one-mode/OneModeActionBar'
+import { QuestTracker } from './forge/first-quests/QuestTracker'
+import { QuestXpStrike } from './forge/first-quests/QuestXpStrike'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { KeyboardControls, Stars, Grid, Environment, Html, useProgress } from '@react-three/drei'
 import { EffectComposer, Bloom, Vignette, ChromaticAberration } from '@react-three/postprocessing'
@@ -73,7 +78,7 @@ import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose
 import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID, WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { preloadPortalRevealRoll } from '@/lib/portal-transition-settings'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
-import { CameraController as CameraControllerComponent, sprintRef, FPS_KEYBOARD_MAP } from './CameraController'
+import { CameraController as CameraControllerComponent, sprintRef, useFpsKeyboardMap } from './CameraController'
 import { useAudioManager } from '@/lib/audio-manager'
 import { preloadSpellSoundManifest, spellSoundFor } from '@/lib/spell-sounds'
 import { syncOnlyWhatShips } from '@/lib/only-what-ships'
@@ -144,7 +149,6 @@ import { GameMenuRailButton } from './game-menu/GameMenuRailButton'
 import { CharacterRailButton } from './village/CharacterRailButton'
 import { SpellsNudge } from './forge/SpellsNudge'
 import { PhonePlacementBar } from './forge/PhonePlacementBar'
-import { matchesControl } from '@/lib/controls/keybindings'
 import { DemoCreditsChip } from './forge/DemoCreditsChip'
 import { GameMenuCameraDrift } from './game-menu/GameMenuCameraDrift'
 import { OasisVR, VREntryButton } from './vr/OasisVR'
@@ -159,6 +163,11 @@ import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { MobileOasisControls, useIsMobileOasis } from './forge/MobileOasisControls'
 import { CombatBoltLayer } from './forge/CombatBoltLayer'
 import { MachineGunLayer } from './forge/MachineGunLayer'
+import { FirstMinuteLayer } from './forge/FirstMinuteLayer'
+import { FirstQuestsLayer } from './forge/first-quests/FirstQuestsLayer'
+import { TargetDummy } from './forge/first-minute/TargetDummy'
+import { QuestWorldLayer } from './forge/first-quests/QuestWorldLayer'
+import { FirstMinuteOverlay } from './forge/FirstMinuteOverlay'
 import { PlayerVitalsHud } from './forge/PlayerVitalsHud'
 import { PvPOverlay } from './forge/PvPOverlay'
 import { WorldChatOverlay } from './forge/WorldChatOverlay'
@@ -178,7 +187,7 @@ const SHOW_LEGACY_PARZIVAL_PANEL = false
 // ─═̷─═̷─🎮─═̷─═̷─{ QUAKE FPS CONTROLS - WASD + Q/E }─═̷─═̷─🎮─═̷─═̷─
 // ═══════════════════════════════════════════════════════════════════════════════
 
-// FPS_KEYBOARD_MAP, sprintRef — imported from CameraController
+// useFpsKeyboardMap, sprintRef — imported from CameraController
 
 // ─═̷─═̷─🎯─═̷─═̷─{ POINTER LOCK RAYCASTER OVERRIDE }─═̷─═̷─🎯─═̷─═̷─
 // When pointer is locked (noclip/TPS), R3F's internal raycaster uses the stale mouse
@@ -629,6 +638,9 @@ const FPS_OUTLINE = '-1.5px -1.5px 0 #000, 0 -1.5px 0 #000, 1.5px -1.5px 0 #000,
 // full screen (F) is open the hints step aside (it covers that corner; HTML in the 3D view can't be drawn over
 // them), all but the FPS row.
 function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: boolean; fpsFontSize?: number | null }) {
+  // The keys as Settings > Controls has them now.
+  const boundKeys = useControlCodes()
+  const kb = (id: ControlId) => keyShort(boundKeys[id])
   const mobileOasis = useIsMobileOasis()
   const fps = useFpsReading(fpsFontSize !== null && !mobileOasis)
   const agentScreenOpen = useSyncExternalStore(subscribeVillageScreen, () => getVillageScreen() !== null, () => false)
@@ -689,23 +701,23 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
           Selected
         </span>
       )}
-      {selectedObjectId && hint('R', 'Move')}
-      {selectedObjectId && hint('T', 'Rotate')}
-      {selectedObjectId && hint('Y', 'Size')}
-      {hint('C', 'Camera')}
+      {selectedObjectId && hint(kb('handle-move'), 'Move')}
+      {selectedObjectId && hint(kb('handle-turn'), 'Rotate')}
+      {selectedObjectId && hint(kb('handle-scale'), 'Size')}
+      {hint(kb('camera-mode'), 'Camera')}
       {hint('Esc', village ? 'Back' : 'Mouse', { dim: !village && !pointerLocked })}
-      {village && hint('T', villageNearby && nearbyName ? `Talk · ${nearbyName}` : 'Talk', { dim: !villageNearby })}
+      {village && hint(kb('talk'), villageNearby && nearbyName ? `Talk · ${nearbyName}` : 'Talk', { dim: !villageNearby })}
       {village && filmMode && (
         <span className="col-span-2 text-right text-[8.5px]" style={{ ...GAME_HUD_TEXT, color: '#fbbf24' }} title="Settings > Agents > Film mode">
           Film mode: no keys over agents
         </span>
       )}
-      {!village && hint('X', 'Dance')}
+      {!village && hint(kb('dance'), 'Dance')}
       {village
-        ? hint('N', 'Next Agent', { dim: !villageAgents })
+        ? hint(kb('next-agent'), 'Next Agent', { dim: !villageAgents })
         : hint('N', 'Focus Agent', { dim: !hasAgentWindows })}
-      {hint('PgDn', 'Next Pic', { dim: !hasSlides })}
-      {village && academy && hint('K', 'Character', { accent: '#fbbf24' })}
+      {hint(kb('picture-next'), 'Next Pic', { dim: !hasSlides })}
+      {village && academy && hint(kb('character'), 'Character', { accent: '#fbbf24' })}
       </>}
     </div>
   )
@@ -1354,7 +1366,7 @@ function RookieMerlinInteractionOverlay({
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
       if (isWorldTypingTarget(event.target)) return
       if (useInputManager.getState().hasActiveUILayer()) return
-      if (event.code === 'KeyF') {
+      if (matchesControl(event.code, 'focus')) {
         event.preventDefault()
         onTalk()
       } else if (event.code === 'KeyQ') {
@@ -1550,6 +1562,16 @@ export default function Scene() {
   const [agentLauncherOpen, setAgentLauncherOpen] = useState(false)
   const [agentLauncherMode, setAgentLauncherMode] = useState<AgentLauncherMode>('3d')
   const [spellbookOpen, setSpellbookOpen] = useState(false)
+  // oasis:open-spellbook opens the book (its detail.page, if any, is read by the book); the book's opening is told
+  // back as oasis:spellbook-opened (the first-minute prototype ends its guided part on it).
+  useEffect(() => {
+    const onOpen = () => setSpellbookOpen(true)
+    window.addEventListener('oasis:open-spellbook', onOpen)
+    return () => window.removeEventListener('oasis:open-spellbook', onOpen)
+  }, [])
+  useEffect(() => {
+    if (spellbookOpen) window.dispatchEvent(new Event('oasis:spellbook-opened'))
+  }, [spellbookOpen])
   // A phone: the moment something is chosen to place, every spell window closes so the world shows (the owner's guests,
   // 28 Nov: "as soon as they tap the object... the text-to-3D window should just disappear"); PhonePlacementBar says
   // what to do next. They come back when Spells opens again.
@@ -2105,7 +2127,7 @@ export default function Scene() {
       return tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
     }
     const handleDeleteKey = (event: KeyboardEvent) => {
-      if (event.code !== 'Delete' && event.code !== 'Backspace') return
+      if (!matchesControl(event.code, 'delete') && event.code !== 'Backspace') return
       if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
       if (isTypingTarget(event.target)) return
       if (!deleteSelectedObject()) return
@@ -2148,10 +2170,11 @@ export default function Scene() {
   useEffect(() => { installTestHarness() }, [])
   // A movement key is never left down after its release was lost: focus gone (Alt-Tab, an iframe), tab hidden, or a
   // keyup stopped on its way (lib/held-keys.ts; the owner, 28 Nov: "my avatar is gliding now. I'm not pushing W").
-  useEffect(() => installHeldKeysRelease(window, FPS_KEYBOARD_MAP.flatMap(entry => entry.keys), {
+  const fpsKeyboardMap = useFpsKeyboardMap()
+  useEffect(() => installHeldKeysRelease(window, fpsKeyboardMap.flatMap(entry => entry.keys), {
     doc: document,
     onLetGo: () => useMobileControls.getState().reset(),
-  }), [])
+  }), [fpsKeyboardMap])
 
   // ─═̷─═̷─🎮─═̷─═̷─{ CANVAS }─═̷─═̷─🎮─═̷─═̷─
   const CanvasContent = (
@@ -2241,6 +2264,14 @@ export default function Scene() {
         <CombatBoltLayer enabled={effectiveRp1Mode} settings={settings} />
         {/* Hold-to-fire hitscan gun (spellbook → Combat → Machine Gun). */}
         <MachineGunLayer enabled={effectiveRp1Mode} />
+        {/* The first-minute prototype (off unless ?first-minute=1): a straw dummy and a bolt in hand on landing. */}
+        <FirstMinuteLayer />
+        {/* First quests on a fresh install (src/lib/first-quests/state.ts): decides once, ticks quests 1 to 3. */}
+        <FirstQuestsLayer hosted={hostedMode} />
+        {/* Its target, the straw dummy you see (Wizard's; renders nothing until the switch places it). */}
+        <TargetDummy />
+        {/* The first quests' world side: the lit ring, the dummy's place, the summon circle (Wizard's; nothing unless the chain is on). */}
+        <QuestWorldLayer />
         {!villageProfile && <QuestZeroNpcExclamation activeWorldId={activeWorldId} />}
 
         {/* ─═̷─═̷─📸─═̷─═̷─ PANORAMA CAPTURE (Ctrl+Shift+P) ─═̷─═̷─📸─═̷─═̷─ */}
@@ -2283,7 +2314,7 @@ export default function Scene() {
       <BackgroundMusic />
       {/* Wind, birds or a drone under everything, off unless chosen in Settings > Sound (src/lib/ambience.ts) */}
       <BackgroundAmbience />
-      <KeyboardControls map={FPS_KEYBOARD_MAP}>
+      <KeyboardControls map={fpsKeyboardMap}>
         {CanvasContent}
       </KeyboardControls>
       {!hostedMode && <VREntryButton />}
@@ -2306,6 +2337,7 @@ export default function Scene() {
           <SessionPicker />
         </>
       )}
+      <FirstMinuteOverlay />
       <PlayerSpellbookPanel
         visible
         isOpen={spellbookOpen}
@@ -2619,6 +2651,12 @@ export default function Scene() {
 
       {/* A browser window in the world: E opens it, its page gets the keys and the wheel, Esc leaves at once. */}
       <BrowserWindowFocus />
+      {/* One mode (Settings > Experiments, off by default): the bar naming what the keys act on, and its keys. */}
+      <OneModeActionBar />
+      {/* First quests (a fresh install, ?quests=1, Help > Replay): one quest at a time, top right. */}
+      <QuestTracker />
+      {/* The reward moment: a bolt, +XP and a level line when a quest's XP is booked. */}
+      <QuestXpStrike />
 
       <ObjectHtmlOverlay />
 

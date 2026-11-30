@@ -25,7 +25,7 @@ import { permissionHeadline } from './permission-reason.js';
 import { findSessionFile } from './sessions.js';
 import { readHistoryTail } from './history.js';
 import { droppedAfterInterrupt, expiredAtResult, interruptApplies, matchReplay } from './pending.js';
-import { worldToolsArgs } from './worldtools.js';
+import { engineSettingsArgs, worldToolsArgs } from './worldtools.js';
 import { chromeArgs } from './chrome.js';
 import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, voicePickNote } from './voice.js';
 import { outcomeForRoster, restoreOutcome, statusForOutcome } from './outcome.js';
@@ -231,11 +231,16 @@ export class Agent {
     ];
     if (this.model) args.push('--model', this.model);
     if (this.permissionMode) args.push('--permission-mode', this.permissionMode);
-    // No mode of its own, on an account with a Claude folder of its own: the owner's main permission settings come
-    // with it (accounts.js inheritedPermissions: his written default mode and rules, never bypassPermissions).
-    else if (configDir && this.hub.inheritedSettingsArgs) args.push(...this.hub.inheritedSettingsArgs());
+    // One --settings for the session: with no mode of its own, on an account with a Claude folder of its own, the
+    // owner's main permission settings (accounts.js inheritedPermissions: his written default mode and rules, never
+    // bypassPermissions); and always the installed Oasis plugin off (worldtools.js engineSettingsArgs: its world server
+    // is his real Oasis on 4516, so in a second copy an agent could build in his village; 30 Nov). His desktop
+    // sessions keep the plugin.
+    const inherited = !this.permissionMode && configDir ? (this.hub.inheritedSettings?.() || null) : null;
+    args.push(...engineSettingsArgs({ base: inherited, configDir }));
     if (this.effort) args.push('--effort', this.effort);
-    if (this.worldTools) args.push(...worldToolsArgs({ cwd: this.cwd, configDir }));
+    // Its own engine's world server, always (the plugin is off for this session).
+    if (this.worldTools) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false }));
     if (this.chrome) args.push(...chromeArgs());
     if (this.sessionId) {
       // --resume finds a session by id even from another cwd (verified), so look in every project dir.

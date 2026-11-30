@@ -45,7 +45,8 @@ export function villageViewTargetOf(nearbyAgentId: string | null, selectedAgentI
 }
 
 export function villageViewKey(code: string): VillageViewKey | null {
-  return code === 'KeyE' ? 'E' : code === 'KeyF' ? 'F' : code === 'Escape' ? 'Esc' : null
+  // 'E' / 'F' name the actions (use, full screen) in the view table; the keys are Settings > Controls'.
+  return matchesControl(code, 'use') ? 'E' : matchesControl(code, 'focus') ? 'F' : code === 'Escape' ? 'Esc' : null
 }
 
 export type VillageKeyAction =
@@ -83,17 +84,17 @@ export function villageKeyAction(c: VillageKeyContext): VillageKeyAction | null 
   if (c.ctrl && !c.alt && !c.meta && c.code === 'Space' && !c.repeat && c.focusedAgentId) return 'toggle-voice'
   if (c.ctrl || c.meta || c.alt || c.repeat || c.typing) return null
   if (c.focusedAgentId) {
-    if (c.code === 'KeyT') return 'toggle-voice'
+    if (matchesControl(c.code, 'talk')) return 'toggle-voice'
     if (villageViewKey(c.code)) return 'view'
     if (c.code === 'Enter' && !c.shift) return 'send'
   }
   // Placement, paint and other panels keep their keys (E is noclip "down", T the rotate gizmo).
   if (!c.worldKeysFree) return null
-  if (c.code === 'KeyT') return c.nearbyAgentId && c.nearbyAgentId !== c.focusedAgentId ? 'talk' : null
-  if (c.code === 'KeyE' || c.code === 'KeyF') {
+  if (matchesControl(c.code, 'talk')) return c.nearbyAgentId && c.nearbyAgentId !== c.focusedAgentId ? 'talk' : null
+  if (matchesControl(c.code, 'use') || matchesControl(c.code, 'focus')) {
     if (c.focusedAgentId) return null
     if (c.nearbyAgentId) return 'view'
-    if (c.code === 'KeyE' && c.inPlaza) return 'picker'
+    if (matchesControl(c.code, 'use') && c.inPlaza) return 'picker'
     if (c.targetAgentId) return 'view'
     return 'no-target'
   }

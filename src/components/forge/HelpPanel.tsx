@@ -1,5 +1,8 @@
 'use client'
 
+import { TRACKER_WORDS } from '@/lib/first-quests/copy'
+import { replayFirstQuests } from '@/lib/first-quests/state'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -341,6 +344,8 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
     }
   }, [])
 
+  // Help > Replay first quests (the installed Oasis only; the deployed demo has none).
+  const hostedOasis = useIsHostedOasis()
   if (!isOpen) return null
 
   const tabs: { key: Tab; label: string }[] = [
@@ -408,6 +413,14 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
           className="overflow-y-auto p-3"
           style={{ maxHeight: isMobile ? 'calc(100vh - 156px)' : 'min(560px, calc(85vh - 124px))' }}
         >
+          {tab === 'controls' && !hostedOasis && (
+            <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-amber-200/25 bg-amber-200/5 px-2.5 py-2" data-help-replay-quests="">
+              <span className="text-[11px] leading-snug text-white/75">{TRACKER_WORDS.replayHint}</span>
+              <button type="button" onClick={() => { replayFirstQuests(); onClose() }} className="shrink-0 rounded border border-amber-200/45 px-2 py-1 text-[11px] font-bold text-amber-100 hover:bg-amber-200/10">
+                {TRACKER_WORDS.replay}
+              </button>
+            </div>
+          )}
           {tab === 'controls' && <ControlsTab />}
           {tab === 'feedback' && <FeedbackTab />}
           {tab === 'credits' && <CreditsTab />}

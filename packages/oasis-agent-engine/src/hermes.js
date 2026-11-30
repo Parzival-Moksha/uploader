@@ -39,7 +39,7 @@ import { worldToolsUrl } from './worldtools.js';
 import { startWorldGateServer } from './worldproxy.js';
 import { registerAttachment } from './files.js';
 import { requiredToken } from './token.js';
-import { CODEX_ACP_MAIN, seenModels, setupRuntime } from './runtimes.js';
+import { CODEX_ACP_MAIN, liveAdapter, seenModels, setupRuntime } from './runtimes.js';
 import { acpTool } from './acp-tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -229,6 +229,9 @@ export class HermesAgent {
     this.name = spec.name;
     this.cwd = spec.cwd;
     this.sessionId = spec.sessionId || null;
+    // Summoned to continue a session the person chose (Summoner's "Continue a Codex session"): if it cannot be loaded,
+    // say why and start nothing, rather than a fresh conversation that looks like the old one.
+    this.mustLoad = Boolean(spec.continueSession && this.sessionId);
     this.model = spec.model || null;
     this.permissionMode = spec.permissionMode || null;
     this.command = Array.isArray(spec.command) ? spec.command : null;
@@ -350,13 +353,23 @@ export class HermesAgent {
     if (this.runtime === 'codex' && !process.env.OASIS_CODEX_BIN && !fs.existsSync(CODEX_ACP_MAIN)) {
       if (this.settingUp) return;
       this.settingUp = true;
-      this.setStatus(STATUS.WORKING, 'Setting up Codex for the Oasis (one time, about 540 MB)');
-      setupRuntime('codex', (line) => this.hub.log(`[${this.name}] ${line}`)).then((r) => {
-        this.settingUp = false;
-        if (this.killing || this.proc) return;
-        if (r.ok) this.start();
-        else { this.setStatus(STATUS.ERROR, r.error); this.emit('error', { message: r.error }); }
-      });
+      // Its own sign says how far the download is (Summoner, 30 Nov: a person who closed the circle sees it here).
+      const sign = () => {
+        const a = liveAdapter();
+        this.setStatus(STATUS.WORKING, `Getting Codex ready for the Oasis, once: ${Math.round((a.bytes || 0) / 1e6)} of about ${Math.round(a.expected / 1e6)} MB`);
+      };
+      sign();
+      const tick = setInterval(sign, 3000);
+      tick.unref?.();
+      setupRuntime('codex', (line) => this.hub.log(`[${this.name}] ${line}`))
+        .catch((e) => ({ ok: false, error: `could not set up Codex for the Oasis: ${e.message}` }))
+        .then((r) => {
+          this.settingUp = false;
+          if (this.killing || this.proc) return;
+          if (r.ok) this.start();
+          else { this.setStatus(STATUS.ERROR, r.error); this.emit('error', { message: r.error }); }
+        })
+        .finally(() => clearInterval(tick)); // the sign stops however the setup ends (Merge Goat)
       return;
     }
     const [exe, ...args] = hermesCommand(this);
@@ -427,7 +440,7 @@ export class HermesAgent {
     this.ready = this.open(proc).then(() => true, (err) => {
       if (this.proc !== proc || this.killing) return false; // stopped while it opened: not an error
       this.hub.log(`[${this.name}] could not open a Hermes session: ${err.message}`);
-      this.emit('error', { message: `Hermes did not open a session: ${err.message}` });
+      this.emit('error', { message: `${this.label} did not open a session: ${err.message}` });
       // A process without a session can never take a message: stop it, keep the reason on the sign (onExit), and
       // the next message starts it again. What was on its way stays in the journal.
       this.failReason = `no session: ${clip(err.message, 160)}`;
@@ -450,13 +463,21 @@ export class HermesAgent {
     const cwd = this.remote ? (this.remote.cwd || await Promise.race([this.remoteCwdReady, new Promise((r) => setTimeout(() => r(null), 10000))]) || '.') : this.cwd;
     this.acpCwd = cwd;
     let opened = null;
+    if (this.mustLoad && this.sessionId && !this.canLoad) throw new Error(`${this.label} cannot continue a saved session here (it offers no session/load)`);
     if (this.sessionId && this.canLoad) {
       this.replaying = true;
       try {
         opened = await this.signedIn(() => this.call('session/load', { sessionId: this.sessionId, cwd, mcpServers }, 120000));
         this.flushText({ history: true });
         this.emit('notice', { subtype: 'history', text: `resumed ${this.label} session ${this.sessionId.slice(0, 8)}` });
+        if (this.mustLoad) { this.mustLoad = false; this.persist(); }
       } catch (e) {
+        if (this.mustLoad) {
+          const open = /thread_active_writer|active writer/i.test(e.message);
+          throw new Error(open
+            ? `session ${this.sessionId.slice(0, 8)} is still open in another ${this.label} window or terminal: close it there, then continue it here`
+            : `could not continue ${this.label} session ${this.sessionId.slice(0, 8)}: ${clip(e.message, 160)}`);
+        }
         this.emit('notice', { subtype: 'history', text: `${this.label} could not load session ${this.sessionId.slice(0, 8)} (${clip(e.message, 120)}): a new one starts` });
         this.sessionId = null;
       } finally {
@@ -876,7 +897,7 @@ export class HermesAgent {
     if (!this.proc) return;
     if (this.permissions.size) return this.setStatus(STATUS.DECISION, 'permission');
     if (this.turnRunning) return this.setStatus(STATUS.WORKING, 'turn running');
-    if (!this.isReady) return this.setStatus(STATUS.WORKING, 'opening the Hermes session');
+    if (!this.isReady) return this.setStatus(STATUS.WORKING, `opening the ${this.label} session`);
     if (this.pendingUser.size) return this.setStatus(STATUS.WORKING, `${this.pendingUser.size} queued message(s)`);
     const o = this.lastOutcome;
     if (!o) return this.setStatus(STATUS.IDLE, 'ready');

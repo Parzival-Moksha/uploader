@@ -35,6 +35,8 @@ export interface MapNodeSpec {
   perk: boolean
   flag: boolean
   look: AcademyNodeLook
+  /** Not on the picked agent's path: drawn faint, no glow ("click on Tyler and have the Tyler skills light up"). */
+  dim?: boolean
 }
 
 export interface MapEngineHandlers {
@@ -518,14 +520,16 @@ export class AcademyMapEngine {
    * node that lights up for the same trainee flashes.
    */
   setBoard(layout: AcademyMapLayout, specs: MapNodeSpec[], flashKey: string): void {
-    const looksKey = specs.map(tileSignature).join(',')
+    // A dim change re-applies the looks (the printed tiles themselves don't change).
+    const looksKey = specs.map(spec => `${tileSignature(spec)}${spec.dim ? '~' : ''}`).join(',')
     if (layout !== this.layout) {
       this.clearBoard()
       this.layout = layout
       this.specs = specs
       this.indexOf = new Map(layout.nodes.map((node, index) => [node.id, index]))
       this.build()
-      const opening = openMapView(layout.radius)
+      // The whole circle (the owner, 30 Nov: "by default zoomed out to where you see the entire circle").
+      const opening = fitMapView(layout.radius)
       // Arrive from a little further out.
       this.view = { ...opening, span: opening.span * 1.25 }
       this.goal = opening
@@ -753,15 +757,16 @@ export class AcademyMapEngine {
     layout.nodes.forEach((node, index) => {
       const spec = this.specOf(node.id)
       const look = spec?.look || 'locked'
-      // What is done stands a little nearer: it slides more when the view tilts.
-      const z = look === 'verified' ? 0.45 : look === 'claimed' ? 0.25 : 0
+      const dim = spec?.dim === true
+      // What is done stands a little nearer: it slides more when the view tilts; a faint one sinks back.
+      const z = dim ? -0.3 : look === 'verified' ? 0.45 : look === 'claimed' ? 0.25 : 0
       pos.setXYZ(index, node.x, node.y, z)
-      bright.setX(index, LOOK_BRIGHT[look])
+      bright.setX(index, LOOK_BRIGHT[look] * (dim ? 0.22 : 1))
       glowPos.setXYZ(index, node.x, node.y, z - 0.05)
       // The glow shader writes its colour as it is (no conversion): hand it the colour as the screen means it.
       color.set(spec?.color || '#94a3b8').convertLinearToSRGB()
       glowColor.setXYZ(index, color.r, color.g, color.b)
-      const [size, steady, pulse] = LOOK_GLOW[look]
+      const [size, steady, pulse] = dim ? [0, 0, 0] : LOOK_GLOW[look]
       glow.setXYZW(index, size, steady, pulse, 0)
     })
     pos.needsUpdate = bright.needsUpdate = glowPos.needsUpdate = glowColor.needsUpdate = glow.needsUpdate = true
@@ -779,6 +784,13 @@ export class AcademyMapEngine {
       const from = this.specOf(edge.from)
       const to = this.specOf(edge.to)
       const touched = this.hovered !== null && (edge.from === this.hovered || edge.to === this.hovered)
+      if (from?.dim || to?.dim) {
+        // Off the picked agent's path: a thread, barely there.
+        color.set('#56627a')
+        colors.setXYZW(index, color.r, color.g, color.b, 0.06)
+        widths.setX(index, 0.05)
+        return
+      }
       const done = from?.look === 'verified' ? 1 : from?.look === 'claimed' ? 0.62 : 0
       if (done > 0 && to && to.look !== 'locked') {
         color.set(to.color)

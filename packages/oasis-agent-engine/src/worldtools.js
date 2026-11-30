@@ -83,8 +83,7 @@ let file = null;
 export function worldToolsConfigFile() {
   if (file) return file;
   const json = JSON.stringify(worldToolsConfig(), null, 2);
-  file = path.join(os.tmpdir(), `oasis-agent-engine-mcp-${createHash('sha1').update(json).digest('hex').slice(0, 8)}.json`);
-  fs.writeFileSync(file, json);
+  file = writePrivateFile(`mcp-${createHash('sha1').update(json).digest('hex').slice(0, 8)}.json`, json);
   return file;
 }
 
@@ -92,4 +91,51 @@ export function worldToolsConfigFile() {
 /** configDir: the Claude folder this agent runs with (an account with a full login of its own, accounts.js). */
 export function worldToolsArgs({ cwd, configDir, viaPlugin = pluginShipsWorldTools(cwd, configDir || undefined) } = {}) {
   return [...(viaPlugin ? [] : ['--mcp-config', worldToolsConfigFile()]), '--allowedTools', WORLD_TOOLS_ALLOWED.join(',')];
+}
+
+/**
+ * The installed Oasis plugins (installed_plugins.json keys named "oasis", e.g. "oasis@oasis"), to switch off for a
+ * session the engine starts (Anorak, 30 Nov, from Hustler's gate: the plugin's world server is fixed at
+ * 127.0.0.1:4516, his real Oasis, so an agent of a second copy on this machine got those tools beside its own and
+ * "build a campfire next to me" could land in his real village). His desktop sessions keep the plugin: only the
+ * engine's own sessions get the override, and the engine's own world server instead.
+ */
+export function oasisPluginKeys(configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')) {
+  const installed = readJson(path.join(configDir, 'plugins', 'installed_plugins.json'))?.plugins || {};
+  return Object.keys(installed).filter((key) => key.split('@')[0] === PLUGIN);
+}
+
+const settingsFiles = new Map();
+/** --settings for an engine session: `base` (the inherited permission settings, or null) with every Oasis plugin off. */
+export function engineSettingsArgs({ base = null, configDir = null } = {}) {
+  const off = Object.fromEntries(oasisPluginKeys(configDir || undefined).map((key) => [key, false]));
+  const settings = { ...(base || {}) };
+  if (Object.keys(off).length) settings.enabledPlugins = { ...(base?.enabledPlugins || {}), ...off };
+  if (!Object.keys(settings).length) return [];
+  const json = JSON.stringify(settings);
+  let p = settingsFiles.get(json);
+  if (!p) {
+    try { p = writePrivateFile(`settings-${createHash('sha1').update(json).digest('hex').slice(0, 8)}.json`, json); } catch { return []; }
+    settingsFiles.set(json, p);
+  }
+  return ['--settings', p];
+}
+
+/**
+ * A file only this user can read, in the engine's own folder (~/.oasis/engine, or OASIS_DATA_DIR/engine; mode 0700),
+ * created with 'wx' and mode 0600 (Merge Goat on fc7ac6b1: a predictable name in a shared /tmp could be a planted
+ * symlink). A file already there with other content is replaced, never trusted. -> its path.
+ */
+export function writePrivateFile(name, text) {
+  const dir = path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'engine');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const p = path.join(dir, name);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { fs.writeFileSync(p, text, { flag: 'wx', mode: 0o600 }); return p; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      try { if (!fs.lstatSync(p).isSymbolicLink() && fs.readFileSync(p, 'utf8') === text) return p; } catch { /* unreadable: replace */ }
+      fs.rmSync(p, { force: true });
+    }
+  }
+  throw new Error(`could not write ${p}`);
 }

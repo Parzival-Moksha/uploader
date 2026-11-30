@@ -12,6 +12,7 @@ import { loadSeen, markSeen, planUnseenRestore, saveSeen } from '../../lib/villa
 import { applyVillageMissionCounts, refreshVillageMissions } from './village-missions-client'
 import { watchVillageHomeWorlds } from './village-worlds'
 import { startVillageCome } from './village-come'
+import { startQuestSignals } from '../../lib/village/quest-signals'
 import { VillageComingStrip } from './ComeWhenDone'
 import { setLocalVillageVoices, type VillageVoice } from '../../lib/village/village-voices'
 import { setAgentPanelTab } from './AgentPanelTabs'
@@ -172,6 +173,9 @@ export function VillageController() {
 
   // Come when done (village-come.ts): who he asked to come to him when done, and who is on the way.
   useEffect(() => startVillageCome(), [])
+
+  // First quests 4 to 7 (onboarding.md): the signals the chain listens for, and which runtime this machine has.
+  useEffect(() => startQuestSignals(), [])
 
   // An agent starts needing you: a chime (heard from a background tab too) and "(2) " in the tab
   // title. Browsers allow sound only after a click or key press, so every gesture (re)unlocks it.

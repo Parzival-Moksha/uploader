@@ -41,6 +41,7 @@ import {
   finishRunInBook,
   recordRun,
   workSnapshot,
+  addQuestXp,
   type AgentWorkReport,
   type WorkBeat,
   type MindcraftBook,
@@ -200,6 +201,21 @@ export function foldedOwnerXp(currentOldXp: number, now = Date.now()): Promise<{
     const mindcraftXp = mindcraftBook(book, localDay(now)).totals.owner.xp
     const fold = book.profileFold
     return { total: Math.max(0, Math.round(fold.oldXp + mindcraftXp)), oldXp: fold.oldXp, mindcraftXp, foldedAt: fold.at, since: Object.keys(book.days).sort()[0] || localDay(now) }
+  })
+}
+
+/**
+ * A first quest's XP into the book (counted in Mindcraft's one total and the Profile level), once ever per quest.
+ * Returns whether it was paid and the XP the Profile shows after it (Mindcraft's total).
+ */
+export function awardQuestXp(quest: { id: string; title: string; xp: number }, now = Date.now()): Promise<{ awarded: boolean; total: number }> {
+  return serial(async () => {
+    let book = await readBook()
+    const result = addQuestXp(book, { date: localDay(now), id: quest.id, title: quest.title, xp: quest.xp }, now)
+    if (result.awarded) { book = result.file; await writeBook(book) }
+    const mindcraftXp = mindcraftBook(book, localDay(now)).totals.owner.xp
+    // The Profile's XP is Mindcraft's alone (profile-xp.ts, since 26 Nov): the same figure here.
+    return { awarded: result.awarded, total: Math.max(0, Math.round(mindcraftXp)) }
   })
 }
 

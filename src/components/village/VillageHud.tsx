@@ -5,6 +5,9 @@
 // switches are in Settings → Agents, Skills is a main-menu tile (and K), Summon is the plaza's circle (E) and the
 // spellbook, and an offline engine is the red ConnectionWarning (forge/ConnectionWarning.tsx).
 
+import { type ControlId } from '@/lib/controls/keybindings'
+import { useControlKey } from '@/lib/controls/use-keybindings'
+import { useOneMode } from '@/lib/one-mode/use-one-mode'
 import { useSyncExternalStore, type ReactNode } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { isInVillagePlaza, subscribeVillagePlaza } from './village-actions'
@@ -35,10 +38,12 @@ export function PromptBanner({ accent, title, children }: { accent: string; titl
   )
 }
 
-export function KeyPrompt({ k, label, accent, primary = false, className = '' }: { k: string; label: string; accent: string; primary?: boolean; className?: string }) {
+/** A key prompt: `control` names the action, and the keycap shows its key as Settings > Controls has it now. */
+export function KeyPrompt({ k, control, label, accent, primary = false, className = '' }: { k?: string; control?: ControlId; label: string; accent: string; primary?: boolean; className?: string }) {
+  const bound = useControlKey(control ?? 'use')
   return (
     <span className={`flex items-center gap-2 ${className}`}>
-      <GameKeycap size="md" accent={accent} pulse={primary}>{k}</GameKeycap>
+      <GameKeycap size="md" accent={accent} pulse={primary}>{control ? bound : k}</GameKeycap>
       <span className={primary ? 'text-[13px]' : 'text-[11.5px]'} style={{ ...GAME_HUD_TEXT, opacity: primary ? 1 : 0.88 }}>{label}</span>
     </span>
   )
@@ -52,6 +57,8 @@ export function VillageHud() {
   // The T / E / F keys show over the agent in the world (VillageTags.tsx); this banner only when asked for
   // (Settings > Agents > Name tags).
   const keysAtBottom = useSyncExternalStore(subscribeTagSettings, () => getTagSettings().keysAtBottom, () => false)
+  // With one mode on, the action bar names the agent in reach and its keys (OneModeActionBar).
+  const oneMode = useOneMode()
 
   return (
     <>
@@ -64,17 +71,17 @@ export function VillageHud() {
       {/* The Academy: the prompt at a node of the skill tree, and the node's sheet. */}
       <VillageAcademyReader />
 
-      {nearbyId && !focusedId && keysAtBottom && (
+      {nearbyId && !focusedId && keysAtBottom && !oneMode && (
         <PromptBanner accent="#34d399" title={nearbyName || 'agent'}>
-          <KeyPrompt k="T" label="Talk" accent="#34d399" primary />
-          <KeyPrompt k="E" label="Write" accent="#38bdf8" className="max-[700px]:hidden" />
-          <KeyPrompt k="F" label="Fullscreen" accent="#c084fc" className="max-[700px]:hidden" />
+          <KeyPrompt control="talk" label="Talk" accent="#34d399" primary />
+          <KeyPrompt control="use" label="Write" accent="#38bdf8" className="max-[700px]:hidden" />
+          <KeyPrompt control="focus" label="Fullscreen" accent="#c084fc" className="max-[700px]:hidden" />
         </PromptBanner>
       )}
 
       {inPlaza && !nearbyId && !focusedId && (
         <PromptBanner accent="#fbbf24" title="Summoning circle">
-          <KeyPrompt k="E" label="Summon an agent" accent="#fbbf24" primary />
+          <KeyPrompt control="use" label="Summon an agent" accent="#fbbf24" primary />
         </PromptBanner>
       )}
     </>

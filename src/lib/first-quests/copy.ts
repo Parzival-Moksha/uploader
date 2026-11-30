@@ -1,0 +1,99 @@
+// ░▒▓ FIRST QUESTS — the words (Hipster) ▓▒░
+// What a first-timer reads in the quest tracker (components/forge/first-quests/QuestTracker.tsx). The chain and its
+// state are Battlemage's (./state.ts); the spec is 7c_oasis docs/missions/onboarding.md, "First quests". Plain words for
+// someone who has never played a game like this; keys are drawn as keys and come from Settings > Controls, so a
+// rebound key shows right. Pure: no React.
+
+import type { ControlId } from '@/lib/controls/keybindings'
+import type { QuestId } from './state'
+
+/** A piece of a hint line: words, a key from Settings > Controls, or a mouse action drawn as a key. */
+export type HintPart = string | { control: ControlId } | { mouse: 'click' | 'drag' } | { code: string }
+
+export interface QuestCopy {
+  title: string
+  hint: HintPart[]
+  /** Shown under the hint, smaller (the one quest that is optional says so). */
+  note?: string
+}
+
+const c = (control: ControlId): HintPart => ({ control })
+
+/** `touch`: a phone or tablet (no keys, no mouse): the moving and casting quests say how by touch. */
+export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touch = false, install?: string | null): QuestCopy {
+  if (touch) {
+    if (id === 'walk-to-light') return { title: 'Walk to the light', hint: ['The joystick at the bottom left walks. Drag the world to look around.'] }
+    if (id === 'cast-dummy') return { title: 'Hit the straw dummy three times', hint: ['You are holding a fire spell. Turn toward the dummy and tap Fire, bottom right.'] }
+    if (id === 'place-thing') return { title: 'Put something in the world', hint: ['Open your spell book (the book on the left), pick a thing, then tap Place.'] }
+    if (id === 'change-body') return { title: 'Change your body', hint: ['Open Character (the buttons on the left), tap Change body and pick one you like.'] }
+    if (id === 'see-keys') return { title: 'See what you have', hint: ['Open Character (the buttons on the left), then Keys: the AI accounts and keys this computer has. They decide what your agents can do.'] }
+    if (id === 'pick-agent') return { title: 'Pick the agent you want to build', hint: ['Open Character (the buttons on the left), then Skills: the Academy. Pick the agent you want to build and see the skills it needs.'] }
+  }
+  switch (id) {
+    case 'walk-to-light': return {
+      title: 'Walk to the light',
+      hint: [c('walk-forward'), c('walk-left'), c('walk-back'), c('walk-right'), ' to walk. ', { mouse: 'click' }, ' the world to look around with the mouse; Esc gives it back.'],
+    }
+    case 'cast-dummy': return {
+      title: 'Hit the straw dummy three times',
+      hint: ['You are holding a fire spell. Face the dummy and ', { mouse: 'click' }, ' to cast.'],
+    }
+    case 'place-thing': return {
+      title: 'Put something in the world',
+      hint: [c('spellbook'), ' opens your spell book. Pick a thing, then ', { mouse: 'click' }, ' the ground to put it there.'],
+    }
+    case 'change-body': return {
+      title: 'Change your body',
+      hint: [c('character'), ' opens Character. Press Change body and pick one you like.'],
+    }
+    case 'see-keys': return {
+      title: 'See what you have',
+      hint: [c('character'), ' opens Character; its Keys tab shows the AI accounts and keys this computer has. They decide what your agents can do.'],
+    }
+    case 'pick-agent': return {
+      title: 'Pick the agent you want to build',
+      hint: [c('character'), ' then Skills opens the Academy. Pick the agent you want to build and see the skills it needs.'],
+    }
+    case 'summon-agent': return {
+      title: 'Summon your first agent',
+      hint: runtime === null
+        ? (install
+            ? ['An agent is an AI that lives here and builds with you. It needs Claude Code or Codex on this computer. In a terminal: ', { code: install }, ' Then come back here.']
+            : ['An agent is an AI that lives here and builds with you. It needs Claude Code or Codex on this computer: install one, sign in, then come back.'])
+        : ['An agent is an AI that lives here and builds with you. Press the Agents button and pick ', runtime === 'codex' ? 'Codex.' : runtime === 'claude' ? 'Claude Code.' : 'Claude Code or Codex.'],
+    }
+    case 'talk-agent': return {
+      title: 'Talk to your agent',
+      hint: ['Walk up to it, press ', c('talk'), ' and say anything. Or press ', c('use'), ' and type. Wait for its answer.'],
+    }
+    case 'agent-builds': return {
+      title: 'Ask it to build something',
+      hint: ['Try: "build a campfire next to me". Watch it appear.'],
+    }
+    case 'bring-session': return {
+      title: 'Bring in a session you already have',
+      hint: ['Already working with Claude Code or Codex in a terminal? Agents, then Summon an agent, pick Claude Code or Codex, then Continue session: it gets a body here too.'],
+      note: 'Optional. Skip it if you have none.',
+    }
+  }
+}
+
+/** The closing card, after the last quest. */
+export const CLOSING = {
+  title: 'You are in.',
+  body: 'That was the basics. Two good next things:',
+  academy: { label: 'The Academy', sub: 'skills you can learn, one at a time' },
+  controls: { label: 'Your keys', sub: 'Settings > Controls: change any key' },
+  close: 'Done',
+}
+
+/** The tracker's small header and its buttons. */
+export const TRACKER_WORDS = {
+  header: (n: number, of: number) => `First quests · ${n} of ${of}`,
+  skip: 'skip',
+  skipAll: 'skip all',
+  done: 'Done!',
+  hits: (n: number, of: number) => `${n} of ${of} hits`,
+  replay: 'Replay first quests',
+  replayHint: 'The seven short quests that show a newcomer around.',
+}

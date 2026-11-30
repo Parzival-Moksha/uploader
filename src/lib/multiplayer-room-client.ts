@@ -286,6 +286,18 @@ export function rememberRoom(worldId: string, room: { roomId: string; reconnecti
 }
 
 /** Token, then the same room by id, then any room of the world: the first that answers. */
+/**
+ * The doorman (or the room) said 'too often' (HTTP 429 or the room's 4429): the next step would only be refused too.
+ * One connect could send three join requests in a row, so a refused socket used up the doorman's 8-per-45-s join cap in
+ * about three retries (the Innkeeper, 30 Nov: 195 'Joining too often' in Hacker's 500 run).
+ */
+export function isJoinRateLimited(error: unknown): boolean {
+  const e = error as { code?: unknown; message?: unknown } | null
+  if (!e) return false
+  if (e.code === 429 || e.code === 4429) return true
+  return typeof e.message === 'string' && /joining too often|too many (open tabs|room connections)|too many requests/i.test(e.message)
+}
+
 export async function joinSameRoomFirst<T>(steps: {
   remembered: RememberedRoom | null
   reconnect: (token: string) => Promise<T>
@@ -294,10 +306,10 @@ export async function joinSameRoomFirst<T>(steps: {
 }): Promise<T> {
   const { remembered } = steps
   if (remembered?.token) {
-    try { return await steps.reconnect(remembered.token) } catch { /* the hold ran out */ }
+    try { return await steps.reconnect(remembered.token) } catch (error) { if (isJoinRateLimited(error)) throw error /* else the hold ran out */ }
   }
   if (remembered?.roomId) {
-    try { return await steps.joinById(remembered.roomId) } catch { /* gone or full */ }
+    try { return await steps.joinById(remembered.roomId) } catch (error) { if (isJoinRateLimited(error)) throw error /* else gone or full */ }
   }
   return steps.joinOrCreate()
 }

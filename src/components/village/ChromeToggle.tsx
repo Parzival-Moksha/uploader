@@ -24,14 +24,16 @@ export function ChromeToggle({ agent }: { agent: EngineAgentState }) {
   // Claude in Chrome is a Claude Code feature: a Hermes agent has none.
   if (!agent.owned || isAcpRuntime(agent.runtime)) return null
   const on = agent.chrome === true
+  // Named so the difference is clear (the owner, 30 Nov: "Is it the Chrome extension versus the bare Chrome?"): on,
+  // the agent uses YOUR browser, signed in; off, it can still start a bare test browser from a script.
   const label = on
-    ? 'Chrome on: this agent can use your Chrome through the Claude in Chrome extension, under its permission mode like your other sessions. Click to turn off (restarts it).'
-    : 'Chrome off. Click to let this agent use your Chrome (Claude in Chrome extension), under its permission mode like your other sessions. It restarts with the same session.'
+    ? 'The agent uses your own Chrome, signed in to your sites (the Claude in Chrome extension), asking before each step. Off: only a bare test browser it starts itself. Switching restarts it, same session.'
+    : 'Off: the agent can only start a bare test browser itself. On: it uses your own Chrome, signed in to your sites (the Claude in Chrome extension), asking before each step. Switching restarts it, same session.'
   return (
     <KitToggle
       checked={on}
       disabled={busy}
-      label="Chrome"
+      label="Your Chrome, signed in"
       hint={label}
       onChange={() => {
         setBusy(true)

@@ -43,6 +43,22 @@ export class PendingSeats {
     return id
   }
 
+  /**
+   * Why a take was refused, for the log (counts only, never the address): which cap was full and how many untaken
+   * seats that visitor and that address hold now. Hacker's 500-phone run on 29 Nov got 195 refusals; this says which.
+   */
+  whyRefused(visitor: string, address: string, now = Date.now()): { cap: 'visitor' | 'address' | 'none'; visitorHeld: number; addressHeld: number; visitorKnown: boolean } {
+    this.prune(now)
+    let visitorHeld = 0
+    let addressHeld = 0
+    for (const entry of this.entries.values()) {
+      if (visitor && entry.visitor === visitor) visitorHeld += 1
+      if (address && entry.address === address) addressHeld += 1
+    }
+    const cap = visitor && visitorHeld >= this.perVisitor ? 'visitor' : address && addressHeld >= this.perAddress ? 'address' : 'none'
+    return { cap, visitorHeld, addressHeld, visitorKnown: Boolean(visitor) }
+  }
+
   /** The seat was taken, or its create refused: the entry ends. Unknown ids are ignored. */
   release(id: unknown): void {
     if (typeof id === 'string') this.entries.delete(id)

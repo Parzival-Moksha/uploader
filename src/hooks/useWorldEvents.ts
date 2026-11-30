@@ -15,6 +15,16 @@ import { getLiveObjectTransform } from '@/lib/live-object-transforms'
 import { resolveAgentAvatarUrl } from '@/lib/agent-avatar-catalog'
 
 const RECONNECT_DELAY_MS = 3000
+
+/**
+ * How long to wait before opening the stream again. A stream that opened and then dropped comes back after
+ * RECONNECT_DELAY_MS. One that never opened was refused (the deployed Oasis's doorman answers 429 'Too many open tabs',
+ * which EventSource does not expose) or the server is away: wait 15-20 s, spread, so a refused page stops knocking and a
+ * hall's retries don't feed the refusal counts (the Innkeeper, 30 Nov: 448 refusals in Hacker's 500 run).
+ */
+export function worldEventsRetryDelay(opened: boolean, random = Math.random): number {
+  return opened ? RECONNECT_DELAY_MS : 15_000 + Math.floor(random() * 5_000)
+}
 const REMOTE_RELOAD_POLL_MS = 60
 const REMOTE_CONJURE_DISTANCE_M = 1.8
 const DEFAULT_AVATAR_MOVE_SPEED = 3
@@ -1092,6 +1102,8 @@ export function useWorldEvents() {
 
       const es = new EventSource('/api/world-events')
       esRef.current = es
+      let opened = false
+      es.onopen = () => { opened = true }
 
       es.onmessage = (event) => {
         try {
@@ -1132,7 +1144,7 @@ export function useWorldEvents() {
       es.onerror = () => {
         es.close()
         esRef.current = null
-        reconnectTimerRef.current = setTimeout(connect, RECONNECT_DELAY_MS)
+        reconnectTimerRef.current = setTimeout(connect, worldEventsRetryDelay(opened))
       }
     }
 

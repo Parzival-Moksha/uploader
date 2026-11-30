@@ -1,8 +1,9 @@
 'use client'
 
+import { getFirstQuests, subscribeFirstQuests } from '@/lib/first-quests/state'
 import { matchesControl } from '@/lib/controls/keybindings'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { DEFAULT_XP_AWARDS } from '@/lib/xp'
 import {
   QUEST_ZERO_ID,
@@ -77,6 +78,7 @@ export function QuestProgressTracker({ activeWorldId }: { activeWorldId: string 
   const [burst, setBurst] = useState<ToastState | null>(null)
   const [questLogOpen, setQuestLogOpen] = useState(false)
   const enteredQuestZeroRef = useRef(false)
+  const firstQuests = useSyncExternalStore(subscribeFirstQuests, getFirstQuests, getFirstQuests)
 
   const showToast = useCallback((title: string, message: string, tone: ToastState['tone'] = 'quest', flash = false) => {
     const next = { id: Date.now(), title, message, tone }
@@ -185,6 +187,9 @@ export function QuestProgressTracker({ activeWorldId }: { activeWorldId: string 
     : completed.has('answer-fire-guardian')
       ? 'Trial active'
       : 'Locked'
+
+  // The first quests use this corner while they run (components/forge/first-quests/QuestTracker.tsx).
+  if (firstQuests.active) return null
 
   return (
     <>

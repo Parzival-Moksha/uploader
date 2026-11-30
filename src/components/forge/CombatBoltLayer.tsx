@@ -30,6 +30,7 @@ import { preloadSpellSoundManifest, spellSoundFor } from '@/lib/spell-sounds'
 import { useOasisStore } from '@/store/oasisStore'
 import { getPvpEnabled, onHitAward, onRemoteBolt, sendPvpCast, sendPvpReportHit, type PvpHitAwardEvent, type PvpRemoteBolt } from '@/lib/pvp-bridge'
 import { VILLAGE_TARGET_PREFIX, damageVillageAgent } from '@/lib/village/village-combat'
+import { hitFirstMinuteDummy, isFirstMinuteTarget } from '@/lib/first-minute'
 import type { OasisSettings } from '@/components/scene-lib/types'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 
@@ -278,6 +279,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   }, [])
 
   const reportHit = useCallback((boltId: string, targetId: string, position: Vec3, local: boolean) => {
+    if (isFirstMinuteTarget(targetId)) { if (local) hitFirstMinuteDummy(); return }
     if (targetId.startsWith(VILLAGE_TARGET_PREFIX)) {
       // A village agent: cosmetic HP only, nothing reaches its Claude Code process.
       damageVillageAgent(targetId.slice(VILLAGE_TARGET_PREFIX.length), undefined, undefined, position)

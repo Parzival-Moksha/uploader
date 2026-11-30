@@ -6,6 +6,7 @@
 // Everyone reads from here. Nobody checks document.pointerLockElement directly.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { matchesControl } from '@/lib/controls/keybindings'
 import { create } from 'zustand'
 import { LOCK_ANSWER_MS, installDragLook, isDragLookOn, lockFailureCounts, noteLockFailed, noteLockGranted } from './drag-look'
 import { useEffect } from 'react'
@@ -580,7 +581,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
         document.exitPointerLock()
       }
       // Space: note the press; any other key during it makes it a chord (Space + W walks slowly), not a tap.
-      if (e.code === 'Space') {
+      if (matchesControl(e.code, 'walk-slow')) {
         if (!e.repeat) { spaceDownAt = getMouseLookNow(); spaceChord = false }
       } else if (spaceDownAt > -Infinity) {
         spaceChord = true
@@ -590,7 +591,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     // A tap of Space turns mouse-look on or off (clicking is for selecting; the owner, 24 Nov). Holding Space still
     // walks slowly. Not in a text field or on a focused button, and only where the camera can be mouse-steered.
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return
+      if (!matchesControl(e.code, 'walk-slow')) return
       const held = getMouseLookNow() - spaceDownAt
       const chord = spaceChord
       spaceDownAt = -Infinity

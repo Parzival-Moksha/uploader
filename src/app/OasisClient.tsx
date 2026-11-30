@@ -19,6 +19,8 @@ import {
   type ClientOasisMode,
 } from '@/lib/oasis-mode-client'
 import { IntroOverlay } from '@/components/forge/splash/IntroOverlay'
+import { firstMinuteEnabled } from '@/lib/first-minute'
+import { noteFirstQuestsParam } from '@/lib/first-quests/state'
 
 const Scene = dynamic(() => import('@/components/Scene'), {
   ssr: false,
@@ -74,6 +76,10 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
     // Strip stale URL params, but keep the explicit mobile test override alive.
     if (window.location.search) {
       const params = new URLSearchParams(window.location.search)
+      // ?first-minute=1 (the demo's first-minute prototype): read now, before the address is cleaned; kept for the tab.
+      firstMinuteEnabled(window.location.search)
+      // ?quests=1 plays the first quests again, ?quests=0 turns them off (src/lib/first-quests/state.ts).
+      noteFirstQuestsParam(window.location.search)
       const mobileOverride = params.get('mobile')
       if (mobileOverride === '1' || mobileOverride === '0') {
         window.localStorage.setItem('oasis-mobile-override', mobileOverride)

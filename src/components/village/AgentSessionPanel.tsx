@@ -37,7 +37,6 @@ import { ChromeToggle } from './ChromeToggle'
 import { FollowKitToggle, VoiceKitToggle } from './CompanionToggles'
 import { FollowWorldsToggle } from './FollowWorldsToggle'
 import { AgentSettingsSections } from './AgentSettingsMenu'
-import { AcademyTrainToggle } from './VillageAcademyTrainee'
 import { usePanelLook } from './PanelLook'
 import { dismissVillageAgent } from './village-leave'
 import { AgentWhereBar } from './AgentWhereBar'
@@ -388,14 +387,12 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
           <AccountSelect agent={agent} />
           <EyesToggle agent={agent} />
           <ChromeToggle agent={agent} />
-          <AcademyTrainToggle agent={agent} />
           </div>
           <VoiceKitToggle agent={agent} />
         </>
       ) : (
         <>
           <FollowPair agent={agent} />
-          <div className="flex flex-wrap items-center gap-2"><AcademyTrainToggle agent={agent} /></div>
         </>
       )}
       <ThreadFontSlider />

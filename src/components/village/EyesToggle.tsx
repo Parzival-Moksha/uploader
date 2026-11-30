@@ -14,9 +14,8 @@ export function EyesToggle({ agent }: { agent: EngineAgentState }) {
   const [busy, setBusy] = useState(false)
   if (!agent.owned) return null
   const on = agent.eyes === true
-  const label = on
-    ? 'Eyes on: each message you send carries a picture of what this agent sees from its desk. Click to turn off.'
-    : 'Eyes off. Click to send a picture of what this agent sees from its desk with each of your messages.'
+  // One plain line under the switch (the owner, 30 Nov: "do they actually work?"; Anorak: say exactly what it does).
+  const label = 'With each message you send, the agent also gets a picture of what its avatar sees.'
   return (
     <KitToggle
       checked={on}

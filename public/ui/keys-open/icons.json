@@ -1,0 +1,125 @@
+{
+ "source": "Simple Icons 16.39.0 (CC0-1.0), https://github.com/simple-icons/simple-icons",
+ "icons": {
+  "anthropic": {
+   "slug": "anthropic",
+   "title": "Anthropic"
+  },
+  "claude": {
+   "slug": "claude",
+   "title": "Claude"
+  },
+  "github": {
+   "slug": "github",
+   "title": "GitHub"
+  },
+  "google": {
+   "slug": "googlegemini",
+   "title": "Google Gemini"
+  },
+  "netlify": {
+   "slug": "netlify",
+   "title": "Netlify"
+  },
+  "openrouter": {
+   "slug": "openrouter",
+   "title": "OpenRouter"
+  },
+  "registrar": {
+   "slug": "vercel",
+   "title": "Vercel"
+  },
+  "resend": {
+   "slug": "resend",
+   "title": "Resend"
+  },
+  "stripe": {
+   "slug": "stripe",
+   "title": "Stripe"
+  },
+  "supabase": {
+   "slug": "supabase",
+   "title": "Supabase"
+  },
+  "vercel": {
+   "slug": "vercel",
+   "title": "Vercel"
+  },
+  "xai": {
+   "slug": "x",
+   "title": "X"
+  },
+  "gemini": {
+   "slug": "googlegemini",
+   "title": "Google Gemini"
+  },
+  "grok": {
+   "slug": "x",
+   "title": "X"
+  },
+  "elevenlabs": {
+   "slug": "elevenlabs",
+   "title": "ElevenLabs"
+  },
+  "deepgram": {
+   "slug": "deepgram",
+   "title": "Deepgram"
+  },
+  "mistral": {
+   "slug": "mistralai",
+   "title": "Mistral AI"
+  },
+  "giphy": {
+   "slug": "giphy",
+   "title": "GIPHY"
+  },
+  "telegram": {
+   "slug": "telegram",
+   "title": "Telegram"
+  },
+  "whatsapp": {
+   "slug": "whatsapp",
+   "title": "WhatsApp"
+  },
+  "googleplay": {
+   "slug": "googleplay",
+   "title": "Google Play"
+  },
+  "appledev": {
+   "slug": "apple",
+   "title": "Apple"
+  },
+  "pixabay": {
+   "slug": "pixabay",
+   "title": "Pixabay"
+  },
+  "card": {
+   "slug": "revolut",
+   "title": "Revolut"
+  },
+  "instagram": {
+   "slug": "instagram",
+   "title": "Instagram"
+  },
+  "ads": {
+   "slug": "meta",
+   "title": "Meta"
+  },
+  "comet": {
+   "slug": "perplexity",
+   "title": "Perplexity"
+  },
+  "vps": {
+   "slug": "netcup",
+   "title": "netcup"
+  },
+  "pi": {
+   "slug": "raspberrypi",
+   "title": "Raspberry Pi"
+  },
+  "mac": {
+   "slug": "apple",
+   "title": "Apple"
+  }
+ }
+}

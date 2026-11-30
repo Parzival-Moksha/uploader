@@ -10,7 +10,7 @@
 // around the board; the skills themselves are never DOM or React.
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import { academyLaneColor, nodeLook, type AcademyKeyKind } from '../../lib/village/village-academy'
+import { academyAgentsIn, academyLaneColor, inAgentPath, nodeLook, type AcademyKeyKind } from '../../lib/village/village-academy'
 import { academyLaneLook, layoutAcademyMap } from '../../lib/village/academy-map'
 import { AcademyMapEngine, type MapNodeSpec } from './academy-map-engine'
 import { getKeychainState, keyStates, subscribeKeychain, watchKeychainFromMap } from './keychain-store'
@@ -20,6 +20,7 @@ import {
   mapSetId,
   mapTrainee,
   openAcademyReader,
+  setAcademyAgent,
   setAcademyMapSet,
   subscribeAcademy,
   useAcademyEnabled,
@@ -27,7 +28,7 @@ import {
 import { closeCharacter, getCharacterState, openCharacter, setCharacterTab, subscribeCharacter } from './character-store'
 import { showNotice } from '../forge/GlobalNotice'
 import { AcademyNextStep, AcademyTraineeSelect } from './AcademyGuide'
-import { VILLAGE_FONT_BODY, VILLAGE_TYPE_CLASS } from './village-status'
+import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS } from './village-status'
 
 const BUTTON = 'rounded-md border border-white/15 bg-white/5 px-2 py-1 text-[11px] font-bold text-white/85 transition hover:bg-white/15'
 
@@ -54,7 +55,10 @@ export function AcademyMapButton() {
 export function SkillMapBoard() {
   const content = useSyncExternalStore(subscribeAcademy, () => mapContent(), () => null)
   const trainee = useSyncExternalStore(subscribeAcademy, () => mapTrainee(), () => null)
-  const { sets, trainees, reader, readerMap } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
+  const { sets, trainees, reader, readerMap, agent } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
+  // "What agent do you want to build?": the agents this set has; the picked one's skills light up.
+  const agents = useMemo(() => (content ? academyAgentsIn(content.skills) : []), [content])
+  const lane = agents.some(item => item.lane === agent) ? agent : agents[0]?.lane ?? null
   const setId = useSyncExternalStore(subscribeAcademy, () => mapSetId(), () => null)
   const frame = useRef<HTMLDivElement>(null)
   const engine = useRef<AcademyMapEngine | null>(null)
@@ -104,7 +108,7 @@ export function SkillMapBoard() {
 
   // The board's shape depends on the skills alone; looks on the trainee's progress.
   const layout = useMemo(() => (content ? layoutAcademyMap(content.skills, content.lanes) : null), [content])
-  const looksKey = content ? content.skills.map(skill => nodeLook(trainee, skill)).join(',') : ''
+  const looksKey = content ? `${lane}:${content.skills.map(skill => nodeLook(trainee, skill)).join(',')}` : ''
   useEffect(() => {
     if (!engine.current || !content || !layout) return
     const kinds = new Map(content.keys.map(key => [key.id, key.kind]))
@@ -125,6 +129,7 @@ export function SkillMapBoard() {
         perk: Boolean(skill.perk),
         flag: Boolean(skill.flag),
         look: nodeLook(trainee, skill),
+        dim: !inAgentPath(skill, lane),
       }
     })
     engine.current.setBoard(layout, specs, `${setId}:${trainee?.key || ''}`)
@@ -167,7 +172,7 @@ export function SkillMapBoard() {
             </div>
           )}
           <label className="flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[11.5px]">
-            <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/50">trainee</span>
+            <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/50">your agent</span>
             <AcademyTraineeSelect
               data="map"
               trainee={trainee}
@@ -184,6 +189,39 @@ export function SkillMapBoard() {
           )}
         </div>
         {content && <AcademyNextStep trainee={trainee} skills={content.skills} fromMap />}
+        {content && agents.length > 0 && (
+          <div data-academy-agents className="pointer-events-auto mt-1 w-[290px] rounded-xl border-2 bg-slate-950/85 p-3 shadow-[0_14px_40px_rgba(0,0,0,0.5)]" style={{ borderColor: `${academyLaneColor(lane || 'core')}aa` }}>
+            <div className="mb-2 text-[19px] leading-tight text-amber-100" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>What agent do you want to build?</div>
+            <div className="flex flex-col gap-1.5">
+              {agents.map(item => {
+                const color = academyLaneColor(item.lane)
+                const on = item.lane === lane
+                const done = trainee ? content.skills.filter(skill => skill.lane === item.lane && trainee.skills[skill.id]?.state === 'verified').length : 0
+                return (
+                  <button
+                    key={item.lane}
+                    type="button"
+                    data-academy-agent={item.lane}
+                    aria-pressed={on}
+                    onClick={() => {
+                      setAcademyAgent(item.lane)
+                      // First quests: "open the Academy and pick the agent you want to build".
+                      window.dispatchEvent(new CustomEvent('oasis:quest-signal', { detail: { quest: 'pick-agent' } }))
+                    }}
+                    className="rounded-lg border-2 px-3 py-2 text-left transition hover:brightness-125"
+                    style={{ borderColor: on ? color : `${color}44`, background: on ? `${color}26` : 'rgba(255,255,255,0.03)', boxShadow: on ? `0 0 18px ${color}66, inset 0 0 12px ${color}33` : 'none' }}
+                  >
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[17px] font-bold" style={{ color: on ? '#fff' : color, fontFamily: VILLAGE_FONT_DISPLAY }}>{item.name}</span>
+                      <span className="text-[11px] text-white/55">{done} of {item.count}</span>
+                    </div>
+                    <div className="text-[11.5px] leading-snug text-white/70">{item.what}</div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
         </div>
         <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-white/10 bg-slate-950/70 px-2 py-2">
           <button type="button" data-academy-map-keychain className={BUTTON} onClick={() => setCharacterTab('keys')} title="Which keys you hold: a key you hold lights its gem here">Keys</button>

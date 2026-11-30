@@ -99,7 +99,7 @@ export function VillageMissionReader() {
     <>
       {near && !open && !nearMini && (
         <PromptBanner accent={MISSION_COLUMN_COLOR[near.column]} title={near.title}>
-          <KeyPrompt k="E" label="Open in Mindcraft" accent="#38bdf8" primary />
+          <KeyPrompt control="use" label="Open in Mindcraft" accent="#38bdf8" primary />
         </PromptBanner>
       )}
       {open && reader && <MissionSheet mission={open} mode={reader.mode} />}

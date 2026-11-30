@@ -1,7 +1,10 @@
 'use client'
 
+import { keyShort, matchesControl } from '@/lib/controls/keybindings'
+import { useControlCodes } from '@/lib/controls/use-keybindings'
+
 // ░▒▓ VILLAGE COMPOSER — the text box under an open agent, in the side panel or on its screen (F) ▓▒░
-// Talking comes first: the box never grabs the keyboard when it opens, so T starts and stops the mic,
+// Talking comes first: the box never grabs the keyboard when it opens, so the talk key (V, or T) starts and stops the mic,
 // Enter sends and F / N / Esc keep working. Click the box to type. Typing never reaches the world:
 // keydown stops here, keyup still bubbles so no movement key can get stuck (the WASD-stuck bug class).
 // The mic dictates live: your words appear while you talk (ElevenLabs or Moonshine through the agent engine).
@@ -82,6 +85,8 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   /** Height of what holds the box (side panel, screen): the box takes at most half of it. */
   containerHeight?: number
 }) {
+  const boundKeys = useControlCodes()
+  const [kT, kE, kF, kN] = (['talk', 'use', 'focus', 'next-agent'] as const).map(id => keyShort(boundKeys[id]))
   const status = useOasisStore(s => s.agentEngine.agents[agentId]?.status || 'idle')
   const pendingUser = useOasisStore(s => s.agentEngine.agents[agentId]?.pendingUser || 0)
   // A desktop-app session reached through the Oasis plugin: the app owns interrupt and priorities.
@@ -129,7 +134,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
     toggleDictation(agentId)
   }, [agentId])
 
-  // T / Ctrl+Space from anywhere in the village toggle this box's mic; Esc stops it first.
+  // The talk key (V, or T) / Ctrl+Space from anywhere in the village toggle this box's mic; Esc stops it first.
   useEffect(() => subscribeVillageVoiceToggle(toggleVoice), [toggleVoice])
   useEffect(() => subscribeVillageVoiceStop(() => {
     if (!listeningRef.current) return false
@@ -137,7 +142,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
     return true
   }), [])
 
-  // T next to the agent opened this window: the mic starts right away.
+  // The talk key next to the agent opened this window: the mic starts right away.
   useEffect(() => {
     if (takeVillageVoiceRequest(agentId)) toggleVoice()
   }, [agentId, toggleVoice])
@@ -229,8 +234,8 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
     if (event.ctrlKey && event.code === 'Space') return
     // Never let typing reach KeyboardControls / world shortcuts. keyup is left alone on purpose.
     event.stopPropagation()
-    // While dictating, T stops the mic even inside the box (nobody types while talking).
-    if (voice.listening && event.code === 'KeyT' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    // While dictating, the talk key (V, or T) stops the mic even inside the box (nobody types while talking).
+    if (voice.listening && matchesControl(event.code, 'talk') && !event.ctrlKey && !event.altKey && !event.metaKey) {
       event.preventDefault()
       voiceStopRef.current()
       return
@@ -288,7 +293,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
             setText(event.target.value)
           }}
           onKeyDown={onKeyDown}
-          placeholder={working ? 'Talk to it while it works: folds into the running turn… (T talks, click to type)' : 'Press T and talk, or click here to type…'}
+          placeholder={working ? `Talk to it while it works: folds into the running turn… (${kT} talks, click to type)` : `Press ${kT} and talk, or click here to type…`}
           style={{ minHeight }}
           className={`block w-full resize-none overflow-y-auto rounded-lg border bg-black/45 px-2.5 py-2 pr-11 leading-snug text-slate-50 [scrollbar-width:thin] placeholder:text-white/45 focus:outline-none ${large ? 'text-[15px]' : 'text-[13.5px]'} ${voice.listening ? 'border-rose-300/60' : 'border-white/20 focus:border-emerald-300/50'}`}
         />
@@ -359,8 +364,8 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
       </div>
       <div className="text-[9.5px] uppercase tracking-[0.12em] text-white/55 max-[700px]:hidden">
         {large
-          ? 'T talk, T again to stop · Enter send · click the box to type · E side panel · F or Esc close · N next agent'
-          : 'T talk, T again to stop · Enter send · click the box to type · F full screen · E or Esc close · N next agent'}
+          ? `${kT} talk, ${kT} again to stop · Enter send · click the box to type · ${kE} side panel · ${kF} or Esc close · ${kN} next agent`
+          : `${kT} talk, ${kT} again to stop · Enter send · click the box to type · ${kF} full screen · ${kE} or Esc close · ${kN} next agent`}
       </div>
     </div>
   )

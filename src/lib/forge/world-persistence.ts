@@ -423,15 +423,43 @@ export async function updateWorldWithRetry(
 // ═══════════════════════════════════════════════════════════════════════════════
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
-let pendingSaveState: Omit<WorldState, 'version' | 'savedAt'> | null = null
-let pendingSaveOptions: (SaveWorldOptions & {
+type DebouncedSaveOptions = SaveWorldOptions & {
   onResult?: (result: SaveWorldResponse | null) => void
-}) | null = null
+  /** The loaded time, read when the save is sent (after the save before it has answered), not when the change was made. */
+  getClientLoadedAt?: () => string | null | undefined
+}
+let pendingSaveState: Omit<WorldState, 'version' | 'savedAt'> | null = null
+let pendingSaveOptions: DebouncedSaveOptions | null = null
+
+// ░▒▓ One save at a time ▓▒░ (Debugger's save probe, 29 Nov). A change made while the last save was on its way carried
+// the loaded time from before that save (read when the change was made): the server refused it as a conflict and the
+// change was lost (E pause / play / pause on a video: the third save refused, the video back to playing after a
+// reload). Now a save waits for the one on its way, then reads its loaded time (getClientLoadedAt), which that save's
+// answer has just moved on. A world switch (cancelPendingSave) drops a save still waiting.
+let saveInFlight: Promise<void> | null = null
+let saveGeneration = 0
+
+function sendInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string | undefined, options: DebouncedSaveOptions | null): Promise<SaveWorldResponse | null> {
+  const generation = saveGeneration
+  const send = async (): Promise<SaveWorldResponse | null> => {
+    if (generation !== saveGeneration) return null
+    const clientLoadedAt = options?.getClientLoadedAt ? options.getClientLoadedAt() : options?.clientLoadedAt
+    const result = await saveWorld(state, worldId, clientLoadedAt ? { clientLoadedAt } : {})
+    options?.onResult?.(result)
+    return result
+  }
+  // Nothing on its way: out now (the same tick, as before). Else behind it, whatever it answered.
+  const run = saveInFlight ? saveInFlight.then(send) : send()
+  const tracked: Promise<void> = run.then(() => undefined, () => undefined)
+  saveInFlight = tracked
+  void tracked.then(() => { if (saveInFlight === tracked) saveInFlight = null })
+  return run
+}
 
 export function debouncedSaveWorld(
   state: Omit<WorldState, 'version' | 'savedAt'>,
   delayMs = 1000,
-  options: SaveWorldOptions & { onResult?: (result: SaveWorldResponse | null) => void } = {},
+  options: DebouncedSaveOptions = {},
 ): void {
   if (saveTimer) clearTimeout(saveTimer)
   pendingSaveState = state
@@ -442,10 +470,8 @@ export function debouncedSaveWorld(
     pendingSaveState = null
     pendingSaveOptions = null
     saveTimer = null
-    if (stateToSave) {
-      void saveWorld(stateToSave, undefined, optionsToUse || undefined)
-        .then(result => optionsToUse?.onResult?.(result))
-    }
+    // The world it belongs to is the one active now (a later switch must not send it to the next world).
+    if (stateToSave) void sendInOrder(stateToSave, getActiveWorldId(), optionsToUse)
   }, delayMs)
 }
 
@@ -459,13 +485,12 @@ export async function flushPendingSaveWorld(worldId?: string): Promise<SaveWorld
   const optionsToUse = pendingSaveOptions
   pendingSaveState = null
   pendingSaveOptions = null
-  const result = await saveWorld(stateToSave, worldId, optionsToUse || undefined)
-  optionsToUse?.onResult?.(result)
-  return result
+  return sendInOrder(stateToSave, worldId ?? getActiveWorldId(), optionsToUse)
 }
 
 /** ░▒▓ Cancel any pending debounced save — MUST be called before world switch ▓▒░
- * Prevents stale saves from overwriting the new world's state (especially lights). */
+ * Prevents stale saves from overwriting the new world's state (especially lights). A save waiting behind the one on
+ * its way is dropped too; the next world's saves do not wait for the old world's. */
 export function cancelPendingSave(): void {
   if (saveTimer) {
     clearTimeout(saveTimer)
@@ -473,6 +498,8 @@ export function cancelPendingSave(): void {
   }
   pendingSaveState = null
   pendingSaveOptions = null
+  saveGeneration += 1
+  saveInFlight = null
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

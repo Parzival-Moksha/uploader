@@ -2,7 +2,7 @@
 
 // ░▒▓ GAME KEYCAP — a chunky physical key for on-screen key prompts (hints, "T talk", "E summon") ▓▒░
 
-import type { CSSProperties, ReactNode } from 'react'
+import { useInsertionEffect, type CSSProperties, type ReactNode } from 'react'
 
 import { GAME_MENU_FONT } from './GameMenuButton'
 
@@ -14,6 +14,17 @@ const SIZES: Record<KeycapSize, { h: number; min: number; font: number; pad: num
   sm: { h: 19, min: 21, font: 10, pad: 5, depth: 3 },
   md: { h: 25, min: 27, font: 12.5, pad: 7, depth: 4 },
   lg: { h: 31, min: 33, font: 15, pad: 9, depth: 4 },
+}
+
+const PULSE_CSS = '@keyframes oasisKeycapPulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.3) drop-shadow(0 0 6px var(--keycap-glow))}}.oasis-keycap-pulse{animation:oasisKeycapPulse 1.6s ease-in-out infinite}'
+
+/** The pulse's keyframes, once in <head> (they used to ride inside each keycap, so a bar's text carried CSS; Debugger). */
+function ensurePulseStyle(): void {
+  if (typeof document === 'undefined' || document.getElementById('oasis-keycap-pulse')) return
+  const tag = document.createElement('style')
+  tag.id = 'oasis-keycap-pulse'
+  tag.textContent = PULSE_CSS
+  document.head.appendChild(tag)
 }
 
 export function GameKeycap({ children, size = 'sm', accent = '#fbbf24', dim = false, pulse = false, style }: {
@@ -28,6 +39,8 @@ export function GameKeycap({ children, size = 'sm', accent = '#fbbf24', dim = fa
   style?: CSSProperties
 }) {
   const s = SIZES[size]
+  const pulsing = pulse && !dim
+  useInsertionEffect(() => { if (pulsing) ensurePulseStyle() }, [pulsing])
   return (
     <span
       className={`inline-flex shrink-0 select-none items-center justify-center uppercase leading-none ${pulse && !dim ? 'oasis-keycap-pulse' : ''}`}
@@ -54,9 +67,6 @@ export function GameKeycap({ children, size = 'sm', accent = '#fbbf24', dim = fa
       }}
     >
       {children}
-      {pulse && !dim && (
-        <style>{'@keyframes oasisKeycapPulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.3) drop-shadow(0 0 6px var(--keycap-glow))}}.oasis-keycap-pulse{animation:oasisKeycapPulse 1.6s ease-in-out infinite}'}</style>
-      )}
     </span>
   )
 }

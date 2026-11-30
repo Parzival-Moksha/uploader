@@ -1,5 +1,7 @@
 'use client'
 
+import { matchesControl } from '@/lib/controls/keybindings'
+
 // ░▒▓ AWAY MODE — stops drawing the 3D world while the owner is away (src/lib/away-mode.ts) ▓▒░
 // AwayModeDriver lives inside the Canvas: it watches input and visibility and switches R3F's
 // render loop off ('never') while resting and back on ('always') on any input. The loop is
@@ -59,7 +61,7 @@ export function AwayModeDriver() {
   useEffect(() => {
     const onInput = (event: Event) => {
       // F8 rests; every other key wakes.
-      if (event.type === 'keydown' && (event as KeyboardEvent).code === 'F8') {
+      if (event.type === 'keydown' && matchesControl((event as KeyboardEvent).code, 'rest')) {
         event.preventDefault()
         setAwayState(tracker.restNow(performance.now()))
         return

@@ -1506,6 +1506,7 @@ function HermesLocalPanel({
   const assignHermesAvatar = useOasisStore(state => state.assignHermesAvatar)
   const setAgentAvatarAudio = useOasisStore(state => state.setAgentAvatarAudio)
   const voiceInput = useAgentVoiceInput({
+    keepAs: 'the Hermes panel', // the kept voice-typing file says where it was said (Debugger, 29 Nov)
     enabled: isOpen,
     transcribeEndpoint: '/api/voice/transcribe',
     onTranscript: transcript => {

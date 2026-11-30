@@ -26,6 +26,7 @@ export const VILLAGE_ACADEMY_LAYER = 'village-academy'
 export const VILLAGE_ACADEMY_MAP_LAYER = 'village-academy-map'
 const SELECTED_KEY = 'oasis-academy-trainee'
 const MAP_SET_KEY = 'oasis-academy-map-set'
+const AGENT_KEY = 'oasis-academy-agent'
 
 export interface AcademyStoreState {
   /** Skills, keys, levels: the same object until the content itself changes. */
@@ -50,6 +51,8 @@ export interface AcademyStoreState {
   mapTrainees: AcademyTraineeView[]
   /** The open sheet was opened from the map: it reads the map's set. */
   readerMap: boolean
+  /** The agent you want to build (a lane: tyler, creator...): its skills light up on the map. Tyler by default. */
+  agent: string
 }
 
 function stored(key: string): string | null {
@@ -63,6 +66,7 @@ function stored(key: string): string | null {
 let state: AcademyStoreState = {
   content: null, trainees: [], selected: stored(SELECTED_KEY), nearby: null, reader: null, devOff: false,
   sets: [], mapOpen: false, mapSet: stored(MAP_SET_KEY), mapContent: null, mapTrainees: [], readerMap: false,
+  agent: stored(AGENT_KEY) || 'tyler',
 }
 const listeners = new Set<() => void>()
 
@@ -126,6 +130,13 @@ export function readerTrainee(current: AcademyStoreState = state): AcademyTraine
 
 export function traineeByKey(key: string | null | undefined, current: AcademyStoreState = state): AcademyTraineeView | null {
   return key ? current.trainees.find(trainee => trainee.key === key) || null : null
+}
+
+/** "What agent do you want to build?": its lane lights up on the map; remembered in this browser. */
+export function setAcademyAgent(lane: string): void {
+  if (lane === state.agent) return
+  try { window.localStorage.setItem(AGENT_KEY, lane) } catch { /* storage off */ }
+  set({ agent: lane })
 }
 
 export function selectAcademyTrainee(key: string | null): void {

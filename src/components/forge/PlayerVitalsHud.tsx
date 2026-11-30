@@ -2,7 +2,7 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { PlayerComputedStats } from '@/lib/player-progression'
-import { BASE_PASSIVE_MANA_PER_SECOND, PLAYER_BASE_STATS, passiveManaIntervalMs } from '@/lib/player-progression'
+import { BASE_PASSIVE_MANA_PER_SECOND, MANA_REGEN_BASE_INTERVAL_MS_EXPORT, PLAYER_BASE_STATS, passiveManaIntervalMs } from '@/lib/player-progression'
 import { useInputManager } from '@/lib/input-manager'
 import { useAudioManager } from '@/lib/audio-manager'
 import { setPlayerManaRecharging } from '@/lib/player-avatar-runtime'
@@ -196,9 +196,8 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
     }
     const now = performance.now()
     const elapsedMs = now - lastRechargeAtRef.current
-    // Keep in sync with server-side computeManaRechargeTicks: base interval
-    // 100ms = 10 mana/sec at multiplier 1. Focus skill scales above that.
-    const tickIntervalMs = 100 / Math.max(0.1, current.manaRegenMultiplier)
+    // The server's tick (computeManaRechargeTicks): 50 ms = 20 mana a second at multiplier 1; Focus scales it.
+    const tickIntervalMs = MANA_REGEN_BASE_INTERVAL_MS_EXPORT / Math.max(0.1, current.manaRegenMultiplier)
     if (elapsedMs < tickIntervalMs) return
 
     try {

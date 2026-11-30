@@ -43,8 +43,7 @@ export async function POST(request: NextRequest) {
     const trustedElapsedMs = Math.min(elapsedMs, serverElapsedMs)
     const rechargeTicks = computeManaRechargeTicks(trustedElapsedMs, progression.stats.manaRegenMultiplier)
     const nextMana = Math.min(progression.maxMana, progression.mana + rechargeTicks)
-    // Keep in sync with computeManaRechargeTicks's tick math — base is 100ms
-    // for the 10/sec testing-friendly default, multiplier scales above.
+    // computeManaRechargeTicks's tick: 50 ms at multiplier 1 (20 mana a second), Focus scales it.
     const tickIntervalMs = MANA_REGEN_BASE_INTERVAL_MS_EXPORT / Math.max(0.1, Math.min(10, progression.stats.manaRegenMultiplier))
 
     if (rechargeTicks <= 0 || nextMana === progression.mana) {

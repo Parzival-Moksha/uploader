@@ -160,11 +160,49 @@ async function preset(name, findPaths, install) {
 let cache = null;
 let cachedAt = 0;
 let pending = null;
-/** The answer for the circle. Cached 30 s; `fresh` reads again. */
+/** The answer for the circle. Cached 30 s; `fresh` reads again. Codex's adapter part is always read live (liveAdapter). */
 export function runtimesView({ fresh = false } = {}) {
   // The last answer at once, read again behind it when it is older than 30 s (a read takes seconds: the circle must not wait).
-  if (!fresh && cache) { if (Date.now() - cachedAt >= 30000 && !pending) read(); return Promise.resolve(cache); }
-  return pending || read();
+  if (!fresh && cache) { if (Date.now() - cachedAt >= 30000 && !pending) read(); return Promise.resolve(withLiveAdapter(cache)); }
+  return (pending || read()).then(withLiveAdapter);
+}
+
+// The first Codex summon downloads the adapter once (about 540 MB): how far it is (Summoner, 30 Nov, for the tile, the
+// villager and the first-quests hint). npm streams each package into the folder as it downloads, so the folder's size
+// is the progress; measured at most every 2 s while installing. A failed setup keeps its error until the next try.
+export const CODEX_ACP_EXPECTED = 540e6;
+let setupError = null;
+let sizeMemo = { at: 0, bytes: 0 };
+function dirBytes(dir) {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const d = stack.pop();
+    let entries = [];
+    try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) stack.push(f);
+      else if (e.isFile()) { try { total += fs.statSync(f).size; } catch { /* gone */ } }
+    }
+  }
+  return total;
+}
+export function liveAdapter() {
+  const found = Boolean(process.env.OASIS_CODEX_BIN) || exists(CODEX_ACP_MAIN);
+  const installing = setups.has('codex');
+  if (installing && Date.now() - sizeMemo.at > 2000) sizeMemo = { at: Date.now(), bytes: dirBytes(CODEX_ACP_DIR) };
+  return {
+    found, version: found ? adapterVersion() : null, installing,
+    bytes: installing ? Math.min(sizeMemo.bytes, CODEX_ACP_EXPECTED * 1.2) : found ? null : 0,
+    expected: CODEX_ACP_EXPECTED,
+    error: installing ? null : setupError,
+  };
+}
+function withLiveAdapter(view) {
+  if (!view?.codex || view.codex.error) return view;
+  const adapter = liveAdapter();
+  return { ...view, codex: { ...view.codex, adapter, ready: Boolean(view.codex.loggedIn && adapter.found), setup: adapter.found ? null : view.codex.setup || 'The Oasis downloads its Codex adapter once (about 540 MB) at the first summon.' } };
 }
 function read() {
   if (pending) return pending;
@@ -184,7 +222,7 @@ function read() {
 /** The last answer, without waiting (for /health); starts a read when there is none or it is old. */
 export function runtimesCached() {
   if (!cache || Date.now() - cachedAt > 30000) runtimesView().catch(() => {});
-  return cache;
+  return cache ? withLiveAdapter(cache) : cache;
 }
 
 const setups = new Map();
@@ -196,6 +234,8 @@ export function setupRuntime(runtime, log = () => {}) {
   if (runtime !== 'codex') return Promise.resolve({ ok: false, error: `${runtime} has nothing to set up here: install it with its own installer` });
   if (exists(CODEX_ACP_MAIN)) return Promise.resolve({ ok: true, data: { path: CODEX_ACP_MAIN, already: true } });
   if (setups.has(runtime)) return setups.get(runtime);
+  setupError = null;
+  sizeMemo = { at: 0, bytes: 0 };
   const p = new Promise((resolve) => {
     fs.mkdirSync(CODEX_ACP_DIR, { recursive: true });
     const npm = WIN ? 'npm.cmd' : 'npm';
@@ -213,7 +253,12 @@ export function setupRuntime(runtime, log = () => {}) {
       setups.delete(runtime);
       cachedAt = 0;
       if (code === 0 && exists(CODEX_ACP_MAIN)) { log(`Codex for the Oasis is set up (${Math.round((Date.now() - t0) / 1000)} s)`); resolve({ ok: true, data: { path: CODEX_ACP_MAIN } }); }
-      else resolve({ ok: false, error: `could not set up Codex for the Oasis (npm exit ${code}): ${err.trim().split('\n').slice(-3).join(' ') || 'no message'}. By hand: npm install --prefix "${CODEX_ACP_DIR}" @agentclientprotocol/codex-acp@${CODEX_ACP_VERSION}` });
+      else {
+        // npm's first error lines say what went wrong (code, network); its last ones are boilerplate (proxy, log file).
+        const why = err.split('\n').map((l) => l.replace(/^npm (error|ERR!)\s*/i, '').trim()).filter((l) => l && !/complete log|behind a proxy|npm help config|^see:/i.test(l)).slice(0, 2).join(' ');
+        setupError = `could not set up Codex for the Oasis (npm exit ${code}): ${why || 'no message'}. By hand: npm install --prefix "${CODEX_ACP_DIR}" @agentclientprotocol/codex-acp@${CODEX_ACP_VERSION}`;
+        resolve({ ok: false, error: setupError });
+      }
     });
   });
   setups.set(runtime, p);

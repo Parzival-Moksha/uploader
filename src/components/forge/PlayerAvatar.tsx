@@ -58,10 +58,13 @@ import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID } from '../../lib/portal-ga
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { useOasisStore } from '../../store/oasisStore'
 import { getCachedJson, loadCachedJson, subscribeCachedJson } from '../../lib/cached-json'
+import { moveSideFor } from '../../lib/forge/move-side'
 import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, armedWeapon, castGestureFor, createHeldGun, measureAvatarHeight, playerHeightScale, setPlayerAvatarHeight } from './combat-stance'
 import { getLocalSessionId } from '../../lib/pvp-bridge'
 import { getVillageCombatVersion, getVillageVitals, isFlinching, subscribeVillageCombat } from '../../lib/village/village-combat'
 import { VillageCorpseDrop } from '../village/VillageCombatHud'
+import { capMaterialTextures, PHONE_OWN_BODY_TEXTURE_MAX } from '../../lib/forge/texture-cap'
+import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -411,10 +414,14 @@ export function PlayerAvatar({
     VRMUtils.rotateVRM0(loadedVrm)
 
     // Material fixes — MToon GI, MeshBasic→Standard swap, shadows
+    // On a phone your own body's textures are drawn at most 1024 px (texture-cap.ts; Perf, 29 Nov).
+    const phone = isProbablyMobileDevice()
+    const cappedTextures = new Set<THREE.Texture>()
     loadedVrm.scene.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         const mesh = child as THREE.Mesh
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+        if (phone) capMaterialTextures(mats, PHONE_OWN_BODY_TEXTURE_MAX, cappedTextures)
         for (const mat of mats) {
           const m = mat as unknown as Record<string, unknown>
           if ('giEqualizationFactor' in m) m.giEqualizationFactor = 0.9
@@ -831,6 +838,15 @@ export function PlayerAvatar({
       }
 
       const wantsToMove = moveDir.lengthSq() > 0.001
+      // Armed, the body keeps facing the aim and its legs go the way it moves (backwards on S, sideways on A and D:
+      // move-side.ts). The owner, 30 Nov, Firebolt in hand: holding S the walk and the aim turned the body opposite
+      // ways every frame and it settled sideways, "walking left... even though it's actually coming towards the
+      // camera". Without the directional clips (not loaded yet) the body turns to where it walks instead; never both.
+      const armedLegs = !!armedWeapon()
+      const legsController = animControllerRef.current
+      if (armedLegs) legsController?.preloadMoveClips()
+      const faceAim = armedLegs && !!legsController?.moveClipsReady()
+      legsController?.setMoveSide(faceAim && wantsToMove ? moveSideFor(Math.atan2(moveDir.x, moveDir.z), Math.atan2(camForward.x, camForward.z)) : null)
       if (wantsToMove && getPlayerSpellCasting()) {
         setPlayerSpellCasting(false)
       }
@@ -840,19 +856,22 @@ export function PlayerAvatar({
         velocityRef.current.lerp(targetVelocity, 1 - Math.exp(-8 * delta))
         isMovingRef.current = true
 
-        // Face movement direction (smooth rotation)
-        const targetAngle = Math.atan2(moveDir.x, moveDir.z)
-        let angleDiff = targetAngle - facingAngle.current
-        while (angleDiff > Math.PI) angleDiff -= Math.PI * 2
-        while (angleDiff < -Math.PI) angleDiff += Math.PI * 2
-        facingAngle.current += angleDiff * Math.min(10 * delta, 1)
+        // Face movement direction (smooth rotation); armed with its directional clips, it faces the aim (below).
+        if (!faceAim) {
+          const targetAngle = Math.atan2(moveDir.x, moveDir.z)
+          let angleDiff = targetAngle - facingAngle.current
+          while (angleDiff > Math.PI) angleDiff -= Math.PI * 2
+          while (angleDiff < -Math.PI) angleDiff += Math.PI * 2
+          facingAngle.current += angleDiff * Math.min(10 * delta, 1)
+        }
       } else {
         velocityRef.current.lerp(_zeroVec.current.set(0, 0, 0), 1 - Math.exp(-8 * delta))
         if (velocityRef.current.lengthSq() < 0.001) velocityRef.current.set(0, 0, 0)
         isMovingRef.current = velocityRef.current.lengthSq() > 0.01
       }
-      // Armed: the body turns to where the camera looks, walking or not (a shooter's stance).
-      if (armedWeapon()) {
+      // Armed: the body turns to where the camera looks (a shooter's stance): standing, or moving with its directional
+      // clips. Moving without them it faces where it walks (above), so the two turns never fight.
+      if (armedLegs && (faceAim || !wantsToMove)) {
         const aimAngle = Math.atan2(camForward.x, camForward.z)
         let aimDiff = aimAngle - facingAngle.current
         while (aimDiff > Math.PI) aimDiff -= Math.PI * 2
@@ -903,10 +922,13 @@ export function PlayerAvatar({
       cameraZoom.current += (cameraZoomTarget.current - cameraZoom.current) * (1 - Math.exp(-TPS_ZOOM_SMOOTHING * delta))
       const zoomFraming = smoothstep01(cameraZoom.current / DEFAULT_TPS_CAMERA_ZOOM)
       const el = cameraElevation.current
-      // Heights follow the avatar's own height; armed, the camera slides over the right shoulder, a little closer,
-      // so the crosshair sits beside the head, not on it (combat-stance.ts). Zoomed all the way in: centred.
+      // Heights follow the avatar's own height; the camera sits over the right shoulder, a little closer, so the
+      // crosshair is beside the head, not on it (combat-stance.ts). Always, armed or not: it used to slide over only
+      // when armed, so the demo's preview (Firebolt in hand on landing) and the commons (nothing armed) framed the
+      // same player two ways (the owner, 30 Nov: "which one is the real one?"; he prefers the shoulder). Zoomed all
+      // the way in: centred.
       const k = playerHeightScale()
-      aimBlendRef.current += ((armedWeapon() ? 1 : 0) - aimBlendRef.current) * (1 - Math.exp(-6 * delta))
+      aimBlendRef.current += (1 - aimBlendRef.current) * (1 - Math.exp(-6 * delta))
       const aim = aimBlendRef.current
       const dist = tpsZoomToDistance(cameraZoom.current) * THREE.MathUtils.lerp(1, 0.82, aim * zoomFraming)
       const heightOffset = THREE.MathUtils.lerp(TPS_CLOSE_CAMERA_HEIGHT_OFFSET, CAMERA_HEIGHT_OFFSET, zoomFraming) * k
@@ -1077,6 +1099,11 @@ export function PlayerAvatar({
       const armedNow = armedWeapon()
       if (armedNow !== lastArmedRef.current) {
         heldGunRef.current?.set(armedNow === 'gun')
+        // The rifle held up in both hands while standing, walking and running (the walk keeps the legs); the shot's
+        // recoil (a custom clip) has its own arms. The owner, 30 Nov: walking, "they don't hold the gun".
+        // The held frame is the shot's first one (ual-pistol-shoot), so holding and firing look alike; the rifle's
+        // own orientation in the hand is combat-stance.ts's MODEL_FIX (measured in this pose, 30 Nov).
+        animControllerRef.current.setUpperHold(armedNow === 'gun' ? 'ual-pistol-shoot' : null, 0.05)
         // Load the cast gesture now: loaded on the first cast it arrived after a short cast had ended, so the
         // first bolt after arming had no gesture.
         if (armedNow) void animControllerRef.current.preloadClip(castGestureFor(useOasisStore.getState().selectedSpellId).clip)

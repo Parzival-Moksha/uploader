@@ -1,5 +1,8 @@
 'use client'
 
+import { matchesControl } from '@/lib/controls/keybindings'
+import { useControlKey } from '@/lib/controls/use-keybindings'
+
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useAudioManager } from '@/lib/audio-manager'
@@ -19,6 +22,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
+  const useKey = useControlKey('use')
   const messages = useWorldChat(state => state.messages)
   const connected = useWorldChat(state => state.connected)
   const open = useWorldChat(state => state.open)
@@ -55,7 +59,7 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
         event.preventDefault()
         setOpen(true)
         window.setTimeout(() => inputRef.current?.focus(), 0)
-      } else if ((event.code === 'KeyE' || event.code === 'KeyT') && !open && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !isTypingTarget(event.target) && useWorldChat.getState().talkTarget) {
+      } else if ((matchesControl(event.code, 'use') || matchesControl(event.code, 'talk')) && !open && !event.repeat && !event.metaKey && !event.ctrlKey && !event.altKey && !isTypingTarget(event.target) && useWorldChat.getState().talkTarget) {
         // Standing next to someone you can talk to (the party Djinn): E or T opens the chat with their name typed.
         event.preventDefault()
         event.stopPropagation()
@@ -131,7 +135,7 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
 
       {talkTarget && !open && (
         <div className="pointer-events-none fixed bottom-24 left-1/2 z-[calc(var(--z-hud)_+_25)] -translate-x-1/2 rounded-lg border border-amber-200/40 bg-black/80 px-4 py-2 font-mono text-[13px] text-amber-50 shadow-[0_0_24px_rgba(245,201,106,0.3)] backdrop-blur-md" data-talk-hint>
-          <span className="mr-2 rounded border border-amber-200/60 px-1.5 py-0.5 text-[11px] font-black">E</span>
+          <span className="mr-2 rounded border border-amber-200/60 px-1.5 py-0.5 text-[11px] font-black">{useKey}</span>
           talk to the {talkTarget.name}
         </div>
       )}

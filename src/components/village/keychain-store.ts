@@ -167,6 +167,8 @@ export function closeKeychain(): void {
 export function setKeychainShown(on: boolean): void {
   if (on === state.open) return
   set({ open: on, loading: on && state.keys.length === 0 })
+  // First quests (Battlemage's chain): 'see what you have' is done when the Keys tab shows.
+  if (on && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:quest-signal', { detail: { quest: 'see-keys' } }))
   if (on) void refreshKeychain()
 }
 

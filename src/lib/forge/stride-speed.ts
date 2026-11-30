@@ -70,15 +70,26 @@ export function strideContacts(vrm: VRM, clip: THREE.AnimationClip): number[] {
 function reading(vrm: VRM, clip: THREE.AnimationClip): StrideReading {
   const known = cache.get(clip)
   if (known) return known
-  const result = measure(vrm, clip)
+  let result = measure(vrm, clip, 'raw')
+  // A body whose own feet can't be read (Cute Moth: no stride on its real bones) keeps the proxies' reading, as
+  // before 30 Nov, rather than an unpaced walk.
+  if (result.speed === null) {
+    const proxies = measure(vrm, clip, 'normalized')
+    if (proxies.speed !== null) result = { speed: proxies.speed, contacts: result.contacts.length ? result.contacts : proxies.contacts }
+  }
   cache.set(clip, result)
   return result
 }
 
-function measure(vrm: VRM, clip: THREE.AnimationClip): StrideReading {
+function measure(vrm: VRM, clip: THREE.AnimationClip, bones: 'raw' | 'normalized'): StrideReading {
   const none: StrideReading = { speed: null, contacts: [] }
-  const feet = (['leftFoot', 'rightFoot'] as BoneName[]).map(name => vrm.humanoid.getNormalizedBoneNode(name)).filter(Boolean) as THREE.Object3D[]
-  const hips = vrm.humanoid.getNormalizedBoneNode('hips' as BoneName)
+  // The body's own (raw) feet and hips, after the clip's pose is copied onto them (humanoid.update): the normalized
+  // proxies the clip drives keep one set of proportions for every avatar, so read there every body measured ~0.78
+  // m/s and a long-legged one (Bruno, Cool Cow) skated backwards (the owner, 30 Nov: "his feet are sliding backward
+  // on the ground"). The raw bones carry this body's real leg length.
+  const bone = (name: BoneName) => bones === 'raw' ? vrm.humanoid.getRawBoneNode(name) : vrm.humanoid.getNormalizedBoneNode(name)
+  const feet = (['leftFoot', 'rightFoot'] as BoneName[]).map(bone).filter(Boolean) as THREE.Object3D[]
+  const hips = bone('hips' as BoneName)
   if (feet.length < 2 || !hips || !(clip.duration > 0.1)) return none
   // A mixer of its own: the avatar's real mixer writes every bound bone again on its next update.
   const mixer = new THREE.AnimationMixer(vrm.scene)
@@ -93,6 +104,7 @@ function measure(vrm: VRM, clip: THREE.AnimationClip): StrideReading {
     inverse.copy(vrm.scene.matrixWorld).invert()
     for (let i = 0; i < SAMPLES; i++) {
       mixer.setTime((clip.duration * i) / SAMPLES)
+      vrm.humanoid.update()
       vrm.scene.updateMatrixWorld(true)
       hipsY.push(hips.getWorldPosition(p).applyMatrix4(inverse).y)
       feet.forEach((foot, f) => {
@@ -156,6 +168,9 @@ export type Gait = 'walk' | 'run' | 'sprint'
 /** How far past its own stride speed a gait may be played before the next one looks better (and back, a bit lower). */
 const UP = { walk: 2.1, run: 1.9 }
 const DOWN = { walk: 1.9, run: 1.7 }
+/** Plain WASD (1.4 m/s) is a walk on every body (the owner, 2026-11-20): a short-legged one walks it with quicker
+ *  steps rather than breaking into a jog. The walk holds at least up to this speed. */
+export const WALK_HOLDS_TO = 1.6
 
 /**
  * Which gait fits a speed, from the clips' measured speeds on this body (walk ~0.8 m/s, jog ~2.4, sprint ~3.8 for the
@@ -167,7 +182,7 @@ export function pickGait(speed: number, current: Gait | null, natural: { walk?: 
   const walk = natural.walk
   if (!walk) return null
   const run = natural.run || walk * 3
-  const walkTop = walk * (current === 'run' || current === 'sprint' ? DOWN.walk : UP.walk)
+  const walkTop = Math.max(WALK_HOLDS_TO * (current === 'run' || current === 'sprint' ? DOWN.walk / UP.walk : 1), walk * (current === 'run' || current === 'sprint' ? DOWN.walk : UP.walk))
   const runTop = run * (current === 'sprint' ? DOWN.run : UP.run)
   if (speed <= walkTop) return 'walk'
   if (speed <= runTop) return 'run'

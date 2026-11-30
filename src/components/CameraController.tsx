@@ -14,7 +14,9 @@
 // ONE useFrame runs the active mode. No fights. No races.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import { useRef, useContext, useEffect } from 'react'
+import { useRef, useContext, useEffect, useMemo } from 'react'
+import { controlCodes } from '@/lib/controls/keybindings'
+import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls, useKeyboardControls } from '@react-three/drei'
 import * as THREE from 'three'
@@ -61,17 +63,27 @@ export enum FPSControls {
   dance = 'dance',
 }
 
-export const FPS_KEYBOARD_MAP = [
-  { name: FPSControls.forward, keys: ['KeyW', 'ArrowUp'] },
-  { name: FPSControls.backward, keys: ['KeyS', 'ArrowDown'] },
-  { name: FPSControls.left, keys: ['KeyA', 'ArrowLeft'] },
-  { name: FPSControls.right, keys: ['KeyD', 'ArrowRight'] },
-  { name: FPSControls.up, keys: ['KeyQ'] },
-  { name: FPSControls.down, keys: ['KeyE'] },
-  { name: FPSControls.sprint, keys: ['ShiftLeft', 'ShiftRight'] },
-  { name: FPSControls.slow, keys: ['Space'] },
-  { name: FPSControls.dance, keys: ['KeyX'] },
-]
+/** The keyboard map from Settings > Controls (src/lib/controls/keybindings.ts); today's keys by default. */
+export function buildFpsKeyboardMap() {
+  return [
+    { name: FPSControls.forward, keys: controlCodes('walk-forward') },
+    { name: FPSControls.backward, keys: controlCodes('walk-back') },
+    { name: FPSControls.left, keys: controlCodes('walk-left') },
+    { name: FPSControls.right, keys: controlCodes('walk-right') },
+    { name: FPSControls.up, keys: controlCodes('fly-up') },
+    { name: FPSControls.down, keys: controlCodes('fly-down') },
+    { name: FPSControls.sprint, keys: controlCodes('run') },
+    { name: FPSControls.slow, keys: controlCodes('walk-slow') },
+    { name: FPSControls.dance, keys: controlCodes('dance') },
+  ]
+}
+
+/** The map rebuilt whenever a key is rebound (drei's KeyboardControls re-registers when its map changes). */
+export function useFpsKeyboardMap() {
+  const codes = useControlCodes()
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => buildFpsKeyboardMap(), [codes])
+}
 
 const NOCLIP_SPRINT_MULT = 4
 const NOCLIP_SLOW_MULT = 0.125

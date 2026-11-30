@@ -28,12 +28,17 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 const PHONE = typeof window !== 'undefined' && isProbablyMobileDevice()
+/** On a phone, a body further than this from the camera animates every third frame (Perf, 29 Nov: 16 bodies' mixers and
+ *  spring bones every frame on a mid phone's main thread). Nearer bodies animate every frame. */
+const PHONE_FAR_BODY_M = 15
+const PHONE_FAR_BODY_EVERY = 3
 
 import { AnimationController } from '../../lib/animation-state-machine'
 import { normalizeProfileAvatarUrl } from '../../lib/profile-avatar-url'
 import { VillageCorpseDrop, useVillageCombatPose } from '../village/VillageCombatHud'
 import { REMOTE_CAST_GESTURE_MS, getRemoteCast, isEventDrivenAnim } from '../../lib/remote-cast'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
+import { capMaterialTextures, PHONE_OTHER_BODY_TEXTURE_MAX } from '../../lib/forge/texture-cap'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // PROPS
@@ -222,6 +227,7 @@ function VRMBody({
   bubble?: string
 }) {
   const vrmRef = useRef<VRM | null>(null)
+  const farClock = useRef({ pending: 0, frame: 0, at: new THREE.Vector3() })
   const animControllerRef = useRef<AnimationController | null>(null)
   const lastCustomAnimRef = useRef<string | null>(null)
   const lastCastAtRef = useRef<number | null>(null)
@@ -256,10 +262,13 @@ function VRMBody({
     VRMUtils.rotateVRM0(loaded)
 
     // Material fixes — match PlayerAvatar so lighting + shadows look right.
+    // On a phone other people's body textures are drawn at most 512 px (texture-cap.ts; Perf, 29 Nov).
+    const cappedTextures = new Set<THREE.Texture>()
     loaded.scene.traverse((child) => {
       if (!(child as THREE.Mesh).isMesh) return
       const mesh = child as THREE.Mesh
       mesh.raycast = () => {}
+      if (PHONE) capMaterialTextures(Array.isArray(mesh.material) ? mesh.material : [mesh.material], PHONE_OTHER_BODY_TEXTURE_MAX, cappedTextures)
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
       for (const mat of mats) {
         const m = mat as unknown as Record<string, unknown>
@@ -396,8 +405,20 @@ function VRMBody({
     }
 
     const controller = animControllerRef.current
-    controller?.update(delta)
-    v.update(delta)
+    // A far body on a phone animates every third frame with the time gathered since (PHONE_FAR_BODY_M).
+    let step = delta
+    if (PHONE) {
+      farClock.current.pending += delta
+      v.scene.getWorldPosition(farClock.current.at)
+      const far = farClock.current.at.distanceToSquared(state.camera.position) > PHONE_FAR_BODY_M * PHONE_FAR_BODY_M
+      farClock.current.frame = (farClock.current.frame + 1) % PHONE_FAR_BODY_EVERY
+      if (far && farClock.current.frame !== 0) step = 0
+      else { step = Math.min(farClock.current.pending, 0.15); farClock.current.pending = 0 }
+    }
+    if (step > 0) {
+      controller?.update(step)
+      v.update(step)
+    }
     let networkAnimState = animStateRef.current || 'idle'
     let once = Boolean(animOnceRef?.current)
     // A cast that just arrived from this player (remote-cast.ts) plays its gesture once, unless a hit pose rules.

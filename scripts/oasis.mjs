@@ -54,6 +54,36 @@ const say = (line) => process.stdout.write(`${line}\n`)
 const args = process.argv.slice(2)
 const arg = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : '')
 
+/**
+ * A Mac started from Finder (a double-click on oasis.command) gets launchd's short PATH: no homebrew, no npm-global,
+ * no nvm, so the engine can't find npm or codex (Anorak, 30 Nov, a friend's Mac on Codex). The login shell's PATH
+ * comes first, then whatever this process had that it lacks. From Terminal the two are the same: nothing changes.
+ */
+export function mergePath(current = '', loginShell = '', sep = ':') {
+  const seen = new Set()
+  const out = []
+  for (const dir of [...loginShell.split(sep), ...current.split(sep)]) {
+    const d = dir.trim()
+    if (!d || seen.has(d)) continue
+    seen.add(d)
+    out.push(d)
+  }
+  return out.join(sep)
+}
+
+/** The login shell's PATH on a Mac (5 s at most), or '' (anything goes wrong: the PATH stays as it was). */
+export function loginShellPath(shell = process.env.SHELL || '/bin/zsh') {
+  const MARK = '__OASIS_PATH__'
+  try {
+    const r = spawnSync(shell, ['-ilc', `printf '%s%s' '${MARK}' "$PATH"`], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] })
+    const out = String(r.stdout || '')
+    const at = out.lastIndexOf(MARK)
+    return at < 0 ? '' : out.slice(at + MARK.length).split(/\r?\n/)[0].trim()
+  } catch {
+    return ''
+  }
+}
+
 export function portOpen(port, host = '127.0.0.1', timeoutMs = 800) {
   return new Promise((resolve) => {
     const socket = net.connect({ port, host })
@@ -674,6 +704,10 @@ async function main() {
   if (Number(process.versions.node.split('.')[0]) < 20) {
     say(`The Oasis needs Node.js 20 or later (this is ${process.versions.node}).`)
     return 6
+  }
+  if (process.platform === 'darwin') {
+    const login = loginShellPath()
+    if (login) process.env.PATH = mergePath(process.env.PATH || '', login)
   }
   const command = args[0] || 'start'
   if (command === 'start') return start()

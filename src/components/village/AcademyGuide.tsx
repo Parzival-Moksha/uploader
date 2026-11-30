@@ -36,15 +36,19 @@ export function AcademyTraineeSelect({ trainee, trainees, className, data }: {
   const fresh = useUntrainedAgents(trainees)
   const training = trainees.filter(item => item.training)
   const resting = trainees.filter(item => !item.training)
+  // First quests (Battlemage's chain): 'open the Academy and pick the agent you want to build'.
+  const picked = () => window.dispatchEvent(new CustomEvent('oasis:quest-signal', { detail: { quest: 'pick-agent' } }))
   const pick = async (value: string) => {
     if (!value.startsWith(START)) {
       selectAcademyTrainee(value || null)
+      if (value) picked()
       return
     }
     const agent = useOasisStore.getState().agentEngine.agents[value.slice(START.length)]
     if (!agent) return
     const result = await setAgentTraining({ id: agent.id, name: agentDisplayName(agent), sessionId: agent.sessionId }, true)
-    if (result.ok) showNotice(`${agentDisplayName(agent)} is in training: it stands as stone until it has Spirit and Body.`, 'info')
+    if (result.ok) picked()
+    if (result.ok) showNotice(`${agentDisplayName(agent)} is in training: its skills show here.`, 'info')
     else showNotice(`Could not start training: ${result.error}`, 'error')
   }
   return (
@@ -82,11 +86,11 @@ export function AcademyNextStep({ trainee, skills, fromMap }: { trainee: Academy
   let action: { label: string; skill: AcademySkill } | null = null
   if (step.kind === 'pick') {
     text = owned || anyAgents
-      ? 'Raise an agent into your co-founder, one skill at a time. Start by picking one of your agents under Trainee.'
-      : 'Raise an agent into your co-founder, one skill at a time. Summon an agent first (Agents, top left), then pick it under Trainee.'
+      ? 'Raise an agent into your co-founder, one skill at a time. Start by picking one of your agents under Your agent.'
+      : 'Raise an agent into your co-founder, one skill at a time. Summon an agent first (Agents, top left), then pick it under Your agent.'
   } else if (step.kind === 'do') {
     text = step.first
-      ? `${trainee!.name} starts as stone. Skill 1 is ${step.skill.name}: open it, say its prompt to ${trainee!.name}, then get the proof checked.`
+      ? `Skill 1 for ${trainee!.name} is ${step.skill.name}: open it, say its prompt to ${trainee!.name}, then get the proof checked.`
       : `Next for ${trainee!.name}: ${step.skill.name}, ${step.skill.xp} XP, about ${step.skill.mins} min.`
     action = { label: step.first ? `Open ${step.skill.name}` : 'Open', skill: step.skill }
   } else if (step.kind === 'check') {

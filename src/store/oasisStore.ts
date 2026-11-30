@@ -1146,6 +1146,12 @@ export const useOasisStore = create<OasisState>((set, get) => {
       return
     }
     if (result.saved && result.savedAt) {
+      // Only the world it saved takes its time: the one on screen (a viewed world too), or the one saves go to (a
+      // template's first save forks it, and saves then go to the fork while the screen still names the template). A
+      // save of the world he left that answers after the switch matches neither and must not give the next world its
+      // time (Merge Goat on 6c3022e1: that world's next save could pass over someone else's change, or be refused).
+      const savedFor = result.forkedFromWorldId || result.worldId
+      if (savedFor && savedFor !== currentLoadedWorldId() && result.worldId !== getActiveWorldId()) return
       set({ _worldLoadedAt: result.savedAt })
     }
   }
@@ -3740,7 +3746,9 @@ export const useOasisStore = create<OasisState>((set, get) => {
     if (get().isViewModeEditable && viewingWorldId) {
       void Promise.resolve(saveWorld(worldState, viewingWorldId, saveOptions)).then(handleWorldSaveResult) // direct save to viewed world
     } else {
-      debouncedSaveWorld(worldState, 1000, saveOptions)
+      // The loaded time is read when the save goes out, after the save before it has answered (world-persistence.ts,
+      // one save at a time): read now, a change made while a save was on its way was refused as a conflict and lost.
+      debouncedSaveWorld(worldState, 1000, { onResult: handleWorldSaveResult, getClientLoadedAt: () => get()._worldLoadedAt })
     }
   },
 

@@ -8,6 +8,7 @@
 // Pure: which window E means, and what a key does while one is focused. components/forge/BrowserWindowFocus.tsx
 // does the rest (the listeners, the page's own Esc, the wheel).
 
+import { matchesControl } from '@/lib/controls/keybindings'
 import * as THREE from 'three'
 
 export type Vec3 = [number, number, number]
@@ -148,8 +149,8 @@ export type FocusedWindowKey = 'leave' | 'page-down' | 'page-up' | 'line-down' |
 export function focusedWindowKey(k: { code: string; typing: boolean; ctrl: boolean; alt: boolean; meta: boolean; shift: boolean; repeat?: boolean }): FocusedWindowKey | null {
   if (k.code === 'Escape') return 'leave'
   if (k.ctrl || k.alt || k.meta || k.typing) return null
+  if (matchesControl(k.code, 'use')) return k.repeat ? null : 'leave'
   switch (k.code) {
-    case 'KeyE': return k.repeat ? null : 'leave'
     case 'PageDown': return 'page-down'
     case 'PageUp': return 'page-up'
     case 'Space': return k.shift ? 'page-up' : 'page-down'
@@ -168,7 +169,7 @@ export function focusedWindowKey(k: { code: string; typing: boolean; ctrl: boole
  */
 export function pageKeyLeaves(k: { code: string; typing: boolean; ctrl: boolean; alt: boolean; meta: boolean; repeat?: boolean }): boolean {
   if (k.code === 'Escape') return true
-  return k.code === 'KeyE' && !k.typing && !k.ctrl && !k.alt && !k.meta && !k.repeat
+  return matchesControl(k.code, 'use') && !k.typing && !k.ctrl && !k.alt && !k.meta && !k.repeat
 }
 
 /** Enter leaves a picture or an agent window that Enter zoomed into (a browser window's Enter is its page's). */

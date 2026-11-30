@@ -1475,7 +1475,12 @@ export class WorldRoom extends Room<WorldRoomState> {
     }
     const address = matchmakeAddress(context?.headers?.['x-forwarded-for'] ?? context?.ip)
     const pendingSeat = PENDING_SEATS.take(visitor, address)
-    if (!pendingSeat) throw new ServerError(TOO_MANY_PENDING_CODE, TOO_MANY_PENDING)
+    if (!pendingSeat) {
+      const why = PENDING_SEATS.whyRefused(visitor, address)
+      // Which cap, and how full, never the address (Hacker's 500 run, 29 Nov: 195 refusals, cause unknown).
+      console.log(`[pending-seats] refused: ${why.cap} cap (visitor holds ${why.visitorHeld}, address holds ${why.addressHeld}, visitor id ${why.visitorKnown ? 'known' : 'none'})`)
+      throw new ServerError(TOO_MANY_PENDING_CODE, TOO_MANY_PENDING)
+    }
     // onCreate sees the options (a refused create ends the entry); the seat's auth carries it to onJoin.
     if (options && typeof options === 'object') options.pendingSeat = pendingSeat
     return { pendingSeat }

@@ -25,6 +25,7 @@ import { getVillageAnchors } from '@/components/village/village-actions'
 import { VILLAGE_TARGET_HEIGHT, VILLAGE_TARGET_PREFIX, VILLAGE_TARGET_RADIUS, canHitVillageAgent } from '@/lib/village/village-combat'
 
 import { BOLT_MAX_RANGE_M, segmentSphereEntry, type ActorTarget, type Vec3 } from './flight'
+import { firstMinuteTargets } from '@/lib/first-minute'
 
 export interface CombatAim {
   origin: THREE.Vector3
@@ -55,6 +56,8 @@ export function collectActorTargets(excludeLocal = true): ActorTarget[] {
     if (!canHitVillageAgent(agentId, now)) continue
     actors.push({ id: `${VILLAGE_TARGET_PREFIX}${agentId}`, center: [anchor[0], anchor[1] + VILLAGE_TARGET_HEIGHT, anchor[2]], radius: VILLAGE_TARGET_RADIUS })
   }
+  // The first-minute dummy (prototype, only with its switch on: src/lib/first-minute.ts).
+  for (const t of firstMinuteTargets(now)) actors.push(t)
   return actors
 }
 
@@ -204,6 +207,9 @@ export function castOrigin(camera: THREE.Camera, aimDistance: number): { origin:
   return { origin: camPos.addScaledVector(camDir, 0.55).addScaledVector(up, -0.14).addScaledVector(right, 0.1), fromHand: false }
 }
 
+/** How far off (seen from above) the crosshair may be and still send the bolt to the tutorial dummy. */
+const DUMMY_AIM_HELP_RAD = (18 * Math.PI) / 180
+
 export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, maxDistance = BOLT_MAX_RANGE_M): CombatAim {
   camera.updateMatrixWorld()
   const camPos = new THREE.Vector3()
@@ -214,9 +220,24 @@ export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, ma
   // 1. What the crosshair is on.
   const actors = collectActorTargets(true)
   const worldHit = castWorld(scene, camPos, camDir, maxDistance)
-  const actorHit = firstActorOnRay(camPos, camDir, worldHit ? worldHit.distance : maxDistance, actors)
+  let actorHit = firstActorOnRay(camPos, camDir, worldHit ? worldHit.distance : maxDistance, actors)
+  // Aim help for the tutorial dummy only (first quests and the demo's first minute, while it stands): the landing
+  // camera looks at the floor 3 m ahead, so its centre ray never reaches chest height at the dummy (Wizard, 30 Nov).
+  // Facing roughly its way (within 18 degrees, seen from above) the bolt goes to its centre. No other aiming changes.
+  let helpedPoint: THREE.Vector3 | null = null
+  if (!actorHit) {
+    const dummy = firstMinuteTargets()[0]
+    if (dummy) {
+      const to = new THREE.Vector3(dummy.center[0] - camPos.x, dummy.center[1] - camPos.y, dummy.center[2] - camPos.z)
+      const flatAngle = Math.abs(Math.atan2(camDir.x * to.z - camDir.z * to.x, camDir.x * to.x + camDir.z * to.z))
+      if (flatAngle < DUMMY_AIM_HELP_RAD && to.length() < maxDistance) {
+        helpedPoint = new THREE.Vector3(...dummy.center)
+        actorHit = { actor: dummy, distance: to.length() }
+      }
+    }
+  }
   const aimDistance = actorHit ? actorHit.distance : worldHit ? worldHit.distance : maxDistance
-  const aimPoint = camPos.clone().addScaledVector(camDir, aimDistance)
+  const aimPoint = helpedPoint ?? camPos.clone().addScaledVector(camDir, aimDistance)
 
   // 2. Where it leaves from.
   const { origin, fromHand } = castOrigin(camera, aimDistance)

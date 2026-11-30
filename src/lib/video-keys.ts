@@ -1,3 +1,4 @@
+import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
 // ░▒▓ VIDEO KEYS — E plays and pauses a video in the world, the arrows step it ten seconds, no build mode ▓▒░
 // The owner, 29 Nov: "I could just go literally to any video, and use E to play and pause... I need to switch to build
 // mode if I want to interact with a video, and I think that sucks." Walking (play mode, no switch): the video he has
@@ -33,9 +34,9 @@ export function videoUnderKeys(videos: readonly VideoSpot[], actor: Vec3 | null,
 /** What a key does to the video holding the keys; null: not a video key (it goes on to the world). */
 export function videoKeyAction(key: { code: string; repeat: boolean; ctrl: boolean; alt: boolean; meta: boolean; shift: boolean; typing: boolean }): VideoKeyAction | null {
   if (key.typing || key.ctrl || key.alt || key.meta) return null
-  if (key.code === 'KeyE' && !key.repeat && !key.shift) return 'toggle'
-  if (key.code === 'ArrowLeft') return 'back'
-  if (key.code === 'ArrowRight') return 'forward'
+  if (matchesControl(key.code, 'use') && !key.repeat && !key.shift) return 'toggle'
+  if (matchesControl(key.code, 'video-back')) return 'back'
+  if (matchesControl(key.code, 'video-forward')) return 'forward'
   return null
 }
 
@@ -61,6 +62,7 @@ export function steppedTime(current: number, duration: number, delta: number): n
 
 /** The hint while a video holds the keys; the arrows are named only when they step it. */
 export function videoKeysHint(state: PlayState | undefined, arrows = true): string {
-  const e = `E ${(state ?? 'playing') === 'playing' ? 'pause' : 'play'}`
-  return arrows ? `${e} · ← → 10 s` : e
+  // The keys as Settings > Controls has them now, so a rebinding never leaves the hint saying the old key.
+  const e = `${keyShort(controlCode('use'))} ${(state ?? 'playing') === 'playing' ? 'pause' : 'play'}`
+  return arrows ? `${e} · ${keyShort(controlCode('video-back'))} ${keyShort(controlCode('video-forward'))} 10 s` : e
 }

@@ -21,6 +21,7 @@ import { loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM, isUALAnim
 import { buildAuthoredClip, isAuthoredClip } from './forge/authored-clips'
 import { locomotionClipId } from './forge/locomotion-set'
 import { measureStrideSpeed, pickGait, strideContacts, strideTimeScale } from './forge/stride-speed'
+import { MOVE_CLIPS, MOVE_CLIP_IDS, type MoveSide } from './forge/move-side'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -53,6 +54,13 @@ const DEFAULT_CONFIG: Required<AnimationControllerConfig> = {
 /** The jog's lean clips (UAL1 Pro), by the side it leans to. */
 const LEAN_CLIPS = { left: 'ualpro-1-Jog_Fwd_LeanL_Loop', right: 'ualpro-1-Jog_Fwd_LeanR_Loop' } as const
 
+/** The bones an upper-body hold sets: the upper body and both arms. */
+/** An upper-body hold's weight against the body's clip (1): the arms blend 98% to the hold. */
+const UPPER_HOLD_WEIGHT = 50
+// The spine, chest and neck too: the shot's arms point ahead only with its twist of the upper body (measured 30 Nov:
+// the arm tracks alone held the rifle backwards). The hips and legs stay with the walk.
+const UPPER_HOLD_BONES = ['spine', 'chest', 'upperChest', 'neck', 'rightShoulder', 'rightUpperArm', 'rightLowerArm', 'rightHand', 'leftShoulder', 'leftUpperArm', 'leftLowerArm', 'leftHand'] as const
+
 export class AnimationController {
   private mixer: THREE.AnimationMixer
   private vrm: VRM
@@ -62,6 +70,8 @@ export class AnimationController {
   // Clip cache (loaded + retargeted)
   private clips: Map<string, THREE.AnimationClip> = new Map()
   private loadingClips: Set<string> = new Set()
+  /** A clip being loaded: a second caller waits for the same load instead of getting null. */
+  private loadingPromises: Map<string, Promise<THREE.AnimationClip | null>> = new Map()
   /** Ground speed of walk / run / sprint on this body (stride-speed.ts), metres a second. */
   private naturalSpeeds: Map<string, number> = new Map()
   /** When the feet come down in walk / run / sprint (fractions of each loop): the footstep sounds play then. */
@@ -92,6 +102,10 @@ export class AnimationController {
    * implemented"): while a side is set, the run state plays that side's lean clip (UAL1 Pro, CC0), paced like the run.
    */
   private lean: 'left' | 'right' | null = null
+  /** Armed, moving other than forward (setMoveSide): walk, run and sprint play that way's directional clip. */
+  private moveSide: MoveSide | null = null
+  /** An upper-body hold over whatever plays (setUpperHold): the arms kept in one frame of a clip. */
+  private upperHold: { animId: string; action: THREE.AnimationAction | null; weight: number; on: boolean } | null = null
   private playingRunClip: string | null = null
 
   constructor(vrm: VRM, config?: AnimationControllerConfig) {
@@ -112,9 +126,19 @@ export class AnimationController {
 
   // ── CLIP LOADING ─────────────────────────────────────────────────────
 
-  private async loadClip(animId: string): Promise<THREE.AnimationClip | null> {
+  private loadClip(animId: string): Promise<THREE.AnimationClip | null> {
+    if (this.clips.has(animId)) return Promise.resolve(this.clips.get(animId)!)
+    // Already loading: the same load. (It returned null here, so of two asking at once one never got the clip: the
+    // gun's gesture and its held pose both ask when it is armed, 30 Nov.)
+    const pending = this.loadingPromises.get(animId)
+    if (pending) return pending
+    const load = this.loadClipOnce(animId).finally(() => this.loadingPromises.delete(animId))
+    this.loadingPromises.set(animId, load)
+    return load
+  }
+
+  private async loadClipOnce(animId: string): Promise<THREE.AnimationClip | null> {
     if (this.clips.has(animId)) return this.clips.get(animId)!
-    if (this.loadingClips.has(animId)) return null // already loading
 
     this.loadingClips.add(animId)
 
@@ -147,7 +171,7 @@ export class AnimationController {
 
       this.clips.set(animId, retargeted)
       this.loadingClips.delete(animId)
-      if (animId === 'walk' || animId === 'run' || animId === 'sprint') {
+      if (animId === 'walk' || animId === 'run' || animId === 'sprint' || MOVE_CLIP_IDS.has(animId)) {
         const natural = measureStrideSpeed(this.vrm, retargeted)
         if (natural) this.naturalSpeeds.set(animId, natural)
         else this.naturalSpeeds.delete(animId)
@@ -201,6 +225,8 @@ export class AnimationController {
     let clipId: string
     if (state === 'custom' && customAnimId) {
       clipId = customAnimId
+    } else if ((state === 'walk' || state === 'run' || state === 'sprint') && this.moveSide && this.clips.has(MOVE_CLIPS[this.moveSide])) {
+      clipId = MOVE_CLIPS[this.moveSide]
     } else if (state === 'run' && this.lean && this.clips.has(LEAN_CLIPS[this.lean])) {
       clipId = LEAN_CLIPS[this.lean]
     } else {
@@ -230,7 +256,7 @@ export class AnimationController {
     }
 
     // Already playing this state? Skip. (A run that changes its lean is not the same clip.)
-    if (this.currentAction && this.currentState === state && (state !== 'custom' || this.customAnimId === customAnimId) && (state !== 'run' || this.playingRunClip === clipId)) {
+    if (this.currentAction && this.currentState === state && (state !== 'custom' || this.customAnimId === customAnimId) && (!(state === 'walk' || state === 'run' || state === 'sprint') || this.playingRunClip === clipId)) {
       return
     }
 
@@ -261,10 +287,42 @@ export class AnimationController {
 
     this.currentAction = newAction
     this.currentState = state
-    this.playingRunClip = state === 'run' ? clipId : null
+    this.playingRunClip = state === 'walk' || state === 'run' || state === 'sprint' ? clipId : null
   }
 
   /** Lean into a turn while running (null: straight). Loads the lean clip the first time; a run playing now follows. */
+  /**
+   * Armed, the body faces the aim and its legs go the way it moves (move-side.ts): set that way, or null for forward.
+   * Walk, run and sprint then play the directional clip (paced to the real speed like the walk).
+   */
+  setMoveSide(side: MoveSide | null): void {
+    if (side === this.moveSide || this.disposed) return
+    this.moveSide = side
+    if (side && !this.clips.has(MOVE_CLIPS[side])) {
+      void this.loadClip(MOVE_CLIPS[side]).then(() => { if (this.moveSide === side && this.isMoving()) this.transitionTo(this.currentState) })
+    }
+    if (this.isMoving()) this.transitionTo(this.currentState)
+  }
+
+  /** Load the directional clips (on arming), so the first step backwards already has its clip. */
+  preloadMoveClips(): void {
+    // Once per body: a copy without the Pro pack fails each load, and the caller asks every frame while armed.
+    if (this.moveClipsAsked) return
+    this.moveClipsAsked = true
+    for (const id of MOVE_CLIP_IDS) if (!this.clips.has(id)) void this.loadClip(id)
+  }
+  private moveClipsAsked = false
+
+  /** Every directional clip is loaded: armed, the body can face the aim while moving any way. */
+  moveClipsReady(): boolean {
+    for (const id of MOVE_CLIP_IDS) if (!this.clips.has(id)) return false
+    return true
+  }
+
+  private isMoving(): boolean {
+    return this.currentState === 'walk' || this.currentState === 'run' || this.currentState === 'sprint'
+  }
+
   setLean(side: 'left' | 'right' | null): void {
     if (side === this.lean || this.disposed) return
     this.lean = side
@@ -384,7 +442,7 @@ export class AnimationController {
     // Steps matched to the real speed: the feet move as fast as the body travels (no skating, no treadmill).
     const state = this.currentState
     if (this.currentAction && (state === 'walk' || state === 'run' || state === 'sprint')) {
-      const natural = this.naturalSpeeds.get(state)
+      const natural = this.naturalSpeeds.get(this.playingRunClip && MOVE_CLIP_IDS.has(this.playingRunClip) ? this.playingRunClip : state)
       if (natural) this.currentAction.timeScale = strideTimeScale(speed, natural)
     }
   }
@@ -433,8 +491,64 @@ export class AnimationController {
 
   /** Update the mixer. Call every frame with delta time. */
   update(delta: number): void {
+    this.applyUpperHold(delta)
     this.mixer.update(delta)
   }
+
+  // ── UPPER-BODY HOLD ──────────────────────────────────────────────────
+
+  /**
+   * Keep the arms in one frame of a clip on top of whatever the body plays (the owner, 30 Nov: "if the avatar is
+   * walking, then they don't hold the gun. They only hold the gun if they stand"). The walk, run and idle still
+   * move the legs, hips and spine; the arms play a second action of the clip's arm tracks only, frozen at the held
+   * frame and weighted far above the body's clip (blended in and out over ~0.2 s). (Setting the bones by hand after
+   * the mixer held the rifle backwards: the mixer's own bindings are the ones the full clip uses.) Not while a custom clip plays: a gesture (the shot's recoil, a dance) has its own arms.
+   * null lets go. Opt-in: nothing calls it but the player's gun.
+   */
+  setUpperHold(animId: string | null, time = 0.4, bones: readonly string[] = UPPER_HOLD_BONES): void {
+    if (!animId) { if (this.upperHold) this.upperHold.on = false; return }
+    if (this.upperHold?.animId === animId) { this.upperHold.on = true; return }
+    // Another clip held before: stop it and free its sub-clip (Merge Goat, 30 Nov).
+    const previous = this.upperHold?.action
+    if (previous) { previous.stop(); this.mixer.uncacheAction(previous.getClip()) }
+    const hold: NonNullable<AnimationController['upperHold']> = { animId, action: null, weight: 0, on: true }
+    this.upperHold = hold
+    void this.loadClip(animId).then(clip => {
+      if (this.upperHold !== hold || this.disposed) return
+      clip ??= this.clips.get(animId) ?? null
+      if (!clip) return
+      // The clip's arm tracks only, played by the mixer itself (the same bindings as the full clip), frozen at `time`.
+      const names = new Set<string>()
+      for (const bone of bones) {
+        const node = this.vrm.humanoid?.getNormalizedBoneNode(bone as any)
+        if (node) { names.add(node.name); names.add(node.uuid) }
+      }
+      const tracks = clip.tracks.filter(track => names.has(THREE.PropertyBinding.parseTrackName(track.name).nodeName))
+      if (!tracks.length) return
+      const action = this.mixer.clipAction(new THREE.AnimationClip(`${animId}__upper-hold`, clip.duration, tracks))
+      action.setLoop(THREE.LoopRepeat, Infinity)
+      action.time = Math.min(time, clip.duration)
+      action.timeScale = 0
+      action.setEffectiveWeight(0)
+      action.play()
+      hold.action = action
+    })
+  }
+
+  /** The hold's weight: far above the body's clip on the arm bones, so the mixer's blend is (nearly) all hold. */
+  private applyUpperHold(delta: number): void {
+    const hold = this.upperHold
+    if (!hold) return
+    const want = hold.on && this.currentState !== 'custom' ? 1 : 0
+    hold.weight += (want - hold.weight) * Math.min(1, delta * 10)
+    if (!hold.on && hold.weight < 0.01) {
+      if (hold.action) { hold.action.stop(); this.mixer.uncacheAction(hold.action.getClip()) }
+      this.upperHold = null
+      return
+    }
+    hold.action?.setEffectiveWeight(hold.weight * UPPER_HOLD_WEIGHT)
+  }
+
 
   // ── CLEANUP ──────────────────────────────────────────────────────────
 

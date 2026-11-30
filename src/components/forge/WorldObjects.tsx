@@ -10,6 +10,7 @@
 
 'use client'
 
+import { matchesControl } from '@/lib/controls/keybindings'
 import React, { Suspense, useRef, useState, useEffect, useLayoutEffect, useCallback, useContext, useMemo } from 'react'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
 import { Center, Text3D, TransformControls, useGLTF, Html } from '@react-three/drei'
@@ -2351,7 +2352,8 @@ export function TransformKeyHandler() {
       const key = e.key.toLowerCase()
       const isAgentWindowCycleKey = key === 'n'
       const isUndoRedoChord = (e.ctrlKey || e.metaKey) && (key === 'z' || key === 'y')
-      if (useInputManager.getState().hasActiveUILayer() && !isUndoRedoChord && !isAgentWindowCycleKey && !['Escape', 'Delete', 'Backspace', 'Enter', 'PageDown', 'PageUp'].includes(e.key)) return
+      const isWorldNavKey = ['Escape', 'Backspace', 'Enter'].includes(e.key) || matchesControl(e.code, 'delete') || matchesControl(e.code, 'picture-next') || matchesControl(e.code, 'picture-prev')
+      if (useInputManager.getState().hasActiveUILayer() && !isUndoRedoChord && !isAgentWindowCycleKey && !isWorldNavKey) return
 
       // ░▒▓ ALL KEYS — check if typing in form element ▓▒░
       const NON_TEXT_INPUTS = new Set(['range', 'color', 'checkbox', 'radio', 'file', 'button', 'image', 'reset', 'submit'])
@@ -2364,7 +2366,7 @@ export function TransformKeyHandler() {
       )
       if (isTyping) return  // keys go to the form, not to us (including Ctrl+Z for native undo)
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && key === 'f') {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && matchesControl(e.code, 'focus')) {
         const state = useOasisStore.getState()
         const actorPosition = getSpatialInteractionActorPosition()
         const nearestObject = findNearestObjectInteraction({
@@ -2415,12 +2417,12 @@ export function TransformKeyHandler() {
         }
       }
 
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && key === 'pagedown') {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && matchesControl(e.code, 'picture-next')) {
         dispatch({ type: 'NEXT_SLIDE' })
         e.preventDefault()
         return
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && key === 'pageup') {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && matchesControl(e.code, 'picture-prev')) {
         dispatch({ type: 'PREV_SLIDE' })
         e.preventDefault()
         return
@@ -2499,11 +2501,13 @@ export function TransformKeyHandler() {
       // Skip all other shortcuts if a modifier is held
       if (e.ctrlKey || e.metaKey || e.altKey) return
 
-      switch (key) {
-        // ░▒▓ Transform mode — R/T/Y (requires transformShortcuts) ▓▒░
-        case 'r': if (can.transformShortcuts) setTransformMode('translate'); break
-        case 't': if (can.transformShortcuts) setTransformMode('rotate'); break
-        case 'y': if (can.transformShortcuts) setTransformMode('scale'); break
+      // Transform mode: the handle keys of Settings > Controls (R / T / Y by default).
+      if (matchesControl(e.code, 'handle-move')) { if (can.transformShortcuts) setTransformMode('translate'); return }
+      if (matchesControl(e.code, 'handle-turn')) { if (can.transformShortcuts) setTransformMode('rotate'); return }
+      if (matchesControl(e.code, 'handle-scale')) { if (can.transformShortcuts) setTransformMode('scale'); return }
+      // The delete key as Settings > Controls has it (Delete by default; Backspace always); a Delete rebound away does nothing here.
+      const deleteKey = matchesControl(e.code, 'delete') ? 'delete' : key === 'delete' ? '' : key
+      switch (deleteKey) {
 
         // ░▒▓ Delete/Backspace — remove selected object via EventBus ▓▒░
         case 'delete':

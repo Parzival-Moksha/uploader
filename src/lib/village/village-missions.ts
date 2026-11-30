@@ -9,6 +9,7 @@
 // Priority = ease × impact × urgency ÷ 125. The kanban column is the state. The ranking matches
 // the missions board script.
 
+import { matchesControl } from '@/lib/controls/keybindings'
 import type { Vec3 } from './village-layout'
 
 export type MissionColumn = 'to do' | 'doing' | 'done'
@@ -401,12 +402,12 @@ export function missionKeyAction(c: MissionKeyContext): MissionKeyAction | null 
   if (c.reader && c.code === 'Escape' && !c.ctrl && !c.meta && !c.alt && !c.repeat) return 'close'
   if (c.ctrl || c.meta || c.alt || c.repeat || c.typing) return null
   if (c.reader) {
-    if (c.code === 'KeyF') return 'toggle-full'
-    if (c.code === 'KeyE') return 'close'
+    if (matchesControl(c.code, 'focus')) return 'toggle-full'
+    if (matchesControl(c.code, 'use')) return 'close'
     return null
   }
   if (c.agent || !c.nearby || !c.worldKeysFree) return null
-  if (c.code === 'KeyE') return 'read'
-  if (c.code === 'KeyF') return 'full'
+  if (matchesControl(c.code, 'use')) return 'read'
+  if (matchesControl(c.code, 'focus')) return 'full'
   return null
 }

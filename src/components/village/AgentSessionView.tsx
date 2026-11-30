@@ -4,6 +4,7 @@
 // Mounted in the 2D session panel and in each desk's 3D window. Shows text, tool cards, todos,
 // subagents, turn outcomes, the context meter and permission / question / plan cards.
 
+import { useControlKey } from '@/lib/controls/use-keybindings'
 import { KitChip } from '@/components/ui-kit'
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
@@ -911,6 +912,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
 
 /** Compact header for the 3D window (name, status, model, context, cost). */
 export function SessionWindowHeader({ agent, nearby, screen = false }: { agent: EngineAgentState; nearby: boolean; screen?: boolean }) {
+  const talkKey = useControlKey('talk')
   const status = effectiveStatus(agent)
   const color = statusColor(status)
   return (
@@ -940,7 +942,7 @@ export function SessionWindowHeader({ agent, nearby, screen = false }: { agent: 
         {/* On the full screen: the repo, as in the side panel (the model, mode, thinking and context are on the line
             under the header). At the desk: the model and the context, small. */}
         <span className="truncate">{agent.readOnly ? `${agent.kind} · read-only` : screen ? cwdLabel(agent.cwd) || 'unknown folder' : modelLabel(agent)}</span>
-        {nearby ? <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.5 font-mono font-bold text-white">T talk</span> : screen ? null : <ContextMeter agent={agent} compact />}
+        {nearby ? <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.5 font-mono font-bold text-white">{talkKey} talk</span> : screen ? null : <ContextMeter agent={agent} compact />}
       </div>
     </div>
   )

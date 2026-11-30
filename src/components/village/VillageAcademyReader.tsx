@@ -166,15 +166,15 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
     >
       <div className="flex shrink-0 items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[9.5px] uppercase tracking-[0.26em]" style={{ color }}>Oasis Academy · skill {skill.order} · tier {skill.tier} · {skill.lane}</div>
-          <div className="break-words text-[20px] font-bold leading-tight tracking-wide" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>{skill.name}</div>
+          <div className="text-[10px] uppercase tracking-[0.26em]" style={{ color }}>Your quest · {skill.lane} · skill {skill.order}</div>
+          <div className="break-words text-[24px] font-bold leading-tight tracking-wide" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>{skill.name}</div>
         </div>
         <button type="button" className={`${button} text-[12px]`} onClick={closeAcademyReader} title="Back to the world (Esc)">✕</button>
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 text-[11.5px]">
         <label className="flex min-w-0 items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-0.5">
-          <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/50">trainee</span>
+          <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/50">your agent</span>
           <AcademyTraineeSelect
             data="sheet"
             trainee={trainee}
@@ -201,8 +201,8 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
           </div>
         )}
 
-        <Label>What it is</Label>
-        <div className="mb-3 text-[13.5px] text-white">{skill.what}</div>
+        <Label>Your quest</Label>
+        <div className="mb-3 text-[15px] leading-snug text-white">{skill.what}</div>
 
         {skill.menu && skill.menu.length > 0 && (
           <>
@@ -220,7 +220,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
         )}
 
         <div className="mb-1 flex items-center justify-between gap-2">
-          <Label>Say this to your agent</Label>
+          <Label>What you do: say this to your agent</Label>
           <button
             type="button"
             data-academy-copy
@@ -232,7 +232,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
         </div>
         <div className="mb-3 select-text whitespace-pre-wrap rounded-lg border border-white/12 bg-black/45 px-3 py-2 font-mono text-[12px] leading-relaxed text-emerald-50">{skill.prompt}</div>
 
-        <Label>Proof</Label>
+        <Label>How it is checked</Label>
         <div className="mb-3">{skill.proof}</div>
 
         {keys.length > 0 && (
@@ -286,48 +286,31 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
         )}
       </div>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-white/10 pt-2">
-        <button
-          type="button"
-          data-academy-claim
-          disabled={busy || !trainee || look === 'claimed' || look === 'verified'}
-          onClick={() => { void mark('claimed') }}
-          className={`${button} border-amber-300/45 bg-amber-400/15 px-3 py-2 text-[12px] text-amber-50`}
-          title={trainee ? 'Mark it claimed: half the XP counts until someone checks it' : 'Pick a trainee first'}
-        >
-          I did it
-        </button>
-        {checker || !trainee ? (
+      {/* One button (the owner, 30 Nov): "the big challenging but satisfying button: I'm ready". It claims the skill
+          and hands it to the checker (Sensei, else Anorak, else another of your agents); alone, you check it yourself. */}
+      <div className="flex shrink-0 flex-col gap-1 border-t border-white/10 pt-2.5">
+        <div className="flex items-center gap-2">
           <button
             type="button"
-            data-academy-check
-            disabled={busy || !trainee || look === 'verified'}
-            onClick={() => { void askChecker() }}
-            className={`${button} border-emerald-300/45 bg-emerald-400/20 px-3 py-2 text-[12px] text-emerald-50`}
-            title={checker ? `${checker.name} looks at the proof (the world, the disk, the trainee's session) and marks it verified, or says why not` : 'Pick a trainee first'}
+            data-academy-ready
+            {...(checker || !trainee ? { 'data-academy-check': '' } : { 'data-academy-saw': '' })}
+            disabled={busy || !trainee || look === 'verified' || look === 'locked'}
+            onClick={() => { void (checker ? askChecker() : sawIt()) }}
+            className="flex-1 rounded-xl border-2 px-4 py-3 text-[20px] font-bold tracking-wide text-white transition hover:brightness-125 disabled:opacity-40"
+            style={{ fontFamily: VILLAGE_FONT_DISPLAY, borderColor: color, background: `linear-gradient(180deg, ${color}55, ${color}22)`, boxShadow: `0 0 22px ${color}55, inset 0 0 14px ${color}33` }}
+            title={!trainee ? 'Pick your agent first (above)' : checker ? `${checker.name} gives your agent a small test and lights the skill when it passes` : 'Nobody else to check it: you looked yourself'}
           >
-            Ask {checker?.name || 'Anorak'} to check
+            {look === 'verified' ? 'Done ✓' : look === 'claimed' ? 'Being checked…' : look === 'locked' ? 'Locked: finish what it needs first' : "I'm ready"}
           </button>
-        ) : (
-          <button
-            type="button"
-            data-academy-saw
-            disabled={busy || look === 'verified'}
-            onClick={() => { void sawIt() }}
-            className={`${button} border-emerald-300/45 bg-emerald-400/20 px-3 py-2 text-[12px] text-emerald-50`}
-            title="No other agent to check it: you looked at the proof yourself. Summon a second agent (Anorak) to have it checked."
-          >
-            I saw the proof
-          </button>
-        )}
-        {(look === 'claimed' || look === 'verified') && (
-          <button type="button" data-academy-reset disabled={busy} onClick={() => { void mark('none') }} className={`${button} ml-auto`} title="Back to not done (for another take)">
-            reset
-          </button>
-        )}
-      </div>
-      <div className="shrink-0 text-[10px] text-white/40">
-        {trainee ? `Progress of ${trainee.name}, kept on this computer.` : 'No trainee yet: pick one of your agents under Trainee, above.'}
+          {(look === 'claimed' || look === 'verified') && (
+            <button type="button" data-academy-reset disabled={busy} onClick={() => { void mark('none') }} className={button} title="Back to not done (for another take)">
+              reset
+            </button>
+          )}
+        </div>
+        <div className="text-[10.5px] text-white/50">
+          {trainee ? `Press ready if ${trainee.name} can do it.` : 'Pick your agent above first, then press ready when it can do it.'} {skill.xp} XP.
+        </div>
       </div>
     </div>
   )
@@ -414,7 +397,7 @@ export function VillageAcademyReader() {
     <>
       {shown && near && !open && !nearMini && (
         <PromptBanner accent={academyLaneColor(near.lane)} title={`${near.name} · ${LOOK_WORD[nodeLook(trainee, near)]}`}>
-          <KeyPrompt k="E" label="Open skill" accent="#38bdf8" primary />
+          <KeyPrompt control="use" label="Open skill" accent="#38bdf8" primary />
         </PromptBanner>
       )}
       {/* A sheet opened from the skill map is the Character menu's to show (CharacterMenu.tsx). */}

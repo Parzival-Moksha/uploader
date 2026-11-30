@@ -888,6 +888,7 @@ export function MerlinPanel({
   const finishAgentWork = useOasisStore(state => state.finishAgentWork)
   const failAgentWork = useOasisStore(state => state.failAgentWork)
   const voiceInput = useAgentVoiceInput({
+    keepAs: 'the Merlin panel', // the kept voice-typing file says where it was said (Debugger, 29 Nov)
     enabled: isOpen,
     transcribeEndpoint: '/api/voice/transcribe',
     onTranscript: transcript => {

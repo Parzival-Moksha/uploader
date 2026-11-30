@@ -110,6 +110,15 @@ export function PlayerSpellbookPanel({
   canOpenWizard = false,
 }: PlayerSpellbookPanelProps) {
   const [activePage, setActivePage] = useState<SpellbookPageId>(SPELLBOOK_PAGE_IDS[0])
+  // oasis:open-spellbook can name the page to open on (the first-minute prototype opens it on Combat).
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const page = (event as CustomEvent<{ page?: string }>).detail?.page
+      if (page && (SPELLBOOK_PAGE_IDS as readonly string[]).includes(page)) setActivePage(page as SpellbookPageId)
+    }
+    window.addEventListener('oasis:open-spellbook', onOpen)
+    return () => window.removeEventListener('oasis:open-spellbook', onOpen)
+  }, [])
   const [highlightSpellId, setHighlightSpellId] = useState<SpellId | null>(null)
   const featureKeys = useFeatureKeys(Boolean(visible && isOpen))
   const hosted = useIsHostedOasis()
