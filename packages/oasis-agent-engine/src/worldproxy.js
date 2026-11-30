@@ -77,7 +77,7 @@ async function messagesOf(res, id) {
  * ask(name, args) -> Promise<boolean>: with it, the gate lists every tool and asks before one that is not free (the
  * engine shows the owner a permission card); without it, only the free tools exist.
  */
-export function createWorldGate(url, { headers: extraHeaders = tokenHeaders, ask = null } = {}) {
+export function createWorldGate(url, { headers: extraHeaders = () => tokenHeaders(process.env, url), ask = null } = {}) {
   let session = null;
   let protocol = null;
   let initMsg = null; // the client's initialize, kept to open a new session when the Oasis forgets ours

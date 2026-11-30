@@ -18,6 +18,8 @@ import { awardXp } from '../../../../hooks/useXp'
 import { deriveImageTitle } from '../../../../lib/conjure/derive-image-title'
 import { buildImagePlacementPending } from '../../../../lib/forge/placement-builders'
 import { CollapsibleSection, scrollIntoViewOnFocus } from '../SpellTabFrame'
+import { KitPrice } from '../../../ui-kit'
+import { creditsComeBackLine, refreshDemoCredits, useDemoCredits } from '../../../../lib/demo-credits'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -27,6 +29,7 @@ const IMAGINE_MODELS = [
   { key: 'nano-banana-2',   label: 'Nano Banana 2',   desc: 'Google — paid (OpenRouter)' },
   { key: 'nano-banana-pro', label: 'Nano Banana Pro', desc: 'Google — premium' },
   { key: 'gpt-image-2',     label: 'GPT Image 2',     desc: 'OpenAI — premium' },
+  { key: 'gpt-image-2.6',   label: 'GPT Image 2.6',   desc: 'OpenAI — the newest' },
   { key: 'seedream',        label: 'Seedream 4.5',    desc: 'ByteDance — high quality' },
   { key: 'riverflow',       label: 'Riverflow v2',    desc: 'Sourceful — fast diffusion' },
   { key: 'flux-klein',      label: 'FLUX Klein',      desc: 'Black Forest Labs — 4B param' },
@@ -55,8 +58,30 @@ export function GeneratePicBody({
   const [prompt, setPrompt] = useState('')
   const [chosenModel, setSelectedModel] = useState<string | null>(null)
   const picturePlan = usePicturePlan()
-  const selectedModel = chosenModel ?? picturePlan?.defaultModel ?? 'nano-banana-2'
-  const offeredModels = IMAGINE_MODELS.filter(m => m.key !== PLAN_MODEL_KEY || picturePlan?.plan)
+  // The deployed Oasis (the owner at the event, 28 Nov): only the models it pays for, cheapest first, each with its
+  // price in credits on its button; what a cast costs and what is left, before casting.
+  const credits = useDemoCredits()
+  const demoPrices = credits?.prices.pictures ?? null
+  const offeredModels = demoPrices
+    ? IMAGINE_MODELS.filter(m => m.key in demoPrices).sort((a, b) => (demoPrices[a.key] ?? 0) - (demoPrices[b.key] ?? 0))
+    : IMAGINE_MODELS.filter(m => m.key !== PLAN_MODEL_KEY || picturePlan?.plan)
+  const selectedModel = demoPrices
+    ? (chosenModel && chosenModel in demoPrices ? chosenModel : offeredModels[0]?.key ?? 'riverflow')
+    : chosenModel ?? picturePlan?.defaultModel ?? 'nano-banana-2'
+  const castPrice = demoPrices ? demoPrices[selectedModel] ?? null : null
+  const cannotAfford = credits !== null && castPrice !== null && credits.creditsLeft < castPrice
+  // The pictures that come with this Oasis, after your own (the owner: "those eight pictures by default").
+  const [shippedPictures, setShippedPictures] = useState<Array<{ url: string; name: string }>>([])
+  useEffect(() => {
+    let live = true
+    fetch(`${OASIS_BASE}/api/media/list`, { cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
+      .then((d: { items?: Array<{ url: string; name: string; type: string; shipped?: boolean }> } | null) => {
+        if (live && d?.items) setShippedPictures(d.items.filter(i => i.type === 'image' && i.shipped).map(i => ({ url: i.url, name: i.name })))
+      })
+      .catch(() => {})
+    return () => { live = false }
+  }, [])
   const [inFlight, setInFlight] = useState<InFlightImage[]>([])
   const [progressNow, setProgressNow] = useState(() => Date.now())
   const [error, setError] = useState<string | null>(null)
@@ -119,6 +144,8 @@ export function GeneratePicBody({
       const msg = err instanceof Error ? err.message : 'Image generation failed'
       setInFlight(prev => prev.map(f => f.id === flightId ? { ...f, error: msg } : f))
       setError(msg)
+    } finally {
+      void refreshDemoCredits()
     }
   }, [prompt, selectedModel, addGeneratedImage])
 
@@ -149,6 +176,29 @@ export function GeneratePicBody({
         onToggle={() => setExpandNew(e => !e)}
         rightSlot={IMAGINE_MODELS.find(m => m.key === selectedModel)?.label || selectedModel}
       >
+        {demoPrices ? (
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Picture model">
+            {offeredModels.map(m => (
+              <button
+                key={m.key}
+                type="button"
+                role="radio"
+                aria-checked={selectedModel === m.key}
+                onClick={() => setSelectedModel(m.key)}
+                title={m.desc}
+                className="flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-mono transition-colors"
+                style={{
+                  border: `1px solid ${selectedModel === m.key ? accentColor : `${accentColor}44`}`,
+                  background: selectedModel === m.key ? `${accentColor}33` : 'rgba(0,0,0,0.5)',
+                  color: selectedModel === m.key ? '#fff' : '#F9A8D4',
+                }}
+              >
+                {m.label}
+                <KitPrice credits={demoPrices[m.key] ?? 0} />
+              </button>
+            ))}
+          </div>
+        ) : (
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={selectedModel}
@@ -161,6 +211,7 @@ export function GeneratePicBody({
             ))}
           </select>
         </div>
+        )}
 
         <textarea
           value={prompt}
@@ -174,11 +225,13 @@ export function GeneratePicBody({
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[9px] font-mono" style={{ color: `${accentColor}aa` }}>
-            {imagineCost > 0 ? `${imagineCost} cr` : ''}
+            {credits && castPrice !== null
+              ? (cannotAfford ? creditsComeBackLine(credits) : `This picture: ${castPrice} credits. You have ${credits.creditsLeft}.`)
+              : imagineCost > 0 ? `${imagineCost} cr` : ''}
           </span>
           <button
             onClick={handleGenerate}
-            disabled={!prompt.trim()}
+            disabled={!prompt.trim() || cannotAfford}
             className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed"
             style={{
               background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.3), rgba(168, 85, 247, 0.3))',
@@ -242,12 +295,12 @@ export function GeneratePicBody({
       </CollapsibleSection>
 
       <CollapsibleSection
-        label={`Gallery (${generatedImages.length})`}
+        label={`Gallery (${generatedImages.length + shippedPictures.length})`}
         accentColor={accentColor}
         expanded={expandGallery}
         onToggle={() => setExpandGallery(e => !e)}
       >
-        {generatedImages.length === 0 ? (
+        {generatedImages.length === 0 && shippedPictures.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-6 text-gray-400">
             <div className="text-2xl mb-1">{'\u{1F3A8}'}</div>
             <div className="text-xs">No images generated yet</div>
@@ -318,6 +371,46 @@ export function GeneratePicBody({
                 </div>
               )
             })}
+            {shippedPictures.map(pic => (
+              <div key={pic.url} className="group relative rounded-md overflow-hidden border bg-black/40" style={{ borderColor: 'rgba(120, 120, 120, 0.3)' }}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={pic.url} alt={pic.name} title={pic.name} className="w-full aspect-square object-cover" loading="lazy" />
+                <div className="absolute inset-0 bg-black/80 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-stretch justify-center gap-1 p-2">
+                  <button
+                    onClick={() => {
+                      enterPlacementMode(buildImagePlacementPending({ name: pic.name, imageUrl: pic.url }))
+                      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
+                    }}
+                    className="text-[10px] py-1 rounded font-mono"
+                    style={{ background: `${accentColor}33`, color: '#fff', border: `1px solid ${accentColor}55` }}
+                  >
+                    Place
+                  </button>
+                  <button
+                    onClick={() => {
+                      enterPlacementMode(buildImagePlacementPending({ name: pic.name, imageUrl: pic.url, frameStyle: 'building' }))
+                      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
+                    }}
+                    className="text-[10px] py-1 rounded bg-amber-500/20 text-amber-200 border border-amber-500/30 font-mono"
+                    title="Place as a 4-sided textured building"
+                  >
+                    3D
+                  </button>
+                  <button
+                    onClick={() => {
+                      handleUseAsTile({ id: `shipped_${pic.url.split('/').pop()}`, prompt: pic.name, tileUrl: pic.url, url: pic.url })
+                      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
+                    }}
+                    className="text-[10px] py-1 rounded bg-emerald-500/20 text-emerald-200 border border-emerald-500/30 font-mono"
+                  >
+                    Use as tile
+                  </button>
+                </div>
+                <div className="absolute left-0 right-0 bottom-0 px-1.5 py-1 bg-gradient-to-t from-black/85 to-transparent pointer-events-none">
+                  <div className="text-[9px] text-gray-200 font-mono line-clamp-1">{pic.name}</div>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </CollapsibleSection>

@@ -27,6 +27,7 @@ import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import type { SessionSyncResponse } from '@/lib/relay/protocol'
 import { AvatarGallery } from './AvatarGallery'
 import { MediaBubble } from './MediaBubble'
+import { readProfile } from '@/lib/profile-client'
 
 interface PanelSettings {
   bgColor: string
@@ -1170,7 +1171,9 @@ export function OpenclawPanel({
   }, [activeWorldId, hostedMode])
 
   useEffect(() => {
-    if (!hostedMode) return
+    // The package's edition (the deployed Oasis since 28 Nov) does not ship the 04515 welcome voice: no preload of a
+    // file that answers 404 for every visitor.
+    if (!hostedMode || process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim') return
     void loadHostedWelcomeTiming()
   }, [hostedMode])
 
@@ -2047,8 +2050,7 @@ export function OpenclawPanel({
 
   const loadProfileName = useCallback(async () => {
     try {
-      const response = await fetch('/api/profile', { cache: 'no-store' })
-      const payload = await response.json() as ProfileResponse
+      const payload = (await readProfile<ProfileResponse>()) || ({} as ProfileResponse)
       if (typeof payload.displayName === 'string' && payload.displayName.trim()) {
         setProfileName(payload.displayName.trim())
       }

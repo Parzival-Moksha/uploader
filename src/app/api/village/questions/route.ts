@@ -12,8 +12,9 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { questionsDir, rewriteBoard, tellAgent, tellAnswer } from '@/lib/village/carbon-server'
-import { ANSWER_MAX, nowMissions, answerCarbonMission, askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, formatUnclearNote, isCarbonFile, markUnclear, parseCarbonMission, sortCarbon } from '@/lib/village/carbon-missions'
+import { ANSWER_MAX, nowMissions, answerCarbonMission, askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, formatUnclearNote, formatAttachmentFailedNote, noteAttachmentFailed, isCarbonFile, markUnclear, parseCarbonMission, sortCarbon } from '@/lib/village/carbon-missions'
 import { isAutomationRequest } from '@/lib/village/work-vow'
+import { withMissionMedia } from '@/lib/village/mission-media'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -42,7 +43,9 @@ export async function GET(request: NextRequest) {
   }
   const missions = (await Promise.all(names.map(async name => {
     try {
-      return parseCarbonMission(name, await fs.readFile(path.join(dir, name), 'utf8'))
+      const mission = parseCarbonMission(name, await fs.readFile(path.join(dir, name), 'utf8'))
+      // ../media/<name> embeds point at the media route (the page has no such path; 28 Nov, the MP3 listening page).
+      return { ...mission, body: withMissionMedia(mission.body) }
     } catch {
       return null
     }
@@ -55,7 +58,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
-  const body = await request.json().catch(() => null) as { file?: unknown; answer?: unknown; state?: unknown; took?: unknown; expected?: unknown; unclear?: unknown } | null
+  const body = await request.json().catch(() => null) as { file?: unknown; answer?: unknown; state?: unknown; took?: unknown; expected?: unknown; unclear?: unknown; attachmentFailed?: unknown } | null
   if (isAutomationRequest(request.headers.get('user-agent'), body)) return NextResponse.json({ error: 'automated pages cannot answer missions' }, { status: 403 })
   const file = questionPath(body?.file)
   // "Not enough to decide": mark the file (it sinks until its body changes) and tell whoever asked.
@@ -76,6 +79,24 @@ export async function POST(request: NextRequest) {
   }
   if (!file || typeof body?.answer !== 'string' || !body.answer.trim() || typeof body.expected !== 'string') {
     return NextResponse.json({ error: 'file, answer and expected are required' }, { status: 400 })
+  }
+  // Something the card embeds did not load (28 Nov, the MP3 listening page): his words are kept as a note in the file
+  // and passed to the asker, and the question stays open; it is not counted as answered.
+  const failed = Array.isArray(body.attachmentFailed) ? body.attachmentFailed.filter((n): n is string => typeof n === 'string' && n.trim().length > 0).map(n => n.slice(0, 200)).slice(0, 10) : []
+  if (failed.length) {
+    if (body.answer.length > ANSWER_MAX) return NextResponse.json({ error: `the answer is ${body.answer.length.toLocaleString('en-GB')} characters; the most is ${ANSWER_MAX.toLocaleString('en-GB')}` }, { status: 413 })
+    let text: string
+    try {
+      text = normalize(await fs.readFile(file, 'utf8'))
+    } catch {
+      return NextResponse.json({ error: 'mission not found' }, { status: 404 })
+    }
+    if (text !== normalize(body.expected)) return NextResponse.json({ error: 'the mission changed while you had it open: look at it again' }, { status: 409 })
+    const next = noteAttachmentFailed(text, body.answer, failed, localDate())
+    await fs.writeFile(file, next, 'utf8')
+    const mission = parseCarbonMission(path.basename(file), next)
+    const [told, board] = await Promise.all([tellAgent(mission.by, formatAttachmentFailedNote(mission, body.answer, failed)), rewriteBoard()])
+    return NextResponse.json({ ok: true, counted: false, mission, told, board })
   }
   if (body.answer.length > ANSWER_MAX) return NextResponse.json({ error: `the answer is ${body.answer.length.toLocaleString('en-GB')} characters; the most is ${ANSWER_MAX.toLocaleString('en-GB')}` }, { status: 413 })
   const state = body.state === 'parked' ? 'parked' : 'answered'

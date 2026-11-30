@@ -4,7 +4,7 @@
 
 import { useEffect, useState } from 'react'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
-import type { EngineRuntimeReport } from '../../lib/agent-engine-types'
+import type { EngineHermesProfileState, EngineRuntimeReport } from '../../lib/agent-engine-types'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 
 export type SummonRuntime = 'claude' | 'codex' | 'hermes'
@@ -25,6 +25,8 @@ export interface KindState {
   /** Its own permission modes, [id, label], when the engine named them (Codex). */
   modes: Array<[string, string]>
   defaultMode: string
+  /** Hermes: which of its homes can start (engine `runtimes`, from 'hermes status'); [] until it has read them. */
+  profiles: EngineHermesProfileState[]
 }
 
 const LINES: Record<SummonRuntime, string> = {
@@ -42,7 +44,7 @@ export const OLD_ENGINE_CODEX: Pick<KindState, 'line' | 'missing'> = {
 }
 const CODEX_SETUP_HINT = 'The first Codex summon sets Codex up for the Oasis once (a 540 MB download, a few minutes); it shows as starting until then.'
 
-const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES[kind], missing: '', hint: '', models: [], modes: [], defaultMode: '' })
+const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES[kind], missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] })
 
 /**
  * The three tiles from the engine's report, else the page's own, else "checking". Codex comes from the page's own
@@ -69,7 +71,7 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
       else out.codex = { ...out.codex, ready: false, line: x.found ? 'Sign in first' : 'Not installed', missing: (x.found ? x.login : x.install) || x.install || 'Install Codex (`npm install -g @openai/codex`), then run `codex login` once.' }
     }
     const h = engine.hermes
-    if (h) out.hermes = h.found ? { ...out.hermes, ready: true } : { ...out.hermes, ready: false, line: 'Not installed', missing: h.install || 'Install Hermes Agent, then run `hermes setup` once.' }
+    if (h) out.hermes = h.found ? { ...out.hermes, ready: true, profiles: h.profiles || [] } : { ...out.hermes, ready: false, line: 'Not installed', missing: h.install || 'Install Hermes Agent, then run `hermes setup` once.' }
     return out
   }
   if (page) {
@@ -127,4 +129,31 @@ export function guideRuntime(report: Pick<RuntimeReport, 'claude' | 'codex'> | n
   if (report.claude.ready) return 'claude'
   if (report.codex.ready) return 'codex'
   return null
+}
+
+/** The same folder, whatever its slashes and case (Windows paths). */
+const samePath = (a: string, b: string) => a.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase() === b.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
+
+/** A Hermes home's state from the engine's list: by its folder, or main by its name. */
+export function hermesProfileState(value: string, mainPath: string, states: EngineHermesProfileState[]): EngineHermesProfileState | null {
+  const folder = value || mainPath
+  return states.find(state => (folder && samePath(state.path, folder)) || (!value && state.name === 'main')) || null
+}
+
+/**
+ * Which profile the Hermes form starts on (Hermes builder, 29 Nov: main preselected but not signed in): the saved
+ * one unless it cannot start, else the first that can (true), else the first that cannot be judged (null), never one
+ * that cannot start. options: '' (main, the Hermes's own home) and each other home's folder. Pure: tested.
+ */
+export function pickHermesProfile(saved: string, options: string[], mainPath: string, states: EngineHermesProfileState[]): string {
+  if (!states.length) return saved
+  const state = (value: string) => hermesProfileState(value, mainPath, states)?.ready
+  if (options.includes(saved) && state(saved) !== false) return saved
+  return options.find(value => state(value) === true) ?? options.find(value => state(value) == null) ?? saved
+}
+
+/** Its line in the menu: "main · gpt-5", or "main · not signed in (run hermes model)" when it cannot start. */
+export function hermesProfileLabel(name: string, model: string | null | undefined, state: EngineHermesProfileState | null): string {
+  if (state?.ready === false) return `${name} · can't start yet${state.fix ? ` (run ${state.fix})` : ''}`
+  return `${name}${model ? ` · ${model}` : ''}${state?.ready === true ? ' ✓' : ''}`
 }

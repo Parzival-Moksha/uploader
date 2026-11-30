@@ -44,6 +44,23 @@ function unit(value: unknown, fallback: number): number {
 
 const STORAGE_KEY = 'oasis-graphics-prefs'
 
+// The hosted Oasis starts without sun shadows (the owner, 28 Nov: "on the deployed oasis let's make shadows by default
+// off"); Settings > Graphics turns them on. Every graphics change saves all prefs, shadows included, so a saved value
+// only counts once the visitor has chosen shadows themselves (this flag, set by the shadows setting alone).
+const HOSTED = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+const SHADOWS_CHOSEN_KEY = 'oasis-shadows-chosen'
+/** The prefs as this Oasis starts them: on the hosted Oasis without sun shadows. */
+export function startingGraphicsPrefs(hosted = HOSTED): GraphicsPrefs {
+  return hosted ? { ...GRAPHICS_PREFS_DEFAULT, shadows: 'off' } : GRAPHICS_PREFS_DEFAULT
+}
+/** On the hosted Oasis, shadows stay off until the visitor chose them in Settings. */
+export function withHostedShadowDefault(prefs: GraphicsPrefs, chosen: boolean, hosted = HOSTED): GraphicsPrefs {
+  return hosted && !chosen ? { ...prefs, shadows: 'off' } : prefs
+}
+function shadowsChosen(): boolean {
+  try { return window.localStorage.getItem(SHADOWS_CHOSEN_KEY) === '1' } catch { return false }
+}
+
 /** Whatever was saved, made valid: unknown values fall back to the defaults. */
 export function normalizeGraphicsPrefs(raw: unknown): GraphicsPrefs {
   const value = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<keyof GraphicsPrefs, unknown>>
@@ -68,12 +85,12 @@ export function normalizeGraphicsPrefs(raw: unknown): GraphicsPrefs {
 }
 
 function load(): GraphicsPrefs {
-  if (typeof window === 'undefined') return GRAPHICS_PREFS_DEFAULT
+  if (typeof window === 'undefined') return startingGraphicsPrefs()
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY)
-    return normalizeGraphicsPrefs(saved ? JSON.parse(saved) : null)
+    return withHostedShadowDefault(normalizeGraphicsPrefs(saved ? JSON.parse(saved) : null), shadowsChosen())
   } catch {
-    return GRAPHICS_PREFS_DEFAULT
+    return startingGraphicsPrefs()
   }
 }
 
@@ -89,7 +106,10 @@ export function setGraphicsPref<K extends keyof GraphicsPrefs>(key: K, value: Gr
   const next = normalizeGraphicsPrefs({ ...getGraphicsPrefs(), [key]: value })
   if (next[key] === getGraphicsPrefs()[key]) return
   prefs = next
-  try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next)) } catch { /* private mode: keep it for the session */ }
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+    if (key === 'shadows') window.localStorage.setItem(SHADOWS_CHOSEN_KEY, '1')
+  } catch { /* private mode: keep it for the session */ }
   listeners.forEach(listener => listener())
 }
 
@@ -100,7 +120,7 @@ export function subscribeGraphicsPrefs(listener: () => void): () => void {
 
 /** Server render and first paint use the defaults. */
 export function getServerGraphicsPrefs(): GraphicsPrefs {
-  return GRAPHICS_PREFS_DEFAULT
+  return startingGraphicsPrefs()
 }
 
 if (typeof window !== 'undefined' && process.env.NODE_ENV !== 'production') {

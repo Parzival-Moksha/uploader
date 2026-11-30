@@ -5,10 +5,36 @@
 
 import React, { useState } from 'react'
 import { MediaBubble, type MediaType } from '../components/forge/MediaBubble'
+import { attachmentKind } from './village/mission-media'
 import { fmtTokens } from './anorak-engine'
 
 // Trusted media URL patterns for auto-detection
 const MEDIA_URL_RE = /((?:https?:\/\/(?:localhost|127\.0\.0\.1|fal\.media|fal-cdn\.|oaidalleapiprodscus\.|replicate\.delivery)[^\s]+)|(?:\/?generated-(?:images|voices|videos|music)\/[^\s"')]+))/i
+
+/**
+ * A page embedded with ![title](page.html) (the owner, 28 Nov: the MP3 question's listening page showed "Failed to
+ * load image" in his card; "i need to be able to listen to decide"). Framed with a sandbox of its own (scripts and
+ * sound, no same-origin: it never runs with the Oasis's origin and key), with a link to open it in a tab.
+ */
+export function EmbeddedPage({ url, title }: { url: string; title?: string }) {
+  return (
+    <span data-embedded-page={url} className="my-1.5 block">
+      <iframe
+        src={url}
+        title={title || 'embedded page'}
+        sandbox="allow-scripts allow-popups allow-forms"
+        allow="autoplay"
+        loading="lazy"
+        className="block w-full rounded border border-white/15 bg-white"
+        style={{ height: 460 }}
+      />
+      <span className="mt-0.5 flex gap-3 text-[11px] text-white/55">
+        {title && <span>{title}</span>}
+        <a href={url} target="_blank" rel="noopener noreferrer" className="underline" style={{ color: '#38bdf8' }}>open in a tab</a>
+      </span>
+    </span>
+  )
+}
 
 export function detectMediaType(url: string): MediaType | null {
   if (/\/?generated-images\/|\.(?:png|jpg|jpeg|gif|webp)(?:\?|$)/i.test(url)) return 'image'
@@ -427,6 +453,9 @@ export function renderInline(text: string): React.ReactNode {
         parts.push(<audio key={key++} controls src={url} className="max-w-full my-1" style={{ height: 36 }} />)
       } else if (mt === 'video') {
         parts.push(<video key={key++} controls src={url} className="max-w-full rounded my-1" style={{ maxHeight: 240 }} />)
+      } else if (attachmentKind(url) === 'page') {
+        // An embedded page (a listening page with its tracks inside): framed, sandboxed, never taken for a picture.
+        parts.push(<EmbeddedPage key={key++} url={url} title={alt} />)
       } else {
         // Image (or unknown) — render as MediaBubble with built-in lightbox
         parts.push(<MediaBubble key={key++} url={url} mediaType="image" prompt={alt || undefined} compact />)

@@ -1,3 +1,4 @@
+import { matchesControl } from '@/lib/controls/keybindings'
 // ░▒▓ CHARACTER MENU — the player's menu: who you are, your skills, your keys ▓▒░
 // Pure: the tabs and what a key press means. The owner, 2026-11-19: "it's not a profile, man... a cool
 // looking player menu", "in Diablo we have the character and we have the skills". One menu, three tabs.
@@ -45,10 +46,10 @@ export function characterKeyAction(c: CharacterKeyContext): CharacterKeyAction |
   if (c.ctrl || c.meta || c.alt || c.repeat) return null
   if (c.open) {
     if (c.code === 'Escape') return c.readerOpen || c.typing ? null : 'close'
-    if (c.code !== CHARACTER_SKILLS_KEY || c.typing || c.readerOpen) return null
+    if (!matchesControl(c.code, 'character') || c.typing || c.readerOpen) return null
     return 'close'
   }
-  if (c.code !== CHARACTER_SKILLS_KEY || c.typing || c.agentOpen || !c.worldKeysFree) return null
+  if (!matchesControl(c.code, 'character') || c.typing || c.agentOpen || !c.worldKeysFree) return null
   return 'open'
 }
 

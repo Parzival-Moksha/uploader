@@ -11,6 +11,7 @@
 import { NextResponse } from 'next/server'
 import { join } from 'path'
 import { existsSync, mkdirSync, writeFileSync, readdirSync } from 'fs'
+import { shippedCatalogThumbIds } from '@/lib/catalog-thumb-url'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,7 +25,8 @@ function ensureThumbsDir() {
 export async function GET() {
   ensureThumbsDir()
   const files = readdirSync(THUMBS_DIR).filter(f => f.endsWith('.jpg'))
-  const existing = files.map(f => f.replace('.jpg', ''))
+  // The pictures that ship (public/thumbs/catalog/<id>.webp) count too: the render queue leaves those alone.
+  const existing = [...new Set([...files.map(f => f.replace('.jpg', '')), ...shippedCatalogThumbIds()])]
   return NextResponse.json({ existing, count: existing.length })
 }
 

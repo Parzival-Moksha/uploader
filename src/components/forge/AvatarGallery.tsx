@@ -60,12 +60,12 @@ function formatVrmSize(sizeBytes: number | undefined): string {
   return `${mb >= 10 ? mb.toFixed(1) : mb.toFixed(2)} MB`
 }
 
-// ░▒▓ Hyperstition payload — 3 pre-baked voices, random per press ▓▒░
+// ░▒▓ Hyperstition payload — the pre-baked voice line ▓▒░
+// The owner, 29 Nov: "Drew and Paul are the same, so just keep Drew. Keep Drew, delete Clyde. Clyde sucks." Drew is the
+// one that ships in the package (scripts/slim/cut.config.mjs); the other two files stay in the repository, unused.
 const VOICE_LINE = 'Moksha, please help us find each other.'
 const VOICE_TRACKS = [
-  '/audio/moksha-1-clyde.mp3',
   '/audio/moksha-2-drew.mp3',
-  '/audio/moksha-3-paul.mp3',
 ] as const
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -464,6 +464,8 @@ function useAvatarGalleryMobileLayout(): boolean {
 }
 
 export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGalleryProps) {
+  // A phone (touch device): pictures, not live previews, in the preview pane.
+  const [phonePreview] = useState(() => typeof window !== 'undefined' && isProbablyMobileDevice())
   useUILayer('avatar-gallery', true)
   const mobileLayout = useAvatarGalleryMobileLayout()
   const [diskAvatars, setDiskAvatars] = useState<AvatarEntry[]>([])
@@ -646,11 +648,12 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
 
     setVoiceError(null)
     try {
-      // No-repeat random: pick any index except the last played one.
-      // Guarantees every press swaps voice, so all 3 rotate quickly.
-      const candidates = VOICE_TRACKS
+      // No-repeat random: pick any index except the last played one (with several tracks).
+      const others = VOICE_TRACKS
         .map((_, i) => i)
         .filter(i => i !== lastTrackIndexRef.current)
+      // one track: it plays every time
+      const candidates = others.length ? others : VOICE_TRACKS.map((_, i) => i)
       const pickedIndex = candidates[Math.floor(Math.random() * candidates.length)]
       lastTrackIndexRef.current = pickedIndex
       const track = VOICE_TRACKS[pickedIndex]
@@ -909,6 +912,19 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
             {previewAvatar ? (
               <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
                 <div style={{ flex: mobileLayout ? '0 0 38vh' : '0 0 min(58vh, 540px)', position: 'relative', background: '#24262b' }}>
+                  {/* A phone shows the avatar's picture, not a live 3D preview (Perf, 28 Nov: changing the avatar lagged on
+                      phones: every tap loaded a whole body into a second WebGL context). The body loads once, when chosen. */}
+                  {phonePreview ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      key={previewAvatar.id}
+                      src={`${OASIS_BASE}/avatars/gallery/thumbs/${previewAvatar.id}.jpg?v=${THUMB_STYLE}`}
+                      alt={previewAvatar.name}
+                      draggable={false}
+                      style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', background: '#1d1b27' }}
+                      onError={event => { event.currentTarget.style.visibility = 'hidden' }}
+                    />
+                  ) : (
                   <Canvas
                     camera={{ fov: 45, near: 0.01, far: 1000 }}
                     style={{ width: '100%', height: '100%' }}
@@ -952,6 +968,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                       />
                     </Suspense>
                   </Canvas>
+                  )}
                   {/* ░▒▓ Viewport controls — 1:1 with ModelPreviewPanel ▓▒░ */}
                   <div style={{ position: 'absolute', bottom: mobileLayout ? 6 : 8, right: mobileLayout ? 6 : 8, zIndex: 20, display: 'flex', gap: 4 }}>
                     <input

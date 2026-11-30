@@ -214,6 +214,24 @@ export function formatUnclearNote(m: Pick<CarbonMission, 'file' | 'title'>): str
   ].join('\n')
 }
 
+/**
+ * His words, given while something the card embeds did not load (Anorak, 28 Nov: the MP3 question's listening page
+ * failed and his answer was taken as given). The question stays open: his words are written under the body as a
+ * note, with what failed, and the asker is told to make the attachment load. Header untouched.
+ */
+export function noteAttachmentFailed(text: string, words: string, failed: string[], date: string): string {
+  const markdown = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\s+$/, '')
+  return [markdown, '', `## His words while the card could not show ${failed.join(', ')} (${date})`, words.trim(), ''].join('\n')
+}
+
+export function formatAttachmentFailedNote(m: Pick<CarbonMission, 'file' | 'title'>, words: string, failed: string[]): string {
+  return [
+    `[Mindcraft · Carbon] The owner opened "${m.title}" (docs/questions/${m.file}), but his card could not load: ${failed.join(', ')}.`,
+    `What he said there (not counted as his answer; the question stays open): ${words.trim()}`,
+    'Make the attachment load in the card (a file in docs/media, embedded as ../media/<name>), or send it to him another way; then he can decide.',
+  ].join('\n')
+}
+
 export function isCarbonFile(name: string): boolean {
   return /\.md$/i.test(name) && name.toLowerCase() !== 'readme.md' && !name.startsWith('.') && !name.startsWith('_')
 }

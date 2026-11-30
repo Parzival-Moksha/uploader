@@ -29,6 +29,8 @@ import { useAudioManager } from '../../lib/audio-manager'
 import { localToWorldXZ } from '../../lib/forge/hips-motion'
 import { startDanceMusic, stopDanceMusic, currentDanceMusic } from '../../lib/dance-music'
 import { freeUalClips } from '../../lib/forge/ual-catalog'
+import { ANIMATION_LIBRARY } from '../../lib/forge/animation-library'
+import { packagedView } from '../../lib/only-what-ships'
 import { getMobileInputSnapshot } from '../../lib/mobile-controls'
 import { getLipSync } from '../../lib/lip-sync'
 import { sprintRef } from '../CameraController'
@@ -56,7 +58,7 @@ import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID } from '../../lib/portal-ga
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { useOasisStore } from '../../store/oasisStore'
 import { getCachedJson, loadCachedJson, subscribeCachedJson } from '../../lib/cached-json'
-import { GUN_AIM_CLIP, armedWeapon, castGestureFor, createHeldGun, measureAvatarHeight, playerHeightScale, setPlayerAvatarHeight } from './combat-stance'
+import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, armedWeapon, castGestureFor, createHeldGun, measureAvatarHeight, playerHeightScale, setPlayerAvatarHeight } from './combat-stance'
 import { getLocalSessionId } from '../../lib/pvp-bridge'
 import { getVillageCombatVersion, getVillageVitals, isFlinching, subscribeVillageCombat } from '../../lib/village/village-combat'
 import { VillageCorpseDrop } from '../village/VillageCombatHud'
@@ -164,6 +166,10 @@ const DEFAULT_TPS_CAMERA_ZOOM = distanceToTpsZoom(CAMERA_DISTANCE)
 // Celebration"). A one-shot (the flip) plays once, without music, then back to standing.
 const ONE_SHOT_MOVES = new Set(['ualpro-1-BackFlip'])
 const DANCE_CLIPS = ['breakdance', 'hip-hop', 'capoeira', 'moonwalk', 'shuffling', 'thriller', 'twist', 'twirl', 'ual-dance', 'ualpro-1-Celebration', ...ONE_SHOT_MOVES]
+// Where only what ships is offered (the package, the deployed Oasis since 28 Nov), the Mixamo dances (.fbx) are not
+// there: X picks among the shipped ones only, instead of asking for a file that answers 404 first.
+const isMixamoClip = (id: string) => (ANIMATION_LIBRARY.find(a => a.id === id)?.filename ?? '').toLowerCase().endsWith('.fbx')
+const danceChoices = () => (packagedView() ? DANCE_CLIPS.filter(id => !isMixamoClip(id)) : DANCE_CLIPS)
 // The UAL packs' clips the library doesn't name (ualpro-1-BackFlip...), listed once so they load by id.
 freeUalClips()
 
@@ -286,6 +292,7 @@ export function PlayerAvatar({
     return () => { gun.dispose(); if (heldGunRef.current === gun) heldGunRef.current = null }
   }, [vrm])
   const combatClipRef = useRef<string | null>(null)
+  const gestureSeenRef = useRef<{ clip: string; at: number } | null>(null)
   const manaRechargeAnimationActiveRef = useRef(false)
   const portalRollTimeoutRef = useRef<number | null>(null)
   // Reveal-roll forward motion: avatar slides 3m in its facing direction during
@@ -578,6 +585,8 @@ export function PlayerAvatar({
 
   useFrame((state, rawDelta) => {
     const group = groupRef.current
+    if (group) group.visible = !state.gl.xr.isPresenting && avatarPoseReady
+    if (state.gl.xr.isPresenting) return
     const v = vrmRef.current
     if (!group || !v) return
 
@@ -1025,8 +1034,23 @@ export function PlayerAvatar({
         }
       } else if (spellAnimationActiveRef.current) {
         spellAnimationActiveRef.current = false
-        if (speed < 0.05) {
-          animControllerRef.current.transitionTo('idle')
+        // The cast is over: back to idle whether standing or not (moving, the next frame picks the walk). Only
+        // standing used to: a cast that ended mid-step left its last frame held (the owner, 28 Nov: "stuck in
+        // this boxing position, it doesn't do the animation to run").
+        if (animControllerRef.current.state === 'custom') animControllerRef.current.transitionTo('idle')
+      }
+      // Never stuck in a cast gesture: once its clip has had its time and no cast runs, hand back to idle.
+      if (!playerSpellCasting && animControllerRef.current.state === 'custom') {
+        const playing = animControllerRef.current.customAnimationId
+        if (playing && CAST_GESTURE_CLIPS.has(playing)) {
+          if (gestureSeenRef.current?.clip !== playing) gestureSeenRef.current = { clip: playing, at: performance.now() }
+          const length = (animControllerRef.current.getClipDuration(playing) ?? 1.2) * 1000
+          if (performance.now() - gestureSeenRef.current.at > Math.min(2000, length + 150)) {
+            animControllerRef.current.transitionTo('idle')
+            gestureSeenRef.current = null
+          }
+        } else {
+          gestureSeenRef.current = null
         }
       }
 
@@ -1047,23 +1071,19 @@ export function PlayerAvatar({
         }
       }
 
-      // ── Armed with the machine gun: the rifle in the hand, the aim pose while standing ──
+      // ── Armed with the machine gun: the rifle in the hand. Standing and walking stay normal (the owner, 28 Nov:
+      // the held aim pose read as "stuck holding the gun position instead of idle or walking"); the aim and recoil
+      // play only while firing (castGestureFor('machine-gun')). ──
       const armedNow = armedWeapon()
       if (armedNow !== lastArmedRef.current) {
         heldGunRef.current?.set(armedNow === 'gun')
-        if (lastArmedRef.current === 'gun' && animControllerRef.current.state === 'custom' && animControllerRef.current.customAnimationId === GUN_AIM_CLIP) {
+        // Load the cast gesture now: loaded on the first cast it arrived after a short cast had ended, so the
+        // first bolt after arming had no gesture.
+        if (armedNow) void animControllerRef.current.preloadClip(castGestureFor(useOasisStore.getState().selectedSpellId).clip)
+        if (animControllerRef.current.state === 'custom' && animControllerRef.current.customAnimationId === GUN_AIM_CLIP) {
           animControllerRef.current.transitionTo('idle')
         }
         lastArmedRef.current = armedNow
-      }
-      if (armedNow === 'gun' && !playerSpellCasting && speed < 0.05 && !combatClipRef.current) {
-        const controller = animControllerRef.current
-        if (controller.state !== 'custom' || controller.customAnimationId !== GUN_AIM_CLIP) {
-          void controller.preloadClip(GUN_AIM_CLIP).then(ok => {
-            const c = animControllerRef.current
-            if (ok && c && armedWeapon() === 'gun' && !getPlayerSpellCasting() && (c.state !== 'custom' || c.customAnimationId !== GUN_AIM_CLIP)) c.transitionTo('custom', GUN_AIM_CLIP)
-          })
-        }
       }
 
       // ── X key = random dance ──
@@ -1076,7 +1096,7 @@ export function PlayerAvatar({
         const dancing = current !== null && DANCE_CLIPS.includes(current)
         if (pressed && !playerSpellCasting && !playerManaRecharging && (current === null || dancing)) {
           // In a random order; one that cannot load (a Mixamo file not on this machine) gives its turn to the next.
-          const choices = DANCE_CLIPS.filter(id => id !== current).sort(() => Math.random() - 0.5)
+          const choices = danceChoices().filter(id => id !== current).sort(() => Math.random() - 0.5)
           const tryDance = (index: number): void => {
             const controller = animControllerRef.current
             const move = choices[index]

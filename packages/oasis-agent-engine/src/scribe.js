@@ -166,3 +166,38 @@ export function keepVoiceTyping({ audioBase64, mime, agent = null, text = '', du
   note(file, { kind: 'voice typing', agent, at: new Date().toISOString(), ...(durationMs ? { durationMs: Math.round(durationMs) } : {}), text: String(text) });
   return { file: path.basename(file) };
 }
+
+/**
+ * What is kept of his voice (Settings > Sound shows it; Anorak, 29 Nov): per kind, the recordings, their bytes and
+ * their length (from each .json; a recording without one is estimated from its size at the page's 32 kbit/s).
+ */
+export function voiceKeptStats() {
+  const root = path.dirname(voiceDir('messages'));
+  const out = { dir: root, total: { count: 0, bytes: 0, ms: 0 } };
+  for (const kind of ['typing', 'messages']) {
+    const dir = voiceDir(kind);
+    const k = { count: 0, bytes: 0, ms: 0 };
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch { /* not made yet */ }
+    for (const name of names) {
+      if (/\.json$/i.test(name)) continue;
+      let bytes = 0;
+      try { bytes = fs.statSync(path.join(dir, name)).size; } catch { continue; }
+      let ms = 0;
+      try { ms = Number(JSON.parse(fs.readFileSync(path.join(dir, name.replace(/\.[^.]+$/, '.json')), 'utf8')).durationMs) || 0; } catch { /* no note */ }
+      k.count += 1; k.bytes += bytes; k.ms += ms || Math.round((bytes / 4000) * 1000);
+    }
+    out[kind] = k;
+    out.total.count += k.count; out.total.bytes += k.bytes; out.total.ms += k.ms;
+  }
+  return out;
+}
+
+/** Open the voice folder in the file browser of this computer (his click in Settings; nothing leaves the PC). */
+export function openVoiceFolder() {
+  const root = path.dirname(voiceDir('messages'));
+  fs.mkdirSync(root, { recursive: true });
+  const [cmd, args] = process.platform === 'win32' ? ['explorer.exe', [root]] : process.platform === 'darwin' ? ['open', [root]] : ['xdg-open', [root]];
+  try { spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref(); } catch (e) { return { ok: false, error: e.message }; }
+  return { ok: true, dir: root };
+}

@@ -50,6 +50,7 @@ import {
 import { createWLipSyncLegacyController } from '@/lib/wlipsync-driver'
 import { getNpcDefinition, type OasisNpcDefinition } from '@/lib/npcs'
 import { AvatarGallery } from './AvatarGallery'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 
 interface RealtimePanelProps {
   isOpen: boolean
@@ -838,7 +839,11 @@ export function RealtimePanel({
     applySession(fresh)
   }, [activeWorldId, activeWorldName, applySession, npcDefinition])
 
+  // No voice agents run on the hosted Oasis: its door refuses /api/realtime/config, so the page does not ask
+  // (the Innkeeper, 28 Nov: two refused requests and two console errors per demo visitor).
+  const hostedOasis = useIsHostedOasis()
   useEffect(() => {
+    if (hostedOasis) return
     let cancelled = false
     async function loadConfig() {
       try {
@@ -859,7 +864,7 @@ export function RealtimePanel({
     return () => {
       cancelled = true
     }
-  }, [refreshSessionsFromStorage])
+  }, [refreshSessionsFromStorage, hostedOasis])
 
   useEffect(() => {
     const handler = (event: StorageEvent) => {

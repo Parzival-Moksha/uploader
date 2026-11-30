@@ -104,8 +104,13 @@ export function descendantsOf(list, rootPid) {
  */
 const WRAPPERS = /^(conhost|cmd|powershell|pwsh|claude)(\.exe)?$/i;
 const TOOL_SERVERS = /mcp|native-messaging|chrome-native-host/i;
+// An ACP villager's own runtime, always there while it lives (29 Nov: the Restart dialog named codex1's codex-acp,
+// codex.exe app-server and node_repl as work that would be lost): its install under ~/.oasis/runtimes, the app
+// server, the REPL. Work it starts under them (a render, a script) still counts.
+const RUNTIME_PARTS = /[\\/]\.oasis[\\/]runtimes[\\/]|(^|\s)app-server(\s|$)|node_repl/i;
+const isTool = (p) => TOOL_SERVERS.test(p.cmd) || RUNTIME_PARTS.test(p.cmd) || RUNTIME_PARTS.test(p.path) || /^node_repl(\.exe)?$/i.test(p.name);
 export function workHelpers(list, rootPid) {
-  return descendantsOf(list, rootPid).filter((p) => !GIT_HELPER.test(p.path) && !WRAPPERS.test(p.name) && !TOOL_SERVERS.test(p.cmd));
+  return descendantsOf(list, rootPid).filter((p) => !GIT_HELPER.test(p.path) && !WRAPPERS.test(p.name) && !isTool(p));
 }
 
 /** "ffmpeg.exe (… -i final.mov …)": a name and a short look at what it runs. */
@@ -292,7 +297,7 @@ export class ProcWatch {
     for (const [agentId, under] of this.under) {
       const list = [...under.values()];
       const roots = list.filter((p) => !list.some((q) => q.pid === p.ppid));
-      const work = roots.flatMap((r) => [r, ...descendantsOf(list, r.pid)]).filter((p) => !GIT_HELPER.test(p.path) && !WRAPPERS.test(p.name) && !TOOL_SERVERS.test(p.cmd));
+      const work = roots.flatMap((r) => [r, ...descendantsOf(list, r.pid)]).filter((p) => !GIT_HELPER.test(p.path) && !WRAPPERS.test(p.name) && !isTool(p));
       if (work.length) out[agentId] = [...new Set(work.map(helperText))];
     }
     return out;

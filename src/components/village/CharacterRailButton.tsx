@@ -10,6 +10,7 @@ import { persistCachedJson, refreshCachedJson, useCachedJson, warmCachedJson } f
 import { GameMenuButton } from '@/components/forge/GameMenuButton'
 import { closeCharacter, openCharacter, useCharacterState } from './character-store'
 import { refreshKeychain } from './keychain-store'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 
 const PROFILE_URL = '/api/profile'
 persistCachedJson(PROFILE_URL)
@@ -27,14 +28,17 @@ function usePlayerLevel(menuOpen: boolean): number | null {
  * the profile, Claude's usage and plan limits (asking Claude Code takes ~10 s the first time), the keychain.
  */
 function useWarmCharacterMenu(): void {
+  // The deployed demo has no Claude accounts or keychain to read: only the profile.
+  const hosted = useIsHostedOasis()
   useEffect(() => {
+    if (hosted) return warmCachedJson([PROFILE_URL], 8000)
     const cancelWarm = warmCachedJson([PROFILE_URL, '/api/claude-plan', '/api/claude-usage'], 8000)
     const keys = window.setTimeout(() => { void refreshKeychain() }, 12_000)
     return () => {
       cancelWarm()
       window.clearTimeout(keys)
     }
-  }, [])
+  }, [hosted])
 }
 
 export function CharacterRailButton() {

@@ -57,7 +57,9 @@ if (kindsOnly) state.modes = { currentModeId: 'ask', availableModes: [{ id: 'ask
 async function prompt(id, { sessionId, prompt: blocks }) {
   const text = (blocks || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
   fs.appendFileSync(PROMPTS, JSON.stringify({ sessionId, text, images: (blocks || []).filter((b) => b.type === 'image').length }) + '\n');
-  const first = (blocks || []).find((b) => b.type === 'text')?.text || '';
+  // The engine's own first line ([Oasis from: <who>], origin.js) is not part of what was said: the echo leaves it out
+  // (prompts.jsonl keeps it, for the tests that check it).
+  const first = ((blocks || []).find((b) => b.type === 'text')?.text || '').replace(/^\[Oasis from: [^\]\n]*\]\n?/, '');
   cancelled.delete(sessionId);
   let reply = '';
   const say = (t) => { reply += t; update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } }); };

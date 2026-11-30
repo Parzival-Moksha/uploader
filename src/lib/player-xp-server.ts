@@ -29,6 +29,31 @@ export async function awardXpToUser(userId: string, xpGained: number, awarded = 
     const level = levelFromXp(xp)
     return { success: true, awarded, xp: 0, xpGained: 0, totalXp: xp, level, oldLevel: level, leveledUp: false, levelUp: false }
   }
+  // One daily login a day, however many ask at once (Perf, 28 Nov: three DAILY_LOGIN posts in the same 10 ms on one
+  // visit): the day is claimed in one conditional write, and only the request that claims it is paid.
+  if (awarded === 'DAILY_LOGIN') {
+    const today = new Date().toISOString().split('T')[0]
+    const claimed = await prisma.profile.updateMany({
+      where: { userId, OR: [{ lastLoginDate: null }, { lastLoginDate: { not: today } }] },
+      data: { lastLoginDate: today },
+    })
+    if (claimed.count === 0) {
+      const unpaid = (totalXp: number) => {
+        const level = levelFromXp(totalXp)
+        return { success: true as const, awarded, xp: 0, xpGained: 0, totalXp, level, oldLevel: level, leveledUp: false, levelUp: false }
+      }
+      const existing = await prisma.profile.findUnique({ where: { userId } })
+      if (existing) return unpaid(existing.totalXp)
+      // A brand-new visitor has no row to claim on: creating it with today's date is the claim, and of several
+      // simultaneous first posts only one can create it (Merge Goat, 28 Nov); the others are not paid.
+      try {
+        await prisma.profile.create({ data: { userId, lastLoginDate: today } })
+      } catch {
+        const created = await prisma.profile.findUnique({ where: { userId } })
+        return unpaid(created?.totalXp ?? 0)
+      }
+    }
+  }
   const safeXp = Math.max(0, Math.floor(Number.isFinite(xpGained) ? xpGained : 0))
   const profile = await prisma.profile.upsert({
     where: { userId },

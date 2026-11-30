@@ -17,6 +17,10 @@ import { legacyMutationToWorldCommand, worldCommandToLegacyMutation } from '@/li
 import { commandTouchesDurableWorldState } from '@/lib/world-commands/types'
 import { colorForPlayerId as colorForId } from '@/lib/multiplayer-color'
 import { withProfileAvatarBust } from '@/lib/profile-avatar-url'
+import { readProfile } from '@/lib/profile-client'
+import { showNotice } from './GlobalNotice'
+import { hopFromFullCopy, isCopyFullError, useRoomChip } from '@/lib/room-chip'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useOasisStore } from '@/store/oasisStore'
 import { appendWorldChatMessage, recentChatBySession, setWorldChatSender, useWorldChat } from '@/lib/world-chat'
 import { getRemoteCast } from '../../lib/remote-cast'
@@ -29,7 +33,8 @@ import {
 } from '@/lib/forge/live-strokes'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
 
-const INPUT_SEND_INTERVAL_MS = 33
+// 15 a second, the room's patch rate (28 Nov: 30 a second from each of 100 visitors saturated the deployed box).
+const INPUT_SEND_INTERVAL_MS = 66
 const INPUT_HEARTBEAT_INTERVAL_MS = 2000
 // Position jitter epsilon for "did the player actually move?" — 5cm is well
 // above VRM spring physics + camera bobbing noise but below any human walk
@@ -440,7 +445,11 @@ export function MultiplayerPresenceLayer() {
     const timer = window.setInterval(() => setChatNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [])
-  const activeWorldId = useOasisStore(s => s.viewingWorldId || s.activeWorldId)
+  const rawActiveWorldId = useOasisStore(s => s.viewingWorldId || s.activeWorldId)
+  // On the hosted Oasis the placeholder world does not exist: until a deep link or the landing world sets the real one,
+  // there is no room to join (Perf, 28 Nov: every demo visit first asked join-claim?worldId=forge-default and got a 404).
+  const hostedOasis = useIsHostedOasis()
+  const activeWorldId = hostedOasis && rawActiveWorldId === 'forge-default' ? '' : rawActiveWorldId
   const activeWorldPvpEnabled = useOasisStore(s => {
     const id = s.viewingWorldId || s.activeWorldId
     return s.worldRegistry.find(world => world.id === id)?.pvpEnabled === true
@@ -472,6 +481,8 @@ export function MultiplayerPresenceLayer() {
   const lastSentAtRef = useRef<number>(0)
   const [players, setPlayers] = useState<MultiplayerRoomPlayer[]>([])
   const [reconnectTick, setReconnectTick] = useState(0)
+  // A move to another room of this world (RoomChip): leave this room and rejoin the chosen one.
+  const roomMoveTick = useRoomChip(s => s.moveTick)
   const setWorldChatWorldId = useWorldChat(state => state.setWorldId)
   const setWorldChatLocalSessionId = useWorldChat(state => state.setLocalSessionId)
   const reconnectAttemptRef = useRef(0)
@@ -536,9 +547,8 @@ export function MultiplayerPresenceLayer() {
       sendProfilePatch(patch)
     }
 
-    const refresh = () => {
-      fetch('/api/profile', { cache: 'no-store' })
-        .then(r => (r.ok ? r.json() : null))
+    const refresh = (fresh = false) => {
+      readProfile(fresh)
         .then((data: { displayName?: string; avatar_url?: string | null; mana?: number; maxHp?: number; maxMana?: number; stats?: { maxHp?: number; maxMana?: number } } | null) => {
           if (cancelled) return
           // PvP max values — prefer the explicit fields, fall back to stats.
@@ -564,7 +574,7 @@ export function MultiplayerPresenceLayer() {
 
     refresh()
 
-    const onProfileUpdated = () => refresh()
+    const onProfileUpdated = () => refresh(true)
     window.addEventListener('oasis:profile-updated', onProfileUpdated)
 
     // Flush pending profile once the connection establishes (async after this
@@ -745,6 +755,11 @@ export function MultiplayerPresenceLayer() {
         if (!mutation) return
         worldMutationBus.applyIncoming(mutation)
       },
+      onRoomOverflow: info => {
+        if (disposed) return
+        // One plain line (the Innkeeper, 28 Nov): the world's first room is full, this page is in another one.
+        showNotice(`This world is full (${info.fullRoomPlayers} here). You're in a second room with ${info.othersHere} other${info.othersHere === 1 ? '' : 's'}.`, 'info')
+      },
       onWorldSnapshot: snapshot => {
         if (disposed || snapshot.worldId !== activeWorldId) return
         useOasisStore.getState().applyRoomWorldSnapshot(snapshot.worldId, snapshot.state, {
@@ -778,6 +793,8 @@ export function MultiplayerPresenceLayer() {
         }
         connection = next
         connectionRef.current = next
+        // The room chip (RoomChip) shows which room of this world this is and lets you move to another.
+        useRoomChip.getState().setRoom(activeWorldId, next.roomId, next.sessionId)
         setWorldChatLocalSessionId(next.sessionId)
         setWorldChatSender(input => next.sendChat(input))
         useOasisStore.getState().setWorldCommandAuthority({
@@ -856,6 +873,16 @@ export function MultiplayerPresenceLayer() {
         console.warn('[oasis-room] connect rejected:', error)
         setWorldChatSender(null)
         setWorldChatLocalSessionId(null)
+        if (isCopyFullError(error)) {
+          // This commons copy's one room is full and no seat was held for us (the owner, 28 Nov: copies, not rooms):
+          // go to a copy with a seat. None has one: say so and keep retrying here, so a seat that frees lets us in.
+          void hopFromFullCopy(activeWorldId).then(went => {
+            if (disposed || went) return
+            if (reconnectAttemptRef.current === 0) showNotice('This Oasis is full right now. You will join as soon as someone leaves.', 'info')
+            scheduleReconnect()
+          })
+          return
+        }
         scheduleReconnect()
       })
 
@@ -873,6 +900,7 @@ export function MultiplayerPresenceLayer() {
         connectionRef.current = null
         useOasisStore.getState().setWorldCommandAuthority(null)
       }
+      useRoomChip.getState().setRoom(null, null)
       if (connection) {
         void connection.dispose()
       }
@@ -893,7 +921,7 @@ export function MultiplayerPresenceLayer() {
         commandRejectRecoveryTimerRef.current = null
       }
     }
-  }, [activeWorldId, activeWorldIsGoogleForm, activeWorldPvpEnabled, reconnectTick, setWorldChatLocalSessionId, setWorldChatWorldId])
+  }, [activeWorldId, activeWorldIsGoogleForm, activeWorldPvpEnabled, reconnectTick, roomMoveTick, setWorldChatLocalSessionId, setWorldChatWorldId])
 
   // Push avatar/profile changes as a small mutation instead of reconnecting
   // the whole room. This decouples cosmetic changes from session lifecycle.

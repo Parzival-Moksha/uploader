@@ -1,3 +1,4 @@
+import { matchesControl } from '@/lib/controls/keybindings'
 // ░▒▓ ACADEMY SKILL MAP — the skill tree as a board you drag and zoom, laid over the world ▓▒░
 // Pure: where each skill stands on the board, which lines join them, which node the pointer is on,
 // what the keys mean. No DOM, no three.js (VillageAcademyMap.tsx draws it).
@@ -277,8 +278,8 @@ export function academyMapKeyAction(c: AcademyMapKeyContext): 'open' | 'close' |
   if (c.mapOpen) {
     if (c.readerOpen) return null
     if (c.code === 'Escape') return 'close'
-    return c.code === ACADEMY_MAP_KEY && !c.typing ? 'close' : null
+    return matchesControl(c.code, 'character') && !c.typing ? 'close' : null
   }
   if (c.typing || c.agentOpen || !c.worldKeysFree) return null
-  return c.code === ACADEMY_MAP_KEY ? 'open' : null
+  return matchesControl(c.code, 'character') ? 'open' : null
 }

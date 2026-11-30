@@ -39,7 +39,7 @@ export const DEFAULT_AGENT_ENGINE_URL = 'ws://127.0.0.1:4530/ws'
  * reload) and the engine still runs older code. Said instead of "unknown command X", for every command, and
  * announced once as the 'oasis:engine-outdated' event (ConnectionWarning shows it until the engine reconnects).
  */
-export const ENGINE_OLDER_THAN_PAGE = 'The agent engine is older than this page: restart it (close the ENGINE window, double-click the OASIS shortcut).'
+export const ENGINE_OLDER_THAN_PAGE = 'The agent engine is older than this page: restart it in Menu > Settings > Misc (Restart next to Agent engine).'
 export const ENGINE_OUTDATED_EVENT = 'oasis:engine-outdated'
 
 /** An engine error that means "this engine doesn't have that command yet". */
@@ -307,6 +307,16 @@ export class AgentEngineClient {
   /** The sound of something voice-typed and sent, kept on this PC with the text as sent (never transcribed again). */
   keepVoiceTyping(agentId: string, audio: string, mime: string, text: string, durationMs?: number) {
     return this.cmd('keepVoiceTyping', { agentId, audio, mime, text, ...(durationMs ? { durationMs: Math.round(durationMs) } : {}) }, { timeoutMs: 60_000 })
+  }
+
+  /** What is kept of his voice on this PC (Settings > Sound). */
+  voiceKeptStats() {
+    return this.cmd('voiceKeptStats', {})
+  }
+
+  /** Open the voice folder in this computer's file browser. */
+  openVoiceFolder() {
+    return this.cmd('openVoiceFolder', {})
   }
 
   /** A new name for an agent the Oasis runs: its session, desk, voice, look and history stay (engine rename). */

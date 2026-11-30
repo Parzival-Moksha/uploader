@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { DEFAULT_FRAME_ID, frameGuideLine } from '../frames/frame-registry.js'
 
 const zVec3Like = z.union([
   z.string(),
@@ -685,7 +686,8 @@ export const OASIS_MCP_TOOL_SPECS = [
     name: 'conjure_framed_picture',
     description: [
       'Generate an image from a prompt and place it in the world as a framed picture in one shot.',
-      'Frame styles: gilded | neon | thin | baroque | hologram | rustic | ice | void | spaghetti | fire | matrix | plasma | brutalist | building (default: baroque).',
+      // The frame list is frame-registry.js (the owner, 29 Nov: new frames by Animator; old ids still map to a frame).
+      `Frame styles: ${frameGuideLine()}; or building (the picture as a 4-sided 3D building). Default: ${DEFAULT_FRAME_ID}.`,
       'frameThickness: 0.5-8 multiplier (default 1).',
       'scale: picture height in meters (default 2). Width auto-fits image aspect.',
       'rotation: euler radians [x, y, z] (default [0, 0, 0]). Set y to face the picture toward viewers.',
@@ -726,7 +728,7 @@ export const OASIS_MCP_TOOL_SPECS = [
       'Place an existing media URL (image, video, or audio) into the world.',
       'kind: "image" → framed picture; "video" → framed video screen; "audio" → loudspeaker box.',
       'If kind is omitted, it is auto-detected from the URL extension.',
-      'frameStyle (image/video only): gilded | neon | thin | baroque | hologram | rustic | ice | void | spaghetti | fire | matrix | plasma | brutalist | building.',
+      `frameStyle (image/video only): ${frameGuideLine()}; or building.`,
       'frameThickness: 0.5-8 (default 1).',
       'For audio, use audioVolume (0–1, default 1) and audioMaxDistance (meters, default 15).',
       'Use this when the asset already lives at a URL. To generate from a prompt instead, use text_to_pic, text_to_pic_building, text_to_video, or text_to_music.',

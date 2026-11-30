@@ -23,7 +23,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
-import { PLAYER_BASE_STATS, PASSIVE_MANA_INTERVAL_MS } from '@/lib/player-progression'
+import { BASE_PASSIVE_MANA_PER_SECOND, PLAYER_BASE_STATS, passiveManaIntervalMs } from '@/lib/player-progression'
 import { useAudioManager } from '@/lib/audio-manager'
 import { setPlayerSpellCasting } from '@/lib/player-avatar-runtime'
 import { preloadSpellSoundManifest, spellSoundFor } from '@/lib/spell-sounds'
@@ -211,11 +211,12 @@ function playImpactSound(position: Vec3, spell: CombatSpellId) {
 }
 
 // ─═̷─═̷─💧 MANA, as the client knows it ─═̷─═̷─💧
-interface ManaView { mana: number; maxMana: number; regen: number; at: number }
+/** `at`: when the last point came back (so the next one is due one interval later). */
+interface ManaView { mana: number; maxMana: number; perSecond: number; at: number }
 
 function manaNow(view: ManaView | null, now = Date.now()): number | null {
   if (!view) return null
-  const gained = Math.floor((now - view.at) / (PASSIVE_MANA_INTERVAL_MS / Math.max(0.1, view.regen)))
+  const gained = Math.floor((now - view.at) / passiveManaIntervalMs(view.perSecond))
   return Math.min(view.maxMana, view.mana + Math.max(0, gained))
 }
 
@@ -371,15 +372,21 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   // ─═̷─ Mana bookkeeping (the HUD and server tell us; we spend locally) ─═̷─
   useEffect(() => {
     const onVitals = (event: Event) => {
-      const detail = (event as CustomEvent<{ mana?: unknown; maxMana?: unknown; manaRegenMultiplier?: unknown; stats?: { manaRegenMultiplier?: unknown; fireboltDamage?: unknown; fireboltManaCost?: unknown } }>).detail
+      type Stats = { passiveManaPerSecond?: unknown; fireboltDamage?: unknown; fireboltManaCost?: unknown }
+      const detail = (event as CustomEvent<{ mana?: unknown; maxMana?: unknown; manaPerSecond?: unknown; manaNextInMs?: unknown; stats?: Stats; playerStats?: Stats }>).detail
       if (!detail || typeof detail.mana !== 'number') return
-      const regen = typeof detail.manaRegenMultiplier === 'number' ? detail.manaRegenMultiplier
-        : typeof detail.stats?.manaRegenMultiplier === 'number' ? detail.stats.manaRegenMultiplier : manaRef.current?.regen ?? 1
+      const perSecond = typeof detail.manaPerSecond === 'number' ? detail.manaPerSecond
+        : typeof detail.stats?.passiveManaPerSecond === 'number' ? detail.stats.passiveManaPerSecond
+        : typeof detail.playerStats?.passiveManaPerSecond === 'number' ? detail.playerStats.passiveManaPerSecond
+        : manaRef.current?.perSecond ?? BASE_PASSIVE_MANA_PER_SECOND
+      // The server says when the next point is due; otherwise count from now (never ahead of the server).
+      const interval = passiveManaIntervalMs(perSecond)
+      const nextIn = typeof detail.manaNextInMs === 'number' ? Math.max(0, Math.min(interval, detail.manaNextInMs)) : interval
       manaRef.current = {
         mana: detail.mana,
         maxMana: typeof detail.maxMana === 'number' ? detail.maxMana : manaRef.current?.maxMana ?? PLAYER_BASE_STATS.mana,
-        regen,
-        at: Date.now(),
+        perSecond,
+        at: Date.now() - (interval - nextIn),
       }
       if (typeof detail.stats?.fireboltDamage === 'number') spellStatsRef.current.damage = detail.stats.fireboltDamage
       if (typeof detail.stats?.fireboltManaCost === 'number') spellStatsRef.current.cost = detail.stats.fireboltManaCost
@@ -438,7 +445,8 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
 
     // Spend locally now; the server records it (and corrects us) behind.
     if (known !== null && manaRef.current) {
-      window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { ...manaRef.current, mana: known - cost } }))
+      const view = manaRef.current
+      window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { mana: known - cost, maxMana: view.maxMana, manaPerSecond: view.perSecond } }))
     }
     pendingCastsRef.current += 1
     const settle = (progression: unknown) => {

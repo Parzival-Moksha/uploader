@@ -14,6 +14,7 @@ import { DEFAULT_PROFILE_AVATAR_3D_URL, DEFAULT_PROFILE_DISPLAY_NAME, starterAva
 import { DEFAULT_PLAYER_SKILLS, buildPlayerProgression, withPassiveMana } from '@/lib/player-progression'
 import { getPlayerProgressionState } from '@/lib/player-progression-server'
 import { normalizeProfileAvatarUrl } from '@/lib/profile-avatar-url'
+import { manaClockFor, setManaClock } from '@/lib/mana-clock'
 
 /** Ensure a Profile row exists for the user, return it */
 async function ensureProfile(userId: string) {
@@ -36,13 +37,14 @@ async function serializeProfile(p: Awaited<ReturnType<typeof ensureProfile>>) {
   const progress = levelProgress(totalXp)
   const toNext = xpToNextLevel(level)
   const lt = getLevelTitle(level)
-  const player = buildPlayerProgression({ ...withPassiveMana(p), level })
-  // The refill is counted from the profile's last save, and any save (a new body, an XP award) restarts that
-  // count: so the refilled mana is saved as soon as it is read, or a save would show the old, spent value again
-  // (the owner, 26 Nov: "my mana went down to nineteen, randomly"). Only when it grew, and only if nothing
-  // else wrote meanwhile (a cast that spent it wins).
+  const refilled = withPassiveMana(p, { level, clockMs: manaClockFor(p.userId, p.updatedAt) })
+  const player = buildPlayerProgression({ ...refilled, level })
+  // The refill is saved as soon as it is read, with its clock (lib/mana-clock.ts): a save that does not count
+  // mana would otherwise show the old, spent value again (the owner, 26 Nov: "my mana went down to nineteen,
+  // randomly"). Only when it grew, and only if nothing else wrote meanwhile (a cast that spent it wins).
   if (typeof p.mana === 'number' && player.mana > p.mana) {
-    await prisma.profile.updateMany({ where: { userId: p.userId, updatedAt: p.updatedAt }, data: { mana: player.mana } }).catch(() => null)
+    const saved = await prisma.profile.updateMany({ where: { userId: p.userId, updatedAt: p.updatedAt }, data: { mana: player.mana } }).catch(() => null)
+    if (saved?.count === 1) setManaClock(p.userId, refilled.manaClockMs)
   }
   const progression = await getPlayerProgressionState(p.userId)
 
@@ -67,6 +69,7 @@ async function serializeProfile(p: Awaited<ReturnType<typeof ensureProfile>>) {
     maxHp: player.maxHp,
     mana: player.mana,
     maxMana: player.maxMana,
+    manaNextInMs: player.manaNextInMs,
     unspentSkillPoints: player.unspentSkillPoints,
     skills: player.skills,
     playerStats: player.stats,
@@ -113,6 +116,7 @@ export async function GET(request: Request) {
         manaRegenMultiplier: 1,
         conjureManaCost: 20,
         moveSpeedMultiplier: 1,
+        passiveManaPerSecond: 0.5,
       },
       unlockedSpells: [],
       questProgress: [],

@@ -96,6 +96,9 @@ try {
   await c.cmd('send', { agentId: g.id, text: 'hello grok' });
   await c.until(m, of(g.id, 'turn.end'), 15000, 'grok reply');
   check('it answers', /echo: hello grok/.test(said(m, g.id)), said(m, g.id));
+  // This test posts like an old script (no agent or sender secret, no page): the engine says so, on the first line.
+  const heard = lines(path.join(GROK, 'prompts.jsonl')).find((p) => /hello grok/.test(p.text))?.text || '';
+  check('the engine says who it came from, first ([Oasis from: an unverified sender])', /^\[Oasis from: an unverified sender\]/.test(heard), heard.slice(0, 80));
   m = c.mark();
   await c.cmd('send', { agentId: g.id, text: 'TOOL please' });
   await c.until(m, of(g.id, 'turn.end'), 15000, 'grok tool turn');

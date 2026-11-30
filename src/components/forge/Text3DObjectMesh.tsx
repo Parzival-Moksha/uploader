@@ -106,6 +106,7 @@ export function Text3DObjectMesh({ object }: { object: Text3DObject }) {
   const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
   const groupRef = useRef<THREE.Group>(null)
   const worldPositionRef = useRef(new THREE.Vector3())
+  const textCameraPositionRef = useRef(new THREE.Vector3())
   const camera = useThree(state => state.camera)
   const text = clampText3DInput(object.text).trim()
 
@@ -114,7 +115,8 @@ export function Text3DObjectMesh({ object }: { object: Text3DObject }) {
     const group = groupRef.current
     const worldPosition = worldPositionRef.current
     group.getWorldPosition(worldPosition)
-    const yaw = Math.atan2(camera.position.x - worldPosition.x, camera.position.z - worldPosition.z)
+    camera.getWorldPosition(textCameraPositionRef.current)
+    const yaw = Math.atan2(textCameraPositionRef.current.x - worldPosition.x, textCameraPositionRef.current.z - worldPosition.z)
     group.rotation.set(0, yaw, 0)
   })
 

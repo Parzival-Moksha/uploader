@@ -25,6 +25,7 @@ import {
   subscribeVoiceMessageEngine,
 } from '@/lib/voice/voice-message-engine'
 import { VoiceTypingSetup } from './VoiceTypingSetup'
+import { VoiceKeptLine } from './VoiceKeptLine'
 import { MicrophoneSetting } from './MicrophoneSetting'
 import { VoiceOutSection } from '@/components/village/VoiceOutSection'
 import { hasMusic, musicCreditLine } from '@/lib/music'
@@ -210,8 +211,10 @@ function VoiceTypingSection() {
         <VoiceSwitch title="Voice messages" value={messages} onChange={setVoiceMessageEngine} />
       </div>
       <div className="mt-1.5 text-[10px] leading-snug text-white/40">
-        What you voice-type and send is kept with its sound, on this PC only.
+        What you voice-type is kept with its sound, on this PC only.
       </div>
+      {/* Where, how much, and the folder one click away (VoiceKeptLine.tsx). */}
+      <VoiceKeptLine />
       <VoiceTypingSetup />
     </section>
   )

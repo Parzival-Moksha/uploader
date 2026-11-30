@@ -590,6 +590,7 @@ export function useWorldEvents() {
             const placedAgentAvatars = state.placedAgentAvatars.filter(entry => !removedAvatarIds.has(entry.id) && entry.linkedWindowId !== objectId)
             const placedAgentWindows = state.placedAgentWindows.filter(entry => entry.id !== objectId)
             const portalGates = state.portalGates.filter(entry => entry.id !== objectId)
+            const worldLights = state.worldLights.filter(entry => entry.id !== objectId)
             const spatialWebObjects = state.spatialWebObjects.filter(entry => entry.id !== objectId)
             const worldConjuredAssetIds = state.worldConjuredAssetIds.filter(id => id !== objectId)
             const transforms = { ...state.transforms }
@@ -607,6 +608,7 @@ export function useWorldEvents() {
               placedAgentWindows,
               portalGates,
               spatialWebObjects,
+              worldLights,
               transforms,
               behaviors,
               liveAgentAvatarAudio,

@@ -17,7 +17,6 @@ import { sanitizeWorldContent } from '../browser-surface'
 import { getOasisMode } from '../oasis-profile'
 import { isAdminUserId } from '../admin-auth'
 import { levelFromXp } from '../xp'
-import { createPortalZeroReturnGate } from '../portal-zero-return-gate'
 import { mirrorDefaultWorldSeed, type DefaultWorldSeedWriteResult } from '../default-world-seed-writer'
 import { generateWorldShortCode, isWorldShortCodeCollision } from '../world-short-codes'
 import { DEFAULT_WORLD_LIGHTS, type WorldLight } from '../conjure/types'
@@ -265,6 +264,9 @@ function toWorldMeta(
     visitCount: row.visitCount || 0,
     likeCount: row.likeCount || 0,
     likedByViewer,
+    // Whether the asker owns it, by the server's own identity (the signed session on the hosted Oasis): the page's
+    // viewer cookie is another id there, so "Mine" listed nothing (the owner, 28 Nov, on the demo).
+    ownedByViewer: Boolean(ctx && ctx.userId && row.userId === ctx.userId),
     pvpEnabled: row.pvpEnabled ?? false,
     createdAt: row.createdAt.toISOString(),
     lastSavedAt: row.updatedAt.toISOString(),
@@ -842,7 +844,10 @@ export async function createWorld(
     craftedScenes: [],
     conjuredAssetIds: [],
     catalogPlacements: [],
-    portalGates: [createPortalZeroReturnGate(id)],
+    // No gate of its own (the owner, 28 Nov, on the deployed Oasis: a new world held one gate, to Portal Zero, which that
+    // Oasis does not have). Its way back is the gate its maker opens from the world they were in (createNewWorld), or
+    // the one a portal adds on arrival (PortalGateLayer); never a gate to a world that may not exist.
+    portalGates: [],
     transforms: {},
     lights: seedDefaultWorldLights(),
     savedAt: now.toISOString(),
@@ -1019,11 +1024,8 @@ export async function setWorldLiked(
     }
 
     const likeCount = await tx.worldLike.count({ where: { worldId: id } })
-    await tx.world.update({
-      where: { id },
-      data: { likeCount },
-      select: { id: true },
-    })
+    // Raw, like recordVisit: a like is not a change to the world, so it must not bump updatedAt (saves compare it).
+    await tx.$executeRaw`UPDATE "World" SET "likeCount" = ${likeCount} WHERE "id" = ${id}`
 
     return { liked, likeCount }
   })
@@ -1094,10 +1096,10 @@ export async function savePublicEditWorld(
 // ═══════════════════════════════════════════════════════════════════════════
 
 export async function recordVisit(worldId: string): Promise<void> {
-  await prisma.world.update({
-    where: { id: worldId },
-    data: { visitCount: { increment: 1 } },
-  }).catch(() => {}) // fire-and-forget
+  // A raw UPDATE: World.updatedAt is @updatedAt, and a visit is not a change to the world. Through the client it bumped
+  // updatedAt, so on a visited world every save carrying its loaded time conflicted for nothing (Merge Goat, 29 Nov).
+  await prisma.$executeRaw`UPDATE "World" SET "visitCount" = "visitCount" + 1 WHERE "id" = ${worldId}`
+    .catch(() => {}) // fire-and-forget
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

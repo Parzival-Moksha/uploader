@@ -15,6 +15,10 @@ import { useEffect, useRef } from 'react'
 import { useOasisStore } from '@/store/oasisStore'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '@/lib/profile-defaults'
 import { openCharacter } from '@/components/village/character-store'
+import { readProfile } from '@/lib/profile-client'
+
+/** The daily login is asked once per page, not per mount (three mounts asked three times in 10 ms, 28 Nov). */
+let dailyLoginAsked = false
 
 interface ProfileStart {
   avatar_3d_url?: string | null
@@ -29,13 +33,16 @@ export function ProfileButton(_props: { hideRailButton?: boolean } = {}) {
   useEffect(() => {
     if (started.current) return
     started.current = true
-    fetch('/api/profile')
-      .then(r => r.json() as Promise<ProfileStart>)
+    // Through the shared profile read (src/lib/profile-client.ts). The body is set on every mount; the daily login is
+    // asked once per page, not per mount (Perf, 28 Nov: three DAILY_LOGIN posts in 10 ms on one demo visit).
+    readProfile<ProfileStart>()
       .then(data => {
+        if (!data) return
         if ('avatar_3d_url' in data) setAvatar3dUrl(data.avatar_3d_url || DEFAULT_PROFILE_AVATAR_3D_URL)
         // The daily login XP, at a low amount; the HUD shows the small gain.
         const today = new Date().toISOString().split('T')[0]
-        if (data.lastLoginDate === today) return
+        if (data.lastLoginDate === today || dailyLoginAsked) return
+        dailyLoginAsked = true
         return fetch('/api/xp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'DAILY_LOGIN' }) })
           .then(r => r.json())
           .then(bonus => {

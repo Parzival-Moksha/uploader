@@ -33,13 +33,16 @@ import {
   type TileInput,
   type TileMotion,
 } from '@/lib/game-menu/menu-feel'
-import { GameMenuTileArt, MENU_TILES, type MenuTileId } from './GameMenuTileArt'
+import { GameMenuTileArt, HOSTED_MENU_TILES, MENU_TILES, type MenuTileId } from './GameMenuTileArt'
+import { matchesControl } from '@/lib/controls/keybindings'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { PooledImage, keepImages } from '@/lib/ui-kit/image-pool'
 
 /** The slabs' depth, a share of their width (the owner, 24 Nov: "like 20% as deep as they are large"). */
 const TILE_DEPTH = 0.2
 /** Each tile's painting (public/ui/menu/tiles, generated 24 Nov in the spell book's style). */
-const tilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id}.webp`
+const tilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id === 'feedback' ? 'help' : id}.webp`
 import { ServicesLights } from '@/components/village/ServicesLights'
 import { requestConfigTab } from '@/components/forge/config/config-tab-request'
 import { useLayer } from '@/lib/ui-kit/layers'
@@ -107,7 +110,7 @@ function useMenuTriggers() {
     }
 
     const onKeyCapture = (event: KeyboardEvent) => {
-      if (event.code === MENU_KEY && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      if (matchesControl(event.code, 'menu') && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
         if (isWritingTarget(event.target) || isWritingTarget(document.activeElement)) return
         const wasLocked = useInputManager.getState().pointerLocked
         // After everyone else: a key someone used (holding M recharges mana in combat worlds) is theirs.
@@ -287,8 +290,11 @@ function useViewSize() {
 function GameMenuScreen({ closing }: { closing: boolean }) {
   const prefs = useGameMenu(s => s.prefs)
   const size = useViewSize()
-  const layout = useMemo(() => menuLayout(size.w, size.h, MENU_TILES.length), [size.w, size.h])
-  const [view, setView] = useState<'tiles' | 'invite'>('tiles')
+  // The deployed Oasis: Feedback first, no Mindcraft, no Continue (HOSTED_MENU_TILES); local keeps its six.
+  const hosted = useIsHostedOasis()
+  const tiles = hosted ? HOSTED_MENU_TILES : MENU_TILES
+  const layout = useMemo(() => menuLayout(size.w, size.h, tiles.length), [size.w, size.h, tiles.length])
+  const [view, setView] = useState<'tiles' | 'invite' | 'feedback'>('tiles')
   const [copied, setCopied] = useState(false)
 
   const tileEls = useRef<Array<HTMLButtonElement | null>>([])
@@ -315,7 +321,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
       loop.current.last = now
       const style = feelStyle(prefsRef.current.feel)
       let moving = false
-      for (let i = 0; i < MENU_TILES.length; i++) {
+      for (let i = 0; i < motions.current.length; i++) {
         const input = inputs.current[i]
         const motion = stepTile(motions.current[i], input, style, dt)
         motions.current[i] = motion
@@ -375,6 +381,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
   const run = useCallback((id: MenuTileId) => {
     const menu = useGameMenu.getState()
     if (id === 'invite') { setView('invite'); setCopied(false); return }
+    if (id === 'feedback') { setView('feedback'); return }
     // Continue from mouse-look gives the mouse back to the camera once the menu is gone.
     menu.closeMenu({ relock: id === 'continue' && menu.openedFromMouseLook })
     if (id === 'mindcraft') openMindcraft()
@@ -449,7 +456,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
     if (step === undefined || view !== 'tiles') return
     event.preventDefault()
     const at = tileEls.current.findIndex(el => el === document.activeElement)
-    const next = at < 0 ? (step > 0 ? 0 : MENU_TILES.length - 1) : Math.max(0, Math.min(MENU_TILES.length - 1, at + step))
+    const next = at < 0 ? (step > 0 ? 0 : tiles.length - 1) : Math.max(0, Math.min(tiles.length - 1, at + step))
     tileEls.current[next]?.focus()
   }
 
@@ -492,7 +499,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
           style={{ position: 'absolute', left: 16, top: 16, zIndex: 5, pointerEvents: 'auto' }}
           onOpen={() => { useGameMenu.getState().closeMenu(); requestConfigTab('misc'); window.dispatchEvent(new CustomEvent(OPEN_CONFIG_EVENT)) }}
         />
-        {view === 'tiles' && MENU_TILES.map((tile, i) => {
+        {view === 'tiles' && tiles.map((tile, i) => {
           const r = layout.tiles[i]
           return (
             <div
@@ -558,10 +565,73 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
             </div>
           </div>
         )}
+        {view === 'feedback' && <FeedbackView region={layout.region} onBack={() => setView('tiles')} />}
         <div className="ogm-foot" style={{ top: size.h * 0.94 }}>
           <kbd>M</kbd> or <kbd>Esc</kbd> back to the world
         </div>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Feedback from the deployed Oasis (the owner, 28 Nov: "if it breaks... tell me what's wrong... let the feedback
+ * tsunami reach us"). One box, one Send. It posts to the doorman's /api/demo/feedback (the Innkeeper's: a file per
+ * message, no address or agent string, 6 per visitor per 10 min, 2000 characters). No sound before the request.
+ */
+function FeedbackView({ region, onBack }: { region: { x: number; y: number; w: number; h: number }; onBack: () => void }) {
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const [line, setLine] = useState<{ ok: boolean; text: string } | null>(null)
+  const worldId = useOasisStore(s => s.activeWorldId)
+  const send = async () => {
+    const trimmed = text.trim()
+    if (!trimmed || sending) return
+    setSending(true)
+    setLine(null)
+    try {
+      const response = await fetch('/api/demo/feedback', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: trimmed.slice(0, 2000), device: isProbablyMobileDevice() ? 'phone' : 'desktop', worldId: worldId || undefined }),
+      })
+      if (response.ok) {
+        setText('')
+        setLine({ ok: true, text: 'Thank you: it reached us.' })
+      } else if (response.status === 429 || response.status === 400) {
+        const body = await response.json().catch(() => ({})) as { error?: string }
+        setLine({ ok: false, text: body.error || 'Could not send; try again in a minute.' })
+      } else {
+        setLine({ ok: false, text: 'Could not send; try again in a minute.' })
+      }
+    } catch {
+      setLine({ ok: false, text: 'Could not send; try again in a minute.' })
+    } finally {
+      setSending(false)
+    }
+  }
+  return (
+    <div className="ogm-invite ogm-feedback" data-ui-panel="game-menu-feedback" style={{ left: region.x, top: region.y, width: region.w, maxHeight: region.h }}>
+      <button type="button" className="ogm-feedback-x" aria-label="Close feedback" onClick={onBack}>✕</button>
+      <div className="ogm-invite-title">Feedback</div>
+      <p className="ogm-invite-hint">What broke, what you loved, anything. It goes straight to the people building this.</p>
+      <textarea
+        className="ogm-feedback-text"
+        value={text}
+        maxLength={2000}
+        rows={5}
+        autoFocus
+        placeholder="What broke, what you loved, anything"
+        onChange={event => setText(event.target.value)}
+        onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) void send() }}
+      />
+      <div className="ogm-invite-row">
+        <button type="button" className="ogm-btn ogm-btn-main ogm-feedback-send" data-menu-action="send-feedback" disabled={!text.trim() || sending} onClick={() => void send()}>
+          {sending ? 'Sending…' : 'Send'}
+        </button>
+        <button type="button" className="ogm-btn ogm-feedback-back" data-menu-action="feedback-back" onClick={onBack}>Back</button>
+      </div>
+      {line && <p className="ogm-invite-hint" role="status" style={{ color: line.ok ? '#9ef0b8' : '#ffb4a4', opacity: 1 }}>{line.text}</p>}
     </div>
   )
 }
@@ -670,6 +740,14 @@ const MENU_CSS = `
 .ogm-invite-hint { margin: 6px 0 12px; font-size: 12.5px; color: rgba(255, 255, 255, 0.65); }
 .ogm-invite-text { margin: 0; padding: 14px 16px; white-space: pre-wrap; font-family: inherit; font-size: 14px; line-height: 1.55; color: rgba(255, 255, 255, 0.92); background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 10px; }
 .ogm-invite-row { display: flex; gap: 10px; margin-top: 14px; }
+/* Feedback (the deployed Oasis): a big box, Send and Back at least 44 px, a ✕ always on screen. */
+.ogm-feedback { border-color: rgba(255, 122, 184, 0.55); }
+.ogm-feedback-text { display: block; width: 100%; box-sizing: border-box; margin-top: 10px; min-height: 120px; resize: vertical; padding: 12px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(0, 0, 0, 0.45); color: #fff; font: 16px/1.4 var(--font-space-grotesk), system-ui, sans-serif; user-select: text; }
+.ogm-feedback-text:focus { outline: 2px solid rgba(255, 122, 184, 0.7); outline-offset: 1px; }
+.ogm-feedback-send, .ogm-feedback-back { min-height: 44px; }
+.ogm-feedback-send { flex: 1; font-size: 14px; }
+.ogm-feedback-send:disabled { opacity: 0.45; cursor: default; }
+.ogm-feedback-x { position: absolute; top: 8px; right: 8px; width: 44px; height: 44px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.08); color: #fff; font-size: 18px; font-weight: 800; cursor: pointer; }
 .ogm-btn { cursor: pointer; padding: 9px 20px; border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.06); color: #fff; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; font-size: 12px; transition: transform 120ms ease-out, background 120ms ease-out; }
 .ogm-btn:hover { background: rgba(255, 255, 255, 0.14); transform: scale(1.05); }
 .ogm-btn:active { transform: scale(0.96); }

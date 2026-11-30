@@ -29,7 +29,7 @@ import { agentEngineFileUrl } from '../../lib/agent-engine-client'
 import { groupThread, threadImages, toolRunShape, type ThreadItem } from '../../lib/village/village-thread'
 import { hasInjectedText, parseInjectedUserText, type TaskNotice } from '../../lib/village/village-injected'
 import { getOlderHistoryState, loadOlderHistory, noteThreadScroll, retryOlderHistory, subscribeOlderHistory } from './village-history'
-import { anchorOf, readThreadAnchor, scrollToAnchor, writeThreadAnchor, type ThreadAnchor } from './thread-anchor'
+import { anchorKeyNow, anchorOf, firstOpenThisPage, readThreadAnchor, scrollToAnchor, writeThreadAnchor, type ThreadAnchor } from './thread-anchor'
 import { groupsByEntry, pinKeyOf, threadWindowFor, threadWindowGrown, threadWindowStart } from '../../lib/village/thread-window'
 import { formatMessageTime, fullMessageTime } from '../../lib/village/message-time'
 import { hideSpokenLive, splitSpoken } from '../../lib/village/village-spoken'
@@ -414,9 +414,11 @@ const LogEntryView = memo(function LogEntryView({ entry, compact }: { entry: Age
                 <span>
                   {entry.scheduled
                     ? <span data-thread-scheduled title={`Sent by the agent's schedule: ${entry.scheduled}`} className="rounded bg-amber-300/20 px-1 text-amber-100">scheduled</span>
+                    : entry.origin && !/^the owner/.test(entry.origin)
+                    ? <span data-thread-origin={/^an unverified sender/.test(entry.origin) ? 'unverified' : 'known'} title={`The engine says this came from ${entry.origin}`} className={/^an unverified sender/.test(entry.origin) ? 'rounded bg-rose-500/30 px-1 text-rose-100' : 'rounded bg-violet-400/20 px-1 text-violet-100'}>{/^an unverified sender/.test(entry.origin) ? 'unverified sender' : `from ${entry.origin.replace(/ (an agent of this village)$/, '')}`}</span>
                     : entry.engineNote
                     ? <span data-thread-engine-note title="The engine's carry-on note (after an engine restart, or on another Claude account), not your words" className="rounded bg-white/15 px-1 text-white/80">engine</span>
-                    : entry.state === 'seen' ? 'prompt' : 'you'}
+                    : entry.state === 'seen' && !entry.origin ? 'prompt' : `you${entry.origin === 'the owner, on Telegram' ? ' · telegram' : entry.origin === 'the owner, by voice' ? ' · voice' : ''}`}
                   {state ? ` · ${state}` : ''}{entry.priority === 'now' ? ' · urgent' : ''}
                 </span>
                 {!compact && <MessageTime ts={entry.ts} />}
@@ -583,7 +585,10 @@ export interface AgentSessionViewProps {
 }
 
 /** A finished run of tool calls, folded into one row; a little taller with more calls (stacked cards, last calls). */
-function ToolRunRow({ item, compact }: { item: Extract<ThreadItem, { kind: 'tools' }>; compact: boolean }) {
+// Memoised (Perf's open question, 27 Nov): the grouping builds a new run object on every log change, so without this
+// every folded run in view drew again on each streamed piece of a reply. Same run = the same entry objects (a log
+// entry object changes only when that entry does, e.g. a call's result arriving).
+const ToolRunRow = memo(function ToolRunRow({ item, compact }: { item: Extract<ThreadItem, { kind: 'tools' }>; compact: boolean }) {
   const [open, setOpen] = useState(false)
   const calls = item.entries.length
   const failedNote = item.failed ? <span className="shrink-0 text-rose-300">· {item.failed} failed</span> : null
@@ -639,7 +644,8 @@ function ToolRunRow({ item, compact }: { item: Extract<ThreadItem, { kind: 'tool
       </span>
     </button>
   )
-}
+}, (a, b) => a.compact === b.compact && a.item.key === b.item.key && a.item.summary === b.item.summary && a.item.failed === b.item.failed
+  && a.item.entries.length === b.item.entries.length && a.item.entries.every((entry, i) => entry === b.item.entries[i]))
 
 /**
  * The top of a thread says what is above it (the owner, 28 Nov: "I scroll all the way up and then I can't scroll
@@ -782,25 +788,37 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
     if (el && historyFrom !== null) el.scrollTop = el.scrollTop // eslint-disable-line no-self-assign
   }, [historyFrom])
 
-  // Where he was in this thread, kept across a reload (thread-anchor.ts): saved while he scrolls; on mount, older
-  // history loads until that entry is there, and the view goes back to it.
+  // Where he was in this thread, kept across a reload (thread-anchor.ts): saved while he scrolls; on the first open
+  // after a page load, older history loads until that entry is there, and the view goes back to it. Later opens (E
+  // again, F) go back to it only if it is among the groups drawn already; else the newest: putting back a place far up
+  // draws everything below it (28 Nov: 1,002 groups and 1-2 s on every E after reading the ASI Piller's start).
   const anchored = !compact && !subagentId
-  const restoreRef = useRef<{ anchor: ThreadAnchor; tries: number } | null>(null)
+  const restoreRef = useRef<{ anchor: ThreadAnchor; tries: number; reach: boolean } | null>(null)
   const restoreForRef = useRef<string | null>(null)
   const saveTimerRef = useRef<number | null>(null)
+  // The log as it is now, for the kept place's transcript line (saved, and found again after a reload).
+  const logRef = useRef(log || [])
+  logRef.current = log || []
   useLayoutEffect(() => {
     // Armed in the same layout pass that tries it (an effect would run after it, and the first try would be lost).
     if (restoreForRef.current !== agentId) {
       restoreForRef.current = agentId
+      // Every open counts, a kept place or not: the first after a page load is the reload case; an agent opened, read
+      // far up, closed and opened again is not (28 Nov, measured: counted only with a place kept, that reopen drew all).
+      const first = firstOpenThisPage(agentId)
       const anchor = anchored ? readThreadAnchor(agentId) : null
-      restoreRef.current = anchor ? { anchor, tries: 0 } : null
+      restoreRef.current = anchor ? { anchor, tries: 0, reach: first } : null
     }
     const restore = restoreRef.current
     const el = scrollRef.current
     if (!restore || !el) return
-    if (scrollToAnchor(el, restore.anchor)) { restoreRef.current = null; return }
+    // By its transcript line when it has one: a history entry's key is not the same after a reload.
+    const key = anchorKeyNow(restore.anchor, logRef.current)
+    if (scrollToAnchor(el, key === restore.anchor.key ? restore.anchor : { ...restore.anchor, key })) { restoreRef.current = null; return }
+    // Opened again in this page: only a place among the groups drawn is put back; this one is not, so the newest.
+    if (!restore.reach) { restoreRef.current = null; return }
     // Loaded but above the window: draw down to it (the next pass scrolls to it). Not loaded: the next older piece.
-    const reach = threadWindowFor(windowRef.current.byEntry, restore.anchor.key, windowRef.current.start)
+    const reach = threadWindowFor(windowRef.current.byEntry, key, windowRef.current.start)
     if (reach !== null) { setWindowAt(reach); return }
     if (canLoadOlder && restore.tries < 12) { restore.tries += 1; void loadOlderHistory(agentId) } else restoreRef.current = null
   }, [agentId, anchored, canLoadOlder, items.length, historyFrom, windowStart, setWindowAt])
@@ -809,7 +827,14 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null
       const el = scrollRef.current
-      if (el) writeThreadAnchor(agentId, anchorOf(el))
+      if (!el) return
+      const anchor = anchorOf(el)
+      if (anchor) {
+        const first = anchor.key.startsWith('run:') ? anchor.key.slice(4) : anchor.key
+        const line = logRef.current.find(entry => entry.key === first)?.at
+        if (typeof line === 'number') anchor.line = line
+      }
+      writeThreadAnchor(agentId, anchor)
     }, 400)
   }, [agentId, anchored])
   useEffect(() => () => { if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current) }, [])

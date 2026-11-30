@@ -11,7 +11,9 @@ import {
   computePlayerStats,
   profileSkillField,
   type PlayerSkillKey,
+  withPassiveMana,
 } from '@/lib/player-progression'
+import { manaClockFor } from '@/lib/mana-clock'
 
 function isPlayerSkillKey(value: unknown): value is PlayerSkillKey {
   return typeof value === 'string' && (PLAYER_SKILL_KEYS as readonly string[]).includes(value)
@@ -55,7 +57,7 @@ export async function POST(request: NextRequest) {
       ...progression.skills,
       [skill]: currentRank + 1,
     }
-    const nextStats = computePlayerStats(nextSkills)
+    const nextStats = computePlayerStats(nextSkills, level)
 
     const updated = await prisma.profile.update({
       where: { userId },
@@ -72,7 +74,7 @@ export async function POST(request: NextRequest) {
       success: true,
       skill,
       rank: currentRank + 1,
-      progression: buildPlayerProgression({ ...updated, level }),
+      progression: buildPlayerProgression({ ...withPassiveMana(updated, { level, clockMs: manaClockFor(userId, updated.updatedAt) }), level }),
     })
   } catch (err) {
     console.error('[ProfileSkills] POST error:', err)

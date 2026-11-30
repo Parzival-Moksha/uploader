@@ -10,6 +10,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { registerStoreHandler } from '@/lib/event-bus'
 import { registerAudioSubscriber } from '@/lib/audio-manager'
 import { trackOasisEvent } from '@/lib/oasis-telemetry-client'
+import { browserFamily, deviceClass, inAppBrowser } from '@/lib/device-class'
 import { rememberClientProfileOverride } from '@/lib/oasis-profile'
 import {
   DEFAULT_LOCAL_CAPABILITIES,
@@ -79,7 +80,11 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       }
       // ?profile=village|local is a per-tab switch: remember it and keep it visible in the URL.
       const profileOverride = rememberClientProfileOverride(window.location.search)
-      const keptSearch = profileOverride ? `?profile=${profileOverride}` : ''
+      const keptParams = new URLSearchParams()
+      if (profileOverride) keptParams.set('profile', profileOverride)
+      // The VR entry diagnostics mount after session init; keep this explicit request until then.
+      if (params.get('vr') === '1') keptParams.set('vr', '1')
+      const keptSearch = keptParams.toString() ? `?${keptParams}` : ''
       window.history.replaceState({}, '', `${window.location.pathname}${keptSearch}${window.location.hash}`)
     }
 
@@ -155,16 +160,26 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   useEffect(() => {
     if (!ready) return
     sessionStartedAtRef.current = Date.now()
+    // Coarse device and browser words, never the user-agent string (Anorak, 29 Nov: the first real room left us blind).
+    const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : ''
     trackOasisEvent({
       eventType: 'session_start',
       worldId: activeWorldId,
       metadata: {
         mode,
         role: capabilities.role,
+        device: deviceClass(ua, typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0),
+        browser: browserFamily(ua),
+        inApp: inAppBrowser(ua),
       },
     })
 
+    // A phone often never fires pagehide (screen locked, app switched): the first time the page is hidden counts as
+    // the end too, sent once.
+    let ended = false
     const endSession = () => {
+      if (ended) return
+      ended = true
       const context = latestSessionContextRef.current
       trackOasisEvent({
         eventType: 'session_end',
@@ -177,9 +192,20 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       }, { beacon: true })
     }
 
+    const onHidden = () => { if (document.visibilityState === 'hidden') endSession() }
+    // Which spell windows people open (and so where they stop): the spell id only.
+    const onSpellPanel = (event: Event) => {
+      const spellId = (event as CustomEvent<{ spellId?: unknown }>).detail?.spellId
+      if (typeof spellId !== 'string' || !/^[a-z0-9-]{1,60}$/.test(spellId)) return
+      trackOasisEvent({ eventType: 'spell_panel_open', worldId: latestSessionContextRef.current.activeWorldId, metadata: { spellId } })
+    }
     window.addEventListener('pagehide', endSession)
+    document.addEventListener('visibilitychange', onHidden)
+    window.addEventListener('oasis:open-spelltab', onSpellPanel)
     return () => {
       window.removeEventListener('pagehide', endSession)
+      document.removeEventListener('visibilitychange', onHidden)
+      window.removeEventListener('oasis:open-spelltab', onSpellPanel)
       endSession()
     }
   }, [ready])

@@ -11,8 +11,12 @@ import { useFeatureKeys } from '@/lib/feature-keys-client'
 import { openKeychain } from '@/components/village/keychain-store'
 import { showNotice } from '@/components/forge/GlobalNotice'
 import { useLayer } from '@/lib/ui-kit/layers'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { showFullOasisNote } from './full-oasis-note'
+import { matchesControl } from '@/lib/controls/keybindings'
 import { PooledImage, keepImages } from '@/lib/ui-kit/image-pool'
 import {
+  SPELLBOOK_PAGE_ICON,
   SPELLBOOK_PAGE_IDS,
   SPELLBOOK_PAGES,
   SPELL_DEFS,
@@ -105,9 +109,10 @@ export function PlayerSpellbookPanel({
   notInBuild,
   canOpenWizard = false,
 }: PlayerSpellbookPanelProps) {
-  const [activePage, setActivePage] = useState<SpellbookPageId>('recipe-catalog')
+  const [activePage, setActivePage] = useState<SpellbookPageId>(SPELLBOOK_PAGE_IDS[0])
   const [highlightSpellId, setHighlightSpellId] = useState<SpellId | null>(null)
   const featureKeys = useFeatureKeys(Boolean(visible && isOpen))
+  const hosted = useIsHostedOasis()
   const selectedSpellId = useOasisStore(s => s.selectedSpellId)
   const { settings } = useContext(SettingsContext)
   const spellbookFont = resolveFontFamily(settings.uiFont)
@@ -156,7 +161,7 @@ export function PlayerSpellbookPanel({
     if (typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent) => {
       if (!visible || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
-      if (event.code !== 'KeyB') return
+      if (!matchesControl(event.code, 'spellbook')) return
       if (isTypingTarget(event.target)) return
       event.preventDefault()
       onOpenChange(!isOpen)
@@ -184,7 +189,10 @@ export function PlayerSpellbookPanel({
     <div
       data-ui-panel
       data-spellbook-menu-panel
-      className="fixed left-[10.25rem] top-4 z-[var(--z-place)] w-[min(760px,calc(100vw-11.5rem))] max-h-[calc(100vh-2rem)] overflow-hidden bg-[#050403]/82 text-white max-[700px]:bottom-[170px] max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto max-[700px]:max-h-none"
+      // A column: the header and the chapters take what they need and the spells scroll in what is left, to the last one
+      // (the owner, 28 Nov, on his phone: "I cannot scroll all the way down to where I would see the ice bolt"). On a
+      // phone the book reaches the bottom of the visible screen (100dvh, above the browser's bar).
+      className="fixed left-[10.25rem] top-4 z-[var(--z-place)] flex w-[min(760px,calc(100vw-11.5rem))] max-h-[calc(100dvh-2rem)] flex-col overflow-hidden bg-[#050403]/82 text-white max-[700px]:bottom-[calc(env(safe-area-inset-bottom,0px)+8px)] max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto max-[700px]:max-h-none"
       style={{
         fontFamily: spellbookFont,
         // No border (the owner, 2026-11-19 and 20): the page fades into the world over its last 16 px.
@@ -352,7 +360,7 @@ export function PlayerSpellbookPanel({
         </button>)}
         <button
           type="button"
-          className="relative h-10 min-w-24 bg-no-repeat px-4 text-[11px] font-black uppercase tracking-[0.16em] text-amber-50 transition hover:brightness-110 active:brightness-95"
+          className="relative h-10 min-w-24 bg-no-repeat px-4 max-[700px]:h-11 text-[11px] font-black uppercase tracking-[0.16em] text-amber-50 transition hover:brightness-110 active:brightness-95"
           style={{
             backgroundImage: 'url(/ui/textures-extracted/buttons-red/red-4-rect-lg.png)',
             backgroundSize: '100% 100%',
@@ -364,16 +372,10 @@ export function PlayerSpellbookPanel({
         </button>
       </div>
 
-      <div
-        className="relative flex gap-1 overflow-x-auto border-b border-[#6b4a1e]/50 bg-black/22 px-2 py-2"
-        style={{
-          backgroundImage: 'none',
-          backgroundSize: 'cover',
-          backgroundPosition: 'center',
-          backgroundRepeat: 'no-repeat',
-        }}
-      >
-        <div className="pointer-events-none absolute inset-0 bg-black/0" />
+      {/* The chapters as icons (the owner, 28 Nov: "turn those seven categories into icons... four top and three bottom...
+          aligned center"): each a round crop of one of its spells' paintings with its name; they wrap into centred rows
+          (four and three on a phone, one row on a wide screen) and never scroll sideways. */}
+      <div className="relative flex flex-wrap justify-center gap-2 border-b border-[#6b4a1e]/50 bg-black/22 px-2 py-2.5" role="tablist" data-spellbook-chapters>
         {SPELLBOOK_PAGE_IDS.map(pageId => {
           const page = SPELLBOOK_PAGES[pageId]
           const selected = pageId === activePage
@@ -381,26 +383,34 @@ export function PlayerSpellbookPanel({
             <button
               key={pageId}
               type="button"
+              role="tab"
+              aria-selected={selected}
               className={[
-                'oasis-spellbook-chapter shrink-0 overflow-hidden rounded-md border px-2.5 py-2 text-[10px] font-black uppercase tracking-[0.1em]',
+                'flex w-[calc(25%-8px)] max-w-[104px] flex-col items-center gap-1 rounded-lg border px-1 pb-1.5 pt-2 transition',
                 selected
-                  ? 'border-amber-200/55 bg-amber-200/16 text-white shadow-[0_0_20px_rgba(251,191,36,0.14)]'
-                  : 'border-white/10 bg-black/24 text-white/72 hover:border-white/24 hover:text-white',
+                  ? 'border-amber-200/60 bg-amber-200/14 text-white shadow-[0_0_20px_rgba(251,191,36,0.18)]'
+                  : 'border-white/10 bg-black/24 text-white/75 hover:border-white/30 hover:text-white',
               ].join(' ')}
               data-selected={selected ? 'true' : 'false'}
+              data-spellbook-chapter={pageId}
               onPointerEnter={playMenuHover}
               onClick={() => handlePageClick(pageId)}
             >
-              <span className="oasis-chapter-rune" />
-              <span className="relative z-[3]">{page.shortName}</span>
-              <span className="oasis-chapter-bar pointer-events-none absolute bottom-1 left-2 right-2 z-[3] h-px origin-center scale-x-0 bg-gradient-to-r from-transparent via-amber-200 to-transparent opacity-0 transition duration-200" />
+              <span
+                className="block h-14 w-14 overflow-hidden rounded-full max-[380px]:h-12 max-[380px]:w-12 [@media(max-height:700px)]:h-10 [@media(max-height:700px)]:w-10"
+                style={{ boxShadow: selected ? '0 0 0 2px #f5c96a, 0 0 14px rgba(245,201,106,0.55)' : '0 0 0 1px rgba(201,162,86,0.55)' }}
+              >
+                <PooledImage url={spellTileSrc(SPELLBOOK_PAGE_ICON[pageId])} alt="" className="h-full w-full object-cover object-[50%_35%]" />
+              </span>
+              <span className="text-[11px] font-black uppercase leading-tight tracking-[0.08em]">{page.shortName}</span>
             </button>
           )
         })}
       </div>
 
       <div
-        className="relative max-h-[calc(100vh-11rem)] overflow-y-auto bg-black/8 p-4 max-[700px]:max-h-[calc(100dvh-328px)] max-[700px]:p-2"
+        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-black/8 p-4 pb-8 max-[700px]:p-2 max-[700px]:pb-4"
+        data-spellbook-scroll
         style={{
           backgroundImage: 'none',
           backgroundSize: 'cover',
@@ -418,7 +428,8 @@ export function PlayerSpellbookPanel({
           </span>
         </div>
 
-        <div className="relative grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+        {/* The spells in centred rows (the owner, 28 Nov: "the spells underneath are also aligned center"). */}
+        <div className="relative flex flex-wrap justify-center gap-2" data-spellbook-spells>
           {activeSpells.map(definition => {
             const highlighted = highlightSpellId === definition.id
             const selected = selectedSpellId === definition.id
@@ -437,6 +448,11 @@ export function PlayerSpellbookPanel({
                 data-spell-card={definition.id}
                 onPointerEnter={playMenuHover}
                 onClick={() => {
+                  // The deployed Oasis: one message for every greyed spell, where the full Oasis is (full-oasis-note.tsx).
+                  if (notYet && hosted) {
+                    void showFullOasisNote(definition.name)
+                    return
+                  }
                   // Not in this build: say why, and cast nothing.
                   if (notYet) {
                     useAudioManager.getState().play('buttonClick')
@@ -452,7 +468,7 @@ export function PlayerSpellbookPanel({
                   handleCardClick(definition.id)
                 }}
                 className={[
-                  'group relative cursor-pointer overflow-hidden rounded-lg border p-2 transition-all duration-200',
+                  'group relative w-[calc(50%-4px)] cursor-pointer overflow-hidden rounded-lg border p-2 transition-all duration-200 sm:w-[calc(33.333%-6px)] lg:w-[calc(25%-6px)]',
                   'hover:scale-[1.025] hover:border-amber-500/80 hover:shadow-[0_0_22px_rgba(251,191,36,0.32)]',
                   'active:scale-[0.985]',
                   selected

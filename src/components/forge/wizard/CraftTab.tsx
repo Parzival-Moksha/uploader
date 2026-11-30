@@ -125,12 +125,12 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
         console.log(`[Forge:Craft:Stream] World changed during craft (${originWorldId} → ${currentWorldId}). Moving result to origin.`)
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
         try {
-          const { loadWorld, saveWorld } = await import('../../../lib/forge/world-persistence')
-          const originState = await loadWorld(originWorldId)
-          if (originState) {
+          const { updateWorldWithRetry } = await import('../../../lib/forge/world-persistence')
+          // Saved only if the origin world is still as loaded; reloaded and applied again on a conflict.
+          await updateWorldWithRetry(originWorldId, originState => {
             const withoutPlaceholder = (originState.craftedScenes || []).filter((s: { id: string }) => s.id !== sceneId)
-            await saveWorld({ ...originState, craftedScenes: [...withoutPlaceholder, finalScene] }, originWorldId)
-          }
+            return { ...originState, craftedScenes: [...withoutPlaceholder, finalScene] }
+          })
         } catch (saveErr) {
           console.error('[Forge:Craft:Stream] Failed to save to origin world:', saveErr)
         }

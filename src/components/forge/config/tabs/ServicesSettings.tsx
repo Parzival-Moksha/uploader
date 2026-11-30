@@ -8,7 +8,7 @@
 // supervisor's status as the engine relays it, at once, not a probe of the busy dev server.
 
 import { useState } from 'react'
-import { kitConfirm } from '@/components/ui-kit'
+import { kitChoose, kitConfirm } from '@/components/ui-kit'
 import { ageText, useServicesView, type ServiceView } from './services-view'
 
 
@@ -55,9 +55,26 @@ export function ServicesSettings() {
     if (!page) {
       const helpers = await fetch('/api/oasis/services?helpers=1', { cache: 'no-store' }).then(r => r.json()).then(j => j.helpers as Record<string, string[]> | null).catch(() => null)
       const lines = helpers ? Object.entries(helpers).map(([agent, list]) => `${agent}: ${list.join(', ')}`) : []
-      lost = lines.length ? ` These are running now and would be stopped: ${lines.join('; ')}. Wait for them, or restart anyway.` : ''
+      lost = lines.length ? ` These are working now and would be stopped: ${lines.join('; ')}.` : ''
     }
-    const ok = await kitConfirm({
+    // Work in flight (29 Nov): a third way, the engine restarts itself at the first moment no agent is working.
+    if (!page && lost) {
+      const choice = await kitChoose({
+        title: 'Restart the agent engine? Work would be lost',
+        body: `Agents in the middle of a turn are stopped and told to carry on when it is back (about ten seconds).${lost} Or let it restart by itself when everyone is idle.`,
+        alternative: 'Restart when everyone is idle',
+        confirm: 'Restart now',
+        danger: true,
+      })
+      if (!choice) return
+      if (choice === 'alternative') {
+        const res = await fetch('/api/oasis/update', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'engine-when-idle' }) }).catch(() => null)
+        const answer = res ? await res.json().catch(() => ({})) as { error?: string } : { error: 'the page server did not answer' }
+        setError(res?.ok ? null : answer.error || 'The engine did not take "restart when idle"')
+        return
+      }
+    }
+    const ok = (!page && lost) ? true : await kitConfirm({
       title: page ? 'Restart the page server?' : lost ? 'Restart the agent engine? Work would be lost' : 'Restart the agent engine?',
       body: page
         ? 'This window goes blank for about half a minute, then reloads by itself. Agents keep working.'

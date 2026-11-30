@@ -17,6 +17,8 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager, useUILayer } from '../../lib/input-manager'
 import { isVillageProfileClient } from '../../lib/oasis-profile'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { matchesControl } from '@/lib/controls/keybindings'
 import { CHARACTER_TABS, characterKeyAction, levelProgressNumbers, type CharacterTab } from '../../lib/village/character-menu'
 import { KitButton, KitCard, KitPanel, KitProgress, KitTabs, KitTextField } from '../ui-kit'
 import {
@@ -233,15 +235,38 @@ function WizardStats({ profile }: { profile: Profile }) {
   )
 }
 
+/**
+ * The Academy's tabs (Skills, Keys) and this machine's accounts belong to the local Oasis. On the deployed demo the
+ * menu is the Character tab only (the owner, 28 Nov, via the Innkeeper: Keys hidden on the demo, Skills hidden or
+ * working). Skills come back here by setting SKILLS_ON_DEMO once the skill map works there.
+ */
+const SKILLS_ON_DEMO = false
+function useAcademyHere(): { academy: boolean; hosted: boolean } {
+  const academy = useAcademyEnabled()
+  const hosted = useIsHostedOasis()
+  return { academy: academy && !hosted, hosted }
+}
+
+function useNarrowScreen(): boolean {
+  const query = '(max-width: 767px)'
+  return useSyncExternalStore(
+    fn => { const m = window.matchMedia(query); m.addEventListener('change', fn); return () => m.removeEventListener('change', fn) },
+    () => window.matchMedia(query).matches,
+    () => false,
+  )
+}
+
 // ─── the Character tab ──────────────────────────────────────────────────────
 
 function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; onPickAvatar: () => void }) {
   const subscriptions = shownAccounts(useOasisStore(st => st.agentEngine.connection.server?.accounts || null))
   const keys = useSyncExternalStore(subscribeKeychain, () => getKeychainState().keys, () => getKeychainState().keys)
   const trainees = useSyncExternalStore(subscribeAcademy, () => getAcademyState().trainees, () => getAcademyState().trainees)
-  const academy = useAcademyEnabled()
+  const { academy, hosted } = useAcademyHere()
   const worn = useOasisStore(s => s.avatar3dUrl)
-  useEffect(() => { void refreshKeychainIfOlder() }, [])
+  useEffect(() => { if (!hosted) void refreshKeychainIfOlder() }, [hosted])
+  // The menu is one column under md (768 px): the body is shown in one place only (one 3D view, never two).
+  const narrow = useNarrowScreen()
 
   if (!profile) return <div className={`${TEXT.note} p-8 text-center`}>Reading your character…</div>
   const level = levelProgressNumbers(profile.xp, profile.levelProgress, profile.xpToNext)
@@ -256,6 +281,12 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
       {/* Who you are */}
       <div className="flex flex-col gap-3">
         <WhoYouAre profile={profile} onPickAvatar={onPickAvatar} />
+        {/* One column (a phone): the turning body right under the name card, above Vitals (the owner, 28 Nov). */}
+        {narrow && (
+          <KitCard className="!p-0 overflow-hidden">
+            <BodyShowcase url={body} className="h-[340px] w-full" />
+          </KitCard>
+        )}
         <KitCard title="Vitals">
           <div className="flex flex-col gap-2">
           <KitProgress label="Health" value={profile.hp ?? 100} max={profile.maxHp ?? 100} format={(value, max) => `${number(value)} / ${number(max)}`} accent="#ef4444" />
@@ -286,11 +317,13 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
           </div>
         </KitCard>
         {/* The body you wear, turning; drag to turn it (the owner: "like in a cool game... a showcase window"). */}
-        <KitCard className="!p-0 overflow-hidden">
-          <BodyShowcase url={body} className="h-[420px] w-full" />
-        </KitCard>
+        {!narrow && (
+          <KitCard className="!p-0 overflow-hidden">
+            <BodyShowcase url={body} className="h-[420px] w-full" />
+          </KitCard>
+        )}
 
-        <KitCard>
+        {!hosted && <KitCard>
           <div className="mb-2 flex items-baseline justify-between gap-2">
             <div className={TEXT.label}>Accounts</div>
             {academy && <button type="button" className={TEXT.link} onClick={() => setCharacterTab('keys')}>{keys.length ? `${held} of ${keys.length} keys held` : 'keys'} →</button>}
@@ -320,7 +353,7 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
             </div>
           )}
           <div className="mt-2 pt-1"><ClaudeTokenScore /></div>
-        </KitCard>
+        </KitCard>}
 
         {academy && (
           <KitCard>
@@ -347,7 +380,7 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
 
 function Menu() {
   const { tab, focusKey, focusNonce } = useCharacterState()
-  const academy = useAcademyEnabled()
+  const { academy, hosted } = useAcademyHere()
   // Kept for the page's life (src/lib/cached-json.ts): the menu opens on what is known, refreshed behind it.
   const profile = useCachedJson<Profile>(PROFILE_URL, 30_000) || null
   const [picking, setPicking] = useState(false)
@@ -372,8 +405,8 @@ function Menu() {
   }, [tab, academy])
   useEffect(() => { if (focusKey) clearCharacterFocus() }, [focusKey])
 
-  const tabs = CHARACTER_TABS.filter(item => academy || item.id === 'character')
-  const shownTab: CharacterTab = academy ? tab : 'character'
+  const tabs = CHARACTER_TABS.filter(item => academy || item.id === 'character' || (hosted && SKILLS_ON_DEMO && item.id === 'skills'))
+  const shownTab: CharacterTab = tabs.some(item => item.id === tab) ? tab : 'character'
 
   return (
     <div
@@ -439,7 +472,7 @@ function railMenuOnTop(): boolean {
 
 export function CharacterMenu() {
   const { open } = useCharacterState()
-  const academy = useAcademyEnabled()
+  const { academy } = useAcademyHere()
   const focusedAgentId = useOasisStore(s => s.agentEngine.focusedAgentId)
   useUILayer(CHARACTER_MENU_LAYER, open)
   // The place layer (src/lib/ui-kit/layers.ts). Esc when it is the topmost: an open sheet first, then the menu.
@@ -467,7 +500,7 @@ export function CharacterMenu() {
   // K opens and closes it (on Character). Esc: the open sheet first, then the menu.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== 'KeyK' && event.code !== 'Escape') return
+      if (!matchesControl(event.code, 'character') && event.code !== 'Escape') return
       const character = getCharacterState()
       const reader = getAcademyState()
       const action = characterKeyAction({

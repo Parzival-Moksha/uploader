@@ -15,6 +15,7 @@ import {
   type RealtimeVadMode,
 } from '@/lib/realtime-voice'
 import { SKY_TOOL_PRESET_IDS, formatAgentSkyPresetGuide } from '@/lib/sky-backgrounds'
+import { DEFAULT_FRAME_ID, offeredFrameIds } from './frames/frame-registry.js'
 
 const OASIS_ROOT = process.env.OASIS_ROOT || process.cwd()
 const REALTIME_PROMPT_PATH = path.join(OASIS_ROOT, '.claude', 'agents', 'merlin-realtime.md')
@@ -475,7 +476,7 @@ export function getRealtimeSessionTools(options: {
           position: { ...zVec3Schema, description: 'World position [x, y, z].' },
           rotation: { ...zVec3Schema, description: 'Optional Euler rotation [x, y, z].' },
           scale: { type: 'number', description: 'Picture height in meters. Default 2.' },
-          frameStyle: { type: 'string', description: 'Frame style such as baroque, gilded, neon, void, or fire.' },
+          frameStyle: { type: 'string', description: `Frame style: ${offeredFrameIds().join(', ')}. Default ${DEFAULT_FRAME_ID}.` },
           frameThickness: { type: 'number', description: 'Frame thickness, 0.5 to 8.' },
           model: { type: 'string', description: 'Optional image model override.' },
           name: { type: 'string', description: 'Optional visible name.' },
@@ -547,7 +548,7 @@ export function getRealtimeSessionTools(options: {
           position: { ...zVec3Schema, description: 'World position [x, y, z].' },
           rotation: { ...zVec3Schema, description: 'Optional Euler rotation [x, y, z].' },
           scale: { type: 'number', description: 'Object scale.' },
-          frameStyle: { type: 'string', description: 'Image/video frame style.' },
+          frameStyle: { type: 'string', description: `Image/video frame style: ${offeredFrameIds().join(', ')}, or building.` },
           frameThickness: { type: 'number', description: 'Image/video frame thickness, 0.5 to 8.' },
           audioVolume: { type: 'number', description: 'Audio volume 0 to 1.' },
           audioMaxDistance: { type: 'number', description: 'Audio max distance in meters.' },

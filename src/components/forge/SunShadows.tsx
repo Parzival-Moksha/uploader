@@ -13,6 +13,7 @@ import * as THREE from 'three'
 
 import { useGraphicsPrefs } from '../../lib/use-graphics-prefs'
 import { useFrameWhen } from '../../lib/use-frame-when'
+import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 import type { ShadowMode } from '../../lib/graphics-prefs'
 import {
   shadowAmbientDim, shadowRadiusTexels, shadowRefreshDue, shadowTexelMetres, snapShadowCenter, sunDirection, sunShadowAmbientChunks,
@@ -145,8 +146,15 @@ function anyMoved(movers: readonly THREE.Object3D[], last: { places: Float32Arra
   return moved
 }
 
+/** No sun shadows on a phone (Perf, 28 Nov: on the owner's phone the only caster left, his own body, threw a long
+ *  dusk shadow that swept over the world and vanished as the shadow area followed the camera and FlopSaver toggled
+ *  shadows; "so eerie"). Read once: a phone stays a phone. */
+const PHONE_NO_SHADOWS = typeof window !== 'undefined' && isProbablyMobileDevice()
+
 export function SunShadows() {
-  const { shadows: mode, shadowQuality, shadowSoftness, shadowStrength, shadowRefresh } = useGraphicsPrefs()
+  const prefs = useGraphicsPrefs()
+  const { shadowQuality, shadowSoftness, shadowStrength, shadowRefresh } = prefs
+  const mode: ShadowMode = PHONE_NO_SHADOWS ? 'off' : prefs.shadows
   const gl = useThree(s => s.gl)
   const scene = useThree(s => s.scene)
   const mapSize = SUN_SHADOW_MAP_SIZES[shadowQuality]
@@ -159,6 +167,7 @@ export function SunShadows() {
     wanted: new THREE.Vector3(),
     snapped: new THREE.Vector3(),
     forward: new THREE.Vector3(),
+    cameraPosition: new THREE.Vector3(),
     movers: [] as THREE.Object3D[],
     places: { places: new Float32Array(96), count: 0 },
     /** Redraws in the last second (dev readout). */
@@ -277,7 +286,8 @@ export function SunShadows() {
     }
 
     camera.getWorldDirection(s.forward)
-    wantedShadowCenter(camera.position, s.forward, s.wanted)
+    camera.getWorldPosition(s.cameraPosition)
+    wantedShadowCenter(s.cameraPosition, s.forward, s.wanted)
     snapShadowCenter(s.wanted, toSun, shadowTexelMetres(mapSize), s.snapped)
     const recentred = !(s.snapped.distanceToSquared(s.center) < 1e-8)
     if (recentred) {

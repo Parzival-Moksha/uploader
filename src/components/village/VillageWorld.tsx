@@ -126,6 +126,7 @@ import { DESK_SCREENS_DEFAULT, DESK_SCREEN_LIMIT, isDeskScreensMode, pickDeskScr
 import { useKitStyle } from '@/components/ui-kit'
 import { WORLD_Z_RANGE, layerZ, useLayer } from '@/lib/ui-kit/layers'
 import { isAcpRuntime, RUNTIME_LABEL } from '../../lib/agent-engine-types'
+import { useOasisVR } from '../../lib/vr-state'
 
 /** Helper labels show for the agents near the camera (the rule desk screens had before the setting). */
 const NEAR_AGENTS_MAX = 6
@@ -900,6 +901,12 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   const poseClip = focused && onScreen ? null : ownClip
   const sit = useGroundSit(poseClip === GROUND_SIT.loop && !follower.walking && !castPhase && !combatPose && !companionRolling)
   const avatarGroup = useRef<THREE.Group>(null)
+  // In VR the helpers are not drawn, and OasisVR hides bodies far from the head (vr-perf.ts; Perf, 29 Nov).
+  const vrActive = useOasisVR(s => s.active)
+  useEffect(() => {
+    // Marks this station's body group for OasisVR's far-body skip (a flag on its own userData, not a shared object).
+    if (avatarGroup.current) avatarGroup.current.userData.oasisVillageBody = true
+  }, [])
   // Typing (its working clip, standing at a keyboard): only while that clip is what its body plays.
   const typing = poseClip === 'authored-stand-type' && !combatPose && !castPhase && !companionRolling && !follower.walking
   const head = useRef<THREE.Group>(null)
@@ -983,7 +990,7 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
           <group ref={head} position={[0, HEAD_HEIGHT, 0]} />
         </group>
         {/* Its helpers (subagents): half-size copies of it, in a semicircle behind it. */}
-        {!bare && <VillageSubagentMinis agentId={agentId} placement={placement} avatarUrl={avatarUrl} labelsVisible={helperLabelsVisible} overlayZ={overlayZ} />}
+        {!bare && !vrActive && <VillageSubagentMinis agentId={agentId} placement={placement} avatarUrl={avatarUrl} labelsVisible={helperLabelsVisible} overlayZ={overlayZ} />}
         {/* Away from the desk (or without one, on a stage), the body is its own click target. */}
         {(follower.away || bare) && (
           <mesh position={[STATION.avatar[0], 0.9, STATION.avatar[2]]} {...hitHandlers}>
@@ -1030,6 +1037,7 @@ function useVisibleDeskWindows(placements: Map<string, VillageStationPlacement>,
   const keyRef = useRef('|')
   const modeRef = useRef(mode)
   const point = useMemo(() => new THREE.Vector3(), [])
+  const deskCameraPosition = useMemo(() => new THREE.Vector3(), [])
   useFrame(({ camera }) => {
     frame.current = (frame.current + 1) % 15
     // A changed setting applies on the next frame, not up to 15 frames later.
@@ -1037,9 +1045,10 @@ function useVisibleDeskWindows(placements: Map<string, VillageStationPlacement>,
     modeRef.current = mode
     const [windowsKey, nearKey] = keyRef.current.split('|')
     const desks: DeskDistance[] = []
+    camera.getWorldPosition(deskCameraPosition)
     for (const [id, placement] of placements) {
       point.set(...stationLocalToWorld(placement, STATION.window))
-      desks.push({ id, distance: camera.position.distanceTo(point) })
+      desks.push({ id, distance: deskCameraPosition.distanceTo(point) })
     }
     let windows = pickDeskScreens(desks, DESK_SCREEN_LIMIT[mode], new Set(windowsKey ? windowsKey.split(',') : []))
     const near = pickDeskScreens(desks, NEAR_AGENTS_MAX, new Set(nearKey ? nearKey.split(',') : []))
@@ -1181,7 +1190,8 @@ function VillageCameraRig() {
     return () => registerVillageCamera(null)
   }, [camera])
 
-  useFrame(({ camera: cam }, delta) => {
+  useFrame(({ camera: cam, gl }, delta) => {
+    if (gl.xr.isPresenting) { flight.current = null; return }
     const store = useOasisStore.getState()
     const agentId = store.agentEngine.focusedAgentId
     const inputState = useInputManager.getState().inputState

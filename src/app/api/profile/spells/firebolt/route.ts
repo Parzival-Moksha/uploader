@@ -5,6 +5,7 @@ import { DEFAULT_PROFILE_AVATAR_3D_URL, DEFAULT_PROFILE_DISPLAY_NAME } from '@/l
 import { buildPlayerProgression, withPassiveMana } from '@/lib/player-progression'
 import { recordSpellUse } from '@/lib/player-progression-server'
 import { levelFromXp } from '@/lib/xp'
+import { manaClockFor, setManaClock } from '@/lib/mana-clock'
 
 async function ensureProfile(userId: string) {
   return prisma.profile.upsert({
@@ -29,16 +30,18 @@ export async function POST(request: NextRequest) {
     const worldId = typeof body.worldId === 'string' ? body.worldId : undefined
     // Spend with a compare-and-set on updatedAt: two overlapping casts must not both spend the
     // same mana (the client fires without waiting, so casts overlap). Mana refills on its own
-    // since the last write (player-progression.ts passiveManaRegen).
+    // since its clock (player-progression.ts withPassiveMana, lib/mana-clock.ts).
     let updated: Awaited<ReturnType<typeof ensureProfile>> | null = null
     let progression: ReturnType<typeof buildPlayerProgression> | null = null
     let level = 1
     let cost = 1
+    let clock: number | null = null
     void worldId
     for (let attempt = 0; attempt < 4 && !updated; attempt += 1) {
       const raw = await ensureProfile(userId)
-      const profile = withPassiveMana(raw)
-      level = levelFromXp(profile.totalXp)
+      level = levelFromXp(raw.totalXp)
+      const profile = withPassiveMana(raw, { level, clockMs: manaClockFor(userId, raw.updatedAt) })
+      clock = profile.manaClockMs
       progression = buildPlayerProgression({ ...profile, level })
       cost = progression.stats.fireboltManaCost
       if (progression.mana < cost) {
@@ -58,10 +61,13 @@ export async function POST(request: NextRequest) {
         where: { userId, updatedAt: raw.updatedAt },
         data: { level, mana: progression.mana - cost },
       })
-      if (result.count === 1) updated = await prisma.profile.findUnique({ where: { userId } })
+      if (result.count === 1) {
+        setManaClock(userId, clock)
+        updated = await prisma.profile.findUnique({ where: { userId } })
+      }
     }
     if (!updated || !progression) return NextResponse.json({ ok: false, error: 'Busy, cast again', progression }, { status: 409 })
-    const nextProgression = buildPlayerProgression({ ...withPassiveMana(updated), level })
+    const nextProgression = buildPlayerProgression({ ...withPassiveMana(updated, { level, clockMs: manaClockFor(userId, updated.updatedAt) }), level })
     await recordSpellUse(userId, 'firebolt').catch(() => null)
 
     return NextResponse.json({

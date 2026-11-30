@@ -31,6 +31,8 @@ export interface PlayerComputedStats {
   manaRegenMultiplier: number
   conjureManaCost: number
   moveSpeedMultiplier: number
+  /** Mana that comes back on its own, a second (level and Focus raise it). */
+  passiveManaPerSecond: number
 }
 
 export interface PlayerProgression {
@@ -41,6 +43,8 @@ export interface PlayerProgression {
   unspentSkillPoints: number
   skills: PlayerSkillSet
   stats: PlayerComputedStats
+  /** Milliseconds until the next point of mana comes back; null when full (or not known). */
+  manaNextInMs: number | null
 }
 
 export const DEFAULT_PLAYER_SKILLS: PlayerSkillSet = {
@@ -82,16 +86,18 @@ export function earnedSkillPointsForLevel(level: number): number {
   return Math.max(0, Math.floor(level) - 1)
 }
 
-export function computePlayerStats(skills: PlayerSkillSet): PlayerComputedStats {
+export function computePlayerStats(skills: PlayerSkillSet, level = 1): PlayerComputedStats {
+  const manaRegenMultiplier = 1 + skills.focus * 0.35
   return {
     maxHp: PLAYER_BASE_STATS.hp + skills.vitality * 25,
     maxMana: PLAYER_BASE_STATS.mana + skills.focus * 10,
     fireboltDamage: 14,
     fireboltManaCost: PLAYER_BASE_STATS.fireboltManaCost,
     fireboltSpeedMetersPerSecond: PLAYER_BASE_STATS.fireboltSpeedMetersPerSecond,
-    manaRegenMultiplier: 1 + skills.focus * 0.35,
+    manaRegenMultiplier,
     conjureManaCost: PLAYER_BASE_STATS.conjureManaCost,
     moveSpeedMultiplier: 1 + skills.mobility * 0.07,
+    passiveManaPerSecond: passiveManaPerSecond(level, manaRegenMultiplier),
   }
 }
 
@@ -113,15 +119,30 @@ export function computeManaRechargeTicks(elapsedMs: number, manaRegenMultiplier:
 /** Exposed for client-side parity with the server's tick math (PlayerVitalsHud). */
 export const MANA_REGEN_BASE_INTERVAL_MS_EXPORT = MANA_REGEN_BASE_INTERVAL_MS
 
-// ░▒▓ Passive mana: it refills on its own, 2 a second (x the Focus multiplier), counted from the
-// profile's last write. No polling: the cast route adds it before it spends, the HUD shows it
-// ticking up. Holding M (the mana dance) still refills 10 a second on top.
-export const PASSIVE_MANA_INTERVAL_MS = 500
+// ░▒▓ Passive mana. The owner, 28 Nov: "it costs like one mana to cast a bolt. Then it's weird that we have one
+// mana per second. I think the base mana regen should be like 0.03 or 0.05 per second. And then with the levels it
+// goes up." Then, 12:08: "That's a little too low. Let's make it 0.5 per second regen... if one bolt costs one mana".
+// So: 0.5 a second at level 1 (a point every 2 s, a full bar of 20 in 40 s), +10% a level
+// above 1, times the Focus multiplier. Holding M (the mana dance) still refills 10 a second: that is how a fighter
+// gets back in. Counted from a clock (the moment the stored mana was last brought up to date, the part of a point
+// already earned kept), not from the row's last save: lib/mana-clock.ts.
+export const BASE_PASSIVE_MANA_PER_SECOND = 0.5
+export const PASSIVE_MANA_LEVEL_STEP = 0.1
 
-export function passiveManaRegen(mana: number, maxMana: number, elapsedMs: number, manaRegenMultiplier: number): number {
+export function passiveManaPerSecond(level: number, manaRegenMultiplier: number): number {
+  const lv = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1))
+  const mul = Math.max(0.1, Math.min(10, Number.isFinite(manaRegenMultiplier) ? manaRegenMultiplier : 1))
+  return BASE_PASSIVE_MANA_PER_SECOND * (1 + PASSIVE_MANA_LEVEL_STEP * (lv - 1)) * mul
+}
+
+/** Milliseconds per point of passive mana. */
+export function passiveManaIntervalMs(perSecond: number): number {
+  return 1000 / Math.max(0.001, perSecond)
+}
+
+export function passiveManaRegen(mana: number, maxMana: number, elapsedMs: number, perSecond: number): number {
   if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || mana >= maxMana) return Math.min(mana, maxMana)
-  const safeMultiplier = Math.max(0.1, Math.min(10, manaRegenMultiplier))
-  const gained = Math.floor(elapsedMs / (PASSIVE_MANA_INTERVAL_MS / safeMultiplier))
+  const gained = Math.floor(elapsedMs / passiveManaIntervalMs(perSecond))
   return Math.min(maxMana, mana + Math.max(0, gained))
 }
 
@@ -165,20 +186,28 @@ export function buildPlayerProgression(profile: {
   skillFocus?: number | null
   skillConjuration?: number | null
   skillMobility?: number | null
-}): PlayerProgression {
+  /** From withPassiveMana: when the stored mana was last brought up to date. */
+  manaClockMs?: number | null
+}, nowMs = Date.now()): PlayerProgression {
   const skills = profileToPlayerSkills(profile)
-  const stats = computePlayerStats(skills)
+  const stats = computePlayerStats(skills, profile.level ?? 1)
   const earned = earnedSkillPointsForLevel(profile.level ?? 1)
   const allocated = allocatedSkillPoints(skills)
   const unspent = Math.max(0, profile.unspentSkillPoints ?? Math.max(0, earned - allocated), earned - allocated)
+  const mana = Math.max(0, Math.min(stats.maxMana, profile.mana ?? PLAYER_BASE_STATS.mana))
+  const interval = passiveManaIntervalMs(stats.passiveManaPerSecond)
+  const clock = profile.manaClockMs
   return {
     hp: Math.max(0, Math.min(stats.maxHp, profile.hp ?? PLAYER_BASE_STATS.hp)),
-    mana: Math.max(0, Math.min(stats.maxMana, profile.mana ?? PLAYER_BASE_STATS.mana)),
+    mana,
     maxHp: stats.maxHp,
     maxMana: stats.maxMana,
     unspentSkillPoints: unspent,
     skills,
     stats,
+    manaNextInMs: mana >= stats.maxMana ? null
+      : typeof clock === 'number' && Number.isFinite(clock) ? Math.round(Math.max(0, Math.min(interval, interval - (nowMs - clock))))
+      : Math.round(interval),
   }
 }
 
@@ -190,21 +219,28 @@ export function profileSkillField(skill: PlayerSkillKey): 'skillVitality' | 'ski
   }
 }
 
-/** A profile row with its passive mana added since its last write (read-side; the cast route writes it). */
+/**
+ * A profile row with its passive mana added since its clock (default: its last save), and the new clock: the
+ * clock moved on by the whole points earned (the part of the next point is kept), or now when the bar is full
+ * (a spend from full starts counting then). Store `manaClockMs` (lib/mana-clock.ts) whenever this mana is saved.
+ */
 export function withPassiveMana<T extends {
   mana?: number | null
   updatedAt?: Date | string | null
-  skillFire?: number | null
-  skillIce?: number | null
-  skillLightning?: number | null
+  level?: number | null
   skillVitality?: number | null
   skillFocus?: number | null
-  skillConjuration?: number | null
   skillMobility?: number | null
-}>(profile: T, nowMs = Date.now()): T {
-  const stats = computePlayerStats(profileToPlayerSkills(profile))
-  const stamp = profile.updatedAt ? new Date(profile.updatedAt).getTime() : NaN
+}>(profile: T, opts: { nowMs?: number; clockMs?: number | null; level?: number } = {}): T & { manaClockMs: number | null } {
+  const nowMs = opts.nowMs ?? Date.now()
+  const level = opts.level ?? profile.level ?? 1
+  const stats = computePlayerStats(profileToPlayerSkills(profile), level)
+  const stamp = typeof opts.clockMs === 'number' && Number.isFinite(opts.clockMs) ? opts.clockMs
+    : profile.updatedAt ? new Date(profile.updatedAt).getTime() : NaN
   const mana = profile.mana ?? PLAYER_BASE_STATS.mana
-  if (!Number.isFinite(stamp)) return profile
-  return { ...profile, mana: passiveManaRegen(mana, stats.maxMana, nowMs - stamp, stats.manaRegenMultiplier) }
+  if (!Number.isFinite(stamp)) return { ...profile, manaClockMs: null }
+  const next = passiveManaRegen(mana, stats.maxMana, nowMs - stamp, stats.passiveManaPerSecond)
+  const gained = Math.max(0, next - Math.min(mana, stats.maxMana))
+  const clock = next >= stats.maxMana ? nowMs : Math.min(nowMs, stamp + gained * passiveManaIntervalMs(stats.passiveManaPerSecond))
+  return { ...profile, mana: next, manaClockMs: clock }
 }

@@ -48,6 +48,7 @@ Every picture, sound, animation, avatar and font in this repository, with where 
 | `public/avatars/gallery/The_Worm.vrm` | TheWorm | ToxSam.eth Worm Disciple 46 COTW | CC0 1.0 |
 | `public/avatars/gallery/UnicornPerson.vrm` | 110_Unicorn Persona | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/Vibedev.vrm` | Vibedev | Parzival | ours, not CC0: the founder's own likeness, free to wear inside the Oasis · 3D model made with Meshy (meshy.ai), credited as CC BY 4.0 asks |
+| `public/avatars/gallery/VibedevHendrix.vrm` | Vibedev Hendrix | Parzival | ours, not CC0: the founder's own likeness, free to wear inside the Oasis · 3D model made with Tripo (tripo3d.ai) from a photo of the founder, on his paid plan |
 | `public/avatars/gallery/Witch.vrm` | Witch | Polygonal Mind | CC0 1.0 |
 
 Each avatar states its licence and author inside the file (VRM metadata); the cut checks it each time. Avatars marked ours belong to the Oasis: free to wear inside it, not CC0.
@@ -59,6 +60,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/animations/ual/` | 4 | Quaternius, Universal Animation Library (Standard and Pro; both CC0 1.0 per their License.txt) | CC0 1.0 |
 | `public/audio/ambience/` | 2 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis. Details in manifest.json beside the file | CC0 1.0 (the edits too) |
 | `public/audio/kenney` | 474 | Kenney (kenney.nl) | CC0 1.0 |
+| `public/audio/moksha-2-drew.mp3` | 1 | the Oasis: the line "Moksha, please help us find each other." (voice Drew) | The owner's own (made on his paid ElevenLabs plan; his ruling, 24 Nov), shipped with the Oasis |
 | `public/audio/spells-cc0/` | 1 | the Oasis: the list of shipped sounds (manifest.json); each sound has its own row | MIT with the code |
 | `public/favicon.svg` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/fonts/emoji/` | 13 | Google, Noto Emoji | SIL Open Font License 1.1 (OFL.txt beside the files) |
@@ -72,9 +74,19 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/hdri/` | 14 | Poly Haven (polyhaven.com) and ambientCG night skies | CC0 1.0 |
 | `public/icons/` | 6 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/lipsync/wlipsync/` | 4 | mrxz, wLipSync (browser runtime and starter profile) | MIT |
+| `public/media-library/audio/nightingale-evening.mp3` | 1 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis | CC0 1.0 (the edits too) |
 | `public/media-library/manifest.json` | 1 | the Oasis | MIT with the code (a list of the media the Oasis ships) |
+| `public/media-library/video/context-is-consciousness.en.vtt` | 1 | the lyrics of context is consciousness, as captions (checked by him, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
+| `public/media-library/video/context-is-consciousness.mp4` | 1 | the Oasis's author: context is consciousness (song on video, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
+| `public/media-library/video/gemini-or-chatgpt.en.vtt` | 1 | the lyrics of gemini or chatgpt, as captions (checked by him, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
+| `public/media-library/video/gemini-or-chatgpt.mp4` | 1 | the Oasis's author: gemini or chatgpt (song on video, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
+| `public/media-library/video/mo-sri-memeothy-steinberger.en.vtt` | 1 | the lyrics of mo sri memeothy steinberger, as captions (checked by him, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
+| `public/media-library/video/mo-sri-memeothy-steinberger.mp4` | 1 | the Oasis's author: mo sri memeothy steinberger (song on video, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
+| `public/media-library/video/pihkal.en.vtt` | 1 | the lyrics of PIHKAL, as captions (checked by him, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
+| `public/media-library/video/pihkal.mp4` | 1 | the Oasis's author: PIHKAL (song on video, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
 | `public/models/cyberpunk/` | 74 | Quaternius, Cyberpunk Game Kit | CC0 1.0 |
 | `public/models/fantasy-props/` | 201 | Quaternius, Fantasy RPG Pack | CC0 1.0 |
+| `public/models/highlands-fantasy/` | 17 | Visions Mind (V. E. Guerreiro), "Highlands Fantasy" 3D buildings pack, visionsmind.itch.io/highlands-fantasy-pack-3d | CC0 1.0 |
 | `public/models/kenney-` | 149 | Kenney (kenney.nl) | CC0 1.0 |
 | `public/models/quaternius-animations` | 5 | Quaternius, Universal Animation Library | CC0 1.0 |
 | `public/models/quaternius-base-characters/` | 58 | Quaternius, Ultimate Modular Characters | CC0 1.0 |
@@ -88,7 +100,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/portal-thumbs/` | 20 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/skies/` | 15 | the Oasis | Made for the Oasis (generated panoramas, 2026-11-09); MIT with the code |
 | `public/splash/` | 15 | the Oasis | Made for the Oasis (generated art); MIT with the code |
-| `public/thumbs/` | 1013 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
+| `public/thumbs/` | 2045 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
 | `public/ui/` | 234 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/voice/` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/audio/spells-cc0/cc0-bubbles.ogg` | 1 | 100 CC0 SFX other_01 (rubberduck, OpenGameArt) | CC0 1.0 |
@@ -102,6 +114,9 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/audio/spells-cc0/cc0-sparkle-whoosh.ogg` | 1 | 80 CC0 RPG SFX spell_02 (rubberduck, OpenGameArt) | CC0 1.0 |
 | `public/audio/spells-cc0/cc0-swell.ogg` | 1 | 100 CC0 SFX #2 misc_37 (rubberduck, OpenGameArt) | CC0 1.0 |
 | `public/audio/spells-cc0/cc0-swoosh.ogg` | 1 | 100 CC0 SFX #2 air_02 (rubberduck, OpenGameArt) | CC0 1.0 |
+| `public/audio/spells-cc0/click-felt-tap.wav` | 1 | Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a muffled low tap, 55 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched' | CC0: made in code for the Oasis, no samples, no generation |
+| `public/audio/spells-cc0/click-soft-thud.wav` | 1 | Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a low round thud, 75 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched' | CC0: made in code for the Oasis, no samples, no generation |
+| `public/audio/spells-cc0/click-wood-tick.wav` | 1 | Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a short dry tick of a small wooden key, 40 ms, the sharpest; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched' | CC0: made in code for the Oasis, no samples, no generation |
 | `public/audio/spells-cc0/conjure-owner.mp3` | 1 | The owner's own incantation, his 2026-11-20 recording at 24:09, cut and levelled (was public/audio/spells/conjuration-incantation.mp3) | The owner's own recording, his to pass on with the Oasis; shipped by his decision (24 Nov 2026: 'it could super go live... my voice is all over YouTube'). |
 | `public/audio/spells-cc0/el-bolt-cast.ogg` | 1 | ElevenLabs Sound Effects, prompt: a deep, forceful magic launch, a short low whoosh with a thump; take 3 of round 2, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster | Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it. Not CC0. |
 | `public/audio/spells-cc0/el-fire-impact.ogg` | 1 | ElevenLabs Sound Effects, prompt: a short fiery magic impact, a compact fireball burst with a crackle; take 1 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster | Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0. |
@@ -134,7 +149,7 @@ The main Oasis repository holds more than this package. Each file below stays ou
 
 - Pictures on your own ChatGPT plan through the Codex CLI: left out. OpenAI's own pages send programmatic picture-making to their API, and their route for apps on a user's plan does not support image generation.
 
-### avatars whose metadata is not CC0 (11 files, 72.6 MiB)
+### avatars whose metadata is not CC0 (10 files, 68.7 MiB)
 
 Why: CC BY for named licensees only, "Other", "Redistribution Prohibited", or made with a 3D generation service.
 
@@ -148,7 +163,6 @@ Why: CC BY for named licensees only, "Other", "Redistribution Prohibited", or ma
 - `public/avatars/gallery/VIPE_Hero__2784.vrm`: the file says CC_BY
 - `public/avatars/gallery/VIPE_Hero__2799.vrm`: the file says CC_BY
 - `public/avatars/gallery/VIPE_Hero__2902.vrm`: the file says CC_BY
-- `public/avatars/gallery/VibedevHendrix.vrm`: the file says https://vrm.dev/licenses/1.0/
 
 ### the Mixamo animations (.fbx) (24 files, 16.5 MiB)
 
@@ -215,28 +229,6 @@ Why: source and licence unknown.
 - `public/models/psx-derelict-furniture/mattress.glb`
 - `public/models/psx-derelict-furniture/shelf.glb`
 - `public/models/psx-derelict-furniture/vase.glb`
-
-### 17 buildings (17 files, 5.0 MiB)
-
-Why: a free itch.io pack with no licence that allows passing it on.
-
-- `public/models/highlands-fantasy/axe.glb`
-- `public/models/highlands-fantasy/barracks.glb`
-- `public/models/highlands-fantasy/barrel.glb`
-- `public/models/highlands-fantasy/cropfield.glb`
-- `public/models/highlands-fantasy/grass_01.glb`
-- `public/models/highlands-fantasy/grass_02.glb`
-- `public/models/highlands-fantasy/grass_03.glb`
-- `public/models/highlands-fantasy/hut.glb`
-- `public/models/highlands-fantasy/shield.glb`
-- `public/models/highlands-fantasy/tower.glb`
-- `public/models/highlands-fantasy/towncenter.glb`
-- `public/models/highlands-fantasy/wallmid.glb`
-- `public/models/highlands-fantasy/watchtower.glb`
-- `public/models/highlands-fantasy/windmill.glb`
-- `public/models/highlands-fantasy/windmill_sails.glb`
-- `public/models/highlands-fantasy/woodcrate.glb`
-- `public/models/highlands-fantasy/woodfence.glb`
 
 ### showcase 3D models made with Meshy (2) and Tripo (1) (6 files, 91.4 MiB)
 

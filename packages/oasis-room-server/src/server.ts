@@ -3,7 +3,9 @@ import { WebSocketTransport } from '@colyseus/ws-transport'
 import http from 'node:http'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { WorldRoom } from './rooms/WorldRoom.js'
-import { getRosterStats, getWorldPlayers, getWorldRoomMetrics } from './world-roster.js'
+import { getRosterStats, getWorldPlayers, getWorldRoomMetrics, rosterHasSession } from './world-roster.js'
+import { isLocalAsk, worldCounts } from './commons-copies.js'
+import { worldRoomsFromListings } from './room-numbers.js'
 
 // 4519 NOT 4517: the OpenClaw/Hermes WSS relay sidecar
 // (scripts/openclaw-relay.mjs, ecosystem.openclaw.config.cjs) already binds
@@ -78,6 +80,52 @@ const httpServer = http.createServer((req, res) => {
       res.writeHead(500, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ ok: false, error: String((error as Error)?.message || error) }))
     }
+    return
+  }
+  // /world-rooms?worldId=X — this world's rooms: number, people here, seats (the room chip lists them so two friends
+  // in different rooms can meet; the owner, 28 Nov). No names, no ids beyond the room's own.
+  if (url.startsWith('/world-rooms') || url.startsWith('/rooms/world-rooms')) {
+    const u = new URL(url, 'http://internal')
+    const worldId = (u.searchParams.get('worldId') || '').trim().replace(/[^a-zA-Z0-9_:.-]/g, '').slice(0, 96)
+    // Only for a world the asker is in right now: its own live session must be on that world's roster (Merge Goat,
+    // 28 Nov: otherwise any world id, private ones included, answered with its rooms and head counts).
+    const sessionId = (u.searchParams.get('sessionId') || '').trim().slice(0, 64)
+    if (!rosterHasSession(worldId, sessionId)) {
+      res.writeHead(403, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, error: 'Only for the world you are in.' }))
+      return
+    }
+    matchMaker.query({ name: 'world' })
+      .then(listings => {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        res.end(JSON.stringify({ ok: true, worldId, rooms: worldId ? worldRoomsFromListings(listings, worldId) : [] }))
+      })
+      .catch(error => {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: String(error?.message || error) }))
+      })
+    return
+  }
+  // /world-counts?worlds=a,b,... — people per world over all its rooms, for the doorman's router on this machine
+  // (it sends a newcomer to the first commons copy with a seat). Loopback only, never through a proxy; no names.
+  if (url.startsWith('/world-counts?') || url === '/world-counts') {
+    if (!isLocalAsk(req.socket.remoteAddress, req.headers)) {
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('oasis-room-server')
+      return
+    }
+    const u = new URL(url, 'http://internal')
+    const worldIds = (u.searchParams.get('worlds') || '').split(',')
+      .map(id => id.trim()).filter(id => /^[A-Za-z0-9_:.-]{1,96}$/.test(id)).slice(0, 128)
+    matchMaker.query({ name: 'world' })
+      .then(listings => {
+        res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        res.end(JSON.stringify({ ok: true, counts: worldCounts(listings, worldIds) }))
+      })
+      .catch(error => {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: String(error?.message || error) }))
+      })
     return
   }
   // /room-metrics?worldId=X — command/mutation counters for stress calibration.

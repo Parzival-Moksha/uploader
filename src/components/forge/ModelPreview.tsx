@@ -21,6 +21,7 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import type { AssetDefinition } from '../scene-lib/types'
 import type { ModelStats, CraftedScene, CraftedPrimitive } from '../../lib/conjure/types'
 import { CraftedPrimitiveMesh } from './CraftedSceneRenderer'
+import { ModelLoadBoundary } from './ModelLoadBoundary'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -608,14 +609,17 @@ export function ModelPreviewPanel({ asset, onBack, onPlace, accentColor = '#38BD
               <directionalLight position={[3, 5, 2]} intensity={1.0} />
               <directionalLight position={[-3, 2, -1]} intensity={0.3} color="#b4c6e0" />
               <OrbitControls enablePan={false} autoRotate={autoRotate} autoRotateSpeed={1.5} minDistance={0.1} maxDistance={100} />
-              <Suspense fallback={null}>
-                <AutoFramedModel
-                  path={asset.path}
-                  onAnimationsDetected={setAnimInfo}
-                  onStatsReady={setModelStats}
-                  onReady={() => setModelReady(true)}
-                />
-              </Suspense>
+              {/* A model that will not load shows a small box here, not a black page (ModelLoadBoundary). */}
+              <ModelLoadBoundary path={asset.path} onError={() => setModelReady(true)}>
+                <Suspense fallback={null}>
+                  <AutoFramedModel
+                    path={asset.path}
+                    onAnimationsDetected={setAnimInfo}
+                    onStatsReady={setModelStats}
+                    onReady={() => setModelReady(true)}
+                  />
+                </Suspense>
+              </ModelLoadBoundary>
             </Canvas>
             {/* ░▒▓ Viewport controls — bottom-right corner ▓▒░ */}
             <div className="absolute bottom-2 right-2 z-20 flex items-center gap-1">
@@ -690,10 +694,10 @@ export function ModelPreviewPanel({ asset, onBack, onPlace, accentColor = '#38BD
         <AnimationControlsPanel animInfo={animInfo} accentColor={accentColor} />
       )}
 
-      {/* ░▒▓█ PLACE IN WORLD — the big button ░▒▓█ */}
-      <div className="px-2 py-2 flex-shrink-0 mt-auto">
-        <KitButton variant="primary" className="w-full" onClick={() => onPlace(asset)}>
-          Place in world
+      {/* ░▒▓█ PLACE IN WORLD — the big button, always in view (pinned to the bottom of the window, over the stats) ░▒▓█ */}
+      <div className="sticky bottom-0 z-10 mt-auto flex-shrink-0 px-2 pb-2 pt-4" style={{ background: 'linear-gradient(180deg, rgba(8,8,12,0) 0%, rgba(8,8,12,0.94) 40%)' }}>
+        <KitButton variant="primary" className="w-full !py-3 !text-[16px]" data-place-in-world onClick={() => onPlace(asset)}>
+          ▶ Place in world
         </KitButton>
       </div>
     </div>
@@ -900,21 +904,12 @@ export function CraftedPreviewPanel({ scene, onBack, onPlace, accentColor = '#3B
         </div>
       )}
 
-      {/* ░▒▓█ PLACE IN WORLD — drops a copy of this crafted scene ░▒▓█ */}
+      {/* ░▒▓█ PLACE IN WORLD — drops a copy of this crafted scene; big and always in view ░▒▓█ */}
       {onPlace && (
-        <div className="px-2 py-2 flex-shrink-0 mt-auto">
-          <button
-            onClick={() => onPlace(scene)}
-            className="w-full py-2 rounded-lg font-mono text-[11px] font-bold tracking-wide transition-all duration-300 hover:scale-[1.01]"
-            style={{
-              background: `linear-gradient(135deg, ${accentColor}22, ${accentColor}11)`,
-              border: `1px solid ${accentColor}44`,
-              color: accentColor,
-              boxShadow: `0 0 20px ${accentColor}11`,
-            }}
-          >
-            &#9654; Place in World
-          </button>
+        <div className="sticky bottom-0 z-10 mt-auto flex-shrink-0 px-2 pb-2 pt-4" style={{ background: 'linear-gradient(180deg, rgba(8,8,12,0) 0%, rgba(8,8,12,0.94) 40%)' }}>
+          <KitButton variant="primary" className="w-full !py-3 !text-[16px]" data-place-in-world onClick={() => onPlace(scene)}>
+            ▶ Place in world
+          </KitButton>
         </div>
       )}
     </div>

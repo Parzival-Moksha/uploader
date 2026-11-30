@@ -58,6 +58,7 @@ import { useOasisCapabilities } from '@/lib/oasis-mode-client'
 import { MusicBody } from './spelltabs/bodies/MusicBody'
 import { VideoBody } from './spelltabs/bodies/VideoBody'
 import { FUNCTIONAL_THUMBNAIL_URL, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
+import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
 import { CRAFT_MODEL_OPTIONS } from '../../lib/craft-models'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -1580,15 +1581,14 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
         // Remove from current world's store, save to origin via API
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
         try {
-          const { loadWorld, saveWorld } = await import('../../lib/forge/world-persistence')
-          const originState = await loadWorld(originWorldId)
-          if (originState) {
-            // Filter out the placeholder (sceneId) in case it snuck into an older
-            // remote-sync save path during the world switch save, then append the
-            // completed final scene.
+          const { updateWorldWithRetry } = await import('../../lib/forge/world-persistence')
+          // Filter out the placeholder (sceneId) in case it snuck into an older remote-sync save path during the world
+          // switch save, then append the completed final scene. Saved only if the origin world is still as loaded;
+          // reloaded and applied again on a conflict.
+          await updateWorldWithRetry(originWorldId, originState => {
             const withoutPlaceholder = (originState.craftedScenes || []).filter((s: { id: string }) => s.id !== sceneId)
-            await saveWorld({ ...originState, craftedScenes: [...withoutPlaceholder, finalScene] }, originWorldId)
-          }
+            return { ...originState, craftedScenes: [...withoutPlaceholder, finalScene] }
+          })
         } catch (saveErr) {
           console.error('[Forge:Craft:Stream] Failed to save to origin world:', saveErr)
         }
@@ -2212,7 +2212,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                       id={asset.id}
                       name={asset.name}
                       type="catalog"
-                      thumbnailUrl={`/thumbs/${asset.id}.jpg`}
+                      thumbnailUrl={catalogThumbUrl(asset.id)}
                       fallbackThumbnailUrl={catalogFallbackThumbnail(asset.category)}
                       modelUrl={asset.path}
                       subtitle={asset.category}
@@ -2570,7 +2570,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                           id={ca.id}
                           name={ca.name}
                           type="placed"
-                          thumbnailUrl={ca.imageUrl || (ca.catalogId ? `/thumbs/${ca.catalogId}.jpg` : undefined)}
+                          thumbnailUrl={ca.imageUrl || (ca.catalogId ? catalogThumbUrl(ca.catalogId) : undefined)}
                           subtitle={ca.imageUrl ? 'image' : 'catalog'}
                           accentColor={selectedObjectId === ca.id ? '#3B82F6' : '#06B6D4'}
                           isInWorld

@@ -13,7 +13,7 @@
 // Leaving is what Esc out of an agent's screen does (handleEscape: back to walking or flying, mouse-look as it
 // was); CameraController puts the camera back where it was.
 
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager } from '../../lib/input-manager'
 import { dispatch } from '../../lib/event-bus'
@@ -28,6 +28,8 @@ import {
   type BrowserWindowShape, type Vec3,
 } from '../../lib/browser-window-focus'
 import { addVillageProximityRival } from '../village/village-actions'
+import { getAudioElement } from './WorldObjects'
+import { VIDEO_STEP_S, arrowsStepVideo, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys, type PlayState, type VideoSpot } from '../../lib/video-keys'
 
 function frameFor(id: string): HTMLIFrameElement | null {
   if (typeof document === 'undefined') return null
@@ -110,6 +112,63 @@ export function nearestFunctionalObject(actor: Vec3 | null = actorNow()): { id: 
   return { id: nearest.id, distance: Math.hypot(at[0] - actor[0], at[2] - actor[2]) }
 }
 
+// ── videos in the world: E plays and pauses, the arrows step ten seconds, no build mode (lib/video-keys.ts) ──
+
+function videoSpotsNow(): VideoSpot[] {
+  const s = useOasisStore.getState()
+  return s.placedCatalogAssets.filter(p => p.videoUrl).map(p => ({
+    id: p.id,
+    position: (s.transforms[p.id]?.position ?? p.position) as Vec3,
+    scale: typeof p.scale === 'number' ? p.scale : 1,
+  }))
+}
+
+/** The video the keys act on now (selected, else the nearest in reach), or null. */
+export function videoUnderKeysNow(actor: Vec3 | null = actorNow()): { id: string; distance: number } | null {
+  return videoUnderKeys(videoSpotsNow(), actor, useOasisStore.getState().selectedObjectId)
+}
+
+/** Its play state as the screen shows it (this viewer's own when he took local control, as VideoPlaneRenderer reads). */
+function videoPlayState(id: string): PlayState | undefined {
+  const s = useOasisStore.getState()
+  const shared = s.behaviors[id]?.audioState as PlayState | undefined
+  return (s.audioPlaybackScopes[id] || 'shared') === 'local' ? (s.localAudioBehaviors[id]?.audioState as PlayState | undefined) ?? shared : shared
+}
+
+/** The video holding the keys for the keys to act on: in reach, no agent nearer, no functional object nearer. */
+function videoForKeys(): { id: string; distance: number } | null {
+  const store = useOasisStore.getState()
+  if (store.agentEngine.nearbyAgentId || store.agentEngine.focusedAgentId) return null
+  const video = videoUnderKeysNow()
+  if (!video) return null
+  const thing = nearestFunctionalObject()
+  return thing && thing.distance < video.distance ? null : video
+}
+
+/** The video he last used with E: the arrows step it while it is the one in reach (lib/video-keys.ts arrowsStepVideo). */
+let lastVideoUsed: string | null = null
+
+function arrowsOn(id: string): boolean {
+  return arrowsStepVideo(id, useOasisStore.getState().selectedObjectId, lastVideoUsed)
+}
+
+function applyVideoKey(id: string, action: 'toggle' | 'back' | 'forward'): void {
+  if (action === 'toggle') {
+    lastVideoUsed = id
+    // As the Joystick's play / pause writes it (shared with everyone in the world, or his own when he chose that).
+    const now = new Date().toISOString()
+    const next = nextPlayState(videoPlayState(id))
+    useOasisStore.getState().setAudioPlaybackBehavior(id, {
+      audioState: next,
+      audioUpdatedAt: now,
+      ...(next === 'playing' ? { audioPlaybackId: `audio-playback-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, audioStartedAt: now } : {}),
+    })
+    return
+  }
+  const el = getAudioElement(id)
+  if (el) el.currentTime = steppedTime(el.currentTime, el.duration, action === 'back' ? -VIDEO_STEP_S : VIDEO_STEP_S)
+}
+
 /** The browser window E means now, or null (then E stays the village's / the world's). */
 export function browserWindowUnderE(): string | null {
   const windows = browserWindowShapes()
@@ -182,6 +241,20 @@ function onKeyDown(event: KeyboardEvent): void {
     else scrollPage(win.id, action)
     return
   }
+  // A video in reach (or selected) holds E and the arrows while no agent or functional object is nearer: the arrows
+  // step it instead of walking only then.
+  const videoAction = videoKeyAction({ code: event.code, repeat: event.repeat, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey, shift: event.shiftKey, typing: isTypingTarget(event.target) })
+  if (videoAction) {
+    const free = useInputManager.getState()
+    const video = free.can().enterFocuses && free._uiLayerStack.length === 0 ? videoForKeys() : null
+    // The arrows only for a video selected or just used with E; walking past one, they walk.
+    if (video && (videoAction === 'toggle' || arrowsOn(video.id))) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      applyVideoKey(video.id, videoAction)
+      return
+    }
+  }
   if (event.code !== 'KeyE' || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
   if (isTypingTarget(event.target)) return
   const input = useInputManager.getState()
@@ -233,7 +306,24 @@ export function BrowserWindowFocus() {
   useEffect(() => addVillageProximityRival((actor, agentDistance) => actor !== null && (
     windowBeatsAgent(aimedBrowserWindowNow()?.distance ?? null, agentDistance)
     || windowBeatsAgent(nearestFunctionalObject(actor as Vec3)?.distance ?? null, agentDistance)
+    // A video nearer than the agent takes E too (its hint shows instead of the agent's keys).
+    || windowBeatsAgent(videoUnderKeysNow(actor as Vec3)?.distance ?? null, agentDistance)
   )), [])
+
+  // The hint while a video holds the keys: four times a second, like the browser window's prompt.
+  const [videoHint, setVideoHint] = useState('')
+  useEffect(() => {
+    const tick = () => {
+      const input = useInputManager.getState()
+      const free = input.can().enterFocuses && input._uiLayerStack.length === 0
+      const video = free ? videoForKeys() : null
+      const next = video ? videoKeysHint(videoPlayState(video.id), arrowsOn(video.id)) : ''
+      setVideoHint(current => (current === next ? current : next))
+    }
+    tick()
+    const timer = setInterval(tick, 250)
+    return () => clearInterval(timer)
+  }, [])
 
   const focusedId = useOasisStore(s => {
     const id = s.focusedAgentWindowId
@@ -295,5 +385,10 @@ export function BrowserWindowFocus() {
     }
   }, [focusedId])
 
-  return null
+  if (!videoHint) return null
+  return (
+    <div data-video-keys-hint className="pointer-events-none fixed bottom-24 left-1/2 z-[var(--z-hud)] -translate-x-1/2 rounded-full border border-white/20 bg-black/65 px-3 py-1 text-[12px] font-bold tracking-wide text-white/90 shadow">
+      {videoHint}
+    </div>
+  )
 }

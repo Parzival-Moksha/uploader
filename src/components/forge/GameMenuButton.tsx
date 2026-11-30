@@ -67,7 +67,8 @@ const RAIL_LOOK_CSS = `
 .orb-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; line-height: 1; letter-spacing: 0.08em; text-transform: uppercase; color: rgba(255,255,255,0.55); }
 .orb-caret { flex: none; width: 0; height: 0; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 6px solid var(--orb-accent); opacity: 0.75; transition: transform 140ms ease-out; }
 .orb:hover .orb-caret { opacity: 1; }
-@media (max-width: 700px) { .orb { height: 30px; min-width: 82px; gap: 5px; padding: 0 7px 0 5px; } .orb-icon { width: 18px; height: 18px; } .orb-icon svg { width: 13px; height: 13px; } .orb-sub { display: none; } }
+/* Phones: 44 px tall at least, a finger's size (P0 28 Nov: at the event people could not hit the 30-36 px buttons). */
+@media (max-width: 700px) { .orb { height: 44px; min-width: 96px; gap: 5px; padding: 0 7px 0 5px; } .orb-icon { width: 18px; height: 18px; } .orb-icon svg { width: 13px; height: 13px; } .orb-sub { display: none; } }
 
 /* Forged: the spell book's material. A painted stone plate in gem-set iron (public/ui/rail/plate-*.png), the label carved in gold. */
 .orb[data-look="forged"] { height: 58px; padding: 0 20px; justify-content: center; border: 0; background: var(--orb-plate) center / 100% 100% no-repeat; font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', 'Iowan Old Style', Georgia, serif; filter: drop-shadow(0 5px 7px rgba(0,0,0,0.55)); }
@@ -77,7 +78,7 @@ const RAIL_LOOK_CSS = `
 .orb[data-look="forged"] .orb-sub { font-size: 8.5px; letter-spacing: 0.14em; color: rgba(236,222,190,0.72); text-shadow: 0 1px 2px #000; }
 .orb[data-look="forged"]:hover:not(:disabled) { filter: drop-shadow(0 6px 9px rgba(0,0,0,0.6)) drop-shadow(0 0 9px var(--orb-accent)) brightness(1.22); }
 .orb[data-look="forged"][data-active="1"] { filter: drop-shadow(0 6px 9px rgba(0,0,0,0.6)) drop-shadow(0 0 12px var(--orb-accent)) brightness(1.38) saturate(1.2); }
-@media (max-width: 700px) { .orb[data-look="forged"] { height: 36px; padding: 0 10px; } .orb[data-look="forged"] .orb-label { font-size: 10px; } }
+@media (max-width: 700px) { .orb[data-look="forged"] { height: 44px; padding: 0 12px; } .orb[data-look="forged"] .orb-label { font-size: 11px; } }
 
 /* Parchment: a painted plaque in a carved frame (public/ui/rail/parchment-*.png, nine-sliced so the corners keep their shape), ink lettering. */
 .orb[data-look="parchment"] { height: 52px; padding: 0 6px; justify-content: center; border: 15px solid transparent; border-image: var(--orb-plaque) 62 fill / 15px / 2px stretch; background: none; font-family: 'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', 'Iowan Old Style', Georgia, serif; color: #3b2710; filter: drop-shadow(0 4px 6px rgba(0,0,0,0.5)); }

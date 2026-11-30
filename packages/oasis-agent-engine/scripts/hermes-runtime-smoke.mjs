@@ -54,7 +54,8 @@ async function stopEngine() {
   await sleep(800);
 }
 async function connect() {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  // As the owner's page connects (a browser Origin): his messages, his slash commands (origin.js).
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { origin: 'http://localhost:4516' } });
   const events = []; const replies = new Map(); let n = 0;
   await new Promise((res, rej) => {
     ws.on('error', rej);
@@ -110,10 +111,12 @@ try {
   for (let i = 0; i < 200 && c.events.slice(m).filter(mine(m, 'turn.end')).length < 4; i++) await sleep(100);
   check('four turns: the slow one, the two together, the command, the one after', c.events.slice(m).filter(mine(m, 'turn.end')).length === 4);
   await sleep(300);
-  const p2 = prompts().slice(before - 1).map((p) => p.text.split('\n[Oasis')[0].trim());
+  // The engine's notes ([Oasis voice: …], [Oasis you: …]) cut off; each message's own [Oasis from: …] line kept.
+  const p2 = prompts().slice(before - 1).map((p) => p.text.split(/\n\[Oasis (?!from:)/)[0].trim());
   check('queued messages went out as one prompt after the turn', p2.some((x) => /second message/.test(x) && /third message/.test(x)), JSON.stringify(p2));
   check('the slash command went alone', p2.includes('/compact'));
-  check('then the message after it', p2.some((x) => /^after the command/.test(x)));
+  check('then the message after it', p2.some((x) => /^(\[Oasis from: [^\]]*\]\n)?after the command/.test(x)));
+  check("the owner's slash command is not stamped; his message is ([Oasis from: ...] first)", p2.includes('/compact') && p2.some((x) => /^\[Oasis from: [^\]]*\]\nafter the command/.test(x)), JSON.stringify(p2));
 
   // 3. interrupt
   m = c.mark();

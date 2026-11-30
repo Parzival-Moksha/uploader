@@ -95,6 +95,8 @@ export interface WorldMeta {
   visitCount?: number
   likeCount?: number
   likedByViewer?: boolean
+  /** The asker owns this world (the server's identity for the request: the signed session on the hosted Oasis). */
+  ownedByViewer?: boolean
   createdAt: string
   lastSavedAt: string
   /** PvP enabled in this world (room reads this on join). */
@@ -112,6 +114,8 @@ const API_BASE = typeof window !== 'undefined'
 // Legacy placeholder ID until the real world registry loads.
 // initWorlds() replaces it with the first actual SQLite-backed world if needed.
 const DEFAULT_WORLD_ID = 'forge-default'
+/** The active world last told to the server (setActiveWorldId publishes only a change). */
+let lastPublishedWorldId: string | null = null
 
 interface ActiveWorldServerState {
   worldId: string
@@ -152,6 +156,9 @@ export function setActiveWorldId(id: string, options: { publish?: boolean } = {}
     }
   }
   if (!options.publish || !id || id === DEFAULT_WORLD_ID || typeof fetch !== 'function') return
+  // Only a change goes to the server (Perf, 28 Nov: four POSTs on one demo visit while a deep link resolved).
+  if (lastPublishedWorldId === id) return
+  lastPublishedWorldId = id
   try {
     const request = fetch(`${window.location.origin}${process.env.NEXT_PUBLIC_BASE_PATH || ''}/api/world-active`, {
       method: 'POST',
@@ -307,12 +314,26 @@ export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, 
   }
 }
 
+/** The world revision each world was last loaded at (the room skips sending a world the page already has). */
+const loadedRevisions = new Map<string, number>()
+export function loadedWorldRevision(worldId: string): number | undefined {
+  return loadedRevisions.get(worldId)
+}
+
+function rememberLoadedRevision(worldId: string, res: Response): void {
+  const header = res.headers?.get?.('x-oasis-world-revision') ?? null
+  const revision = header === null ? Number.NaN : Number(header)
+  if (Number.isFinite(revision)) loadedRevisions.set(worldId, revision)
+  else loadedRevisions.delete(worldId)
+}
+
 export async function loadWorld(worldId?: string): Promise<WorldState | null> {
   const id = worldId || getActiveWorldId()
   try {
     const res = await fetch(`${API_BASE}/${id}`, { cache: 'no-store' })
     if (res.status === 404) return null
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    rememberLoadedRevision(id, res)
     return await res.json() as WorldState
   } catch (err) {
     console.error('[WorldPersistence] Failed to load:', err)
@@ -333,6 +354,7 @@ export async function loadPublicWorld(worldId: string): Promise<PublicWorldResul
   try {
     const res = await fetch(`${API_BASE}/${worldId}/public`, { cache: 'no-store' })
     if (!res.ok) return null
+    rememberLoadedRevision(worldId, res)
     return await res.json() as PublicWorldResult
   } catch (err) {
     console.error('[WorldPersistence] Failed to load public world:', err)
@@ -374,6 +396,26 @@ export async function importWorld(json: string): Promise<WorldMeta | null> {
     console.error('[WorldPersistence] Import failed:', err)
     return null
   }
+}
+
+/**
+ * Change a world that is not the one on screen: load it, apply the change, save it only if it is still as loaded, and
+ * on a conflict (someone saved it meanwhile) load and apply again, up to three times. A save without the loaded time
+ * could overwrite a newer one (the Codex villager, 29 Nov). Returns the last save's answer, or null if the world is gone.
+ */
+export async function updateWorldWithRetry(
+  worldId: string,
+  change: (state: WorldState) => Omit<WorldState, 'version' | 'savedAt'>,
+  attempts = 3,
+): Promise<SaveWorldResponse | null> {
+  let result: SaveWorldResponse | null = null
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const state = await loadWorld(worldId)
+    if (!state) return null
+    result = await saveWorld(change(state), worldId, state.savedAt ? { clientLoadedAt: state.savedAt } : {})
+    if (!result?.conflict) return result
+  }
+  return result
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

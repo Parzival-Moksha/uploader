@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import { CURSOR_KINDS, CURSOR_SETS, cursorUrl, type CursorKind, type CursorSetId } from '@/lib/ui-kit/cursors'
 import { TRIES, setTry, useTries } from '@/lib/ui-kit/tries'
 import { MENU_STYLES, TOGGLE_LOOKS, setMenuLook, useMenuLook, type MenuStyleId, type ToggleLookId } from '@/lib/ui-kit/menu-look'
-import { KitButton, KitCard, KitPanel, KitToggleOverride, KitPickTile, KitProgress, KitSlider, KitStyleOverride, KitTabs, KitTextField, KitTileButton, KitToggle, kitConfirm } from './index'
+import { KitButton, KitCard, KitCredits, KitPrice, KitPanel, KitToggleOverride, KitPickTile, KitProgress, KitSlider, KitStyleOverride, KitTabs, KitTextField, KitTileButton, KitToggle, kitConfirm } from './index'
 
 const TILES = [
   { picture: '/ui/spellbook/tiles/sky-background.gpt2.webp', icon: '☀', label: 'Background', sub: 'Skies and light', accent: '#ffb35c' },
@@ -42,6 +42,7 @@ function Sample({ style }: { style: MenuStyleId }) {
           <KitSlider label="Volume" value={level} min={0} max={100} onChange={setLevel} format={v => `${v}%`} />
         </div>
         <div className="mt-2"><KitTextField label="Name" placeholder="Call it something" /></div>
+        <div className="mt-2 flex flex-wrap items-center gap-2"><KitCredits value={1240} /><KitButton>Craft <KitPrice credits={12} /></KitButton><KitPrice credits={0} /></div>
         <KitCard title="Level 7" className="mt-2"><KitProgress label="XP to level 8" value={340} max={500} format={(v, m) => `${v} / ${m}`} accent="#ffd66b" /></KitCard>
         <div className="mt-3 flex flex-wrap gap-2">
           <KitButton variant="primary" onClick={() => setMenuLook({ style })}>{look.style === style ? 'In use' : 'Use this'}</KitButton>

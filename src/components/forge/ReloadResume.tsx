@@ -65,6 +65,7 @@ function giveLookBackAfterReload(): void {
 
 export function ReloadResume() {
   const camera = useThree(state => state.camera)
+  const gl = useThree(state => state.gl)
 
   useEffect(() => {
     const mountedAt = Date.now()
@@ -82,6 +83,7 @@ export function ReloadResume() {
     })
 
     const keep = () => {
+      if (gl.xr.isPresenting) return // The parented camera is tracking-local during VR.
       if (phase !== 'done') return
       const store = useOasisStore.getState()
       const input = useInputManager.getState()
@@ -107,6 +109,7 @@ export function ReloadResume() {
     }
 
     const placeCamera = (state: ResumeState) => {
+      if (gl.xr.isPresenting) return
       if (state.mode !== 'noclip' || !state.camera) return
       camera.position.set(...state.camera.position)
       camera.quaternion.set(...state.camera.quaternion)
@@ -135,6 +138,7 @@ export function ReloadResume() {
     }
 
     const tick = () => {
+      if (gl.xr.isPresenting) return
       const now = Date.now()
       if (phase === 'done') return
       if (now - mountedAt > GIVE_UP_MS) { finish(); return }
@@ -181,7 +185,7 @@ export function ReloadResume() {
       window.removeEventListener('beforeunload', onHide)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [camera])
+  }, [camera, gl])
 
   return null
 }

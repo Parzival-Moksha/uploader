@@ -12,6 +12,7 @@ import { writeFileSync, mkdirSync, existsSync } from 'fs'
 import { join } from 'path'
 import { deriveImageTitle } from '@/lib/conjure/derive-image-title'
 import { emitWorldEvent } from '@/lib/mcp/world-events'
+import { isHostedOasis } from '@/lib/oasis-profile'
 import { defaultPictureModel, planForRequest, planPicture, OPENROUTER_DEFAULT_KEY, PLAN_LABEL, PLAN_MODEL_KEY } from '@/lib/picture-plan'
 
 // 2026-11-11, the owner: his pictures go through his ChatGPT plan ("the same trick" as cb_video's codex_image.py), not
@@ -20,11 +21,15 @@ import { defaultPictureModel, planForRequest, planPicture, OPENROUTER_DEFAULT_KE
 // the default, and the legacy 'gemini-flash' key that the agents' generate_image tool and /api/media/image send maps
 // to it; everywhere else (hosted, a party, the package) the default and 'gemini-flash' are Nano Banana 2, and asking
 // for the plan by name is refused. Nano Banana 2 is the automatic fallback when Codex fails (logged out, quota).
-const IMAGINE_MODELS: Record<string, { id: string; label: string }> = {
+// endpoint 'images': OpenRouter's /api/v1/images (OpenAI's image models answer only there, not on chat/completions).
+const IMAGINE_MODELS: Record<string, { id: string; label: string; endpoint?: 'images'; quality?: 'low' | 'medium' | 'high' }> = {
   [PLAN_MODEL_KEY]:  { id: 'codex', label: PLAN_LABEL },
   'nano-banana-2':   { id: 'google/gemini-3.1-flash-image-preview', label: 'Nano Banana 2' },
   'nano-banana-pro': { id: 'google/gemini-3-pro-image-preview',     label: 'Nano Banana Pro' },
   'gpt-image-2':     { id: 'openai/gpt-5.4-image-2',                label: 'GPT Image 2' },
+  // The newest GPT image model on OpenRouter (28 Nov, its model list): Flare is Sunburst's price (4.4 cents at medium,
+  // measured) in a third of the time (9 s against 26 s). The owner at the event: 'we need to have GPT image 2.5'.
+  'gpt-image-2.6':   { id: 'openai/gpt-image-2.6-flare',            label: 'GPT Image 2.6', endpoint: 'images', quality: 'medium' },
   'riverflow':       { id: 'sourceful/riverflow-v2-fast',           label: 'Riverflow v2' },
   'flux-klein':      { id: 'black-forest-labs/flux.2-klein-4b',     label: 'FLUX Klein' },
   'seedream':        { id: 'bytedance-seed/seedream-4.5',           label: 'Seedream 4.5' },
@@ -87,6 +92,21 @@ export async function POST(request: NextRequest) {
       }
 
       // ░▒▓ CALL OPENROUTER — selected image model ▓▒░
+      if (usedModel.endpoint === 'images') {
+        const imagesResponse = await fetch('https://openrouter.ai/api/v1/images', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://04515.xyz', 'X-Title': 'Oasis Imagine' },
+          body: JSON.stringify({ model: usedModel.id, prompt: prompt.trim(), size: '1024x1024', n: 1, quality: usedModel.quality || 'medium' }),
+        })
+        if (!imagesResponse.ok) {
+          console.error('[Imagine] OpenRouter images error:', imagesResponse.status, (await imagesResponse.text()).slice(0, 500))
+          return NextResponse.json({ error: 'Image generation failed' }, { status: 502 })
+        }
+        const images = await imagesResponse.json() as { data?: Array<{ b64_json?: string; url?: string; media_type?: string }> }
+        const first = images.data?.[0]
+        imageBase64 = first?.b64_json ? `data:${first.media_type || 'image/png'};base64,${first.b64_json}` : first?.url || null
+        if (!imageBase64) return NextResponse.json({ error: 'No image in model response' }, { status: 502 })
+      } else {
       const llmResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -118,7 +138,7 @@ export async function POST(request: NextRequest) {
         console.error('[Imagine] No image extracted. Response shape:', JSON.stringify(data).slice(0, 2000))
         return NextResponse.json({ error: 'No image in model response' }, { status: 502 })
       }
-
+      }
     }
 
     // ░▒▓ SAVE TO DISK ▓▒░
@@ -178,9 +198,14 @@ export async function POST(request: NextRequest) {
     // Fan out to any open Wizard Console gallery so agent-driven generations
     // (e.g. conjure_framed_picture) land alongside manual ones. Empty worldId
     // = global event; the gallery is per-user, not per-world.
-    emitWorldEvent('generated_image_added', '', {
-      image: { id: imageId, prompt: trimmedPrompt, url, tileUrl, createdAt, title },
-    })
+    // Not on the hosted Oasis: there the stream reaches every visitor, so each visitor's picture and prompt landed in
+    // every other visitor's gallery (the owner at the event, 28 Nov: two lighthouses he never cast). The caster's own
+    // page adds the picture from this answer.
+    if (!isHostedOasis()) {
+      emitWorldEvent('generated_image_added', '', {
+        image: { id: imageId, prompt: trimmedPrompt, url, tileUrl, createdAt, title },
+      })
+    }
 
     return NextResponse.json({
       id: imageId,

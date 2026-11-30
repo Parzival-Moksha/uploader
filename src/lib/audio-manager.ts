@@ -253,6 +253,16 @@ function shouldSkipForCooldown(event: SoundEvent): boolean {
   return false
 }
 
+/**
+ * A sound must never break a tap (28 Nov, the demo on phones: menus dead on an iPhone). Every play call is
+ * fire-and-forget: whatever a browser throws (an unsupported file, a media state error, no AudioContext) stays here.
+ */
+function safeSound<A extends unknown[]>(fn: (...args: A) => void): (...args: A) => void {
+  return (...args: A) => {
+    try { fn(...args) } catch (error) { if (typeof console !== 'undefined') console.warn('[audio] a sound failed and was skipped:', error) }
+  }
+}
+
 function getAudio(path: string): HTMLAudioElement {
   let audio = audioCache.get(path)
   if (!audio) {
@@ -406,7 +416,7 @@ export const useAudioManager = create<AudioManagerState>((set, get) => {
   return {
     ...initial,
 
-    play: (event) => {
+    play: safeSound((event) => {
       const { muted, volume, selections } = get()
       if (muted || volume === 0) return
       if (uiSoundRouter && (event === 'buttonHover' || event === 'buttonClick') && uiSoundRouter(event)) return
@@ -427,7 +437,7 @@ export const useAudioManager = create<AudioManagerState>((set, get) => {
       const audio = getAudio(option.path)
       if (isEventStillAudible(event, audio)) return
       audio.volume = effectiveVolume
-      audio.currentTime = 0
+      try { audio.currentTime = 0 } catch { /* Safari, before the file's metadata */ }
       audio.play().catch(() => {
         // File load error -> oscillator fallback (autoplay block -> silent, that's fine)
         if (audio.error) {
@@ -435,22 +445,22 @@ export const useAudioManager = create<AudioManagerState>((set, get) => {
           playFallbackBeep(effectiveVolume)
         }
       })
-    },
+    }),
 
-    playUrl: (url, volumeMultiplier = 1) => {
+    playUrl: safeSound((url, volumeMultiplier = 1) => {
       const { muted, volume } = get()
       if (muted || volume === 0 || !url) return
       const effectiveVolume = volume * volumeMultiplier
       if (brokenPaths.has(url)) { playFallbackBeep(effectiveVolume); return }
       const audio = getAudio(url)
       audio.volume = effectiveVolume
-      audio.currentTime = 0
+      try { audio.currentTime = 0 } catch { /* Safari, before the file's metadata */ }
       audio.play().catch(() => {
         if (audio.error) { brokenPaths.add(url); playFallbackBeep(effectiveVolume) }
       })
-    },
+    }),
 
-    playFootstep: () => {
+    playFootstep: safeSound(() => {
       const { muted, volume } = get()
       if (muted || volume === 0) return
 
@@ -464,11 +474,11 @@ export const useAudioManager = create<AudioManagerState>((set, get) => {
       if (brokenPaths.has(step.path)) { playFallbackBeep(level); return }
       const audio = getAudio(step.path)
       audio.volume = Math.min(1, level)  // footsteps much quieter than UI sounds (Settings > Sound > Footsteps)
-      audio.currentTime = 0
+      try { audio.currentTime = 0 } catch { /* Safari, before the file's metadata */ }
       audio.play().catch(() => {
         if (audio.error) { brokenPaths.add(step.path); playFallbackBeep(level) }
       })
-    },
+    }),
 
     setVolume: (v) => {
       set({ volume: Math.max(0, Math.min(1, v)) })
@@ -494,7 +504,7 @@ export const useAudioManager = create<AudioManagerState>((set, get) => {
       if (brokenPaths.has(option.path)) { playFallbackBeep(get().volume); return }
       const audio = getAudio(option.path)
       audio.volume = get().volume
-      audio.currentTime = 0
+      try { audio.currentTime = 0 } catch { /* Safari, before the file's metadata */ }
       audio.play().catch(() => {
         if (audio.error) { brokenPaths.add(option.path); playFallbackBeep(get().volume) }
       })

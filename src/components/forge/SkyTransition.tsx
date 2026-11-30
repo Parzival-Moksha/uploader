@@ -189,7 +189,7 @@ export function SkyTransition() {
     u.uStyle.value = STYLE_INDEX[run.style]
     u.uTime.value = elapsed
     camera.getWorldDirection(u.uLook.value)
-    m.position.copy(camera.position)
+    camera.getWorldPosition(m.position)
   })
 
   if (!run) return null

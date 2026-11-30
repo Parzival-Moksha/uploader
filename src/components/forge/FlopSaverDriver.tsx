@@ -10,7 +10,10 @@ import { useFrame, useThree } from '@react-three/fiber'
 
 import { useSavedGraphicsPrefs } from '../../lib/use-graphics-prefs'
 import { useFlopCaps } from '../../lib/use-flop-caps'
-import { FlopWatcher, getFlopLevel, levelForMode, setFlopLevel } from '../../lib/flop-saver'
+import { FlopWatcher, PHONE_FLOOR_LEVEL, getFlopLevel, levelForMode, setFlopLevel } from '../../lib/flop-saver'
+import { isProbablyMobileDevice } from '../../lib/mobile-controls'
+import { useOasisVR } from '../../lib/vr-state'
+import { VR_FLOP_FLOOR } from '../../lib/vr-perf'
 
 export function FlopSaverDriver() {
   const { flopSaver: mode } = useSavedGraphicsPrefs()
@@ -21,11 +24,20 @@ export function FlopSaverDriver() {
   const last = useRef<number | null>(null)
   /** Dev: a level forced for measurements (null: the mode decides). */
   const forced = useRef<number | null>(null)
+  const phoneFloor = useMemo(() => (typeof window !== 'undefined' && isProbablyMobileDevice() ? PHONE_FLOOR_LEVEL : 0), [])
+  // In VR two eyes are drawn at 72-90 a second: never below VR_FLOP_FLOOR there, whatever the mode (vr-perf.ts).
+  const vrActive = useOasisVR(s => s.active)
+  const floor = vrActive ? Math.max(phoneFloor, VR_FLOP_FLOOR) : phoneFloor
+  const levelFor = (watcherLevel: number) => {
+    const level = levelForMode(mode, watcherLevel, floor)
+    return vrActive ? Math.max(level, VR_FLOP_FLOOR) : level
+  }
 
   useEffect(() => {
     if (mode !== 'auto') watcher.reset()
-    setFlopLevel(forced.current ?? levelForMode(mode, watcher.level))
-  }, [mode, watcher])
+    setFlopLevel(forced.current ?? levelFor(watcher.level))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, watcher, floor, vrActive])
 
   useEffect(() => () => setFlopLevel(0), [])
 
@@ -33,15 +45,22 @@ export function FlopSaverDriver() {
     const now = performance.now()
     const duration = last.current === null ? 0 : now - last.current
     last.current = now
-    if (forced.current !== null || mode !== 'auto') return
-    const level = watcher.frame(duration, now)
+    if (forced.current !== null || (mode !== 'auto' && !vrActive)) return
+    const level = levelFor(watcher.frame(duration, now))
     if (level !== getFlopLevel()) setFlopLevel(level)
   })
 
-  // Resolution: a multiplier on the screen's own pixel ratio.
+  // Resolution: a multiplier on the screen's own pixel ratio. Phones start from at most 1.5 device pixels per CSS
+  // pixel (Perf, 28 Nov: a 3x phone at R3F's default cap of 2 drew 4x the pixels of 1x). Applied here, not as the
+  // Canvas's dpr prop: R3F re-applies that prop on every Canvas render and would undo the resolution steps.
+  const baseDpr = phoneFloor > 0 ? Math.min(initialDpr, 1.5) : initialDpr
+  // In VR the eyes' size is the XR framebuffer's (OasisVR); the desktop canvas is left alone (three refuses a resize
+  // while presenting), and gets its own size back on exit.
+  const resolution = vrActive ? 1 : caps.resolution
   useEffect(() => {
-    setDpr(initialDpr * caps.resolution)
-  }, [caps.resolution, initialDpr, setDpr])
+    if (vrActive) return
+    setDpr(baseDpr * resolution)
+  }, [resolution, baseDpr, setDpr, vrActive])
 
   useEffect(() => {
     if (process.env.NODE_ENV === 'production') return
@@ -49,7 +68,7 @@ export function FlopSaverDriver() {
     host.__oasisFlop = {
       level: () => getFlopLevel(),
       /** Force a level for measurements; null hands it back to the setting. */
-      force: (level: number | null) => { forced.current = level; setFlopLevel(level ?? levelForMode(mode, watcher.level)) },
+      force: (level: number | null) => { forced.current = level; setFlopLevel(level ?? levelFor(watcher.level)) },
     }
     return () => { delete host.__oasisFlop }
   }, [mode, watcher])

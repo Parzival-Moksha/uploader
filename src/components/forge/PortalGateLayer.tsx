@@ -362,10 +362,11 @@ async function ensureReturnPortalForArrival(args: {
       || nextPortalGates.find(gate => gate.targetWorldId === WELCOME_HUB_WORLD_ID)
     if (returnGate && nextPortalGates !== targetGates) {
       const { version: _version, savedAt: _savedAt, ...targetSaveState } = targetState
+      // Saved only if the world is still as loaded (a save without its loaded time could overwrite a newer one).
       await saveWorld({
         ...targetSaveState,
         portalGates: nextPortalGates,
-      }, targetWorldId).catch(() => null)
+      }, targetWorldId, targetState.savedAt ? { clientLoadedAt: targetState.savedAt } : {}).catch(() => null)
     }
     return returnGate ? derivePortalArrivalPose(returnGate, targetState.transforms) : null
   }
@@ -396,7 +397,7 @@ async function ensureReturnPortalForArrival(args: {
   await saveWorld({
     ...targetSaveState,
     portalGates: nextPortalGates,
-  }, targetWorldId)
+  }, targetWorldId, targetState.savedAt ? { clientLoadedAt: targetState.savedAt } : {})
 
   return derivePortalArrivalPose(savedReturnGate, targetState.transforms)
 }
@@ -416,7 +417,7 @@ async function ensurePortalZeroReturnGateForNewWorld(worldId: string): Promise<P
     await saveWorld({
       ...targetSaveState,
       portalGates: nextGates,
-    }, worldId)
+    }, worldId, targetState.savedAt ? { clientLoadedAt: targetState.savedAt } : {})
   }
 
   return derivePortalArrivalPose(returnGate, targetState.transforms)
@@ -783,7 +784,9 @@ export function PortalGateLayer() {
     }
   }, [activeWorldId, refreshWorldRegistry, runWorldTransition, switchWorld, worldRegistry])
 
-  useFrame(() => {
+  useFrame(({ gl }) => {
+    // First-light VR stays in this world; desktop portal flights also animate the camera/FOV.
+    if (gl.xr.isPresenting) return
     if (visibleGates.length === 0) return
     const pose = getPlayerAvatarPose()
     if (!pose) return

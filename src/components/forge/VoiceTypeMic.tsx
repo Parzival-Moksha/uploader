@@ -67,6 +67,14 @@ export function VoiceTypeMic() {
 
   const voice = useAgentVoiceInput({
     enablePlayerLipSync: true,
+    // Kept with its sound, named by the field it went into (Mindcraft notes, a mission, a setting).
+    keepAs: () => {
+      const el = fieldRef.current
+      if (!el) return 'a text field'
+      const panel = el.closest('[data-ui-panel]')?.getAttribute('data-ui-panel')
+      const label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || ''
+      return [panel && panel !== 'true' ? panel : '', label].filter(Boolean).join(': ').slice(0, 80) || 'a text field'
+    },
     onLiveText: write,
     onTranscript: (text) => {
       write(text)

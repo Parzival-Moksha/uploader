@@ -347,11 +347,15 @@ const _rootQuat = new THREE.Quaternion()
 const _facing = new THREE.Quaternion()
 const _world = new THREE.Vector3()
 const _up = new THREE.Vector3(0, 1, 0)
+const _tagCameraPosition = new THREE.Vector3()
+const _tagCameraQuaternion = new THREE.Quaternion()
 
 /** Mounted once with the village: every name faces the camera, far ones grow, markers turn and breathe. */
 export function VillageTagDriver() {
   useFrame(({ camera, clock }) => {
     if (!tags.size) return
+    camera.getWorldPosition(_tagCameraPosition)
+    camera.getWorldQuaternion(_tagCameraQuaternion)
     const t = clock.elapsedTime
     const { style, size } = getTagSettings()
     const solid = style === 'extruded'
@@ -373,17 +377,17 @@ export function VillageTagDriver() {
         }
       }
       root.getWorldPosition(_world)
-      const scale = tagScale(_world.distanceTo(camera.position)) * size
+      const scale = tagScale(_world.distanceTo(_tagCameraPosition)) * size
       if (tag.board.scale.x !== scale) tag.board.scale.setScalar(scale)
       root.getWorldQuaternion(_rootQuat)
       if (solid) {
         // Upright: only turned about the vertical axis, towards the camera (no sway: the owner found it annoying).
-        const yaw = Math.atan2(camera.position.x - _world.x, camera.position.z - _world.z)
+        const yaw = Math.atan2(_tagCameraPosition.x - _world.x, _tagCameraPosition.z - _world.z)
         _facing.setFromAxisAngle(_up, yaw)
         tag.board.quaternion.copy(_rootQuat).invert().multiply(_facing)
       } else {
         // The flat styles are cards: the camera's own orientation, undone by whatever turns the agent.
-        tag.board.quaternion.copy(_rootQuat).invert().multiply(camera.quaternion)
+        tag.board.quaternion.copy(_rootQuat).invert().multiply(_tagCameraQuaternion)
       }
       if (tag.holder.scale.x !== scale) {
         tag.holder.scale.setScalar(scale)

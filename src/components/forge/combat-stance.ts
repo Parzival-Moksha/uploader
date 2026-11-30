@@ -56,8 +56,10 @@ export function castGestureFor(spell: string | null): { clip: string; loop: bool
     default: return { clip: 'ual-spell-shoot', loop: true }
   }
 }
-/** Held while the machine gun is armed and the player stands still. */
+/** The old held aim pose (no longer held: kept so a body still in it is brought back to idle). */
 export const GUN_AIM_CLIP = 'ual-pistol-aim'
+/** Every cast gesture: one that is still playing after its time, with no cast running, hands back to idle. */
+export const CAST_GESTURE_CLIPS = new Set(['ual-throw', 'ual-punch-cross', 'ual-spell-shoot', 'ual-pistol-shoot', GUN_AIM_CLIP])
 
 // ── the gun ──
 const RIFLE_URL = '/models/scifi-essentials/Gun_Rifle.gltf'
@@ -66,6 +68,16 @@ const RIFLE_MUZZLE: [number, number, number] = [-0.75, 0.13, 0]
 /** In the normalised right hand: the hand's rest axes are the world's, fingers along -X, palm down. */
 const GRIP_POSITION: [number, number, number] = [-0.06, -0.035, 0.01]
 const GRIP_ROTATION: [number, number, number] = [0, 0, 0]
+/**
+ * The owner, 28 Nov, holding it: "rotated 180 degrees around the vertical axis... and 90 degrees wrong to the left
+ * around the front-to-back axis". So the model turns half a turn about its own up axis (the barrel now points the
+ * other way along its length), then a quarter turn to the right about that barrel axis. Applied to the model and
+ * its muzzle together. Measured on a body (28 Nov, firing pose, the hand's world axes): the half turn was right
+ * (the barrel along the body's forward), the quarter turn went the wrong way (the rifle's top pointed at the
+ * ground, upside down): it is -90 degrees about the barrel.
+ */
+const MODEL_FIX = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
+  .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI))
 const RIFLE_SCALE = 0.85
 
 let rifle: Promise<THREE.Object3D | null> | null = null
@@ -95,9 +107,13 @@ export function createHeldGun(vrm: VRM): { set: (held: boolean) => void; dispose
   const holder = new THREE.Group()
   holder.name = 'held-gun'
   holder.visible = false
+  // The model and its muzzle sit in one group carrying the orientation fix.
+  const model = new THREE.Group()
+  model.quaternion.copy(MODEL_FIX)
+  holder.add(model)
   const tip = new THREE.Object3D()
   tip.position.set(...RIFLE_MUZZLE)
-  holder.add(tip)
+  model.add(tip)
   const hand = vrm.humanoid?.getRawBoneNode('rightHand') ?? null
   const normHand = vrm.humanoid?.getNormalizedBoneNode('rightHand') ?? null
   if (hand) {
@@ -118,13 +134,15 @@ export function createHeldGun(vrm: VRM): { set: (held: boolean) => void; dispose
     set(held) {
       holder.visible = held
       muzzle = held ? tip : (muzzle === tip ? null : muzzle)
-      if (!held || loading || holder.children.length > 1) return
+      if (!held || loading || model.children.length > 1) return
       loading = true
-      void loadRifle().then(model => {
-        if (!model) { loading = false; return }
-        const copy = model.clone(true)
+      // (The loaded scene is `loaded`: named `model` it hid the group above, and the copy went into the cached
+      // glTF instead of the hand, so no rifle showed after 854d1ea5.)
+      void loadRifle().then(loaded => {
+        if (!loaded) { loading = false; return }
+        const copy = loaded.clone(true)
         copy.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true } })
-        holder.add(copy)
+        model.add(copy)
       })
     },
     dispose() {

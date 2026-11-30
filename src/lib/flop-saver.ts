@@ -242,8 +242,15 @@ export function subscribeFlopLevel(listener: () => void): () => void {
 }
 
 /** The level a mode means, given what the watcher picked. */
-export function levelForMode(mode: FlopSaverMode, watcherLevel: number): number {
+/**
+ * Phones start lighter (Perf, 28 Nov, for the owner's hall of phones: a phone began at the desktop look, bloom and
+ * the 4096 shadow map, and stepped down only after slow frames): in auto mode a phone never goes below this level
+ * (no bloom or effects pipeline, 2048 shadow map, avatar-only shadows). 'all' chosen by hand still means all.
+ */
+export const PHONE_FLOOR_LEVEL = 2
+
+export function levelForMode(mode: FlopSaverMode, watcherLevel: number, floor = 0): number {
   if (mode === 'all') return 0
-  if (mode === 'saver') return SAVER_LEVEL
-  return watcherLevel
+  if (mode === 'saver') return Math.max(SAVER_LEVEL, floor)
+  return Math.max(watcherLevel, floor)
 }

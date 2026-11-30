@@ -73,15 +73,27 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
   const addCustomGroundPreset = useOasisStore(s => s.addCustomGroundPreset)
   const enterPaintMode = useOasisStore(s => s.enterPaintMode)
 
-  const refresh = useCallback(async () => {
+  // A list that did not load says so and tries again, instead of looking empty (the owner, 28 Nov, on the deployed
+  // Oasis at an event: "I hit media... there's nothing there"; a refused or dropped request showed as "No songs yet").
+  const [listFailed, setListFailed] = useState<string | null>(null)
+  const refresh = useCallback(async (attempt = 0): Promise<void> => {
+    let failed: string | null = null
     try {
       const res = await fetch(`${OASIS_BASE}/api/media/list`, { cache: 'no-store' })
       if (res.ok) {
         const data = await res.json()
         setUploads((data.items as MediaItem[]).filter(item => item.type === kind))
         setUploadsOn(data.uploads !== false)
+      } else {
+        const why = await res.json().then((b: { error?: string }) => b?.error).catch(() => null)
+        failed = why || `The library did not load (${res.status}).`
       }
-    } catch { /* the list stays as it was */ }
+    } catch { failed = 'The library did not load: no connection.' }
+    if (failed && attempt < 2) {
+      await new Promise(resolve => setTimeout(resolve, 1500 * (attempt + 1)))
+      return refresh(attempt + 1)
+    }
+    setListFailed(failed)
     setLoading(false)
   }, [kind])
   useEffect(() => { void refresh() }, [refresh])
@@ -188,6 +200,11 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
 
       {loading ? (
         <span className="kit-hint">Loading…</span>
+      ) : listFailed && entries.length === 0 ? (
+        <span className="kit-hint" role="alert">
+          {listFailed}{' '}
+          <KitButton onClick={() => { setLoading(true); void refresh() }}>Try again</KitButton>
+        </span>
       ) : entries.length === 0 ? (
         <span className="kit-hint">No {info.noun} yet.{uploadsOn ? ` Upload some${kind === 'image' ? ', or make one with Text to Pic,' : ''} and they appear here.` : ''}</span>
       ) : (

@@ -12,6 +12,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { ASSET_CATALOG } from '@/components/scene-lib/constants'
 import type { AssetDefinition } from '@/components/scene-lib/types'
 import { FUNCTIONAL_THUMBNAIL_URL, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
+import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
 
 import { AssetCard } from './AssetCard'
 import { showNotice } from './GlobalNotice'
@@ -57,7 +58,8 @@ function CategoryChip({
     ? ASSET_CATALOG[0]
     : ASSET_CATALOG.find(asset => asset.category === category)
   const label = category.replace(/-/g, ' ')
-  const thumbnailUrl = catalogFallbackThumbnail(category) || (coverAsset ? `/thumbs/${coverAsset.id}.jpg` : '')
+  // The category's first object, by its own picture (the owner, 28 Nov: a stylized tree on every Create thumbnail).
+  const thumbnailUrl = coverAsset ? catalogThumbUrl(coverAsset.id) : (catalogFallbackThumbnail(category) || '')
 
   return (
     <button
@@ -354,7 +356,7 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
                   id={asset.id}
                   name={asset.name}
                   type="catalog"
-                  thumbnailUrl={`/thumbs/${asset.id}.jpg`}
+                  thumbnailUrl={catalogThumbUrl(asset.id)}
                   fallbackThumbnailUrl={catalogFallbackThumbnail(asset.category)}
                   modelUrl={asset.path}
                   subtitle={asset.category}

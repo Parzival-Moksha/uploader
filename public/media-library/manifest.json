@@ -1,4 +1,40 @@
 {
   "// what this is": "Media the Oasis ships with: shown in Spells > Media (MP3, MP4, JPEG) after your own uploads, with credit and licence, never deletable from the page. Each item: file (relative to this folder), type (audio | video | image), title, credit, licence. OASIS_MEDIA_MANIFEST=<name>.json makes an Oasis read another manifest in this folder instead (the deployed Oasis's own set). See src/lib/media-library.ts.",
-  "items": []
+  "items": [
+    {
+      "file": "audio/nightingale-evening.mp3",
+      "type": "audio",
+      "title": "Nightingale at dusk",
+      "credit": "Adam Clark, \"Nightingale song May 2012\" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed and levelled for the Oasis",
+      "licence": "CC0 1.0"
+    },
+    {
+      "file": "video/pihkal.mp4",
+      "type": "video",
+      "title": "PIHKAL",
+      "credit": "Performed by the Oasis's author",
+      "licence": "Performed by the Oasis's author, shipped with the Oasis by him"
+    },
+    {
+      "file": "video/context-is-consciousness.mp4",
+      "type": "video",
+      "title": "context is consciousness",
+      "credit": "Performed by the Oasis's author",
+      "licence": "Performed by the Oasis's author, shipped with the Oasis by him"
+    },
+    {
+      "file": "video/gemini-or-chatgpt.mp4",
+      "type": "video",
+      "title": "gemini or chatgpt",
+      "credit": "Performed by the Oasis's author",
+      "licence": "Performed by the Oasis's author, shipped with the Oasis by him"
+    },
+    {
+      "file": "video/mo-sri-memeothy-steinberger.mp4",
+      "type": "video",
+      "title": "mo sri memeothy steinberger",
+      "credit": "Performed by the Oasis's author",
+      "licence": "Performed by the Oasis's author, shipped with the Oasis by him"
+    }
+  ]
 }

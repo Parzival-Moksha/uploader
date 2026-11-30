@@ -101,13 +101,16 @@ export type SpellActionId =
   | 'open-village-picker'
   | 'place-codex'
 
+// The chapters in the owner's order (28 Nov: "Combat is gonna be number one... create number three... world number four,
+// premium number five, and then media and agents"); the one he did not name, Creative, takes the free second place.
+// The book opens on the first. On a phone they stand in two centred rows, four and three.
 export const SPELLBOOK_PAGE_IDS = [
-  'recipe-catalog',
-  'premium',
-  'world-root',
-  'creative',
-  'own-spells',
   'combat',
+  'creative',
+  'recipe-catalog',
+  'world-root',
+  'premium',
+  'own-spells',
   'agent',
 ] as const
 
@@ -128,6 +131,17 @@ export const SPELLBOOK_PAGES: Record<SpellbookPageId, SpellbookPageDefinition> =
   'own-spells': { id: 'own-spells', name: 'Media', shortName: 'Media' },
   combat: { id: 'combat', name: 'Combat', shortName: 'Combat' },
   agent: { id: 'agent', name: 'Agents', shortName: 'Agents' },
+}
+
+/** Each chapter's icon: the painted tile of one of its own spells (the owner, 28 Nov: "a little icon, something intuitive"). */
+export const SPELLBOOK_PAGE_ICON: Record<SpellbookPageId, SpellId> = {
+  combat: 'firebolt',
+  creative: 'brush-wand',
+  'recipe-catalog': 'catalog-place',
+  'world-root': 'sky-background',
+  premium: 'text-to-3d',
+  'own-spells': 'own-image-upload',
+  agent: 'summon-claude-code',
 }
 
 export interface SpellDefinition {

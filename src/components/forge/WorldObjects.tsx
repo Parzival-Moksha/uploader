@@ -49,6 +49,8 @@ import { Text3DObjectMesh } from './Text3DObjectMesh'
 import { LiveStrokesLayer } from './LiveStrokesLayer'
 import type { PlacementPending } from '../../lib/forge/placement-types'
 import { placePortalToNewWorld } from '../../lib/forge/portal-new-world'
+import { placementPointOnRay } from '../../lib/forge/placement-surface'
+import { ModelLoadBoundary } from './ModelLoadBoundary'
 import { consumeRecentPointerLockRightClick, useInputManager } from '../../lib/input-manager'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 import { createLipSyncController, registerLipSync, unregisterLipSync, getLipSync } from '../../lib/lip-sync'
@@ -459,6 +461,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         // everywhere so muscle memory carries across camera modes. ▓▒░
         onDoubleClick={(e) => {
           if (isRp1) return
+          if (useOasisStore.getState().placementPending) return // a pending placement takes this click (placement-surface.ts)
           e.stopPropagation()
           if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
             document.activeElement.blur()
@@ -468,6 +471,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         }}
         onClick={(e) => {
           if (isRp1) return
+          if (useOasisStore.getState().placementPending) return // a pending placement takes this click (placement-surface.ts)
           e.stopPropagation()
           if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
             document.activeElement.blur()
@@ -558,6 +562,7 @@ import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
 export { FourBarFrame, NeonFrame, HologramFrame, VoidFrame, SpaghettiFrame, TriangleFrame, InfernoFrame, MatrixFrame, PlasmaFrame, BrutalistFrame }
 export const FRAME_STYLES = _FRAME_STYLES
 export type { FrameStyleDef } from './FrameComponents'
+import { PictureFrame } from './PictureFrame'
 
 /** localhost vs 127.0.0.1 is another origin: same-origin path for this server's media (local-media-url.ts). */
 function resolveWorldImageUrl(imageUrl: string): string {
@@ -652,86 +657,8 @@ export function ImagePlaneRenderer({
         <meshStandardMaterial map={texture} side={THREE.DoubleSide} roughness={0.8} metalness={0.0} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
       </mesh>
 
-      {/* ░▒▓ FRAME STYLES — each one a different vibe ▓▒░ */}
-
-      {/* ░▒▓ ft = frame thickness multiplier (user-controlled via Joystick slider) ▓▒░ */}
-      {(() => {
-        const ft = frameThickness
-        return <>
-          {/* 1. GILDED — gold museum frame with inner accent (z-offset prevents z-fighting) */}
-          {frameStyle === 'gilded' && (<>
-            <group position={[0, 0, -0.015 * scale]}>
-              <FourBarFrame w={w} h={h} border={0.04 * scale * ft} depth={0.025 * scale * ft} color="#B8860B" roughness={0.25} metalness={0.85} />
-            </group>
-            <group position={[0, 0, 0.005 * scale]}>
-              <FourBarFrame w={w} h={h} border={0.008 * scale * ft} depth={0.005 * scale * ft} color="#FFD700" roughness={0.1} metalness={1.0} emissive="#DAA520" emissiveIntensity={0.3} />
-            </group>
-          </>)}
-
-          {/* 2. NEON — pulsing cyberpunk glow */}
-          {frameStyle === 'neon' && <NeonFrame w={w} h={h} scale={scale * ft} />}
-
-          {/* 3. MINIMAL — hairline black wire frame */}
-          {frameStyle === 'thin' && (
-            <FourBarFrame w={w} h={h} border={0.006 * scale * ft} depth={0.003 * scale * ft} color="#1a1a1a" roughness={0.9} metalness={0.0} />
-          )}
-
-          {/* 4. BAROQUE — triple-layer ornate royal frame (z-offsets prevent z-fighting) */}
-          {frameStyle === 'baroque' && (<>
-            <group position={[0, 0, -0.025 * scale]}>
-              <FourBarFrame w={w} h={h} border={0.08 * scale * ft} depth={0.04 * scale * ft} color="#3E1C00" roughness={0.3} metalness={0.7} />
-            </group>
-            <group position={[0, 0, 0.005 * scale]}>
-              <FourBarFrame w={w} h={h} border={0.02 * scale * ft} depth={0.015 * scale * ft} color="#FFD700" roughness={0.15} metalness={0.95} emissive="#DAA520" emissiveIntensity={0.2} />
-            </group>
-            <group position={[0, 0, 0.02 * scale]}>
-              <FourBarFrame w={w + 0.12 * scale * ft} h={h + 0.12 * scale * ft} border={0.012 * scale * ft} depth={0.006 * scale * ft} color="#B8860B" roughness={0.2} metalness={0.9} emissive="#DAA520" emissiveIntensity={0.15} />
-            </group>
-          </>)}
-
-          {/* 5. HOLOGRAM — floating corner brackets with scanline */}
-          {frameStyle === 'hologram' && <HologramFrame w={w} h={h} scale={scale * ft} />}
-
-          {/* 6. RUSTIC — weathered dark wood */}
-          {frameStyle === 'rustic' && (
-            <FourBarFrame w={w} h={h} border={0.05 * scale * ft} depth={0.025 * scale * ft} color="#3E2723" roughness={0.95} metalness={0.0} />
-          )}
-
-          {/* 7. FROZEN — translucent ice crystal with glow */}
-          {frameStyle === 'ice' && (<>
-            <FourBarFrame w={w} h={h} border={0.04 * scale * ft} depth={0.02 * scale * ft} color="#B3E5FC" roughness={0.05} metalness={0.1} transparent opacity={0.5} emissive="#81D4FA" emissiveIntensity={0.6} />
-            <FourBarFrame w={w} h={h} border={0.008 * scale * ft} depth={0.003 * scale * ft} color="#E1F5FE" roughness={0.0} metalness={0.0} emissive="#B3E5FC" emissiveIntensity={1.5} transparent opacity={0.3} />
-          </>)}
-
-          {/* 8. VOID — dark portal with glowing inner edge (z-offset to prevent flicker) */}
-          {frameStyle === 'void' && (<>
-            <group position={[0, 0, -0.005 * scale]}>
-              <FourBarFrame w={w} h={h} border={0.05 * scale * ft} depth={0.035 * scale * ft} color="#050505" roughness={0.95} metalness={0.05} />
-            </group>
-            <group position={[0, 0, 0.002 * scale]}>
-              <FourBarFrame w={w} h={h} border={0.006 * scale * ft} depth={0.003 * scale * ft} color="#14b8a6" roughness={0.0} metalness={1.0} emissive="#14b8a6" emissiveIntensity={3} />
-            </group>
-          </>)}
-
-          {/* 9. SPAGHETTI — tangled glowing tubes */}
-          {frameStyle === 'spaghetti' && <SpaghettiFrame w={w} h={h} scale={scale * ft} />}
-
-          {/* 10. PRISM — triangular cross-section */}
-          {frameStyle === 'triangle' && <TriangleFrame w={w} h={h} scale={scale * ft} />}
-
-          {/* 11. INFERNO — fire-colored pulsing */}
-          {frameStyle === 'fire' && <InfernoFrame w={w} h={h} scale={scale * ft} />}
-
-          {/* 12. MATRIX — green digital rain */}
-          {frameStyle === 'matrix' && <MatrixFrame w={w} h={h} scale={scale * ft} />}
-
-          {/* 13. PLASMA — color-cycling glow */}
-          {frameStyle === 'plasma' && <PlasmaFrame w={w} h={h} scale={scale * ft} />}
-
-          {/* 14. BRUTALIST — thick concrete slab */}
-          {frameStyle === 'brutalist' && <BrutalistFrame w={w} h={h} scale={scale * ft} />}
-        </>
-      })()}
+      {/* ░▒▓ FRAME — chosen and drawn in one place (PictureFrame; the frame list is frame-registry.ts) ▓▒░ */}
+      <PictureFrame styleId={frameStyle} w={w} h={h} scale={scale} thickness={frameThickness} />
     </group>
   )
 }
@@ -784,13 +711,15 @@ function ObjectInteractionHint3D({ candidate, position }: {
 }) {
   const groupRef = useRef<THREE.Group>(null)
   const worldPositionRef = useRef(new THREE.Vector3())
+  const hintCameraPositionRef = useRef(new THREE.Vector3())
   const camera = useThree(state => state.camera)
 
   useFrame((state) => {
     if (!groupRef.current) return
     const group = groupRef.current
     group.getWorldPosition(worldPositionRef.current)
-    const yaw = Math.atan2(camera.position.x - worldPositionRef.current.x, camera.position.z - worldPositionRef.current.z)
+    camera.getWorldPosition(hintCameraPositionRef.current)
+    const yaw = Math.atan2(hintCameraPositionRef.current.x - worldPositionRef.current.x, hintCameraPositionRef.current.z - worldPositionRef.current.z)
     group.rotation.set(0, yaw, 0)
     const pulse = 1 + Math.sin(state.clock.elapsedTime * 4.2) * 0.06
     group.scale.setScalar(pulse)
@@ -890,6 +819,11 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
     const local = s.localAudioBehaviors[objectId]
     return scope === 'local' ? (local?.audioLoop ?? shared?.audioLoop) : shared?.audioLoop
   }) ?? true
+  // The state wanted now, for the loader below (Debugger, 29 Nov): a paused video still starts muted so its first frame
+  // reaches the texture, then pauses there; and the load's retry never restarts a video meant to be paused (it did:
+  // a pause that came while loading aborted the first play(), and the retry 500 ms later played it anyway).
+  const audioStateRef = useRef(audioState)
+  audioStateRef.current = audioState
 
   useEffect(() => {
     const video = document.createElement('video')
@@ -954,6 +888,8 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
       textureRef.current = tex
       kickTextureUpload()
       if (fallbackInterval) { clearInterval(fallbackInterval); fallbackInterval = null }
+      // Its first frame is showing: a video meant to be paused (or stopped) stops here.
+      if (audioStateRef.current !== 'playing') video.pause()
     }
 
     video.addEventListener('loadedmetadata', () => {
@@ -1031,6 +967,7 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
       })
       .catch(() => {
         setTimeout(() => {
+          if (audioStateRef.current !== 'playing' && tex) return
           void video.play()
             .then(() => {
               if (!supportsFrameCallback && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
@@ -1084,10 +1021,13 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
         })
       }
     } else if (audioState === 'paused') {
-      video.pause()
+      // Before its first frame is on the texture the loader pauses it there (no black screen).
+      if (textureRef.current) video.pause()
     } else if (audioState === 'stopped') {
-      video.pause()
-      video.currentTime = 0
+      if (textureRef.current) {
+        video.pause()
+        video.currentTime = 0
+      }
     }
   }, [audioState])
 
@@ -1149,26 +1089,8 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
         )}
       </mesh>
 
-      {/* ░▒▓ FRAMES — same styles as ImagePlaneRenderer ▓▒░ */}
-      {frameStyle && (() => {
-        const ft = frameThickness
-        return <>
-          {frameStyle === 'gilded' && (<><group position={[0, 0, -0.015 * scale]}><FourBarFrame w={w} h={h} border={0.04 * scale * ft} depth={0.025 * scale * ft} color="#B8860B" roughness={0.25} metalness={0.85} /></group><group position={[0, 0, 0.005 * scale]}><FourBarFrame w={w} h={h} border={0.008 * scale * ft} depth={0.005 * scale * ft} color="#FFD700" roughness={0.1} metalness={1.0} emissive="#DAA520" emissiveIntensity={0.3} /></group></>)}
-          {frameStyle === 'neon' && <NeonFrame w={w} h={h} scale={scale * ft} />}
-          {frameStyle === 'thin' && <FourBarFrame w={w} h={h} border={0.006 * scale * ft} depth={0.003 * scale * ft} color="#1a1a1a" roughness={0.9} metalness={0.0} />}
-          {frameStyle === 'baroque' && (<><group position={[0, 0, -0.025 * scale]}><FourBarFrame w={w} h={h} border={0.08 * scale * ft} depth={0.04 * scale * ft} color="#3E1C00" roughness={0.3} metalness={0.7} /></group><group position={[0, 0, 0.005 * scale]}><FourBarFrame w={w} h={h} border={0.02 * scale * ft} depth={0.015 * scale * ft} color="#FFD700" roughness={0.15} metalness={0.95} emissive="#DAA520" emissiveIntensity={0.2} /></group></>)}
-          {frameStyle === 'hologram' && <HologramFrame w={w} h={h} scale={scale * ft} />}
-          {frameStyle === 'rustic' && <FourBarFrame w={w} h={h} border={0.05 * scale * ft} depth={0.025 * scale * ft} color="#3E2723" roughness={0.95} metalness={0.0} />}
-          {frameStyle === 'ice' && (<><FourBarFrame w={w} h={h} border={0.04 * scale * ft} depth={0.02 * scale * ft} color="#B3E5FC" roughness={0.05} metalness={0.1} transparent opacity={0.5} emissive="#81D4FA" emissiveIntensity={0.6} /></>)}
-          {frameStyle === 'void' && (<><group position={[0, 0, -0.005 * scale]}><FourBarFrame w={w} h={h} border={0.05 * scale * ft} depth={0.035 * scale * ft} color="#050505" roughness={0.95} metalness={0.05} /></group><group position={[0, 0, 0.002 * scale]}><FourBarFrame w={w} h={h} border={0.006 * scale * ft} depth={0.003 * scale * ft} color="#14b8a6" roughness={0.0} metalness={1.0} emissive="#14b8a6" emissiveIntensity={3} /></group></>)}
-          {frameStyle === 'spaghetti' && <SpaghettiFrame w={w} h={h} scale={scale * ft} />}
-          {frameStyle === 'triangle' && <TriangleFrame w={w} h={h} scale={scale * ft} />}
-          {frameStyle === 'fire' && <InfernoFrame w={w} h={h} scale={scale * ft} />}
-          {frameStyle === 'matrix' && <MatrixFrame w={w} h={h} scale={scale * ft} />}
-          {frameStyle === 'plasma' && <PlasmaFrame w={w} h={h} scale={scale * ft} />}
-          {frameStyle === 'brutalist' && <BrutalistFrame w={w} h={h} scale={scale * ft} />}
-        </>
-      })()}
+      {/* ░▒▓ FRAME — the same as a picture's (PictureFrame) ▓▒░ */}
+      <PictureFrame styleId={frameStyle} w={w} h={h} scale={scale} thickness={frameThickness} />
 
       {/* Playback progress bar — bottom of video */}
       <group position={[0, -h / 2 - barH * 2, 0.005]}>
@@ -1642,6 +1564,7 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
         userData={{ oasisSelectionProxy: true }}
         position={[bounds.center.x * scale, bounds.center.y * scale, bounds.center.z * scale]}
         onClick={(e) => {
+          if (useOasisStore.getState().placementPending) return // a pending placement takes this click (placement-surface.ts)
           e.stopPropagation()
           if (objectId) dispatch({ type: 'SELECT_OBJECT', payload: { id: objectId } })
         }}
@@ -2346,6 +2269,7 @@ export function VRMCatalogRenderer({ path, scale, objectId, displayName, activit
         ref={catalogProxyRef}
         position={[bounds.center.x * scale, bounds.center.y * scale, bounds.center.z * scale]}
         onClick={(e) => {
+          if (useOasisStore.getState().placementPending) return // a pending placement takes this click (placement-surface.ts)
           e.stopPropagation()
           if (objectId) dispatch({ type: 'SELECT_OBJECT', payload: { id: objectId } })
         }}
@@ -2917,14 +2841,16 @@ function GhostPreview({ position, pending }: {
     : '#FF8C00'
 
   return (
-    <group position={position}>
+    <group position={position} userData={{ placementGhost: true }}>
       <GhostGroundRing color={color} />
 
       {/* Catalog / conjured → GLB ghost */}
       {pending.path && (
-        <Suspense fallback={<PlaceholderBox />}>
-          <GhostGLB path={pending.path} scale={pending.defaultScale || 1} />
-        </Suspense>
+        <ModelLoadBoundary path={pending.path}>
+          <Suspense fallback={<PlaceholderBox />}>
+            <GhostGLB path={pending.path} scale={pending.defaultScale || 1} />
+          </Suspense>
+        </ModelLoadBoundary>
       )}
 
       {/* Library / crafted → primitive ghost */}
@@ -2963,6 +2889,9 @@ function PlacementOverlay() {
   const placeSpatialWebObjectAt = useOasisStore(s => s.placeSpatialWebObjectAt)
   const cancelPlacement = useOasisStore(s => s.cancelPlacement)
   const camera = useThree(s => s.camera)
+  const scene = useThree(s => s.scene)
+  const surfaceRay = useMemo(() => new THREE.Raycaster(), [])
+  const pendingHoverRay = useRef<THREE.Ray | null>(null)
   const [hoverPos, setHoverPos] = useState<[number, number, number] | null>(null)
 
   const placeAtPosition = useCallback((pos: [number, number, number]) => {
@@ -3001,7 +2930,7 @@ function PlacementOverlay() {
       })
     } else if (placementPending.type === 'light' && placementPending.lightType) {
       // Raise y slightly off the ground so the light isn't flush with the plane
-      placeLightAt(placementPending.lightType, [pos[0], 3, pos[2]])
+      placeLightAt(placementPending.lightType, [pos[0], pos[1] + 3, pos[2]])
     } else if (placementPending.type === 'spatialWeb' && placementPending.spatialWebObject) {
       placeSpatialWebObjectAt(placementPending.spatialWebObject, pos)
     } else if (placementPending.type === 'agent' && placementPending.agentType) {
@@ -3100,34 +3029,37 @@ function PlacementOverlay() {
     }
   }, [placementPending, placeCatalogAssetAt, placeImageAt, placeLightAt, placePortalGateAt, placeSpatialWebObjectAt, placeVideoAt, placeLibrarySceneAt, cancelPlacement])
 
+  // The spot on the first surface along a ray (the plaza disc, a table, terrain), else the ground (placement-surface.ts).
+  const surfaceAlong = useCallback((ray: THREE.Ray): [number, number, number] => {
+    surfaceRay.ray.copy(ray)
+    surfaceRay.camera = camera
+    return placementPointOnRay(surfaceRay, scene)
+  }, [surfaceRay, scene, camera])
+
   const handleClick = useCallback((e: any) => {
     e.stopPropagation()
     if (!placementPending) return
-    const point = e.point as THREE.Vector3
-    placeAtPosition([point.x, 0, point.z])
-  }, [placementPending, placeAtPosition])
+    // The ray, not the plane's own hit: the plane lies under whatever stands on the ground.
+    placeAtPosition(e.ray ? surfaceAlong(e.ray as THREE.Ray) : [e.point.x, 0, e.point.z])
+  }, [placementPending, placeAtPosition, surfaceAlong])
 
   const handlePointerMove = useCallback((e: any) => {
     // ░▒▓ FPS CAMERA FIX — skip R3F pointer events during pointer lock ▓▒░
     // R3F raycaster events corrupt PointerLockControls' delta tracking,
     // causing sudden 20-90° camera snaps. Guard against this.
     if (useInputManager.getState().pointerLocked) return
-    const point = e.point as THREE.Vector3
-    setHoverPos([point.x, 0, point.z])
+    // Kept, and tested once per frame below: a pointer fires more often than frames are drawn (Merge Goat, 28 Nov).
+    pendingHoverRay.current = e.ray ? (e.ray as THREE.Ray).clone() : null
+    if (!e.ray) setHoverPos([e.point.x, 0, e.point.z])
   }, [])
 
   // ─═̷─ Camera-forward → ground raycast, used by both the mobile PLACE button
   // and the every-frame ghost-tracking under pointer-lock.
   const computeCrosshairGroundPos = useCallback((): [number, number, number] => {
-    const camPos = camera.position
-    const forward = new THREE.Vector3()
-    camera.getWorldDirection(forward)
-    if (forward.y < -0.01) {
-      const t = -camPos.y / forward.y
-      return [camPos.x + t * forward.x, 0, camPos.z + t * forward.z]
-    }
-    return [camPos.x + 5 * forward.x, 0, camPos.z + 5 * forward.z]
-  }, [camera])
+    // The screen's centre (the crosshair), onto the first surface along it, else the ground.
+    surfaceRay.setFromCamera(new THREE.Vector2(0, 0), camera)
+    return placementPointOnRay(surfaceRay, scene)
+  }, [camera, scene, surfaceRay])
 
   useEffect(() => {
     if (!placementPending || typeof window === 'undefined') return
@@ -3157,6 +3089,14 @@ function PlacementOverlay() {
     })
   })
 
+  // The pointer's latest ray, onto a surface at most once a frame.
+  useFrame(() => {
+    const ray = pendingHoverRay.current
+    if (!ray) return
+    pendingHoverRay.current = null
+    setHoverPos(surfaceAlong(ray))
+  })
+
   // Right-click = cancel placement mode
   const handleRightClick = useCallback((e: any) => {
     e.stopPropagation()
@@ -3172,6 +3112,7 @@ function PlacementOverlay() {
       <mesh
         rotation={[-Math.PI / 2, 0, 0]}
         position={[0, 0.001, 0]}
+        userData={{ placementPlane: true }}
         onClick={handleClick}
         onPointerMove={handlePointerMove}
         onPointerLeave={() => setHoverPos(null)}

@@ -5,7 +5,6 @@
   "av_harvester",
   "av_mimic_slime",
   "av_mocking_spit",
-  "av_vibedev_hendrix",
   "av_vipe_2723",
   "av_vipe_2770",
   "av_vipe_2784",
@@ -270,6 +269,125 @@
   "qf_workbench"
  ],
  "additions": [
+  {
+   "id": "highlands_axe",
+   "name": "Highlands Axe",
+   "path": "/models/highlands-fantasy/axe.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_barracks",
+   "name": "Highlands Barracks",
+   "path": "/models/highlands-fantasy/barracks.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_barrel",
+   "name": "Highlands Barrel",
+   "path": "/models/highlands-fantasy/barrel.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_cropfield",
+   "name": "Highlands Cropfield",
+   "path": "/models/highlands-fantasy/cropfield.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_grass_01",
+   "name": "Highlands Grass 01",
+   "path": "/models/highlands-fantasy/grass_01.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_grass_02",
+   "name": "Highlands Grass 02",
+   "path": "/models/highlands-fantasy/grass_02.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_grass_03",
+   "name": "Highlands Grass 03",
+   "path": "/models/highlands-fantasy/grass_03.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_hut",
+   "name": "Highlands Hut",
+   "path": "/models/highlands-fantasy/hut.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_shield",
+   "name": "Highlands Shield",
+   "path": "/models/highlands-fantasy/shield.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_tower",
+   "name": "Highlands Tower",
+   "path": "/models/highlands-fantasy/tower.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_towncenter",
+   "name": "Highlands Towncenter",
+   "path": "/models/highlands-fantasy/towncenter.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_wallmid",
+   "name": "Highlands Wallmid",
+   "path": "/models/highlands-fantasy/wallmid.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_watchtower",
+   "name": "Highlands Watchtower",
+   "path": "/models/highlands-fantasy/watchtower.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_windmill",
+   "name": "Highlands Windmill",
+   "path": "/models/highlands-fantasy/windmill.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_windmill_sails",
+   "name": "Highlands Windmill Sails",
+   "path": "/models/highlands-fantasy/windmill_sails.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_woodcrate",
+   "name": "Highlands Woodcrate",
+   "path": "/models/highlands-fantasy/woodcrate.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
+  {
+   "id": "highlands_woodfence",
+   "name": "Highlands Woodfence",
+   "path": "/models/highlands-fantasy/woodfence.glb",
+   "category": "highlands-fantasy",
+   "defaultScale": 1
+  },
   {
    "id": "scifi-megakit_aliens_alien_cyclop",
    "name": "SciFi Alien Cyclop (Aliens)",

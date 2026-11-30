@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { KitButton, KitCard, KitTextField, KitTileButton, KitToggle, kitConfirm } from '@/components/ui-kit'
+import { readProfile } from '@/lib/profile-client'
 
 interface Party { host: string; world: string; players: number; url: string; version: string; spells: boolean }
 interface HostState { running: boolean; url?: string; host?: string; canHost: boolean; hostingAvailable?: boolean; reason?: string; firewallLine?: string }
@@ -61,7 +62,7 @@ export function PartyTile() {
     if (atParty) return
     void refresh()
     const timer = window.setInterval(() => { void refresh() }, 4000)
-    fetch('/api/profile', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null)).then(p => {
+    readProfile<{ displayName?: string; avatar_3d_url?: string }>().then(p => {
       if (!p) return
       setMe({ name: p.displayName || '', avatar: p.avatar_3d_url || '' })
       setHostName(current => current || p.displayName || '')

@@ -26,14 +26,15 @@ log({ start: true, resume: args.includes('--resume'), tokenSet: Boolean(token), 
 function turn(user) {
   const s = state();
   const text = typeof user.message?.content === 'string' ? user.message.content
-    : (user.message?.content || []).filter((b) => b.type === 'text' && !/^\[Oasis /.test(b.text)).map((b) => b.text).join(' ');
+    : (user.message?.content || []).filter((b) => b.type === 'text' && !/^\[Oasis (eyes|voice|you|schedule|account|process):/.test(b.text)).map((b) => b.text).join(' ');
   out({ type: 'system', subtype: 'init', session_id: session, model, permissionMode: 'bypassPermissions', cwd: process.cwd(), tools: [], mcp_servers: [], apiKeySource: 'none' });
   out({ type: 'user', isReplay: true, uuid: user.uuid, session_id: session, message: user.message });
   const limit = s.out?.[account];
   const weekly = s.weekly?.[account];
   // The engine's notes ride as their own text blocks ([Oasis you: …], [Oasis account: …]): their first words, for tests.
   const notes = typeof user.message?.content === 'string' ? [] : (user.message?.content || []).filter((b) => b.type === 'text' && /^\[Oasis /.test(b.text)).map((b) => b.text.slice(0, 80));
-  log({ turn: true, text: text.slice(0, 200), notes, netDown: Boolean(s.netDown), refused: Boolean(limit), overloaded: Boolean(s.overload?.[account]) });
+  // agentSecret: what the engine gave this process (origin.js), so origin-smoke.mjs can send as this agent (a test binary).
+  log({ turn: true, text: text.slice(0, 200), notes, netDown: Boolean(s.netDown), refused: Boolean(limit), overloaded: Boolean(s.overload?.[account]), agentSecret: process.env.OASIS_AGENT_SECRET || null });
   if (limit) {
     // What the CLI sends when the account is out (the rate_limit_event first, then the error message and the result).
     const said = `You've hit your ${limit.window === 'seven_day' ? 'weekly' : '5-hour'} limit · resets 1:20pm (Europe/Budapest)`;

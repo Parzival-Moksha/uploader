@@ -18,6 +18,7 @@ import { GROUND_PRESETS } from '../ground-textures'
 import { SKY_BACKGROUNDS } from '../../../components/scene-lib/constants'
 import type { LibraryAsset, AssetKind, AssetScope } from './types'
 import { canViewAsset } from './types'
+import { catalogThumbUrl } from '../../catalog-thumb-url'
 
 interface ListOptions {
   /** Viewer identity; used to filter user-scope rows by visibility rules. */
@@ -64,7 +65,7 @@ function coreAssets(): LibraryAsset[] {
       description: a.description,
       defaultScale: a.defaultScale,
       bbox: a.bbox || null,
-      thumbnailUrl: a.thumbnail || `/thumbs/${a.id}.jpg`,
+      thumbnailUrl: a.thumbnail || catalogThumbUrl(a.id),
       scope: 'core',
       ownerId: null,
       source: null,

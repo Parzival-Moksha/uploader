@@ -1,5 +1,7 @@
 'use client'
 
+import { matchesControl } from '@/lib/controls/keybindings'
+
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_XP_AWARDS } from '@/lib/xp'
 import {
@@ -144,7 +146,7 @@ export function QuestProgressTracker({ activeWorldId }: { activeWorldId: string 
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
-      if (event.code !== 'KeyJ') return
+      if (!matchesControl(event.code, 'quest-log')) return
       const el = event.target as HTMLElement | null
       const tag = el?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) return

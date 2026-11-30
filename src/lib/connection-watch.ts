@@ -30,7 +30,15 @@ export interface WatchInput {
   keyMissing?: boolean
   /** A packaged Oasis (NEXT_PUBLIC_OASIS_EDITION=slim): started with /oasis or its oasis file, not pnpm. */
   packaged?: boolean
+  /**
+   * The hosted Oasis (a public site): its visitors start nothing, so no start command is shown to them (the deployed
+   * Oasis is built as the package's edition since 28 Nov and showed the package's start line to strangers).
+   */
+  hosted?: boolean
 }
+
+/** What a visitor of the hosted Oasis is told while its server does not answer. */
+export const HOSTED_SERVER_DOWN = 'Nothing saves or loads until it is back. It usually returns by itself within a minute; reload the page if it does not.'
 
 export type WarningId = 'oasis' | 'engine' | 'engine-old' | 'relay' | 'key'
 
@@ -38,7 +46,7 @@ export interface ConnectionWarningLine {
   id: WarningId
   title: string
   detail: string
-  action?: 'retry-engine' | 'start-relay'
+  action?: 'retry-engine' | 'start-relay' | 'engine-settings'
 }
 
 /** How a packaged Oasis is started (scripts/oasis.mjs start; its launcher opens the browser with the key). */
@@ -55,8 +63,10 @@ export function connectionWarnings(input: WatchInput): ConnectionWarningLine[] {
   const start = input.packaged ? START_PACKAGED : null
   const serverDown = input.serverFailures >= SERVER_FAILS_DOWN
   if (serverDown) {
-    out.push({ id: 'oasis', title: 'Oasis server offline', detail: `Nothing saves or loads until it is back. ${start || 'Run pnpm dev.'}` })
+    out.push({ id: 'oasis', title: 'Oasis server offline', detail: input.hosted ? HOSTED_SERVER_DOWN : `Nothing saves or loads until it is back. ${start || 'Run pnpm dev.'}` })
   }
+  // A public site has no agent engine or relay of the visitor's to start: only the server line.
+  if (input.hosted) return out
   const engine = input.engine
   if (engine && engine.status !== 'disabled' && engine.status !== 'open' && input.now - engine.since >= ENGINE_GRACE_MS) {
     const retryIn = engine.nextRetryAt ? Math.max(0, Math.ceil((engine.nextRetryAt - input.now) / 1000)) : null
@@ -68,7 +78,8 @@ export function connectionWarnings(input: WatchInput): ConnectionWarningLine[] {
     })
   }
   if (input.engineOutdated && engine?.status === 'open') {
-    out.push({ id: 'engine-old', title: 'Agent engine is older than this page', detail: 'Restart it: close the ENGINE window, double-click the OASIS shortcut.' })
+    // There is no ENGINE window since the supervisor (29 Nov): the Restart is in Settings > Misc, next to Agent engine.
+    out.push({ id: 'engine-old', title: 'Agent engine is older than this page', detail: 'Restart it in Menu > Settings > Misc (Restart next to Agent engine), now or when everyone is idle.', action: 'engine-settings' })
   }
   if (!serverDown && input.relay?.seen && input.relay.running === false) {
     out.push({ id: 'relay', title: 'Relay offline', detail: 'Hermes and OpenClaw bridges are cut off. Run pnpm dev:relay.', action: 'start-relay' })

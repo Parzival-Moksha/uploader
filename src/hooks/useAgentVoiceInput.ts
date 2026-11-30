@@ -13,6 +13,7 @@ import { isBrowserDictationSupported } from '@/lib/voice/browser-dictation'
 // The engine's ears (ElevenLabs, the local helper) when it has some, else the browser's own (dictation-route.ts).
 import { startVillageDictation } from '@/lib/voice/dictation-route'
 import { micErrorLine, micStatusLine } from '@/lib/voice/mic-wait'
+import { keepTypingRecordings, recordTypingStream, type TypingRecording } from '@/lib/voice/voice-typing-recorder'
 
 // ░▒▓ The mic on every agent text box: live dictation (Moonshine Medium Streaming in the agent engine). ▓▒░
 // Words arrive while you talk (onLiveText); the whole dictation goes to onTranscript once it has settled.
@@ -32,6 +33,11 @@ export interface UseAgentVoiceInputOptions {
   focusTargetRef?: RefObject<{ focus: () => void } | null>
   enablePlayerLipSync?: boolean
   lang?: string
+  /**
+   * Where the words went, kept with their sound (voice-typing-recorder.ts; Anorak, 29 Nov: every voice-typed message
+   * kept, Mindcraft notes and boxes other than an agent's too). Worked out when the dictation ends; a text field.
+   */
+  keepAs?: string | (() => string)
 }
 
 export interface AgentVoiceInputController {
@@ -57,7 +63,13 @@ export function useAgentVoiceInput({
   focusTargetRef,
   enablePlayerLipSync = false,
   lang = 'en',
+  keepAs,
 }: UseAgentVoiceInputOptions): AgentVoiceInputController {
+  // The sound of this dictation (the same mic stream, the browser's Opus encoder off the main thread): kept on this PC
+  // with its words when it ends. These boxes have no "send", so the end of the dictation is when it counts.
+  const recordingRef = useRef<TypingRecording | null>(null)
+  const keepAsRef = useRef(keepAs)
+  keepAsRef.current = keepAs
   const dictationRef = useRef<LiveDictation | null>(null)
   const startingRef = useRef(false)
   const linesRef = useRef(new Map<number, DictationLine>())
@@ -132,7 +144,10 @@ export function useAgentVoiceInput({
     try {
       const dictation = await startVillageDictation({
         lang,
-        onStream: stream => { void startPlayerLipSync(stream) },
+        onStream: stream => {
+          if (!recordingRef.current) recordingRef.current = recordTypingStream(stream)
+          void startPlayerLipSync(stream)
+        },
         // In plain words, with how long (mic-wait.ts, the onboarding's trip point 5).
         onStatus: text => { setBackendState('loading'); setBackendMessage(micStatusLine(text)) },
         onReady: () => { setBackendState('ready'); setBackendMessage('') },
@@ -153,6 +168,13 @@ export function useAgentVoiceInput({
           setBackendState(current => (current === 'error' ? current : 'idle'))
           setBackendMessage('')
           const transcript = joinDictation(linesRef.current)
+          const recording = recordingRef.current
+          recordingRef.current = null
+          recording?.stop()
+          if (recording && transcript.trim()) {
+            const where = typeof keepAsRef.current === 'function' ? keepAsRef.current() : keepAsRef.current
+            void keepTypingRecordings(where || 'a text field', transcript.trim(), [recording])
+          }
           if (transcript) {
             onTranscriptRef.current(transcript)
             window.setTimeout(() => focusTargetRef?.current?.focus(), 80)

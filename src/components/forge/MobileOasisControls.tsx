@@ -12,6 +12,7 @@ import { PLAYER_BASE_STATS } from '@/lib/player-progression'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { canRequestFullscreen, isFullscreenActive, requestOasisFullscreen } from '@/lib/fullscreen-controls'
 import { dispatch } from '@/lib/event-bus'
+import { readProfile } from '@/lib/profile-client'
 
 const PAD_RADIUS = 48
 const MOBILE_LOOK_MULTIPLIER = 2.1
@@ -488,6 +489,8 @@ function MobilePrimaryActionButton({
   let disabled = false
   let onTap: () => void
   let strokeEventName: string | null = null
+  // The machine gun: pressed = trigger down, released = up (fires at the gun's rate while held).
+  let holdTrigger = false
 
   if (placementPending) {
     label = 'Place'
@@ -515,6 +518,7 @@ function MobilePrimaryActionButton({
       : selectedSpellId === 'machine-gun' ? 'Shoot'
       : 'Ice'
     tone = 'rose'
+    holdTrigger = selectedSpellId === 'machine-gun'
     onTap = () => { dispatchSyntheticLeftClick() }
   } else if (terrainBrushPanelOpen && terrainBrushMode === 'sculpt') {
     label = terrainBrushDirection === 'down' ? 'Lower' : 'Raise'
@@ -554,6 +558,11 @@ function MobilePrimaryActionButton({
         onPointerDown={event => {
           event.preventDefault()
           event.stopPropagation()
+          if (holdTrigger) {
+            try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
+            window.dispatchEvent(new CustomEvent('oasis:machine-gun-trigger', { detail: { down: true } }))
+            return
+          }
           if (strokeEventName) {
             try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
             stopBrushStroke()
@@ -566,6 +575,13 @@ function MobilePrimaryActionButton({
           onTap()
         }}
         onPointerUp={event => {
+          if (holdTrigger) {
+            event.preventDefault()
+            event.stopPropagation()
+            try { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId) } catch {}
+            window.dispatchEvent(new CustomEvent('oasis:machine-gun-trigger', { detail: { down: false } }))
+            return
+          }
           if (!strokeEventName) return
           event.preventDefault()
           event.stopPropagation()
@@ -577,6 +593,10 @@ function MobilePrimaryActionButton({
           stopBrushStroke(strokeEventName)
         }}
         onPointerCancel={event => {
+          if (holdTrigger) {
+            window.dispatchEvent(new CustomEvent('oasis:machine-gun-trigger', { detail: { down: false } }))
+            return
+          }
           if (!strokeEventName) return
           event.preventDefault()
           event.stopPropagation()
@@ -785,8 +805,7 @@ function MobileManaButton() {
     const apply = (source: MobileManaSource | null | undefined) => {
       if (!cancelled) setVisible(canRechargeMana(source))
     }
-    fetch('/api/profile', { cache: 'no-store' })
-      .then(r => r.ok ? r.json() : null)
+    readProfile<MobileManaSource>()
       .then(apply)
       .catch(() => {})
     const onVitals = (event: Event) => apply((event as CustomEvent<MobileManaSource>).detail)

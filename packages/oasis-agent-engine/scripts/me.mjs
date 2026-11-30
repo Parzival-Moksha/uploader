@@ -23,12 +23,12 @@
 // taken when you ask, not sent with every message: a picture costs a few hundred tokens each time.
 //
 // Who is asking comes from the environment the engine starts each agent with: OASIS_AGENT_ID and
-// OASIS_ENGINE_URL. Anywhere else (a desktop session, another kind of agent, a terminal):
-// --agent <name, agent id or session id>, and OASIS_ENGINE_URL (default http://127.0.0.1:4530).
-import { tokenHeaders } from '../src/token.js';
+// OASIS_ENGINE_URL (default http://127.0.0.1:4530), and its secret OASIS_AGENT_SECRET, so the engine knows who asks.
+import { agentHeaders } from '../src/token.js';
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value || null; };
-const agent = flag('--agent') || flag('--session') || process.env.OASIS_AGENT_ID || '';
+// Only the agent this runs in (origin.js, 28 Nov): no --agent or --session, so nobody speaks for another.
+const agent = process.env.OASIS_AGENT_ID || '';
 const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '');
 // The page server: OASIS_PAGE_URL, else the port the supervisor gave it (OASIS_WEB_PORT: a packaged Oasis may not use 4516).
 const pageBase = (process.env.OASIS_PAGE_URL || `http://127.0.0.1:${Number(process.env.OASIS_WEB_PORT) || 4516}`).replace(/\/+$/, '');
@@ -37,7 +37,7 @@ const [action, ...rest] = args;
 async function cmd(body) {
   let response;
   try {
-    response = await fetch(`${base}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...tokenHeaders() }, body: JSON.stringify(body) });
+    response = await fetch(`${base}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...agentHeaders() }, body: JSON.stringify(body) });
   } catch {
     throw new Error(`the Oasis engine does not answer at ${base}`);
   }
@@ -59,7 +59,7 @@ async function whoAmI() {
 async function homes(body) {
   let response;
   try {
-    response = await fetch(`${pageBase}/api/village/homes`, body ? { method: 'POST', headers: { 'content-type': 'application/json', ...tokenHeaders() }, body: JSON.stringify(body) } : { headers: tokenHeaders() });
+    response = await fetch(`${pageBase}/api/village/homes`, body ? { method: 'POST', headers: { 'content-type': 'application/json', ...agentHeaders() }, body: JSON.stringify(body) } : { headers: agentHeaders() });
   } catch {
     throw new Error(`the Oasis page server does not answer at ${pageBase}`);
   }
@@ -111,7 +111,7 @@ async function come(args) {
   if (!later && !why) throw new Error('why are you coming? node me.mjs come "<a few words: what he is waiting for>" (or: come later)');
   let response;
   try {
-    response = await fetch(`${pageBase}/api/village/come`, { method: 'POST', headers: { 'content-type': 'application/json', ...tokenHeaders() }, body: JSON.stringify(later ? { op: 'later', agent: me.key } : { op: 'call', agent: me.key, why }) });
+    response = await fetch(`${pageBase}/api/village/come`, { method: 'POST', headers: { 'content-type': 'application/json', ...agentHeaders() }, body: JSON.stringify(later ? { op: 'later', agent: me.key } : { op: 'call', agent: me.key, why }) });
   } catch {
     throw new Error(`the Oasis page server does not answer at ${pageBase}`);
   }
@@ -144,7 +144,7 @@ function printCard(c) {
 }
 
 try {
-  const need = () => { if (!agent) throw new Error('who are you? OASIS_AGENT_ID is not set: pass --agent <name, agent id or session id>'); };
+  const need = () => { if (!agent) throw new Error('who are you? OASIS_AGENT_ID is not set: me.mjs works only for an agent the engine started'); };
   if (action === 'card') {
     need();
     printCard(await cmd({ cmd: 'getCharacter', agent }));

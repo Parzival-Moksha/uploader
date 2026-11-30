@@ -31,17 +31,7 @@ import { getViewerUserIdClient } from '../../lib/viewer-identity-client'
 import { WORLD_Z_RANGE, layerZ } from '@/lib/ui-kit/layers'
 /** Phones: above the full-screen look surface (hud + 10) so a window can be tapped, under the rail (hud + 50). */
 const MOBILE_WINDOW_Z_RANGE: [number, number] = [layerZ('hud', 16), layerZ('hud', 11)]
-import {
-  FourBarFrame,
-  NeonFrame,
-  HologramFrame,
-  SpaghettiFrame,
-  TriangleFrame,
-  InfernoFrame,
-  MatrixFrame,
-  PlasmaFrame,
-  BrutalistFrame,
-} from './FrameComponents'
+import { PictureFrame } from './PictureFrame'
 
 const DISTANCE_FACTOR = 8
 const PX_TO_WORLD = DISTANCE_FACTOR / 400
@@ -517,30 +507,7 @@ export const AgentWindow3D = memo(function AgentWindow3D({ window: win }: { wind
           <meshBasicMaterial transparent opacity={0} depthWrite={false} />
         </mesh>
 
-        {win.frameStyle && (() => {
-          const fw = worldWidth
-          const fh = worldHeight
-          const fs = 1
-          const ft = win.frameThickness ?? 1
-          return (
-            <group position={[0, 0, -0.01]}>
-              {win.frameStyle === 'gilded' && (<><group position={[0, 0, -0.004 * fs]}><FourBarFrame w={fw} h={fh} border={0.04 * fs * ft} depth={0.025 * fs * ft} color="#B8860B" roughness={0.25} metalness={0.85} /></group><group position={[0, 0, 0.004 * fs]}><FourBarFrame w={fw} h={fh} border={0.008 * fs * ft} depth={0.005 * fs * ft} color="#FFD700" roughness={0.1} metalness={1.0} emissive="#DAA520" emissiveIntensity={0.3} /></group></>)}
-              {win.frameStyle === 'neon' && <NeonFrame w={fw} h={fh} scale={fs * ft} />}
-              {win.frameStyle === 'thin' && <FourBarFrame w={fw} h={fh} border={0.006 * fs * ft} depth={0.003 * fs * ft} color="#1a1a1a" roughness={0.9} metalness={0.0} />}
-              {win.frameStyle === 'baroque' && (<><group position={[0, 0, -0.005 * fs]}><FourBarFrame w={fw} h={fh} border={0.08 * fs * ft} depth={0.04 * fs * ft} color="#3E1C00" roughness={0.3} metalness={0.7} /></group><group position={[0, 0, 0.003 * fs]}><FourBarFrame w={fw} h={fh} border={0.02 * fs * ft} depth={0.015 * fs * ft} color="#FFD700" roughness={0.15} metalness={0.95} emissive="#DAA520" emissiveIntensity={0.2} /></group></>)}
-              {win.frameStyle === 'hologram' && <HologramFrame w={fw} h={fh} scale={fs * ft} />}
-              {win.frameStyle === 'rustic' && <FourBarFrame w={fw} h={fh} border={0.05 * fs * ft} depth={0.025 * fs * ft} color="#3E2723" roughness={0.95} metalness={0.0} />}
-              {win.frameStyle === 'ice' && <FourBarFrame w={fw} h={fh} border={0.04 * fs * ft} depth={0.02 * fs * ft} color="#B3E5FC" roughness={0.05} metalness={0.1} transparent opacity={0.5} emissive="#81D4FA" emissiveIntensity={0.6} />}
-              {win.frameStyle === 'void' && (<><group position={[0, 0, -0.005 * fs]}><FourBarFrame w={fw} h={fh} border={0.05 * fs * ft} depth={0.035 * fs * ft} color="#050505" roughness={0.95} metalness={0.05} /></group><group position={[0, 0, 0.002 * fs]}><FourBarFrame w={fw} h={fh} border={0.006 * fs * ft} depth={0.003 * fs * ft} color="#14b8a6" roughness={0.0} metalness={1.0} emissive="#14b8a6" emissiveIntensity={3} /></group></>)}
-              {win.frameStyle === 'spaghetti' && <SpaghettiFrame w={fw} h={fh} scale={fs * ft} />}
-              {win.frameStyle === 'triangle' && <TriangleFrame w={fw} h={fh} scale={fs * ft} />}
-              {win.frameStyle === 'fire' && <InfernoFrame w={fw} h={fh} scale={fs * ft} />}
-              {win.frameStyle === 'matrix' && <MatrixFrame w={fw} h={fh} scale={fs * ft} />}
-              {win.frameStyle === 'plasma' && <PlasmaFrame w={fw} h={fh} scale={fs * ft} />}
-              {win.frameStyle === 'brutalist' && <BrutalistFrame w={fw} h={fh} scale={fs * ft} />}
-            </group>
-          )
-        })()}
+        <PictureFrame styleId={win.frameStyle} w={worldWidth} h={worldHeight} scale={1} thickness={win.frameThickness ?? 1} surface="window" />
 
         {isFocused && (
           <mesh position={[0, 0, -0.05]}>

@@ -2,7 +2,7 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { PlayerComputedStats } from '@/lib/player-progression'
-import { PASSIVE_MANA_INTERVAL_MS, PLAYER_BASE_STATS } from '@/lib/player-progression'
+import { BASE_PASSIVE_MANA_PER_SECOND, PLAYER_BASE_STATS, passiveManaIntervalMs } from '@/lib/player-progression'
 import { useInputManager } from '@/lib/input-manager'
 import { useAudioManager } from '@/lib/audio-manager'
 import { setPlayerManaRecharging } from '@/lib/player-avatar-runtime'
@@ -11,12 +11,15 @@ import { SPELL_DEFS } from '@/lib/spellbook'
 import { getLocalSessionId, getPvpEnabled, onPlayerState, sendPvpVitals } from '@/lib/pvp-bridge'
 import { SettingsContext } from '@/components/scene-lib/contexts'
 import { resolveFontFamily } from '@/lib/fonts'
+import { readProfile } from '@/lib/profile-client'
 
 type VitalsSource = {
   hp?: unknown
   maxHp?: unknown
   mana?: unknown
   maxMana?: unknown
+  manaPerSecond?: unknown
+  manaNextInMs?: unknown
   level?: unknown
   xp?: unknown
   totalXp?: unknown
@@ -38,6 +41,10 @@ type PlayerVitals = {
   fireboltCost: number
   fireboltDamage: number
   manaRegenMultiplier: number
+  /** Passive mana a second (server: level and Focus). */
+  manaPerSecond: number
+  /** When the next passive point is due (performance.now() ms); null when full. */
+  manaNextAt: number | null
 }
 
 type XpAwardEvent = {
@@ -60,6 +67,8 @@ const DEFAULT_VITALS: PlayerVitals = {
   fireboltCost: PLAYER_BASE_STATS.fireboltManaCost,
   fireboltDamage: 14,
   manaRegenMultiplier: 1,
+  manaPerSecond: BASE_PASSIVE_MANA_PER_SECOND,
+  manaNextAt: null,
 }
 
 function finiteNumber(value: unknown, fallback: number): number {
@@ -70,10 +79,19 @@ function normalizeVitals(source: VitalsSource | null | undefined, fallback = DEF
   const stats = source?.stats || source?.playerStats || {}
   const maxHp = finiteNumber(source?.maxHp, fallback.maxHp)
   const maxMana = finiteNumber(source?.maxMana, fallback.maxMana)
+  const mana = Math.max(0, Math.min(maxMana, finiteNumber(source?.mana, fallback.mana)))
+  const manaPerSecond = finiteNumber(source?.manaPerSecond, finiteNumber(stats.passiveManaPerSecond, fallback.manaPerSecond))
+  // The server says when the next point is due; a local spend (no time given) keeps the running count, or
+  // starts one when the bar was full.
+  const now = typeof performance !== 'undefined' ? performance.now() : 0
+  const nextIn = source?.manaNextInMs
+  const manaNextAt = mana >= maxMana ? null
+    : typeof nextIn === 'number' && Number.isFinite(nextIn) ? now + Math.max(0, nextIn)
+    : fallback.manaNextAt ?? now + passiveManaIntervalMs(manaPerSecond)
   return {
     hp: Math.max(0, Math.min(maxHp, finiteNumber(source?.hp, fallback.hp))),
     maxHp,
-    mana: Math.max(0, Math.min(maxMana, finiteNumber(source?.mana, fallback.mana))),
+    mana,
     maxMana,
     level: finiteNumber(source?.level, fallback.level),
     xp: finiteNumber(source?.xp ?? source?.totalXp, fallback.xp),
@@ -82,7 +100,18 @@ function normalizeVitals(source: VitalsSource | null | undefined, fallback = DEF
     fireboltCost: finiteNumber(stats.fireboltManaCost, fallback.fireboltCost),
     fireboltDamage: finiteNumber(stats.fireboltDamage, fallback.fireboltDamage),
     manaRegenMultiplier: finiteNumber(stats.manaRegenMultiplier, fallback.manaRegenMultiplier),
+    manaPerSecond,
+    manaNextAt,
   }
+}
+
+/** The vitals as an oasis:player-vitals event (the next point as time from now: the cast check reads it). */
+function vitalsDetail(vitals: PlayerVitals): PlayerVitals & { manaNextInMs: number | null } {
+  return { ...vitals, manaNextInMs: vitals.manaNextAt === null ? null : Math.max(0, vitals.manaNextAt - performance.now()) }
+}
+
+function manaRateText(perSecond: number): string {
+  return `+${perSecond < 0.095 ? perSecond.toFixed(2) : perSecond.toFixed(1)}/s`
 }
 
 function publishPvpVitals(vitals: PlayerVitals): void {
@@ -105,140 +134,18 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
 }
 
-// ─═̷─ Textured bars use the May-17 GPT-image-2 alpha atlas (extracted to
-// /ui/textures-extracted/hud/). Three pieces per bar: ornate left end-cap,
-// stretchable middle, ornate right end-cap. The middle has TWO textures
-// stacked — empty (always full-width as the background) and full (clipped
-// to current percent via an overflow-hidden wrapper). XP keeps the
-// original gradient because the atlas doesn't have a gold variant. ─═̷─
-const HUD_TEX_BASE = '/ui/textures-extracted/hud'
-
-function TexturedBar({
-  percent,
-  tone,
-}: {
-  percent: number
-  tone: 'hp' | 'mana'
-}) {
-  // The inner full-bar overlay's width is the inverse of the parent clip:
-  // parent at 25% → inner needs 400% (so it always paints the FULL
-  // texture into the visible window from left, then gets clipped).
-  // At percent=0 we still render a 100% inner but the 0%-width parent
-  // makes it invisible — avoids divide-by-zero.
-  const innerWidth = percent > 0.01 ? `${(100 / percent) * 100}%` : '100%'
-  return (
-    // ─═̷─ Mobile: caps hidden because at 220px HUD width they ate ~120px
-    // of horizontal space and squashed the actual bar to near-zero. The
-    // empty/full middle textures still apply on mobile, just edge-to-edge
-    // without the ornate end ornaments. Desktop keeps the full 3-piece. ─═̷─
-    <div className="relative flex h-8 select-none items-center">
-      <img
-        src={`${HUD_TEX_BASE}/${tone}-cap-left.png`}
-        alt=""
-        className="pointer-events-none h-full w-auto max-[700px]:hidden"
-        draggable={false}
-      />
-      <div className="relative h-full flex-1">
-        <div
-          className="absolute inset-0"
-          style={{
-            backgroundImage: `url(${HUD_TEX_BASE}/${tone}-mid-empty.png)`,
-            backgroundSize: '100% 100%',
-            backgroundRepeat: 'no-repeat',
-          }}
-        />
-        <div
-          className="absolute inset-y-0 left-0 overflow-hidden transition-[width] duration-150"
-          style={{ width: `${percent}%` }}
-        >
-          <div
-            className="h-full"
-            style={{
-              width: innerWidth,
-              backgroundImage: `url(${HUD_TEX_BASE}/${tone}-mid-full.png)`,
-              backgroundSize: '100% 100%',
-              backgroundRepeat: 'no-repeat',
-            }}
-          />
-        </div>
-      </div>
-      <img
-        src={`${HUD_TEX_BASE}/${tone}-cap-right.png`}
-        alt=""
-        className="pointer-events-none h-full w-auto max-[700px]:hidden"
-        draggable={false}
-      />
-    </div>
-  )
-}
-
-function Bar({
-  label,
-  value,
-  max,
-  tone,
-  flashPercent,
-}: {
-  label: string
-  value: number
-  max: number
-  tone: 'hp' | 'mana' | 'xp'
-  flashPercent?: number
-}) {
-  const percent = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0
-
-  if (tone === 'hp' || tone === 'mana') {
-    return (
-      <div className="min-w-0">
-        <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-black uppercase tracking-[0.16em] text-white/65">
-          <span>{label}</span>
-          <span className="font-mono text-white/85">{Math.round(value)}/{Math.round(max)}</span>
-        </div>
-        <TexturedBar percent={percent} tone={tone} />
-      </div>
-    )
-  }
-
-  // XP still uses the gradient — atlas has no gold variant.
-  const fill = 'linear-gradient(90deg, #713f12, #d97706 48%, #fef08a)'
-  const glow = 'rgba(250,204,21,0.35)'
-  return (
-    <div className="min-w-0">
-      <div className="mb-1 flex items-center justify-between gap-2 text-[9px] font-black uppercase tracking-[0.16em] text-white/65">
-        <span>{label}</span>
-        <span className="font-mono text-white/85">{Math.round(value)}/{Math.round(max)}</span>
-      </div>
-      <div className="relative h-4 overflow-hidden rounded border border-white/15 bg-black/70 shadow-inner">
-        <div
-          className="h-full rounded-[3px] transition-[width] duration-150"
-          style={{
-            width: `${percent}%`,
-            background: fill,
-            boxShadow: `0 0 18px ${glow}`,
-          }}
-        />
-        {flashPercent ? (
-          <div
-            className="absolute inset-y-0 left-0 rounded-[3px] bg-white/70"
-            style={{
-              width: `${Math.max(5, Math.min(100, flashPercent))}%`,
-              animation: 'oasisXpFlash 900ms ease-out forwards',
-            }}
-          />
-        ) : null}
-      </div>
-    </div>
-  )
-}
-
 export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { visible: boolean; combatOnly?: boolean }) {
   const [vitals, setVitals] = useState<PlayerVitals>(DEFAULT_VITALS)
   const [castError, setCastError] = useState<string | null>(null)
   const [recharging, setRecharging] = useState(false)
   const [xpFlash, setXpFlash] = useState<{ id: number; amount: number } | null>(null)
   const selectedSpellId = useOasisStore(s => s.selectedSpellId)
-  const combatArmed = selectedSpellId === 'firebolt' || selectedSpellId === 'lightning-bolt' || selectedSpellId === 'ice-bolt'
-  const visible = visibleProp && (!combatOnly || combatArmed)
+  // Shown only in combat (a bolt spell or the machine gun armed), everywhere: the owner, 28 Nov, handing phones out
+  // at the event: "definitely should not be there by default". It never takes a tap (pointer-events-none
+  // throughout), so it can never stand between a finger and the menu rail.
+  const combatArmed = selectedSpellId === 'firebolt' || selectedSpellId === 'lightning-bolt' || selectedSpellId === 'ice-bolt' || selectedSpellId === 'machine-gun'
+  void combatOnly
+  const visible = visibleProp && combatArmed
   const { settings } = useContext(SettingsContext)
   const hudFont = resolveFontFamily(settings.uiFont)
   const vitalsRef = useRef<PlayerVitals>(DEFAULT_VITALS)
@@ -250,16 +157,16 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
     vitalsRef.current = vitals
   }, [vitals])
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (fresh = false) => {
     try {
-      const response = await fetch('/api/profile', { cache: 'no-store' })
-      if (!response.ok) return
-      const data = await response.json()
+      // One shared profile read for the page (src/lib/profile-client.ts).
+      const data = await readProfile(fresh)
+      if (!data) return
       const nextVitals = normalizeVitals(data, vitalsRef.current)
       vitalsRef.current = nextVitals
       setVitals(nextVitals)
       publishPvpVitals(nextVitals)
-      window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: nextVitals }))
+      window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: vitalsDetail(nextVitals) }))
     } catch {
       // Keep the last known HUD state.
     }
@@ -321,7 +228,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
           maxMana: nextVitals.maxMana,
           ...(getPvpEnabled() ? {} : { hp: nextVitals.hp, maxHp: nextVitals.maxHp }),
         })
-        window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: nextVitals }))
+        window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: vitalsDetail(nextVitals) }))
       }
     } catch {
       // Recharge is best-effort; direct profile refresh will recover.
@@ -383,7 +290,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
       publishPvpVitals(nextVitals)
       setCastError(null)
     }
-    const onProfileUpdated = () => void refresh()
+    const onProfileUpdated = () => void refresh(true)
     const onCastFailed = (event: Event) => {
       const detail = (event as CustomEvent<{ error?: string; progression?: VitalsSource }>).detail
       if (detail?.progression) {
@@ -420,19 +327,27 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
     }
   }, [refresh])
 
-  // ─═̷─ Passive mana: the server adds 2 a second (x Focus) since the last write; the bar shows it filling. ─═̷─
+  // ─═̷─ Passive mana: a point comes back when the server said it would (0.5 a second at level 1); the bar's
+  // edge moves meanwhile. In a combat room too (the deployed Oasis puts every visitor in one): it used to stop
+  // there, so the bar sat still until a reload (the owner's guest, 28 Nov: "restore mana how??? reload"). The
+  // room is told the new value, so its own copy does not pull the bar back. ─═̷─
   useEffect(() => {
     if (!visible || recharging) return
-    const intervalMs = PASSIVE_MANA_INTERVAL_MS / Math.max(0.1, vitals.manaRegenMultiplier)
-    const timer = window.setInterval(() => {
+    const due = vitals.manaNextAt
+    if (due === null || vitals.mana >= vitals.maxMana) return
+    const timer = window.setTimeout(() => {
       const current = vitalsRef.current
-      if (current.mana >= current.maxMana || getPvpEnabled()) return
-      const next = { ...current, mana: Math.min(current.maxMana, current.mana + 1) }
+      if (current.mana >= current.maxMana) return
+      const mana = Math.min(current.maxMana, current.mana + 1)
+      const interval = passiveManaIntervalMs(current.manaPerSecond)
+      const next: PlayerVitals = { ...current, mana, manaNextAt: mana >= current.maxMana ? null : Math.max(performance.now(), (current.manaNextAt ?? performance.now()) + interval) }
       vitalsRef.current = next
       setVitals(next)
-    }, intervalMs)
-    return () => window.clearInterval(timer)
-  }, [recharging, visible, vitals.manaRegenMultiplier])
+      publishPvpVitals(next)
+      window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: vitalsDetail(next) }))
+    }, Math.max(0, due - performance.now()))
+    return () => window.clearTimeout(timer)
+  }, [recharging, visible, vitals.manaNextAt, vitals.mana, vitals.maxMana])
 
   // ─═̷─ PvP HUD sync ─═̷─
   // When in a PvP-enabled room the server owns HP/mana. We subscribe to the
@@ -473,42 +388,115 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
   }, [castError, recharging, selectedSpellId, vitals.manaRegenMultiplier])
 
   if (!visible) return null
-  const xpFlashPercent = xpFlash ? (xpFlash.amount / vitals.xpToNext) * 100 : undefined
+  const outOfMana = vitals.mana < Math.max(1, vitals.fireboltCost) && !recharging
+  const manaInterval = passiveManaIntervalMs(vitals.manaPerSecond)
+  const manaRefill = !recharging && vitals.manaNextAt !== null && vitals.mana < vitals.maxMana && vitals.maxMana > 0
+    ? {
+        pointPercent: 100 / vitals.maxMana,
+        intervalMs: manaInterval,
+        elapsedMs: Math.max(0, Math.min(manaInterval, manaInterval - (vitals.manaNextAt - performance.now()))),
+        key: vitals.manaNextAt,
+      }
+    : null
+  void xpFlash
+  void spellText
 
   return (
-    // ─═̷─ Position: bottom-center on desktop, TOP-center on mobile. Mobile
-    // bottom strip is sacred for the WASD ring + primary-action button —
-    // the HUD lives at the top so it never occludes thumb-zones. Width is
-    // clamped so it never spans into the side controls on narrow viewports.
-    <div className="pointer-events-none fixed bottom-5 left-1/2 z-[calc(var(--z-hud)_+_5)] w-[min(520px,calc(100vw-2rem))] -translate-x-1/2 select-none max-[700px]:bottom-auto max-[700px]:top-2 max-[700px]:w-[min(220px,calc(100vw-1rem))]" style={{ fontFamily: hudFont }}>
+    // ─═̷─ The slim combat panel (the owner, 28 Nov, at the event: "we need to fundamentally remake the hp/mana thing.
+    // Definitely should not be there by default. And on combat mode a way smaller version... reduce it to like 20%
+    // the total surface it takes. Making sure it doesn't overlap with buttons and other ui elements."). Two thin
+    // bars with their numbers, no frame art, no XP or level (Character shows those), no credits (the paid spells
+    // show them where they are spent). It never takes a tap. Where it sits: see VITALS_PLACEMENT. ─═̷─
+    <div data-vitals-hud="" className={VITALS_PLACEMENT} style={{ fontFamily: hudFont }}>
       <style>{`
-        @keyframes oasisXpFlash {
-          0% { opacity: 0.82; transform: translateX(0) scaleX(1); }
-          100% { opacity: 0; transform: translateX(18px) scaleX(1.18); }
+        @keyframes oasisManaRefill {
+          from { transform: scaleX(0); }
+          to { transform: scaleX(1); }
+        }
+        @keyframes oasisManaHint {
+          0%, 100% { opacity: 0.7; }
+          50% { opacity: 1; }
         }
       `}</style>
-      <div className="rounded-lg border border-amber-200/22 bg-black/68 px-3 py-2 shadow-[0_0_34px_rgba(251,146,60,0.16)] backdrop-blur-md">
-        <div className="mb-2 flex items-center justify-between gap-3">
-          <div className="text-[9px] font-black uppercase tracking-[0.2em] text-amber-100/80" title="Play mode: spells fire, editing is hidden">Play</div>
-          <div className={`truncate text-right text-[10px] font-black uppercase tracking-[0.14em] ${castError ? 'text-rose-200' : 'text-white/70'}`}>
-            {spellText}
-          </div>
-          <div className="font-mono text-[10px] font-black text-white/75">Lv {Math.round(vitals.level)}</div>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <Bar label="HP" value={vitals.hp} max={vitals.maxHp} tone="hp" />
-          <Bar label="Mana" value={vitals.mana} max={vitals.maxMana} tone="mana" />
-        </div>
-        <div className="mt-2">
-          <Bar
-            label={`XP to Lv ${Math.round(vitals.level + 1)}`}
-            value={vitals.levelProgress * vitals.xpToNext}
-            max={vitals.xpToNext}
-            tone="xp"
-            flashPercent={xpFlashPercent}
-          />
-        </div>
+      <div className="flex flex-col gap-0.5 rounded-md bg-black/45 px-1.5 py-0.5 backdrop-blur-sm">
+        <SlimBar tone="hp" value={vitals.hp} max={vitals.maxHp} />
+        <SlimBar
+          tone="mana"
+          value={vitals.mana}
+          max={vitals.maxMana}
+          note={vitals.mana < vitals.maxMana ? (recharging ? 'refilling' : manaRateText(vitals.manaPerSecond)) : null}
+          refill={manaRefill}
+          hint={outOfMana ? { desktop: 'Out: hold M', mobile: 'Out: hold Mana' } : null}
+        />
+        {castError && castError !== 'Not enough mana' ? (
+          <div className="truncate text-[8px] font-bold leading-none text-rose-200">{castError}</div>
+        ) : null}
       </div>
+    </div>
+  )
+}
+
+/**
+ * Where the slim panel sits. Desktop: bottom centre, above nothing else there. Phone (a coarse pointer, or narrow):
+ * top centre, between the menu rail (top left) and the corner keys (top right), narrow enough for both at 360 px;
+ * in landscape the same top strip. Measured against every button by scripts/hud-overlap-check.mjs.
+ */
+const VITALS_PLACEMENT = [
+  'pointer-events-none fixed z-[calc(var(--z-hud)_+_5)] select-none left-1/2 -translate-x-1/2',
+  'bottom-5 w-[220px]',
+  'max-[700px]:bottom-auto max-[700px]:top-2 max-[700px]:w-[120px]',
+  '[@media(pointer:coarse)]:bottom-auto [@media(pointer:coarse)]:top-2 [@media(pointer:coarse)]:w-[120px]',
+].join(' ')
+
+function SlimBar({
+  tone,
+  value,
+  max,
+  note,
+  refill,
+  hint,
+}: {
+  tone: 'hp' | 'mana'
+  value: number
+  max: number
+  note?: string | null
+  refill?: { pointPercent: number; intervalMs: number; elapsedMs: number; key: number } | null
+  hint?: { desktop: string; mobile: string } | null
+}) {
+  const percent = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0
+  const fill = tone === 'hp' ? 'bg-gradient-to-r from-rose-700 to-red-400' : 'bg-gradient-to-r from-sky-700 to-cyan-300'
+  return (
+    <div className="min-w-0" data-vitals-bar={tone}>
+      <div className="flex items-baseline justify-between gap-1 text-[9px] font-black leading-none text-white/80">
+        <span className="truncate">
+          {tone === 'hp' ? 'HP' : 'Mana'}
+          {note ? <span data-mana-rate="" className="ml-1 font-mono font-bold text-cyan-200/80">{note}</span> : null}
+        </span>
+        <span className="font-mono text-white/90">{Math.round(value)}/{Math.round(max)}</span>
+      </div>
+      <div className="relative mt-0.5 h-1.5 overflow-hidden rounded-full bg-white/15">
+        <div className={`absolute inset-y-0 left-0 rounded-full ${fill} transition-[width] duration-150`} style={{ width: `${percent}%` }} />
+        {refill && refill.pointPercent > 0 && percent < 100 ? (
+          // The next point filling: the bar's edge moves, linear over its interval (started part way).
+          <div
+            key={refill.key}
+            data-mana-refill=""
+            className="absolute inset-y-0 rounded-full bg-cyan-100/70"
+            style={{
+              left: `${percent}%`,
+              width: `${Math.min(refill.pointPercent, 100 - percent)}%`,
+              transformOrigin: 'left center',
+              animation: `oasisManaRefill ${Math.round(refill.intervalMs)}ms linear ${-Math.round(refill.elapsedMs)}ms forwards`,
+            }}
+          />
+        ) : null}
+      </div>
+      {hint ? (
+        <div data-mana-empty-hint="" className="mt-0.5 text-[8px] font-black uppercase leading-none tracking-[0.08em] text-cyan-100" style={{ animation: 'oasisManaHint 1.4s ease-in-out infinite' }}>
+          <span className="max-[700px]:hidden [@media(pointer:coarse)]:hidden">{hint.desktop}</span>
+          <span className="hidden max-[700px]:inline [@media(pointer:coarse)]:inline">{hint.mobile}</span>
+        </div>
+      ) : null}
     </div>
   )
 }

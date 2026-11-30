@@ -19,6 +19,8 @@ import { CRAFT_MODEL_OPTIONS } from '../../../../lib/craft-models'
 import { CraftedGallery, galleryScenes } from '../../CraftedGallery'
 import type { CraftedScene } from '../../../../lib/conjure/types'
 import { CollapsibleSection, scrollIntoViewOnFocus } from '../SpellTabFrame'
+import { KitPrice } from '../../../ui-kit'
+import { creditsComeBackLine, refreshDemoCredits, useDemoCredits } from '../../../../lib/demo-credits'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -143,6 +145,7 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
       }
     } finally {
+      void refreshDemoCredits()
       setActiveCrafts(n => {
         const next = n - 1
         if (next <= 0) setCraftingState(false)
@@ -151,6 +154,12 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
     }
   }, [prompt, craftModel, addCraftedScene, updateCraftedScene, setCraftingState])
 
+  // The deployed Oasis crafts with one pinned model at a fixed price (the doorman); its button shows that price, and
+  // what a craft costs and what is left shows before crafting (the owner at the event, 28 Nov).
+  const credits = useDemoCredits()
+  const craftPrice = credits ? credits.prices.craft : null
+  const cannotAfford = credits !== null && craftPrice !== null && credits.creditsLeft < craftPrice
+
   return (
     <div className="space-y-2">
       <CollapsibleSection
@@ -158,8 +167,14 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
         accentColor="#60A5FA"
         expanded={expandNew}
         onToggle={() => setExpandNew(e => !e)}
-        rightSlot={CRAFT_MODEL_OPTIONS.find(m => m.id === craftModel)?.label || craftModel}
+        rightSlot={credits ? 'DeepSeek' : CRAFT_MODEL_OPTIONS.find(m => m.id === craftModel)?.label || craftModel}
       >
+        {credits && craftPrice !== null ? (
+          <div className="flex items-center justify-between gap-2 rounded border border-blue-500/30 bg-black/60 px-2 py-1 text-[10px] font-mono text-blue-200" title="The model this Oasis crafts with">
+            <span>DeepSeek V4.1 Flash</span>
+            <KitPrice credits={craftPrice} />
+          </div>
+        ) : (
         <select
           value={craftModel}
           onChange={e => setCraftModel(e.target.value)}
@@ -171,7 +186,8 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
             </option>
           ))}
         </select>
-        {noneAvailable && (
+        )}
+        {!credits && noneAvailable && (
           <div className="text-[10px] font-mono text-amber-300/90">
             No model can craft here yet: sign in to Claude Code, or add an OpenRouter key in the Keychain.
           </div>
@@ -188,11 +204,13 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[9px] text-blue-400/60 font-mono">
-            Streaming LLM scene composer
+            {credits && craftPrice !== null
+              ? (cannotAfford ? creditsComeBackLine(credits) : `This craft: ${craftPrice} credit${craftPrice === 1 ? '' : 's'}. You have ${credits.creditsLeft}.`)
+              : 'Streaming LLM scene composer'}
           </span>
           <button
             onClick={handleCraft}
-            disabled={!prompt.trim() || noneAvailable}
+            disabled={!prompt.trim() || (!credits && noneAvailable) || cannotAfford}
             className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed"
             style={{
               background: 'rgba(59, 130, 246, 0.3)',

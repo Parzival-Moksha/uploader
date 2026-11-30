@@ -131,6 +131,28 @@ export function KitTileButton({ picture, icon, label, sub, badge, accent, select
   )
 }
 
+/** The player's credits, always on screen on the deployed demo (the Innkeeper mounts it; pure display). */
+export function KitCredits({ value, label = 'credits', className, ...rest }: { value: number | null; label?: ReactNode } & React.HTMLAttributes<HTMLSpanElement>) {
+  const kit = useKitStyle()
+  return (
+    <span {...rest} data-kit-style={kit} className={cx('kit-credits', className)} aria-label={value === null ? 'Credits' : `${value} ${typeof label === 'string' ? label : 'credits'}`}>
+      <span className="kit-coin" aria-hidden />
+      <span className="kit-credits-value">{value === null ? '…' : value.toLocaleString('en-US')}</span>
+      {label && <span className="kit-credits-label">{label}</span>}
+    </span>
+  )
+}
+
+/** What a button costs, in credits: a small tag on a model button (0 reads "free"). */
+export function KitPrice({ credits, className, ...rest }: { credits: number } & React.HTMLAttributes<HTMLSpanElement>) {
+  const kit = useKitStyle()
+  return (
+    <span {...rest} data-kit-style={kit} className={cx('kit-price', className)} title={credits > 0 ? `${credits} credits` : 'Free'}>
+      {credits > 0 ? <><span className="kit-coin" aria-hidden />{credits.toLocaleString('en-US')}</> : 'free'}
+    </span>
+  )
+}
+
 /** A small picture to pick from a grid (a sky, a ground texture). */
 export function KitPickTile({ picture, label, selected, accent, className, style, ...rest }: { picture: string; label?: ReactNode; selected?: boolean; accent?: string } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   const kit = useKitStyle()
@@ -286,6 +308,7 @@ type DialogRequest =
   | { kind: 'confirm'; title: ReactNode; body?: ReactNode; confirm?: string; cancel?: string; danger?: boolean; resolve: (ok: boolean) => void }
   | { kind: 'alert'; title: ReactNode; body?: ReactNode; ok?: string; danger?: boolean; resolve: () => void }
   | { kind: 'prompt'; title: ReactNode; body?: ReactNode; label?: ReactNode; defaultValue?: string; placeholder?: string; confirm?: string; cancel?: string; resolve: (value: string | null) => void }
+  | { kind: 'choose'; title: ReactNode; body?: ReactNode; confirm: string; alternative: string; cancel?: string; danger?: boolean; resolve: (choice: 'confirm' | 'alternative' | null) => void }
 let pending: DialogRequest | null = null
 const confirmListeners = new Set<() => void>()
 
@@ -305,6 +328,14 @@ function ask(request: DialogRequest) {
 /** A yes/no question in the Oasis's own dialog (instead of window.confirm). */
 export function kitConfirm(options: { title: ReactNode; body?: ReactNode; confirm?: string; cancel?: string; danger?: boolean }): Promise<boolean> {
   return new Promise(resolve => ask({ kind: 'confirm', ...options, resolve }))
+}
+
+/**
+ * Two ways forward and a cancel: 'alternative' (the primary, safer button), 'confirm' (the second, danger-coloured
+ * when `danger`), or null for Cancel / Esc. The engine's Restart: "Restart when everyone is idle" or "Restart now".
+ */
+export function kitChoose(options: { title: ReactNode; body?: ReactNode; confirm: string; alternative: string; cancel?: string; danger?: boolean }): Promise<'confirm' | 'alternative' | null> {
+  return new Promise(resolve => ask({ kind: 'choose', ...options, resolve }))
 }
 
 /** A message with one OK (instead of window.alert). */
@@ -336,6 +367,7 @@ export function KitConfirmHost() {
     if (!current) return
     if (!yes) { dismiss(current); return }
     if (current.kind === 'confirm') current.resolve(true)
+    else if (current.kind === 'choose') current.resolve('confirm')
     else if (current.kind === 'alert') current.resolve()
     else current.resolve(value ?? '')
   }, [])
@@ -345,7 +377,13 @@ export function KitConfirmHost() {
       title={request?.title}
       danger={request?.kind !== 'prompt' ? request?.danger : false}
       onClose={() => finish(false)}
-      actions={request && (request.kind === 'alert' ? (
+      actions={request && (request.kind === 'choose' ? (
+        <>
+          <KitButton onClick={() => finish(false)}>{request.cancel ?? 'Cancel'}</KitButton>
+          <KitButton variant={request.danger ? 'danger' : undefined} onClick={() => finish(true)}>{request.confirm}</KitButton>
+          <KitButton variant="primary" onClick={() => { const current = pending; pending = null; confirmListeners.forEach(fn => fn()); if (current?.kind === 'choose') current.resolve('alternative') }}>{request.alternative}</KitButton>
+        </>
+      ) : request.kind === 'alert' ? (
         <KitButton variant={request.danger ? 'danger' : 'primary'} onClick={() => finish(true)}>{request.ok ?? 'OK'}</KitButton>
       ) : (
         <>

@@ -79,6 +79,8 @@ export type AgentLogEntry =
       scheduled?: string
       /** The engine's own carry-on note (engine resume.js / accounts.js), not the owner's words. */
       engineNote?: boolean
+      /** Who it came from, as the engine says it (engine origin.js): "the owner, in the Oasis", "Hustler (an agent of this village)", "Anorak", "an unverified sender". */
+      origin?: string
     })
   | (LogBase & { type: 'text'; text: string; parentToolUseId: string | null })
   | (LogBase & {
@@ -729,6 +731,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         ...(e.auto === 'schedule' ? { scheduled: e.scheduled || 'scheduled' } : {}),
         // The engine's carry-on note (after a restart, or on another account): not the owner's words.
         ...(e.auto === 'resume' ? { engineNote: true } : {}),
+        ...(typeof e.origin === 'string' ? { origin: e.origin } : {}),
       })
     }
 
@@ -741,7 +744,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       if (e.uuid && hasLog(a, `u:${e.uuid}`)) return a // our own message, echoed back
       if (e.uuid) key = `u:${e.uuid}`
       else [key, a] = nextKey(a, 'u')
-      return pushLog(a, { type: 'user', key, ts, text: e.text || '', state: 'seen', history, ...(e.scheduled ? { scheduled: e.scheduled } : {}) })
+      return pushLog(a, { type: 'user', key, ts, text: e.text || '', state: 'seen', history, ...(e.scheduled ? { scheduled: e.scheduled } : {}), ...(typeof e.origin === 'string' ? { origin: e.origin } : {}) })
     }
 
     case 'text.delta': {

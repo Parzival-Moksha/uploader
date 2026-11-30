@@ -1,0 +1,82 @@
+// Where a placement lands: on top of whatever surface the pointer (or the crosshair) hits, not only on bare ground
+// (the owner, 28 Nov, at the event: "I cannot place stuff on the middle circle... this huge object covering the middle
+// of the map, I cannot place anything on top of that. It should be allowed."). The ray is cast into the scene; the first
+// hit on a visible mesh whose face points up enough to stand on is the spot (the plaza disc, a table top, raised
+// terrain). Skipped: the placement ghost and click plane, invisible selection proxies, hidden things, lines and points,
+// walls and undersides. Nothing fit: the ground plane at y = 0, as before.
+
+import * as THREE from 'three'
+
+export type Vec3 = [number, number, number]
+
+/** A face this upright or more counts as a surface (cos of ~70 degrees from up). */
+const MIN_UP = 0.35
+/** Farther than this is not a place to put something. */
+const MAX_DISTANCE = 300
+
+export const PLACEMENT_SKIP_FLAGS = ['placementGhost', 'placementPlane', 'oasisSelectionProxy', 'noPlacementSurface'] as const
+
+function materialVisible(material: THREE.Material | THREE.Material[] | undefined): boolean {
+  if (!material) return true
+  const list = Array.isArray(material) ? material : [material]
+  return list.some(item => item.visible !== false)
+}
+
+/** Can a placement stand on this object? */
+export function isPlacementSurface(object: THREE.Object3D): boolean {
+  const mesh = object as THREE.Mesh
+  if (!mesh.isMesh || (object as unknown as THREE.Points).isPoints || (object as unknown as THREE.Line).isLine) return false
+  if (!materialVisible(mesh.material)) return false
+  for (let node: THREE.Object3D | null = object; node; node = node.parent) {
+    if (!node.visible) return false
+    for (const flag of PLACEMENT_SKIP_FLAGS) if (node.userData?.[flag]) return false
+  }
+  return true
+}
+
+const normal = new THREE.Vector3()
+
+/** The meshes a placement could stand on, hidden and flagged branches pruned, skinned bodies left out (testing a
+ *  skinned mesh poses every vertex: far too dear on every pointer move, and nobody places things on an avatar). */
+export function collectPlacementSurfaces(root: THREE.Object3D, out: THREE.Object3D[] = []): THREE.Object3D[] {
+  for (const child of root.children) {
+    if (!child.visible) continue
+    if (PLACEMENT_SKIP_FLAGS.some(flag => child.userData?.[flag])) continue
+    const mesh = child as THREE.Mesh
+    if (mesh.isMesh && !(child as THREE.SkinnedMesh).isSkinnedMesh && materialVisible(mesh.material)) out.push(child)
+    collectPlacementSurfaces(child, out)
+  }
+  return out
+}
+
+/** The spot on the first standable surface along the raycaster's ray, or null (then use the ground). */
+export function placementSurfacePoint(raycaster: THREE.Raycaster, root: THREE.Object3D): Vec3 | null {
+  // three.js drops meshes beyond far by their bounding spheres before testing any triangle (Merge Goat, 28 Nov).
+  raycaster.far = MAX_DISTANCE
+  const hits = raycaster.intersectObjects(collectPlacementSurfaces(root), false)
+  for (const hit of hits) {
+    if (hit.distance > MAX_DISTANCE) break
+    if (!isPlacementSurface(hit.object)) continue
+    if (!hit.face) continue
+    normal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld)
+    // A double-sided face seen from below counts by its side facing the ray.
+    if (normal.dot(raycaster.ray.direction) > 0) normal.negate()
+    if (normal.y < MIN_UP) continue
+    return [hit.point.x, hit.point.y, hit.point.z]
+  }
+  return null
+}
+
+/** Where the ray meets the ground plane y = 0 (looking down), else a point `fallbackDistance` ahead on the ground. */
+export function groundPointOnRay(ray: THREE.Ray, fallbackDistance = 5): Vec3 {
+  if (ray.direction.y < -0.01) {
+    const t = -ray.origin.y / ray.direction.y
+    return [ray.origin.x + t * ray.direction.x, 0, ray.origin.z + t * ray.direction.z]
+  }
+  return [ray.origin.x + fallbackDistance * ray.direction.x, 0, ray.origin.z + fallbackDistance * ray.direction.z]
+}
+
+/** The placement spot for a ray: a standable surface, else the ground. */
+export function placementPointOnRay(raycaster: THREE.Raycaster, root: THREE.Object3D): Vec3 {
+  return placementSurfacePoint(raycaster, root) ?? groundPointOnRay(raycaster.ray)
+}

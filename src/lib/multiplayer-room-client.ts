@@ -2,6 +2,7 @@
 
 import { Client, Room } from 'colyseus.js'
 import type { WorldState } from './forge/world-persistence'
+import { loadedWorldRevision } from './forge/world-persistence'
 import type { WorldCommandEnvelope, WorldEventEnvelope } from './world-commands'
 import {
   notifyDeath,
@@ -161,6 +162,12 @@ function resolveRoomEndpoint(): string | null {
   return null
 }
 
+/** The room server's HTTP address (the room list), from its WebSocket one: wss://host/rooms -> https://host/rooms. */
+export function roomHttpBase(): string | null {
+  const endpoint = resolveRoomEndpoint()
+  return endpoint ? endpoint.replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '') : null
+}
+
 export function isMultiplayerRoomConfigured(): boolean {
   return resolveRoomEndpoint() !== null
 }
@@ -228,6 +235,8 @@ export interface MultiplayerRoomConnection {
   sendVitals(vitals: PvpVitalsPayload): void
   dispose(): Promise<void>
   readonly sessionId: string
+  /** The room this connection is in (the room chip finds its number in the world's room list). */
+  readonly roomId: string
   readonly userId?: string
   readonly canWrite: boolean
 }
@@ -239,6 +248,8 @@ export interface MultiplayerRoomConnectArgs extends MultiplayerRoomJoinOptions {
   onChat?: (message: MultiplayerRoomChatMessage) => void
   onWorldEvent?: (event: WorldEventEnvelope) => void
   onWorldSnapshot?: (snapshot: MultiplayerRoomWorldSnapshot) => void
+  /** This world has a full room and this page landed in another one (WorldRoom.tellIfOverflow). */
+  onRoomOverflow?: (info: { fullRoomPlayers: number; othersHere: number }) => void
 }
 
 const DEBUG = typeof window !== 'undefined' && /\bmultiplayer=debug\b/.test(window.location.search)
@@ -246,6 +257,49 @@ const COMMAND_ACK_TIMEOUT_MS = 15000
 const log = (...args: unknown[]) => {
   if (DEBUG) console.debug('[oasis-room]', ...args)
   else console.info('[oasis-room]', ...args)
+}
+
+// ─── the same room again after a drop ───────────────────────────────────────────────────────────────────────
+// A page remembers, per world and for this tab, the room it was in and that room's reconnection token. A rejoin tries
+// the token first (the room holds a dropped seat for 20 s), then that same room by id, then the normal join: friends in
+// one world stay in one room instead of the rejoiner landing in another one (codex1 / the Innkeeper, 28 Nov).
+const ROOM_MEMORY_PREFIX = 'oasis-room:'
+
+interface RememberedRoom { roomId: string; token?: string }
+
+export function rememberedRoom(worldId: string): RememberedRoom | null {
+  try {
+    const raw = typeof sessionStorage === 'undefined' ? null : sessionStorage.getItem(ROOM_MEMORY_PREFIX + worldId)
+    const parsed = raw ? JSON.parse(raw) : null
+    return parsed && typeof parsed.roomId === 'string' ? { roomId: parsed.roomId, ...(typeof parsed.token === 'string' ? { token: parsed.token } : {}) } : null
+  } catch {
+    return null
+  }
+}
+
+export function rememberRoom(worldId: string, room: { roomId: string; reconnectionToken?: string } | null): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return
+    if (!room) sessionStorage.removeItem(ROOM_MEMORY_PREFIX + worldId)
+    else sessionStorage.setItem(ROOM_MEMORY_PREFIX + worldId, JSON.stringify({ roomId: room.roomId, token: room.reconnectionToken }))
+  } catch { /* private mode: the normal join still works */ }
+}
+
+/** Token, then the same room by id, then any room of the world: the first that answers. */
+export async function joinSameRoomFirst<T>(steps: {
+  remembered: RememberedRoom | null
+  reconnect: (token: string) => Promise<T>
+  joinById: (roomId: string) => Promise<T>
+  joinOrCreate: () => Promise<T>
+}): Promise<T> {
+  const { remembered } = steps
+  if (remembered?.token) {
+    try { return await steps.reconnect(remembered.token) } catch { /* the hold ran out */ }
+  }
+  if (remembered?.roomId) {
+    try { return await steps.joinById(remembered.roomId) } catch { /* gone or full */ }
+  }
+  return steps.joinOrCreate()
 }
 
 export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Promise<MultiplayerRoomConnection> {
@@ -269,7 +323,7 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
   }
   try {
     joinClaim = await fetchRoomJoinClaim(args.worldId)
-    room = await client.joinOrCreate<RoomStateSchema>('world', {
+    const joinOptions = {
       worldId: args.worldId,
       playerId: args.playerId,
       userId: joinClaim?.userId || args.userId,
@@ -282,7 +336,16 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
       maxHp: typeof args.maxHp === 'number' ? args.maxHp : undefined,
       mana: typeof args.mana === 'number' ? args.mana : undefined,
       maxMana: typeof args.maxMana === 'number' ? args.maxMana : undefined,
+      // The revision this page loaded the world at: the room sends no second copy of it (join-snapshot.ts).
+      knownRevision: loadedWorldRevision(args.worldId),
+    }
+    room = await joinSameRoomFirst<Room<RoomStateSchema>>({
+      remembered: rememberedRoom(args.worldId),
+      reconnect: token => client.reconnect<RoomStateSchema>(token),
+      joinById: roomId => client.joinById<RoomStateSchema>(roomId, joinOptions),
+      joinOrCreate: () => client.joinOrCreate<RoomStateSchema>('world', joinOptions),
     })
+    rememberRoom(args.worldId, room)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.error('[oasis-room] joinOrCreate failed', message)
@@ -418,6 +481,12 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
     })
   }
 
+  room.onMessage('roomOverflow', (payload: unknown) => {
+    const info = payload as { fullRoomPlayers?: unknown; othersHere?: unknown }
+    if (typeof info?.fullRoomPlayers !== 'number' || typeof info.othersHere !== 'number') return
+    try { args.onRoomOverflow?.({ fullRoomPlayers: info.fullRoomPlayers, othersHere: info.othersHere }) } catch { /* the notice is a courtesy */ }
+  })
+
   room.onMessage('chat', (payload: unknown) => {
     const message = payload as MultiplayerRoomChatMessage
     if (!message || typeof message.text !== 'string' || message.worldId !== args.worldId) return
@@ -488,6 +557,7 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
 
   return {
     sessionId: room.sessionId,
+    roomId: room.roomId,
     userId: joinClaim?.userId || args.userId,
     canWrite: joinClaim ? joinClaim.canWrite === true : true,
     sendInput(input: MultiplayerRoomInput): void {

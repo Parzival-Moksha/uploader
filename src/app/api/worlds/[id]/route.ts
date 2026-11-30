@@ -64,11 +64,15 @@ export async function GET(request: Request, context: RouteContext) {
     const userId = internalActorId || await getOasisUserId(request)
 
     const { id } = await context.params
+    // Every reader gets the revision it loaded: the page passes it to the room when it joins, and the room then sends
+    // no second copy of the world (packages/oasis-room-server/src/join-snapshot.ts; Perf, 28 Nov). Read BEFORE the
+    // world: a save landing between the two reads then makes the number too low (costing a copy), never too high (which
+    // would make the room skip a change the page does not have). Sent only with a world this reader may read.
+    const revision = await latestWorldCommandRevision(id).catch(() => undefined)
     const world = await loadWorld(id, userId)
     if (!world) {
       return NextResponse.json({ error: 'World not found' }, { status: 404 })
     }
-    const revision = internalActorId ? await latestWorldCommandRevision(id) : undefined
     return NextResponse.json(world, {
       headers: {
         'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',

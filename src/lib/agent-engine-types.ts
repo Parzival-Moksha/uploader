@@ -92,7 +92,10 @@ export interface EngineRuntimeState {
   models?: { current?: string | null; list?: Array<{ id: string; name?: string }> } | null
   /** Codex's own permission modes. */
   modes?: Array<{ id: string; name?: string; default?: boolean }> | null
+  /** Hermes: each home and whether it can start (ready null: a local endpoint it cannot judge; fix: what to run). */
+  profiles?: EngineHermesProfileState[]
 }
+export interface EngineHermesProfileState { name: string; path: string; model?: string | null; provider?: string | null; ready: boolean | null; fix?: string | null }
 export type EngineRuntimeReport = Partial<Record<EngineRuntime, EngineRuntimeState>>
 
 export interface EngineAgentSnapshot {
@@ -220,9 +223,9 @@ export interface EngineVoiceClip { fileId: string; mime?: string; durationMs?: n
 export interface EngineSendPicture { data: string; mediaType: string; name?: string }
 /** A picture the owner sent, as the thread shows it (GET /file/<fileId>). */
 export interface EngineUserPicture { fileId: string; name?: string; mediaType?: string }
-export type EngineUserSentEvent = EngineEventEnvelope<'user.sent'> & { uuid: string; text: string; midTurn?: boolean; priority?: string; voice?: EngineVoiceClip; images?: EngineUserPicture[]; auto?: 'resume' | 'schedule'; scheduled?: string }
+export type EngineUserSentEvent = EngineEventEnvelope<'user.sent'> & { uuid: string; text: string; midTurn?: boolean; priority?: string; voice?: EngineVoiceClip; images?: EngineUserPicture[]; auto?: 'resume' | 'schedule'; scheduled?: string; origin?: string }
 export type EngineUserConsumedEvent = EngineEventEnvelope<'user.consumed'> & { uuid: string; folded?: boolean; waitedMs?: number }
-export type EngineUserEvent = EngineEventEnvelope<'user'> & { text: string; uuid?: string | null; replay?: boolean; scheduled?: string }
+export type EngineUserEvent = EngineEventEnvelope<'user'> & { text: string; uuid?: string | null; replay?: boolean; scheduled?: string; origin?: string }
 export type EngineTextDeltaEvent = EngineEventEnvelope<'text.delta'> & {
   messageId?: string | null
   index?: number
@@ -640,6 +643,9 @@ export interface EngineCommandMap {
   writeFile: { args: { fileId: string; text: string; expectedMtimeMs: number | null; force?: boolean }; result: { name: string; mtimeMs: number; size: number } }
   voiceMessage: { args: { agentId: string; audio: string; mime: string; durationMs?: number; priority?: 'now' | 'later'; transcriber?: 'elevenlabs' | 'local' }; result: { ok: boolean; data?: { transcript: string; fileId: string; uuid?: string }; error?: string } }
   keepVoiceTyping: { args: { agentId: string; audio: string; mime: string; text: string; durationMs?: number }; result: { file: string } }
+  /** What is kept of his voice (scribe.js voiceKeptStats): recordings, bytes and length per kind and in all. */
+  voiceKeptStats: { args: Record<string, never>; result: VoiceKeptStats }
+  openVoiceFolder: { args: Record<string, never>; result: { ok: boolean; dir?: string; error?: string } }
   /** This page can take eyes pictures (once per connection). */
   canSee: { args: { on: boolean }; result: { ok: boolean } }
   /** The answer to a view.request: the pictures, or none when this page has no view of that agent. */
@@ -678,3 +684,7 @@ export interface EngineCommandMap {
 }
 
 export type EngineCommandName = keyof EngineCommandMap
+
+/** Kept recordings of one kind (voice typing, voice messages), or all of them. */
+export interface VoiceKeptCount { count: number; bytes: number; ms: number }
+export interface VoiceKeptStats { dir: string; total: VoiceKeptCount; typing: VoiceKeptCount; messages: VoiceKeptCount }

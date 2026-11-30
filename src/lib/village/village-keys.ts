@@ -1,3 +1,4 @@
+import { matchesControl } from '@/lib/controls/keybindings'
 // ░▒▓ VILLAGE KEYS — what a key press means in the village (pure, so it can be tested) ▓▒░
 //
 // An agent has two views: its side panel (E) and its full screen (F). Which one is open, and what E, F and Esc do,
@@ -96,7 +97,7 @@ export function villageKeyAction(c: VillageKeyContext): VillageKeyAction | null 
     if (c.targetAgentId) return 'view'
     return 'no-target'
   }
-  if (c.code === 'KeyN' && !c.shift) return c.agentCount > 0 ? 'next' : null
+  if (matchesControl(c.code, 'next-agent') && !c.shift) return c.agentCount > 0 ? 'next' : null
   return null
 }
 

@@ -1,4 +1,4 @@
-import { Room, type Client } from '@colyseus/core'
+import { Room, ServerError, matchMaker, type AuthContext, type Client } from '@colyseus/core'
 import { ActiveBolt, PlayerState, WorldRoomState } from '../schema/RoomSchema.js'
 import {
   fallbackRoomAccess,
@@ -10,13 +10,37 @@ import {
   recordWorldCommand,
   recordWorldMutation,
   recordWorldRoomCreated,
-  rosterClearWorld,
+  rosterDropRoom,
   rosterRemove,
   rosterUpsert,
 } from '../world-roster.js'
 import { applyRoomWorldCommand } from '../world-reducer.js'
+import { joinerNeedsSnapshot } from '../join-snapshot.js'
+import { HeldSeats } from '../held-seats.js'
+import { freeRoomNumber, takeRoomNumber } from '../room-numbers.js'
+import { COPY_FULL, COPY_FULL_CODE, claimCopyRoom, copyNumberOf, readCommonsCopies, releaseCopyRoom } from '../commons-copies.js'
+import { RoomMinuteStats, minuteStartOf, statsWorldName, writeRoomMinute } from '../room-stats.js'
+import { seatReservationSeconds } from '../seat-reservation.js'
+import { PendingSeats, TOO_MANY_PENDING, TOO_MANY_PENDING_CODE, matchmakeAddress } from '../pending-seats.js'
+
+const COMMONS_COPIES = readCommonsCopies()
+const SEAT_RESERVATION_S = seatReservationSeconds(process.env.OASIS_ROOM_SEAT_RESERVATION_S)
+/** Matchmade seats not yet taken, per visitor and address (pending-seats.ts). */
+const PENDING_SEATS = new PendingSeats(SEAT_RESERVATION_S * 1000)
+
+/** Who is matchmaking: the signed claim's user on the hosted Oasis (no valid claim: refused before any seat is held). */
+function matchmakingVisitor(options: JoinOptions): string {
+  const worldId = sanitizeWorldId(options?.worldId)
+  if (shouldRequireRoomJoinClaim()) return verifyRoomJoinClaim(options?.joinClaim, worldId).userId
+  if (options?.joinClaim) {
+    try { return verifyRoomJoinClaim(options.joinClaim, worldId).userId } catch { /* the room ignores it too */ }
+  }
+  return fallbackRoomAccess({ userId: options?.userId }).userId
+}
 
 interface JoinOptions {
+  /** Set by onAuth only (whatever a client sends is overwritten): the matchmake's pending entry (pending-seats.ts). */
+  pendingSeat?: string
   worldId?: string
   playerId?: string
   userId?: string
@@ -32,6 +56,8 @@ interface JoinOptions {
   maxHp?: number
   mana?: number
   maxMana?: number
+  /** The world revision the page loaded over HTTP (join-snapshot.ts): equal or newer, it needs no snapshot. */
+  knownRevision?: number
 }
 
 interface CastMessage {
@@ -93,7 +119,25 @@ interface ChatMessage {
 const DEFAULT_MAX_PLAYERS_PER_WORLD = 64
 const MAX_CONFIGURABLE_PLAYERS_PER_WORLD = 256
 const SIM_HZ = 30
-const PATCH_HZ = 30
+/** A dropped connection's seat and avatar are held this long for its page to come back to the same room. */
+const RECONNECT_SECONDS = 20
+// Patches to the room's people (Hacker's 100-visitor run on the deployed Oasis, 28 Nov: about 2,600 messages per
+// visitor a minute with everyone standing still, the box's 4 cores saturated). 15 a second is plenty under the
+// page's 120 ms render delay; OASIS_ROOM_PATCH_HZ changes it (5 to 30).
+const PATCH_HZ = clampPatchHz(process.env.OASIS_ROOM_PATCH_HZ)
+
+/** One visitor alone: their own server-made changes (respawn, stand-up) still arrive within a second. */
+const LONE_PATCH_MS = 1000
+
+function clampPatchHz(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 5 && n <= 30 ? Math.round(n) : 15
+}
+
+/** Did a moved value really change? Positions and turns within a hair count as the same. */
+function differs(a: number, b: number, epsilon: number): boolean {
+  return Math.abs(a - b) > epsilon
+}
 // Mutation passthrough is unauthenticated by design (no auth yet) — bound
 // the abuse surface explicitly. A malicious WS client could otherwise flood
 // every peer with megabyte-sized payloads.
@@ -582,6 +626,8 @@ export class WorldRoom extends Room<WorldRoomState> {
   /** Tracks which (boltId, victimSessionId) pairs have already been
    *  consumed so a hostile client can't repeatedly report the same hit. */
   private readonly consumedHits = new Set<string>()
+  /** What each joiner said it loaded (sendWorldSnapshot). */
+  private readonly knownRevisions = new Map<string, unknown>()
 
   private resolveJoinAccess(options: JoinOptions, expectedWorldId = this.state.worldId): RoomAccess {
     if (shouldRequireRoomJoinClaim()) {
@@ -654,6 +700,16 @@ export class WorldRoom extends Room<WorldRoomState> {
     // as saved now, not the copy this room loaded when it started, so changes made beside the room (an agent's MCP
     // tools write the world directly) are not hidden from people who join or reload later. Only when the room has
     // nothing unsaved of its own; otherwise the checkpoint's conflict rebase brings those changes in.
+    // The page already has this world (it loaded it over HTTP at this revision or newer, and the room holds nothing
+    // unsaved): no snapshot and no fresh read for it (join-snapshot.ts; Perf, 28 Nov).
+    if (reason === 'join' && !joinerNeedsSnapshot({
+      knownRevision: this.knownRevisions.get(client.sessionId),
+      roomRevision: this.worldRevision,
+      unsavedEvents: this.checkpointDirtyEvents.length,
+      savingNow: Boolean(this.checkpointInFlightPromise),
+    })) {
+      return
+    }
     if (
       reason === 'join'
       && process.env.OASIS_ROOM_FRESH_JOIN_SNAPSHOT === '1'
@@ -944,6 +1000,14 @@ export class WorldRoom extends Room<WorldRoomState> {
     if (!worldId) {
       throw new Error('worldId is required to create a WorldRoom')
     }
+    // A commons copy holds one room (commons-copies.ts): its room is full, so this join goes to another copy.
+    if (!claimCopyRoom(worldId, COMMONS_COPIES)) {
+      PENDING_SEATS.release(options.pendingSeat)
+      throw new ServerError(COPY_FULL_CODE, COPY_FULL)
+    }
+    this.copyClaimed = worldId
+    // Slow phones on hall Wi-Fi reach the room after Colyseus's 15 s (seat-reservation.ts).
+    this.setSeatReservationTime(SEAT_RESERVATION_S)
 
     const state = new WorldRoomState()
     state.worldId = worldId
@@ -956,10 +1020,16 @@ export class WorldRoom extends Room<WorldRoomState> {
     state.pvpEnabled = PARTY_COMBAT || firstJoinAccess.pvpEnabled
     this.setState(state)
 
-    this.setPatchRate(1000 / PATCH_HZ)
+    // A slow patch while one person is alone here (refreshPatchRate on join and leave): nobody else to tell, but the
+    // server's own changes to them (a respawn, standing up) must still reach their screen (Merge Goat, 28 Nov).
+    this.setPatchRate(LONE_PATCH_MS)
     this.setSimulationInterval(deltaMs => this.simulate(deltaMs), 1000 / SIM_HZ)
+    // One counts-only line per room-minute (room-stats.ts; Anorak 29 Nov, demo-first-minute).
+    this.clock.setInterval(() => this.flushMinuteStats(false), 5_000)
 
-    this.setMetadata({ worldId, maxClients: this.maxClients }).catch(() => {})
+    this.roomNumber = takeRoomNumber(worldId)
+    this.state.roomNumber = this.roomNumber
+    this.setMetadata({ worldId, maxClients: this.maxClients, roomNumber: this.roomNumber }).catch(() => {})
     recordWorldRoomCreated(worldId, this.maxClients)
     void this.ensureWorldSnapshot(firstJoinAccess.userId, 'refresh')
     console.log(`[room ${this.roomId}] created worldId=${worldId} maxClients=${this.maxClients}`)
@@ -967,13 +1037,24 @@ export class WorldRoom extends Room<WorldRoomState> {
     this.onMessage('input', (client, payload: InputMessage) => {
       const player = this.state.players.get(client.sessionId)
       if (!player) return
-      if (payload.x !== undefined) player.x = clampPos(payload.x, player.x)
-      if (payload.y !== undefined) player.y = clampPos(payload.y, player.y)
-      if (payload.z !== undefined) player.z = clampPos(payload.z, player.z)
-      if (payload.yaw !== undefined) player.yaw = clampYaw(payload.yaw, player.yaw)
-      if (payload.vx !== undefined) player.vx = clampVel(payload.vx, player.vx)
-      if (payload.vz !== undefined) player.vz = clampVel(payload.vz, player.vz)
-      if (payload.animState !== undefined) player.animState = sanitizeText(payload.animState, player.animState, 24)
+      // Only what really changed is written: an unchanged field sends nothing, and a heartbeat from someone standing
+      // still (the page sends one every 2 s) changes nothing at all, so it costs the room no patch.
+      let changed = false
+      const set = (key: 'x' | 'y' | 'z' | 'yaw' | 'vx' | 'vz', next: number, epsilon: number) => {
+        if (differs(player[key], next, epsilon)) { player[key] = next; changed = true }
+      }
+      if (payload.x !== undefined) set('x', clampPos(payload.x, player.x), 0.001)
+      if (payload.y !== undefined) set('y', clampPos(payload.y, player.y), 0.001)
+      if (payload.z !== undefined) set('z', clampPos(payload.z, player.z), 0.001)
+      if (payload.yaw !== undefined) set('yaw', clampYaw(payload.yaw, player.yaw), 0.001)
+      if (payload.vx !== undefined) set('vx', clampVel(payload.vx, player.vx), 0.01)
+      if (payload.vz !== undefined) set('vz', clampVel(payload.vz, player.vz), 0.01)
+      this.minuteStats.at(client.sessionId, player)
+      if (payload.animState !== undefined) {
+        const anim = sanitizeText(payload.animState, player.animState, 24)
+        if (anim !== player.animState) { player.animState = anim; changed = true }
+      }
+      if (!changed) return
       player.updatedAt = Date.now()
       rosterUpsert(this.state.worldId, client.sessionId, {
         playerId: player.playerId,
@@ -1136,6 +1217,7 @@ export class WorldRoom extends Room<WorldRoomState> {
 
       player.mana = Math.max(0, player.mana - cost)
       this.state.bolts.push(bolt)
+      this.minuteStats.cast(spell)
       this.broadcast('cast', {
         id: bolt.id,
         casterSessionId: bolt.casterSessionId,
@@ -1220,6 +1302,7 @@ export class WorldRoom extends Room<WorldRoomState> {
       if (!this.consumeShotToken(client.sessionId, Date.now())) return
       const distance = Math.hypot(victim.x - shooter.x, victim.y - shooter.y, victim.z - shooter.z)
       if (distance > SHOT_MAX_DISTANCE_M) return
+      this.minuteStats.cast('machine-gun')
       this.applyPlayerHit(client, victimSessionId, victim, SHOT_DAMAGE, 'machine-gun', payload)
     })
 
@@ -1254,6 +1337,7 @@ export class WorldRoom extends Room<WorldRoomState> {
       if (!this.consumeMutationToken(client.sessionId, Date.now())) return
 
       recordWorldMutation(this.state.worldId)
+      this.minuteStats.change(env.kind)
       this.broadcast('mutation', payload, { except: client })
     })
 
@@ -1372,6 +1456,7 @@ export class WorldRoom extends Room<WorldRoomState> {
           return
         }
         recordWorldCommand(this.state.worldId, true, canonicalCommand.createdAt)
+        this.minuteStats.change(String(canonicalCommand.kind))
         if (!this.commandEvents.has(commandId)) this.rememberCommandEvent(commandId, event)
         this.broadcast('worldEvent', event)
       } catch (error) {
@@ -1380,7 +1465,25 @@ export class WorldRoom extends Room<WorldRoomState> {
     })
   }
 
+  /** Every matchmake (join or create, never a reconnect): a visitor or address holding too many untaken seats waits. */
+  static override async onAuth(_token: string, options: JoinOptions, context: AuthContext): Promise<{ pendingSeat: string }> {
+    let visitor: string
+    try {
+      visitor = matchmakingVisitor(options)
+    } catch (error) {
+      throw new ServerError(4001, error instanceof Error ? error.message : 'Join claim refused.')
+    }
+    const address = matchmakeAddress(context?.headers?.['x-forwarded-for'] ?? context?.ip)
+    const pendingSeat = PENDING_SEATS.take(visitor, address)
+    if (!pendingSeat) throw new ServerError(TOO_MANY_PENDING_CODE, TOO_MANY_PENDING)
+    // onCreate sees the options (a refused create ends the entry); the seat's auth carries it to onJoin.
+    if (options && typeof options === 'object') options.pendingSeat = pendingSeat
+    return { pendingSeat }
+  }
+
   override onJoin(client: Client, options: JoinOptions): void {
+    PENDING_SEATS.release((client.auth as { pendingSeat?: unknown } | undefined)?.pendingSeat)
+    this.knownRevisions.set(client.sessionId, options?.knownRevision)
     let access: RoomAccess
     try {
       access = this.resolveJoinAccess(options)
@@ -1392,6 +1495,8 @@ export class WorldRoom extends Room<WorldRoomState> {
     this.playerAccess.set(client.sessionId, access)
     const player = new PlayerState()
     player.userId = access.userId
+    // The same person joining afresh (not through the held seat): their held seat goes, its avatar with it.
+    if (access.userId) this.heldSeats.release(access.userId)
     player.playerId = sanitizePlayerId(options.playerId, client.sessionId)
     player.displayName = sanitizeText(options.displayName, `Player ${player.playerId.slice(0, 4)}`)
     player.avatarUrl = siteAddress(typeof options.avatarUrl === 'string' ? options.avatarUrl : '')
@@ -1407,6 +1512,8 @@ export class WorldRoom extends Room<WorldRoomState> {
     player.alive = true
     player.respawnAt = 0
     this.state.players.set(client.sessionId, player)
+    this.minuteStats.seen(client.sessionId, player)
+    this.minuteStats.players(this.state.players.size)
     rosterUpsert(this.state.worldId, client.sessionId, {
       playerId: player.playerId,
       userId: player.userId,
@@ -1421,10 +1528,29 @@ export class WorldRoom extends Room<WorldRoomState> {
       updatedAt: player.updatedAt,
     })
     this.sendWorldSnapshot(client, access.userId, 'join')
+    this.refreshPatchRate()
+    void this.tellIfOverflow(client)
     console.log(`[room ${this.roomId}] join ${client.sessionId} (${player.displayName}) total=${this.state.players.size}`)
   }
 
-  override onLeave(client: Client): void {
+  override async onLeave(client: Client, consented?: boolean): Promise<void> {
+    // A connection that drops (not a goodbye): the seat and the avatar are held for a moment, and the page rejoins this
+    // same room with its reconnection token, so friends in one world stay together (codex1 / the Innkeeper, 28 Nov: a
+    // rejoin after the room filled landed in another room, and a friend vanished).
+    if (!consented) {
+      // One held seat per person (Merge Goat, 28 Nov: joining and dropping again and again could fill a room with frozen
+      // ghosts): a newer drop by the same user releases their older held seat.
+      const userId = this.state.players.get(client.sessionId)?.userId || ''
+      const hold = this.allowReconnection(client, RECONNECT_SECONDS)
+      if (userId) this.heldSeats.hold(userId, client.sessionId, () => hold.reject(new Error('released')))
+      try {
+        await hold
+        console.log(`[room ${this.roomId}] back ${client.sessionId}`)
+        return
+      } catch { /* not back in time, or released: leave below */ } finally {
+        if (userId) this.heldSeats.done(userId, client.sessionId)
+      }
+    }
     // try/finally guards against a roster leak if state.players.delete or
     // mutationBuckets.delete were to throw mid-cleanup — the roster must
     // drop the session regardless so /world-players doesn't keep reporting
@@ -1434,6 +1560,7 @@ export class WorldRoom extends Room<WorldRoomState> {
       this.playerAccess.delete(client.sessionId)
       this.mutationBuckets.delete(client.sessionId)
       this.castBuckets.delete(client.sessionId)
+      this.knownRevisions.delete(client.sessionId)
       this.shotBuckets.delete(client.sessionId)
       // Drop any bolts the leaving player owned — they can't be referenced
       // for hit reports anymore and would otherwise leak until TTL.
@@ -1444,17 +1571,67 @@ export class WorldRoom extends Room<WorldRoomState> {
       }
     } finally {
       rosterRemove(this.state.worldId, client.sessionId)
+      this.refreshPatchRate()
       console.log(`[room ${this.roomId}] leave ${client.sessionId} total=${this.state.players.size}`)
     }
   }
 
+  /** A joiner who lands here while another room of this world is full is told so, plainly (the Innkeeper, 28 Nov:
+   *  "This world is full (40 here). You're in a second room with N others."). */
+  private async tellIfOverflow(client: Client): Promise<void> {
+    try {
+      const rooms = await matchMaker.query({ name: 'world' })
+      const full = rooms.find(listing => listing.roomId !== this.roomId
+        && (listing.metadata as { worldId?: string } | undefined)?.worldId === this.state.worldId
+        && listing.clients >= listing.maxClients)
+      if (!full) return
+      client.send('roomOverflow', { fullRoomPlayers: full.clients, othersHere: Math.max(0, this.clients.length - 1) })
+    } catch { /* the notice is a courtesy */ }
+  }
+
+  /** A held (dropped) seat per user (held-seats.ts). */
+  private readonly heldSeats = new HeldSeats()
+
+  private roomNumber = 0
+  /** This minute's counts (room-stats.ts) and the minute they belong to. */
+  private readonly minuteStats = new RoomMinuteStats()
+  private statsMinute = minuteStartOf(Date.now())
+
+  /** At a new minute (or when the room closes), the last minute's counts become one line. */
+  private flushMinuteStats(closing: boolean): void {
+    const now = minuteStartOf(Date.now())
+    if (!closing && now.getTime() === this.statsMinute.getTime()) return
+    const present: Array<{ sessionId: string; x: number; z: number }> = []
+    this.state?.players?.forEach((player, sessionId) => present.push({ sessionId, x: player.x, z: player.z }))
+    const line = this.minuteStats.flush(this.statsMinute, statsWorldName(copyNumberOf(this.state?.worldId || '', COMMONS_COPIES)), this.roomNumber, present)
+    this.statsMinute = now
+    if (line) writeRoomMinute(line)
+  }
+  /** The commons copy whose one room this is ('' when not a copy or not claimed). */
+  private copyClaimed = ''
+  private simTicks = 0
+  private patching = false
+
+  /** Full rate while two or more people share the room, once a second for one alone; an empty patch sends nothing. */
+  private refreshPatchRate(): void {
+    const shared = this.clients.length > 1
+    if (shared === this.patching) return
+    this.patching = shared
+    this.setPatchRate(shared ? 1000 / PATCH_HZ : LONE_PATCH_MS)
+  }
+
   override async onDispose(): Promise<void> {
+    if (this.copyClaimed) releaseCopyRoom(this.copyClaimed)
+    this.flushMinuteStats(true)
+    freeRoomNumber(this.state.worldId, this.roomNumber)
     await this.flushCheckpoint('dispose')
-    rosterClearWorld(this.state.worldId)
+    rosterDropRoom(this.state.worldId, this.state.players.keys())
   }
 
   private simulate(_deltaMs: number): void {
-    this.state.tick += 1
+    // A private count: the synced state.tick changed 30 times a second, so every visitor got a patch every tick even
+    // when nobody moved (28 Nov). Nothing on the page reads it.
+    this.simTicks += 1
 
     // ─═̷─ Retire expired bolts (and their consumedHits entries) ─═̷─
     const now = Date.now()

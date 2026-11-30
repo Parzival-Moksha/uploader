@@ -80,6 +80,18 @@ export const KIT_CSS = `
 .kit-dialog[data-danger="1"] { animation: kitPop 260ms cubic-bezier(0.2, 1.3, 0.4, 1) both, kitDangerPulse 2.4s ease-in-out 300ms infinite; }
 @keyframes kitDangerPulse { 0%, 100% { filter: drop-shadow(0 0 0 rgba(255,70,70,0)); } 50% { filter: drop-shadow(0 0 18px rgba(255,70,70,0.45)); } }
 @media (prefers-reduced-motion: reduce) { .kit-dialog, .kit-dialog-backdrop { animation: none !important; } }
+/* Phones (P0, 28 Nov, people at the event stuck in panels): a panel's header wraps instead of pushing its ✕ off the
+   screen (the Character menu's tabs pushed it 12 px past a 390 px screen's edge), and the ✕ is 44 px for a finger. */
+@media (max-width: 700px) {
+  .kit-panel-head { flex-wrap: wrap; }
+  .kit-panel-head > .kit-close { margin-left: auto; min-width: 44px; min-height: 44px; order: 2; }
+  /* The title and the ✕ share the top row; whatever else the header holds (tabs, look controls) takes a full row under
+     them, so the ✕ never ends up alone on a line below the tabs. */
+  .kit-panel-head > .kit-panel-title { order: 1; flex: 1 1 0; }
+  .kit-panel-head > :not(.kit-panel-title):not(.kit-close):not(span) { order: 3; flex: 1 1 100%; min-width: 0 !important; }
+  .kit-panel-head > span:has(> .kit-close) { order: 2; margin-left: auto; }
+  .kit-panel-head > span:has(> .kit-close) > .kit-close { min-width: 44px; min-height: 44px; }
+}
 
 /* ── GLASS: see-through, blur, a colour (Settings: the look controls) ───── */
 .kit-panel[data-kit-style="glass"], .kit-dialog[data-kit-style="glass"] { background: var(--kit-glass-bg, rgba(31,33,37,0.25)); -webkit-backdrop-filter: var(--kit-glass-blur, blur(5px)); backdrop-filter: var(--kit-glass-blur, blur(5px)); border: 1px solid rgba(255,255,255,0.16); border-radius: 12px; box-shadow: 0 18px 50px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.12); font-family: inherit; }
@@ -258,6 +270,22 @@ export const KIT_CSS = `
 .kit-toggle.kit-toggle[data-toggle="plate"] .kit-toggle-knob::after { content: '✓'; font-size: 20px; font-weight: 900; line-height: 1; color: #f5c96a; text-shadow: 0 1px 0 #6b4a12, 0 0 8px rgba(245,201,106,0.8); transform: scale(0.2); opacity: 0; transition: transform 200ms cubic-bezier(0.3, 1.8, 0.5, 1), opacity 120ms; }
 .kit-toggle.kit-toggle[data-toggle="plate"][data-on="1"] .kit-toggle-knob::after { transform: scale(1); opacity: 1; }
 .kit-toggle[data-toggle]:hover .kit-toggle-track { filter: brightness(1.15); }
+
+/* ── Credits and prices (the deployed demo): a gold coin and a number ── */
+.kit-coin { flex: none; display: inline-block; width: 1em; height: 1em; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff3c4 0%, #f5c96a 38%, #b07a22 78%, #7a4f12 100%); box-shadow: inset 0 0 0 0.09em rgba(122,79,18,0.8), 0 0.05em 0.15em rgba(0,0,0,0.5); }
+.kit-credits { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 13px; font-weight: 800; line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kit-credits .kit-coin { font-size: 15px; }
+.kit-credits-label { font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.7; }
+.kit-price { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 99px; font-size: 10.5px; font-weight: 800; line-height: 1.4; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.kit-price .kit-coin { font-size: 10px; }
+[data-kit-style="glass"].kit-credits, [data-kit-style="glass"].kit-price { background: rgba(0,0,0,0.5); border: 1px solid rgba(255,255,255,0.22); color: #fff; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+[data-kit-style="glass"].kit-credits { border-radius: 99px; }
+[data-kit-style="forged"].kit-credits, [data-kit-style="forged"].kit-price { background: linear-gradient(180deg, #2b2a2e 0%, #17161a 55%, #0e0d10 100%); border: 1px solid #c9a256; color: #f5d68a; box-shadow: inset 0 1px 0 rgba(255,236,190,0.14), 0 1px 3px rgba(0,0,0,0.6); text-shadow: 0 1px 0 rgba(0,0,0,0.8); }
+[data-kit-style="forged"].kit-credits { border-radius: 4px; font-family: var(--font-cinzel), Georgia, serif; }
+[data-kit-style="parchment"].kit-credits, [data-kit-style="parchment"].kit-price { background: linear-gradient(180deg, #f2e1b8 0%, #d6bb82 100%); border: 1px solid #6e4a22; color: #3f270c; }
+[data-kit-style="parchment"].kit-credits { border-radius: 3px; font-family: var(--font-cinzel), Georgia, serif; }
+[data-kit-style="rune"].kit-credits, [data-kit-style="rune"].kit-price { background: #1b130b; border: 1px solid #b89358; color: #f0d199; box-shadow: inset 0 0 0 1px rgba(214,178,116,0.18); }
+[data-kit-style="rune"].kit-credits { border-radius: 4px; font-family: var(--font-cinzel), Georgia, serif; font-variant: small-caps; }
 
 /* ── Compact panels: the spell windows (SpellTabFrame), half the frame and half the padding (the owner, 27 Nov:
    "way too wide margin... 2x less margin, because we are losing all of space"). The forged frame art and the

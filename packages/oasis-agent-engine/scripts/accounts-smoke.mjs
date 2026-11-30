@@ -82,7 +82,8 @@ try {
 
   // ---- 1
   const e1 = await send(x.id, 'hello');
-  check('auto: the agent runs on the account the file prefers', /^ok from a: hello/.test(e1?.result || ''), JSON.stringify(e1?.result));
+  // The engine's origin line comes first (origin.js): this script's socket is not a browser, so "an unverified sender".
+  check('auto: the agent runs on the account the file prefers', /^ok from a: (\[Oasis from: [^\]]*\]\n)?hello/.test(e1?.result || ''), JSON.stringify(e1?.result));
   const v1 = await c.cmd('listAccounts');
   const a1 = v1.accounts.find((a) => a.id === 'a');
   check('utilization is learnt per account', a1?.windows?.seven_day?.utilization === 0.42, JSON.stringify(a1?.windows));

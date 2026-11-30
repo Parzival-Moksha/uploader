@@ -121,6 +121,19 @@ export function rosterClearWorld(worldId: string): void {
   metricsByWorld.delete(worldId)
 }
 
+/** One room of a world closes: only its own players leave the world's roster (a world can have several rooms;
+ *  Merge Goat / codex1, 28 Nov: clearing the whole world undercounted /health after any one of them closed). The
+ *  world's metrics go only when nobody of that world is left. */
+export function rosterDropRoom(worldId: string, sessionIds: Iterable<string>): void {
+  for (const sessionId of sessionIds) rosterRemove(worldId, sessionId)
+  if (!worlds.has(worldId)) metricsByWorld.delete(worldId)
+}
+
+/** Is this session connected to this world right now (in any of its rooms)? */
+export function rosterHasSession(worldId: string, sessionId: string): boolean {
+  return Boolean(worldId && sessionId && worlds.get(worldId)?.has(sessionId))
+}
+
 export function getWorldPlayers(worldId: string): WorldRosterEntry[] {
   const room = worlds.get(worldId)
   if (!room) return []

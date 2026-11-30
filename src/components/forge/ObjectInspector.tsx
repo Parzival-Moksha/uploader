@@ -21,6 +21,7 @@ import type { MovementPreset, ObjectBehavior, AnimationConfig, ModelStats, VRMEx
 import { formatNumber, formatBytes } from './ModelPreview'
 import { ANIMATION_LIBRARY, ANIM_CATEGORIES, LIB_PREFIX, loadAnimationClip, type AnimCategory } from '../../lib/forge/animation-library'
 import { FRAME_STYLES, getAudioElement } from './WorldObjects'
+import { resolveFrameId } from '@/lib/frames/frame-registry.js'
 import { useUILayer } from '@/lib/input-manager'
 import { PORTAL_GATE_VARIANT_DEFS, WELCOME_HUB_WORLD_ID, resolvePortalGateAction, type PortalAction, type PortalGate, type PortalGateVariant } from '../../lib/portal-gates'
 import { clampText3DInput } from '../../lib/forge/text-3d-object'
@@ -1605,7 +1606,8 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                   </button>
                   {/* 8 frame styles */}
                   {FRAME_STYLES.map(frame => {
-                    const isActive = currentFrame === frame.id
+                    // A picture saved with a retired frame shows the frame it is drawn with (frame-registry.js maps it).
+                    const isActive = resolveFrameId(currentFrame) === frame.id
                     return (
                       <button
                         key={frame.id}
@@ -2292,7 +2294,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                   </button>
                   {/* 8 frame styles */}
                   {FRAME_STYLES.map(frame => {
-                    const isActive = agentWin.frameStyle === frame.id
+                    const isActive = resolveFrameId(agentWin.frameStyle) === frame.id
                     return (
                       <button
                         key={frame.id}

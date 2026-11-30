@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
-import type { EngineAgentSnapshot, EngineSessionMeta, SpawnAgentArgs } from '../../lib/agent-engine-types'
+import type { EngineAgentSnapshot, EngineHermesProfileState, EngineSessionMeta, SpawnAgentArgs } from '../../lib/agent-engine-types'
 import { filterSessions, pickSuggestions } from '../../lib/village/village-sessions'
 import { useVillageSettings } from '../../lib/village/village-settings-client'
 import { accountChoices, shownAccounts } from '../../lib/village/village-accounts'
@@ -23,7 +23,7 @@ import { takeSummonRequest, type SummonKind } from './summon-request'
 import { afterSummon } from './summon-arrival'
 import { START_PACKAGED } from '../../lib/connection-watch'
 import { SummonAvatarPicker, randomSummonAvatar } from './SummonAvatarPicker'
-import { CODEX_BODY, kindStates, useEngineRuntimes, type KindState, type SummonRuntime } from './summon-runtimes'
+import { CODEX_BODY, hermesProfileLabel, hermesProfileState, kindStates, pickHermesProfile, useEngineRuntimes, type KindState, type SummonRuntime } from './summon-runtimes'
 import { ACP_MODE_LABEL, CODEX_MODES } from './agent-mode'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 import { cwdLabel, formatAgo, formatBytes } from './village-status'
@@ -205,7 +205,7 @@ const KINDS: Array<{ id: SummonKind; name: string; icon: string; picture: string
   { id: 'hermes', name: 'Hermes', icon: '☿', picture: `${TILE}/summon-hermes.gpt2.webp` },
   { id: 'phone', name: 'Phone call', icon: '☏', picture: `${TILE}/summon-djinn.gpt2.webp` },
 ]
-const PHONE: KindState = { ready: false, line: 'Live voice: not in the engine yet', missing: '', hint: '', models: [], modes: [], defaultMode: '' }
+const PHONE: KindState = { ready: false, line: 'Live voice: not in the engine yet', missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] }
 
 function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<SummonRuntime, KindState>; onPick: (kind: SummonKind) => void }) {
   return (
@@ -409,8 +409,10 @@ function NewClaude({ folder, folderNote, onBrowse, choices, setChoices, models, 
   )
 }
 
-function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, choices, setChoices, onDone, onError, extras }: {
+function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states, choices, setChoices, onDone, onError, extras }: {
   extras?: ReactNode
+  /** Which homes can start (engine runtimes.hermes.profiles); [] until known. */
+  states: EngineHermesProfileState[]
   folder: { path: string; create: boolean }
   folderNote: string
   onBrowse: () => void
@@ -428,7 +430,11 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, choices
   const ssh = form.where === 'ssh'
   // A profile is only ever a real Hermes home from the list (engine refuses anything else since 8bc9518).
   const known = (profiles || []).some(profile => profile.path === form.profile)
-  const profile = known ? form.profile : ''
+  // Until the person picks one: the saved home unless it cannot start, else the first that can (summon-runtimes.ts).
+  const [picked, setPicked] = useState(false)
+  const others = (profiles || []).filter(p => p.name !== 'main' && p.path !== hermesHome)
+  const options = ['', ...others.map(p => p.path)]
+  const profile = picked ? (known ? form.profile : '') : pickHermesProfile(known ? form.profile : '', options, hermesHome, states)
   const ready = ssh ? Boolean(form.host.trim()) : Boolean(folder.path.trim())
   const submit = (createCwd = folder.create) => {
     if (!ready) return
@@ -464,14 +470,15 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, choices
             value={ssh ? '__ssh' : profile}
             onChange={event => {
               const value = event.target.value
+              setPicked(true)
               if (value === '__ssh') set({ where: 'ssh' })
               else set({ where: 'here', profile: value })
             }}
             onKeyDown={stopKeys}
             title="A Hermes profile: its model, its SOUL.md and its memory. Only real Hermes homes on this machine are listed."
           >
-            <option value="">{profiles === null ? 'Hermes (its own home)' : `main${(profiles.find(p => p.name === 'main')?.model) ? ` · ${profiles.find(p => p.name === 'main')?.model}` : ''}`}</option>
-            {(profiles || []).filter(p => p.name !== 'main' && p.path !== hermesHome).map(p => <option key={p.path} value={p.path}>{p.name}{p.model ? ` · ${p.model}` : ''}</option>)}
+            <option value="">{profiles === null ? 'Hermes (its own home)' : hermesProfileLabel('main', profiles.find(p => p.name === 'main')?.model, hermesProfileState('', hermesHome, states))}</option>
+            {others.map(p => <option key={p.path} value={p.path}>{hermesProfileLabel(p.name, p.model, hermesProfileState(p.path, hermesHome, states))}</option>)}
             <option value="__ssh">On another machine (ssh)…</option>
           </KitSelectField>
         <ModeSelect value={choices.permissionMode} modes={HERMES_MODES} onChange={permissionMode => setChoices({ permissionMode })} />
@@ -920,6 +927,7 @@ export function SessionPicker() {
                       onBrowse={() => setBrowsing(true)}
                       profiles={summonDefaults ? summonDefaults.hermes.profiles : null}
                       hermesHome={summonDefaults?.hermes.home || ''}
+                      states={states.hermes.profiles}
                       choices={choices}
                       setChoices={setChoices}
                       onDone={onDone}

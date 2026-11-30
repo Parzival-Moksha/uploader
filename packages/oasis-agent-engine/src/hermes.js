@@ -23,6 +23,7 @@
 // (a raw argv array) for anything else; else OASIS_HERMES_BIN; else the Windows installer's venv; else `hermes`.
 // `hermesHome` sets HERMES_HOME here (a profile folder or a sandbox); `remote.home` does it on the other machine.
 import { randomUUID } from 'node:crypto';
+import { newSecret } from './origin.js';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,6 +40,7 @@ import { startWorldGateServer } from './worldproxy.js';
 import { registerAttachment } from './files.js';
 import { requiredToken } from './token.js';
 import { CODEX_ACP_MAIN, seenModels, setupRuntime } from './runtimes.js';
+import { acpTool } from './acp-tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VOICE_SCRIPT = path.resolve(HERE, '..', 'scripts', 'voice.mjs').replace(/\\/g, '/');
@@ -288,6 +290,8 @@ export class HermesAgent {
     this.msg = null; // the assistant message being streamed {id, text}
     this.lastText = '';
     this.tools = new Map(); // toolCallId -> name, for tool.end
+    this.toolOut = new Map(); // toolCallId -> terminal output so far (Codex streams it beside the tool call)
+    this.subagents = new Map(); // a Codex subagent's thread id -> the helper it shows as (acp-tools.js)
     this.agentVersion = null;
   }
 
@@ -310,6 +314,7 @@ export class HermesAgent {
       wakesToday: this.hub.wakesToday ? this.hub.wakesToday(this) : 0,
       scheduledRun: this.scheduledRun && !this.scheduledMixed,
       hermesVersion: this.agentVersion,
+      runningSubagents: [...this.subagents.values()],
       ...(this.remote ? { remote: { host: this.remote.host }, reconnecting: !!this.reconnect.timer } : {}),
     };
   }
@@ -355,7 +360,8 @@ export class HermesAgent {
       return;
     }
     const [exe, ...args] = hermesCommand(this);
-    const env = { ...process.env, PYTHONIOENCODING: 'utf-8', OASIS_AGENT_ID: this.id, ...(this.hub.url ? { OASIS_ENGINE_URL: this.hub.url } : {}) };
+    this.secret = newSecret(); // origin.js: who writes, for the engine
+    const env = { ...process.env, PYTHONIOENCODING: 'utf-8', OASIS_AGENT_ID: this.id, OASIS_AGENT_SECRET: this.secret, ...(this.hub.url ? { OASIS_ENGINE_URL: this.hub.url } : {}) };
     for (const key of Object.keys(env)) if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_')) delete env[key];
     // A Hermes here only ever runs in a real Hermes home: one with a config.yaml (the profile folder given, else
     // HERMES_HOME, else the installer's home). A folder that is not one (2026-11-19: a working folder typed into
@@ -551,6 +557,7 @@ export class HermesAgent {
     // the process ending keeps turnOpenAt, so the next engine start tells the agent to carry on (resume.js).
     for (const [, c] of this.calls) { clearTimeout(c.timer); c.reject(new Error('process exited')); }
     this.calls.clear();
+    this.endSubagents();
     for (const [id, p] of this.permissions) { clearTimeout(p.timer); this.emit('permission.resolved', { requestId: id, behavior: 'cancelled' }); }
     this.permissions.clear();
     // What Hermes never saved (the queue, and the cut-off turn's messages) stays in the journal for the next start.
@@ -670,15 +677,30 @@ export class HermesAgent {
         return; // reasoning text: not shown (the Claude runtime shows none either)
       case 'tool_call': {
         this.flushText(history);
+        if (this.runtime !== 'hermes') {
+          // Codex, Grok, Gemini: shown as Claude's tools are (acp-tools.js); a subagent becomes a helper body.
+          const t = acpTool(u, toolName(u.title));
+          this.tools.set(u.toolCallId, t.name);
+          if (t.subagent && !this.replaying) this.onSubagent(t.subagent);
+          this.emit('tool.start', { toolUseId: u.toolCallId, name: t.name, input: clipDeep(t.input), summary: clip(t.summary, 200), parentToolUseId: null, ...history });
+          if (u.status === 'completed' || u.status === 'failed') this.endTool(u, history);
+          return;
+        }
         const name = toolName(u.title);
         this.tools.set(u.toolCallId, name);
         this.emit('tool.start', { toolUseId: u.toolCallId, name, input: clipDeep(u.rawInput ?? { title: u.title }), summary: clip(String(u.title || name), 200), parentToolUseId: null, ...history });
         if (u.status === 'completed' || u.status === 'failed') this.endTool(u, history);
         return;
       }
-      case 'tool_call_update':
+      case 'tool_call_update': {
+        const delta = u._meta?.terminal_output_delta?.data;
+        if (typeof delta === 'string' && this.tools.has(u.toolCallId)) {
+          const so = (this.toolOut.get(u.toolCallId) || '') + delta;
+          this.toolOut.set(u.toolCallId, so.length > 8000 ? so.slice(0, 8000) : so);
+        }
         if (u.status === 'completed' || u.status === 'failed') this.endTool(u, history);
         return;
+      }
       case 'plan':
         if (Array.isArray(u.entries)) this.emit('todo', { source: 'plan', todos: u.entries.map((e) => ({ content: e.content, status: e.status, activeForm: e.content })), ...history });
         return;
@@ -702,7 +724,34 @@ export class HermesAgent {
   endTool(u, history = {}) {
     const name = this.tools.get(u.toolCallId) || toolName(u.title);
     this.tools.delete(u.toolCallId);
-    this.emit('tool.end', { toolUseId: u.toolCallId, name, isError: u.status === 'failed', output: clip(contentText(u.content) || (u.rawOutput != null ? JSON.stringify(u.rawOutput) : ''), 2000), ...history });
+    const streamed = this.toolOut.get(u.toolCallId) || '';
+    this.toolOut.delete(u.toolCallId);
+    // Codex: the output came beside the call (terminal_output_delta); its rawOutput is then only {"exit_code":0}.
+    const raw = u.rawOutput != null ? (typeof u.rawOutput === 'string' ? u.rawOutput : JSON.stringify(u.rawOutput)) : '';
+    const output = contentText(u.content) || (streamed.trim() ? streamed.replace(/\r\n/g, '\n').trim() : '') || (/^\{"exit_code":0\}$/.test(raw) ? '' : raw);
+    const exit = u._meta?.terminal_exit?.exit_code;
+    this.emit('tool.end', { toolUseId: u.toolCallId, name, isError: u.status === 'failed' || (typeof exit === 'number' && exit !== 0), output: clip(output, 2000), ...history });
+  }
+
+  /** A Codex subagent started, resumed, stopped or finished: the helper body the page draws for Claude's Agent calls. */
+  onSubagent({ id, name, action }) {
+    const running = this.subagents.get(id);
+    if (action === 'Start' || action === 'Interact with') {
+      if (running) return;
+      const s = { toolUseId: id, taskId: null, description: name, subagentType: 'codex', startedAt: Date.now(), background: true };
+      this.subagents.set(id, s);
+      this.emit('subagent.start', { toolUseId: id, taskId: null, description: name, subagentType: 'codex', prompt: '', model: null, background: true });
+      return;
+    }
+    if (!running) return;
+    this.subagents.delete(id);
+    this.emit('subagent.end', { toolUseId: id, taskId: null, status: action === 'Complete' ? 'completed' : 'stopped', summary: '', usage: null });
+  }
+
+  /** The process ended: its helpers end with it. */
+  endSubagents() {
+    for (const id of [...this.subagents.keys()]) this.onSubagent({ id, action: 'Interrupt' });
+    this.toolOut.clear();
   }
 
   /** The streamed assistant text so far becomes one `text` event (before a tool call, and at the end of a turn). */
@@ -940,6 +989,9 @@ export class HermesAgent {
         try { you = this.hub.character(this); } catch { you = null; }
         if (you?.note && (this.youDue || you.stamp !== this.youStamp)) {
           blocks.push({ type: 'text', text: you.note });
+          // At a start, the village too (who else is here, how to write to them, the working notes): a Claude
+          // villager knows that by itself, this agent would not (index.js villageFor).
+          if (this.youDue && !this.remote && this.hub.village) { try { const v = this.hub.village(this); if (v?.note) blocks.push({ type: 'text', text: v.note }); } catch { /* without it */ } }
           this.youDue = false;
           this.youStamp = you.stamp;
         }

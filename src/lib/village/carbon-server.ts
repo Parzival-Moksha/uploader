@@ -42,6 +42,10 @@ export async function engine(): Promise<Engine> {
     const tokenFile = process.env.OASIS_TOKEN_FILE || path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'token')
     const token = (await fs.readFile(tokenFile, 'utf8').catch(() => '')).trim()
     if (token) headers['x-oasis-token'] = token
+    // Mindcraft is a named sender (engine origin.js): its messages arrive as "[Oasis from: Mindcraft]", not unverified.
+    const dataDir = process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis')
+    const senderSecret = (await fs.readFile(path.join(process.env.OASIS_SENDERS_DIR || path.join(dataDir, 'senders'), 'Mindcraft.secret'), 'utf8').catch(() => '')).trim()
+    if (senderSecret) headers['x-oasis-sender-secret'] = senderSecret
     const list = await (await fetch(`${base}/api/agents`, { headers, signal: AbortSignal.timeout(4000) })).json() as Array<{ id: string; name?: string }> | { agents?: Array<{ id: string; name?: string }> }
     return { base, headers, agents: (Array.isArray(list) ? list : list.agents || []).map(a => ({ id: a.id, name: a.name || '' })) }
   } catch (error) {

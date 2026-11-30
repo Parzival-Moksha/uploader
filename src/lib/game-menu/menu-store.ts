@@ -12,7 +12,7 @@ export type MenuSoundId = 'studio' | 'glass' | 'arcade' | 'thud' | 'classic' | '
 export const MENU_SOUNDS: Array<{ id: MenuSoundId; label: string; blurb: string }> = [
   // The owner, 26 Nov: the click "sounds good but... I wanna change it, and I could not": the recorded click played
   // in every set. Now it is a set of its own and every other set clicks with its own sound.
-  { id: 'studio', label: 'Studio', blurb: 'The recorded click (made for the Oasis), soft bell ticks on hover.' },
+  { id: 'studio', label: 'Studio', blurb: 'A short, low felt tap on click (quiet), soft bell ticks on hover.' },
   { id: 'glass', label: 'Glass', blurb: 'A soft bell tick, a two-note chime on click.' },
   { id: 'arcade', label: 'Arcade', blurb: 'Square-wave blips, a rising pair on click.' },
   { id: 'thud', label: 'Thud', blurb: 'A felt tap, a low wooden knock on click.' },

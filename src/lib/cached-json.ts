@@ -129,6 +129,11 @@ export function refreshCachedJson(url: string, maxAgeMs: number): Promise<void> 
   return cachedAge(url) > maxAgeMs ? loadCachedJson(url) : Promise.resolve()
 }
 
+/** The read on its way for this URL, if any (a caller that must see a change made after it started waits for it, then reads again). */
+export function cachedJsonInFlight(url: string): Promise<void> | null {
+  return entries.get(url)?.inFlight ?? null
+}
+
 /** Forget a kept answer and read it again (after a change, say a new avatar). */
 export function invalidateCachedJson(url: string): Promise<void> {
   const item = entry(url)

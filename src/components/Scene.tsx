@@ -123,6 +123,7 @@ import { GenerateVideoSpellTab } from './forge/spelltabs/GenerateVideoSpellTab'
 import { PortalCraftSpellTab } from './forge/spelltabs/PortalCraftSpellTab'
 import { MediaSpellTab } from './forge/spelltabs/MediaSpellTab'
 import { ConjureSpellTab } from './forge/spelltabs/ConjureSpellTab'
+import { RoomChip } from './forge/RoomChip'
 import { WorldMenu } from './forge/WorldMenu'
 import { PlaceMenu } from './forge/PlaceMenu'
 import { GameMenuButton } from './forge/GameMenuButton'
@@ -141,7 +142,13 @@ import { GameMenu, OPEN_CONFIG_EVENT, OPEN_HELP_EVENT } from './game-menu/GameMe
 import { CharacterMenu } from './village/CharacterMenu'
 import { GameMenuRailButton } from './game-menu/GameMenuRailButton'
 import { CharacterRailButton } from './village/CharacterRailButton'
+import { SpellsNudge } from './forge/SpellsNudge'
+import { PhonePlacementBar } from './forge/PhonePlacementBar'
+import { matchesControl } from '@/lib/controls/keybindings'
+import { DemoCreditsChip } from './forge/DemoCreditsChip'
 import { GameMenuCameraDrift } from './game-menu/GameMenuCameraDrift'
+import { OasisVR, VREntryButton } from './vr/OasisVR'
+import { useOasisVR } from '@/lib/vr-state'
 import { AgentSelectionLayer } from './village/AgentSelectionLayer'
 import { GameTooltip } from './forge/GameTooltip'
 import { AnimationBrowser } from './forge/AnimationBrowser'
@@ -705,6 +712,7 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
 }
 
 function PostProcessing() {
+  const vrActive = useOasisVR(s => s.active)
   const { settings: saved } = useContext(SettingsContext)
   // Flop saver (src/lib/flop-saver.ts) holds post effects down while the frame rate is low.
   const caps = useFlopCaps()
@@ -738,7 +746,7 @@ function PostProcessing() {
     }
   })
 
-  if (!postEffectsNeeded({ bloom: settings.bloomEnabled, vignette: settings.vignetteEnabled, chromatic: settings.chromaticEnabled })) return null
+  if (vrActive || !postEffectsNeeded({ bloom: settings.bloomEnabled, vignette: settings.vignetteEnabled, chromatic: settings.chromaticEnabled })) return null
 
   return (
     // An effect that is off is not in the stack at all (not there at strength 0).
@@ -1384,6 +1392,7 @@ function RookieMerlinInteractionOverlay({
 const RAIL_MENU_IDS = ['settings', 'world-menu', 'profile', 'avatar-gallery']
 
 export default function Scene() {
+  const vrActive = useOasisVR(s => s.active)
   // Away mode's rest drives the Canvas's frameloop (see the Canvas below).
   const awayResting = useAwayState().resting
   const hostedMode = useIsHostedOasis()
@@ -1541,6 +1550,15 @@ export default function Scene() {
   const [agentLauncherOpen, setAgentLauncherOpen] = useState(false)
   const [agentLauncherMode, setAgentLauncherMode] = useState<AgentLauncherMode>('3d')
   const [spellbookOpen, setSpellbookOpen] = useState(false)
+  // A phone: the moment something is chosen to place, every spell window closes so the world shows (the owner's guests,
+  // 28 Nov: "as soon as they tap the object... the text-to-3D window should just disappear"); PhonePlacementBar says
+  // what to do next. They come back when Spells opens again.
+  useEffect(() => useOasisStore.subscribe((state, prev) => {
+    if (!state.placementPending || prev.placementPending || !isProbablyMobileDevice()) return
+    window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
+    setSpellbookOpen(false)
+    setWizardOpen(false)
+  }), [])
   const [realtimeOpen, setRealtimeOpen] = useState(false)
   const [lipSyncLabOpen, setLipSyncLabOpen] = useState(false)
   const [parzivalOpen, setParzivalOpen] = useState(false)
@@ -1993,7 +2011,7 @@ export default function Scene() {
         && !e.metaKey
         && !e.altKey
         && !e.shiftKey
-        && e.code === 'KeyC'
+        && matchesControl(e.code, 'camera-mode')
         && !isTypingTarget(e.target)
         && !useInputManager.getState().hasActiveUILayer()
       if (plainWorldKey) {
@@ -2139,10 +2157,16 @@ export default function Scene() {
   const CanvasContent = (
     <Canvas
       id="uploader-canvas"
+      // The visible viewport, the same box as the crosshair (fixed, inset 0): R3F's own inline size (100% of a
+      // 100vh parent) ran behind a phone browser's bars, so shots and bolts (along the camera's centre) landed
+      // below the drawn crosshair (the owner, 28 Nov, on his phone: "it doesn't shoot where the crosshair is").
+      style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, width: 'auto', height: 'auto' }}
       // Away mode: R3F's Canvas re-applies its frameloop (default 'always') on every render, which undid a rest
       // AwayModeDriver set (frames kept drawing under 'Resting', 2026-11-21). The Canvas follows the rest itself.
-      frameloop={awayResting ? 'never' : 'always'}
+      frameloop={awayResting && !vrActive ? 'never' : 'always'}
       camera={{ position: [12, 10, 12], fov: 50, near: 0.1, far: 500 }}
+      // No dpr prop: R3F re-applies it on every render of this Canvas, undoing FlopSaver's resolution steps (the
+      // canvas then resized back and forth). The phone cap (1.5 device pixels per CSS pixel) is in FlopSaverDriver.
       gl={{ antialias: true, stencil: true }}
       onCreated={({ gl }) => {
         // Initial startup is signaled by ScenePlayableSignal after
@@ -2178,7 +2202,10 @@ export default function Scene() {
         {/* After a reload: back where he was, the agent view he had open again (lib/reload-resume.ts). */}
         <ReloadResume />
         {/* The docked Wizard console: the view centre moves into what the panel leaves (forge/wizard-dock.ts). */}
-        <WizardDockViewOffset />
+        {!vrActive && <WizardDockViewOffset />}
+        {/* No VR on the hosted Oasis (the owner, 28 Nov, on his phone at the event: Android Chrome says it can do VR, so every
+            phone got 'Headset detected... enter VR'). */}
+        {!hostedMode && <OasisVR />}
         <PointerLockRaycaster />
         <ScenePlayableSignal worldReady={playableWorldReady} worldId={playableWorldId} />
         {!villageProfile && <OnboardingSpawnPrimer controlMode={settings.controlMode} />}
@@ -2231,15 +2258,15 @@ export default function Scene() {
         {/* Flop saver: effects off by tiers while the frame rate stays under 30 (Settings → Graphics) */}
         <FlopSaverDriver />
         {/* Shaders, textures and geometry readied between frames, so turning around never meets them first */}
-        <SceneWarmup />
+        {!vrActive && <SceneWarmup />}
         {/* Near plane by height (no flicker from high up), far plane = Settings → Graphics → View distance */}
-        <CameraRange />
+        {!vrActive && <CameraRange />}
         {/* Away mode: the world stops drawing while the owner is away (Settings → Graphics → Rest when away, F8) */}
-        <AwayModeDriver />
+        {!vrActive && <AwayModeDriver />}
         {/* Last: the camera black box records where every frame left the camera (saved on a spin). */}
         <CameraBlackbox />
         {/* The camera's slow drift behind the main menu (Esc). No frame callback while the menu is closed. */}
-        <GameMenuCameraDrift />
+        {!vrActive && <GameMenuCameraDrift />}
         {/* The selected agent's effect and right-click-to-send. Nothing mounted while no agent is selected. */}
         <AgentSelectionLayer />
     </Canvas>
@@ -2259,6 +2286,7 @@ export default function Scene() {
       <KeyboardControls map={FPS_KEYBOARD_MAP}>
         {CanvasContent}
       </KeyboardControls>
+      {!hostedMode && <VREntryButton />}
       <MobileOasisControls
         enabled={mobileOasis && (settings.controlMode === 'noclip' || settings.controlMode === 'third-person')}
         spellControlsEnabled={effectiveRp1Mode}
@@ -2369,8 +2397,14 @@ export default function Scene() {
           }}
         />
 
-        {/* The Character menu's own button, always on screen like a game's char button (K). */}
-        {!hostedMode && <CharacterRailButton />}
+        {/* The Character menu's own button, always on screen like a game's char button (K); on the demo too (the owner, 28 Nov). */}
+        <CharacterRailButton />
+        {/* The Spells nudge: a newcomer who has never opened Spells sees it glow, with "Cast a spell" leaning on it (SpellsNudge.tsx). */}
+        <SpellsNudge hosted={hostedMode} />
+        <PhonePlacementBar />
+
+        {/* The deployed Oasis's credits, always in view under the rail, taking no taps (DemoCreditsChip; nothing elsewhere). */}
+        <DemoCreditsChip />
 
         {/* A built, proven new version waits: one flashing button, press to switch and reload (src/lib/oasis-update-client.ts). */}
         {!hostedMode && <UpgradeRailButton />}
@@ -2460,6 +2494,8 @@ export default function Scene() {
       <MediaSpellTab spellId="own-image-upload" />
       <ConjureSpellTab spellId="meshy-object" />
       <ConjureSpellTab spellId="pic-to-3d" />
+      {/* Which room of this world, and a way to a friend's (only while a room server is connected). */}
+      <RoomChip />
 
       {/* 📋 Mindcraft 3D — Mission Window (outside Canvas, bridged via Zustand) */}
       {canUseLocalPanels && !villageProfile && <MindcraftMissionWindowBridge />}

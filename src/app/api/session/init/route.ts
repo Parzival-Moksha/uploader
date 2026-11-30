@@ -48,8 +48,11 @@ function jsonWithCookie(payload: unknown, cookieValue?: string) {
 
 export async function GET(request: NextRequest) {
   const existing = readBrowserSession(request)
+  // The hosted Oasis records no visit rows here: they carried the real session id across days (Merge Goat, 29 Nov);
+  // the page's session_start (day-only ids and a 'visit' word) counts visits there.
+  const hosted = getOasisMode() === 'hosted'
   if (existing) {
-    await recordOasisAnalyticsEvent({
+    if (!hosted) await recordOasisAnalyticsEvent({
       request,
       eventType: 'return_visit',
       sessionId: existing.browserSessionId,
@@ -70,7 +73,7 @@ export async function GET(request: NextRequest) {
     })
   }
   const minted = mintSessionCookieValue()
-  await recordOasisAnalyticsEvent({
+  if (!hosted) await recordOasisAnalyticsEvent({
     request,
     eventType: 'new_visit',
     sessionId: minted.browserSessionId,

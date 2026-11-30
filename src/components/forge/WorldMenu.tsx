@@ -22,11 +22,12 @@ import { useLayer } from '@/lib/ui-kit/layers'
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
 /** Multiplayer's Worlds tab: which worlds it lists (the owner, 27 Nov: public, free for all, unlisted, mine). */
+// The owner, 28 Nov: "free-for-all is the first tab. Second tab, mine."
 const WORLD_PILLS: Array<{ key: 'public' | 'sandbox' | 'unlisted' | 'mine'; label: string; tip: string }> = [
-  { key: 'public', label: 'Public', tip: 'Visit and look around. Owner edits.' },
   { key: 'sandbox', label: 'Free for all', tip: 'Anyone can build.' },
-  { key: 'unlisted', label: 'Unlisted', tip: 'Link-only. Not in browse.' },
   { key: 'mine', label: 'Mine', tip: 'Your own worlds.' },
+  { key: 'public', label: 'Public', tip: 'Visit and look around. Owner edits.' },
+  { key: 'unlisted', label: 'Unlisted', tip: 'Link-only. Not in browse.' },
 ]
 
 const SHAREABLE_VISIBILITIES = new Set([
@@ -196,9 +197,10 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const [shortCodeOverride, setShortCodeOverride] = useState<{ worldId: string; shortCode: string } | null>(null)
   const [qrExpanded, setQrExpanded] = useState(false)
   // ░▒▓ 3-tab world menu: This World / My Worlds / Public Worlds ▓▒░
-  const [worldTab, setWorldTab] = useState<'this' | 'my' | 'public'>('this')
+  // Multiplayer opens on Worlds (the owner, 28 Nov: World info "is not the one we need to show by default"); local ignores it.
+  const [worldTab, setWorldTab] = useState<'this' | 'my' | 'public'>('public')
   // Within Public Worlds, filter pills for visibility tier.
-  const [publicFilter, setPublicFilter] = useState<'public' | 'sandbox' | 'unlisted' | 'mine'>('public')
+  const [publicFilter, setPublicFilter] = useState<'public' | 'sandbox' | 'unlisted' | 'mine'>('sandbox')
   // Viewer identity may be corrected by /api/viewer/me after mount.
   // In local mode, stale viewer-* cookies collapse back to local-user.
   const [viewerUserId, setViewerUserId] = useState(() => getViewerUserIdClient())
@@ -262,7 +264,9 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   )
   const canCopyLink = Boolean(worldId && (SHAREABLE_VISIBILITIES.has(visibility || '') || meta?.canEditSettings || meta?.canWrite))
   const shortCode = shortCodeOverride?.worldId === worldId ? shortCodeOverride.shortCode : meta?.shortCode
-  const shortLinkEligible = Boolean(worldId && visibility && SHAREABLE_VISIBILITIES.has(visibility))
+  // Not on the hosted Oasis for now: its short codes redirect through the page server's origin, which is being fixed
+  // (Merge Goat, 28 Nov: /2776 went to 127.0.0.1, and /demo loops). The direct /w/<id> link and its QR land fine.
+  const shortLinkEligible = Boolean(worldId && visibility && SHAREABLE_VISIBILITIES.has(visibility) && capabilities.mode === 'local')
 
   const worldUrl = useMemo(() => {
     if (typeof window === 'undefined' || !worldId) return ''
@@ -646,6 +650,15 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               50% { box-shadow: 0 0 24px rgba(244,114,182,0.72), inset 0 0 10px rgba(244,114,182,0.20); }
             }
           `}</style>
+          {/* A way out on a phone (P0, 28 Nov, people handed phones at the event were stuck): there this panel covers the
+              screen from just under the Menu button and every rail button below it, a phone has no Esc, and "click
+              outside" leaves only the Menu button. Checked on the deployed Oasis as an iPhone: no close control in view.
+              Sticky, so scrolling the panel never hides it; 44 px for a finger. Desktop keeps Esc and click-outside. */}
+          <div className="sticky top-0 z-10 -mx-2 -mt-2 mb-2 hidden justify-end px-2 py-1.5 max-[700px]:flex" style={{ background: 'linear-gradient(180deg, rgba(8,8,12,0.92) 70%, rgba(8,8,12,0))' }}>
+            <KitButton onClick={() => setIsOpen(false)} aria-label="Close the world menu" className="!min-h-[44px] !px-5">
+              Close ✕
+            </KitButton>
+          </div>
           {/* Parties on this Wi-Fi: join one in a click, or host one (PartyTile.tsx). */}
           <PartyTile />
           <div className="flex items-start gap-3 border-b border-white/10 pb-3">
@@ -742,8 +755,8 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
           {/* ░▒▓ TAB BAR — multiplayer only: World info / Worlds ▓▒░ */}
           {multiplayer && <div className="mt-3 flex gap-1 border-b border-white/10 pb-2 text-[10px] font-black uppercase tracking-[0.12em]">
             {([
-              { key: 'this' as const, label: 'World info' },
               { key: 'public' as const, label: 'Worlds' },
+              { key: 'this' as const, label: 'World info' },
             ]).map(tab => {
               const active = worldTab === tab.key || (tab.key === 'public' && worldTab === 'my')
               return (
@@ -871,7 +884,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
             const isLocal = oasisMode === 'local'
             const myWorlds = worldRegistry.filter(w =>
               w.id !== WELCOME_HUB_WORLD_ID
-              && (isLocal || w.userId === viewerUserId),
+              && (isLocal || w.ownedByViewer === true || w.userId === viewerUserId),
             )
             return (
               <div className="mb-3 mt-3">
@@ -977,30 +990,12 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
             return (
               <div className="mb-3 rounded-md border border-white/10 bg-white/5 p-2">
                 <div className="mb-2 flex flex-wrap gap-1">
-                  {PILL.map(p => {
-                    if (p.key === 'mine') return <KitChip key={p.key} title={p.tip} onClick={() => setPublicFilter('mine')}>{p.label}</KitChip>
-                    const active = publicFilter === p.key
-                    return (
-                      <button
-                        key={p.key}
-                        onClick={() => setPublicFilter(p.key as typeof publicFilter)}
-                        title={p.tip}
-                        className="rounded border px-2 py-1 text-[9px] font-black uppercase tracking-[0.12em] transition"
-                        style={{
-                          borderColor: active ? 'rgba(103,232,249,0.55)' : 'rgba(255,255,255,0.10)',
-                          background: active ? 'rgba(34,211,238,0.16)' : 'rgba(0,0,0,0.20)',
-                          color: active ? 'rgba(207,250,254,0.95)' : 'rgba(255,255,255,0.60)',
-                        }}
-                      >
-                        {p.label}
-                      </button>
-                    )
-                  })}
+                  {PILL.map(p => <KitChip key={p.key} pressed={publicFilter === p.key} title={p.tip} onClick={() => setPublicFilter(p.key)}>{p.label}</KitChip>)}
                   <div className="ml-auto text-[9px] uppercase tracking-[0.12em] text-white/40">{publicWorlds.length}</div>
                 </div>
                 <div className="max-h-[44vh] space-y-1 overflow-y-auto pr-1">
                   {publicWorlds.length === 0 ? (
-                    <div className="py-4 text-center text-[10px] text-white/40">No {publicFilter} worlds visible to you.</div>
+                    <div className="py-4 text-center text-[11px] text-white/50">No {(WORLD_PILLS.find(p => p.key === publicFilter)?.label || publicFilter).toLowerCase()} worlds to show.</div>
                   ) : publicWorlds.map(world => {
                     const active = world.id === activeWorldId
                     return (

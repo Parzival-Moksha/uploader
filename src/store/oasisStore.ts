@@ -66,8 +66,12 @@ export type {
 // browser tab) is correct here — we want this user's brush rate-limited
 // independently of any other globals.
 const terrainBroadcastClock = { lastAt: 0 }
+/** Gates a world may hold before a new world from the menu stops opening one there (createNewWorld). */
+export const NEW_WORLD_GATE_CAP = 24
+import { derivePlayerCastSpawn } from '../lib/player-avatar-runtime'
 import {
   WELCOME_HUB_WORLD_ID,
+  gatePoseAhead,
   isWelcomeHubWorld,
   layoutPortalAreaGates,
   portalRotationTowardCenter,
@@ -880,6 +884,7 @@ interface OasisState {
     targetWorldName?: string
     direction?: 'one-way' | 'two-way'
     position: [number, number, number]
+    rotationY?: number
   }) => string
   removePortalGate: (id: string) => void
   updatePortalGate: (id: string, updates: Partial<PortalGate>) => void
@@ -2118,7 +2123,9 @@ export const useOasisStore = create<OasisState>((set, get) => {
       if (!sourceWorldId || sourceWorldId === WELCOME_HUB_WORLD_ID) return
       const portalPosition: [number, number, number] = [effectPosition[0] + 3, 0, effectPosition[2]]
       const schedule = window.setTimeout || globalThis.setTimeout
-      schedule(() => {
+      schedule(async () => {
+        // Only on an Oasis that has Portal Zero (the deployed Oasis and the package do not): no gate to nowhere.
+        if (!(await loadWorld(WELCOME_HUB_WORLD_ID).catch(() => null))) return
         const portalGate: PortalGate = {
           id: `portal-${id}-portal-zero`,
           variant: 'stargate-vortex',
@@ -2760,7 +2767,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   updatePaintBrushSettings: (updates) => set(state => ({ paintBrushSettings: { ...state.paintBrushSettings, ...updates } })),
   updateText3dSettings: (updates) => set(state => ({ text3dSettings: { ...state.text3dSettings, ...updates } })),
 
-  placePortalGateAt: ({ variant, label, action, targetWorldId, targetWorldName, direction = 'two-way', position }) => {
+  placePortalGateAt: ({ variant, label, action, targetWorldId, targetWorldName, direction = 'two-way', position, rotationY = 0 }) => {
     const activeWorldId = get().activeWorldId
     const activeWorldName = get().worldRegistry.find(world => world.id === activeWorldId)?.name || 'This world'
     const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -2776,7 +2783,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       variant,
       label,
       position,
-      rotationY: 0,
+      rotationY,
       scale: 1,
       width: 2.4,
       height: 3.2,
@@ -3885,6 +3892,35 @@ export const useOasisStore = create<OasisState>((set, get) => {
       })
       void saveWorld({ terrain: terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, conjuredAssetIds: worldConjuredAssetIds, catalogPlacements: placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms: normalizedAgentWorldState.transforms, behaviors, lights: worldLights, skyBackgroundId: worldSkyBackground, agentWindows: normalizedAgentWorldState.windows, agentAvatars: normalizedAgentWorldState.avatars }, activeWorldId, _worldLoadedAt ? { clientLoadedAt: _worldLoadedAt } : {})
         .then(handleWorldSaveResult)
+    }
+
+    // The owner, 28 Nov: "when I create a new world, I actually want a portal to open in the original world and lead
+    // to the new world. And in the new world, it's a two-way portal, so the only thing in the new world is gonna be a
+    // portal back to wherever it came from." Where the maker may build here: the world is made, a two-way gate opens
+    // a few steps ahead of them, facing them, and its partner (the same style) is the only thing in the new world;
+    // they stay here and walk through. Where they may not build (someone else's world), they are taken there as before.
+    // A world already full of gates (a busy commons on the deployed Oasis: Merge Goat, 28 Nov) gets no more: past
+    // NEW_WORLD_GATE_CAP its maker is taken to the new world instead. The gate goes into the world they made it from;
+    // if they have left it by the time the new world exists, it is not dropped into wherever they are now.
+    if (get()._worldReady && canWriteCurrentWorld() && get().portalGates.length < NEW_WORLD_GATE_CAP) {
+      const pose = gatePoseAhead(derivePlayerCastSpawn(4))
+      const fromWorldId = get().activeWorldId
+      createWorld(name, icon).then(meta => {
+        get().refreshWorldRegistry()
+        if (get().activeWorldId !== fromWorldId) {
+          console.warn(`[World] Made "${name}" (${meta.id}); left ${fromWorldId} meanwhile, so no gate was placed`)
+          return
+        }
+        get().placePortalGateAt({
+          variant: 'threshold-ring',
+          action: { type: 'load_world', worldId: meta.id, worldName: meta.name },
+          direction: 'two-way',
+          position: pose.position,
+          rotationY: pose.rotationY,
+        })
+        console.log(`[World] Created new world: "${name}" (${meta.id}), a gate to it opened here`)
+      }).catch(err => console.error('[World] Could not create the world:', err))
+      return ''
     }
 
     // Create and switch to new world (async) — seed with default lights so it's not pitch black

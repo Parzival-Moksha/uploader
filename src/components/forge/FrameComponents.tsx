@@ -8,6 +8,7 @@
 import { useRef, useMemo } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
+import { offeredFrames } from '@/lib/frames/frame-registry'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // FRAME STYLE DEFINITIONS
@@ -20,22 +21,8 @@ export interface FrameStyleDef {
   desc: string
 }
 
-export const FRAME_STYLES: FrameStyleDef[] = [
-  { id: 'gilded',    label: 'Gilded',     icon: '🖼️', desc: 'Classic gold museum frame' },
-  { id: 'neon',      label: 'Neon',       icon: '✨', desc: 'Glowing neon cyberpunk border' },
-  { id: 'thin',      label: 'Minimal',    icon: '▫️', desc: 'Hairline black wire frame' },
-  { id: 'baroque',   label: 'Baroque',    icon: '👑', desc: 'Thick ornate royal frame' },
-  { id: 'hologram',  label: 'Hologram',   icon: '🔮', desc: 'Floating holographic projection' },
-  { id: 'rustic',    label: 'Rustic',     icon: '🪵', desc: 'Weathered dark wood' },
-  { id: 'ice',       label: 'Frozen',     icon: '🧊', desc: 'Translucent ice crystal frame' },
-  { id: 'void',      label: 'Void',       icon: '🕳️', desc: 'Dark portal with swirling edge' },
-  { id: 'spaghetti', label: 'Spaghetti',  icon: '🍝', desc: 'Tangled glowing wire chaos' },
-  // 'triangle' (Prism) removed — extruded geometry was broken beyond quick repair
-  { id: 'fire',      label: 'Inferno',    icon: '🔥', desc: 'Animated fire-colored pulsing border' },
-  { id: 'matrix',    label: 'Matrix',     icon: '💚', desc: 'Green digital rain scanlines' },
-  { id: 'plasma',    label: 'Plasma',     icon: '🌈', desc: 'Color-cycling plasma glow' },
-  { id: 'brutalist', label: 'Brutalist',  icon: '🏗️', desc: 'Thick concrete industrial slab' },
-]
+/** The frames a picker offers (the one list is src/lib/frames/frame-registry.ts). */
+export const FRAME_STYLES: FrameStyleDef[] = offeredFrames()
 
 // ═══════════════════════════════════════════════════════════════════════════
 // FOUR-BAR FRAME — reusable box-based frame geometry
@@ -404,6 +391,89 @@ export function BrutalistFrame({ w, h, scale }: { w: number; h: number; scale: n
           <meshStandardMaterial color="#b87333" roughness={0.3} metalness={0.8} />
         </mesh>
       ))}
+    </group>
+  )
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// THE OLD FRAMES, DRAWN — moved here unchanged from the copies in WorldObjects (pictures, videos) and AgentWindow3D
+// (windows), so PictureFrame is the one place a frame is chosen. They go once every old id maps to a new frame
+// (frame-registry.ts, LEGACY_FRAME_MAP; the owner, 29 Nov: new frames by Animator).
+// ═══════════════════════════════════════════════════════════════════════════
+
+/** A picture's or video's frame (z offsets relative to the picture's scale). */
+export function LegacyPictureFrame({ styleId, w, h, scale, thickness }: { styleId: string; w: number; h: number; scale: number; thickness: number }) {
+  const ft = thickness
+  const frameStyle = styleId
+  return <>
+    {frameStyle === 'gilded' && (<>
+      <group position={[0, 0, -0.015 * scale]}>
+        <FourBarFrame w={w} h={h} border={0.04 * scale * ft} depth={0.025 * scale * ft} color="#B8860B" roughness={0.25} metalness={0.85} />
+      </group>
+      <group position={[0, 0, 0.005 * scale]}>
+        <FourBarFrame w={w} h={h} border={0.008 * scale * ft} depth={0.005 * scale * ft} color="#FFD700" roughness={0.1} metalness={1.0} emissive="#DAA520" emissiveIntensity={0.3} />
+      </group>
+    </>)}
+    {frameStyle === 'neon' && <NeonFrame w={w} h={h} scale={scale * ft} />}
+    {frameStyle === 'thin' && (
+      <FourBarFrame w={w} h={h} border={0.006 * scale * ft} depth={0.003 * scale * ft} color="#1a1a1a" roughness={0.9} metalness={0.0} />
+    )}
+    {frameStyle === 'baroque' && (<>
+      <group position={[0, 0, -0.025 * scale]}>
+        <FourBarFrame w={w} h={h} border={0.08 * scale * ft} depth={0.04 * scale * ft} color="#3E1C00" roughness={0.3} metalness={0.7} />
+      </group>
+      <group position={[0, 0, 0.005 * scale]}>
+        <FourBarFrame w={w} h={h} border={0.02 * scale * ft} depth={0.015 * scale * ft} color="#FFD700" roughness={0.15} metalness={0.95} emissive="#DAA520" emissiveIntensity={0.2} />
+      </group>
+      <group position={[0, 0, 0.02 * scale]}>
+        <FourBarFrame w={w + 0.12 * scale * ft} h={h + 0.12 * scale * ft} border={0.012 * scale * ft} depth={0.006 * scale * ft} color="#B8860B" roughness={0.2} metalness={0.9} emissive="#DAA520" emissiveIntensity={0.15} />
+      </group>
+    </>)}
+    {frameStyle === 'hologram' && <HologramFrame w={w} h={h} scale={scale * ft} />}
+    {frameStyle === 'rustic' && (
+      <FourBarFrame w={w} h={h} border={0.05 * scale * ft} depth={0.025 * scale * ft} color="#3E2723" roughness={0.95} metalness={0.0} />
+    )}
+    {frameStyle === 'ice' && (<>
+      <FourBarFrame w={w} h={h} border={0.04 * scale * ft} depth={0.02 * scale * ft} color="#B3E5FC" roughness={0.05} metalness={0.1} transparent opacity={0.5} emissive="#81D4FA" emissiveIntensity={0.6} />
+      <FourBarFrame w={w} h={h} border={0.008 * scale * ft} depth={0.003 * scale * ft} color="#E1F5FE" roughness={0.0} metalness={0.0} emissive="#B3E5FC" emissiveIntensity={1.5} transparent opacity={0.3} />
+    </>)}
+    {frameStyle === 'void' && (<>
+      <group position={[0, 0, -0.005 * scale]}>
+        <FourBarFrame w={w} h={h} border={0.05 * scale * ft} depth={0.035 * scale * ft} color="#050505" roughness={0.95} metalness={0.05} />
+      </group>
+      <group position={[0, 0, 0.002 * scale]}>
+        <FourBarFrame w={w} h={h} border={0.006 * scale * ft} depth={0.003 * scale * ft} color="#14b8a6" roughness={0.0} metalness={1.0} emissive="#14b8a6" emissiveIntensity={3} />
+      </group>
+    </>)}
+    {frameStyle === 'spaghetti' && <SpaghettiFrame w={w} h={h} scale={scale * ft} />}
+    {frameStyle === 'triangle' && <TriangleFrame w={w} h={h} scale={scale * ft} />}
+    {frameStyle === 'fire' && <InfernoFrame w={w} h={h} scale={scale * ft} />}
+    {frameStyle === 'matrix' && <MatrixFrame w={w} h={h} scale={scale * ft} />}
+    {frameStyle === 'plasma' && <PlasmaFrame w={w} h={h} scale={scale * ft} />}
+    {frameStyle === 'brutalist' && <BrutalistFrame w={w} h={h} scale={scale * ft} />}
+  </>
+}
+
+/** An agent window's frame (fixed sizes: a window's frame does not grow with the window). */
+export function LegacyWindowFrame({ styleId, w: fw, h: fh, thickness: ft }: { styleId: string; w: number; h: number; thickness: number }) {
+  const fs = 1
+  const frameStyle = styleId
+  return (
+    <group position={[0, 0, -0.01]}>
+      {frameStyle === 'gilded' && (<><group position={[0, 0, -0.004 * fs]}><FourBarFrame w={fw} h={fh} border={0.04 * fs * ft} depth={0.025 * fs * ft} color="#B8860B" roughness={0.25} metalness={0.85} /></group><group position={[0, 0, 0.004 * fs]}><FourBarFrame w={fw} h={fh} border={0.008 * fs * ft} depth={0.005 * fs * ft} color="#FFD700" roughness={0.1} metalness={1.0} emissive="#DAA520" emissiveIntensity={0.3} /></group></>)}
+      {frameStyle === 'neon' && <NeonFrame w={fw} h={fh} scale={fs * ft} />}
+      {frameStyle === 'thin' && <FourBarFrame w={fw} h={fh} border={0.006 * fs * ft} depth={0.003 * fs * ft} color="#1a1a1a" roughness={0.9} metalness={0.0} />}
+      {frameStyle === 'baroque' && (<><group position={[0, 0, -0.005 * fs]}><FourBarFrame w={fw} h={fh} border={0.08 * fs * ft} depth={0.04 * fs * ft} color="#3E1C00" roughness={0.3} metalness={0.7} /></group><group position={[0, 0, 0.003 * fs]}><FourBarFrame w={fw} h={fh} border={0.02 * fs * ft} depth={0.015 * fs * ft} color="#FFD700" roughness={0.15} metalness={0.95} emissive="#DAA520" emissiveIntensity={0.2} /></group></>)}
+      {frameStyle === 'hologram' && <HologramFrame w={fw} h={fh} scale={fs * ft} />}
+      {frameStyle === 'rustic' && <FourBarFrame w={fw} h={fh} border={0.05 * fs * ft} depth={0.025 * fs * ft} color="#3E2723" roughness={0.95} metalness={0.0} />}
+      {frameStyle === 'ice' && <FourBarFrame w={fw} h={fh} border={0.04 * fs * ft} depth={0.02 * fs * ft} color="#B3E5FC" roughness={0.05} metalness={0.1} transparent opacity={0.5} emissive="#81D4FA" emissiveIntensity={0.6} />}
+      {frameStyle === 'void' && (<><group position={[0, 0, -0.005 * fs]}><FourBarFrame w={fw} h={fh} border={0.05 * fs * ft} depth={0.035 * fs * ft} color="#050505" roughness={0.95} metalness={0.05} /></group><group position={[0, 0, 0.002 * fs]}><FourBarFrame w={fw} h={fh} border={0.006 * fs * ft} depth={0.003 * fs * ft} color="#14b8a6" roughness={0.0} metalness={1.0} emissive="#14b8a6" emissiveIntensity={3} /></group></>)}
+      {frameStyle === 'spaghetti' && <SpaghettiFrame w={fw} h={fh} scale={fs * ft} />}
+      {frameStyle === 'triangle' && <TriangleFrame w={fw} h={fh} scale={fs * ft} />}
+      {frameStyle === 'fire' && <InfernoFrame w={fw} h={fh} scale={fs * ft} />}
+      {frameStyle === 'matrix' && <MatrixFrame w={fw} h={fh} scale={fs * ft} />}
+      {frameStyle === 'plasma' && <PlasmaFrame w={fw} h={fh} scale={fs * ft} />}
+      {frameStyle === 'brutalist' && <BrutalistFrame w={fw} h={fh} scale={fs * ft} />}
     </group>
   )
 }

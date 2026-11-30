@@ -8,6 +8,7 @@
 // It replaces the old Village bar's engine pill. An engine restart it reports is said once, as a notice.
 
 import { useEffect, useRef, useState } from 'react'
+import { requestConfigTab } from './config/config-tab-request'
 
 import { useOasisStore } from '../../store/oasisStore'
 import { ENGINE_OUTDATED_EVENT, getAgentEngineClient } from '../../lib/agent-engine-client'
@@ -125,6 +126,7 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     engineOutdated,
     keyMissing,
     packaged: process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim',
+    hosted: process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted',
   })
   if (!lines.length) return null
 
@@ -146,6 +148,9 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     }
     if (line.action === 'start-relay') {
       return <button type="button" data-part="start" disabled={startingRelay} className="shrink-0 rounded-md border border-red-200/40 bg-red-200/15 px-2 py-0.5 text-[11px] font-bold hover:bg-red-200/30 disabled:opacity-50" onClick={() => void startRelay()}>{startingRelay ? 'Starting…' : 'Start'}</button>
+    }
+    if (line.action === 'engine-settings') {
+      return <button type="button" data-part="engine-settings" className="shrink-0 rounded-md border border-red-200/40 bg-red-200/15 px-2 py-0.5 text-[11px] font-bold hover:bg-red-200/30" onClick={() => { requestConfigTab('misc'); window.dispatchEvent(new CustomEvent('oasis:open-config')) }}>Open</button>
     }
     return null
   }

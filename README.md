@@ -6,6 +6,8 @@ Your own Claude Code sessions, and the Codex or Claude Code agents you summon, a
 
 **Codex users:** summon a Codex villager from the Summon circle, on your own Codex login (the first one downloads the Oasis's Codex adapter once, about 540 MB). It talks in the village and builds with the world tools. Codex sessions you run outside the Oasis don't appear as characters.
 
+**Watch it first (5 minutes):** [Claude Code, in 3D](https://youtu.be/X5pplG1zsFE)
+
 ## Install: one sentence
 
 Tell your coding agent (Claude Code, Codex, or any agent that can run commands):
@@ -70,7 +72,7 @@ This is the packaged Oasis: the village, the agent engine, the Claude Code plugi
 - Your own body and every agent stand, idle, walk, jog, sprint, roll, talk with moving hands, cast, flinch and fall. These come from the Quaternius Universal Animation Library (CC0).
 - They do not dance, sit, wave or emote yet. The dances and some walks in the authors' own Oasis are Mixamo files, which Adobe does not allow to be passed on as files, so they are not in this package. A free set is being added.
 - With an ElevenLabs voice, an agent's mouth follows its words. With the browser's built-in voice it speaks, but the mouth does not move yet.
-- 43 avatars: 42 CC0, each saying so in its own file, and one of ours, the founder's own body, free to wear inside the Oasis.
+- 44 avatars: 42 CC0, each saying so in its own file, and two of ours, the founder's own bodies, free to wear inside the Oasis.
 
 ## Something broke?
 

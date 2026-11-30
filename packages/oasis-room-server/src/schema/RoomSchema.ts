@@ -8,13 +8,15 @@ export class PlayerState extends Schema {
   @type('string') profileAvatarUrl = ''
   @type('string') color = '#38bdf8'
 
-  @type('number') x = 0
-  @type('number') y = 0
-  @type('number') z = 0
-  @type('number') yaw = 0
+  // float32, not float64 (Perf, 28 Nov: about half of each walker's patch). Positions are clamped to ±500 m, where a
+  // float32 is still finer than a tenth of a millimetre. updatedAt stays a number: a millisecond clock needs 64 bits.
+  @type('float32') x = 0
+  @type('float32') y = 0
+  @type('float32') z = 0
+  @type('float32') yaw = 0
 
-  @type('number') vx = 0
-  @type('number') vz = 0
+  @type('float32') vx = 0
+  @type('float32') vz = 0
 
   @type('string') animState = 'idle'
   @type('number') updatedAt = 0
@@ -65,6 +67,8 @@ export class WorldRoomState extends Schema {
   @type({ map: PlayerState }) players = new MapSchema<PlayerState>()
   @type([ ActiveBolt ]) bolts = new ArraySchema<ActiveBolt>()
   @type('number') tick = 0
+  /** This room's short number in its world (room-numbers.ts): the one a friend says, "come to room 3". */
+  @type('uint16') roomNumber = 0
   /** Mirrors World.pvpEnabled from DB. First-joiner value wins for v1. */
   @type('boolean') pvpEnabled = false
 }

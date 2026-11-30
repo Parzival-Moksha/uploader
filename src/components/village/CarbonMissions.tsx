@@ -19,6 +19,32 @@ import { useMindcraftLook } from './mindcraft-look'
 import { startOwnRun } from './work-vow-client'
 import { NOW_CHANGED, NowCards, nowChanged } from './NowMissions'
 import { MinutesStepper } from './OwnMissionPanel'
+import { embeddedAttachments } from '../../lib/village/mission-media'
+
+/**
+ * What the card embeds that does not load (Anorak, 28 Nov: his MP3 card showed "Failed to load image" and his answer
+ * counted anyway): each embedded file of this Oasis is asked for once (HEAD); a miss is named in the answer box, and
+ * an answer given then is kept as a note while the question stays open.
+ */
+export function useFailedAttachments(body: string): string[] {
+  const [failed, setFailed] = useState<string[]>([])
+  const key = useMemo(() => embeddedAttachments(body).map(a => `${a.url}${a.name}`).join(''), [body])
+  useEffect(() => {
+    let live = true
+    setFailed([])
+    const list = key ? key.split('').map(item => { const [url, name] = item.split(''); return { url, name } }) : []
+    void Promise.all(list.map(async a => {
+      try {
+        const response = await fetch(a.url, { method: 'HEAD', cache: 'no-store' })
+        return response.ok ? null : a.name
+      } catch {
+        return a.name
+      }
+    })).then(names => { if (live) setFailed(names.filter((n): n is string => Boolean(n))) })
+    return () => { live = false }
+  }, [key])
+  return failed
+}
 
 const SORTS: Array<{ id: CarbonSort; label: string }> = [
   { id: 'priority', label: 'priority' },
@@ -92,6 +118,7 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const voiceBase = useRef<string | null>(null)
+  const failed = useFailedAttachments(mission.body)
   const join = (base: string, spoken: string) => (base.trim() && spoken.trim() ? `${base.trim()} ${spoken.trim()}` : `${base}${spoken}`)
   const voice = useAgentVoiceInput({
     onLiveText: spoken => {
@@ -132,7 +159,7 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
       const response = await fetch('/api/village/questions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ file: mission.file, answer, state, took, expected: mission.markdown }),
+        body: JSON.stringify({ file: mission.file, answer, state, took, expected: mission.markdown, ...(failed.length ? { attachmentFailed: failed } : {}) }),
       })
       const data = await response.json().catch(() => ({})) as { error?: string }
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
@@ -143,7 +170,7 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
     } finally {
       setBusy(false)
     }
-  }, [busy, mission.file, mission.markdown, onAnswered, voice])
+  }, [busy, failed, mission.file, mission.markdown, onAnswered, voice])
 
   const quick = (choice: 'yes' | 'no' | 'later' | 'done') => {
     const q = quickAnswer(choice, mission)
@@ -154,6 +181,11 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
   return (
     <div className="mc-scope" data-mindcraft="answer-box">
         <div className="flex shrink-0 flex-col gap-2" onKeyDown={keepKeys}>
+          {failed.length > 0 && (
+            <div data-mindcraft="attachment-failed" className="rounded border border-rose-300/40 bg-rose-500/10 px-2.5 py-1.5 text-[14px] text-rose-100">
+              ⚠ {failed.join(', ')} did not load in this card. Anything you answer goes to {mission.by || 'the asker'} as a note; the question stays open until you can see it.
+            </div>
+          )}
           <div className="flex items-end gap-2">
             <textarea
               value={draft}

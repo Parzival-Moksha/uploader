@@ -19,7 +19,7 @@ import { Observer } from './observe.js';
 import { HookObserver } from './hooks.js';
 import { listSessions, isTranscriptPath, readLiveRegistry, readLiveEntries, pidAlive, findSessionFile } from './sessions.js';
 import { orphanVerdict, processChain } from './orphan.js';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { checkIn, isBridged, queueForBridge, aliveBridges, dumpInboxes, restoreInboxes } from './bridge.js';
 import { Journal, journalFileFor } from './journal.js';
 import { restartLine, transcriptTurnOpen, wasMidTurn } from './resume.js';
@@ -30,13 +30,14 @@ import { tinyTurn } from './probe.js';
 import { LIMIT_RESUME_TEXT } from './agent.js';
 import { CHECK_EVERY_MS as NET_CHECK_EVERY_MS, Network, fileCheck, spanText } from './network.js';
 import { ProcWatch, RUNAWAY_WINDOW_MS, listOnce, workHelpers, helperText } from './procs.js';
+import { readSenders, resolveOrigin, stampText, voiceOrigin } from './origin.js';
 import { ScratchKeeper, ensureDefaultMarker } from './scratch.js';
 import { BROWSER_CHECK_EVERY_MS, checkBrowsers } from './browsers.js';
 import { Scheduler, DEFAULT_PROMPT, EVERY, REPEATS, appointmentLabel, describeSchedule, localDate, normalizeAppointment, normalizeSchedule, parseWhen, scheduleSettingsFileFor } from './schedule.js';
 import os from 'node:os';
 import { readOlderHistory } from './history.js';
 import { loadRoster, saveRoster, saveRosterNow } from './roster.js';
-import { keepVoiceTyping, takeVoiceMessage } from './scribe.js';
+import { keepVoiceTyping, openVoiceFolder, takeVoiceMessage, voiceKeptStats } from './scribe.js';
 import { takePictures } from './pictures.js';
 import { resolveClaude } from './claude.js';
 import { listen as earsListen, warmEars, earsStatus, stopEars, startEarsInstall, earsSetupState, autoInstallEars } from './ears.js';
@@ -61,6 +62,7 @@ const CHARACTERS_DIR = process.env.OASIS_CHARACTERS || charactersDirFor(ROSTER_F
 const characters = new Characters(CHARACTERS_DIR);
 /** The command an agent runs to see itself, look around and edit its card. */
 const ME_SCRIPT = path.resolve(HERE, '..', 'scripts', 'me.mjs').replace(/\\/g, '/');
+const SAY_SCRIPT = path.resolve(HERE, '..', 'scripts', 'say.mjs').replace(/\\/g, '/');
 const looks = new Looks({
   file: path.join(CHARACTERS_DIR, '_looks.json'),
   publicDir: path.join(ROOT, 'public'),
@@ -197,6 +199,8 @@ const hub = {
   onNetworkFailure: (agent, failure) => onNetworkFailure(agent, failure),
   /** The who-you-are note for an agent and what it was made from (agent.js sends it when due). */
   character: (agent) => characterFor(agent),
+  /** What a Claude villager knows by itself and another runtime is never told: who else is here, how to write to them, the village's notes. */
+  village: (agent) => villageFor(agent),
   /** Where this engine listens: agents get it as OASIS_ENGINE_URL. */
   url: `http://${HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST}:${PORT}`,
   persist() {
@@ -270,6 +274,31 @@ function characterFor(agent) {
   if (!agent?.sessionId || !characters.fileFor(agent.sessionId)) return null;
   const card = characters.setFacts(agent.sessionId, { name: agent.name || undefined });
   return { note: characterNote(card, { file: card.file, tools: ME_SCRIPT, showFiles: agent.kind === 'owned' }), stamp: cardStamp(card), card };
+}
+
+/**
+ * The village, for an agent that is not Claude Code (Anorak, 28 Nov: a Codex villager knew nothing of who else is here,
+ * how to write to them, Merge Goat or the wrapper; he had to tell VR visionary by hand). Sent with the card, at each
+ * start.
+ */
+function villageFor(agent) {
+  const others = [...agents.values()].filter((a) => a.id !== agent.id && a.kind === 'owned').slice(0, 40).map((a) => {
+    let role = '';
+    try { role = a.sessionId && characters.fileFor(a.sessionId) ? characters.read(a.sessionId).fields.role || '' : ''; } catch { role = ''; }
+    if (role.length > 70) role = `${role.slice(0, 69)}…`;
+    const runtime = a.runtime && a.runtime !== 'claude' ? a.runtime : '';
+    const about = [role, runtime].filter(Boolean).join(', ');
+    return about ? `${a.name} (${about})` : a.name;
+  });
+  const lines = [
+    "[Oasis village: you are one of the owner's agents in his village; each is its own session he walks up to and talks to.",
+    others.length ? `Here now: ${others.join('; ')}.` : 'No other agents are here now.',
+    `To write to one of them: node "${SAY_SCRIPT}" "<their name>" "<text>"; write only your words: the engine itself marks who sent it ([Oasis from: <your name>]), and a "From ..." you type naming someone else shows as quoted. Their messages reach you the same way, and you answer them with it (not only in your own thread).`,
+  ];
+  // Not pointed at the village's working notes (Claude Code's memory index for the folder): what this agent reads
+  // goes to its own vendor, and sending the owner's notes there is his choice, not ours (Anorak, 28 Nov 12:21:
+  // least data by default; he has been asked).
+  return { note: `${lines.join(' ')}]` };
 }
 
 /** An agent by id, session id or name (exact, else the one name that starts with it). */
@@ -399,10 +428,57 @@ function helpersByName() {
   const out = {};
   for (const a of ownedAgents()) {
     const subs = (a.norm?.openSubagents?.() || []).map((d) => `subagent "${String(d).slice(0, 60)}"`);
-    const all = [...subs, ...(view[a.id] || [])];
+    // Mid-turn is work in flight; waiting on the owner's card is not (it waits on him, not on itself).
+    const turn = a.turnRunning && !(a.permissions?.size) ? ['in the middle of a turn'] : [];
+    const all = [...turn, ...subs, ...(view[a.id] || [])];
     if (all.length) out[a.name] = all;
   }
   return out;
+}
+
+/**
+ * Restart when everyone is idle (Anorak, 29 Nov, from the owner's upgrade: "does it restart the page server and the
+ * engine… in which sequence?"): asked from the Restart dialog or the Version card, the engine restarts itself through
+ * the supervisor at the first check (every 15 s) where nothing is in flight (helpersByName is empty), and tells him
+ * after (Telegram, the restart line). Asked again: still one; cancel: false.
+ */
+const ENGINE_COMMIT = (() => { try { return spawnSync('git', ['rev-parse', '--short=12', 'HEAD'], { cwd: ROOT, encoding: 'utf8', windowsHide: true }).stdout.trim() || null; } catch { return null; } })();
+const IDLE_RESTART_FILE = process.env.OASIS_IDLE_RESTART_FILE || path.join(ROOT, 'data', 'engine-idle-restart.local.json');
+let idleRestart = null; // { askedAt, timer }
+function idleRestartView() {
+  return idleRestart ? { askedAt: idleRestart.askedAt, waitingFor: helpersByName() } : null;
+}
+async function idleRestartCheck() {
+  if (!idleRestart || shuttingDown) return;
+  if (Object.keys(helpersByName()).length) return; // still work in flight: the next check
+  // The supervisor restarts the engine on 4530: a spare engine (another port) must never ask it, unless a test names
+  // a supervisor of its own (OASIS_SUPERVISOR_FILE).
+  if (PORT !== 4530 && !process.env.OASIS_SUPERVISOR_FILE) { hub.log('idle restart: a spare engine never restarts the real one'); clearInterval(idleRestart.timer); idleRestart = null; return; }
+  let sup = null;
+  try { sup = JSON.parse(fs.readFileSync(process.env.OASIS_SUPERVISOR_FILE || path.join(ROOT, 'data', 'oasis-supervisor.local.json'), 'utf8')); } catch { /* none */ }
+  if (!sup?.port || !sup?.key) { hub.log('idle restart: no supervisor to restart me; asked again when there is one'); return; }
+  const asked = idleRestart;
+  clearInterval(asked.timer);
+  idleRestart = null;
+  try { fs.writeFileSync(IDLE_RESTART_FILE, JSON.stringify({ askedAt: asked.askedAt, at: Date.now() })); } catch { /* the line just says less */ }
+  hub.log('idle restart: nothing in flight, asking the supervisor to restart the engine');
+  try {
+    const r = await fetch(`http://127.0.0.1:${sup.port}/restart`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-oasis-key': sup.key }, body: JSON.stringify({ service: 'engine' }), signal: AbortSignal.timeout(10_000) });
+    if (!r.ok) throw new Error(`supervisor answered ${r.status}`);
+  } catch (e) {
+    hub.log(`idle restart: the supervisor did not take it (${e.message}); asking again`);
+    try { fs.rmSync(IDLE_RESTART_FILE, { force: true }); } catch { /* fine */ }
+    idleRestart = { askedAt: asked.askedAt, timer: setInterval(() => { void idleRestartCheck(); }, 15_000) };
+  }
+}
+/** After a restart it asked for: one line to the owner, once. */
+function idleRestartDone() {
+  let done = null;
+  try { done = JSON.parse(fs.readFileSync(IDLE_RESTART_FILE, 'utf8')); fs.rmSync(IDLE_RESTART_FILE, { force: true }); } catch { return; }
+  const hhmm = (t) => new Date(t).toTimeString().slice(0, 5);
+  const line = `🔄 The agent engine restarted at ${hhmm(done.at || Date.now())}, when no agent was working (you asked at ${hhmm(done.askedAt)}). The new engine is running; an agent that was waiting on your answer asks you again.`;
+  hub.log(line);
+  try { telegram?.say(line); } catch { /* the restart line on the page says it */ }
 }
 const procWatch = process.env.OASIS_PROC_WATCH === '0' ? null : new ProcWatch({
   agents: () => ownedAgents().filter((a) => a.proc?.pid).map((a) => ({ id: a.id, name: a.name, pid: a.proc.pid })),
@@ -807,13 +883,29 @@ const commands = {
   stageResult(msg) { return stage.result(msg); },
 
   /** images: pictures pasted or dropped in the Oasis ([{ data: base64, mediaType, name }], pictures.js). */
-  send({ agentId, text, priority, images, source }) {
+  /** Restart this engine at the first moment no agent has work in flight (idleRestartCheck); cancel: true stops waiting. */
+  restartWhenIdle({ cancel } = {}) {
+    if (cancel) { if (idleRestart) clearInterval(idleRestart.timer); idleRestart = null; return { ok: true, data: { waiting: false } }; }
+    if (!idleRestart) {
+      idleRestart = { askedAt: Date.now(), timer: setInterval(() => { void idleRestartCheck(); }, 15_000) };
+      hub.log('idle restart: asked; the engine restarts at the first moment nothing is in flight');
+      setTimeout(() => { void idleRestartCheck(); }, 1000);
+    }
+    return { ok: true, data: idleRestartView() };
+  },
+  send({ agentId, text, priority, images, source }, ws, ctx) {
     const a = getAgent(agentId);
+    // Who it comes from, decided here, not by the sender (origin.js; Merge Goat's MEDIUM, 28 Nov). The engine's own
+    // callers (Telegram, the schedule) come without a client: their source is theirs to say.
+    const client = ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage) } : null);
+    const origin = resolveOrigin({ ctx: client, source, agents: ownedAgents(), senders: readSenders() });
+    if (origin.kind === 'unverified') hub.log(`[${a.name}] a message from an unverified sender${origin.claims ? ` (says "${origin.claims}")` : ''}`);
     const hasPictures = Array.isArray(images) && images.length > 0;
     if (a.kind !== 'owned' && hasPictures) {
       throw new Error('pictures cannot go to this session yet: it runs in another window and the Oasis mod only carries text there. Send the text alone, or use Move it here to send pictures');
     }
-    if (a.kind === 'owned') return a.send(text, { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}) });
+    if (a.kind === 'owned' && !(a instanceof HermesAgent)) return a.send(text, { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), origin });
+    if (a.kind === 'owned') return a.send(stampText(text || '', origin), { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}) });
     // A watched session: only if it runs the Oasis mod, which submits it there as a prompt of that same session.
     if (!text || !text.trim()) throw new Error('empty message');
     if (!isBridged(a.sessionId)) throw new Error('watching only: this session runs somewhere else without the Oasis plugin; use Move it here to talk to it');
@@ -821,6 +913,7 @@ const commands = {
     // the first message of this engine run and when its card changed. The thread hides it (normalize.js).
     const you = characterFor(a);
     const tell = you?.note && bridgeTold.get(a.sessionId) !== you.stamp;
+    text = stampText(text, origin);
     queueForBridge(a.sessionId, tell ? `${text}
 
 ${you.note}` : text);
@@ -833,7 +926,11 @@ ${you.note}` : text);
    * Scribe (scribe.js, the Telegram module's key and request) or, transcriber 'local', by Moonshine Medium on this
    * computer, and the transcript sent like a typed message.
    */
-  async voiceMessage({ agentId, audio, mime, durationMs, priority, transcriber }) {
+  async voiceMessage({ agentId, audio, mime, durationMs, priority, transcriber }, ws, ctx) {
+    // His voice only from his page's socket (Merge Goat on d7f72c7c: audio over /api/cmd could make a generated clip
+    // pass for him); anyone else is who their secret says, else unverified.
+    const client = ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage) } : null);
+    const fromVoice = voiceOrigin({ ctx: client, agents: ownedAgents(), senders: readSenders() });
     const a = getAgent(agentId, { owned: true });
     const names = [...agents.values()].map((x) => x.name).filter(Boolean);
     // transcriber 'local' (Settings > Sound > Voice messages): Moonshine on this computer, nothing leaves the PC (scribe.js).
@@ -841,7 +938,10 @@ ${you.note}` : text);
     const { fileId, mime: type, transcript } = await takeVoiceMessage({ audioBase64: audio, mime, keyterms: names, local, agent: a.name, durationMs });
     if (!transcript) return { ok: false, error: local ? 'The local transcription heard no words in that recording.' : 'Scribe heard no words in that recording.' };
     const voice = { fileId, mime: type, ...(typeof durationMs === 'number' ? { durationMs: Math.round(durationMs) } : {}) };
-    const sent = await a.send(transcript, { priority, voice });
+    // ACP agents (Codex and the others) take no origin option: their text is stamped here, as send does (Merge Goat's NOTE).
+    const sent = a instanceof HermesAgent
+      ? await a.send(stampText(transcript, fromVoice), { priority, voice })
+      : await a.send(transcript, { priority, voice, origin: fromVoice });
     return { ok: true, data: { transcript, fileId, uuid: sent?.uuid } };
   },
   /**
@@ -852,6 +952,9 @@ ${you.note}` : text);
     const a = agentId ? agents.get(agentId) : null;
     return keepVoiceTyping({ audioBase64: audio, mime, agent: a?.name || agentId || null, text, durationMs });
   },
+  /** What is kept of his voice, and the folder opened on this computer (Settings > Sound; scribe.js). */
+  voiceKeptStats() { return voiceKeptStats(); },
+  openVoiceFolder() { return openVoiceFolder(); },
   /** The md reader (files.js): a text file an agent sent, read and saved back. */
   readFile({ fileId }) { return readTextFile(fileId); },
   writeFile({ fileId, text, expectedMtimeMs, force }) { return writeTextFile(fileId, text, { expectedMtimeMs: typeof expectedMtimeMs === 'number' ? expectedMtimeMs : null, force: force === true }); },
@@ -1220,10 +1323,10 @@ setInterval(() => {
   bridgedBefore = now;
 }, 2000).unref();
 
-async function runCommand(msg, ws = null) {
+async function runCommand(msg, ws = null, ctx = null) {
   const fn = commands[msg.cmd];
   if (!fn) throw new Error(`unknown command ${msg.cmd}`);
-  return await fn(msg, ws);
+  return await fn(msg, ws, ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage) } : null));
 }
 
 /** Control requests resolve to {ok:false, error} instead of throwing; report those as failed replies. */
@@ -1313,7 +1416,7 @@ const server = http.createServer(async (req, res) => {
       }
       return sendJson(res, 200, { ok: true, ...network.view() });
     }
-    if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true, agents: agents.size, clients: clients.size, restart: restartInfo(), network: network.view(), procs: procWatch?.view() || null, helpers: helpersByName(), scratch: scratch.view(), disk: scratch.disk.line, accounts: accounts.view(), pace: paceLines(), claude: resolveClaude(), runtimes: runtimesCached(), ears: earsStatus(), clipWatchdog: clipWatchdogState(), liveScribe: { model: LIVE_SCRIBE_MODEL, ready: hasLiveScribe() }, places: { missions: setting('missionsDir'), grill: setting('grillFile'), questions: setting('questionsDir') } });
+    if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true, agents: agents.size, clients: clients.size, restart: restartInfo(), network: network.view(), procs: procWatch?.view() || null, helpers: helpersByName(), commit: ENGINE_COMMIT, idleRestart: idleRestartView(), scratch: scratch.view(), disk: scratch.disk.line, accounts: accounts.view(), pace: paceLines(), claude: resolveClaude(), runtimes: runtimesCached(), ears: earsStatus(), clipWatchdog: clipWatchdogState(), liveScribe: { model: LIVE_SCRIBE_MODEL, ready: hasLiveScribe() }, places: { missions: setting('missionsDir'), grill: setting('grillFile'), questions: setting('questionsDir') } });
     if (req.method === 'GET' && url.pathname === '/api/agents') return sendJson(res, 200, snapshots());
     if (req.method === 'GET' && url.pathname === '/api/sessions') return sendJson(res, 200, await commands.listSessions({}));
     if (req.method === 'POST' && url.pathname === '/hook') {
@@ -1361,7 +1464,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/cmd') {
       const msg = JSON.parse(await readBody(req));
-      const data = await runCommand(msg);
+      // Who is calling (origin.js): an agent's or a named sender's secret, else nobody known.
+      const one = (h) => (Array.isArray(h) ? h[0] : h) || null;
+      const data = await runCommand(msg, null, { via: 'http', agentSecret: one(req.headers['x-oasis-agent-secret']), senderSecret: one(req.headers['x-oasis-sender-secret']) });
       if (failedResult(data)) return sendJson(res, 400, { ok: false, error: data.error || `${msg.cmd} failed`, data });
       return sendJson(res, 200, { ok: true, data });
     }
@@ -1399,7 +1504,7 @@ wss.on('connection', (ws, req) => {
   for (const [id, list] of backlog) if (agents.has(id)) bl[id] = list;
   const show = pendingShow && Date.now() - pendingShow.at < 90000 && agents.has(pendingShow.agentId) ? pendingShow.agentId : undefined;
   pendingShow = null;
-  ws.send(JSON.stringify({ type: 'hello', agents: snapshots(), backlog: bl, server: { port: PORT, claude: resolveClaude().how, restart: restartInfo(), accounts: accounts.view(), network: network.view(), services: servicesView }, ...(show ? { show } : {}) }));
+  ws.send(JSON.stringify({ type: 'hello', agents: snapshots(), backlog: bl, server: { port: PORT, commit: ENGINE_COMMIT, claude: resolveClaude().how, restart: restartInfo(), accounts: accounts.view(), network: network.view(), services: servicesView }, ...(show ? { show } : {}) }));
   ws.on('message', async (raw) => {
     let msg;
     try { msg = JSON.parse(String(raw)); } catch { return; }
@@ -1564,4 +1669,6 @@ server.listen(PORT, HOST, () => {
   telegram = startTelegram({ port: PORT, root: ROOT, log: hub.log, journal, listAgents: snapshots, send: (agentId, text, opts) => commands.send({ agentId, text, ...(opts?.source ? { source: opts.source } : {}) }), interrupt: (agentId) => commands.interrupt({ agentId }),
     respond: (agentId, requestId, opts) => commands.respond({ agentId, requestId, ...opts }), pages: () => [...clients].filter((ws) => ws.readyState === 1 && ws.canSee).length });
   void restoreRoster();
+  // A restart it asked for when everyone was idle: say it happened (Telegram, once).
+  setTimeout(() => idleRestartDone(), 5000).unref?.();
 });

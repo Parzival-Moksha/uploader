@@ -26,6 +26,7 @@ import { prisma } from '../db'
 import { ASSET_CATALOG, resolveCatalogAssetDefinition } from '@/components/scene-lib/constants'
 import type { WorldState } from '../forge/world-persistence'
 import type { CatalogPlacement, CraftedScene, WorldLight } from '../conjure/types'
+import { DEFAULT_FRAME_ID, offeredFrameIds, resolveFrameId } from '../frames/frame-registry.js'
 import type { ConjuredAsset, PostProcessAction, ProviderName } from '../conjure/types'
 import type { SpatialWebObject, SpatialWebObjectType, SpatialWebOption, SpatialWebSubmitDestination, SpatialWebValue, SpatialWebVisualStyle } from '../spatial-web'
 import { googleFormSpecToJourneyGroundTiles, googleFormSpecToSpatialWebObjects, parseGoogleFormHtml } from '../google-form-spatial'
@@ -105,7 +106,6 @@ function resolvePlaceableCatalogAsset(catalogId: string) {
 
   return { asset: undefined, catalogId }
 }
-const AGENT_WINDOW_FRAME_STYLES = new Set(['gilded', 'neon', 'thin', 'baroque', 'hologram', 'rustic', 'ice', 'void', 'spaghetti', 'triangle', 'fire', 'matrix', 'plasma', 'brutalist', 'none'])
 const DEFAULT_BROWSER_WINDOW_WIDTH = 1280
 const DEFAULT_BROWSER_WINDOW_HEIGHT = 820
 const DEFAULT_BROWSER_WINDOW_SCALE = 0.15
@@ -393,7 +393,10 @@ function resolveToolContext(
   const contextWorldId = cleanWorldId(context.worldId)
   const argsWorldId = cleanWorldId(args.worldId)
   const agentType = validStr(context.agentType || args.agentType || args.agent, '').trim().toLowerCase()
-  const userId = validStr(context.userId || args.userId, LOCAL_USER_ID).trim() || LOCAL_USER_ID
+  // Who is calling comes from the route's context. On the hosted Oasis a context without one is the server's own user,
+  // never an id the caller names in its args (Merge Goat, 29 Nov: a future route that forgets the context must not be
+  // steerable). Locally the args may still name one.
+  const userId = validStr(context.userId || (mode === 'hosted' ? '' : args.userId), LOCAL_USER_ID).trim() || LOCAL_USER_ID
   return {
     source,
     userId,
@@ -421,6 +424,11 @@ function applyToolContextToArgs(
   if (context.agentType && !validStr(next.agentType || next.agent, '')) {
     next.agentType = context.agentType
   }
+  // Whose library a tool may see is who is calling, never what the caller says: a paired relay agent naming another
+  // user's id must not reach their private crafted scenes or conjured models (Merge Goat, 29 Nov). Only a system or
+  // admin context may name a viewer itself.
+  if (!context.system && !context.admin) next.viewerUserId = context.userId
+  else if (!validStr(next.viewerUserId, '')) next.viewerUserId = context.userId
   return next
 }
 
@@ -610,8 +618,21 @@ function validBrowserSurfaceMode(value: unknown): AgentWindowEntry['browserSurfa
 
 function validAgentWindowFrameStyle(value: unknown, fallback?: string): string | undefined {
   const requested = validStr(value, '').trim().toLowerCase()
-  if (requested && AGENT_WINDOW_FRAME_STYLES.has(requested)) return requested
-  return fallback
+  if (requested === 'none') return 'none'
+  return offeredFrameFor(requested) ?? fallback
+}
+
+/** A frame a tool may write: an offered one, or an old id mapped to its nearest current frame (frame-registry.js). */
+function offeredFrameFor(requested: string): string | null {
+  const id = resolveFrameId(requested)
+  return id && offeredFrameIds().includes(id) ? id : null
+}
+
+/** A picture's frame from a tool's args: a registered frame (old ids mapped), 'building', or the fallback. */
+function validPictureFrameStyle(value: unknown, fallback: string): string {
+  const requested = validStr(value, '').trim().toLowerCase()
+  if (requested === 'building') return 'building'
+  return offeredFrameFor(requested) ?? fallback
 }
 
 function normalizeBrowserWindowUrl(value: unknown): string {
@@ -960,7 +981,7 @@ async function loadToolWorld(
 
   const world = preloaded || await prisma.world.findFirst({
     where: { id: worldId },
-    select: { id: true, userId: true, name: true, icon: true, visibility: true, data: true },
+    select: { id: true, userId: true, name: true, icon: true, visibility: true, data: true, updatedAt: true },
   })
   if (!world?.data) {
     throw new Error(`World ${worldId} not found.`)
@@ -989,8 +1010,18 @@ async function loadToolWorld(
     throw new WorldAccessError('World not found or not visible to this tool context', 'world_not_visible', 404)
   }
 
-  return { worldId: world.id, state: normalizeState(JSON.parse(world.data) as WorldState) }
+  const state = normalizeState(JSON.parse(world.data) as WorldState)
+  if (world.updatedAt instanceof Date) toolWorldLoadedAt.set(state, world.updatedAt)
+  return { worldId: world.id, state }
 }
+
+/**
+ * When each loaded world state was last saved (the row's updatedAt at load). saveWorldState writes only if the world
+ * is still as loaded, the way the page's own saves do (the Codex villager, 29 Nov: a save without the loaded time
+ * could overwrite a newer save; agents' tools saved that way, under a lock of their own that the page's saves don't
+ * share).
+ */
+const toolWorldLoadedAt = new WeakMap<object, Date>()
 
 async function loadActiveWorld(): Promise<{ worldId: string; state: WorldState }> {
   const context = currentToolContext()
@@ -1021,6 +1052,15 @@ async function loadActiveWorld(): Promise<{ worldId: string; state: WorldState }
     throw new Error('No world found. Create one first.')
   }
   return loadToolWorld(world.id, context.mutating ? 'write' : 'read', world)
+}
+
+/** Does this Oasis have Portal Zero? (The deployed Oasis and the package do not: no gate may lead there.) */
+async function portalZeroExists(): Promise<boolean> {
+  try {
+    return Boolean(await prisma.world.findFirst({ where: { id: WELCOME_HUB_WORLD_ID }, select: { id: true } }))
+  } catch {
+    return false
+  }
 }
 
 async function loadRequestedWorld(worldIdLike: unknown): Promise<{ worldId: string; state: WorldState }> {
@@ -1075,10 +1115,21 @@ async function saveWorldState(worldId: string, state: WorldState): Promise<void>
     throw new WorldAccessError('Template worlds must be forked before tool writes are saved', 'world_template_fork_required', 409)
   }
 
-  await prisma.world.update({
-    where: { id: worldId },
-    data: { data: JSON.stringify(state), objectCount: countWorldObjects(state), updatedAt: new Date() },
-  })
+  const loadedAt = toolWorldLoadedAt.get(state)
+  const updatedAt = new Date()
+  try {
+    await prisma.world.update({
+      // Only if nobody saved the world since this tool loaded it (atomic: the row must still carry that time).
+      where: loadedAt ? { id: worldId, updatedAt: { lte: loadedAt } } : { id: worldId },
+      data: { data: JSON.stringify(state), objectCount: countWorldObjects(state), updatedAt },
+    })
+  } catch (error) {
+    if (loadedAt && (error as { code?: unknown })?.code === 'P2025') {
+      throw new WorldAccessError('The world was saved by someone else while this tool ran, so nothing was changed. Run the tool again.', 'world_save_conflict', 409)
+    }
+    throw error
+  }
+  toolWorldLoadedAt.set(state, updatedAt)
   if ((context.mode === 'local' || context.system || context.admin) && (target.visibility === 'core' || target.visibility === 'template')) {
     await mirrorDefaultWorldSeed({
       ...target,
@@ -1713,6 +1764,8 @@ tools.search_assets = async (args) => {
     thumbnailUrl: a.thumbnailUrl || undefined,
     kind: a.kind,
     scope: a.scope,
+    // place_object puts a crafted item down as a crafted scene (its primitives), not as a model.
+    ...(a.kind === 'crafted' ? { placesAs: 'crafted scene (place_object adds its primitives)' } : {}),
   }))
   return { ok: true, message: `Found ${results.length} assets (${trimmed.length} returned).`, data: trimmed }
 }
@@ -1762,6 +1815,29 @@ tools.get_asset_catalog = async (args) => {
 
 // ─═̷─═̷─ WORLD BUILD ─═̷─═̷─
 
+const CRAFTED_PATH_PREFIX = 'crafted://'
+
+/** A crafted scene from the library: its Asset row's data (asset-mirror.ts), else data/scene-library.json. */
+async function loadLibraryCraftedScene(sceneId: string): Promise<CraftedScene | null> {
+  if (!sceneId) return null
+  try {
+    const { prisma } = await import('../db')
+    const row = await prisma.asset.findUnique({ where: { id: sceneId }, select: { data: true } })
+    if (row?.data) {
+      const scene = JSON.parse(row.data) as CraftedScene
+      if (Array.isArray(scene?.objects) && scene.objects.length) return scene
+    }
+  } catch { /* fall back to the library file */ }
+  try {
+    const { readFile } = await import('fs/promises')
+    const { join } = await import('path')
+    const library = JSON.parse(await readFile(join(process.cwd(), 'data', 'scene-library.json'), 'utf8')) as CraftedScene[]
+    return Array.isArray(library) ? library.find(scene => scene?.id === sceneId) ?? null : null
+  } catch {
+    return null
+  }
+}
+
 tools.place_object = async (args) => {
   let catalogId = validStr(args.assetId || args.catalogId, '')
   // First try the fast path: baked-in catalog index. Then fall back to the
@@ -1795,6 +1871,41 @@ tools.place_object = async (args) => {
   const rotation = validPos(args.rotation) || [0, 0, 0]
   const scale = validNum(args.scale, asset.defaultScale || 1)
   const label = validStr(args.label, asset.name)
+
+  // A crafted library item has no model file (its path is crafted://<scene id>): it goes down as a crafted scene, its
+  // primitives at this place. As a catalog placement nothing on the page could load it, so it showed as missing
+  // (Hermes builder, 29 Nov: Anorak's 'Cozy Enchanted Campfire', craft_mns1dise4o5s).
+  if (asset.path.startsWith(CRAFTED_PATH_PREFIX)) {
+    const libraryScene = await loadLibraryCraftedScene(asset.path.slice(CRAFTED_PATH_PREFIX.length))
+    if (!libraryScene?.objects?.length) return { ok: false, message: `${asset.name} (${catalogId}) is a crafted scene, but its primitives were not found in the scene library.` }
+    const { worldId, state } = await loadRequestedWorld(args.worldId)
+    const id = `crafted-mcp-${uid()}`
+    const scene: CraftedScene = {
+      id,
+      name: label,
+      prompt: libraryScene.prompt || 'scene-library',
+      objects: libraryScene.objects,
+      position,
+      createdAt: new Date().toISOString(),
+      ...(libraryScene.thumbnailUrl ? { thumbnailUrl: libraryScene.thumbnailUrl } : {}),
+      ...(libraryScene.model ? { model: libraryScene.model } : {}),
+    }
+    state.craftedScenes = [...(state.craftedScenes || []), scene]
+    const transform: { position: [number, number, number]; rotation?: [number, number, number]; scale?: number } = { position }
+    if (rotation.some(v => v !== 0)) transform.rotation = rotation
+    if (scale !== 1) transform.scale = scale
+    state.transforms = { ...(state.transforms || {}), [id]: transform }
+    await saveWorldState(worldId, state)
+    emitWorldEvent('scene_crafted', worldId, {
+      id,
+      name: label,
+      position,
+      scene,
+      transform,
+      ...mutationActorData(args),
+    })
+    return { ok: true, message: `Placed crafted scene ${asset.name} (${catalogId}, ${scene.objects.length} primitives) at [${position.join(', ')}] as ${id}`, data: { id, catalogId, position, kind: 'crafted' } }
+  }
 
   const { worldId, state } = await loadRequestedWorld(args.worldId)
   const id = `catalog-${catalogId}-${uid()}`
@@ -2107,7 +2218,8 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
     craftedScenes: [],
     conjuredAssetIds: [],
     catalogPlacements: [],
-    portalGates: [createPortalZeroReturnGate(worldId)],
+    // A gate to Portal Zero only on an Oasis that has it (the deployed Oasis and the package do not).
+    portalGates: (await portalZeroExists()) ? [createPortalZeroReturnGate(worldId)] : [],
     spatialWebObjects,
     transforms: {},
     behaviors: {},
@@ -2724,6 +2836,10 @@ tools.remove_object = async (args) => {
   const beforeAvatars = state.agentAvatars?.length || 0
   const beforeSpatial = state.spatialWebObjects?.length || 0
   const beforeAgentWindows = state.agentWindows?.length || 0
+  // Lights too (29 Nov: query_objects listed a test's point light, remove_object said "not found in world" and no
+  // tool could take it away).
+  const beforeLights = state.lights?.length || 0
+  const removedLight = (state.lights || []).find(light => light.id === objectId)
   // Portal gates too (27 Nov: query_objects listed them, remove_object said "not found in world"), with their partner.
   const removedGate = (state.portalGates || []).find(gate => gate.id === objectId)
   const linkedAvatarIds = new Set(
@@ -2739,7 +2855,9 @@ tools.remove_object = async (args) => {
     || validPos((state.agentAvatars || []).find(a => a.id === objectId)?.position)
     || validPos((state.agentWindows || []).find(window => window.id === objectId)?.position)
     || validPos(removedGate?.position)
+    || validPos(removedLight?.position)
 
+  state.lights = (state.lights || []).filter(light => light.id !== objectId)
   state.catalogPlacements = (state.catalogPlacements || []).filter(p => p.id !== objectId)
   state.craftedScenes = (state.craftedScenes || []).filter(s => s.id !== objectId)
   state.agentAvatars = (state.agentAvatars || []).filter(a => a.id !== objectId && a.linkedWindowId !== objectId)
@@ -2759,6 +2877,7 @@ tools.remove_object = async (args) => {
     (beforeAvatars - (state.agentAvatars?.length || 0)) +
     (beforeSpatial - (state.spatialWebObjects?.length || 0)) +
     (beforeAgentWindows - (state.agentWindows?.length || 0)) +
+    (beforeLights - (state.lights?.length || 0)) +
     (removedGate ? 1 : 0)
   if (removed === 0) return { ok: false, message: `Object ${objectId} not found in world.` }
 
@@ -4188,10 +4307,6 @@ tools.text_to_music = async (args) => {
 
 // ─═̷─═̷─🖼️ CONJURE_FRAMED_PICTURE — gen image + place with frame in one shot 🖼️─═̷─═̷─
 
-const FRAME_STYLE_IDS = new Set([
-  'gilded', 'neon', 'thin', 'baroque', 'hologram', 'rustic', 'ice',
-  'void', 'spaghetti', 'fire', 'matrix', 'plasma', 'brutalist', 'building',
-])
 
 function detectMediaKindFromUrl(url: string): 'image' | 'video' | 'audio' | null {
   const trimmed = url.split('?')[0].split('#')[0].toLowerCase()
@@ -4208,8 +4323,7 @@ tools.conjure_framed_picture = async (args) => {
   const prompt = validStr(args.prompt, '')
   if (!prompt) return { ok: false, message: 'prompt is required.' }
 
-  const requestedFrame = validStr(args.frameStyle, 'baroque').toLowerCase()
-  const frameStyle = FRAME_STYLE_IDS.has(requestedFrame) ? requestedFrame : 'baroque'
+  const frameStyle = validPictureFrameStyle(args.frameStyle, DEFAULT_FRAME_ID)
   const frameThickness = Math.max(0.5, Math.min(8, validNum(args.frameThickness, 1)))
   // Default y=1 so the bottom of the frame clears the ground plane.
   const position = validPos(args.position) || [0, 1, 0]
@@ -4304,16 +4418,20 @@ tools.place_media = async (args) => {
   const position = validPos(args.position) || (kind === 'audio' ? [0, 0, 0] : [0, 1, 0])
   const rotation = validPos(args.rotation) || [0, 0, 0]
   const scale = validNum(args.scale, kind === 'audio' ? 0.6 : 2)
-  const requestedFrame = validStr(args.frameStyle, '').toLowerCase()
-  const frameStyle = requestedFrame && FRAME_STYLE_IDS.has(requestedFrame) ? requestedFrame : ''
+  const frameStyle = validPictureFrameStyle(args.frameStyle, '')
   const frameThickness = Math.max(0.5, Math.min(8, validNum(args.frameThickness, 1)))
   const audioVolume = Math.max(0, Math.min(1, validNum(args.audioVolume, 1)))
   const audioMaxDistance = Math.max(1, validNum(args.audioMaxDistance, 15))
   const audioLoop = typeof args.audioLoop === 'boolean' ? args.audioLoop : true
   const audioMuted = typeof args.audioMuted === 'boolean' ? args.audioMuted : false
   const requestedAudioState = validStr(args.audioState, '').toLowerCase()
+  // A video an agent places starts paused on its first frame unless the agent asks for playing (the owner, 29 Nov: "it
+  // would be great if they came on paused by default, but then it would interfere with other videos that I place that
+  // I would probably want to start out playing"): his own come from the page, never this tool, and still play.
   const audioState: 'playing' | 'paused' | 'stopped' =
-    requestedAudioState === 'paused' || requestedAudioState === 'stopped' ? requestedAudioState : 'playing'
+    requestedAudioState === 'paused' || requestedAudioState === 'stopped' || requestedAudioState === 'playing'
+      ? requestedAudioState
+      : kind === 'video' ? 'paused' : 'playing'
   const name = validStr(args.name, kind === 'image' ? 'Picture' : kind === 'video' ? 'Video' : 'Music')
 
   const { worldId, state } = await loadRequestedWorld(args.worldId)
@@ -4345,6 +4463,11 @@ tools.place_media = async (args) => {
   }
 
   state.catalogPlacements = [...(state.catalogPlacements || []), placement]
+  if (kind === 'video') {
+    // Its play state lives where the Joystick and E keep it (behaviors), so it starts as said above.
+    if (!state.behaviors) state.behaviors = {}
+    state.behaviors[id] = { visible: true, movement: { type: 'static' as const }, audioState, audioLoop }
+  }
   if (kind === 'audio') {
     if (!state.behaviors) state.behaviors = {}
     state.behaviors[id] = {
@@ -4369,7 +4492,8 @@ tools.place_media = async (args) => {
   // For audio placements, also fire behavior_set so SpatialAudioFromBehavior
   // can hydrate without a page reload (the SSE 'object_added' handler
   // does not currently propagate audio fields into the behaviors store).
-  if (kind === 'audio' && state.behaviors?.[id]) {
+  // A video's play state too, so an open page shows it paused at once (not only after a reload).
+  if ((kind === 'audio' || kind === 'video') && state.behaviors?.[id]) {
     emitWorldEvent('behavior_set', worldId, {
       objectId: id,
       movement: 'static',

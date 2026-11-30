@@ -330,6 +330,18 @@ export function resolvePortalGateAction(gate: PortalGate): PortalAction {
   }
 }
 
+/** Where a gate to a world made from the menu stands (the owner, 28 Nov: "a portal to open in the original world and
+ *  lead to the new world"): `distance` ahead of the maker, on their ground, its face turned back toward them.
+ *  `spawn` is derivePlayerCastSpawn's answer (a point ahead and the maker's yaw). */
+export function gatePoseAhead(spawn: { position: Vec3Tuple; rotation: Vec3Tuple }): { position: Vec3Tuple; rotationY: number } {
+  const yaw = Number.isFinite(spawn.rotation[1]) ? spawn.rotation[1] : 0
+  const turned = yaw + Math.PI
+  return {
+    position: [spawn.position[0], Number.isFinite(spawn.position[1]) ? spawn.position[1] : 0, spawn.position[2]],
+    rotationY: Math.atan2(Math.sin(turned), Math.cos(turned)),
+  }
+}
+
 /** The world a gate's partner (the way back) stands in: where the gate leads. */
 export function portalPartnerWorldId(gate: PortalGate): string | null {
   const action = resolvePortalGateAction(gate)

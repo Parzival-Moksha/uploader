@@ -24,9 +24,22 @@ function pickMime(): string {
   return MIME_CHOICES.find(type => MediaRecorder.isTypeSupported?.(type)) || ''
 }
 
-/** Record a live microphone stream until stop() or until its tracks end. Null where the browser cannot record. */
+/**
+ * Only a local Oasis keeps a voice: its own engine on this PC holds the recordings. On the hosted Oasis there is no
+ * such engine, and a visitor's voice is not even encoded (Merge Goat, 29 Nov). Hosted: the page's mode says so
+ * (OasisModeProvider sets __oasisModeFallback), or the address is the deployed Oasis's.
+ */
+export function voiceKeepingHere(win: { location?: { hostname?: string }; __oasisModeFallback?: string } | undefined =
+  typeof window !== 'undefined' ? (window as unknown as { location: { hostname: string }; __oasisModeFallback?: string }) : undefined): boolean {
+  if (!win) return false
+  if (win.__oasisModeFallback === 'hosted') return false
+  if (/(?:^|\.)04515\.xyz$/.test(win.location?.hostname || '')) return false
+  return true
+}
+
+/** Record a live microphone stream until stop() or until its tracks end. Null where the browser cannot record, or on the hosted Oasis. */
 export function recordTypingStream(stream: MediaStream): TypingRecording | null {
-  if (typeof MediaRecorder === 'undefined') return null
+  if (typeof MediaRecorder === 'undefined' || !voiceKeepingHere()) return null
   let recorder: MediaRecorder
   try {
     const mime = pickMime()

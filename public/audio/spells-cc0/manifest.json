@@ -18,11 +18,44 @@
     "impact-lightning": "hit-energy",
     "impact-ice": "el-ice-impact",
     "summon": "el-summon-agent",
-    "ui-confirm": "el-ui-confirm",
+    "ui-confirm": "click-felt-tap",
     "place-groundslam": "hit-groundslam",
     "bolt-cast": "el-bolt-cast"
   },
   "library": [
+    {
+      "id": "click-felt-tap",
+      "file": "/audio/spells-cc0/click-felt-tap.wav",
+      "label": "Click: felt tap",
+      "vibe": "ui-confirm (the left click)",
+      "source": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a muffled low tap, 55 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'",
+      "volume": 1,
+      "licence": "CC0: made in code for the Oasis, no samples, no generation",
+      "ships": true,
+      "fallback": null
+    },
+    {
+      "id": "click-wood-tick",
+      "file": "/audio/spells-cc0/click-wood-tick.wav",
+      "label": "Click: wood tick",
+      "vibe": "ui-confirm (the left click)",
+      "source": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a short dry tick of a small wooden key, 40 ms, the sharpest; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'",
+      "volume": 1,
+      "licence": "CC0: made in code for the Oasis, no samples, no generation",
+      "ships": true,
+      "fallback": null
+    },
+    {
+      "id": "click-soft-thud",
+      "file": "/audio/spells-cc0/click-soft-thud.wav",
+      "label": "Click: soft thud",
+      "vibe": "ui-confirm (the left click)",
+      "source": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a low round thud, 75 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'",
+      "volume": 1,
+      "licence": "CC0: made in code for the Oasis, no samples, no generation",
+      "ships": true,
+      "fallback": null
+    },
     {
       "id": "cc0-impact-boom",
       "file": "/audio/spells-cc0/cc0-impact-boom.ogg",

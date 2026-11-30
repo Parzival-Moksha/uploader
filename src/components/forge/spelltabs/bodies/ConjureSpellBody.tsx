@@ -11,6 +11,8 @@ import { useConjure } from '../../../../hooks/useConjure'
 import { AssetCard } from '../../AssetCard'
 import { KitButton, KitChip, KitPickTile, KitSelectField, KitTextField, KitToggle, kitConfirm } from '@/components/ui-kit'
 import { PROVIDERS, REMESH_PRESETS, type ConjuredAsset, type ProviderName } from '../../../../lib/conjure/types'
+import { isWearableAsset } from '../../../../lib/conjure/wearable'
+import { invalidateCachedJson } from '@/lib/cached-json'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -54,6 +56,8 @@ export function ConjureSpellBody({ source }: { source: ConjureSource }) {
   const [casting, setCasting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string | null>(null)
+  const [wearing, setWearing] = useState<string | null>(null)
+  const setAvatar3dUrl = useOasisStore(s => s.setAvatar3dUrl)
   const fileInput = useRef<HTMLInputElement>(null)
 
   const providerDef = PROVIDERS.find(p => p.name === provider) || PROVIDERS[0]
@@ -110,6 +114,24 @@ export function ConjureSpellBody({ source }: { source: ConjureSource }) {
     window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
   }
   const run = (work: Promise<unknown>) => { work.catch((e: Error) => setError(e.message)) }
+  // A rigged character becomes your body (Animator, 27 Nov: the converter's step, by hand until now): the server makes
+  // a VRM of it (upright, facing forward, T-pose), then your profile wears it.
+  const wear = async (asset: ConjuredAsset) => {
+    setWearing(asset.id)
+    setError(null)
+    try {
+      const made = await fetch(`${OASIS_BASE}/api/conjure/${asset.id}/wearable`, { method: 'POST' })
+      const data = await made.json().catch(() => ({}))
+      if (!made.ok || typeof data.url !== 'string') throw new Error(data.error || `could not make the body (${made.status})`)
+      setAvatar3dUrl(data.url)
+      await fetch(`${OASIS_BASE}/api/profile/avatar3d`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: data.url, urlType: 'localPath' }) })
+      void invalidateCachedJson('/api/profile')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not wear it.')
+    } finally {
+      setWearing(null)
+    }
+  }
   const remove = async (asset: ConjuredAsset) => {
     const ok = await kitConfirm({ title: `Delete ${asset.displayName || asset.prompt.slice(0, 40)}?`, body: 'The model leaves your gallery and every world it stands in.', confirm: 'Delete', danger: true })
     if (ok) { await deleteAsset(asset.id); if (selected === asset.id) setSelected(null) }
@@ -225,6 +247,11 @@ export function ConjureSpellBody({ source }: { source: ConjureSource }) {
             )}
             {chosen.characterMode && chosen.action !== 'rig' && chosen.action !== 'animate' && (
               <KitChip onClick={() => run(processAsset(chosen.id, 'rig'))}>Rig it</KitChip>
+            )}
+            {isWearableAsset(chosen) && (
+              <KitChip disabled={wearing === chosen.id} onClick={() => void wear(chosen)} title="Make it your body: walk, run and dance as it">
+                {wearing === chosen.id ? 'Making your body…' : 'Wear it'}
+              </KitChip>
             )}
           </div>
         )}

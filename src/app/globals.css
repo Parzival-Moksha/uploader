@@ -47,13 +47,15 @@ body {
   font-family: 'Courier New', var(--oasis-emoji), monospace;
 }
 
-/* Canvas takes full screen */
+/* Canvas takes full screen: the visible viewport, the same box as the crosshair (fixed, inset 0). At 100vh it ran
+   behind a phone browser's bars, so its centre (where shots and bolts go) sat below the drawn crosshair (the owner,
+   28 Nov: "it doesn't shoot where the crosshair is, it shoots somewhere else"). */
 #uploader-canvas {
   position: fixed;
   top: 0;
   left: 0;
-  width: 100vw;
-  height: 100vh;
+  right: 0;
+  bottom: 0;
 }
 
 /* UI overlays */

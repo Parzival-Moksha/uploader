@@ -35,6 +35,8 @@ export type { OasisMode, OasisProfile }
 
 export interface VerifiedBrowserSession {
   browserSessionId: string
+  /** When the session was minted (ms since epoch): how long ago this browser first came. */
+  issuedAt?: number
 }
 
 export type OasisRole = 'local' | 'hosted-user' | 'hosted-admin'
@@ -81,7 +83,7 @@ export function readBrowserSessionFromCookieHeader(
   }
   try {
     const payload = verifySessionCookie(value)
-    return { browserSessionId: payload.bs }
+    return { browserSessionId: payload.bs, issuedAt: typeof payload.iat === 'number' ? payload.iat : undefined }
   } catch {
     return null
   }

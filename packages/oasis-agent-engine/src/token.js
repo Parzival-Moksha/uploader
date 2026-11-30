@@ -22,9 +22,31 @@ export function clientToken(env = process.env) {
 }
 
 /** Headers for a request to the engine or the page server from this machine. */
-export function tokenHeaders(env = process.env) {
+/** `target`: the address this request goes to; with it, the secret goes only if that address is this machine. */
+export function tokenHeaders(env = process.env, target = null) {
   const token = clientToken(env);
-  return token ? { 'x-oasis-token': token } : {};
+  // The local key, like the secrets below, only towards this machine (Merge Goat on 7429232a).
+  const local = secretStaysLocal(env, target);
+  const headers = token && local ? { 'x-oasis-token': token } : {};
+  // Inside an agent the engine started, every script that talks to it says who is writing (origin.js): its secret
+  // rides along, so tell.mjs, council.mjs, schedule.mjs, voice.mjs and agents' own scripts are stamped as theirs, not
+  // "an unverified sender" (29 Nov: only say.mjs and me.mjs sent it, so the Innkeeper's, Merge Goat's and Hipster's
+  // orders arrived unverified).
+  // Only towards this machine: when the engine or page address the scripts use points elsewhere (a hosted Oasis), the
+  // secret stays home (Merge Goat's LOW on 2ad537c1).
+  if (env.OASIS_AGENT_SECRET && local) headers['x-oasis-agent-secret'] = env.OASIS_AGENT_SECRET.trim();
+  return headers;
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '[::1]', '::1']);
+const isLoopback = (value) => { try { const h = new URL(value).hostname.toLowerCase(); return LOOPBACK_HOSTS.has(h) || /^127(\.\d{1,3}){3}$/.test(h); } catch { return false; } };
+/**
+ * The secret may go: to `target` when given (the address actually fetched; Merge Goat on 3ef7a3cd), else while every
+ * engine or page address set in the environment is loopback (unset means the local default).
+ */
+export function secretStaysLocal(env = process.env, target = null) {
+  if (target) return isLoopback(String(target));
+  return [env.OASIS_ENGINE_URL, env.OASIS_PAGE_URL].every((value) => !value || isLoopback(value));
 }
 
 function same(a, b) {
@@ -46,4 +68,20 @@ export function tokenAllowed(req, url, required = requiredToken()) {
   if (!required) return true;
   const given = tokenOf(req, url);
   return Boolean(given) && same(given, required);
+}
+
+/**
+ * Headers that also say who is writing (origin.js): an agent the engine started sends the secret it was given
+ * (OASIS_AGENT_SECRET); a named sender outside the engine (Anorak's scripts, Mindcraft) sends its own, from
+ * ~/.oasis/senders/<name>.secret (OASIS_SENDER names it, or pass the name). Without either the engine labels the
+ * message "an unverified sender".
+ */
+export function agentHeaders(sender = null, env = process.env, target = null) {
+  const headers = { ...tokenHeaders(env, target) }; // the agent's secret, towards this machine only
+  const name = sender || env.OASIS_SENDER || '';
+  if (name && /^[A-Za-z][A-Za-z0-9 ._-]{0,39}$/.test(name) && secretStaysLocal(env, target)) {
+    const dir = env.OASIS_SENDERS_DIR || path.join(env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'senders');
+    try { headers['x-oasis-sender-secret'] = fs.readFileSync(path.join(dir, `${name}.secret`), 'utf8').trim(); } catch { /* none issued: unverified */ }
+  }
+  return headers;
 }

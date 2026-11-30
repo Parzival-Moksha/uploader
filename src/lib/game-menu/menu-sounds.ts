@@ -114,7 +114,15 @@ export function isPlayingClassicSample(): boolean {
   return playingClassic
 }
 
+/**
+ * Fire-and-forget: a button's sound must never stand between a tap and its panel (28 Nov, the demo on an iPhone:
+ * the menus did not open). Whatever the browser throws stays here.
+ */
 export function playMenuSound(style: MenuSoundId, event: MenuSoundEvent): void {
+  try { playMenuSoundUnsafe(style, event) } catch (error) { console.warn('[menu-sounds] skipped:', error) }
+}
+
+function playMenuSoundUnsafe(style: MenuSoundId, event: MenuSoundEvent): void {
   if (style === 'off') return
   const manager = useAudioManager.getState()
   if (manager.muted || manager.volume <= 0) return

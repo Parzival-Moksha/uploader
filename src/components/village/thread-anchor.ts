@@ -14,6 +14,22 @@ export interface ThreadAnchor {
   /** Its top, in pixels below the top of the thread's view. */
   offset: number
   at: number
+  /**
+   * The transcript line (its byte offset) its first entry came from, when it came from history. A history entry's key
+   * carries the start of the piece it was loaded in, and after a reload the pieces start elsewhere (the transcript has
+   * grown), so the key is not found again; the line is (28 Nov: put back only on tool cards, else 12 pieces loaded
+   * for nothing).
+   */
+  line?: number
+}
+
+/** The key the kept place has in this thread now: found by its transcript line when it has one, else its own key. */
+export function anchorKeyNow(anchor: ThreadAnchor, log: ReadonlyArray<{ key: string; at?: number }>): string {
+  if (typeof anchor.line === 'number') {
+    const entry = log.find(e => e.at === anchor.line)
+    if (entry) return entry.key
+  }
+  return anchor.key
 }
 
 function readAll(): Record<string, ThreadAnchor> {
@@ -28,6 +44,19 @@ function readAll(): Record<string, ThreadAnchor> {
 
 function writeAll(data: Record<string, ThreadAnchor>): void {
   try { window.sessionStorage.setItem(KEY, JSON.stringify(data)) } catch { /* storage full or blocked */ }
+}
+
+/**
+ * The first time this page opens an agent's thread (after a reload: the owner's case) a kept place is put back however
+ * far up it is; later opens (E again, F) put it back only if it is among the groups already drawn. Putting back a
+ * place far up draws everything below it: on the ASI Piller's history scrolled to its start, every later E drew 1,002
+ * groups, 20,705 page elements and 1-2 s of long frames (Debugger, 28 Nov, a built page with copies).
+ */
+const openedThisPage = new Set<string>()
+export function firstOpenThisPage(agentId: string): boolean {
+  if (openedThisPage.has(agentId)) return false
+  openedThisPage.add(agentId)
+  return true
 }
 
 export function readThreadAnchor(agentId: string, now = Date.now()): ThreadAnchor | null {

@@ -195,7 +195,28 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
     }
   }, [enabled, gl])
 
-  // Phones and tests: oasis:fire-machine-gun fires one round.
+  // Phones: the Shoot button holds the trigger (oasis:machine-gun-trigger, detail.down) the way a held left button
+  // does on a desktop. The owner, 28 Nov, on his phone: "if I hold shoot, it doesn't do the machine gun thing. I
+  // need to shoot individually" (the button sent one synthetic click per press).
+  useEffect(() => {
+    if (!enabled) return
+    const onTrigger = (event: Event) => {
+      const down = Boolean((event as CustomEvent<{ down?: boolean }>).detail?.down)
+      if (down) {
+        if (!armed() || !canCastBolt()) return
+        firingRef.current = true
+        lastShotRef.current = 0 // first round right away
+        setPlayerSpellCasting(true)
+      } else if (firingRef.current) {
+        firingRef.current = false
+        setPlayerSpellCasting(false)
+      }
+    }
+    window.addEventListener('oasis:machine-gun-trigger', onTrigger)
+    return () => window.removeEventListener('oasis:machine-gun-trigger', onTrigger)
+  }, [enabled])
+
+  // Tests: oasis:fire-machine-gun fires one round.
   useEffect(() => {
     const onFire = () => { if (enabled && armed() && canCastBolt()) shoot() }
     window.addEventListener('oasis:fire-machine-gun', onFire)

@@ -37,6 +37,7 @@ import { guardAudioListener } from '../lib/audio-listener-guard'
 import { deriveAvatarAnchoredWindowPlacement, resolveAgentWindowRenderScale } from '../lib/agent-avatar-utils'
 import { getLiveObjectTransform } from '../lib/live-object-transforms'
 import { SettingsContext, DragContext } from './scene-lib'
+import { useOasisVR } from '../lib/vr-state'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // SPRINT STATE — shared with SprintParticles + PostProcessing
@@ -418,6 +419,7 @@ function OrbitTargetSphere({ controlsRef }: { controlsRef: React.RefObject<any> 
 // ═══════════════════════════════════════════════════════════════════════════
 
 export function CameraController() {
+  const vrActive = useOasisVR(s => s.active)
   const { settings } = useContext(SettingsContext)
   const { isDragging } = useContext(DragContext)
   const inputState = useInputManager(s => s.inputState)
@@ -425,12 +427,23 @@ export function CameraController() {
   const focusedImageId = useOasisStore(s => s.focusedImageId)
   const orbitControlsRef = useRef<any>(null)
   const prevInputStateRef = useRef<string>(inputState)
-  const { camera } = useThree()
+  const { camera, gl } = useThree()
 
   // ░▒▓ AUDIO LISTENER — attach to camera for 3D spatial audio ▓▒░
   useEffect(() => {
     if (_audioListener) return // Already created (HMR safe)
-    const listener = new THREE.AudioListener()
+    // No Web Audio (switched off for privacy, a locked-down browser): no spatial sound, and the world goes on. three's
+    // AudioListener makes an AudioContext without a guard; here it threw inside this effect and the whole page fell to
+    // "Application error" (28 Nov, the demo in a browser without Web Audio). Every user of getAudioListener() already
+    // takes null for "no sound".
+    const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!AudioCtor) return
+    let listener: THREE.AudioListener
+    try {
+      listener = new THREE.AudioListener()
+    } catch {
+      return
+    }
     // Without this, every camera.updateMatrixWorld() (drei <Html> does one per element per frame)
     // queues nine Web Audio ramps, and a suspended context never drains them: the frame rate
     // decayed to ~20 fps over 20 minutes until a reload (fps-decay mission, 2026-11-10).
@@ -483,6 +496,7 @@ export function CameraController() {
     }
 
     const maybeRequestLock = (target: EventTarget | null) => {
+      if (gl.xr.isPresenting) return
       if (!isCanvasControlTarget(target)) return
       if (wasUILayerClosedRecently(220)) return
       // ░▒▓ Never pointer-lock on mobile. The touch-drag camera handler in
@@ -542,6 +556,12 @@ export function CameraController() {
 
   // The ONE useFrame — delta from R3F, NOT state.clock.getDelta() (which double-consumes)
   useFrame((state, frameDelta) => {
+    if (state.gl.xr.isPresenting) {
+      if (orbitControlsRef.current) orbitControlsRef.current.enabled = false
+      sprintRef.current.intensity = 0
+      sprintRef.current.multiplier = 1
+      return
+    }
     const camera = state.camera as THREE.PerspectiveCamera
     const delta = Math.min(frameDelta, 0.1)
     setCameraSnapshot(camera)
@@ -626,6 +646,7 @@ export function CameraController() {
     <>
       <OrbitControls
         ref={orbitControlsRef}
+        enabled={!vrActive}
         enablePan={!isDragging}
         enableZoom={!isDragging}
         enableRotate={!isDragging}

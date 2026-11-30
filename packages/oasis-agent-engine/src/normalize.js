@@ -8,6 +8,7 @@
 
 import { attachmentsFromResult, attachmentForReadImage } from './files.js';
 import { ENGINE_NOTE } from './voice.js';
+import { readOriginLine } from './origin.js';
 import { SCHEDULE_NOTE } from './schedule.js';
 
 export const STATUS = Object.freeze({
@@ -388,7 +389,9 @@ export class Normalizer {
     this.openTurn();
     // A wake-up from the agent's schedule (schedule.js): the note is hidden, the thread tags the message instead.
     const scheduled = Array.isArray(content) ? content.map((b) => (b?.type === 'text' ? SCHEDULE_NOTE.exec(b.text || '') : null)).find(Boolean)?.[1] : null;
-    this.emit('user', { text: clip(text, 4000), uuid: msg.uuid || null, replay: !!msg.isReplay, ...(scheduled ? { scheduled: scheduled.split(/, (?:due |\d\d:\d\d)/)[0] } : {}) });
+    // Who it came from, as the engine wrote it (origin.js): read back from the transcript, the line itself not shown.
+    const stamped = readOriginLine(text);
+    this.emit('user', { text: clip(stamped ? stamped.text : text, 4000), uuid: msg.uuid || null, replay: !!msg.isReplay, ...(stamped ? { origin: stamped.words } : {}), ...(scheduled ? { scheduled: scheduled.split(/, (?:due |\d\d:\d\d)/)[0] } : {}) });
   }
 
   onToolResult(b, toolUseResult, parentToolUseId) {

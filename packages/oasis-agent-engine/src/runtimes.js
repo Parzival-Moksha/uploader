@@ -30,15 +30,28 @@ function onPath(name) {
 }
 
 /** A command's output (stdout, else stderr), or null when it fails or takes more than `ms`. */
-function run(file, args, ms = 8000) {
+// Never throws and never waits longer than `ms` (+1 s): a CLI that hangs (an update prompt, a broken install) or
+// cannot be started (a .js given as the binary: run under this node) only makes its own line "unknown" (Summoner, 28 Nov).
+function run(file, args, ms = 8000, extraEnv = null) {
   return new Promise((resolve) => {
-    const shell = WIN && /\.(cmd|bat)$/i.test(file);
-    execFile(file, args, { timeout: ms, windowsHide: true, shell, encoding: 'utf8' }, (err, out, errOut) => {
-      if (err && err.code !== 0 && !out) return resolve(null);
-      resolve(String(out || errOut || '').trim());
-    });
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; clearTimeout(hard); resolve(v); } };
+    const js = /\.(c|m)?js$/i.test(file);
+    const [cmd, argv] = js ? [process.execPath, [file, ...args]] : [file, args];
+    let child = null;
+    const hard = setTimeout(() => { try { child?.kill(); } catch { /* gone */ } finish(null); }, ms + 1000);
+    try {
+      const shell = WIN && /\.(cmd|bat)$/i.test(cmd);
+      child = execFile(cmd, argv, { timeout: ms, windowsHide: true, shell, encoding: 'utf8', ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}) }, (err, out, errOut) => {
+        if (err && err.code !== 0 && !out) return finish(null);
+        finish(String(out || errOut || '').trim());
+      });
+      child.stdin?.end();
+    } catch { finish(null); }
   });
 }
+/** One probe that fails for any reason gives its fallback, never the whole report's failure. */
+const guard = (p, fallback) => Promise.resolve().then(() => p).catch(() => fallback);
 const firstVersion = (s) => (s && /(\d+\.\d+\.\d+)/.exec(s)?.[1]) || null;
 const exists = (p) => { try { return fs.existsSync(p); } catch { return false; } };
 
@@ -49,7 +62,9 @@ async function claude() {
   // On a Mac the login sits in the keychain: not readable from here without a prompt, so "can't tell".
   const loggedIn = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN ? true
     : exists(path.join(dir, '.credentials.json')) ? true : process.platform === 'darwin' ? null : false;
-  return { found: Boolean(bin && out), version: firstVersion(out), loggedIn: bin && out ? loggedIn : false, install: 'npm install -g @anthropic-ai/claude-code', login: 'claude (then /login)' };
+  // There but silent (hung, or a stand-in that prints no version): found, version unknown.
+  const found = Boolean(bin) && (out != null || exists(bin));
+  return { found, version: firstVersion(out), loggedIn: found ? loggedIn : false, install: 'npm install -g @anthropic-ai/claude-code', login: 'claude (then /login)' };
 }
 
 function adapterVersion() {
@@ -89,7 +104,51 @@ async function hermes() {
   const bin = candidates.find(exists) || onPath('hermes');
   const out = bin ? await run(bin, ['--version'], 15000) : null;
   const home = process.env.HERMES_HOME || (WIN ? path.join(local, 'hermes') : path.join(HOME, '.hermes'));
-  return { found: Boolean(bin && out), version: firstVersion(out), home: exists(path.join(home, 'config.yaml')) ? home : null, install: 'the Hermes Agent installer: github.com/NousResearch/hermes-agent' };
+  const found = Boolean(bin && out);
+  return {
+    found, version: firstVersion(out), home: exists(path.join(home, 'config.yaml')) ? home : null,
+    profiles: found ? hermesProfiles(bin, home) : [],
+    install: 'the Hermes Agent installer: github.com/NousResearch/hermes-agent',
+  };
+}
+
+/**
+ * Which Hermes homes can start (Hustler, 29 Nov: Hermes's main home said provider "OpenAI Codex" with no login, so a
+ * Hermes summoned on it died with "No LLM provider configured"; the circle listed main first). `hermes status` per home
+ * (read only, no model call, about 2 s) names the provider and whether it is logged in or has its key:
+ * [{ name, path, model, provider, ready: true | false | null, fix }]; null = it cannot say (a local endpoint). Read in
+ * the background, three at a time, kept 5 minutes: the circle gets the last answer at once ([] until the first).
+ */
+let profilesCache = { at: 0, list: [], reading: null };
+function hermesProfiles(bin, home) {
+  if (!profilesCache.reading && Date.now() - profilesCache.at > 5 * 60 * 1000) {
+    profilesCache.reading = readHermesProfiles(bin, home).then((list) => { profilesCache = { at: Date.now(), list, reading: null }; cachedAt = 0; }, () => { profilesCache.reading = null; });
+  }
+  return profilesCache.list;
+}
+async function readHermesProfiles(bin, home) {
+  const homes = [{ name: 'main', path: home }];
+  try { for (const d of fs.readdirSync(path.join(home, 'profiles'), { withFileTypes: true })) if (d.isDirectory() && exists(path.join(home, 'profiles', d.name, 'config.yaml'))) homes.push({ name: d.name, path: path.join(home, 'profiles', d.name) }); } catch { /* none */ }
+  const out = [];
+  for (let i = 0; i < homes.length; i += 3) out.push(...await Promise.all(homes.slice(i, i + 3).map((h) => hermesHomeStatus(bin, h))));
+  return out;
+}
+/** One home's `hermes status`, read: its provider, and the ✓ / ✗ on that provider's own line. */
+export function parseHermesStatus(text) {
+  const t = String(text || '').replace(/\x1b\[[0-9;]*m/g, '');
+  const provider = /^\s*Provider:\s*(.+?)\s*$/m.exec(t)?.[1] || null;
+  const model = /^\s*Model:\s*(.+?)\s*$/m.exec(t)?.[1] || null;
+  if (!provider) return { provider: null, model, ready: null, fix: null };
+  const esc = provider.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  const line = new RegExp(`^\\s*${esc}\\s+(✓|✗)(.*)$`, 'im').exec(t);
+  if (!line) return { provider, model, ready: null, fix: null };
+  const fix = /\(run: ([^)]+)\)/.exec(line[2])?.[1] || null;
+  return { provider, model, ready: line[1] === '✓', fix: line[1] === '✓' ? null : fix || 'hermes model' };
+}
+async function hermesHomeStatus(bin, h) {
+  const text = await run(bin, ['status'], 20000, { HERMES_HOME: h.path, PYTHONIOENCODING: 'utf-8', NO_COLOR: '1' });
+  const s = parseHermesStatus(text);
+  return { name: h.name, path: h.path, model: s.model, provider: s.provider, ready: text == null ? null : s.ready, fix: s.fix };
 }
 
 async function preset(name, findPaths, install) {
@@ -110,10 +169,11 @@ export function runtimesView({ fresh = false } = {}) {
 function read() {
   if (pending) return pending;
   const APPDATA = process.env.APPDATA || path.join(HOME, 'AppData', 'Roaming');
+  const unknown = { found: false, version: null, error: 'could not be checked' };
   pending = Promise.all([
-    claude(), codex(), hermes(),
-    preset('grok', [path.join(HOME, '.grok', 'bin', WIN ? 'grok.exe' : 'grok')], 'Grok Build, the command-line agent from xAI'),
-    preset('gemini', [path.join(APPDATA, 'npm', 'node_modules', '@google', 'gemini-cli', 'dist', 'index.js')], 'npm install -g @google/gemini-cli'),
+    guard(claude(), unknown), guard(codex(), unknown), guard(hermes(), unknown),
+    guard(preset('grok', [path.join(HOME, '.grok', 'bin', WIN ? 'grok.exe' : 'grok')], 'Grok Build, the command-line agent from xAI'), unknown),
+    guard(preset('gemini', [path.join(APPDATA, 'npm', 'node_modules', '@google', 'gemini-cli', 'dist', 'index.js')], 'npm install -g @google/gemini-cli'), unknown),
   ]).then(([c, x, h, g, gm]) => {
     cache = { claude: c, codex: x, hermes: h, grok: g, gemini: gm, at: new Date().toISOString() };
     cachedAt = Date.now();

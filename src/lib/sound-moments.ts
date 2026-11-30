@@ -8,10 +8,15 @@ import { spellSoundFor } from '@/lib/spell-sounds'
 
 /** Plays the pick for `keys` (first that has one) at `volume` x its level. False when nothing is picked. */
 export function playSoundMoment(keys: string | string[], volume = 1, chosenId?: string | null): boolean {
-  const sound = spellSoundFor(keys, chosenId)
-  if (!sound) return false
-  useAudioManager.getState().playUrl(sound.url, volume * sound.volume)
-  return true
+  try {
+    const sound = spellSoundFor(keys, chosenId)
+    if (!sound) return false
+    useAudioManager.getState().playUrl(sound.url, volume * sound.volume)
+    return true
+  } catch {
+    // Never in the way of what the player did (a tap opens its panel whatever a sound does).
+    return true
+  }
 }
 
 // ── the brush: a start, a loop while drawing, an end ──

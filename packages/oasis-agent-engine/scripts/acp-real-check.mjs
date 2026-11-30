@@ -1,7 +1,7 @@
 // A real ACP agent (src/hermes.js ACP_RUNTIMES: codex, grok, gemini, hermes) as a villager, from its own engine on port
 // 4545 (OASIS_PORT) with a throwaway roster; never the real engine on 4530. It runs on the person's own login.
 //
-//   node packages/oasis-agent-engine/scripts/acp-real-check.mjs <runtime> "<message>" ["<message>" ...] [--answer allow|deny] [--mode <its mode id>]
+//   node packages/oasis-agent-engine/scripts/acp-real-check.mjs <runtime> "<message>" ["<message>" ...] [--answer allow|deny] [--mode <its mode id>] [--cwd <folder>]
 //
 // Every permission card is answered "deny" unless --answer allow (so no paid or world-changing tool runs by accident).
 // World tools go to the Oasis page at OASIS_WEB_URL (default 127.0.0.1:4516). Prints, per turn: the tools it called,
@@ -22,6 +22,8 @@ const ai = args.indexOf('--answer');
 const answer = ai >= 0 ? args.splice(ai, 2)[1] : 'deny';
 const mi = args.indexOf('--mode');
 const mode = mi >= 0 ? args.splice(mi, 2)[1] : undefined;
+const ci = args.indexOf('--cwd');
+const cwdArg = ci >= 0 ? args.splice(ci, 2)[1] : undefined;
 const [runtime, ...messages] = args;
 if (!runtime || !messages.length) { console.log('usage: acp-real-check.mjs <runtime> "<message>" [...] [--answer allow|deny]'); process.exit(2); }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'oasis-acp-check-'));
@@ -41,7 +43,7 @@ const cmd = async (name, a = {}) => { const r = await new Promise((res) => { con
 let code = 0;
 try {
   const desk = path.join(tmp, 'desk'); fs.mkdirSync(desk);
-  const snap = await cmd('spawnAgent', { name: `${runtime} (check)`, cwd: desk, runtime, ...(mode ? { permissionMode: mode } : {}) });
+  const snap = await cmd('spawnAgent', { name: `${runtime} (check)`, cwd: cwdArg || desk, runtime, ...(mode ? { permissionMode: mode } : {}) });
   const t0 = Date.now();
   for (;;) { const e = events.find((x) => x.agentId === snap.id && (x.kind === 'init' || (x.kind === 'status' && x.status === 'error'))); if (e) { if (e.kind !== 'init') throw new Error(e.reason); console.log(`session ${e.sessionId} · ${e.runtime} ${e.agentVersion || ''} · model ${e.model} · world tools ${e.mcpServers.map((s) => s.name).join(',') || 'none'} · ${((Date.now() - t0) / 1000).toFixed(1)} s`); break; } if (Date.now() - t0 > 90000) throw new Error('no session in 90 s'); await sleep(100); }
   for (const text of messages) {
@@ -61,7 +63,8 @@ try {
     const mine = events.slice(from).filter((e) => e.agentId === snap.id);
     const ends = mine.filter((e) => e.kind === 'tool.end');
     console.log(`> ${text}`);
-    for (const t of mine.filter((e) => e.kind === 'tool.start')) { const r = ends.find((x) => x.toolUseId === t.toolUseId); console.log(`  tool ${t.name}${r ? (r.isError ? ' ERROR ' : ' ok ') + String(r.output || '').replace(/\s+/g, ' ').slice(0, 140) : ' (no result)'}`); }
+    for (const t of mine.filter((e) => e.kind === 'tool.start')) { const r = ends.find((x) => x.toolUseId === t.toolUseId); console.log(`  tool ${t.name} | ${t.summary}${r ? (r.isError ? ' ERROR ' : ' ok ') + String(r.output || '').replace(/\s+/g, ' ').slice(0, 140) : ' (no result)'}`); }
+    for (const e of mine.filter((x) => x.kind === 'subagent.start' || x.kind === 'subagent.end')) console.log(`  helper ${e.kind === 'subagent.start' ? 'appears' : 'leaves (' + e.status + ')'}: ${e.description || e.toolUseId}`);
     console.log(`  reply: ${mine.filter((e) => e.kind === 'text').map((e) => e.text).join(' ').replace(/\s+/g, ' ').slice(0, 500)}`);
     console.log(`  ${end ? `${end.outcome} ${end.reason}, ${Math.round((Date.now() - t1) / 1000)} s, in ${end.usage?.input ?? '?'} out ${end.usage?.output ?? '?'}` : 'no end within 10 minutes'}`);
     for (const l of logs.join('').split('\n').filter((x) => /\(check\)\] asks:/.test(x))) console.log('  engine: ' + l.trim().slice(0, 200));

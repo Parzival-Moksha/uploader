@@ -26,6 +26,8 @@ import { useFrame, useLoader } from '@react-three/fiber'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
+import { isProbablyMobileDevice } from '../../lib/mobile-controls'
+const PHONE = typeof window !== 'undefined' && isProbablyMobileDevice()
 
 import { AnimationController } from '../../lib/animation-state-machine'
 import { normalizeProfileAvatarUrl } from '../../lib/profile-avatar-url'
@@ -281,7 +283,8 @@ function VRMBody({
         }
         mat.needsUpdate = true
       }
-      mesh.castShadow = true
+      // Other people's bodies cast no shadow on a phone (Perf, 28 Nov: each is a second skinned draw in the shadow pass).
+      mesh.castShadow = !PHONE
       mesh.receiveShadow = true
     })
 

@@ -23,6 +23,8 @@ export interface OasisUpdateStatus {
   startedAt?: string | number | null
   ready: { commit?: string; label?: string; at?: string } | null
   error?: string | null
+  /** The agent engine beside the copy he runs (route engineView): needsRestart when the copy holds engine changes it has not loaded. */
+  engine?: { commit: string | null; behind: number | null; needsRestart: boolean; idleRestart: { askedAt: number; waitingFor: Record<string, string[]> } | null } | null
 }
 
 interface UpdateStore {
@@ -33,6 +35,8 @@ interface UpdateStore {
   refresh: () => Promise<void>
   build: () => Promise<void>
   switchNow: () => Promise<void>
+  /** Ask the engine to restart at the first moment no agent is working (or stop waiting): the Version card and the Restart dialog. */
+  engineWhenIdle: (cancel?: boolean) => Promise<void>
 }
 
 const ACTIVE: UpdatePhase[] = ['building', 'proving', 'swapping']
@@ -55,6 +59,17 @@ export const useOasisUpdate = create<UpdateStore>((set, get) => ({
       const data = await r.json().catch(() => ({})) as { error?: string }
       if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`)
       set({ local: 'idle' })
+    } catch (e) {
+      set({ local: 'failed', localError: (e as Error).message })
+    }
+    await get().refresh()
+  },
+  engineWhenIdle: async (cancel = false) => {
+    try {
+      const r = await fetch('/api/oasis/update', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: cancel ? 'engine-cancel-idle' : 'engine-when-idle' }) })
+      const data = await r.json().catch(() => ({})) as { error?: string }
+      if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`)
+      set({ localError: '' })
     } catch (e) {
       set({ local: 'failed', localError: (e as Error).message })
     }

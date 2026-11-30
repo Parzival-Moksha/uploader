@@ -3,7 +3,7 @@
 // The picture on each main-menu tile, drawn in SVG (no image files). Each has its own palette,
 // its own surface pattern and one emblem.
 
-export type MenuTileId = 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'continue'
+export type MenuTileId = 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'continue' | 'feedback'
 
 export interface MenuTileDef {
   id: MenuTileId
@@ -21,6 +21,13 @@ export const MENU_TILES: MenuTileDef[] = [
   { id: 'invite', label: 'Invite a friend', sub: 'One paragraph to send', accent: '#ff9d7a' },
   { id: 'continue', label: 'Continue', sub: 'Back to the world', accent: '#ffd66b' },
 ]
+
+/**
+ * The deployed Oasis's menu (the owner, 28 Nov, for the talk: "instead of continue, we're gonna have feedback...
+ * Delete Mindcraft and add feedback. Prominent, big"): Feedback first, no Mindcraft, no Continue.
+ */
+export const FEEDBACK_TILE: MenuTileDef = { id: 'feedback', label: 'Feedback', sub: 'What broke, what you loved', accent: '#ff7ab8' }
+export const HOSTED_MENU_TILES: MenuTileDef[] = [FEEDBACK_TILE, ...MENU_TILES.filter(t => t.id !== 'mindcraft' && t.id !== 'continue')]
 
 const W = 200
 const H = 150
@@ -186,7 +193,9 @@ function Art({ id }: { id: MenuTileId }) {
   }
 }
 
-export function GameMenuTileArt({ id }: { id: MenuTileId }) {
+export function GameMenuTileArt({ id: asked }: { id: MenuTileId }) {
+  // Feedback has no drawing of its own: it wears Help's.
+  const id: MenuTileId = asked === 'feedback' ? 'help' : asked
   return (
     <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid slice" width="100%" height="100%" aria-hidden>
       <Art id={id} />
