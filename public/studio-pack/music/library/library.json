@@ -1,0 +1,140 @@
+{
+  "_": "The Studio's music: only the takes the owner picked (1 Dec 2026). Music station: on:<name>.",
+  "tracks": [
+    {
+      "name": "explore",
+      "file": "library/explore.mp3",
+      "mood": "exploration, a chart, curiosity",
+      "seconds": 69.9,
+      "his_verdict": "'good' (T1 over the similar T2: shorter, Tyler's pick)",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "explore_planet__explore_planet_t1"
+    },
+    {
+      "name": "drive",
+      "file": "library/drive.mp3",
+      "mood": "a run of fast numbers, rapid discovery",
+      "seconds": 65.1,
+      "his_verdict": "'great'",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "epoch_drive__epoch_drive_t1"
+    },
+    {
+      "name": "drive-2",
+      "file": "library/drive-2.mp3",
+      "mood": "a run of fast numbers, rapid discovery",
+      "seconds": 66.2,
+      "his_verdict": "'but also T2'",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "epoch_drive__epoch_drive_t2"
+    },
+    {
+      "name": "hook",
+      "file": "library/hook.mp3",
+      "mood": "a cold open (the Hook station's default)",
+      "seconds": 65.9,
+      "his_verdict": "'starts well ... I love how it ends'",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "hook_electro__hook_electro_t2"
+    },
+    {
+      "name": "tense",
+      "file": "library/tense.mp3",
+      "mood": "scary, hacker stuff, threat",
+      "seconds": 61.4,
+      "his_verdict": "'great for scary stuff, hacker stuff'",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "fortress_tense__fortress_tense_t1"
+    },
+    {
+      "name": "war",
+      "file": "library/war.mp3",
+      "mood": "menace",
+      "seconds": 61.4,
+      "his_verdict": "'really fucking amazing'",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "war__war_t1"
+    },
+    {
+      "name": "war-2",
+      "file": "library/war-2.mp3",
+      "mood": "an epic challenge, a hard fight",
+      "seconds": 58.9,
+      "his_verdict": "'war ones are great'",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "war__war_t2"
+    },
+    {
+      "name": "cathedral",
+      "file": "library/cathedral.mp3",
+      "mood": "a finale: spiritual, monumental",
+      "seconds": 75.5,
+      "his_verdict": "picked for the ship",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "finale_cathedral__finale_cathedral_t1"
+    },
+    {
+      "name": "monument",
+      "file": "library/monument.mp3",
+      "mood": "a happy ending, a finale",
+      "seconds": 66.4,
+      "his_verdict": "'I love it'",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "finale_monument__finale_monument_t1"
+    },
+    {
+      "name": "temple",
+      "file": "library/temple.mp3",
+      "mood": "a finale: spiritual, epic",
+      "seconds": 74.8,
+      "his_verdict": "'good, really good'",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, Oct 2026",
+      "source_take": "finale_temple__finale_temple_t1"
+    },
+    {
+      "name": "doom",
+      "file": "library/doom.mp3",
+      "mood": "heavy doom metal: for something heavy",
+      "seconds": 99.5,
+      "his_verdict": "'AMAZING'",
+      "made_with": "Suno on the owner's Suno Pro plan, 14 Nov 2026",
+      "source_take": "heavy_suno__heavy_doom"
+    },
+    {
+      "name": "sludge",
+      "file": "library/sludge.mp3",
+      "mood": "heavy sludge metal: for something heavy",
+      "seconds": 99.6,
+      "his_verdict": "'LOVE IT'",
+      "made_with": "Suno on the owner's Suno Pro plan, 14 Nov 2026",
+      "source_take": "heavy_suno__heavy_sludge"
+    },
+    {
+      "name": "industrial",
+      "file": "library/industrial.mp3",
+      "mood": "heavy industrial: for something heavy",
+      "seconds": 99.6,
+      "his_verdict": "'great too'",
+      "made_with": "Suno on the owner's Suno Pro plan, 14 Nov 2026",
+      "source_take": "heavy_suno__heavy_industrial"
+    },
+    {
+      "name": "melancholy",
+      "file": "library/melancholy.mp3",
+      "mood": "an emotional story of loss, melancholy, a warning",
+      "seconds": 66.4,
+      "his_verdict": "'could be included, for sure' (his answer: One Tree T2)",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, 6 Nov 2026",
+      "source_take": "assets/music/cues/one_tree_t2.mp3"
+    },
+    {
+      "name": "singleton",
+      "file": "library/singleton.mp3",
+      "mood": "a long four-act score (about 3 min)",
+      "seconds": 179.6,
+      "his_verdict": "'great' (his answer: the first take in alphabetical order)",
+      "made_with": "Google Lyria 3.5 on the owner's paid Google API, 29 Sep 2026",
+      "source_take": "assets/music/scores/singleton/a1/take_lyria1.mp3"
+    }
+  ]
+}

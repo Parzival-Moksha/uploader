@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnClaude, onLines } from './claude.js';
 import { Normalizer, STATUS, clipDeep, summarizeTool } from './normalize.js';
+import { allowedByRules, askByRules, cleanAllowRules, idAsk, rulesText } from './allow-rules.js';
 import { newSecret, readOriginLine, stampText } from './origin.js';
 import { permissionHeadline } from './permission-reason.js';
 import { findSessionFile } from './sessions.js';
@@ -90,6 +91,28 @@ function echoText(content) {
   return '';
 }
 
+/** Its own allowed tools into the CLI args: added to an existing --allowedTools list, else a new one. Mutates args. */
+/** The host a tool call names (input.url), lower case, or null. */
+function hostOf(input) {
+  // The site, not the exact host: studio.youtube.com and www.youtube.com are one; accounts.google.com is another.
+  try { return input?.url ? new URL(String(input.url)).hostname.toLowerCase().split('.').slice(-2).join('.') : null; } catch { return null; }
+}
+
+export function withAllowedTools(args, list) {
+  if (!list?.length) return args;
+  const i = args.indexOf('--allowedTools');
+  if (i >= 0) args[i + 1] = `${args[i + 1]},${list.join(',')}`;
+  else args.push('--allowedTools', list.join(','));
+  return args;
+}
+
+/** Allowed-tool rules: strings, no commas or newlines (the CLI takes one comma list), 50 at most; empty -> null. */
+export function cleanAllowedTools(list) {
+  if (!Array.isArray(list)) return null;
+  const out = list.filter((t) => typeof t === 'string' && t.trim() && t.length <= 400 && !/[,\r\n]/.test(t)).map((t) => t.trim()).slice(0, 50);
+  return out.length ? out : null;
+}
+
 export class Agent {
   /**
    * @param {{id:string,name:string,cwd:string,sessionId?:string,model?:string,permissionMode?:string,effort?:string,fork?:boolean,worldTools?:boolean,eyes?:boolean}} spec
@@ -122,6 +145,17 @@ export class Agent {
     this.scheduledMixed = false;
     this.cwd = spec.cwd;
     this.sessionId = spec.sessionId || null;
+    // Who it is across threads (1 Dec, Anorak: a villager keeps its hours and card when it starts a new thread): the
+    // session it was first known by. null = its session is its identity (every agent before newThread).
+    this.identity = typeof spec.identity === 'string' && spec.identity ? spec.identity : null;
+    // Its own allowed tools beside the world tools (1 Dec, the ASI Piller: the Daily Pill villager runs without bypass
+    // and needs exactly a few commands; Claude Code rule syntax, e.g. Read or Bash(node C:/x/say.mjs:*)). null: none.
+    this.allowedTools = cleanAllowedTools(spec.allowedTools);
+    // Only its allowed tools, nothing asked (Anorak, 2 Dec: the summoned Tyler on a stranger's machine stopped on a
+    // permission card and no video came): a call outside the list is refused at once, with one plain line in its thread.
+    this.allowedOnly = spec.allowedOnly === true;
+    // Rules the engine judges itself for such an agent (allow-rules.js): command regexes, read/write globs, tool names.
+    this.allowRules = cleanAllowRules(spec.allowRules);
     this.model = spec.model || null;
     this.permissionMode = spec.permissionMode || null;
     this.effort = spec.effort || null;
@@ -176,7 +210,7 @@ export class Agent {
     this.norm = new Normalizer(this.id, (kind, payload) => this.onEvent(kind, payload), { mode: 'live' });
     this.norm.ownerCtx = () => ({
       interrupted: interruptApplies(this.interruptTurn, this.turnIndex || 0),
-      pendingPermissions: this.permissions.size,
+      pendingPermissions: [...this.permissions.values()].filter((r) => !r.synthetic).length,
       permissionMode: this.permissionMode,
       hostDenied: this.hostDenied,
     });
@@ -186,7 +220,7 @@ export class Agent {
 
   snapshot() {
     return {
-      id: this.id, kind: this.kind, name: this.name, cwd: this.cwd, sessionId: this.sessionId,
+      id: this.id, kind: this.kind, name: this.name, cwd: this.cwd, sessionId: this.sessionId, identity: this.identity || this.sessionId,
       model: this.model, resolvedModel: this.norm.model, permissionMode: this.permissionMode,
       effectivePermissionMode: this.effectivePermissionMode || null, effort: this.effort,
       resolvedEffort: this.resolvedEffort, eyes: this.eyes, chrome: this.chrome, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, alive: !!this.proc,
@@ -202,18 +236,22 @@ export class Agent {
       scheduledRun: this.scheduledRun && !this.scheduledMixed,
       account: this.accountId ? { id: this.accountId, label: this.hub.accountLabel ? this.hub.accountLabel(this.accountId) : this.accountId } : null,
       accountPin: this.accountPin,
+      allowedTools: this.allowedTools,
+      allowedOnly: this.allowedOnly,
+      allowRules: this.allowRules,
       parked: this.parked ? { until: this.parked.until } : null,
       offline: this.offline ? { since: this.offline.since } : null,
     };
   }
 
   rosterEntry() {
-    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}) };
+    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}) };
   }
 
   /** Nothing running, nothing queued, no decision open: a scheduled wake-up may go out now. */
   isIdle() {
-    return !this.turnRunning && !this.pendingUser.size && !this.permissions.size && !this.inFlight.size && !this.killing && !this.restartPending;
+    // An always-allow ask (askAllowedTools) waits on the owner without holding the agent: its wakes still go out.
+    return !this.turnRunning && !this.pendingUser.size && ![...this.permissions.values()].some((r) => !r.synthetic) && !this.inFlight.size && !this.killing && !this.restartPending;
   }
 
   /** A wake-up from the schedule (schedule.js wakeMessage: { note, text, label }). */
@@ -230,17 +268,23 @@ export class Agent {
       '--permission-prompt-tool', 'stdio',
     ];
     if (this.model) args.push('--model', this.model);
-    if (this.permissionMode) args.push('--permission-mode', this.permissionMode);
+    // An agent kept to its allowed list runs in default mode, whatever it was given or inherits (Merge Goat on
+    // 52004e04: in acceptEdits it could edit its own allowed script before any call reached the engine), and without
+    // the person's own user settings, whose allow rules would pass unjudged: only this folder's project and local ones.
+    if (this.allowedOnly) args.push('--permission-mode', 'default', '--setting-sources', 'project,local');
+    else if (this.permissionMode) args.push('--permission-mode', this.permissionMode);
     // One --settings for the session: with no mode of its own, on an account with a Claude folder of its own, the
     // owner's main permission settings (accounts.js inheritedPermissions: his written default mode and rules, never
     // bypassPermissions); and always the installed Oasis plugin off (worldtools.js engineSettingsArgs: its world server
     // is his real Oasis on 4516, so in a second copy an agent could build in his village; 30 Nov). His desktop
     // sessions keep the plugin.
-    const inherited = !this.permissionMode && configDir ? (this.hub.inheritedSettings?.() || null) : null;
+    const inherited = !this.permissionMode && !this.allowedOnly && configDir ? (this.hub.inheritedSettings?.() || null) : null;
     args.push(...engineSettingsArgs({ base: inherited, configDir }));
     if (this.effort) args.push('--effort', this.effort);
     // Its own engine's world server, always (the plugin is off for this session).
     if (this.worldTools) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false }));
+    // Its own allowed tools go into the same --allowedTools list (one flag, so neither list replaces the other).
+    withAllowedTools(args, this.allowedTools);
     if (this.chrome) args.push(...chromeArgs());
     if (this.sessionId) {
       // --resume finds a session by id even from another cwd (verified), so look in every project dir.
@@ -448,6 +492,43 @@ export class Agent {
   onControlRequest(msg) {
     const req = msg.request || {};
     if (req.subtype === 'can_use_tool') {
+      // An agent kept to its allowed list asks nobody: whatever reaches here is outside the list. Refused at once, the
+      // agent told why, and one plain line in its thread (never a card a newcomer can't read, never a silent stall).
+      if (this.allowedOnly && req.tool_name !== 'AskUserQuestion' && req.tool_name !== 'ExitPlanMode') {
+        // Inside its rules: allowed at once, no card (the person's summon was the yes).
+        // Inside its rules, or an ask-class tool the person already said yes to in this turn: allowed at once.
+        const asks = askByRules(this.allowRules, req.tool_name);
+        if (allowedByRules(this.allowRules, req.tool_name, req.input, this.cwd) || (asks && this.askCovers(req.input))) {
+          try { this.write({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'allow', updatedInput: req.input || {} } } }); } catch { /* the process is gone */ }
+          return;
+        }
+        // A world call on an object its rules don't name (Debugger, 2 Dec: an id replaces whatever has it): one card,
+        // for this one call.
+        const otherId = idAsk(this.allowRules, req.tool_name, req.input);
+        if (otherId !== null) {
+          const entry = { requestId: msg.request_id, ...req, receivedAt: Date.now(), askClass: 'object', description: `${this.name} wants to change the object "${otherId}" in your world (${summarizeTool(req.tool_name, req.input)}). It isn't one of its own results. Allow it this once?` };
+          this.permissions.set(msg.request_id, entry);
+          this.emit('permission.request', this.describePermission(entry));
+          this.setStatus(STATUS.DECISION, 'permission');
+          return;
+        }
+        // Ask class (Anorak 2 Dec 00:18): one card for the person, in plain words; their yes covers the rest of this job.
+        if (asks) {
+          const entry = { requestId: msg.request_id, ...req, receivedAt: Date.now(), askClass: 'browser', description: this.allowRules.ask.say || `${this.name} wants to use your browser for this one job (${summarizeTool(req.tool_name, req.input)}). Your yes covers the rest of this job.` };
+          this.permissions.set(msg.request_id, entry);
+          this.emit('permission.request', this.describePermission(entry));
+          this.setStatus(STATUS.DECISION, 'permission');
+          return;
+        }
+        const what = summarizeTool(req.tool_name, req.input);
+        try {
+          this.write({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'deny', message: `Not on your list (the person can't change it, so don't ask them to). ${[this.allowRules ? rulesText(this.allowRules) : null, this.allowedTools?.length ? `also ${this.allowedTools.join(', ')}` : null].filter(Boolean).join('; ') || 'Nothing is allowed'}. Do the job with exactly these. If one of these exact forms is itself refused, say in one line that it is a fault in the Oasis and stop.` } } });
+        } catch { /* the process is gone */ }
+        if (req.tool_use_id) this.hostDenied.add(req.tool_use_id);
+        this.emit('notice', { subtype: 'permissions', text: `${this.name} tried something outside its allowed list and it was refused: ${what}` });
+        this.hub.log(`[${this.name}] refused outside its allowed list: ${what}`);
+        return;
+      }
       const entry = { requestId: msg.request_id, ...req, receivedAt: Date.now() };
       this.permissions.set(msg.request_id, entry);
       this.emit('permission.request', this.describePermission(entry));
@@ -505,8 +586,28 @@ export class Agent {
     this.emit('user.consumed', { uuid: key, folded: false, waitedMs: Date.now() - p.sentAt, dropped: reason });
   }
 
+  /**
+   * The person's yes to an ask-class card covers the rest of this turn for the same site only (Merge Goat on 52004e04:
+   * the card names one job; a later call that names another host asks again). Calls that name no URL act on the page
+   * already open and pass under the yes.
+   */
+  grantAsk(input) {
+    const host = hostOf(input);
+    this.askGranted = { hosts: new Set(host ? [host] : []) };
+  }
+
+  askCovers(input) {
+    if (!this.askGranted) return false;
+    const host = hostOf(input);
+    if (!host) return true;
+    if (!this.askGranted.hosts.size) { this.askGranted.hosts.add(host); return true; }
+    return this.askGranted.hosts.has(host);
+  }
+
   afterResult() {
     this.turnRunning = false;
+    // An ask-class yes covers one job: the turn it was given in (allowRules.ask).
+    this.askGranted = null;
     this.turnOpenAt = null;
     // When its prompt cache was last warm: an agent idle an hour moves between accounts for free (accounts.js choose).
     this.lastTurnAt = this.hub.now ? this.hub.now() : Date.now();
@@ -673,6 +774,71 @@ export class Agent {
     const subs = (this.norm.openSubagents?.() || []).map((d) => `subagent "${String(d).slice(0, 60)}"`);
     const procs = this.proc.pid && this.hub.helpersOf ? await this.hub.helpersOf(this.proc.pid).catch(() => []) : [];
     return [...subs, ...procs];
+  }
+
+  /**
+   * Its own allowed tools (index.js setAllowedTools: a widening only by the owner's click, narrowing by anyone). They
+   * reach the CLI at its next start: the process restarts now, or after the running turn (same session, as Chrome).
+   */
+  setAllowedTools(list) {
+    this.allowedTools = cleanAllowedTools(list);
+    this.persist();
+    let applied = 'on next start';
+    if (this.proc) {
+      this.restartPending = true;
+      if (this.turnRunning || this.pendingUser.size) applied = 'after this turn';
+      else { applied = 'now'; this.kill(); }
+    }
+    this.emit('notice', { subtype: 'permissions', text: this.allowedTools ? `Always allowed now (${applied}): ${this.allowedTools.join(' · ')}` : `No commands are always allowed any more (${applied}).` });
+    return { allowedTools: this.allowedTools, applied };
+  }
+
+  /**
+   * The agent asks the owner, once, to always allow these rules (index.js askAllowedTools; Anorak, 1 Dec: standing
+   * permission is his to give, like 'always allow' on his permission card). The ask is a card like any permission
+   * request, made by the engine (no CLI behind it): his Allow on his page applies the list (respond), Deny drops it.
+   */
+  askAllowedTools(list, why = '', askedBy = null) {
+    const tools = cleanAllowedTools(list);
+    if (!tools) throw new Error('tools: one or more Claude Code allow rules');
+    if ([...this.permissions.values()].some((r) => r.synthetic === 'allowed-tools')) throw new Error(`${this.name} already asks the owner for this; one ask at a time`);
+    const requestId = `oasis-allow-${Date.now().toString(36)}`;
+    const reason = typeof why === 'string' && why.trim() ? why.trim().slice(0, 300) : '';
+    const entry = {
+      requestId, synthetic: 'allowed-tools', tool_name: 'Always allow', receivedAt: Date.now(),
+      input: { tools, ...(reason ? { why: reason } : {}), ...(askedBy ? { askedBy } : {}) },
+      description: `${this.name} asks to always run, without asking each time:\n${tools.map((t) => `• ${t}`).join('\n')}${reason ? `\nWhy: ${reason}` : ''}${askedBy ? `\n(Raised for it by ${askedBy}.)` : ''}`,
+    };
+    this.permissions.set(requestId, entry);
+    this.emit('permission.request', this.describePermission(entry));
+    this.setStatus(STATUS.DECISION, 'permission');
+    return { requestId, tools };
+  }
+
+  /**
+   * A fresh thread for the same villager (index.js newThread): between turns only. Its identity stays the session it
+   * was first known by, so its card and hours carry on; the page clears the thread on the 'thread' event.
+   */
+  async newThread(why = '') {
+    if (!this.isIdle()) throw new Error(`${this.name} is busy (a turn, a queued message or an open decision): a new thread starts between turns`);
+    if (!this.sessionId) throw new Error(`${this.name} has no thread yet`);
+    if (!this.identity) this.identity = this.sessionId;
+    const from = this.sessionId;
+    if (this.proc) {
+      this.switching = true;
+      const gone = new Promise((resolve) => this.exitWaiters.push(resolve));
+      this.kill();
+      await gone;
+      this.switching = false;
+    }
+    this.sessionId = null;
+    this.forkedFrom = null;
+    this.historyShown = true; // nothing to replay: the new session has no history
+    this.lastContext = null;
+    this.emit('thread', { from, why: why || null });
+    this.start(); // buildArgs claims a new session id
+    this.persist();
+    return this.sessionId;
   }
 
   /**
@@ -1004,6 +1170,8 @@ export class Agent {
    * idle, else after this turn. Without restart a refusal comes back with needsRestart, so the page can ask first.
    */
   async setPermissionMode(mode, { restart = false } = {}) {
+    // Kept to its allowed list: its mode is not changed (it would skip the list).
+    if (this.allowedOnly) return { ok: false, error: `${this.name} runs only its allowed list, in default mode: its permission mode can't be changed` };
     // `mode` events trigger a snapshot (index.js), so every client's picker follows the change.
     if (!this.proc) { this.permissionMode = mode; this.persist(); this.emit('mode', { permissionMode: mode, applied: 'on next start' }); return { ok: true }; }
     const r = await this.request('set_permission_mode', { mode });
@@ -1033,12 +1201,32 @@ export class Agent {
   respond(requestId, { behavior, message, answers, always, updatedInput } = {}) {
     const req = this.permissions.get(requestId);
     if (!req) throw new Error(`no pending request ${requestId}`);
+    // The engine's own ask (askAllowedTools): nothing goes to the CLI; Allow applies the list. (index.js lets only the
+    // owner's page answer it.)
+    if (req.synthetic === 'allowed-tools') {
+      this.permissions.delete(requestId);
+      this.emit('permission.resolved', { requestId, behavior, toolName: req.tool_name });
+      if (behavior === 'allow') {
+        const next = [...(this.allowedTools || []), ...req.input.tools.filter((t) => !(this.allowedTools || []).includes(t))];
+        // His Allow on the card asks for his YES on Telegram (or the engine's dialog) before anything is applied
+        // (confirm.js; index.js hub.requestWidening). Without that hook (tests) it applies at once.
+        if (this.hub.requestWidening) {
+          try { this.hub.requestWidening({ key: `${this.id}:allowed-tools`, what: `${this.name} would always run, without asking each time:`, lines: req.input.tools, apply: () => this.setAllowedTools(next) }); } catch (e) { this.hub.log?.(`[${this.name}] always-allow not asked: ${e.message}`); }
+        }
+        else this.setAllowedTools(next);
+      }
+      this.recomputeStatus();
+      return { ok: true };
+    }
     let response;
     if (behavior === 'allow') {
       const input = { ...(updatedInput || req.input || {}) };
       if (answers && req.tool_name === 'AskUserQuestion') input.answers = answers;
       response = { behavior: 'allow', updatedInput: input };
-      if (always && req.permission_suggestions?.length) response.updatedPermissions = req.permission_suggestions;
+      // A browser yes covers the rest of this job (this turn); an object yes only this call. Neither becomes a standing rule.
+      if (req.askClass === 'browser') this.grantAsk(req.input);
+      else if (req.askClass) { /* this call only */ }
+      else if (always && req.permission_suggestions?.length) response.updatedPermissions = req.permission_suggestions;
     } else {
       response = { behavior: 'deny', message: message || 'Denied by the owner in the Oasis.' };
       if (req.tool_use_id) this.hostDenied.add(req.tool_use_id);

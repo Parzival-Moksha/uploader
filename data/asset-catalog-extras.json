@@ -7909,6 +7909,204 @@
     "parted",
     "simple"
    ]
+  },
+  {
+   "id": "studio_ai_voice_booth",
+   "name": "Voice Booth (Studio)",
+   "path": "/models/studio/ai-voice-booth.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "voice",
+    "booth",
+    "recording",
+    "microphone",
+    "walnut",
+    "foam"
+   ]
+  },
+  {
+   "id": "studio_ai_voice_mic",
+   "name": "Broadcast Microphone (Studio)",
+   "path": "/models/studio/ai-voice-mic.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "voice",
+    "microphone",
+    "mic",
+    "brass",
+    "broadcast"
+   ]
+  },
+  {
+   "id": "studio_sound_fx_machine",
+   "name": "Sound Effects Machine (Studio)",
+   "path": "/models/studio/sound-fx-machine.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "sound",
+    "effects",
+    "sfx",
+    "gramophone",
+    "horn",
+    "buttons",
+    "foley",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_illustration_machine",
+   "name": "Illustration Machine (Studio)",
+   "path": "/models/studio/illustration-machine.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "illustration",
+    "painting",
+    "brush",
+    "frame",
+    "robot arm",
+    "paint",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_music_jukebox",
+   "name": "Jukebox (Studio)",
+   "path": "/models/studio/music-jukebox.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "music",
+    "jukebox",
+    "record",
+    "vinyl",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_captions_typewriter",
+   "name": "Caption Typewriter (Studio)",
+   "path": "/models/studio/captions-typewriter.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "captions",
+    "typewriter",
+    "paper",
+    "words",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_transcription_machine",
+   "name": "Transcription Machine (Studio)",
+   "path": "/models/studio/transcription-machine.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "transcription",
+    "phonograph",
+    "cylinder",
+    "scroll",
+    "tubes",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_make_video_clapper",
+   "name": "Clapperboard Gate (Studio)",
+   "path": "/models/studio/make-video-clapper.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "clapperboard",
+    "film",
+    "action",
+    "make video",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_pick_clip_vault",
+   "name": "Film Reel Vault (Studio)",
+   "path": "/models/studio/pick-clip-vault.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "film",
+    "reel",
+    "vault",
+    "clip",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_upload_launcher",
+   "name": "Upload Launcher (Studio)",
+   "path": "/models/studio/upload-launcher.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "upload",
+    "launcher",
+    "tube",
+    "gauge",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_hook_hook",
+   "name": "Golden Hook (Studio)",
+   "path": "/models/studio/hook-hook.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "hook",
+    "fishing",
+    "lure",
+    "rope",
+    "brass",
+    "walnut"
+   ]
+  },
+  {
+   "id": "studio_shorts_phone",
+   "name": "Shorts Phone Cabinet (Studio)",
+   "path": "/models/studio/shorts-phone.glb",
+   "category": "studio",
+   "defaultScale": 1,
+   "tags": [
+    "studio",
+    "shorts",
+    "phone",
+    "vertical",
+    "stained glass",
+    "robot",
+    "brass",
+    "walnut"
+   ]
   }
  ]
 }

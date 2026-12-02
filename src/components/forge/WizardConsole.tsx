@@ -1479,7 +1479,9 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
     const craftPrompt = prompt.trim()
     setPrompt('')
     setActiveCrafts(n => n + 1)
-    setCraftingState(true, craftPrompt)
+    // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
+    const spawn = derivePlayerCastSpawn(4)
+    setCraftingState(true, craftPrompt, spawn.position)
     // ░▒▓ WORLD ISOLATION — capture origin world at craft start ▓▒░
     const originWorldId = useOasisStore.getState().activeWorldId
 
@@ -1494,7 +1496,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
     // 2. Stream tokens, parse partial JSON, update scene incrementally
     // 3. Finalize: library save, thumbnail, XP, world save
     const sceneId = `craft_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-    const spawn = derivePlayerCastSpawn(4)
     const placeholderScene: CraftedScene = {
       id: sceneId,
       name: 'Crafting...',

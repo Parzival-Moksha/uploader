@@ -19,6 +19,10 @@ export type SpatialWebVisualStyle =
   | 'portal-zero-button'
   | 'google-form-altar'
   | 'spellbook-pickup'
+  /** A select drawn as a dial: its options on an arc, the chosen one lit, a needle; E or a click turns it (Studio, 1 Dec). */
+  | 'dial'
+  /** A Studio station's off / on / auto control: a lamp, auto softly pulsing, off dim, on lit with its detail (Studio v2). */
+  | 'station'
 
 export const SPATIAL_WEB_INTERACTION_RADIUS = 3
 export const SPATIAL_WEB_OPTION_WRAP_CHARS = 40
@@ -30,7 +34,8 @@ export interface SpatialWebOption {
 }
 
 export interface SpatialWebAction {
-  type: 'none' | 'submit_form' | 'set_value' | 'spawn_vfx' | 'world_tool' | 'create_world_from_google_form'
+  // pick_clip and studio_make_video: the Studio's shrine and Make Video button (lib/studio; local Oasis only).
+  type: 'none' | 'submit_form' | 'set_value' | 'spawn_vfx' | 'world_tool' | 'create_world_from_google_form' | 'pick_clip' | 'studio_make_video'
   endpoint?: string
   successMessage?: string
   testMode?: boolean

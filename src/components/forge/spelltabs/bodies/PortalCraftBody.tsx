@@ -48,7 +48,14 @@ export function PortalCraftBody({ worlds, activeWorldId, activeWorldName, hosted
   const [filter, setFilter] = useState('')
   const stepTwo = useRef<HTMLElement>(null)
   // The style grid is tall: once a style is picked, bring the question into view.
-  useEffect(() => { if (variant) stepTwo.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, [variant])
+  // After picking a door (and when 'new' or 'existing' opens its part), scroll the window all the way down so the button
+  // under step two is in view (the owner, 1 Dec: it stopped short, with 'Choose where it leads' just out of sight).
+  const stepEnd = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!variant) return
+    const t = window.setTimeout(() => stepEnd.current?.scrollIntoView({ block: 'end', behavior: 'smooth' }), 60)
+    return () => window.clearTimeout(t)
+  }, [variant, kind])
 
   const others = useMemo(() => worlds.filter(world => world.id !== activeWorldId), [worlds, activeWorldId])
   const shown = useMemo(() => {
@@ -126,9 +133,11 @@ export function PortalCraftBody({ worlds, activeWorldId, activeWorldName, hosted
           Two-way: a {styleLabel} also stands in {kind === 'new' ? (newName.trim() || 'the new world') : chosenWorld?.name} and leads back to {activeWorldName}.
         </span>
       )}
-      <KitButton variant="primary" disabled={!ready} onClick={place}>
-        {ready ? 'Place the portal' : variant ? 'Choose where it leads' : 'Choose a portal'}
-      </KitButton>
+      <div ref={stepEnd} className="flex flex-col">
+        <KitButton variant="primary" disabled={!ready} onClick={place}>
+          {ready ? 'Place the portal' : variant ? 'Choose where it leads' : 'Choose a portal'}
+        </KitButton>
+      </div>
     </div>
   )
 }

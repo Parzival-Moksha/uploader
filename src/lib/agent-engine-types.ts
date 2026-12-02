@@ -90,7 +90,7 @@ export interface EngineRuntimeState {
   setup?: string
   home?: string
   /** Codex: null until a Codex villager has started once in this engine. */
-  models?: { current?: string | null; list?: Array<{ id: string; name?: string }> } | null
+  models?: { current?: string | null; list?: Array<{ id: string; name?: string }> } | Array<{ id: string; name?: string; default?: boolean }> | null
   /** Codex's own permission modes. */
   modes?: Array<{ id: string; name?: string; default?: boolean }> | null
   /** Hermes: each home and whether it can start (ready null: a local endpoint it cannot judge; fix: what to run). */
@@ -114,6 +114,8 @@ export interface EngineAgentSnapshot {
   title?: string | null
   cwd?: string | null
   sessionId?: string | null
+  /** Who it is across threads (newThread): the session it was first known by; else its session. */
+  identity?: string | null
   sessionPath?: string | null
   model?: string | null
   resolvedModel?: string | null
@@ -319,6 +321,8 @@ export type EngineTurnEndEvent = EngineEventEnvelope<'turn.end'> & {
 }
 export type EngineContextEvent = EngineEventEnvelope<'context'> & EngineContextUsage
 export type EngineRateLimitEvent = EngineEventEnvelope<'rate_limit'> & EngineRateLimit
+/** The same villager on a fresh thread (engine newThread): the page clears the old thread. */
+export type EngineThreadEvent = EngineEventEnvelope<'thread'> & { from?: string | null; why?: string | null }
 export type EngineNoticeEvent = EngineEventEnvelope<'notice'> & { subtype?: string; text?: string; model?: string }
 export type EngineErrorEvent = EngineEventEnvelope<'error'> & { message?: string; retrying?: boolean }
 export type EngineExitEvent = EngineEventEnvelope<'exit'> & { code?: number | null; signal?: string | null; stderr?: string[]; /** A planned stop to move to another Claude account: the session starts again at once. */ switching?: boolean }
@@ -352,6 +356,7 @@ export type KnownEngineEvent =
   | EngineContextEvent
   | EngineRateLimitEvent
   | EngineNoticeEvent
+  | EngineThreadEvent
   | EngineErrorEvent
   | EngineExitEvent
   | EngineModelEvent
@@ -540,7 +545,9 @@ export interface EngineServerInfo {
 }
 
 export type EngineServerMessage =
-  | { type: 'hello'; agents: EngineAgentSnapshot[]; backlog?: Record<string, EngineEvent[]>; server?: EngineServerInfo; show?: string }
+  | { type: 'hello'; agents: EngineAgentSnapshot[]; backlog?: Record<string, EngineEvent[]>; server?: EngineServerInfo; show?: string; security?: Array<{ id: string; at: number; text: string }> }
+  /** Widened permissions to show in the page (no Telegram; engine confirm.js): the whole list each time. */
+  | { type: 'security'; lines: Array<{ id: string; at: number; text: string }> }
   /** /oasis was typed in that agent's Claude Code session: walk the camera to it (VillageShow.tsx). */
   | { type: 'show'; agentId: string }
   | { type: 'agents'; agents: EngineAgentSnapshot[] }
@@ -593,6 +600,10 @@ export interface SpawnAgentArgs {
   hermesHome?: string
   /** Hermes on another machine over ssh: host (an ssh alias like `og`), and optionally its hermes binary, HERMES_HOME and folder there. */
   remote?: { host: string; address?: string; hermes?: string; home?: string; cwd?: string; worldPort?: number }
+  /** Only its allowed list, nothing asked: anything else refused with one line (Anorak, 2 Dec: Summon Tyler). */
+  allowedOnly?: true
+  /** Rules the engine judges itself (allow-rules.js): anchored command regexes, read/write globs, Oasis tool names, ask. */
+  allowRules?: { commands?: string[]; read?: string[]; write?: string[]; readUnder?: string[]; writeUnder?: string[]; tools: Array<string | { tool: string; ids: string }>; ask?: { tools: string[]; say?: string } }
 }
 
 export type RespondBehavior = 'allow' | 'deny'
@@ -615,7 +626,9 @@ export interface EngineCommandMap {
   setupRuntime: { args: { runtime: EngineRuntime }; result: unknown }
   listSessions: { args: { limit?: number }; result: EngineSessionMeta[] }
   /** Load the dictation model ahead of the first mic press (never installs or downloads). */
-  warmEars: { args: { engine?: 'elevenlabs' | 'local' }; result: { warming: boolean; ready?: boolean; model?: string } }
+  warmEars: { args: { engine?: 'elevenlabs' | 'local'; model?: string }; result: { warming: boolean; ready?: boolean; model?: string } }
+  /** Whisper on the graphics card (voice messages, local): its add-on's state, or install it (once). */
+  earsGpuAddon: { args: { install: boolean }; result: { state: 'ready' | 'installing' | 'failed' | 'idle' | 'unavailable'; text: string } }
   /** Settings > Sound: install the local voice-typing helper now; asked again, how far it is (engine ears.js). */
   installEars: { args: Record<string, never>; result: EarsSetupState }
   /** The helper's setup as it stands, read-only (the line while it sets itself up). */
@@ -668,6 +681,8 @@ export interface EngineCommandMap {
   wakeNow: { args: { agentId: string; by?: string }; result: { ok: boolean; data: EngineScheduleView & { result: string } } }
   listSchedules: { args: Record<string, never>; result: { ok: boolean; data: { settings: EngineScheduleSettings; defaultPrompt: string; now: number; agents: EngineScheduleView[] } } }
   scheduleSettings: { args: { quiet?: EngineScheduleSettings['quiet']; dailyCap?: number }; result: { ok: boolean; data: { settings: EngineScheduleSettings; defaultPrompt: string } } }
+  /** Strict permissions (engine index.js): off by default; on, widenings take the owner's YES. */
+  strictPermissions: { args: { on?: boolean }; result: { ok: boolean; data: { on: boolean; pending?: boolean; via?: string } } }
   /** The answer to an eyes.request: the picture, or no data when this page has no view of that agent. */
   eyesFrame: { args: { requestId: string; data?: string; mediaType?: string }; result: { ok: boolean } }
   respond: { args: RespondArgs; result: { ok: boolean } }

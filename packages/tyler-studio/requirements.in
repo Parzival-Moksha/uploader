@@ -1,0 +1,2 @@
+faster-whisper==1.2.1
+opencv-python-headless<5    # 4.x: the Haar face cascade ships in the wheel (5.x dropped it); screen-recording check

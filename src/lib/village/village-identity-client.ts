@@ -135,7 +135,22 @@ async function load(): Promise<void> {
 }
 
 async function poll(): Promise<void> {
-  if (!ready || offline || flushing || flushTimer) return
+  // The store did not answer when the page loaded (the page server still starting after the machine was off, 1 Dec):
+  // keep asking, and take it the moment it answers. Until 1 Dec a page that missed it stayed on its browser copy for
+  // good, and every agent's home world was unknown: Prophet, whose only home spot is an old one in the Zen Workshop,
+  // was placed there and was "gone" from Oasis Dusk until the page reloaded.
+  if (offline) {
+    try {
+      const got = await fetchFile()
+      if (got !== 'unchanged') {
+        offline = false
+        file = null
+        replace(got)
+      }
+    } catch { /* still away: next time */ }
+    return
+  }
+  if (!ready || flushing || flushTimer) return
   // A save that failed earlier: send it again first.
   if (pendingOps.length || Object.keys(pendingSettings).length) { void flush(); return }
   try {

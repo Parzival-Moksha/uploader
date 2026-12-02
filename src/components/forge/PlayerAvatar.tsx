@@ -65,6 +65,7 @@ import { getVillageCombatVersion, getVillageVitals, isFlinching, subscribeVillag
 import { VillageCorpseDrop } from '../village/VillageCombatHud'
 import { capMaterialTextures, PHONE_OWN_BODY_TEXTURE_MAX } from '../../lib/forge/texture-cap'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
+import { cameraNeverPlaced, landingCameraOrbit } from '../../lib/landing-camera'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -89,6 +90,13 @@ const TPS_MAX_CAMERA_DISTANCE = 100
 const TPS_ZOOM_CURVE = 1.35
 const TPS_ZOOM_WHEEL_SENSITIVITY = 0.0012
 const TPS_ZOOM_SMOOTHING = 10
+
+/** The avatar camera zooms in third person, and also while a brush or a placement has handed the camera back to the
+ *  avatar (the owner, 1 Dec: "in brush mode the camera will not zoom in"). */
+export function avatarZoomAllowed(input: { inputState: string; _previousCameraState: string | null }): boolean {
+  if (input.inputState === 'third-person') return true
+  return (input.inputState === 'paint' || input.inputState === 'placement') && input._previousCameraState === 'third-person'
+}
 const TPS_CLOSE_CAMERA_HEIGHT_OFFSET = 1.65
 // No over-the-shoulder shift: it put the avatar left of the crosshair, which read as a bug (owner
 // feedback 2026-11-09). Centered, the crosshair floats just above the avatar's head instead.
@@ -353,7 +361,7 @@ export function PlayerAvatar({
 
     const handleWheel = (event: WheelEvent) => {
       const input = useInputManager.getState()
-      if (input.inputState !== 'third-person') return
+      if (!avatarZoomAllowed(input)) return
       if (input.hasActiveUILayer()) return
 
       const target = event.target as HTMLElement | null
@@ -369,7 +377,7 @@ export function PlayerAvatar({
 
     const handleMobileZoom = (event: Event) => {
       const input = useInputManager.getState()
-      if (input.inputState !== 'third-person') return
+      if (!avatarZoomAllowed(input)) return
       if (input.hasActiveUILayer()) return
       const detail = (event as CustomEvent<{ delta?: number }>).detail
       applyZoomDelta(detail?.delta ?? 0)
@@ -678,6 +686,13 @@ export function PlayerAvatar({
       const cameraRestored = consumeThirdPersonCameraRestored()
       if (teleportCameraResetPendingRef.current) {
         teleportCameraResetPendingRef.current = false
+      } else if (!avatarOwnsCameraRef.current && !cameraRestored && cameraNeverPlaced(state.camera.position)) {
+        // A fresh page: the camera still stands where the canvas started it, so its angle to the avatar means nothing
+        // (it faced a fresh install's newcomer at the floor, away from the first quest). Behind the avatar's own facing
+        // instead (lib/landing-camera.ts; Anorak 2 Dec 06:21).
+        const landing = landingCameraOrbit(facingAngle.current)
+        cameraAzimuth.current = landing.azimuth
+        cameraElevation.current = landing.elevation
       } else if (!avatarOwnsCameraRef.current && !cameraRestored) {
         // ─═̷─ Re-anchor only when something else moved the camera while we were
         // away. If the only thing that happened was a 'ui-focused' interlude
@@ -887,7 +902,9 @@ export function PlayerAvatar({
       // (lib/forge/ground-guard.ts). Along an edge the player slides; the blocked part of the speed is dropped.
       const worldState = useOasisStore.getState()
       if (worldState.groundPresetId === 'none' && (positionRef.current.x !== stepFromX || positionRef.current.z !== stepFromZ)) {
-        const key = `${worldState.activeWorldId}|${worldState.craftedScenes.length}`
+        // Every change of the crafted scenes, not their count: a scene removed and re-made kept the count and the old
+        // answers (the owner boxed in on the Studio's floor, 1 Dec).
+        const key = `${worldState.activeWorldId}|${geometryVersion(worldState.craftedScenes, worldState.transforms)}`
         const feetY = positionRef.current.y
         const step = guardStep(stepFromX, stepFromZ, positionRef.current.x, positionRef.current.z, (x, z) => groundUnder(state.scene, key, x, z, feetY))
         if (step.blocked) {

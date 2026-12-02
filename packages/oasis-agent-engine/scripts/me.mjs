@@ -53,7 +53,7 @@ async function whoAmI() {
   const want = agent.toLowerCase();
   const me = (Array.isArray(agents) ? agents : []).find((a) => a.id === agent || a.sessionId === agent || String(a.name || '').toLowerCase() === want);
   if (!me) throw new Error(`no agent "${agent}" in the engine at ${base}`);
-  return { id: me.id, name: me.name, key: me.sessionId || me.id };
+  return { id: me.id, name: me.name, key: me.identity || me.sessionId || me.id };
 }
 
 async function homes(body) {

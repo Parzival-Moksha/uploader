@@ -9,10 +9,12 @@ import { villageAgentKey } from '../../lib/village/village-layout'
 import {
   pickAcademyNode,
   type AcademyContent,
+  type AcademyNeeds,
   type AcademyResponse,
   type AcademySetInfo,
   type AcademyTraineeView,
   type AcademyUpdate,
+  nodeLook,
 } from '../../lib/village/village-academy'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
 import { requestPlayerAvatarTeleport } from '../../lib/player-avatar-runtime'
@@ -20,6 +22,7 @@ import { useOasisStore } from '../../store/oasisStore'
 import { leaveVillageFocus } from './village-actions'
 import { closeCharacter, getCharacterState, openCharacter } from './character-store'
 import { SettingsContext } from '../scene-lib/contexts'
+import { getCachedJson, loadCachedJson, refreshCachedJson, subscribeCachedJson } from '../../lib/cached-json'
 
 export const ACADEMY_REFRESH_MS = 2500
 export const VILLAGE_ACADEMY_LAYER = 'village-academy'
@@ -137,6 +140,78 @@ export function setAcademyAgent(lane: string): void {
   if (lane === state.agent) return
   try { window.localStorage.setItem(AGENT_KEY, lane) } catch { /* storage off */ }
   set({ agent: lane })
+}
+
+/**
+ * A skills board in a world (the Studio's, Wizard 1 Dec): an agent's skills as Have (verified), Wanted (it can
+ * learn it now) or To get (it needs another skill first), for the agent picked in the Academy. Main set.
+ */
+export interface AgentBoardRow { id: string; name: string; state: 'have' | 'wanted' | 'to-get'; xp: number }
+export function agentBoardRows(lane = 'tyler'): AgentBoardRow[] {
+  const content = state.content
+  if (!content) return []
+  const trainee = selectedTrainee()
+  return content.skills.filter(skill => skill.lane === lane).map(skill => {
+    const look = nodeLook(trainee, skill)
+    return { id: skill.id, name: skill.name, xp: skill.xp, state: look === 'verified' ? 'have' as const : look === 'locked' ? 'to-get' as const : 'wanted' as const }
+  })
+}
+
+/**
+ * Has this machine got a skill? Yes when any of its agents has it verified (by Prof, a checker, or you). The Studio's
+ * stations read this for solid or see-through (Anorak, 1 Dec). Main set. Subscribe with subscribeAcademy.
+ */
+export function hasAcademySkill(id: string): boolean {
+  return state.trainees.some(trainee => trainee.skills[id]?.state === 'verified')
+}
+
+/**
+ * Does this machine have what a skill needs (a key held, ffmpeg, a transcriber)? The Studio's stations read this for
+ * solid and working, or see-through with 'learn' (Anorak, 1 Dec): never a Prof pass. Read once, refreshed every
+ * minute while asked for; null until the first answer (stations stay as they are meanwhile).
+ */
+const NEEDS_URL = '/api/academy/needs'
+export function skillNeeds(id: string): AcademyNeeds | null {
+  void refreshCachedJson(NEEDS_URL, 60_000)
+  return getCachedJson<{ skills?: Record<string, AcademyNeeds> }>(NEEDS_URL)?.skills?.[id] || null
+}
+export function skillNeedsMet(id: string): boolean | null {
+  const needs = skillNeeds(id)
+  return needs ? needs.met : null
+}
+/** Called when the answer changes (a key added, a tool installed and looked at again). */
+export function subscribeSkillNeeds(listener: () => void): () => void {
+  return subscribeCachedJson(NEEDS_URL, listener)
+}
+/** Look again now (after a key is added in Keys, or a setup ran). */
+export function refreshSkillNeeds(): Promise<void> {
+  return loadCachedJson(NEEDS_URL)
+}
+
+/** One skill's sheet as a pop-up over the world, with "I'm ready" (F at a Studio station): oasis:open-skill-sheet { skillId }. */
+export function openSkillSheet(skillId: string): boolean {
+  if (!state.content?.skills.some(skill => skill.id === skillId)) return false
+  if (getCharacterState().open) closeCharacter()
+  openAcademyReader(skillId, false)
+  return true
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('oasis:open-skill-sheet', event => {
+    const id = (event as CustomEvent<{ skillId?: unknown } | null>).detail?.skillId
+    if (typeof id === 'string' && /^[a-z0-9-]{1,60}$/.test(id)) openSkillSheet(id)
+  })
+}
+
+/** Open the Character menu's Skills tab on an agent's lane (E at a skills board): oasis:open-skills { agent }. */
+export function openSkillsOn(lane: string | null): void {
+  if (lane) setAcademyAgent(lane)
+  openCharacter('skills')
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('oasis:open-skills', event => {
+    const lane = (event as CustomEvent<{ agent?: unknown } | null>).detail?.agent
+    openSkillsOn(typeof lane === 'string' && lane ? lane : null)
+  })
 }
 
 export function selectAcademyTrainee(key: string | null): void {

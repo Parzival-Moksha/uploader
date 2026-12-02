@@ -18,6 +18,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { useAudioManager } from '@/lib/audio-manager'
 import { LIGHT_INTENSITY_MAX, LIGHT_INTENSITY_STEP, type WorldLightType } from '@/lib/conjure/types'
 import { LightTooltipWrap } from './wizard/shared'
+import { lightsSpellMax } from '@/lib/forge/light-scale'
 import { SettingsContext } from '../scene-lib'
 
 const PANEL_MIN_WIDTH = 280
@@ -79,6 +80,8 @@ interface LightsPanelProps {
 
 export function LightsPanel({ isOpen, onClose }: LightsPanelProps) {
   const worldLights = useOasisStore(s => s.worldLights)
+  // Environment tops out by the sky in use (lib/forge/light-scale.ts).
+  const skyId = useOasisStore(s => s.worldSkyBackground)
   const addWorldLight = useOasisStore(s => s.addWorldLight)
   const updateWorldLight = useOasisStore(s => s.updateWorldLight)
   const removeWorldLight = useOasisStore(s => s.removeWorldLight)
@@ -332,8 +335,8 @@ export function LightsPanel({ isOpen, onClose }: LightsPanelProps) {
                     <input
                       type="range"
                       min={0}
-                      max={LIGHT_INTENSITY_MAX[light.type]}
-                      step={LIGHT_INTENSITY_STEP[light.type]}
+                      max={lightsSpellMax(light.type, skyId, LIGHT_INTENSITY_MAX[light.type])}
+                      step={light.type === 'environment' ? 0.05 : LIGHT_INTENSITY_STEP[light.type]}
                       value={light.intensity}
                       onChange={e => updateWorldLight(light.id, { intensity: parseFloat(e.target.value) })}
                       className="flex-1 h-1 accent-yellow-500"
@@ -496,8 +499,8 @@ export function LightsPanel({ isOpen, onClose }: LightsPanelProps) {
                   <input
                     type="range"
                     min={0}
-                    max={LIGHT_INTENSITY_MAX[light.type]}
-                    step={LIGHT_INTENSITY_STEP[light.type]}
+                    max={lightsSpellMax(light.type, skyId, LIGHT_INTENSITY_MAX[light.type])}
+                    step={light.type === 'environment' ? 0.05 : LIGHT_INTENSITY_STEP[light.type]}
                     value={light.intensity}
                     onChange={e => updateWorldLight(light.id, { intensity: parseFloat(e.target.value) })}
                     className="flex-1 h-1 accent-yellow-500"

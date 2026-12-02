@@ -7,6 +7,9 @@
 // src/lib/media-library.ts) is listed after your own, with its credit, and cannot be deleted; where this Oasis takes
 // no uploads (the deployed one), the upload button is not shown.
 
+import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
+import { useMicTake } from '@/lib/media/use-mic-take'
+import { uploadMediaFile } from '@/lib/media/visitor-upload'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useOasisStore } from '../../../../store/oasisStore'
@@ -56,6 +59,15 @@ function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
 }
 
 export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
+  // The mic is only asked for when Record is pressed; the hook holds nothing until then (Debugger's useMicTake).
+  const mic = useMicTake()
+  const phone = useIsMobileOasis()
+  // A kept take enters placement like an uploaded sound: the window steps aside once keeping is done.
+  const micWas = useRef(mic.state)
+  useEffect(() => {
+    if (micWas.current === 'keeping' && mic.state === 'idle') window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
+    micWas.current = mic.state
+  }, [mic.state])
   const info = MEDIA_KIND_INFO[kind]
   const [uploads, setUploads] = useState<MediaItem[]>([])
   const [loading, setLoading] = useState(true)
@@ -103,6 +115,15 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
     setBusy(true)
     setError(null)
     try {
+      // The deployed Oasis: the doorman keeps a visitor's file (lib/media/visitor-upload.ts; never listed to anyone),
+      // so it goes straight to placing, like an entry picked here; one at a time.
+      if (process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') {
+        const file = files[0]
+        const up = await uploadMediaFile(file, { kind: kind === 'image' ? 'picture' : kind === 'video' ? 'video' : 'sound', worldId: useOasisStore.getState().activeWorldId })
+        if (!up.ok) setError(`${file.name}: ${up.line}`)
+        else place({ key: up.url, name: file.name, url: up.url, subtitle: '', createdAt: Date.now() })
+        return
+      }
       for (const file of Array.from(files)) {
         const form = new FormData()
         form.append('file', file)
@@ -188,7 +209,25 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
 
   return (
     <div className="flex flex-col gap-2" data-media-library={kind}>
-      {uploadsOn && (
+      {uploadsOn && kind === 'audio' && !phone ? (
+        // Sounds on a desktop: two big buttons side by side, about as tall as wide (Anorak, 1 Dec): upload, or record
+        // your mic (Debugger's useMicTake: the take is kept and placed like an uploaded sound).
+        <div className="grid grid-cols-2 gap-2" data-media-sound-buttons>
+          <KitButton variant="primary" disabled={busy} onClick={() => fileInput.current?.click()} title={`Upload ${info.noun} from this computer`} className="!flex aspect-[5/4] !flex-col !items-center !justify-center gap-1 !text-[13px]">
+            <span className="text-[26px] leading-none" aria-hidden>{info.icon}</span>
+            {busy ? 'Uploading…' : `Upload ${info.noun}`}
+          </KitButton>
+          {mic.available.ok ? (
+            <KitButton variant={mic.recording ? 'danger' : 'primary'} disabled={mic.state === 'asking' || mic.state === 'keeping'} onClick={mic.recording ? mic.stop : mic.start} title={mic.recording ? 'Stop: the take is kept and you place it like an uploaded sound' : 'Record from your microphone'} className="!flex aspect-[5/4] !flex-col !items-center !justify-center gap-1 !text-[13px]" data-media-record>
+              <span className="text-[26px] leading-none" aria-hidden>{mic.recording ? '■' : '●'}</span>
+              {mic.recording ? `Stop ${mic.clock}` : mic.state === 'asking' ? 'Allow the mic…' : mic.state === 'keeping' ? 'Keeping…' : 'Record your mic'}
+            </KitButton>
+          ) : (
+            <div className="flex aspect-[5/4] items-center justify-center rounded-md border border-white/10 px-3 text-center text-[11.5px] text-white/60" data-media-record-off>{mic.available.line}</div>
+          )}
+          <input ref={fileInput} type="file" accept={info.accept} multiple className="hidden" onChange={event => void upload(event.target.files)} />
+        </div>
+      ) : uploadsOn && (
         <>
           <KitButton variant="primary" disabled={busy} onClick={() => fileInput.current?.click()} title={`Upload ${info.noun} from this computer`}>
             {busy ? 'Uploading…' : `${info.icon} Upload ${info.noun}`}
@@ -196,6 +235,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
           <input ref={fileInput} type="file" accept={info.accept} multiple className="hidden" onChange={event => void upload(event.target.files)} />
         </>
       )}
+      {kind === 'audio' && mic.line && <span className="kit-hint" role="alert">{mic.line}</span>}
       {error && <span className="kit-hint" role="alert">{error}</span>}
 
       {loading ? (
@@ -208,7 +248,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
       ) : entries.length === 0 ? (
         <span className="kit-hint">No {info.noun} yet.{uploadsOn ? ` Upload some${kind === 'image' ? ', or make one with Text to Pic,' : ''} and they appear here.` : ''}</span>
       ) : (
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className={`grid gap-1.5 ${kind === 'audio' && !phone ? 'grid-cols-4' : 'grid-cols-2'}`}>
           {entries.map(entry => {
             const count = placedCount(entry.url)
             return (

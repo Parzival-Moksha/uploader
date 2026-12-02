@@ -68,6 +68,7 @@ import {
 import { DEFAULT_CRAFT_MODEL, normalizeCraftModelId } from '../craft-models'
 import { ensureWorldShortCode, generateWorldShortCode, isWorldShortCodeCollision } from '../world-short-codes'
 import { formatAgentSkyPresetGuide, resolveSkyBackgroundToolPreset } from '../sky-backgrounds'
+import { STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, stationOptions, stationStatus, stationStatusLine, stationValue } from '../studio/studio-ids'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // HELPERS
@@ -79,7 +80,7 @@ const INTERNAL_OASIS_BASE_URL = process.env.OASIS_URL || 'http://127.0.0.1:4516'
 // Falls back to 'local-user' for fresh installs without ADMIN_USER_ID.
 const LOCAL_USER_ID = process.env.ADMIN_USER_ID || 'local-user'
 const SPATIAL_WEB_OBJECT_TYPES: SpatialWebObjectType[] = ['button', 'toggle', 'slider', 'select', 'multiselect', 'text', 'output']
-const SPATIAL_WEB_VISUAL_STYLES: SpatialWebVisualStyle[] = ['neon-panel', 'arcade-button', 'glass-slider', 'terminal-panel', 'portal-zero-button', 'google-form-altar', 'spellbook-pickup']
+const SPATIAL_WEB_VISUAL_STYLES: SpatialWebVisualStyle[] = ['neon-panel', 'arcade-button', 'glass-slider', 'terminal-panel', 'portal-zero-button', 'google-form-altar', 'spellbook-pickup', 'dial', 'station']
 const DEFAULT_PORTAL_GATE_VARIANT: PortalGateVariant = 'threshold-ring'
 const SHAREABLE_WORLD_VISIBILITIES = new Set(['unlisted', 'unlisted_edit', 'public', 'public_edit', 'private'])
 const AGENT_WINDOW_TYPES = new Set([
@@ -2116,7 +2117,10 @@ tools.create_spatial_web_object = async (args) => {
                   ...(testMode ? { testMode: true } : {}),
                   ...(validStr(args.successMessage, '') ? { successMessage: validStr(args.successMessage, '') } : {}),
                 }
-              : undefined
+              // The Studio's shrine and Make Video button (lib/studio): a button only; what they do is fixed in code.
+              : type === 'button' && (actionType === 'pick_clip' || actionType === 'studio_make_video')
+                ? { type: actionType }
+                : undefined
 
   const object: SpatialWebObject = {
     id,
@@ -2159,6 +2163,71 @@ tools.create_spatial_web_object = async (args) => {
     ok: true,
     message: `Created spatial ${type} "${label}" at [${position.join(', ')}] as ${id}.`,
     data: { id, type, label, formId: formId || undefined, position, object },
+  }
+}
+
+// A Studio station set by an agent (Anorak, 1 Dec 15:25: Tyler follows the owner and sets what he asks for). The value
+// is checked against the station's own set and the world's options; then the world changes as a turn does (value and
+// lastInteractionAt), so the page rolls the drum, lights the floor ring, casts the glows and plays the turn sound.
+// The Studio's video work, with no shell (Anorak, 2 Dec 03:44: Tyler gets no shell at all; lib/studio/studio-run.ts):
+// setup, job <id>, thumbs <id>, run by this server with fixed argument lists in <studio>/tyler.
+tools.studio_run = async (args) => {
+  // A person's own computer only: the hosted Oasis runs nobody's programs.
+  if (process.env.OASIS_MODE === 'hosted') return { ok: false, message: 'studio_run runs on your own Oasis, not on the hosted one' }
+  const { runStudio, runStudioSetup } = await import('../studio/studio-run')
+  const { studioDirs } = await import('../studio/studio-server')
+  const ty = join(studioDirs().root, 'tyler')
+  const verb = validStr(args.verb, '').trim()
+  const r = verb === 'setup' ? await runStudioSetup(ty, process.cwd())
+    : verb === 'job' || verb === 'thumbs' ? await runStudio(ty, verb, args.job)
+    : { ok: false, message: 'verb: setup, job or thumbs' }
+  return { ok: r.ok, message: 'output' in r && r.output ? `${r.message}\n${r.output}` : r.message, data: { exit: 'exit' in r ? r.exit ?? null : null } }
+}
+
+tools.set_studio_station = async (args) => {
+  const asked = validStr(args.station, '').trim().toLowerCase()
+  const station = STUDIO_STATIONS.find(entry => entry.key === asked || entry.id === asked)
+  if (!station) {
+    return { ok: false, message: `No Studio station "${asked}". The stations: ${STUDIO_STATIONS.map(entry => entry.key).join(', ')}.` }
+  }
+  // auto, off, on, or on:<one of its details> (the shapes the Make Video message takes, stationValue).
+  const value = validStr(args.value, '').trim().toLowerCase()
+  if (stationValue(station, value) !== value) {
+    return { ok: false, message: `"${value}" is not a ${station.label} value. Its values: ${stationOptions(station).map(option => option.value).join(', ')}.` }
+  }
+  if (stationStatus(station.key) !== 'works') {
+    return { ok: false, message: `${station.label} has nothing to set: ${stationStatusLine(station.key)}` }
+  }
+  const { worldId, state } = await loadRequestedWorld(args.worldId)
+  const index = (state.spatialWebObjects || []).findIndex(object => object.id === station.id)
+  const object = index >= 0 ? state.spatialWebObjects![index] : null
+  if (!object || object.type !== 'select') {
+    return { ok: false, message: `This world has no ${station.label} station (${station.id}): load the Studio world first.` }
+  }
+  if (!(object.options || []).some(option => option.value === value)) {
+    return { ok: false, message: `This world's ${station.label} station has no "${value}". Its values: ${(object.options || []).map(option => option.value).join(', ')}.` }
+  }
+  const was = object.value ?? null
+  const updated: SpatialWebObject = {
+    ...object,
+    value,
+    lastEvent: 'change',
+    lastInteractionAt: new Date().toISOString(),
+    interactionCount: (object.interactionCount || 0) + 1,
+  }
+  state.spatialWebObjects![index] = updated
+  await saveWorldState(worldId, state)
+  emitWorldEvent('object_modified', worldId, {
+    objectId: station.id,
+    changes: ['value'],
+    position: updated.position,
+    spatialWebObject: updated,
+    ...mutationActorData(args),
+  })
+  return {
+    ok: true,
+    message: `${station.label} is now ${value}${was === value ? ' (it already was)' : ` (was ${String(was ?? 'unset')})`}.`,
+    data: { station: station.key, id: station.id, value, was },
   }
 }
 
@@ -4435,7 +4504,24 @@ tools.place_media = async (args) => {
   const name = validStr(args.name, kind === 'image' ? 'Picture' : kind === 'video' ? 'Video' : 'Music')
 
   const { worldId, state } = await loadRequestedWorld(args.worldId)
-  const id = `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  // An id the caller names (a Studio preview screen is studio-preview-<station>: it plays only near or with its station
+  // on, lib/studio/studio-ids.ts) replaces a placement of that id; one that another kind of object uses is refused.
+  const requestedId = validStr(args.id, '')
+  if (requestedId && !/^[a-z0-9][a-z0-9-]{2,63}$/.test(requestedId)) return { ok: false, message: 'id: lower-case letters, digits and -, 3 to 64.' }
+  if (requestedId && [
+    ...(state.spatialWebObjects || []), ...(state.craftedScenes || []), ...(state.portalGates || []),
+    ...(state.agentWindows || []), ...(state.agentAvatars || []), ...(state.text3dObjects || []),
+  ].some(entry => entry?.id === requestedId)) return { ok: false, message: `id ${requestedId} is another object's in this world.` }
+  // Only an earlier picture, video or sound is replaced, never a model that has that id (Merge Goat on 10eb8eb0).
+  const MEDIA_CATALOG_IDS = new Set(['generated-image', 'video', 'audio-source'])
+  if (requestedId && (state.catalogPlacements || []).some(entry => entry.id === requestedId && !MEDIA_CATALOG_IDS.has(entry.catalogId))) {
+    return { ok: false, message: `id ${requestedId} is a model in this world, not a picture, video or sound.` }
+  }
+  const id = requestedId || `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  if (requestedId) {
+    state.catalogPlacements = (state.catalogPlacements || []).filter(entry => entry.id !== id)
+    if (state.transforms) delete state.transforms[id]
+  }
   const catalogId = kind === 'image' ? 'generated-image' : kind === 'video' ? 'video' : 'audio-source'
 
   const placement: CatalogPlacement = {
@@ -4453,6 +4539,8 @@ tools.place_media = async (args) => {
     ...(kind === 'video' ? {
       videoUrl: url,
       ...(frameStyle ? { imageFrameStyle: frameStyle, imageFrameThickness: frameThickness } : {}),
+      // Placed for him to review (the owner, 1 Dec): framed, titled, with its three buttons; a Studio preview is not.
+      ...(id.startsWith(STUDIO_PREVIEW_PREFIX) ? {} : { reviewControls: true }),
     } : {}),
     ...(kind === 'audio' ? {
       audioUrl: url,

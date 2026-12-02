@@ -55,9 +55,23 @@ function inferMediaType(file: File): MediaType | null {
   return EXTENSION_MEDIA_TYPE[rawExt] || null
 }
 
+// A sound named by what it is (Record your mic, the owner, 1 Dec): a browser's mic take is audio/webm (Chrome,
+// Firefox), audio/ogg, or audio/mp4 (Safari); kept as .mp3 it would not play by its name.
+const AUDIO_EXTENSION_BY_MIME: Record<string, string> = {
+  'audio/webm': '.webm',
+  'audio/ogg': '.ogg',
+  'audio/mp4': '.m4a',
+  'audio/mpeg': '.mp3',
+  'audio/wav': '.wav',
+}
+
 function resolveExtension(file: File, mediaType: MediaType): string {
   const rawExt = path.extname(file.name).toLowerCase()
   if (EXTENSION_MEDIA_TYPE[rawExt] === mediaType) return rawExt
+  if (mediaType === 'audio') {
+    const byMime = AUDIO_EXTENSION_BY_MIME[file.type.split(';')[0].trim().toLowerCase()]
+    if (byMime) return byMime
+  }
   return DEFAULT_EXTENSION[mediaType]
 }
 

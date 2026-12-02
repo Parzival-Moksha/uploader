@@ -1,0 +1,212 @@
+// The Studio's names that the page needs too (no Node modules here: lib/studio/studio.ts imports node:path, which a
+// page bundle cannot load). See lib/studio/studio.ts for the rules.
+//
+// Studio v2 (the owner, 1 Dec 11:35: "it's gotta be more than three... the 10 most important"): eleven stations, a
+// side pair and a crowning one. Each is auto / off / on, auto by default; 'on' may carry a detail. In the world each
+// station is a spatial-web select (Wizard draws its building) whose value is 'auto', 'off', 'on' or 'on:<detail>';
+// F or a click cycles it. The sets are what Tyler's job takes (Tyler, 1 Dec); which stations it really does is his
+// list, packages/tyler-studio/stations.json (stationStatus below).
+
+import TYLER_STATIONS from '../../../packages/tyler-studio/stations.json'
+import MUSIC_LIBRARY from '../../../public/studio-pack/music/library/library.json'
+
+export interface StudioStation {
+  /** The key in Tyler's message (his words). */
+  key: string
+  /** The object's id in the world (Wizard's). */
+  id: string
+  label: string
+  /** The choices 'on' can carry, in order; none: plain 'on'. */
+  details: readonly string[]
+  /** The Academy skill it stands for (Academy, 1 Dec): not had on this machine, the station is see-through and F opens
+   * that skill's sheet ('learn') instead of turning it. Null: always usable. */
+  skill: string | null
+  /** No auto: off is its default, and where it falls back (Upload, Anorak 22:02: nothing is uploaded unless he says). */
+  noAuto?: boolean
+  /** Old details the job still takes (aliases): kept as values, not offered. */
+  legacy?: readonly string[]
+}
+
+/** The music beds in Tyler's library, in its order (plain names only). */
+function musicBeds(): string[] {
+  const tracks = (MUSIC_LIBRARY as { tracks?: Array<{ name?: unknown }> }).tracks || []
+  return tracks.map(t => t.name).filter((n): n is string => typeof n === 'string' && /^[a-z0-9-]{1,32}$/.test(n))
+}
+
+export const STUDIO_STATIONS: readonly StudioStation[] = [
+  // One set of names with the five previews behind it (the owner, 1 Dec: "it doesn't rhyme").
+  { key: 'captions', id: 'studio-captions', label: 'Captions', details: ['plain', 'calm-box', 'karaoke', 'punch', 'full-schizo'], skill: 'captions' },
+  { key: 'style', id: 'studio-style', label: 'Style', details: ['vanilla', 'machine-gun'], skill: 'cleancut' },
+  { key: 'hook', id: 'studio-hook', label: 'Hook', details: [], skill: 'hook' },
+  { key: 'sfx', id: 'studio-sfx', label: 'Sound effects', details: [], skill: 'soundfx' },
+  { key: 'vfx', id: 'studio-vfx', label: 'Video effects', details: [], skill: 'vfx' },
+  // The owner's picks, straight from Tyler's library (public/studio-pack/music/library/library.json, in its order), so a
+  // bed he adds there is a detail here (5b73ca94, 21c5884c): auto = explore for a screen recording or a gentle cut,
+  // drive for medium, drive-2 for machine-gun. The old calm / funk still mean something to the job: kept as values
+  // (a world still set to them), no longer offered.
+  { key: 'music', id: 'studio-music', label: 'Music', details: musicBeds(), legacy: ['calm', 'funk'], skill: 'musicbed' },
+  // The five samples on the wall (Tyler, 2210dc50): 'on' alone is his default look.
+  { key: 'thumbnail', id: 'studio-thumbnail', label: 'Thumbnail', details: ['default', 'one-word', 'cinematic', 'editorial', 'screenshot'], skill: 'thumbnails' },
+  { key: 'illustration', id: 'studio-illustration', label: 'Illustration', details: [], skill: 'imagegen' },
+  { key: 'voice', id: 'studio-voice', label: 'AI voice', details: [], skill: 'aivoice' },
+  { key: 'upload-text', id: 'studio-uploadtext', label: 'Upload text', details: [], skill: 'uploadtext' },
+  { key: 'shorts', id: 'studio-shorts', label: 'Shorts', details: [], skill: 'shorts' },
+  { key: 'transcription', id: 'studio-transcription', label: 'Transcription', details: [], skill: 'transcription' },
+  { key: 'diarization', id: 'studio-diarization', label: 'Diarization', details: [], skill: 'diarization' },
+  { key: 'prompt', id: 'studio-prompt', label: 'Prompt inside the video', details: [], skill: 'prompt' },
+  // The owner's film idea (Tyler, 1 Dec): a small label top right naming each effect while it is in use.
+  { key: 'fx-corner', id: 'studio-fxcorner', label: 'Effect labels', details: [], skill: null },
+  // YouTube, only when switched on for one job (Tyler: auto means OFF; 'on' is unlisted); back to auto after each
+  // Make Video send, so it never carries over. Its skill needs Claude in Chrome (Academy's youtube, db8b9841).
+  { key: 'upload', id: 'studio-upload', label: 'Upload', details: ['unlisted', 'public'], skill: 'youtube', noAuto: true },
+]
+
+/** The station Make Video puts back to OFF after each send (Tyler, Anorak 22:02: an upload never carries over to a next job). */
+export const STUDIO_ONE_JOB_STATIONS: readonly string[] = ['studio-upload']
+export const STUDIO_ONE_JOB_REST = 'off'
+
+/** After a sent job: the one-job stations not at OFF (their ids), to put back to OFF. */
+export function oneJobStationsToReset(objects: ReadonlyArray<{ id: string; value?: unknown }>): string[] {
+  return objects.filter(o => STUDIO_ONE_JOB_STATIONS.includes(o.id) && o.value !== undefined && o.value !== STUDIO_ONE_JOB_REST).map(o => o.id)
+}
+
+export type StationValue = 'auto' | 'off' | 'on' | `on:${string}`
+
+// ── what Tyler's job really does with each station (Anorak, 1 Dec 15:03: a station must never look as if it works when
+// it does not). One list, Tyler's pack's packages/tyler-studio/stations.json, read by his job and by this page: 'works'
+// changes the edit; 'always' runs on every clip and has nothing to set; anything else is 'soon' (its plate says SOON,
+// F says what it will do, and it stays out of the Make Video message). Tyler moves a station to works when it is real. ──
+
+export type StationStatus = 'works' | 'soon' | 'always'
+const TYLER = TYLER_STATIONS as { works: string[]; always: Record<string, string>; soon: Record<string, string>; explain?: Record<string, string> }
+
+export function stationStatus(key: string): StationStatus {
+  if (Object.prototype.hasOwnProperty.call(TYLER.always, key)) return 'always'
+  if (TYLER.works.includes(key)) return 'works'
+  return 'soon'
+}
+
+/** The station's one-line explainer, engraved on its plate's brass plaque (Tyler's list, 54ef0f5b); '' when none. */
+export function stationExplain(key: string): string {
+  return TYLER.explain?.[key] || ''
+}
+
+/** The small line under an option's word on the drum: a music bed's mood (Tyler's library), else ''. */
+export function optionMood(stationKey: string, value: string): string {
+  if (stationKey !== 'music' || !value.startsWith('on:')) return ''
+  const tracks = (MUSIC_LIBRARY as { tracks?: Array<{ name?: string; mood?: string }> }).tracks || []
+  return tracks.find(t => t.name === value.slice(3))?.mood || ''
+}
+
+/** The one line F says at a soon or always station (what it will do, or why there is nothing to set). */
+export function stationStatusLine(key: string): string {
+  return TYLER.always[key] || TYLER.soon[key] || 'Soon: not in the video editor yet.'
+}
+
+/** A station's options as the world's select carries them: Auto first (the default), Off, then On or one per detail.
+ *  A station without auto (Upload) starts at Off. */
+export function stationOptions(station: StudioStation): Array<{ value: string; label: string }> {
+  const title = (d: string) => d.split('-').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+  return [
+    ...(station.noAuto ? [] : [{ value: 'auto', label: 'Auto' }]),
+    { value: 'off', label: 'Off' },
+    ...(station.details.length ? station.details.map(d => ({ value: `on:${d}`, label: `On · ${title(d)}` })) : [{ value: 'on', label: 'On' }]),
+  ]
+}
+
+/** A station's value, only from its set ('on' alone is allowed where details exist: Tyler picks); else its default:
+ *  auto, or off for a station without auto (Upload: never on by a value it does not know). */
+export function stationValue(station: StudioStation, raw: unknown): StationValue {
+  const fallback: StationValue = station.noAuto ? 'off' : 'auto'
+  if (raw === 'auto') return fallback
+  if (raw === 'off' || raw === 'on') return raw
+  if (typeof raw === 'string' && raw.startsWith('on:') && (station.details.includes(raw.slice(3)) || station.legacy?.includes(raw.slice(3)))) return raw as StationValue
+  return fallback
+}
+
+export function stationById(id: string): StudioStation | null {
+  return STUDIO_STATIONS.find(s => s.id === id) ?? null
+}
+
+/** The ids of the Studio's other objects (Wizard places them; the button reads them). */
+export const STUDIO_IDS = {
+  shrine: 'studio-shrine',
+  make: 'studio-make',
+  screen: 'studio-screen',
+  /** Where Tyler hangs the thumbnail he picked (each job's replaces the last; Tyler, 1 Dec: right of the Upload text). */
+  thumbPick: 'studio-result-thumb',
+  /** A job's other three, each replacing the last job's (Anorak, 2 Dec 01:31): the video, the short, the upload text panel. */
+  resultVideo: 'studio-result-video',
+  resultShort: 'studio-result-short',
+  resultText: 'studio-result-text',
+} as const
+
+export const STUDIO_DEFAULT_AGENT = 'Tyler'
+
+/** Make Video with no clip picked yet (the shrine's value empty). */
+export const STUDIO_NO_CLIP_LINE = 'Pick a clip first: press F at the small shrine, it opens your files.'
+
+/** The villager the Studio is bound to, by name, among the village's agents: one match, or why not. */
+export function studioAgentFor(bound: string, agents: Array<{ id: string; name: string }>): { id: string; name: string } | { error: string } {
+  const want = bound.trim().toLowerCase()
+  const matches = agents.filter(a => a.name.trim().toLowerCase() === want)
+  if (matches.length === 1) return matches[0]
+  if (matches.length === 0) return { error: `No villager named ${bound} is here. Summon ${bound} (or bind the Studio to another villager in settings: studioAgent), then press Make Video again.` }
+  return { error: `${matches.length} villagers are named ${bound}: rename one, or bind the Studio to one by its exact name (studioAgent).` }
+}
+
+// ── preview screens (the owner, 1 Dec: the Captions station shows the same three seconds in five styles, "playing
+// only when you are near or captions are on") ──
+
+/** A video placed with this id prefix is a station's preview: studio-preview-<station id without studio->[-<n>]. */
+export const STUDIO_PREVIEW_PREFIX = 'studio-preview-'
+/** How near he must be (on the ground) for a preview to play when its station is not on. */
+export const STUDIO_PREVIEW_NEAR_M = 3
+
+/** The station a preview screen belongs to (null: not a preview, or one of no station, which plays when near). */
+export function previewStation(id: string): StudioStation | null {
+  if (!id.startsWith(STUDIO_PREVIEW_PREFIX)) return null
+  const rest = id.slice(STUDIO_PREVIEW_PREFIX.length)
+  return STUDIO_STATIONS.find(station => {
+    const suffix = station.id.slice('studio-'.length)
+    return rest === suffix || rest.startsWith(`${suffix}-`)
+  }) ?? null
+}
+
+/**
+ * Whether a preview plays (the owner, 1 Dec 15:13: "only within 3 m"): only while he is within 3 m of it, and never
+ * while its station is off. Muted; it stops when he walks away.
+ */
+export function previewPlays(near: boolean, stationValue: unknown): boolean {
+  return near && stationValue !== 'off'
+}
+
+// ── the cue when a station turns (the owner, 1 Dec: "could we get the entire object to wobble or pulse... maybe an
+// entire spell effect kind of thing... not just this flat thing") ──
+
+export type StationMode = 'auto' | 'off' | 'on'
+
+/** The mode a station's value is in. */
+export function stationMode(value: unknown): StationMode {
+  if (value === 'off') return 'off'
+  if (value === 'on' || (typeof value === 'string' && value.startsWith('on:'))) return 'on'
+  return 'auto'
+}
+
+/** Under half a second, never blocking: a sound from the shipped Kenney interface set and a short spell at the station. */
+export const STATION_CUE_SECONDS = 0.45
+/** ONE sound for every turn (the owner, 1 Dec 15:13: "way deeper, way cooler, more impactful... three different effects
+ *  is also weird"): Tyler's deep mechanical clunk, studio-pack/sfx/turn.mp3 (58fbcaae). The spells stay per state. */
+export const STATION_TURN_SOUND = '/studio-pack/sfx/turn.mp3'
+export const STATION_CUES: Record<StationMode, { sound: string; vfx: 'phoenixascension' | 'runeflash' | 'sigilpulse' }> = {
+  on: { sound: STATION_TURN_SOUND, vfx: 'phoenixascension' },
+  off: { sound: STATION_TURN_SOUND, vfx: 'runeflash' },
+  auto: { sound: STATION_TURN_SOUND, vfx: 'sigilpulse' },
+}
+
+/** Each station's accent (Architect's sign system, 1 Dec: one per station, so the room is not monochrome). */
+export const STATION_ACCENTS: Record<string, string> = {
+  captions: '#fde68a', style: '#fb7185', hook: '#f97316', sfx: '#f59e0b', vfx: '#60a5fa', music: '#34d399',
+  thumbnail: '#f472b6', illustration: '#a78bfa', voice: '#2dd4bf', 'upload-text': '#e5e7eb', shorts: '#f43f5e',
+  transcription: '#93c5fd', diarization: '#c4b5fd', prompt: '#fcd34d', 'fx-corner': '#5eead4',
+}

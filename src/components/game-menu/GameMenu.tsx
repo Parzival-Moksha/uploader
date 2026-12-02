@@ -568,6 +568,8 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
         {view === 'feedback' && <FeedbackView region={layout.region} onBack={() => setView('tiles')} />}
         <div className="ogm-foot" style={{ top: size.h * 0.94 }}>
           <kbd>M</kbd> or <kbd>Esc</kbd> back to the world
+          {/* The deployed Oasis counts returning visits with visitor-rid.ts (the owner and Anorak, 1 Dec): said plainly. */}
+          {hosted && <div data-menu-privacy="" style={{ marginTop: 4, fontSize: '0.8em', opacity: 0.7 }}>This site counts visits with a random number kept in your browser.</div>}
         </div>
       </div>
     </div>

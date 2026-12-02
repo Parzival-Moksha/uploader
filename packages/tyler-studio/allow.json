@@ -1,0 +1,72 @@
+{
+  "_": "Everything a summoned Tyler does for the Studio, and nothing else. NO SHELL AT ALL (Anorak 2 Dec 03:44: patterns over shell strings lost three times in one night): the Studio's work runs through ONE engine tool, studio_run, with three fixed verbs and an argument list, never a command line. Placeholders filled by the summon: {TY} = <studio>/tyler (his folder and cwd), {STUDIO} = <studio>. Tyler owns this file: a guide change that needs anything new changes it in the same commit, and `python check_allow.py` must pass.",
+  "cwd": "{TY}",
+  "studio_run": {
+    "_": "run by the engine (Citizens), no shell; cwd {TY}",
+    "setup": [
+      "<system Python 3.9+>",
+      "setup.py",
+      "--oasis-root",
+      "<the Oasis folder>"
+    ],
+    "job": [
+      "<config.json python, inside {TY}/.venv>",
+      "-I",
+      "studio_job.py",
+      "--job-file",
+      "work/inbox/<id>.txt"
+    ],
+    "thumbs": [
+      "<config.json python, inside {TY}/.venv>",
+      "-I",
+      "studio_job.py",
+      "--thumbs",
+      "work/inbox/<id>.txt"
+    ],
+    "id": "^studio-[0-9-]{6,40}$"
+  },
+  "readUnder": [
+    "{TY}",
+    "{STUDIO}/results"
+  ],
+  "writeUnder": [
+    "{TY}/work/inbox"
+  ],
+  "oasis_tools": [
+    "studio_run",
+    "get_world_state",
+    "query_objects",
+    "set_studio_station",
+    {
+      "tool": "place_media",
+      "ids": "^studio-result-(video|short|thumb|text)$"
+    },
+    {
+      "tool": "modify_object",
+      "ids": "^studio-result-(video|short|thumb|text)$"
+    },
+    {
+      "tool": "remove_object",
+      "ids": "^studio-result-(video|short|thumb|text)$"
+    },
+    {
+      "tool": "create_spatial_web_object",
+      "ids": "^studio-result-(video|short|thumb|text)$"
+    }
+  ],
+  "ask": {
+    "_": "tool families that go to the person as a card, never allowed and never refused (Citizens' allowedOnly)",
+    "tools": [
+      "mcp__claude-in-chrome__*"
+    ],
+    "why": "the Upload station: only when the person switched Upload on for that video; their card is the second yes for the one step that leaves the machine",
+    "say": "Tyler wants to use your browser to upload this video to YouTube. Your yes covers this upload."
+  },
+  "refused": "everything else: any shell command at all, network, writes outside writeUnder, deletes, world calls on any other id",
+  "notes": [
+    "ffmpeg, ffprobe and pip never appear: setup.py and studio_job.py run them as their own children.",
+    "The clip is never read by the agent; the job reads it after checking it is a plain-named video in {STUDIO}/clips.",
+    "remove_object only on the fixed result ids when a station was off this time; modify_object only to scale the placed results (place_media ignores scale).",
+    "Only studio_job.py writes in {STUDIO}/results (Merge Goat's LOW, 2 Dec): the agent's upload text goes to work/inbox and studio_run thumbs files it beside the video."
+  ]
+}

@@ -43,7 +43,7 @@ export interface PlacementSlice {
   placeLibrarySceneAt: (sceneId: string, position: [number, number, number]) => void
   setPlacementVfxType: (type: PlacementVfxType) => void
   setPlacementVfxDuration: (duration: number) => void
-  spawnPlacementVfx: (position: [number, number, number], typeOverride?: PlacementVfxType) => void
+  spawnPlacementVfx: (position: [number, number, number], typeOverride?: PlacementVfxType, options?: { duration?: number; silent?: boolean }) => void
   removePlacementVfx: (id: string) => void
   previewPlacementSpell: (type: PlacementVfxType) => void
 }
@@ -271,17 +271,18 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
       set({ placementVfxDuration: clamped } as Partial<TState>)
     },
 
-    spawnPlacementVfx: (position, typeOverride) => {
+    spawnPlacementVfx: (position, typeOverride, options) => {
       const { placementVfxType, placementVfxDuration } = get()
       const vfx: ActivePlacementVfxState = {
         id: `vfx-${now()}-${random().toString(36).slice(2, 6)}`,
         position,
         type: resolvePlacementVfxType(typeOverride, placementVfxType, random),
         startedAt: performanceNow(),
-        duration: placementVfxDuration,
+        // A short cue (a Studio station turning, under half a second) brings its own length and its own sound.
+        duration: options?.duration ?? placementVfxDuration,
       }
       set(state => ({ activePlacementVfx: [...state.activePlacementVfx, vfx] } as Partial<TState>))
-      playPlacementSound()
+      if (!options?.silent) playPlacementSound()
     },
 
     removePlacementVfx: (id) => {

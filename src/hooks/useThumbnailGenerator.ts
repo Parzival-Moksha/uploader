@@ -19,6 +19,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { ASSET_CATALOG } from '../components/scene-lib/constants'
 import type { CraftedScene, CraftedPrimitive, PrimitiveType } from '../lib/conjure/types'
 import { hasLocalCraftedThumb, rememberLocalCraftedThumb } from '../lib/forge/crafted-thumb-local'
+import { waitForBackgroundSlot } from '../lib/background-work'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const THUMB_SIZE = 256                              // px — square thumbnail
@@ -146,12 +147,15 @@ async function generateConjuredThumbnails(worldAssetIds: Set<string>) {
 
   if (needsThumb.length === 0) return
 
+  // Optional work, as for crafted scenes below (background-work.ts).
+  if (!(await waitForBackgroundSlot())) return
   console.log(`[Forge:Thumbs] Generating ${needsThumb.length} conjured thumbnails...`)
 
   const rig = createRenderingRig()
   let generated = 0
 
   for (const asset of needsThumb) {
+    if (!(await waitForBackgroundSlot())) break
     try {
       const blob = await renderModelToBlob(rig, `${OASIS_BASE}${asset.glbPath}`)
       if (!blob) continue
@@ -511,12 +515,17 @@ async function generateCraftedThumbnails() {
 
   if (needsThumb.length === 0) return
 
+  // Optional work: not in a newcomer's first minutes, not while the page is in use or a first quest is up, never on
+  // software rendering; one picture per slot (background-work.ts; Perf, 1 Dec: on a fresh start these read-backs held
+  // the main thread 68 s of the first minute under SwiftShader).
+  if (!(await waitForBackgroundSlot())) return
   console.log(`[Forge:CraftedThumb] Generating ${needsThumb.length} crafted thumbnails...`)
 
   const rig = createRenderingRig()
   let generated = 0
 
   for (const scene of needsThumb) {
+    if (!(await waitForBackgroundSlot())) break
     try {
       const blob = await renderCraftedSceneToBlob(rig, scene.objects)
       if (!blob) continue

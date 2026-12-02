@@ -4,6 +4,7 @@
 // without the settings context, and code outside React can read them too.
 
 import { VIEW_DISTANCES, VIEW_DISTANCE_DEFAULT, type ViewDistance } from './forge/camera-range'
+import { FRAME_CAPS, FRAME_CAP_DEFAULT, type FrameCap } from './frame-cap'
 
 export type GroundSharpness = 1 | 2 | 4
 export type ShadowMode = 'off' | 'avatars' | 'all'
@@ -32,10 +33,12 @@ export interface GraphicsPrefs {
   restAfter: 0 | 1 | 3 | 5 | 10
   /** How far the world is drawn, in metres (the camera's far plane; src/lib/forge/camera-range.ts). */
   viewDistance: ViewDistance
+  /** Most frames drawn a second (0: as fast as the screen refreshes); lower while the window is not in front (frame-cap.ts). */
+  frameCap: FrameCap
 }
 
 export const GRAPHICS_PREFS_DEFAULT: GraphicsPrefs = {
-  groundSharpness: 2, shadows: 'avatars', shadowQuality: 'high', shadowSoftness: 0.5, shadowStrength: 0.5, shadowRefresh: 'auto', flopSaver: 'auto', restAfter: 3, viewDistance: VIEW_DISTANCE_DEFAULT,
+  groundSharpness: 2, shadows: 'avatars', shadowQuality: 'high', shadowSoftness: 0.5, shadowStrength: 0.5, shadowRefresh: 'auto', flopSaver: 'auto', restAfter: 3, viewDistance: VIEW_DISTANCE_DEFAULT, frameCap: FRAME_CAP_DEFAULT,
 }
 
 function unit(value: unknown, fallback: number): number {
@@ -71,7 +74,9 @@ export function normalizeGraphicsPrefs(raw: unknown): GraphicsPrefs {
   const flop = value.flopSaver
   const rest = value.restAfter
   const view = value.viewDistance
+  const cap = value.frameCap
   return {
+    frameCap: (FRAME_CAPS as readonly unknown[]).includes(cap) ? cap as FrameCap : GRAPHICS_PREFS_DEFAULT.frameCap,
     viewDistance: (VIEW_DISTANCES as readonly unknown[]).includes(view) ? view as ViewDistance : GRAPHICS_PREFS_DEFAULT.viewDistance,
     restAfter: rest === 0 || rest === 1 || rest === 3 || rest === 5 || rest === 10 ? rest : GRAPHICS_PREFS_DEFAULT.restAfter,
     flopSaver: flop === 'auto' || flop === 'all' || flop === 'saver' ? flop : GRAPHICS_PREFS_DEFAULT.flopSaver,

@@ -81,6 +81,7 @@ import {
   type PortalGateVariant,
 } from '../lib/portal-gates'
 import { addToSceneLibrary, getSceneLibrary, removeFromSceneLibrary } from '../lib/forge/scene-library'
+import { newLightIntensity } from '../lib/forge/light-scale'
 import { awardXp } from '../hooks/useXp'
 import { getCameraSnapshot } from '../lib/camera-bridge'
 import {
@@ -113,6 +114,12 @@ import {
   type SpatialWebObject,
   type SpatialWebValue,
 } from '../lib/spatial-web'
+import { makeStudioVideo, pickStudioClip } from '../lib/studio/studio-client'
+import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine } from '../lib/studio/studio-ids'
+import { studioSkillToLearn } from '../lib/studio/studio-locks'
+import { noteStationTurn } from '../lib/studio/studio-notes'
+import { followStudioJob, setStudioJobPhase, studioJobBusy } from '../lib/studio/studio-job-follow'
+import { BROWSER_ADDRESS_FOCUS_EVENT, BROWSER_FOCUS_DELAY_MS, markPlacedBrowserWindow } from '../lib/browser-window-arrival'
 import {
   PORTAL_ZERO_SPELLBOOK_PICKUP_ID,
   createPortalZeroGoogleFormsAltar,
@@ -775,6 +782,12 @@ interface OasisState {
   terrainHeights: number[]
   terrainBrushPanelOpen: boolean
   terrainBrushMode: TerrainBrushMode
+  /** Ground texture spell: paint here (paintbrush) or fill the whole ground from a click (fullpaint, the bucket). */
+  groundTool: 'paintbrush' | 'fullpaint'
+  /** Ground texture spell: the paintbrush erases instead of painting (phones have no right click). */
+  groundErase: boolean
+  setGroundTool: (tool: 'paintbrush' | 'fullpaint') => void
+  setGroundErase: (erase: boolean) => void
   terrainBrushIntensity: number
   terrainBrushRadius: number
   terrainBrushDirection: TerrainBrushDirection
@@ -901,7 +914,7 @@ interface OasisState {
   placeLibrarySceneAt: (sceneId: string, position: [number, number, number]) => void
   setPlacementVfxType: (type: PlacementVfxType) => void
   setPlacementVfxDuration: (duration: number) => void
-  spawnPlacementVfx: (position: [number, number, number], typeOverride?: PlacementVfxType) => void
+  spawnPlacementVfx: (position: [number, number, number], typeOverride?: PlacementVfxType, options?: { duration?: number; silent?: boolean }) => void
   removePlacementVfx: (id: string) => void
   openObjectOverlay: (overlay: ObjectHtmlOverlay) => void
   closeObjectOverlay: () => void
@@ -919,7 +932,9 @@ interface OasisState {
   // ─═̷─═̷─🔮 CRAFTING VFX — LLM generation in progress ─═̷─═̷─🔮
   craftingInProgress: boolean
   craftingPrompt: string | null
-  setCraftingState: (inProgress: boolean, prompt?: string | null) => void
+  /** Where the craft being made stands (its scene's position), so the conjuring effect surrounds it. */
+  craftingPosition: [number, number, number] | null
+  setCraftingState: (inProgress: boolean, prompt?: string | null, position?: [number, number, number] | null) => void
 
   // ─═̷─═̷─📚 SCENE LIBRARY ─═̷─═̷─📚
   sceneLibrary: CraftedScene[]
@@ -965,7 +980,8 @@ interface OasisState {
   placeSpatialWebObjectAt: (object: SpatialWebObject, position: [number, number, number]) => void
   updateSpatialWebObject: (id: string, updates: Partial<SpatialWebObject>) => void
   setSpatialWebObjectValue: (id: string, value: SpatialWebValue) => void
-  interactSpatialWebObject: (id: string, event?: SpatialWebEventName) => Promise<void>
+  /** `value`: a select set straight to one of its own options (a click on a Studio drum's neighbour); else it turns on. */
+  interactSpatialWebObject: (id: string, event?: SpatialWebEventName, value?: SpatialWebValue) => Promise<void>
   removeSpatialWebObject: (id: string) => void
   seedSpatialWebRsvpDemo: () => void
   // ─═̷─═̷─🎨 PAINT STROKE ACTIONS ─═̷─═̷─🎨
@@ -1481,6 +1497,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   conjurePreview: null,
   craftingInProgress: false,
   craftingPrompt: null,
+  craftingPosition: null,
 
   // ─═̷─═̷─🌍 TERRAIN + WORLD STATE ─═̷─═̷─🌍
   terrainParams: null,
@@ -1488,6 +1505,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
   terrainHeights: createFlatTerrainHeights(),
   terrainBrushPanelOpen: false,
   terrainBrushMode: 'texture' as TerrainBrushMode,
+  groundTool: 'paintbrush' as 'paintbrush' | 'fullpaint',
+  groundErase: false,
   terrainBrushIntensity: DEFAULT_TERRAIN_BRUSH_INTENSITY,
   terrainBrushRadius: DEFAULT_TERRAIN_BRUSH_RADIUS,
   terrainBrushDirection: 'up' as TerrainBrushDirection,
@@ -1939,7 +1958,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       setTimeout(() => get().saveWorldState(), 100)
     }
   },
-  interactSpatialWebObject: async (id, event = 'press') => {
+  interactSpatialWebObject: async (id, event = 'press', requestedValue) => {
     const object = get().spatialWebObjects.find(entry => entry.id === id)
     if (!object) return
     if (isAnsweredGoogleFormsTextField(object, get().spatialWebObjects)) return
@@ -2335,9 +2354,39 @@ export const useOasisStore = create<OasisState>((set, get) => {
       return
     }
 
-    const nextValue = getNextSpatialWebValue(object)
+    // A Studio station the video job cannot do yet (soon), or one that always runs (transcription): F or a click changes
+    // nothing; its plate shows one line of what it will do (Anorak, 1 Dec 15:03: never look as if it works). Before the
+    // key check: SOON wins over NEEDS A KEY.
+    const stationHere = stationById(id)
+    if (stationHere && stationStatus(stationHere.key) !== 'works') {
+      if (isBrowser) {
+        try { useAudioManager.getState().playUrl(STATION_CUES.auto.sound) } catch { /* no sound */ }
+        window.dispatchEvent(new CustomEvent('oasis:studio-station-line', { detail: { id, line: stationStatusLine(stationHere.key) } }))
+      }
+      return
+    }
+
+    // A Studio station whose skill this machine lacks is one to learn: F or a click opens that skill's sheet (the
+    // Academy's pop-up, oasis:open-skill-sheet) instead of turning it (lib/studio/studio-locks.ts).
+    const skillToLearn = studioSkillToLearn(id)
+    if (skillToLearn) {
+      playSpatialWebSound('modeSwitch')
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:open-skill-sheet', { detail: { skillId: skillToLearn } }))
+      return
+    }
+
+    const chosen = requestedValue !== undefined && object.type === 'select' && (object.options || []).some(option => option.value === requestedValue)
+    const nextValue = chosen ? requestedValue : getNextSpatialWebValue(object)
     if (nextValue !== undefined) {
-      playSpatialWebSound(object.type === 'toggle' || object.type === 'slider' ? 'modeSwitch' : 'buttonClick')
+      // A Studio station's drum answers the press itself (lastInteractionAt): its glows, its ring and the one turn
+      // sound, the same for an agent's set_studio_station (Anorak 15:17 and 15:25). Other controls click here.
+      const turned = stationById(id)
+      if (!turned) {
+        playSpatialWebSound(object.type === 'toggle' || object.type === 'slider' ? 'modeSwitch' : 'buttonClick')
+      } else if (typeof nextValue === 'string') {
+        // His turn rides with his next message to Tyler (Anorak 15:25; lib/studio/studio-notes.ts).
+        noteStationTurn(turned.key, nextValue)
+      }
       markInteraction({ value: nextValue }, 'change')
       if (object.action?.type === 'world_tool') {
         const ok = await runWorldToolAction(object.action, nextValue)
@@ -2355,6 +2404,75 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }
 
     const action = object.action
+    // The Studio (lib/studio/studio-client.ts): the shrine keeps a picked clip, Make Video sends the bound villager the
+    // one message the page server builds. The picker opens in this same press (it needs the click or the key).
+    if (action?.type === 'pick_clip') {
+      playSpatialWebSound('buttonClick')
+      markInteraction({}, event)
+      pickStudioClip(update => {
+        patchSpatialObject(id, update)
+        if (update.value !== undefined) scheduleSpatialInteractionSave()
+      })
+      return
+    }
+    if (action?.type === 'studio_make_video') {
+      // A summon or a job going: further presses do nothing until it resolves (Anorak, 2 Dec 03:40; studio-job-follow.ts).
+      if (studioJobBusy()) return
+      const state = get()
+      const valueOf = (objectId: string) => state.spatialWebObjects.find(entry => entry.id === objectId)?.value
+      // No clip yet: no flash and no fanfare, one plain line (Anorak, 1 Dec: say exactly what he sees, plainly).
+      const pickedClip = valueOf(STUDIO_IDS.shrine)
+      if (typeof pickedClip !== 'string' || !pickedClip) {
+        playSpatialWebSound('error')
+        markInteraction({ description: STUDIO_NO_CLIP_LINE, errorMessage: STUDIO_NO_CLIP_LINE }, event)
+        scheduleSpatialInteractionSave()
+        return
+      }
+      playSpatialWebSound('winner')
+      markInteraction({ description: 'Sending…', errorMessage: undefined }, event)
+      get().spawnPlacementVfx(effectPosition, 'realitydetonation')
+      setStudioJobPhase('sending')
+      let result: Awaited<ReturnType<typeof makeStudioVideo>>
+      try {
+        result = await makeStudioVideo({
+          clipPath: valueOf(STUDIO_IDS.shrine),
+          stations: Object.fromEntries(STUDIO_STATIONS.map(station => [station.key, valueOf(station.id)])),
+          worldId: currentLoadedWorldId(),
+          agents: Object.values(state.agentEngine.agents).map(agent => ({ id: agent.id, name: agent.name })),
+          // Summon Tyler: 'Summoning Tyler…', then his tools' one-time setup, shown on the button as it goes.
+          // Saved too, so the line is the world's (other visitors, a test reading the save), not only this tab's.
+          onUpdate: line => { patchSpatialObject(id, { description: line, errorMessage: undefined }); scheduleSpatialInteractionSave() },
+        })
+      } catch (error) {
+        result = { ok: false, line: `Make Video failed: ${error instanceof Error ? error.message : String(error)}` }
+      }
+      if (!result.ok) playSpatialWebSound('error')
+      patchSpatialObject(id, { description: result.line, errorMessage: result.ok ? undefined : result.line })
+      // Sent: the button follows the job: 'Tyler is editing…' until his result is in the world (Done) or his turn ends
+      // without it (his own reason); presses stay idle meanwhile (Anorak 03:40).
+      if (result.ok && result.job && result.agentId) {
+        const agentId = result.agentId
+        setStudioJobPhase('editing')
+        followStudioJob({
+          job: result.job,
+          sentAt: Date.now(),
+          read: () => ({ placements: get().placedCatalogAssets, agent: get().agentEngine.agents[agentId] }),
+          onLine: line => patchSpatialObject(id, { description: line, errorMessage: undefined }),
+          onEnd: outcome => {
+            setStudioJobPhase('idle')
+            patchSpatialObject(id, { description: outcome.line, errorMessage: outcome.state === 'failed' ? outcome.line : undefined })
+            if (outcome.state === 'failed') playSpatialWebSound('error')
+            scheduleSpatialInteractionSave()
+          },
+        })
+      } else {
+        setStudioJobPhase('idle')
+      }
+      // Sent: Upload goes back to OFF, so it never carries over to a next job (Tyler; Anorak 22:02).
+      if (result.ok) for (const oneJob of oneJobStationsToReset(get().spatialWebObjects)) patchSpatialObject(oneJob, { value: STUDIO_ONE_JOB_REST })
+      scheduleSpatialInteractionSave()
+      return
+    }
     if (action?.type === 'set_value' && action.targetObjectId) {
       playSpatialWebSound('buttonClick')
       const target = get().spatialWebObjects.find(entry => entry.id === action.targetObjectId)
@@ -2991,6 +3109,13 @@ export const useOasisStore = create<OasisState>((set, get) => {
         continue
       }
 
+      if (action.type === 'open_skills') {
+        // Only this: the Academy opens its Skills tab (academy-store.ts listens). The lane is a plain word.
+        const agent = typeof action.agent === 'string' && /^[a-z0-9-]{1,40}$/.test(action.agent) ? action.agent : undefined
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:open-skills', { detail: { agent } }))
+        continue
+      }
+
       if (action.type === 'api_call') {
         // Never run (Merge Goat's second HIGH, 28 Nov): an action from world data called any route with the
         // visitor's session on one press of F. The server also strips it from every saved world.
@@ -3111,8 +3236,9 @@ export const useOasisStore = create<OasisState>((set, get) => {
   clearConjurePreview: () => {
     set({ conjurePreview: null })
   },
-  setCraftingState: (inProgress, prompt = null) => {
-    set({ craftingInProgress: inProgress, craftingPrompt: inProgress ? (prompt ?? null) : null })
+  setCraftingState: (inProgress, prompt = null, position = null) => {
+    // A craft started while another runs moves the effect to the newest one; the last to end clears it.
+    set({ craftingInProgress: inProgress, craftingPrompt: inProgress ? (prompt ?? null) : null, craftingPosition: inProgress ? (position ?? get().craftingPosition) : null })
   },
 
   // ─═̷─═̷─🌍 TERRAIN + WORLD ACTIONS ─═̷─═̷─🌍
@@ -3137,6 +3263,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
       try { require('../lib/input-manager').useInputManager.getState().returnToPrevious() } catch {}
     }
   },
+  setGroundTool: (groundTool) => set({ groundTool }),
+  setGroundErase: (groundErase) => set({ groundErase }),
   setTerrainBrushMode: (terrainBrushMode) => {
     if (terrainBrushMode === 'sculpt') {
       set({
@@ -3470,7 +3598,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
         id: `light-${type}-${Date.now()}`,
         type,
         color: type === 'hemisphere' ? '#87CEEB' : type === 'ambient' ? '#B0C4DE' : type === 'environment' ? '#ffffff' : '#FFF5E6',
-        intensity: type === 'ambient' ? 0.4 : type === 'hemisphere' ? 0.3 : type === 'directional' ? 1.2 : 1.0,
+        // Environment at 40% of its sky's top, Ambient at 6 (the owner, 1 Dec; lib/forge/light-scale.ts).
+        intensity: newLightIntensity(type, get().worldSkyBackground, type === 'ambient' ? 0.4 : type === 'hemisphere' ? 0.3 : type === 'directional' ? 1.2 : 1.0),
         position: type === 'directional' ? [30, 40, 20] : [0, 5, 0],
         ...(type === 'hemisphere' ? { groundColor: '#3a5f0b' } : {}),
         visible: true,
@@ -4097,6 +4226,20 @@ export const useOasisStore = create<OasisState>((set, get) => {
     broadcastAgentWindowAndLinkedAvatar(window.id)
     get().spawnPlacementVfx(window.position)
     setTimeout(() => get().saveWorldState(), 100)
+    // A browser window he just placed: zoom into it as E does, the cursor in its address bar (the owner, 1 Dec;
+    // lib/browser-window-arrival.ts). Not while something else already holds the view.
+    if (window.agentType === 'browser') {
+      markPlacedBrowserWindow(window.id)
+      setTimeout(() => {
+        const now = get()
+        if (!now.placedAgentWindows.some(entry => entry.id === window.id)) return
+        if (now.focusedAgentWindowId || now.focusedImageId) return
+        now.focusAgentWindow(window.id)
+        if (typeof globalThis.dispatchEvent === 'function') {
+          globalThis.dispatchEvent(new CustomEvent(BROWSER_ADDRESS_FOCUS_EVENT, { detail: { id: window.id } }))
+        }
+      }, BROWSER_FOCUS_DELAY_MS)
+    }
   },
   removeAgentWindow: (id) => {
     if (!canWriteCurrentWorld()) return

@@ -19,6 +19,7 @@ import { VillageVoiceModeTabs } from '@/components/village/VoiceOutSection'
 import { isFinishedNearOnly, setFinishedNearOnly, subscribeFinishedNearOnly } from '@/components/village/finished-voice'
 import { isComeToMeOn, setComeToMeOn, subscribeComeToMe } from '@/components/village/come-to-me'
 import { WakeUpSettings } from './WakeUpSettings'
+import { StrictPermissionsSetting } from './StrictPermissionsSetting'
 import { AccountsSettings } from './AccountsSettings'
 
 /** An on/off row: the kit switch (the design picked in Settings > Experiments > Switches), a title and a line on what it does now. */
@@ -271,6 +272,8 @@ export function AgentsTab() {
       <WakeUpSettings />
       {/* The Claude accounts the agents run on, and the village's default (the engine keeps them). */}
       <AccountsSettings />
+      {/* Strict permissions: off by default (the Oasis trusts its agents); on, widenings take the owner's yes. */}
+      <StrictPermissionsSetting />
       {/* The engine and page server's lights and Restart buttons moved to Settings > Misc (ServicesSettings). */}
     </div>
   )

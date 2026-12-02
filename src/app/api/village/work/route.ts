@@ -13,7 +13,7 @@
 //   POST  { tab, seq, seconds, release? }  a page reports active seconds since its last report (one tab counts
 //         at a time; `release` when the page closes)
 //         (a report may carry `focus: { agent: { key, name }, mission: "file.md" }`: what the owner had open)
-//         { agentWork: [{ key, name, ts, kind: 'turn' | 'helper', ms }] }  finished agent turns and helpers
+//         { agentWork: [{ key, name, ts, kind: 'turn' | 'helper' | 'machine', ms, job? }] }  finished agent turns, helpers, and jobs they started (machine)
 //         { mission: "file.md" }  start working on a mission · { mission: null }  stop: back to "in the Oasis"
 //   His own missions (Mindcraft's small panel; files in docs/questions, by: owner):
 //   POST  { run: { start: { title | file, minutes: 60 | null, notify: "Anorak" | null } } }  start (null minutes: open-ended)
@@ -108,8 +108,8 @@ export async function POST(request: NextRequest) {
     }
     if (Array.isArray(body.agentWork)) {
       const reports = (body.agentWork as Array<Partial<AgentWorkReport>>).filter((r): r is AgentWorkReport =>
-        Boolean(r) && typeof r.key === 'string' && r.key.length > 0 && r.key.length <= 120 && typeof r.ts === 'number' && typeof r.ms === 'number' && (r.kind === 'turn' || r.kind === 'helper'))
-        .map(r => ({ key: r.key, name: String(r.name || r.key).slice(0, 80), ts: r.ts, kind: r.kind, ms: r.ms }))
+        Boolean(r) && typeof r.key === 'string' && r.key.length > 0 && r.key.length <= 120 && typeof r.ts === 'number' && typeof r.ms === 'number' && (r.kind === 'turn' || r.kind === 'helper' || (r.kind === 'machine' && typeof r.job === 'string' && r.job.length > 0 && r.job.length <= 160)))
+        .map(r => ({ key: r.key, name: String(r.name || r.key).slice(0, 80), ts: r.ts, kind: r.kind, ms: r.ms, ...(r.kind === 'machine' ? { job: r.job } : {}) }))
       return NextResponse.json({ ok: true, ...(await reportAgentWork(reports, (body as { source?: unknown }).source === 'engine')) })
     }
     if ('mission' in body) {

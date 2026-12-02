@@ -31,10 +31,14 @@ import {
 } from '../../lib/browser-window-focus'
 import { addVillageProximityRival } from '../village/village-actions'
 import { getAudioElement } from './WorldObjects'
-import { VIDEO_STEP_S, arrowsStepVideo, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys, type PlayState, type VideoSpot } from '../../lib/video-keys'
+import { VIDEO_BUTTON_EVENT, VIDEO_STEP_S, arrowsStepVideo, isWalkingKey, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys, type PlayState, type VideoSpot } from '../../lib/video-keys'
 import { pickKeysTarget, type Thing } from '../../lib/one-mode/keys-target'
 import { getOneMode, getSelection, setKeysTarget, subscribeOneMode } from '../../lib/one-mode/one-mode'
 import { useOneMode } from '../../lib/one-mode/use-one-mode'
+import { skillNeeds, subscribeSkillNeeds } from '../village/academy-store'
+import { STUDIO_PREVIEW_NEAR_M, STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, previewPlays, previewStation, stationById } from '../../lib/studio/studio-ids'
+import { insideButtonReach, insideStationRing, stationRingCentre } from '../../lib/studio/drum'
+import { setStudioSkillNeeds, type SkillNeeds } from '../../lib/studio/studio-locks'
 
 function frameFor(id: string): HTMLIFrameElement | null {
   if (typeof document === 'undefined') return null
@@ -117,11 +121,12 @@ export function nearestFunctionalObject(actor: Vec3 | null = actorNow()): { id: 
   return { id: nearest.id, distance: Math.hypot(at[0] - actor[0], at[2] - actor[2]) }
 }
 
-// ── videos in the world: E plays and pauses, the arrows step ten seconds, no build mode (lib/video-keys.ts) ──
+// ── videos in the world: F plays and pauses, E steps 5 s back and G forward, the arrows once used (lib/video-keys.ts) ──
 
 function videoSpotsNow(): VideoSpot[] {
   const s = useOasisStore.getState()
-  return s.placedCatalogAssets.filter(p => p.videoUrl).map(p => ({
+  // Not a Studio preview: those play by themselves near their station (below), and F there is the station's.
+  return s.placedCatalogAssets.filter(p => p.videoUrl && !p.id.startsWith(STUDIO_PREVIEW_PREFIX)).map(p => ({
     id: p.id,
     position: (s.transforms[p.id]?.position ?? p.position) as Vec3,
     scale: typeof p.scale === 'number' ? p.scale : 1,
@@ -146,8 +151,12 @@ function videoForKeys(): { id: string; distance: number } | null {
   if (store.agentEngine.nearbyAgentId || store.agentEngine.focusedAgentId) return null
   const video = videoUnderKeysNow()
   if (!video) return null
-  const thing = nearestFunctionalObject()
-  return thing && thing.distance < video.distance ? null : video
+  // A video takes the keys only when nothing else is in reach (Anorak, 2 Dec 00:15, from Hustler's 0.7.4 gate: F at
+  // the shrine opened nothing while E did): a Studio station or button where he stands, or any functional object in
+  // reach, goes first, even when the video is the selected one (which counted as 'at 0 m' wherever it was).
+  if (studioStationHere(actorNow()) !== null) return null
+  if (nearestFunctionalObject()) return null
+  return video
 }
 
 /** The video he last used with E: the arrows step it while it is the one in reach (lib/video-keys.ts arrowsStepVideo). */
@@ -158,8 +167,8 @@ function arrowsOn(id: string): boolean {
 }
 
 function applyVideoKey(id: string, action: 'toggle' | 'back' | 'forward'): void {
+  lastVideoUsed = id
   if (action === 'toggle') {
-    lastVideoUsed = id
     // As the Joystick's play / pause writes it (shared with everyone in the world, or his own when he chose that).
     const now = new Date().toISOString()
     const next = nextPlayState(videoPlayState(id))
@@ -215,6 +224,32 @@ function keysTargetNow() {
     window: windowId ? { kind: 'window', id: windowId, name: win?.label || 'Browser window' } : null,
     nearbyAgent: nearbyAgentId ? agentThing(nearbyAgentId) : null,
   })
+}
+
+/** The Studio station whose floor ring he stands in, or the Studio button within its reach (the nearest when they meet), or null. */
+function studioStationHere(actor: Vec3 | null): string | null {
+  if (!actor) return null
+  const s = useOasisStore.getState()
+  let best: { id: string; d: number } | null = null
+  for (const o of s.spatialWebObjects) {
+    if (o.type !== 'select' || !stationById(o.id)) continue
+    const t = s.transforms[o.id]
+    const position = (t?.position ?? o.position) as Vec3
+    const yaw = (t?.rotation?.[1] ?? o.rotation?.[1] ?? 0) as number
+    if (!insideStationRing(actor, position, yaw)) continue
+    const [cx, cz] = stationRingCentre(position, yaw)
+    const d = Math.hypot(actor[0] - cx, actor[2] - cz)
+    if (!best || d < best.d) best = { id: o.id, d }
+  }
+  // The shrine and Make Video the same way, within their reach (Anorak 22:02): F and E press them, whatever is near.
+  for (const o of s.spatialWebObjects) {
+    if (o.type !== 'button' || (o.action?.type !== 'pick_clip' && o.action?.type !== 'studio_make_video')) continue
+    const position = (s.transforms[o.id]?.position ?? o.position) as Vec3
+    if (!insideButtonReach(actor, position)) continue
+    const d = Math.hypot(actor[0] - position[0], actor[2] - position[2])
+    if (!best || d < best.d) best = { id: o.id, d }
+  }
+  return best?.id ?? null
 }
 
 /** The browser window E means now, or null (then E stays the village's / the world's). */
@@ -289,14 +324,33 @@ function onKeyDown(event: KeyboardEvent): void {
     else scrollPage(win.id, action)
     return
   }
-  // A video in reach (or selected) holds E and the arrows while no agent or functional object is nearer: the arrows
-  // step it instead of walking only then.
+  // A Studio station he stands at (inside its floor ring) takes F, E (walking) and I before any villager, video or
+  // window (the owner, 1 Dec 15:13: "if I hit E or F, it brings you [Anorak] into focus instead of flipping the board").
+  const stationAction = matchesControl(event.code, 'focus') || matchesControl(event.code, 'use') ? 'turn' : event.code === 'KeyI' ? 'info' : null
+  if (stationAction && !event.repeat && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && !isTypingTarget(event.target)) {
+    const inputNow = useInputManager.getState()
+    const flyingE = matchesControl(event.code, 'use') && inputNow.inputState === 'noclip'
+    if (!flyingE && inputNow.can().enterFocuses && inputNow._uiLayerStack.length === 0 && !useOasisStore.getState().agentEngine.focusedAgentId) {
+      const stationId = studioStationHere(actorNow())
+      if (stationId) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        const skill = stationById(stationId)?.skill
+        if (stationAction === 'info') { if (skill) window.dispatchEvent(new CustomEvent('oasis:open-skill-sheet', { detail: { skillId: skill } })) }
+        else void useOasisStore.getState().interactSpatialWebObject(stationId, 'press')
+        return
+      }
+    }
+  }
+  // A video in reach (or selected) holds F, E, G and the arrows while no agent or functional object is nearer (the
+  // owner, 1 Dec: F play and pause, E back five seconds, G forward five seconds). The arrows step it instead of walking
+  // only once it is selected or used; flying, E stays 'down'.
   const videoAction = videoKeyAction({ code: event.code, repeat: event.repeat, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey, shift: event.shiftKey, typing: isTypingTarget(event.target) })
   if (videoAction) {
     const free = useInputManager.getState()
-    const video = free.can().enterFocuses && free._uiLayerStack.length === 0 ? videoForKeys() : null
-    // The arrows only for a video selected or just used with E; walking past one, they walk.
-    if (video && (videoAction === 'toggle' || arrowsOn(video.id))) {
+    const flyingDown = free.inputState === 'noclip' && matchesControl(event.code, 'fly-down')
+    const video = !flyingDown && free.can().enterFocuses && free._uiLayerStack.length === 0 ? videoForKeys() : null
+    if (video && (!isWalkingKey(event.code) || arrowsOn(video.id))) {
       event.preventDefault()
       event.stopImmediatePropagation()
       applyVideoKey(video.id, videoAction)
@@ -309,7 +363,8 @@ function onKeyDown(event: KeyboardEvent): void {
   if (!input.can().enterFocuses || input._uiLayerStack.length > 0) return
   if (useOasisStore.getState().agentEngine.focusedAgentId) return // an agent's view is open: E is its
   // A functional object in reach that is nearer than any agent (no agent holds the keys then): E uses it.
-  const thing = useOasisStore.getState().agentEngine.nearbyAgentId ? null : nearestFunctionalObject()
+  // Not while flying: E is 'down' there (the owner, 1 Dec: "E is going up or down in noclip"); F presses it.
+  const thing = useOasisStore.getState().agentEngine.nearbyAgentId || input.inputState === 'noclip' ? null : nearestFunctionalObject()
   if (thing) {
     event.preventDefault()
     event.stopImmediatePropagation()
@@ -347,11 +402,66 @@ export function BrowserWindowFocus() {
     return () => { clearInterval(timer); setBrowserWindowUnderE(null) }
   }, [])
 
+  // The three buttons under a review video's frame (WorldObjects VideoReviewControls): a click does what its key does.
+  useEffect(() => {
+    const onButton = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string; action?: string }>).detail
+      if (!detail?.id || (detail.action !== 'toggle' && detail.action !== 'back' && detail.action !== 'forward')) return
+      applyVideoKey(detail.id, detail.action)
+    }
+    window.addEventListener(VIDEO_BUTTON_EVENT, onButton)
+    return () => window.removeEventListener(VIDEO_BUTTON_EVENT, onButton)
+  }, [])
+
   // Looking straight at a window takes the village's E and prompt from an agent standing near (a proximity rival,
   // like the mission wall): one E prompt on screen, the one E opens.
   // Only when the window is the nearer of the two: an agent beside him keeps its keys while he looks past it.
   // A functional object nearer than the agent takes them too (its E plate shows instead of the agent's keys).
+  // The Studio's preview screens (videos placed as studio-preview-<station>): muted, they play only while he is within
+  // 6 m or their station is on, so a room of stations is not a wall of moving pictures (the owner, 1 Dec).
+  useEffect(() => {
+    const tick = () => {
+      const s = useOasisStore.getState()
+      const previews = s.placedCatalogAssets.filter(p => p.videoUrl && p.id.startsWith(STUDIO_PREVIEW_PREFIX))
+      if (!previews.length) return
+      const actor = actorNow()
+      for (const p of previews) {
+        const el = getAudioElement(p.id)
+        if (!el) continue
+        const at = (s.transforms[p.id]?.position ?? p.position) as Vec3
+        const near = actor ? Math.hypot(at[0] - actor[0], at[2] - actor[2]) <= STUDIO_PREVIEW_NEAR_M : false
+        const station = previewStation(p.id)
+        const value = station ? s.spatialWebObjects.find(o => o.id === station.id)?.value : undefined
+        el.muted = true
+        if (previewPlays(near, value)) { if (el.paused) void el.play().catch(() => {}) }
+        else if (!el.paused) el.pause()
+      }
+    }
+    const timer = setInterval(tick, 400)
+    return () => clearInterval(timer)
+  }, [])
+
+  // The Studio's stations: whether this machine has what each skill needs (the Academy's machine check, skillNeeds: a
+  // key, ffmpeg, the transcriber; Anorak, 1 Dec 13:41), so a station whose needs are not met is one to learn, with the
+  // Academy's plain line (lib/studio/studio-locks.ts). Prof's pass is never a gate. Not known yet: usable.
+  useEffect(() => {
+    const feed = () => {
+      const map: Record<string, SkillNeeds> = {}
+      for (const station of STUDIO_STATIONS) {
+        if (!station.skill) continue
+        const answer = skillNeeds(station.skill)
+        if (answer) map[station.skill] = { met: answer.met, ...(answer.missing ? { why: answer.missing } : {}), ...(answer.setup ? { setup: answer.setup } : {}) }
+      }
+      setStudioSkillNeeds(map)
+    }
+    feed()
+    const stop = subscribeSkillNeeds(feed)
+    return () => { stop(); setStudioSkillNeeds(null) }
+  }, [])
+
   useEffect(() => addVillageProximityRival((actor, agentDistance) => actor !== null && (
+    // A Studio station he stands at always beats a villager, whatever the distances (the owner, 15:13).
+    studioStationHere(actor as Vec3) !== null ||
     windowBeatsAgent(aimedBrowserWindowNow()?.distance ?? null, agentDistance)
     || windowBeatsAgent(nearestFunctionalObject(actor as Vec3)?.distance ?? null, agentDistance)
     // A video nearer than the agent takes E too (its hint shows instead of the agent's keys).
@@ -366,7 +476,7 @@ export function BrowserWindowFocus() {
       const input = useInputManager.getState()
       const free = input.can().enterFocuses && input._uiLayerStack.length === 0
       const video = free ? videoForKeys() : null
-      const next = video ? videoKeysHint(videoPlayState(video.id), arrowsOn(video.id)) : ''
+      const next = video ? videoKeysHint(videoPlayState(video.id)) : ''
       setVideoHint(current => (current === next ? current : next))
     }
     tick()

@@ -37,6 +37,18 @@ export function agentWorld(input: AgentWorldInput, villageWorld: string | null, 
   return villageWorld
 }
 
+/** Which rule of agentWorld decided (the start-up check says why an agent is not drawn: village-check.ts). */
+export type AgentWorldWhy = 'follows' | 'called' | 'everywhere' | 'homeWorld' | 'oneHomeSpot' | 'village'
+
+export function agentWorldWhy(input: AgentWorldInput, villageWorld: string | null): AgentWorldWhy {
+  if (input.follows) return 'follows'
+  if (input.calledTo) return 'called'
+  if (villageWorld === VILLAGE_EVERYWHERE) return 'everywhere'
+  if (input.homeWorld) return 'homeWorld'
+  if (input.homeSpots.length === 1) return 'oneHomeSpot'
+  return 'village'
+}
+
 export function isAgentHere(world: string | null, currentWorld: string | null): boolean {
   return world === null || world === currentWorld
 }

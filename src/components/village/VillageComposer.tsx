@@ -41,6 +41,7 @@ import { VoiceSetupLine } from './VoiceSetupLine'
 import { ComeWhenDoneToggle } from './ComeWhenDone'
 import { micErrorLine, micStatusLine } from '../../lib/voice/mic-wait'
 import { isAcpRuntime } from '../../lib/agent-engine-types'
+import { withStudioTurns } from '../../lib/studio/studio-notes'
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -212,11 +213,14 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
     // The message is what the box holds now. The mic stops, and the words it is still settling are not added
     // again (they are in the message). A failed send leaves the box as it was (village-dictation takeDraftForSend).
     const take = takeDraftForSend(agentId)
+    // The Studio stations he turned since his last message ride along when this is the Studio's villager (Tyler).
+    const turns = withStudioTurns(useOasisStore.getState().agentEngine.agents[agentId]?.name, message)
     setSending(true)
     getAgentEngineClient()
-      .send(agentId, message, urgent && owned ? 'now' : undefined, images)
+      .send(agentId, turns.text, urgent && owned ? 'now' : undefined, images)
       .then(() => {
         take.sent()
+        turns.sent()
         if (images) pictures.clear()
         setUrgent(false)
       })

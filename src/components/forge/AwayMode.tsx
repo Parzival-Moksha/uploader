@@ -17,6 +17,7 @@ import {
   AwayTracker, getAwayState, getServerAwayState, registerRestNow, setAwayState, subscribeAwayState,
 } from '../../lib/away-mode'
 import { useSavedGraphicsPrefs } from '../../lib/use-graphics-prefs'
+import { currentFrameCapFps } from './FrameCap'
 
 const INPUT_EVENTS = ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'] as const
 const TICK_MS = 1000
@@ -50,12 +51,13 @@ export function AwayModeDriver() {
       } else {
         // The first frame after a pause must not see minutes of delta (animations, spring bones).
         clock.getDelta()
-        setFrameloop('always')
+        // With a frame cap the Canvas stays waiting and FrameCapDriver draws it (FrameCap.tsx).
+        setFrameloop(currentFrameCapFps() === null ? 'always' : 'never')
       }
     }
     apply()
     const off = subscribeAwayState(apply)
-    return () => { off(); setFrameloop('always') }
+    return () => { off(); setFrameloop(currentFrameCapFps() === null ? 'always' : 'never') }
   }, [setFrameloop, clock])
 
   useEffect(() => {

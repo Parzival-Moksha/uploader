@@ -71,7 +71,7 @@ export function sanitizeWorldObjectActions<T extends WithBehaviors>(state: T, op
   // without this site's origin, and the owner's own worlds hold overlays he made (Merge Goat's MEDIUM, 28 Nov).
   const STRIPPED_ACTIONS = new Set(options.hosted ? ['api_call', 'html_overlay'] : ['api_call'])
   // Only the action types the Oasis knows are kept; anything else is dropped, not stored inert (Anorak, 28 Nov).
-  const KNOWN_ACTIONS = new Set(['html_overlay', 'api_call', 'spawn_vfx', 'audio_toggle', 'spell', 'focus_agent_window'])
+  const KNOWN_ACTIONS = new Set(['html_overlay', 'api_call', 'spawn_vfx', 'audio_toggle', 'spell', 'focus_agent_window', 'open_skills'])
   if (!state || !state.behaviors || typeof state.behaviors !== 'object' || Array.isArray(state.behaviors)) return state
   let changed = false
   const behaviors: Record<string, unknown> = {}

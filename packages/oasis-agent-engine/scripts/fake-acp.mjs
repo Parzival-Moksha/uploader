@@ -106,7 +106,8 @@ async function prompt(id, { sessionId, prompt: blocks }) {
   }
   update(sessionId, { sessionUpdate: 'usage_update', size: 65536, used: 1200 });
   const s = load();
-  (s[sessionId] ||= []).push({ role: 'user', text }, { role: 'agent', text: reply });
+  // like Codex: each prompt block is kept, and replayed, on its own
+  (s[sessionId] ||= []).push({ role: 'user', text, blocks: (blocks || []).filter((b) => b.type === 'text').map((b) => b.text) }, { role: 'agent', text: reply });
   save(s);
   send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 10, cachedReadTokens: 0, totalTokens: 110 } } });
 }
@@ -127,7 +128,7 @@ function onMessage(m) {
       if (!s[params.sessionId]) return send({ id, error: { code: -32002, message: 'Resource not found', data: { details: `no session ${params.sessionId}` } } });
       mcpOf.set(params.sessionId, params.mcpServers || []);
       fs.appendFileSync(path.join(dir, 'opened.jsonl'), JSON.stringify({ how: 'load', sessionId: params.sessionId, cwd: params.cwd, mcpServers: params.mcpServers }) + String.fromCharCode(10));
-      for (const h of s[params.sessionId]) update(params.sessionId, { sessionUpdate: h.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text: h.text } });
+      for (const h of s[params.sessionId]) for (const t of h.role === 'user' && h.blocks?.length ? h.blocks : [h.text]) update(params.sessionId, { sessionUpdate: h.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text: t } });
       return send({ id, result: state });
     }
     case 'session/prompt': return void prompt(id, params);

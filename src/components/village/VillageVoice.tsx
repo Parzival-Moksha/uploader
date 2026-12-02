@@ -38,7 +38,7 @@ import { getCouncilStatus, isCouncilMember, isCouncilOn, noteVillageEngineConnec
 /** A reply older than this that lands while the agent is open is the past (a backlog after a reconnect). */
 const FRESH_MS = 20_000
 
-const keyOf = (agent: Pick<EngineAgentState, 'id' | 'sessionId'>) => agent.sessionId || agent.id
+const keyOf = (agent: Pick<EngineAgentState, 'id' | 'sessionId' | 'identity'>) => agent.identity || agent.sessionId || agent.id
 
 /** The line of this agent's latest reply, if the owner has not heard it yet. */
 function unheard(agent: EngineAgentState): { text: string; ts: number } | null {

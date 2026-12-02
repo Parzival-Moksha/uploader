@@ -40,8 +40,8 @@ function keepButtonKeys(event: { key: string; stopPropagation: () => void }): vo
 const SWITCH_CLASS = 'flex h-[22px] items-center gap-1 rounded border px-1.5 text-[10.5px] disabled:opacity-50'
 const OFF_CLASS = 'border-white/15 bg-black/50 text-white/45 hover:text-white/80'
 
-export function FollowToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId'> }) {
-  const key = agent.sessionId || agent.id
+export function FollowToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId' | 'identity'> }) {
+  const key = agent.identity || agent.sessionId || agent.id
   // What Follow really does now: on, off, or on but held where it is by an order or the Council (follow-view.ts).
   const view = useVillageFollowView(agent.id, key, agent.name)
   const on = view !== 'off'
@@ -77,8 +77,8 @@ export function FollowToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | '
  * Follow me and Voice as the kit's toggles, for the agent's Settings tab (AgentControls): the same switches as the
  * chips above, in the shared look.
  */
-export function FollowKitToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId'> }) {
-  const key = agent.sessionId || agent.id
+export function FollowKitToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId' | 'identity'> }) {
+  const key = agent.identity || agent.sessionId || agent.id
   const view = useVillageFollowView(agent.id, key, agent.name)
   const hint = view === 'parked'
     ? 'On, but parked where you sent it: switch it to have it follow again.'

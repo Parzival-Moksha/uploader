@@ -17,6 +17,10 @@ export interface OasisUpdateStatus {
   how?: 'clone' | 'plugin'
   running: { label: string; commit?: string | null; at?: string | null; dist?: string | null } | null
   newer: { label: string; count?: number } | null
+  /** Commits past the newest build (the route's own count; Citizens' upgradeSummary reads it). */
+  unbuilt?: number | null
+  /** Where a build is (Citizens, 61407a7c): waiting for the heavy line, building, checking, ready; null when idle. */
+  stage?: 'waiting' | 'building' | 'checking' | 'ready' | null
   busy: boolean
   phase: UpdatePhase
   step?: string

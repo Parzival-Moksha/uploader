@@ -8,7 +8,7 @@
 
 import type { KeychainKeyView, KeyState } from '../../lib/village/keychain'
 import { forgetFeatureKeyStates } from '../../lib/feature-keys-client'
-import { canPersistCachedJson, readStoredAnswer } from '../../lib/cached-json'
+import { canPersistCachedJson, loadCachedJson, readStoredAnswer } from '../../lib/cached-json'
 import { closeCharacter, getCharacterState, openCharacter } from './character-store'
 
 export const VILLAGE_ACADEMY_KEYCHAIN_LAYER = 'village-academy-keychain'
@@ -188,6 +188,8 @@ export async function changeKeychain(change: KeychainChange): Promise<{ ok: bool
     // The spell book asks again which spells have their key.
     forgetFeatureKeyStates()
     await refreshKeychain(true)
+    // The Studio's stations look again at what this machine has (academy-store skillNeeds).
+    void loadCachedJson('/api/academy/needs')
     return { ok: true, ...(data.warning ? { warning: data.warning } : {}), ...(data.file ? { file: data.file } : {}), ...(data.restart ? { restart: true } : {}) }
   } catch {
     return { ok: false, error: 'could not reach the Oasis' }

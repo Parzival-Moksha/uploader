@@ -116,7 +116,7 @@ import { requestPortalGateReveal } from './forge/PortalGateLayer'
 import { PortalZeroCanonicalButton } from './forge/PortalZeroCanonicalButton'
 import { PortalTransitionOverlay } from './forge/PortalTransitionOverlay'
 import { WorldLoadingBar } from './forge/WorldLoadingBar'
-import { TerrainBrushPanel } from './forge/TerrainBrushPanel'
+import { GroundTextureWindow, GroundElevationWindow } from './forge/GroundSpellWindows'
 import { SkyPanel } from './forge/SkyPanel'
 import { LightsPanel } from './forge/LightsPanel'
 import { PaintBrushPanel } from './forge/PaintBrushPanel'
@@ -153,6 +153,7 @@ import { DemoCreditsChip } from './forge/DemoCreditsChip'
 import { GameMenuCameraDrift } from './game-menu/GameMenuCameraDrift'
 import { OasisVR, VREntryButton } from './vr/OasisVR'
 import { useOasisVR } from '@/lib/vr-state'
+import { FrameCapDriver, useFrameCapFps } from '@/components/forge/FrameCap'
 import { AgentSelectionLayer } from './village/AgentSelectionLayer'
 import { GameTooltip } from './forge/GameTooltip'
 import { AnimationBrowser } from './forge/AnimationBrowser'
@@ -179,6 +180,7 @@ import { QuestProgressTracker } from './forge/QuestProgressTracker'
 import { QuestZeroNpcExclamation } from './forge/QuestZeroNpcExclamation'
 import { ConfigMenu } from './forge/config/ConfigMenu'
 import { WORLD_Z_RANGE, isLayerOpen, layerZ, subscribeLayers, useLayer } from '@/lib/ui-kit/layers'
+import { CANVAS_START_CAMERA_POSITION } from '@/lib/landing-camera'
 
 const SHOW_LEGACY_DEVCRAFT_PANEL = false
 const SHOW_LEGACY_PARZIVAL_PANEL = false
@@ -1407,6 +1409,8 @@ export default function Scene() {
   const vrActive = useOasisVR(s => s.active)
   // Away mode's rest drives the Canvas's frameloop (see the Canvas below).
   const awayResting = useAwayState().resting
+  // The frame cap (FrameCap.tsx): with one, the Canvas waits ('never') and FrameCapDriver draws it when a frame is due.
+  const capFps = useFrameCapFps()
   const hostedMode = useIsHostedOasis()
   // ─═̷─ Village profile (?profile=village or NEXT_PUBLIC_OASIS_PROFILE=village): engine agents at
   // desks; hosted / combat / quest / realtime-NPC / forms / multiplayer layers stay unmounted. ─═̷─
@@ -2186,8 +2190,9 @@ export default function Scene() {
       style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, width: 'auto', height: 'auto' }}
       // Away mode: R3F's Canvas re-applies its frameloop (default 'always') on every render, which undid a rest
       // AwayModeDriver set (frames kept drawing under 'Resting', 2026-11-21). The Canvas follows the rest itself.
-      frameloop={awayResting && !vrActive ? 'never' : 'always'}
-      camera={{ position: [12, 10, 12], fov: 50, near: 0.1, far: 500 }}
+      frameloop={vrActive ? 'always' : awayResting || capFps !== null ? 'never' : 'always'}
+      // The start position also tells the avatar's camera it was never placed (lib/landing-camera.ts).
+      camera={{ position: [...CANVAS_START_CAMERA_POSITION], fov: 50, near: 0.1, far: 500 }}
       // No dpr prop: R3F re-applies it on every render of this Canvas, undoing FlopSaver's resolution steps (the
       // canvas then resized back and forth). The phone cap (1.5 device pixels per CSS pixel) is in FlopSaverDriver.
       gl={{ antialias: true, stencil: true }}
@@ -2288,6 +2293,7 @@ export default function Scene() {
         <RenderHygiene />
         {/* Flop saver: effects off by tiers while the frame rate stays under 30 (Settings → Graphics) */}
         <FlopSaverDriver />
+        {!vrActive && !awayResting && capFps !== null && <FrameCapDriver fps={capFps} />}
         {/* Shaders, textures and geometry readied between frames, so turning around never meets them first */}
         {!vrActive && <SceneWarmup />}
         {/* Near plane by height (no flicker from high up), far plane = Settings → Graphics → View distance */}
@@ -2505,7 +2511,7 @@ export default function Scene() {
         />
       )}
 
-      {!hideEditTools && <TerrainBrushPanel />}
+      {!hideEditTools && <GroundTextureWindow />}{!hideEditTools && <GroundElevationWindow />}
       {!hideEditTools && <SkyPanel isOpen={skyPanelOpen} onClose={() => setSkyPanelOpen(false)} />}
       {!hideEditTools && <LightsPanel isOpen={lightsPanelOpen} onClose={() => setLightsPanelOpen(false)} />}
       {!hideEditTools && <PaintBrushPanel />}

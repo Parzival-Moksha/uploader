@@ -54,7 +54,10 @@ function clampPanelSize(size: PanelSize): PanelSize {
   }
 }
 
-function readPanelSize(spellId: string): PanelSize {
+/** A window's own first place and size (when nothing was saved for it); otherwise the shared default. */
+export type DefaultLayout = () => { x: number; y: number; width: number; height: number }
+
+function readPanelSize(spellId: string, defaultLayout?: DefaultLayout): PanelSize {
   if (typeof window === 'undefined') return { width: DEFAULT_PANEL_WIDTH, height: DEFAULT_PANEL_HEIGHT }
   try {
     const raw = localStorage.getItem(`oasis-spelltab-size-${spellId}`)
@@ -65,10 +68,11 @@ function readPanelSize(spellId: string): PanelSize {
       }
     }
   } catch {}
+  if (defaultLayout) { const d = defaultLayout(); return clampPanelSize({ width: d.width, height: d.height }) }
   return clampPanelSize({ width: DEFAULT_PANEL_WIDTH, height: DEFAULT_PANEL_HEIGHT })
 }
 
-function readPanelPosition(spellId: string, size: PanelSize): PanelPosition {
+function readPanelPosition(spellId: string, size: PanelSize, defaultLayout?: DefaultLayout): PanelPosition {
   if (typeof window === 'undefined') return { x: 80, y: 96 }
   try {
     const raw = localStorage.getItem(`oasis-spelltab-pos-${spellId}`)
@@ -79,6 +83,7 @@ function readPanelPosition(spellId: string, size: PanelSize): PanelPosition {
       }
     }
   } catch {}
+  if (defaultLayout) { const d = defaultLayout(); return clampPanelPosition({ x: d.x, y: d.y }, size) }
   // Default desktop position: right side, leaving room for world view on the left
   const x = Math.max(PANEL_MARGIN, window.innerWidth - size.width - 48)
   const y = 80
@@ -98,6 +103,10 @@ export interface SpellTabFrameProps {
   onClose: () => void
   /** Body content rendered in the scrollable region. */
   children: ReactNode
+  /** Where its place and size are saved (default: the spell id). A new key gives a window its new default once. */
+  layoutKey?: string
+  /** Its first place and size on a desktop when nothing is saved (default: right side, 480 x 600). */
+  defaultLayout?: DefaultLayout
 }
 
 /**
@@ -117,7 +126,10 @@ export function SpellTabFrame({
   accentColor = '#FBBF24',
   onClose,
   children,
+  layoutKey,
+  defaultLayout,
 }: SpellTabFrameProps) {
+  const store = layoutKey ?? spellId
   useUILayer(`spelltab-${spellId}`, isOpen)
   // The window wears the menu style chosen in Settings (the owner, 27 Nov: the music panel "needs to look like a game").
   const kit = useKitStyle()
@@ -126,19 +138,19 @@ export function SpellTabFrame({
   const keyMissing = keyState !== null && !keyState.ready
 
   const [mobile, setMobile] = useState<boolean>(() => isMobileViewport())
-  const [size, setSize] = useState<PanelSize>(() => readPanelSize(spellId))
-  const [position, setPosition] = useState<PanelPosition>(() => readPanelPosition(spellId, readPanelSize(spellId)))
+  const [size, setSize] = useState<PanelSize>(() => readPanelSize(store, defaultLayout))
+  const [position, setPosition] = useState<PanelPosition>(() => readPanelPosition(store, readPanelSize(store, defaultLayout), defaultLayout))
 
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
   const resizeRef = useRef<{ pointerId: number; startX: number; startY: number; startWidth: number; startHeight: number } | null>(null)
   const prevOpenRef = useRef(isOpen)
 
   const persistPosition = useCallback((next: PanelPosition) => {
-    try { localStorage.setItem(`oasis-spelltab-pos-${spellId}`, JSON.stringify(next)) } catch {}
-  }, [spellId])
+    try { localStorage.setItem(`oasis-spelltab-pos-${store}`, JSON.stringify(next)) } catch {}
+  }, [store])
   const persistSize = useCallback((next: PanelSize) => {
-    try { localStorage.setItem(`oasis-spelltab-size-${spellId}`, JSON.stringify(next)) } catch {}
-  }, [spellId])
+    try { localStorage.setItem(`oasis-spelltab-size-${store}`, JSON.stringify(next)) } catch {}
+  }, [store])
 
   // ── Audio on open / close transition
   useEffect(() => {

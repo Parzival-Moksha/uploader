@@ -9,6 +9,7 @@ import { withLocalToken } from '../local-token'
 import { openMicrophone } from './mic-device'
 import { resolveAgentEngineUrl } from '../agent-engine-client'
 import { getVoiceTypingEngine, type VoiceTypingEngine } from './voice-typing-engine'
+import { getLocalModel } from './local-voice-models'
 
 export interface DictationLine {
   line: number
@@ -41,7 +42,8 @@ export function dictationUrl(lang = 'en', typing: VoiceTypingEngine = getVoiceTy
   const engine = resolveAgentEngineUrl()
   const url = new URL(engine.replace(/^ws/i, 'http'))
   url.pathname = '/listen'
-  url.search = `?lang=${encodeURIComponent(lang)}&engine=${typing}`
+  // Local: the model picked under the switch (Moonshine or Parakeet v3; lib/voice/local-voice-models.ts).
+  url.search = `?lang=${encodeURIComponent(lang)}&engine=${typing}${typing === 'local' ? `&model=${encodeURIComponent(getLocalModel('typing'))}` : ''}`
   return withLocalToken(url.toString().replace(/^http/i, 'ws'))
 }
 

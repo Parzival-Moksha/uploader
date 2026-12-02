@@ -154,7 +154,53 @@ async function hermesHomeStatus(bin, h) {
 async function preset(name, findPaths, install) {
   const bin = findPaths.find(exists) || onPath(name);
   const out = bin && !bin.endsWith('.js') ? await run(bin, ['--version']) : bin ? await run(process.execPath, [bin, '--version']) : null;
-  return { found: Boolean(bin && out), version: firstVersion(out), install };
+  return { found: Boolean(bin && out), version: firstVersion(out), install, bin: bin || null };
+}
+
+/**
+ * Grok Build (Summoner, 1 Dec: Grok as a full citizen). `grok models` answers in under a second without a model turn:
+ * it starts with "You are not authenticated." when nobody is signed in, then lists the models ("* grok-4.5 (default)").
+ */
+export function parseGrokModels(text) {
+  const t = String(text || '');
+  const models = [...t.matchAll(/^\s*\*?\s*([a-z0-9][\w.:-]*)\s*(\(default\))?\s*$/gim)]
+    .filter((m) => !/^(default|available|you)$/i.test(m[1]))
+    .map((m) => ({ id: m[1], default: Boolean(m[2]) }));
+  return { loggedIn: /not authenticated/i.test(t) ? false : t.trim() ? true : null, models };
+}
+// xAI's own install lines (docs.grok.com/build/overview, read by Summoner 1 Dec; both scripts answer). The same line
+// updates an old Grok. The newest stable version is the text at x.ai/cli/stable ("1.0.97" on 1 Dec): read in the
+// background at most every 6 hours (5 s limit, a plain GET, nothing sent); until then latest is null.
+const GROK_INSTALL = WIN ? 'irm https://x.ai/cli/install.ps1 | iex' : 'curl -fsSL https://x.ai/cli/install.sh | bash';
+let grokLatest = { at: 0, version: null, reading: false };
+function grokLatestVersion() {
+  if (!grokLatest.reading && Date.now() - grokLatest.at > 6 * 3600 * 1000 && !process.env.OASIS_NO_UPDATE_CHECK) {
+    grokLatest.reading = true;
+    fetch('https://x.ai/cli/stable', { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.text() : null)).then(
+      (t) => { grokLatest = { at: Date.now(), version: firstVersion(t), reading: false }; cachedAt = 0; },
+      () => { grokLatest = { at: Date.now(), version: grokLatest.version, reading: false }; },
+    );
+  }
+  return grokLatest.version;
+}
+/** -1, 0 or 1, by dotted numbers. */
+export function compareVersions(a, b) {
+  const x = String(a).split('.').map(Number); const y = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d < 0 ? -1 : 1; }
+  return 0;
+}
+async function grok() {
+  const base = await preset('grok', [path.join(HOME, '.grok', 'bin', WIN ? 'grok.exe' : 'grok')], GROK_INSTALL);
+  const { bin, ...rest } = base;
+  const latest = grokLatestVersion();
+  const outdated = Boolean(base.found && base.version && latest && compareVersions(base.version, latest) < 0);
+  if (!base.found) return { ...rest, loggedIn: false, login: 'grok login', models: [], latest, outdated: false };
+  const g = parseGrokModels(await run(bin, ['models'], 15000));
+  // `grok models` lists only the default when signed in (1.0.97); a session offers them all (grok-4.7, -build-fast,
+  // 4.6, 4.5: Summoner's handshake). Once a Grok villager has started in this engine, that list is the one shown.
+  const seen = seenModels.get('grok');
+  const models = seen?.list?.length ? seen.list.map((m) => ({ id: m.id, name: m.name, default: m.id === seen.current })) : g.models;
+  return { ...rest, loggedIn: g.loggedIn, login: 'grok login', models, latest, outdated, ...(outdated ? { update: GROK_INSTALL } : {}) };
 }
 
 let cache = null;
@@ -210,8 +256,8 @@ function read() {
   const unknown = { found: false, version: null, error: 'could not be checked' };
   pending = Promise.all([
     guard(claude(), unknown), guard(codex(), unknown), guard(hermes(), unknown),
-    guard(preset('grok', [path.join(HOME, '.grok', 'bin', WIN ? 'grok.exe' : 'grok')], 'Grok Build, the command-line agent from xAI'), unknown),
-    guard(preset('gemini', [path.join(APPDATA, 'npm', 'node_modules', '@google', 'gemini-cli', 'dist', 'index.js')], 'npm install -g @google/gemini-cli'), unknown),
+    guard(grok(), unknown),
+    guard(preset('gemini', [path.join(APPDATA, 'npm', 'node_modules', '@google', 'gemini-cli', 'dist', 'index.js')], 'npm install -g @google/gemini-cli').then(({ bin, ...r }) => r), unknown),
   ]).then(([c, x, h, g, gm]) => {
     cache = { claude: c, codex: x, hermes: h, grok: g, gemini: gm, at: new Date().toISOString() };
     cachedAt = Date.now();

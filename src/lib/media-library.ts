@@ -35,6 +35,10 @@ export function mediaManifestName(env: EnvLike = process.env): string {
 }
 
 export function mediaUploadsOn(env: EnvLike = process.env): boolean {
+  // The deployed Oasis: the Innkeeper's switch, live (the doorman passes DEMO_DATA/uploads-on; 1 Dec 23:30: visitors
+  // may upload while it exists, no restart). Without it, the OASIS_MEDIA_UPLOADS env as before.
+  const file = (env.OASIS_MEDIA_UPLOADS_FILE || '').trim()
+  if (file) return fs.existsSync(file)
   return (env.OASIS_MEDIA_UPLOADS || '').trim().toLowerCase() !== 'off'
 }
 

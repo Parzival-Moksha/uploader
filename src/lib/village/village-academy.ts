@@ -43,7 +43,14 @@ export interface AcademySkill {
    * what style you want... you can do these styles"): a label and its choices, one line each.
    */
   menu?: AcademyMenuItem[]
+  /** Prof checks this one with a script on this machine, not by reading a conversation ('transcription'). */
+  check?: 'transcription'
+  /** What this machine needs besides a key for the skill to work (the Studio's stations, 1 Dec). */
+  tools?: AcademyTool[]
 }
+
+export type AcademyTool = 'ffmpeg' | 'transcriber' | 'libass' | 'opencv' | 'chrome-ext'
+export const ACADEMY_TOOLS: readonly AcademyTool[] = ['ffmpeg', 'transcriber', 'libass', 'opencv', 'chrome-ext']
 
 export interface AcademyMenuItem {
   label: string
@@ -222,6 +229,8 @@ export function normalizeAcademyContent(rawSkills: unknown, rawKeys: unknown, so
       ...(item.perk === true ? { perk: true } : {}),
       ...(item.flag === true ? { flag: true } : {}),
       ...(menuItems(item.menu).length ? { menu: menuItems(item.menu) } : {}),
+      ...(item.check === 'transcription' ? { check: 'transcription' as const } : {}),
+      ...(Array.isArray(item.tools) && item.tools.some(tool => ACADEMY_TOOLS.includes(tool as AcademyTool)) ? { tools: (item.tools as unknown[]).filter((tool): tool is AcademyTool => ACADEMY_TOOLS.includes(tool as AcademyTool)) } : {}),
     })
   })
   if (!skills.length) return null
@@ -525,6 +534,43 @@ export function academyAgentsIn(skills: readonly Pick<AcademySkill, 'lane'>[]): 
 /** Is this skill part of the picked agent's path (its lane, or a lane every agent needs)? No pick: every skill. */
 export function inAgentPath(skill: Pick<AcademySkill, 'lane'>, lane: string | null): boolean {
   return !lane || skill.lane === lane || ACADEMY_SHARED_LANES.includes(skill.lane)
+}
+
+/**
+ * Does this machine have what a skill needs (the Studio's stations: solid and working, or see-through and 'learn')?
+ * A key: any one of the skill's keys held (none listed: no key needed). Tools: each one found here. Never a Prof pass:
+ * a pass pays XP, it is never a gate (Anorak, 1 Dec). `missing`: one plain sentence; `setup`: what to ask your agent.
+ */
+export interface AcademyNeeds {
+  met: boolean
+  missing: string | null
+  setup: string | null
+  /** 'studio': Tyler's one-time setup (POST /api/studio/tyler, about a minute) fixes it; the sheet offers the button. */
+  setupAction?: 'studio'
+}
+
+export function academySkillNeeds(skill: Pick<AcademySkill, 'keys' | 'tools'>, have: { keys: ReadonlySet<string>; tools: ReadonlySet<AcademyTool> }, keyNames: ReadonlyMap<string, string> = new Map()): AcademyNeeds {
+  const tools = skill.tools || []
+  if (tools.includes('ffmpeg') && !have.tools.has('ffmpeg')) {
+    return { met: false, missing: 'This computer has no ffmpeg yet (the video tool).', setup: 'Ask your agent: "Install ffmpeg on this computer and check it runs."' }
+  }
+  if (tools.includes('transcriber') && !have.tools.has('transcriber')) {
+    return { met: false, missing: 'This computer cannot turn speech into text yet.', setup: "One-time setup, about a minute (it installs a transcriber), or add an ElevenLabs or OpenAI key in Keys.", setupAction: 'studio' }
+  }
+  if (tools.includes('libass') && !have.tools.has('libass')) {
+    return { met: false, missing: "This computer's ffmpeg cannot draw captions yet (it has no libass).", setup: 'One-time setup, about a minute (it finds an ffmpeg that draws captions).', setupAction: 'studio' }
+  }
+  if (tools.includes('opencv') && !have.tools.has('opencv')) {
+    return { met: false, missing: 'This computer has no OpenCV yet (it finds the best frame).', setup: 'One-time setup, about a minute (it adds OpenCV).', setupAction: 'studio' }
+  }
+  if (tools.includes('chrome-ext') && !have.tools.has('chrome-ext')) {
+    return { met: false, missing: 'Needs the Claude in Chrome extension, signed in to YouTube in that browser.', setup: 'Add Claude in Chrome to Chrome or Brave, and sign in to YouTube there.' }
+  }
+  if (skill.keys.length && !skill.keys.some(key => have.keys.has(key))) {
+    const names = skill.keys.map(key => keyNames.get(key) || key)
+    return { met: false, missing: `Needs a key: ${names.length > 1 ? `any one of ${names.join(', ')}` : names[0]}.`, setup: 'Add it in Keys (K, then Keys).' }
+  }
+  return { met: true, missing: null, setup: null }
 }
 
 export interface AcademyCheckerCandidate {

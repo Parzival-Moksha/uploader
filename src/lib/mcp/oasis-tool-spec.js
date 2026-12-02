@@ -275,6 +275,7 @@ export const OASIS_MCP_TOOL_SPECS = [
     description: 'Create a 3D website primitive in the world: button, toggle, slider, select, multiselect, text panel, or output panel. Use this for voice-built forms, menus, order kiosks, RSVP flows, and "website but not a website" interfaces.',
     inputSchema: z.object({
       worldId: z.string().optional(),
+      id: z.string().optional().describe("Its id: an object of this world with the same id is replaced by this one (e.g. one 'Upload text' panel per job, id studio-result-text). Without it, a new id."),
       type: z.enum(['button', 'toggle', 'slider', 'select', 'multiselect', 'text', 'output']),
       label: z.string(),
       formId: z.string().optional(),
@@ -284,7 +285,7 @@ export const OASIS_MCP_TOOL_SPECS = [
       width: zNumberish.optional(),
       height: zNumberish.optional(),
       accentColor: z.string().optional(),
-      visualStyle: z.enum(['neon-panel', 'arcade-button', 'glass-slider', 'terminal-panel', 'portal-zero-button', 'google-form-altar', 'spellbook-pickup']).optional(),
+      visualStyle: z.enum(['neon-panel', 'arcade-button', 'glass-slider', 'terminal-panel', 'portal-zero-button', 'google-form-altar', 'spellbook-pickup', 'dial', 'station']).optional(),
       value: zSpatialWebValue.optional(),
       placeholder: z.string().optional(),
       description: z.string().optional(),
@@ -301,6 +302,25 @@ export const OASIS_MCP_TOOL_SPECS = [
     }).passthrough(),
     injectWorldId: true,
     injectActorAgentType: true,
+  },
+  {
+    name: 'set_studio_station',
+    description: 'Set one of the Studio world\'s stations (the dials Make Video reads) as if the owner had turned it: the drum rolls, its floor ring changes and the turn sound plays. station: its key (captions, style, hook, sfx, vfx, music, thumbnail, upload-text, shorts, fx-corner, ...) or its object id (studio-captions). value: auto, off, on, or on:<detail> from that station\'s set (captions: on:plain, on:calm-box, on:karaoke, on:punch, on:full-schizo; style: on:vanilla, on:machine-gun; music: on:calm, on:drive, on:funk). A wrong value is refused with the station\'s values; a station that does nothing yet is refused with what it will do.',
+    inputSchema: z.object({
+      worldId: z.string().optional(),
+      station: z.string(),
+      value: z.string(),
+    }).passthrough(),
+    injectWorldId: true,
+    injectActorAgentType: true,
+  },
+  {
+    name: 'studio_run',
+    description: 'Run the Studio\'s video work for Tyler, with no shell: verb "setup" (the one-time setup; waits up to 20 min and says how far it got), "job" (makes the video of a Make Video job: job = its id, studio-<digits and dashes>) or "thumbs" (the five thumbnails of that job). It runs his pack\'s own programs in his studio folder and returns their output; the last line is the JSON his guide reads.',
+    inputSchema: z.object({
+      verb: z.enum(['setup', 'job', 'thumbs']),
+      job: z.string().optional(),
+    }).passthrough(),
   },
   {
     name: 'modify_object',
@@ -746,8 +766,9 @@ export const OASIS_MCP_TOOL_SPECS = [
       audioMaxDistance: zNumberish.optional(),
       audioLoop: z.boolean().optional().describe('Audio only. Loop forever (default true).'),
       audioMuted: z.boolean().optional().describe('Audio only. Start muted (default false).'),
-      audioState: z.string().optional().describe('Audio only. "playing" (default), "paused", or "stopped".'),
+      audioState: z.string().optional().describe('Audio and video. "playing", "paused" or "stopped". Audio starts playing unless told; a video starts paused unless told "playing".'),
       name: z.string().optional(),
+      id: z.string().optional().describe('Optional id (lower-case letters, digits, -). Replaces a placement with that id. A video with id studio-preview-<station>[-n] (e.g. studio-preview-captions-2) is a Studio preview: muted, it plays only while the player is within 6 m or its station is on.'),
     }).passthrough(),
     injectWorldId: true,
     injectActorAgentType: true,

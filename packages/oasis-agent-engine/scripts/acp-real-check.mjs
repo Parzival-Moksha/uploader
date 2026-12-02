@@ -63,7 +63,7 @@ try {
     const mine = events.slice(from).filter((e) => e.agentId === snap.id);
     const ends = mine.filter((e) => e.kind === 'tool.end');
     console.log(`> ${text}`);
-    for (const t of mine.filter((e) => e.kind === 'tool.start')) { const r = ends.find((x) => x.toolUseId === t.toolUseId); console.log(`  tool ${t.name} | ${t.summary}${r ? (r.isError ? ' ERROR ' : ' ok ') + String(r.output || '').replace(/\s+/g, ' ').slice(0, 140) : ' (no result)'}`); }
+    for (const t of mine.filter((e) => e.kind === 'tool.start')) { const r = ends.find((x) => x.toolUseId === t.toolUseId); console.log(`  tool ${t.name} | ${t.summary}${r ? (r.isError ? ' ERROR ' : ' ok ') + String(r.output || '').replace(/\s+/g, ' ').slice(0, 140) : ' (no result)'}`); if (process.env.SHOW_INPUT) console.log(`    input ${JSON.stringify(t.input).slice(0, 300)}`); }
     for (const e of mine.filter((x) => x.kind === 'subagent.start' || x.kind === 'subagent.end')) console.log(`  helper ${e.kind === 'subagent.start' ? 'appears' : 'leaves (' + e.status + ')'}: ${e.description || e.toolUseId}`);
     console.log(`  reply: ${mine.filter((e) => e.kind === 'text').map((e) => e.text).join(' ').replace(/\s+/g, ' ').slice(0, 500)}`);
     console.log(`  ${end ? `${end.outcome} ${end.reason}, ${Math.round((Date.now() - t1) / 1000)} s, in ${end.usage?.input ?? '?'} out ${end.usage?.output ?? '?'}` : 'no end within 10 minutes'}`);

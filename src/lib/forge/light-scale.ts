@@ -41,3 +41,17 @@ export function sliderToIntensity(type: WorldLightType, position: number, skyId?
   const raw = usableMax(type, skyId) * p * p
   return Math.round(raw * 1000) / 1000
 }
+
+/** The Lights spell's slider top (raw intensity): Environment tops out where it stops clipping for the sky in use
+ *  (the owner, 1 Dec: "Environment at 50 is blinding... does it depend on the background?" It does: it is the sky
+ *  picture's own light); the rest keep their raw ranges (ambient's 20 is fine by his word). */
+export function lightsSpellMax(type: WorldLightType, skyId: string | null | undefined, rawMax: number): number {
+  return type === 'environment' ? usableMax('environment', skyId) : rawMax
+}
+
+/** A new light's intensity: Environment at 40% of its sky's top, Ambient at 6 ("five to ten is good"), others as given. */
+export function newLightIntensity(type: WorldLightType, skyId: string | null | undefined, fallback: number): number {
+  if (type === 'environment') return Math.round(usableMax('environment', skyId) * 0.4 * 100) / 100
+  if (type === 'ambient') return 6
+  return fallback
+}

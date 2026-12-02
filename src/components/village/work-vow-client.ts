@@ -151,7 +151,7 @@ function onEngine(event: { kind: string; agentId: string; ts: number } & Record<
   if (event.kind !== 'turn.end' && event.kind !== 'subagent.start' && event.kind !== 'subagent.end') return
   const agent = useOasisStore.getState().agentEngine.agents[event.agentId]
   if (!agent || typeof event.ts !== 'number') return
-  const who = { key: agent.sessionId || agent.id, name: agent.name || agent.id }
+  const who = { key: agent.identity || agent.sessionId || agent.id, name: agent.name || agent.id }
   const spans = helperSpans.get(event.agentId) || new Map<string, { start: number; end: number | null }>()
   helperSpans.set(event.agentId, spans)
   const waits = ownerWaits.get(event.agentId) || new Map<string, { start: number; end: number | null }>()

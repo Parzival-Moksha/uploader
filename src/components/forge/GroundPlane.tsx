@@ -20,6 +20,7 @@
 import { playSoundMoment } from '@/lib/sound-moments'
 
 import { useMemo, useEffect, useState, useCallback, useRef, useContext } from 'react'
+import { showNotice } from './GlobalNotice'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { type GroundPreset, GROUND_PRESETS, getTextureUrls } from '../../lib/forge/ground-textures'
@@ -33,7 +34,7 @@ import {
 import { useOasisStore } from '../../store/oasisStore'
 import { DragContext } from '../scene-lib/contexts'
 import { useGraphicsPrefs } from '../../lib/use-graphics-prefs'
-import { GroundFade } from './GroundFade'
+import { GroundFade, setNextGroundFadeOrigin } from './GroundFade'
 import { getSkyTransitionStyle } from './SkyTransition'
 import { SUN_SHADOW_DIM_UNIFORM } from '../../lib/forge/sun-shadow'
 import { sunShadowDimUniform } from './SunShadows'
@@ -49,6 +50,21 @@ export const GROUND_PLANE_Y = -0.004
 // Max tiles per preset group — covers full 100×100 world (10,000 tiles)
 const MAX_TILES_PER_GROUP = 10000
 const DEFAULT_CUSTOM_FULL_GROUND_REPEAT = 24
+
+// ░▒▓ THE GROUND'S EDGE ▓▒░ Paint and height live on the 100 x 100 m grid around the centre (the owner, 1 Dec: "is it the
+// case that we cannot place anything if it's not in the 100 by 100 grid?" Objects can go anywhere; only the ground
+// stops). Beyond it a stroke does nothing (it used to vanish silently, or with the crosshair raise the edge row) and
+// a plain line says why, at most every few seconds.
+export function beyondGroundEdge(x: number, z: number): boolean {
+  return !(x >= -HALF_GROUND_SIZE && x < HALF_GROUND_SIZE && z >= -HALF_GROUND_SIZE && z < HALF_GROUND_SIZE)
+}
+let lastEdgeNoticeAt = 0
+function sayGroundEdge(): void {
+  const now = Date.now()
+  if (now - lastEdgeNoticeAt < 4000) return
+  lastEdgeNoticeAt = now
+  showNotice('The ground ends at the gold line: paint and height reach 50 m from the centre. Objects can go anywhere.', 'info')
+}
 
 function textureUrlsForPreset(preset: GroundPreset): { diffuse: string } | null {
   if (preset.customTextureUrl) return { diffuse: preset.customTextureUrl }
@@ -605,13 +621,25 @@ function ReliefTileGroupRenderer({
 
 // PAINT GRID OVERLAY — Shows the 1m grid when in paint mode
 function PaintGridOverlay() {
+  const edge = useMemo(() => {
+    const h = HALF_GROUND_SIZE
+    const geometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-h, 0, -h), new THREE.Vector3(h, 0, -h), new THREE.Vector3(h, 0, h), new THREE.Vector3(-h, 0, h)])
+    const line = new THREE.LineLoop(geometry, new THREE.LineBasicMaterial({ color: '#fbbf24', transparent: true, opacity: 0.9, toneMapped: false }))
+    line.position.y = 0.06
+    return line
+  }, [])
+  useEffect(() => () => { edge.geometry.dispose(); (edge.material as THREE.Material).dispose() }, [edge])
   return (
-    <gridHelper
-      args={[GROUND_SIZE, GROUND_SIZE, '#ffffff', '#ffffff']}
-      position={[0, 0.005, 0]}
-      material-transparent
-      material-opacity={0.08}
-    />
+    <>
+      <gridHelper
+        args={[GROUND_SIZE, GROUND_SIZE, '#ffffff', '#ffffff']}
+        position={[0, 0.005, 0]}
+        material-transparent
+        material-opacity={0.08}
+      />
+      {/* The ground's edge: paint and height stop here. */}
+      <primitive object={edge} />
+    </>
   )
 }
 
@@ -666,6 +694,9 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
   const eraseGroundTile = useOasisStore(s => s.eraseGroundTile)
   const paintBrushSize = useOasisStore(s => s.paintBrushSize)
   const paintBrushPresetId = useOasisStore(s => s.paintBrushPresetId)
+  const groundTool = useOasisStore(s => s.groundTool)
+  const groundErase = useOasisStore(s => s.groundErase)
+  const setGroundPreset = useOasisStore(s => s.setGroundPreset)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
   const terrainBrushRadius = useOasisStore(s => s.terrainBrushRadius)
   const terrainBrushDirection = useOasisStore(s => s.terrainBrushDirection)
@@ -684,6 +715,13 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
   const crosshairPlaneRef = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0))
   const crosshairHitRef = useRef(new THREE.Vector3())
   const crosshairNdcRef = useRef(new THREE.Vector2())
+
+  // The bucket: the whole ground takes the chosen texture, melting outward from the click.
+  const fillFrom = useCallback((x: number, z: number) => {
+    if (!paintBrushPresetId) return
+    setNextGroundFadeOrigin(x, z)
+    setGroundPreset(paintBrushPresetId)
+  }, [paintBrushPresetId, setGroundPreset])
 
   const brushPreset = useMemo(() =>
     GROUND_PRESETS.find(p => p.id === paintBrushPresetId),
@@ -735,6 +773,7 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
     if (!isSculpting.current || !sculptActive) return
     const point = raycastCrosshairGround() || lastSculptPoint.current
     if (!point) return
+    if (beyondGroundEdge(point.x, point.z)) { sayGroundEdge(); return }
     lastSculptPoint.current = point.clone()
     sculptTerrainAt(point.x, point.z, Math.min(delta, 0.05))
     setHoverPos(getSculptPreviewPos(point))
@@ -753,6 +792,7 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
   const handlePointerDown = useCallback((e: any) => {
     e.stopPropagation()
     const point = e.point as THREE.Vector3
+    if (beyondGroundEdge(point.x, point.z)) { sayGroundEdge(); return }
     if (sculptActive) {
       if (e.button !== 0) return
       beginUndoBatch('Sculpt terrain', 'terrain')
@@ -777,16 +817,32 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
     // or any R3F edge-case event with unexpected button value → ignore silently.
     // Without this, non-left clicks fall through to paint at wild raycast coords. ▓▒░
     if (e.button !== 0) return
+    if (groundTool === 'fullpaint') { fillFrom(point.x, point.z); return }
+    if (groundErase) {
+      setIsDragging(true)
+      beginUndoBatch('Erase tile', '🧽')
+      eraseGroundTile(point.x, point.z)
+      commitUndoBatch()
+      setIsDragging(false)
+      return
+    }
     // Left-click = paint — freeze orbit so drag paints, not rotates
     // ░▒▓ Begin undo batch — entire paint stroke = one undo command ▓▒░
     beginUndoBatch('Paint tiles', '🎨')
     isPainting.current = true
     setIsDragging(true)
     paintGroundArea(point.x, point.z)
-  }, [paintGroundArea, eraseGroundTile, setIsDragging, beginUndoBatch, commitUndoBatch, getSculptPreviewPos, sculptActive, texturePaintActive, sculptTerrainAt])
+  }, [paintGroundArea, eraseGroundTile, setIsDragging, beginUndoBatch, commitUndoBatch, getSculptPreviewPos, sculptActive, texturePaintActive, sculptTerrainAt, groundTool, groundErase, fillFrom])
 
   const handlePointerUp = useCallback(() => {
     finishStroke()
+  }, [finishStroke])
+
+  // The stroke ends when the button is released anywhere (over a villager, a window, off the canvas).
+  useEffect(() => {
+    const end = () => { if (isPainting.current || isSculpting.current) finishStroke() }
+    window.addEventListener('pointerup', end)
+    return () => window.removeEventListener('pointerup', end)
   }, [finishStroke])
 
   useEffect(() => {
@@ -804,6 +860,9 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
       }
       const hit = raycastCrosshairGround()
       if (!hit) return
+      if (beyondGroundEdge(hit.x, hit.z)) { sayGroundEdge(); return }
+      if (groundTool === 'fullpaint') { if (phase === 'start') fillFrom(hit.x, hit.z); return }
+      if (groundErase) { eraseGroundTile(hit.x, hit.z); return }
       if (!paintStrokeActive.current) {
         beginUndoBatch('Paint tiles', 'paint')
         paintStrokeActive.current = true
@@ -824,6 +883,7 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
       }
       const hit = raycastCrosshairGround()
       if (!hit) return
+      if (beyondGroundEdge(hit.x, hit.z)) { sayGroundEdge(); return }
       if (!sculptStrokeActive.current) {
         beginUndoBatch('Sculpt terrain', 'terrain')
         sculptStrokeActive.current = true
@@ -838,7 +898,7 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
       window.removeEventListener('oasis:paint-at-crosshair', handlePaintAtCrosshair)
       window.removeEventListener('oasis:terrain-brush-at-crosshair', handleTerrainBrushAtCrosshair)
     }
-  }, [beginUndoBatch, commitUndoBatch, getSculptPreviewPos, paintGroundArea, raycastCrosshairGround, saveWorldState, sculptActive, sculptTerrainAt, snapToGrid, texturePaintActive])
+  }, [beginUndoBatch, commitUndoBatch, getSculptPreviewPos, paintGroundArea, raycastCrosshairGround, saveWorldState, sculptActive, sculptTerrainAt, snapToGrid, texturePaintActive, groundTool, groundErase, fillFrom, eraseGroundTile])
 
   const handlePointerMove = useCallback((e: any) => {
     const point = e.point as THREE.Vector3
@@ -849,6 +909,7 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
     }
     // Drag-painting
     if (texturePaintActive && isPainting.current) {
+      if (beyondGroundEdge(point.x, point.z)) { sayGroundEdge(); return }
       paintGroundArea(point.x, point.z)
     }
   }, [snapToGrid, getSculptPreviewPos, paintGroundArea, sculptActive, texturePaintActive])
@@ -862,10 +923,13 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerMove={handlePointerMove}
-        onPointerLeave={() => { setHoverPos(null); finishStroke() }}
+        // A villager passing between the cursor and the ground used to end the stroke here (the owner, 1 Dec: raising
+        // stops over a villager); the stroke now ends on the button's release (window pointerup below).
+        onPointerLeave={() => setHoverPos(null)}
         onContextMenu={(e: any) => e.nativeEvent?.preventDefault?.()}
       >
-        <planeGeometry args={[GROUND_SIZE, GROUND_SIZE]} />
+        {/* Wider than the ground, so a click past the edge lands and is told why nothing happens. */}
+        <planeGeometry args={[GROUND_SIZE * 4, GROUND_SIZE * 4]} />
         <meshBasicMaterial visible={false} />
       </mesh>
 

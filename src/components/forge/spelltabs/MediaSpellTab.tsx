@@ -13,6 +13,10 @@ export const MEDIA_SPELL_KIND: Record<string, MediaKind> = {
   'own-image-upload': 'image',
 }
 
+/** The sound window on a desktop (Anorak, 1 Dec): from the top left (where the Menu button starts) down to just above
+ *  Mindcraft's small view at the bottom left (about 200 px kept for it), the usual width. */
+const soundWindowLayout = () => ({ x: 12, y: 12, width: 480, height: Math.max(420, window.innerHeight - 12 - 200) })
+
 export function MediaSpellTab({ spellId }: { spellId: 'own-audio-upload' | 'own-video-upload' | 'own-image-upload' }) {
   const kind = MEDIA_SPELL_KIND[spellId]
   const [isOpen, setIsOpen] = useState(false)
@@ -33,7 +37,8 @@ export function MediaSpellTab({ spellId }: { spellId: 'own-audio-upload' | 'own-
   }, [spellId])
 
   return (
-    <SpellTabFrame isOpen={isOpen} title={MEDIA_KIND_INFO[kind].title} spellId={spellId} accentColor="#F472B6" onClose={() => setIsOpen(false)}>
+    <SpellTabFrame isOpen={isOpen} title={MEDIA_KIND_INFO[kind].title} spellId={spellId} accentColor="#F472B6" onClose={() => setIsOpen(false)}
+      {...(kind === 'audio' ? { layoutKey: `${spellId}-v2`, defaultLayout: soundWindowLayout } : {})}>
       {isOpen && <MediaLibraryBody kind={kind} />}
     </SpellTabFrame>
   )

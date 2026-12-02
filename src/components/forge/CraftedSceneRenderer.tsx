@@ -19,6 +19,7 @@ import { getCraftTexturePreset, computeAutoTiling, canHaveTexture } from '../../
 import { clampText3DInput } from '../../lib/forge/text-3d-object'
 import { applyCraftAnimation } from '../../lib/forge/craft-animation'
 import { useFrameWhen } from '../../lib/use-frame-when'
+import { craftedGeometrySettled } from '../../lib/forge/ground-guard'
 import { useFlopCaps } from '../../lib/use-flop-caps'
 import { SharedMaterials } from '../../lib/forge/shared-materials'
 import { buildCraftBatchGeometry, craftBaseGeometry, craftBatchMaterialOf, isCraftMergeEnabled, planCraftBatches, raycastCraftBatch, subscribeCraftMerge } from '../../lib/forge/craft-merge'
@@ -361,6 +362,13 @@ export function CraftedSceneRenderer({ scene, onDelete: _onDelete }: CraftedScen
     return () => cancelAnimationFrame(raf)
   }, [scene.id, scene.objects.length, setObjectMeshStats])
 
+  // The ground guard (lib/forge/ground-guard.ts) asks again when this scene is there at its size, and when it is gone.
+  useEffect(() => {
+    if (!spawning) craftedGeometrySettled()
+    return () => craftedGeometrySettled()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount and unmount only (the spawn's end bumps it too)
+  }, [])
+
   // Spawn animation — scales up then YIELDS to TransformControls
   // Position is managed by parent SelectableWrapper, NOT here
   // (Leaves the frame loop once the spawn is over.)
@@ -374,6 +382,7 @@ export function CraftedSceneRenderer({ scene, onDelete: _onDelete }: CraftedScen
     } else {
       groupRef.current.scale.setScalar(1)
       spawnDone.current = true // Never touch scale again — TransformControls owns it now
+      craftedGeometrySettled() // the ground guard asks again: its answers from the growing-in are stale
       setSpawning(false)
     }
   })

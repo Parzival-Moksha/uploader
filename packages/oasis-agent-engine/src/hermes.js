@@ -229,6 +229,9 @@ export class HermesAgent {
     this.name = spec.name;
     this.cwd = spec.cwd;
     this.sessionId = spec.sessionId || null;
+    // Who it is across threads (1 Dec, Anorak: a villager keeps its hours and card when it starts a new thread): the
+    // session it was first known by. null = its session is its identity (every agent before newThread).
+    this.identity = typeof spec.identity === 'string' && spec.identity ? spec.identity : null;
     // Summoned to continue a session the person chose (Summoner's "Continue a Codex session"): if it cannot be loaded,
     // say why and start nothing, rather than a fresh conversation that looks like the old one.
     this.mustLoad = Boolean(spec.continueSession && this.sessionId);
@@ -303,7 +306,7 @@ export class HermesAgent {
 
   snapshot() {
     return {
-      id: this.id, kind: this.kind, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId,
+      id: this.id, kind: this.kind, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId, identity: this.identity || this.sessionId,
       model: this.model, resolvedModel: this.resolvedModel, permissionMode: this.permissionMode,
       effectivePermissionMode: this.effectivePermissionMode, effort: null, resolvedEffort: null,
       eyes: this.eyes, chrome: false, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, alive: !!this.proc,
@@ -324,7 +327,7 @@ export class HermesAgent {
 
   rosterEntry() {
     return {
-      id: this.id, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId, model: this.model, permissionMode: this.permissionMode,
+      id: this.id, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), model: this.model, permissionMode: this.permissionMode,
       eyes: this.eyes, speak: this.speak,
       ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}),
       ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}),
@@ -690,6 +693,12 @@ export class HermesAgent {
         // Only during session/load: the old conversation, as it is replayed.
         const text = u.content?.type === 'text' ? u.content.text : '';
         if (!text || !this.replaying) return;
+        // Each prompt block comes back on its own: the engine's notes (voice, who you are, eyes, the village) are not
+        // something anyone said (Summoner, 30 Nov: codex1 showed 7 of 10 replayed user lines as bare notes).
+        // Note-only: it starts with the note and ends with its bracket (the page's isOasisNoteOnly rule, Merge Goat);
+        // a block with more after a note is kept whole.
+        const t = text.trim();
+        if (/^\[Oasis (voice|you|eyes|village)\b/.test(t) && t.endsWith(']')) return;
         this.flushText(history);
         this.emit('user', { text, uuid: null, replay: true, ...history });
         return;
@@ -748,10 +757,14 @@ export class HermesAgent {
     const streamed = this.toolOut.get(u.toolCallId) || '';
     this.toolOut.delete(u.toolCallId);
     // Codex: the output came beside the call (terminal_output_delta); its rawOutput is then only {"exit_code":0}.
-    const raw = u.rawOutput != null ? (typeof u.rawOutput === 'string' ? u.rawOutput : JSON.stringify(u.rawOutput)) : '';
+    // Grok 1.x wraps an MCP tool's answer: { type: 'MCP', output: { OkayOutput: '<text>' } or { Error: '<text>' } }.
+    const wrapped = u.rawOutput && typeof u.rawOutput === 'object' && u.rawOutput.output && typeof u.rawOutput.output === 'object' ? u.rawOutput.output : null;
+    const inner = wrapped ? (wrapped.OkayOutput ?? wrapped.Error ?? null) : null;
+    const raw = inner != null ? (typeof inner === 'string' ? inner : JSON.stringify(inner))
+      : u.rawOutput != null ? (typeof u.rawOutput === 'string' ? u.rawOutput : JSON.stringify(u.rawOutput)) : '';
     const output = contentText(u.content) || (streamed.trim() ? streamed.replace(/\r\n/g, '\n').trim() : '') || (/^\{"exit_code":0\}$/.test(raw) ? '' : raw);
     const exit = u._meta?.terminal_exit?.exit_code;
-    this.emit('tool.end', { toolUseId: u.toolCallId, name, isError: u.status === 'failed' || (typeof exit === 'number' && exit !== 0), output: clip(output, 2000), ...history });
+    this.emit('tool.end', { toolUseId: u.toolCallId, name, isError: u.status === 'failed' || (typeof exit === 'number' && exit !== 0) || (wrapped?.Error != null), output: clip(output, 2000), ...history });
   }
 
   /** A Codex subagent started, resumed, stopped or finished: the helper body the page draws for Claude's Agent calls. */

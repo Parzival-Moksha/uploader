@@ -14,6 +14,8 @@ import { FlopWatcher, PHONE_FLOOR_LEVEL, getFlopLevel, levelForMode, setFlopLeve
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 import { useOasisVR } from '../../lib/vr-state'
 import { VR_FLOP_FLOOR } from '../../lib/vr-perf'
+import { FLOP_HIGH_FPS } from '../../lib/flop-saver'
+import { currentFrameCapFps } from './FrameCap'
 
 export function FlopSaverDriver() {
   const { flopSaver: mode } = useSavedGraphicsPrefs()
@@ -46,6 +48,10 @@ export function FlopSaverDriver() {
     const duration = last.current === null ? 0 : now - last.current
     last.current = now
     if (forced.current !== null || (mode !== 'auto' && !vrActive)) return
+    // Under a frame cap below FLOP_HIGH_FPS (30 while the window is not in front) the rate says nothing about the
+    // machine: the watcher pauses (a gap of a second restarts its count) instead of stripping effects.
+    const cap = currentFrameCapFps()
+    if (cap !== null && cap < FLOP_HIGH_FPS) { watcher.frame(1000, now); return }
     const level = levelFor(watcher.frame(duration, now))
     if (level !== getFlopLevel()) setFlopLevel(level)
   })

@@ -44,10 +44,17 @@ export interface FirstQuests {
   runtime?: QuestRuntime
   /** Every quest done or skipped: the closing card ("You are in."). */
   finished: boolean
+  /** The world the chain began in (the light and the dummy stand there). */
+  home?: { id: string; name: string }
+  /** The current quest belongs to the home world and the player stands in another one: say where, point at nothing. */
+  elsewhere: boolean
 }
 
+/** Quests whose things stand in the home world only (Wizard's light and dummy). */
+export const WORLD_BOUND_QUESTS: ReadonlySet<QuestId> = new Set<QuestId>(['walk-to-light', 'cast-dummy'])
+
 /** replay: started by ?quests=1 or Help > Replay (no real data touched: no XP booked), not by a fresh install. */
-interface Stored { v: 1; active: boolean; done: QuestId[]; skipped: QuestId[]; closed: boolean; decided: boolean; replay?: boolean }
+interface Stored { v: 1; active: boolean; done: QuestId[]; skipped: QuestId[]; closed: boolean; decided: boolean; replay?: boolean; home?: { id: string; name: string } | null }
 const STORAGE_KEY = 'oasis-first-quests-v1'
 const PARAM_KEY = 'oasis-first-quests-param'
 
@@ -57,6 +64,8 @@ let runtime: QuestRuntime | undefined
 let light: { position: [number, number, number]; radius: number } | null = null
 /** On the deployed Oasis the chain never shows, whatever is stored or asked (Merge Goat, 30 Nov). */
 let hostedPage = false
+/** The world the player stands in now (setQuestWorld, from the layer). */
+let here: { id: string; name: string } | null = null
 let snapshot: FirstQuests = derive()
 let loaded = false
 const listeners = new Set<() => void>()
@@ -72,7 +81,8 @@ function load(): void {
     if (raw) {
       const s = JSON.parse(raw) as Partial<Stored>
       const ids = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is QuestId => QUEST_ORDER.includes(x as QuestId)) : [])
-      stored = { v: 1, active: Boolean(s.active), done: ids(s.done), skipped: ids(s.skipped), closed: Boolean(s.closed), decided: Boolean(s.decided), replay: Boolean(s.replay) }
+      const home = s.home && typeof s.home === 'object' && typeof s.home.id === 'string' ? { id: s.home.id, name: String(s.home.name || s.home.id) } : null
+      stored = { v: 1, active: Boolean(s.active), done: ids(s.done), skipped: ids(s.skipped), closed: Boolean(s.closed), decided: Boolean(s.decided), replay: Boolean(s.replay), home }
     }
   } catch { /* a broken entry starts clean */ }
   snapshot = derive()
@@ -92,6 +102,8 @@ function derive(): FirstQuests {
     ...(current === 'cast-dummy' && progress ? { progress } : {}),
     ...(runtime !== undefined ? { runtime } : {}),
     finished: on && current === null,
+    ...(stored.home ? { home: { ...stored.home } } : {}),
+    elsewhere: Boolean(current && WORLD_BOUND_QUESTS.has(current) && stored.home && here && here.id !== stored.home.id),
   }
 }
 function emit(): void {
@@ -149,7 +161,7 @@ export function decideFirstQuests(input: { hosted: boolean; freshInstall: boolea
   load()
   if (input.hosted) return false
   if (stored.decided) return stored.active && !stored.closed
-  stored = { ...stored, decided: true, active: input.freshInstall, closed: false, replay: false }
+  stored = { ...stored, decided: true, active: input.freshInstall, closed: false, replay: false, home: input.freshInstall ? here : null }
   emit()
   return input.freshInstall
 }
@@ -157,7 +169,7 @@ export function decideFirstQuests(input: { hosted: boolean; freshInstall: boolea
 /** From the start: Help > Replay first quests, ?quests=1. Nothing else in the world is touched. */
 export function replayFirstQuests(): void {
   load()
-  stored = { v: 1, active: true, done: [], skipped: [], closed: false, decided: true, replay: true }
+  stored = { v: 1, active: true, done: [], skipped: [], closed: false, decided: true, replay: true, home: here }
   progress = undefined
   emit()
 }
@@ -214,6 +226,18 @@ export function setQuestRuntime(value: QuestRuntime): void {
   emit()
 }
 
+/**
+ * The world the player stands in (the layer, on each world change). The chain's home is the first world it is seen in
+ * (the 0.7.4 pre-gate: a fresh page opens in the world last visited, and the box said 'Walk to the light' in the Studio).
+ */
+export function setQuestWorld(world: { id: string; name: string } | null): void {
+  load()
+  if (here?.id === world?.id && here?.name === world?.name) return
+  here = world
+  if (world && stored.active && !stored.closed && !stored.home) stored = { ...stored, home: world }
+  emit()
+}
+
 /** Wizard: where the light stands (quest 1 is done within `radius` of it). */
 export function setQuestLight(value: { position: [number, number, number]; radius: number } | null): void { light = value }
 export function getQuestLight(): { position: [number, number, number]; radius: number } | null { return light }
@@ -236,6 +260,7 @@ export function resetFirstQuestsForTests(): void {
   runtime = undefined
   light = null
   hostedPage = false
+  here = null
   loaded = true
   try { storage()?.removeItem(STORAGE_KEY) } catch {}
   snapshot = derive()

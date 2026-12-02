@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readScribeKey } from './telegram.js';
 import { registerAttachment } from './files.js';
-import { earsPaths } from './ears.js';
+import { GPU_MODELS, MESSAGE_MODELS, earsCudaDirs, earsPaths, gpuAddonState, pickModel } from './ears.js';
 import { setting } from './settings.js';
 
 const SCRIBE_API = 'https://api.elevenlabs.io/v1/speech-to-text';
@@ -63,12 +63,16 @@ const lower = (child) => { try { os.setPriority(child.pid, os.constants.priority
  * (ears.py, the one voice typing uses, but not the live one: dictation goes on undisturbed) hears it, the settled lines
  * are the text. One thread, below normal priority. Resolves { text, audioS, seconds }.
  */
-export function localTranscribe(file, { timeoutMs = 3_600_000 } = {}) {
+export function localTranscribe(file, { timeoutMs = 3_600_000, model: asked } = {}) {
   return new Promise((resolve, reject) => {
-    const { python, models, model } = earsPaths();
+    const { python, models } = earsPaths();
     if (!python) { reject(new Error('Local transcription needs the voice helper: press the microphone on a text field once to install it.')); return; }
+    // The page's pick for voice messages (Settings > Sound: Moonshine, Parakeet v3, or Whisper Turbo on the graphics
+    // card; the owner, 1 Dec), else the machine's default. A GPU model needs its add-on first.
+    const model = pickModel(asked, MESSAGE_MODELS);
+    if (GPU_MODELS.includes(model) && gpuAddonState().state !== 'ready') { reject(new Error('Whisper Turbo needs its graphics-card add-on: Settings > Sound > Voice messages installs it (once).')); return; }
     const t0 = Date.now();
-    const ears = spawn(python, [EARS_PY, '--model', model, '--models-dir', models, '--threads', '1'], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MOONSHINE_ORT_SINGLE_THREAD: '1' } });
+    const ears = spawn(python, [EARS_PY, '--model', model, '--models-dir', models, '--threads', '1'], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MOONSHINE_ORT_SINGLE_THREAD: '1', EARS_CUDA_DIRS: earsCudaDirs().join(path.delimiter) } });
     lower(ears);
     let finished = false;
     const finish = (err, value) => {
@@ -133,7 +137,7 @@ function note(file, data) {
  * Keep a recorded voice message (playable at GET /file/<id>) and transcribe it, in the cloud or (local: true) on this
  * computer. Returns { fileId, mime, transcript, local }.
  */
-export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local = false, agent = null, durationMs = null }) {
+export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local = false, localModel = null, agent = null, durationMs = null }) {
   const key = local ? null : readScribeKey();
   if (!local && !key) throw new Error('Voice messages need an ElevenLabs key (ELEVENLABS_API_KEY), or set voice messages to local (Settings > Sound).');
   const audio = Buffer.from(String(audioBase64 || ''), 'base64');
@@ -146,7 +150,7 @@ export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local
   if (local) {
     // Measured 27 Nov on three of his 23-29 minute messages: 0.34-0.48 of the recording's length on one thread (a busy
     // PC), so an hour, or one and a half times the recording when it is longer.
-    transcript = (await localTranscribe(file, { timeoutMs: Math.max(3_600_000, (Number(durationMs) || 0) * 1.5) })).text;
+    transcript = (await localTranscribe(file, { timeoutMs: Math.max(3_600_000, (Number(durationMs) || 0) * 1.5), model: localModel })).text;
   } else {
     // Two minutes, plus time for long recordings (about 30 s more per MB, ~4 minutes of speech).
     const timeoutMs = 120_000 + Math.ceil(audio.length / (1024 * 1024)) * 30_000;

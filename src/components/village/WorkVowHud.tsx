@@ -210,7 +210,7 @@ export function WorkVowHud() {
   // What is open decides where the seconds go: an agent, a mission card, or just the Oasis.
   const agentFocus = useOasisStore(s => {
     const agent = s.agentEngine.focusedAgentId ? s.agentEngine.agents[s.agentEngine.focusedAgentId] : null
-    return agent ? `${agent.sessionId || agent.id}\u0001${agent.name || agent.id}` : ''
+    return agent ? `${agent.identity || agent.sessionId || agent.id}\u0001${agent.name || agent.id}` : ''
   })
   const missionFocus = useSyncExternalStore(subscribeMissions, () => getMissionState().reader?.file || null, () => null)
   useEffect(() => {

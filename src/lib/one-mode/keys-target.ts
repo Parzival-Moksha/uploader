@@ -42,8 +42,8 @@ export function keysFor(thing: Thing): KeyAction[] {
       { controls: ['talk'], word: 'talk' },
     ]
     case 'video': return [
-      { controls: ['use'], word: (thing.state ?? 'playing') === 'playing' ? 'pause' : 'play' },
-      ...(thing.arrows ? [{ controls: ['video-back', 'video-forward'] as ControlId[], word: '10 s' }] : []),
+      { controls: ['video-play'], word: (thing.state ?? 'playing') === 'playing' ? 'pause' : 'play' },
+      { controls: ['video-back', 'video-forward'] as ControlId[], word: '5 s' },
     ]
     case 'functional': return [{ controls: ['use'], word: 'use' }]
     case 'window': return [{ controls: ['use'], word: 'open' }]

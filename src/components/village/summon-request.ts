@@ -6,7 +6,7 @@
 import { openVillagePicker } from './village-actions'
 
 /** The agent kinds the summon menu shows. Codex and phone call have no engine runtime yet (shown greyed). */
-export type SummonKind = 'claude' | 'hermes' | 'codex' | 'phone'
+export type SummonKind = 'claude' | 'hermes' | 'codex' | 'grok' | 'phone'
 
 export interface SummonRequest {
   kind: SummonKind | null

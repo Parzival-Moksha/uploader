@@ -45,12 +45,23 @@ export interface HomesFile {
   villageWorld: string | null
   /** Agents the owner called into a world ("Call here"), by agent key, until sent home. */
   calls: Record<string, string>
+  /**
+   * Where a world's village ring stands (its spawn-like origin: the plaza is in front of it), when not at the world's
+   * spawn. Anorak, 1 Dec: in the Studio the ring stood on the stage, among the stations, and villagers took his E and F
+   * there; its ring moved off stage. Absent: the spawn, as before.
+   */
+  rings?: Record<string, { x: number; z: number; yaw: number }>
+  /**
+   * Agents that do not follow him in a world (agent keys by world): there they stay at their home, wherever else they
+   * follow. Anorak, 1 Dec: "you following me around is no bueno" in the Studio, where Tyler walks with him instead.
+   */
+  stays?: Record<string, string[]>
 }
 
 /** The ground an agent may build on around its home, and how much. Told to the agent in its card. */
 export const HOME = { buildRadius: 8, objects: 40, lights: 2, requestTtlMs: 60 * 60_000, maxRequests: 50, maxDone: 30 } as const
 
-export const EMPTY_HOMES: HomesFile = { v: 1, version: 0, homes: {}, requests: [], done: [], villageWorld: null, calls: {} }
+export const EMPTY_HOMES: HomesFile = { v: 1, version: 0, homes: {}, requests: [], done: [], villageWorld: null, calls: {}, rings: {}, stays: {} }
 
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
 const LIMIT = 5000
@@ -92,7 +103,17 @@ export function parseHomesFile(raw: unknown, now = Date.now()): HomesFile {
   const done = (Array.isArray(f.done) ? f.done : []).filter(d => d && isHomeKey(d.id) && finite(d.at)).slice(-HOME.maxDone)
   const calls: Record<string, string> = {}
   for (const [key, world] of Object.entries(f.calls || {})) if (isHomeKey(key) && isHomeKey(world)) calls[key] = world
-  return { v: 1, version: finite(f.version) ? f.version : 0, homes, requests, done, villageWorld: isHomeKey(f.villageWorld) ? f.villageWorld : null, calls }
+  const rings: Record<string, { x: number; z: number; yaw: number }> = {}
+  for (const [world, ring] of Object.entries(f.rings || {})) {
+    const clean = isHomeKey(world) ? cleanHome(ring) : null
+    if (clean) rings[world] = { x: clean.x, z: clean.z, yaw: clean.yaw }
+  }
+  const stays: Record<string, string[]> = {}
+  for (const [world, keys] of Object.entries(f.stays || {})) {
+    const clean = isHomeKey(world) && Array.isArray(keys) ? [...new Set(keys.filter(isHomeKey))].slice(0, 200) : []
+    if (clean.length) stays[world] = clean
+  }
+  return { v: 1, version: finite(f.version) ? f.version : 0, homes, requests, done, villageWorld: isHomeKey(f.villageWorld) ? f.villageWorld : null, calls, rings, stays }
 }
 
 export function homeOf(file: HomesFile | null, world: string | null | undefined, key: string | null | undefined): VillageHome | null {
@@ -126,6 +147,29 @@ export function withAnswer(file: HomesFile, id: string, outcome: { ok: boolean; 
 /** The village's world (null: none chosen). */
 export function withVillageWorld(file: HomesFile, world: string | null): HomesFile {
   return { ...file, version: file.version + 1, villageWorld: world }
+}
+
+/** A world's village ring moved (null: back to the world's spawn). */
+export function withRing(file: HomesFile, world: string, ring: { x: number; z: number; yaw: number } | null): HomesFile {
+  const rings = { ...(file.rings || {}) }
+  if (ring) rings[world] = ring
+  else delete rings[world]
+  return { ...file, version: file.version + 1, rings }
+}
+
+/** In this world the agent stays at its home instead of following him (false: it follows here as elsewhere). */
+export function withStay(file: HomesFile, world: string, key: string, stays: boolean): HomesFile {
+  const all = { ...(file.stays || {}) }
+  const list = (all[world] || []).filter(k => k !== key)
+  if (stays) list.push(key)
+  if (list.length) all[world] = list
+  else delete all[world]
+  return { ...file, version: file.version + 1, stays: all }
+}
+
+/** Does this agent stay put (not follow him) in this world? */
+export function staysIn(file: HomesFile | null, world: string | null | undefined, key: string | null | undefined): boolean {
+  return Boolean(file && world && key && file.stays?.[world]?.includes(key))
 }
 
 /** An agent called into a world (null: sent home). */

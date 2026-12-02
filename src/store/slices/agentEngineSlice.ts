@@ -27,7 +27,8 @@ import type {
   EngineTurnUsage,
   KnownEngineEvent,
 } from '../../lib/agent-engine-types'
-import { ENGINE_RUNTIMES } from '../../lib/agent-engine-types'
+import { ENGINE_RUNTIMES, isAcpRuntime } from '../../lib/agent-engine-types'
+import { isOasisNoteOnly } from '../../lib/village/oasis-notes'
 import { mergeRunningSubagents } from '../../lib/village/running-subagents'
 
 export const AGENT_LOG_LIMIT = 300
@@ -186,6 +187,8 @@ export interface EngineAgentState {
   title: string | null
   cwd: string | null
   sessionId: string | null
+  /** Who it is across threads (engine newThread): the session it was first known by; else its session. */
+  identity: string | null
   sessionPath: string | null
   model: string | null
   resolvedModel: string | null
@@ -379,6 +382,7 @@ export function createAgentState(
     title: null,
     cwd: null,
     sessionId: null,
+    identity: null,
     sessionPath: null,
     model: null,
     resolvedModel: null,
@@ -456,6 +460,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     title: snap.title ?? agent.title,
     cwd: snap.cwd ?? agent.cwd,
     sessionId: snap.sessionId ?? agent.sessionId,
+    identity: snap.identity ?? agent.identity,
     sessionPath: snap.sessionPath ?? agent.sessionPath,
     model: snap.model !== undefined ? snap.model : agent.model,
     // Events (init each turn, model on a switch) are fresher than the snapshot's last-turn model.
@@ -645,7 +650,7 @@ interface FoldContext {
 const FOLDED_KINDS = new Set<string>([
   'init', 'meta', 'status', 'user.sent', 'user.consumed', 'user', 'text.delta', 'text', 'tool.start', 'tool.end',
   'todo', 'subagent.start', 'subagent.progress', 'subagent.end', 'permission.request', 'permission.resolved',
-  'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort',
+  'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort', 'thread',
 ])
 
 /** Fold one engine event into one agent. Pure; returns the same object for kinds it ignores. */
@@ -742,6 +747,10 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
 
     case 'user': {
       if (e.uuid && hasLog(a, `u:${e.uuid}`)) return a // our own message, echoed back
+      // An ACP agent's replay gives each engine note as a user message of its own, right after the message it rode
+      // with: not shown (oasis-notes.ts). Only on replay, only straight after a user message (a message sent on its
+      // own follows the agent's reply), so the shape alone never hides anything (Merge Goat on 800487e6).
+      if (e.replay && isAcpRuntime(a.runtime) && a.log[a.log.length - 1]?.type === 'user' && isOasisNoteOnly(e.text)) return a
       if (e.uuid) key = `u:${e.uuid}`
       else [key, a] = nextKey(a, 'u')
       return pushLog(a, { type: 'user', key, ts, text: e.text || '', state: 'seen', history, ...(e.scheduled ? { scheduled: e.scheduled } : {}), ...(typeof e.origin === 'string' ? { origin: e.origin } : {}) })
@@ -959,6 +968,14 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         text: `${e.retrying ? 'Retrying: ' : ''}${e.message || 'error'}`,
         history,
       })
+    }
+
+    case 'thread': {
+      // The same villager on a fresh thread (engine newThread): the old thread's lines go, its name, body and hours stay.
+      a = { ...a, log: [], todos: [], todoSource: null, subagents: [], context: null, lastTurn: null, live: null, historyFrom: null, historyStart: false }
+      ;[key, a] = nextKey(a, 'q')
+      const why = typeof (e as { why?: unknown }).why === 'string' ? `: ${(e as { why: string }).why}` : ''
+      return pushLog(a, { type: 'notice', key, ts, level: 'info', text: `A new thread${why}` })
     }
 
     case 'exit': {

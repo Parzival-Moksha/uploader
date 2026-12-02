@@ -27,6 +27,14 @@ interface Guard {
 
 let guard: Guard = { key: '', roots: [], cells: new Map() }
 
+// Bumped when a crafted scene has finished growing in, or is gone (CraftedSceneRenderer). Answers asked while a scene
+// was half there are thrown away: the owner was boxed in on 1 Dec while Wizard re-made the Studio's 20 scenes under
+// him (its floor among them); the cells around him had been asked while the new floor was still scaling up from 0.
+let settled = 0
+export function craftedGeometrySettled(): void {
+  settled += 1
+}
+
 function visibleMesh(object: THREE.Object3D): boolean {
   for (let node: THREE.Object3D | null = object; node; node = node.parent) if (!node.visible) return false
   const mesh = object as THREE.Mesh
@@ -35,7 +43,8 @@ function visibleMesh(object: THREE.Object3D): boolean {
 }
 
 /** Is there ground under (x, z) at feet height? null: this world can't tell (nothing crafted found yet). */
-export function groundUnder(scene: THREE.Object3D, key: string, x: number, z: number, feetY: number): boolean | null {
+export function groundUnder(scene: THREE.Object3D, worldKey: string, x: number, z: number, feetY: number): boolean | null {
+  const key = `${worldKey}#${settled}`
   if (guard.key !== key) {
     const roots: THREE.Object3D[] = []
     scene.traverse(object => { if (object.userData?.oasisCraftedScene) roots.push(object) })
@@ -98,7 +107,8 @@ interface Floors { key: string; roots: THREE.Object3D[]; cells: Map<string, numb
 let floors: Floors = { key: '', roots: [], cells: new Map() }
 
 /** The ground height under (x, z) for feet at feetY: a crafted floor within a step, or null (use the terrain). */
-export function groundHeightAt(scene: THREE.Object3D, key: string, x: number, z: number, feetY: number): number | null {
+export function groundHeightAt(scene: THREE.Object3D, worldKey: string, x: number, z: number, feetY: number): number | null {
+  const key = `${worldKey}#${settled}`
   if (floors.key !== key) {
     const roots: THREE.Object3D[] = []
     scene.traverse(object => { if (object.userData?.oasisCraftedScene) roots.push(object) })
@@ -130,7 +140,12 @@ export function guardStep(
   const here = under(fromX, fromZ)
   if (here !== true) return { x: toX, z: toZ, blocked: false }
   if (under(toX, toZ) !== false) return { x: toX, z: toZ, blocked: false }
-  if (under(toX, fromZ) === true) return { x: toX, z: fromZ, blocked: true }
-  if (under(fromX, toZ) === true) return { x: fromX, z: toZ, blocked: true }
+  // Sliding along the edge: only a part of the step that moves (a straight step's other part is standing still).
+  if (toX !== fromX && under(toX, fromZ) === true) return { x: toX, z: fromZ, blocked: true }
+  if (toZ !== fromZ && under(fromX, toZ) === true) return { x: fromX, z: toZ, blocked: true }
+  // Boxed in (no ground a cell away in any direction): a stale answer, or a world changed under him; never a trap.
+  // At a real edge there is always ground behind, so the edge still holds.
+  const around: Array<[number, number]> = [[fromX + CELL, fromZ], [fromX - CELL, fromZ], [fromX, fromZ + CELL], [fromX, fromZ - CELL]]
+  if (!around.some(([x, z]) => under(x, z) === true)) return { x: toX, z: toZ, blocked: false }
   return { x: fromX, z: fromZ, blocked: true }
 }

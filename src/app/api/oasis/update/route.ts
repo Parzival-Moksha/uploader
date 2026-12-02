@@ -25,7 +25,8 @@ const SCRIPT = path.join(ROOT, 'scripts', 'oasis-village-build.mjs')
 
 function script(args: string[]): Promise<{ code: number; out: string; err: string }> {
   return new Promise(resolve => {
-    execFile(process.execPath, [SCRIPT, ...args], { cwd: ROOT, timeout: 20_000, windowsHide: true }, (error, stdout, stderr) => {
+    // His Upgrade button: the build script lets this through (whoMayBuild: OASIS_BUILD_BY=owner-page).
+    execFile(process.execPath, [SCRIPT, ...args], { cwd: ROOT, timeout: 20_000, windowsHide: true, env: { ...process.env, OASIS_BUILD_BY: 'owner-page' } }, (error, stdout, stderr) => {
       resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, out: String(stdout), err: String(stderr) })
     })
   })

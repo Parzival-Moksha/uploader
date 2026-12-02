@@ -5,6 +5,7 @@
 // so the frontend can parse partial JSON and render objects incrementally.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { craftReasoningFields } from '@/lib/craft-reasoning'
 import { NextRequest } from 'next/server'
 import { CRAFT_SYSTEM_PROMPT } from '../../../../lib/craft-prompt'
 import { claudeCodeCraftModel, normalizeCraftModelId } from '../../../../lib/craft-models'
@@ -53,6 +54,8 @@ export async function POST(request: NextRequest) {
         temperature: 0.7,
         stream: true,
         response_format: { type: 'json_object' },
+        // Hosted: no thinking before building (the first piece in ~2 s, not 30-100 s; lib/craft-reasoning.ts).
+        ...craftReasoningFields(),
       }),
     })
 
@@ -113,6 +116,9 @@ export async function POST(request: NextRequest) {
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-cache',
         'X-Content-Type-Options': 'nosniff',
+        // The deployed Oasis sits behind nginx, which held the whole craft until its end (1 Dec: 29 pieces in one
+        // 6 KB chunk after 45 s); 'no' lets each piece through as it is made.
+        'X-Accel-Buffering': 'no',
       },
     })
 

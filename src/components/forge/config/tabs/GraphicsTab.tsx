@@ -14,6 +14,7 @@ import { useFlopCaps } from '@/lib/use-flop-caps'
 import { restNow } from '@/lib/away-mode'
 import type { ViewDistance } from '@/lib/forge/camera-range'
 import { KitButton, KitSelectField, KitToggle } from '@/components/ui-kit'
+import type { FrameCap } from '@/lib/frame-cap'
 
 function Choice<T extends string | number>({ label, hint, value, options, name, onChange }: {
   label: string
@@ -250,6 +251,16 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
           </div>
           <KitButton onClick={() => restNow()} title="Stops drawing until you move (F8 does the same)">Rest now (F8)</KitButton>
         </div>
+        <KitSelectField
+          label="Frame cap"
+          hint="The most frames drawn a second. Above 60 the world looks a little smoother on a fast screen, but the processor and graphics card work harder and a laptop runs hot. While the window is not in front it draws 30 a second. VR is never capped."
+          value={String(graphics.frameCap)}
+          options={[
+            { value: '30', label: '30 a second' }, { value: '60', label: '60 a second (default)' }, { value: '90', label: '90 a second' },
+            { value: '120', label: '120 a second' }, { value: '144', label: '144 a second' }, { value: '0', label: 'No cap (as fast as the screen)' },
+          ]}
+          onChange={event => setGraphicsPref('frameCap', Number(event.target.value) as FrameCap)}
+        />
         <Choice
           label="Ground sharpness"
           name="groundSharpness"

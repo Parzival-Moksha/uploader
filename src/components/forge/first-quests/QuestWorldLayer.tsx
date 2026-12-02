@@ -13,9 +13,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
+import { Billboard, Text } from '@react-three/drei'
+import { controlCode, keyShort } from '@/lib/controls/keybindings'
 import { getFirstQuests, setQuestLight, subscribeFirstQuests, type FirstQuests, type QuestId } from '@/lib/first-quests/state'
 import { firstMinuteEnabled, getFirstMinuteState, resetFirstMinute, startFirstMinute } from '@/lib/first-minute'
 import { firstQuestPlaces } from '@/lib/first-quests/world-places'
+import { useOasisStore } from '@/store/oasisStore'
 
 function useFirstQuests(): FirstQuests {
   const [state, setState] = useState(() => getFirstQuests())
@@ -38,27 +41,31 @@ export function QuestWorldLayer() {
   const dummy = questStage(state, 'cast-dummy')
   const summon = questStage(state, 'summon-agent')
   const placedDummy = useRef(false)
+  // Only in the chain's home world (Battlemage's 3a5427e5): a page that opens in the Studio, say, shows and points at
+  // nothing; the quests wait there. No home yet means the chain is just starting here.
+  const activeWorldId = useOasisStore(s => s.activeWorldId)
+  const atHome = !state.home || state.home.id === activeWorldId
 
   // The chain knows where the light is while quest 1 is open.
   useEffect(() => {
-    setQuestLight(ring === 'gone' ? null : { position: places.ring, radius: places.ringRadius })
-  }, [ring, places])
+    setQuestLight(ring === 'gone' || !atHome ? null : { position: places.ring, radius: places.ringRadius })
+  }, [ring, places, atHome])
 
   // The dummy stands from landing while quest 2 is open (Battlemage: both at once is fine), and leaves with the chain.
   useEffect(() => {
-    if (state.active && dummy !== 'gone' && !getFirstMinuteState().dummy) {
+    if (state.active && atHome && dummy !== 'gone' && !getFirstMinuteState().dummy) {
       startFirstMinute(places.dummyFrom, places.forward)
       placedDummy.current = true
     }
-    if (!state.active && placedDummy.current) {
+    if ((!state.active || !atHome) && placedDummy.current) {
       placedDummy.current = false
       if (!firstMinuteEnabled()) resetFirstMinute()
     }
-  }, [state.active, dummy, places])
+  }, [state.active, dummy, places, atHome])
 
   useEffect(() => () => { setQuestLight(null) }, [])
 
-  if (!state.active) return null
+  if (!state.active || !atHome) return null
   return (
     <>
       {ring !== 'gone' && <LightRing position={places.ring} radius={places.ringRadius} bright={ring === 'current'} />}
@@ -123,6 +130,19 @@ function SummonCircle({ position, radius, bright }: { position: [number, number,
           </mesh>
         ))}
       </group>
+      {/* While summoning is the quest: the key that opens the summon menu here (Battlemage's 0689b93b), like the plaza's. */}
+      {bright && (
+        <Billboard position={[0, 2.1, 0]}>
+          <mesh position={[0, 0, -0.01]}>
+            <planeGeometry args={[0.5, 0.42]} />
+            <meshBasicMaterial color="#0b1220" transparent opacity={0.85} toneMapped={false} />
+          </mesh>
+          <Text fontSize={0.28} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#05050a">
+            {keyShort(controlCode('use'))}
+            <meshBasicMaterial color="#e0f2fe" toneMapped={false} />
+          </Text>
+        </Billboard>
+      )}
     </group>
   )
 }

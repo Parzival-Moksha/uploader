@@ -4,13 +4,17 @@
 
 import { useEffect, useState } from 'react'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
-import type { EngineHermesProfileState, EngineRuntimeReport } from '../../lib/agent-engine-types'
+import type { EngineHermesProfileState, EngineRuntimeReport, EngineRuntimeState } from '../../lib/agent-engine-types'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 
-export type SummonRuntime = 'claude' | 'codex' | 'hermes'
+export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok'
 
 /** A Codex villager's own look (CC0, its VRM says so), so it reads apart from a Claude one at a glance. */
 export const CODEX_BODY = '/avatars/gallery/CosmicBot.vrm'
+/** A Grok villager's own look (EYE Cleric, CC0: black and gold), for the same reason. */
+export const GROK_BODY = '/avatars/gallery/EYECleric.vrm'
+/** Grok Build signs in with the person's own Grok account (xAI); this is the line to type. */
+export const GROK_LOGIN = 'grok login'
 
 export interface KindState {
   /** null while nobody has answered yet. */
@@ -33,6 +37,7 @@ const LINES: Record<SummonRuntime, string> = {
   claude: 'Codes in a folder, on your Claude plan',
   codex: 'Codes in a folder, on your ChatGPT plan',
   hermes: 'Its own model, soul and memory',
+  grok: 'Codes in a folder, on your Grok plan',
 }
 /**
  * An engine without `runtimes` is older than 155648f0: it also lacks the fixed world gate (e1b91dab) and Codex's
@@ -44,6 +49,12 @@ export const OLD_ENGINE_CODEX: Pick<KindState, 'line' | 'missing'> = {
 }
 const CODEX_SETUP_HINT = 'The first Codex summon sets Codex up for the Oasis once (a 540 MB download, a few minutes); it shows as starting until then.'
 
+/** A runtime's models for the form: Codex's { current, list } or Grok's plain list ([{ id, default }]). */
+function modelOptions(models: EngineRuntimeState['models']): Array<{ value: string; displayName?: string }> {
+  const list = Array.isArray(models) ? models : models?.list || []
+  return list.map(model => ({ value: model.id, displayName: model.name }))
+}
+
 const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES[kind], missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] })
 
 /**
@@ -52,8 +63,8 @@ const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES
  * says "checking" (a new engine's first read takes a few seconds). Pure: tested.
  */
 export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused = true): Record<SummonRuntime, KindState> {
-  const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes') }
-  if (engine && (engine.claude || engine.codex || engine.hermes)) {
+  const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok') }
+  if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok)) {
     const c = engine.claude
     if (c) out.claude = c.found ? { ...out.claude, ready: true } : { ...out.claude, ready: false, line: 'Not installed', missing: c.install || 'Install Claude Code, then run `claude` once to sign in.' }
     const x = engine.codex
@@ -64,12 +75,20 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
           ready: true,
           hint: x.adapter && !x.adapter.found ? (x.adapter.installing || x.adapter.error ? codexSetupLine(x.adapter) : x.setup || CODEX_SETUP_HINT) : '',
           line: x.adapter?.installing ? codexSetupLine(x.adapter, true) : LINES.codex,
-          models: (x.models?.list || []).map(model => ({ value: model.id, displayName: model.name })),
+          models: modelOptions(x.models),
           modes: (x.modes || []).map(mode => [mode.id, mode.name || mode.id] as [string, string]),
           defaultMode: x.modes?.find(mode => mode.default)?.id || '',
         }
       }
       else out.codex = { ...out.codex, ready: false, line: x.found ? 'Sign in first' : 'Not installed', missing: (x.found ? x.login : x.install) || x.install || 'Install Codex (`npm install -g @openai/codex`), then run `codex login` once.' }
+    }
+    // Grok Build (xAI's CLI, ACP 'grok agent stdio'): live once found and signed in; an engine that does not say whether it
+    // is signed in yet: live, with the sign-in line as a hint (the summon would answer with Grok's own sign-in error).
+    const k = engine.grok
+    if (k) {
+      if (!k.found) out.grok = { ...out.grok, ready: false, line: 'Not installed', missing: k.install || "Install Grok Build, xAI's command-line agent, then run `grok login` once." }
+      else if (k.loggedIn === false) out.grok = { ...out.grok, ready: false, line: 'Sign in first', missing: `Sign in to Grok once: run \`${k.login || GROK_LOGIN}\` in a terminal (it needs a Grok plan that includes Grok Build).` }
+      else out.grok = { ...out.grok, ready: true, hint: k.loggedIn == null ? `If it says it is not signed in: run \`${GROK_LOGIN}\` in a terminal once.` : '', models: modelOptions(k.models), modes: (k.modes || []).map(mode => [mode.id, mode.name || mode.id] as [string, string]), defaultMode: k.modes?.find(mode => mode.default)?.id || '' }
     }
     const h = engine.hermes
     if (h) out.hermes = h.found ? { ...out.hermes, ready: true, profiles: h.profiles || [] } : { ...out.hermes, ready: false, line: 'Not installed', missing: h.install || 'Install Hermes Agent, then run `hermes setup` once.' }
@@ -85,6 +104,7 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
       ? { ...out.codex, ready: false, ...OLD_ENGINE_CODEX }
       : { ...out.codex, ready: false, line: /sign in/i.test(x.missing) ? 'Sign in first' : 'Not installed', missing: x.missing }
     out.hermes = page.hermes.ready ? { ...out.hermes, ready: true } : { ...out.hermes, ready: false, line: 'Not installed', missing: page.hermes.missing }
+    if (engineRefused) out.grok = { ...out.grok, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Grok').replace('Codex support', 'Grok support') }
   }
   return out
 }

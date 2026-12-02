@@ -24,6 +24,7 @@ import {
 import { clearComposerPictures, getComposerPictures } from './ComposerPictures'
 import { discardUnsent, formatClip, listenRecording, listeningTo, resendRecording, stopRecording, subscribeVoiceMessages, voiceMessageList, voiceMessagesVersion } from './VoiceMessage'
 import { showNotice } from '../forge/GlobalNotice'
+import { withStudioTurns } from '../../lib/studio/studio-notes'
 
 const TITLE_FONT = '"Arial Black", Impact, "Segoe UI Black", "Trebuchet MS", system-ui, "Apple Color Emoji", "Oasis Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif'
 
@@ -36,9 +37,12 @@ export async function sendDraftFromWidget(agentId: string, name: string): Promis
     showNotice(`Nothing to send to ${name} yet.`, 'info')
     return
   }
+  // The Studio stations he turned since his last message ride along when this is the Studio's villager (Tyler).
+  const turns = withStudioTurns(name, text)
   try {
-    await getAgentEngineClient().send(agentId, text, undefined, pictures.length ? pictures.map(p => ({ data: p.data, mediaType: p.mediaType, name: p.name })) : undefined)
+    await getAgentEngineClient().send(agentId, turns.text, undefined, pictures.length ? pictures.map(p => ({ data: p.data, mediaType: p.mediaType, name: p.name })) : undefined)
     take.sent()
+    turns.sent()
     if (pictures.length) clearComposerPictures(agentId)
     showNotice(`Sent to ${name}.`, 'info')
   } catch (error) {

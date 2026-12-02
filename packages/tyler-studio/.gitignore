@@ -1,0 +1,6 @@
+.venv/
+.cache/
+work/
+results/
+config.json
+.setup-done

@@ -17,6 +17,12 @@ import {
   type SpatialWebValue,
 } from '@/lib/spatial-web'
 import { SettingsContext } from '@/components/scene-lib'
+import { SpatialDial3D } from './SpatialDial3D'
+import { SpatialStation3D } from './SpatialStation3D'
+import { SpatialDrum3D } from './SpatialDrum3D'
+import { SpatialStudioButton3D, isStudioButton } from './SpatialStudioButton3D'
+import { SpatialStudioOutput3D, isStudioOutput } from './SpatialStudioOutput3D'
+import { controlCode, keyShort } from '@/lib/controls/keybindings'
 
 const TEXT3D_FONT = '/fonts/helvetiker_regular.typeface.json'
 
@@ -760,6 +766,25 @@ export function SpatialWebObject3D({
     )
   }
 
+  // A select drawn as a dial (the Studio's captions / pacing / music): E or a click turns it to the next option.
+  // A Studio station's off / on / auto control (Studio v2): a lamp; F (the focus key) or a click turns it.
+  // The Studio's MAKE VIDEO and Pick a clip: domed push buttons on Architect's pedestals (1 Dec 14:07).
+  if (isStudioButton(object)) {
+    return <SpatialStudioButton3D object={object} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} interactionHint={interactionHint} keyLabel={keyShort(controlCode('focus'))} />
+  }
+  // The Studio's output panels (its big screen, Tyler's Upload text) in Architect's plate system.
+  if (isStudioOutput(object)) {
+    return <SpatialStudioOutput3D object={object} accent={accent} />
+  }
+  if (object.type === 'select' && visualStyle === 'station') {
+    // The owner, 1 Dec 12:42: the station's selector is a drum (Debugger); Wizard's console stays for any other use.
+    return <SpatialDrum3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} interactionHint={interactionHint} keyLabel={keyShort(controlCode('focus'))} />
+  }
+
+  if (object.type === 'select' && visualStyle === 'dial') {
+    return <SpatialDial3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} />
+  }
+
   if (isPortalButton) {
     const buttonColor = isSubmittedButton ? '#64748b' : busy ? '#fecdd3' : object.type === 'toggle'
       ? object.value === true ? accent : '#94a3b8'
@@ -1001,7 +1026,8 @@ export function SpatialWebObject3D({
             <meshStandardMaterial color="#020617" emissive={accent} emissiveIntensity={0.35} roughness={0.45} metalness={0.2} />
           </mesh>
           <EmbossedText position={[0, height / 2 + 0.62 + labelLines.length * 0.12, depth * 1.08]} fontSize={0.12} maxChars={2} color="#ffffff">
-            E
+            {/* The Studio's objects are pressed with the focus key (F; E is down while flying: the owner, 1 Dec). */}
+            {object.id.startsWith('studio-') ? keyShort(controlCode('focus')) : 'E'}
           </EmbossedText>
         </>
       )}

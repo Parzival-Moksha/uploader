@@ -641,6 +641,9 @@ export class TelegramLine {
     if (m.voice || m.audio || m.video_note) return this.onVoice(m, late, u.update_id, ctx);
     const text = m.text ?? m.caption;
     if (!text) { this.say('I can take text and voice notes for now.'); return; }
+    // 'YES <code>' confirms a widening the engine asked him about (confirm.js): only typed by him in his own chat.
+    // Only the chat the engine started with (Merge Goat: an agent that edits the Telegram config must not redirect a YES).
+    if (ctx.verified && !ctx.forwarded && this.confirm && String(m.chat?.id) === this.pinnedChatId && this.confirm(text)) return;
     return this.handleText(text, { late, updateId: u.update_id, ...ctx });
   }
 
@@ -1207,7 +1210,7 @@ export class TelegramLine {
  * The engine's Telegram line, or null when it should stay off: test engines (any port but 4530) unless OASIS_TELEGRAM=1,
  * OASIS_TELEGRAM=0, or no usable bot config. Paths and the API base can be overridden for tests.
  */
-export function startTelegram({ port, root, log, listAgents, send, interrupt, respond, pages, journal = null }) {
+export function startTelegram({ port, root, log, listAgents, send, interrupt, respond, confirm, pages, journal = null }) {
   const flag = process.env.OASIS_TELEGRAM;
   if (flag === '0' || (flag !== '1' && Number(port) !== 4530)) return null;
   const line = new TelegramLine({
@@ -1220,6 +1223,8 @@ export function startTelegram({ port, root, log, listAgents, send, interrupt, re
     presentMs: process.env.OASIS_TELEGRAM_PRESENT_MS != null ? Number(process.env.OASIS_TELEGRAM_PRESENT_MS) : undefined,
     listAgents, send, interrupt, respond, pages, log, journal,
   });
+  line.confirm = typeof confirm === 'function' ? confirm : null;
+  line.pinnedChatId = line.cfg.chatId;
   if (!line.cfg.ok) { line.log(`off: ${line.cfg.error || 'the bot config lacks enabled, botToken or chatId'}`); return null; }
   return line.start();
 }

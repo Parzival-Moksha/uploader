@@ -12,6 +12,7 @@ import { loadSeen, markSeen, planUnseenRestore, saveSeen } from '../../lib/villa
 import { applyVillageMissionCounts, refreshVillageMissions } from './village-missions-client'
 import { watchVillageHomeWorlds } from './village-worlds'
 import { startVillageCome } from './village-come'
+import { startVillageCheck } from './village-check'
 import { startQuestSignals } from '../../lib/village/quest-signals'
 import { VillageComingStrip } from './ComeWhenDone'
 import { setLocalVillageVoices, type VillageVoice } from '../../lib/village/village-voices'
@@ -53,7 +54,7 @@ export function VillageController() {
     const keyOf = (id: string) => engine.agents[id]?.sessionId || id
     if (engine.connection.status === 'open' && before.connection.status !== 'open') {
       const agents = engine.order.map(id => engine.agents[id]).filter(Boolean).filter(agent => agent.owned)
-        .map(agent => ({ id: agent.id, key: agent.sessionId || agent.id, status: agent.status, lastOutcomeAt: agent.lastOutcomeAt }))
+        .map(agent => ({ id: agent.id, key: agent.identity || agent.sessionId || agent.id, status: agent.status, lastOutcomeAt: agent.lastOutcomeAt }))
       const plan = planUnseenRestore(agents, loadSeen(), Date.now(), engine.focusedAgentId)
       saveSeen(plan.seen)
       if (plan.unseenIds.length) state.agentEngineDispatch({ type: 'unseen/restore', agentIds: plan.unseenIds, at: Date.now() })
@@ -173,6 +174,9 @@ export function VillageController() {
 
   // Come when done (village-come.ts): who he asked to come to him when done, and who is on the way.
   useEffect(() => startVillageCome(), [])
+
+  // At every engine start (and page load): is every villager drawn in this world, and if not, why (village-check.ts).
+  useEffect(() => startVillageCheck(), [])
 
   // First quests 4 to 7 (onboarding.md): the signals the chain listens for, and which runtime this machine has.
   useEffect(() => startQuestSignals(), [])

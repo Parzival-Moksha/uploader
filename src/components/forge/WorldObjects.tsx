@@ -15,6 +15,15 @@ import React, { Suspense, useRef, useState, useEffect, useLayoutEffect, useCallb
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
 import { Center, Text3D, TransformControls, useGLTF, Html } from '@react-three/drei'
 import * as THREE from 'three'
+import { VideoReviewControls } from './VideoReviewControls'
+import { markWorldObjectsCommitted } from '../../lib/forge/world-objects-ready'
+import { isVisitorUpload, useUploadGone } from '../../lib/media/upload-gone'
+
+/** A visitor's upload removed (its /u/<id> answers 404): nothing at all is drawn for it. */
+function UploadGate({ urls, children }: { urls: Array<string | null | undefined>; children: React.ReactNode }) {
+  return useUploadGone(urls) ? null : <>{children}</>
+}
+import { REVIEW_VIDEO_FRAME } from '../../lib/video-keys'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { useOasisStore, type ConjureVfxType, CONJURE_VFX_LIST } from '../../store/oasisStore'
 import { geometryVersion, groundHeightAt } from '../../lib/forge/ground-guard'
@@ -564,6 +573,7 @@ export { FourBarFrame, NeonFrame, HologramFrame, VoidFrame, SpaghettiFrame, Tria
 export const FRAME_STYLES = _FRAME_STYLES
 export type { FrameStyleDef } from './FrameComponents'
 import { PictureFrame } from './PictureFrame'
+import { StationFadedScene } from './StationFadedScene'
 
 /** localhost vs 127.0.0.1 is another origin: same-origin path for this server's media (local-media-url.ts). */
 function resolveWorldImageUrl(imageUrl: string): string {
@@ -773,14 +783,17 @@ function ObjectInteractionHint3D({ candidate, position }: {
   )
 }
 
-export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, frameThickness = 1, mediaOpacity = 1 }: {
+export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, frameThickness = 1, mediaOpacity = 1, review = false, title = '' }: {
   objectId?: string; videoUrl: string; scale: number; frameStyle?: string; frameThickness?: number; mediaOpacity?: number
+  /** Placed by an agent for him to review (the owner, 1 Dec): framed (gilded unless named), its title above, three buttons. */
+  review?: boolean; title?: string
 }) {
   const [texture, setTexture] = useState<THREE.VideoTexture | null>(null)
   const [materialVersion, setMaterialVersion] = useState(0)
   const textureRef = useRef<THREE.VideoTexture | null>(null)
   const [aspect, setAspect] = useState(16 / 9)
   const [progress, setProgress] = useState(0)
+  const [missing, setMissing] = useState(false)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const groupRef = useRef<THREE.Group>(null!)
 
@@ -827,6 +840,7 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
   audioStateRef.current = audioState
 
   useEffect(() => {
+    setMissing(false)
     const video = document.createElement('video')
     // An agent may have saved http://127.0.0.1:4516/... while this tab is http://localhost:4516: another
     // origin, refused without CORS (error 4, no picture). Load it same-origin; ask for CORS only when
@@ -899,6 +913,9 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
 
     video.addEventListener('error', (e) => {
       console.error('[VideoPlane] Load error:', videoUrl, (e.target as HTMLVideoElement)?.error)
+      // Say so on the plane (Architect, 1 Dec: a video whose file is not on this machine, as in a shared seed or for a
+      // guest, shows a small 'video missing' line, never a silent black screen).
+      if (!disposed) setMissing(true)
     })
 
     const onCanPlay = () => {
@@ -1091,7 +1108,10 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
       </mesh>
 
       {/* ░▒▓ FRAME — the same as a picture's (PictureFrame) ▓▒░ */}
-      <PictureFrame styleId={frameStyle} w={w} h={h} scale={scale} thickness={frameThickness} />
+      <PictureFrame styleId={frameStyle || (review ? REVIEW_VIDEO_FRAME : undefined)} w={w} h={h} scale={scale} thickness={frameThickness} />
+
+      {/* A review video's title above and its three buttons under the frame (VideoReviewControls) */}
+      {review && objectId && <VideoReviewControls objectId={objectId} title={title} width={w} height={h} state={audioState} />}
 
       {/* Playback progress bar — bottom of video */}
       <group position={[0, -h / 2 - barH * 2, 0.005]}>
@@ -1118,6 +1138,14 @@ export function VideoPlaneRenderer({ objectId, videoUrl, scale, frameStyle, fram
           <meshBasicMaterial transparent opacity={0} />
         </mesh>
       </group>
+
+      {missing && (
+        <Html zIndexRange={WORLD_Z_RANGE} position={[0, 0, 0.02]} center style={{ pointerEvents: 'none' }}>
+          <div className="whitespace-nowrap rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] text-orange-300">
+            {(title || 'video').slice(0, 32)} (video missing here)
+          </div>
+        </Html>
+      )}
 
       {/* Pause/stop overlay icon — visual only, play controlled from Joystick */}
       {audioState !== 'playing' && (
@@ -3198,6 +3226,7 @@ function ConjurePreviewEffect() {
 function CraftingInProgressVFX() {
   const craftingInProgress = useOasisStore(s => s.craftingInProgress)
   const craftingPrompt = useOasisStore(s => s.craftingPrompt)
+  const craftingPosition = useOasisStore(s => s.craftingPosition)
   const conjureVfxType = useOasisStore(s => s.conjureVfxType)
   const allConjuredAssets = useOasisStore(s => s.conjuredAssets)
   const [progress, setProgress] = useState(0)
@@ -3228,13 +3257,14 @@ function CraftingInProgressVFX() {
 
   if (!craftingInProgress) return null
 
-  // ░▒▓ SPAWN OFFSET — place crafting VFX next to any active conjurations, not stacked on top ▓▒░
+  // Where the craft is being made (the owner, 1 Dec: "the conjuration effect was 10 metres away in the middle of the
+  // world"). Only a craft started without a place falls back to the old spot beside the origin.
   const activeConjures = allConjuredAssets.filter(a => !['ready', 'failed'].includes(a.status)).length
   const craftX = activeConjures * 4 + (activeConjures > 0 ? 4 : 0)  // offset past all active conjurations
 
   return (
     <ConjureVFX
-      position={[craftX, 0, 0]}
+      position={craftingPosition ?? [craftX, 0, 0]}
       prompt={craftingPrompt || 'crafting...'}
       progress={progress}
       vfxType={resolvedVfxRef.current}
@@ -3384,7 +3414,7 @@ function LightHelperOrb({ light }: { light: WorldLight }) {
 /** The owner's world "Mindcraft" of 29 March: the only world the old 3D mission map (MindcraftWorld) shows in. */
 const OLD_MINDCRAFT_MAP_WORLD_ID = 'world-1774823035369-jjqw'
 
-export function WorldObjectsRenderer() {
+export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
   const allConjuredAssets = useOasisStore(s => s.conjuredAssets)
   const worldConjuredAssetIds = useOasisStore(s => s.worldConjuredAssetIds)
   const craftedScenes = useOasisStore(s => s.craftedScenes)
@@ -3416,6 +3446,11 @@ export function WorldObjectsRenderer() {
   // Not by name (Anorak, 27 Nov): a world that changes what it shows because of how it is spelt is a trap, and the
   // next world named "Mindcraft" (the new Mindcraft world among them) got the nine maturity bands.
   const isMindcraftWorld = useOasisStore(s => s.activeWorldId === OLD_MINDCRAFT_MAP_WORLD_ID)
+  // Committed for this world, its objects loaded (a first load commits empty before they arrive): ForgeRealm stops
+  // re-rendering us a few kicks after this has run (lib/forge/world-objects-ready.ts).
+  const committedWorldId = useOasisStore(s => s.activeWorldId)
+  const committedWorldReady = useOasisStore(s => s._worldReady)
+  useEffect(() => { if (committedWorldReady) markWorldObjectsCommitted(committedWorldId) }, [committedWorldId, committedWorldReady])
 
   // Per-world filtering: only show conjured assets placed in THIS world
   const worldAssets = allConjuredAssets.filter(a => worldConjuredAssetIds.includes(a.id))
@@ -3688,7 +3723,13 @@ export function WorldObjectsRenderer() {
             initialRotation={t?.rotation}
             initialScale={t?.scale}
           >
-            <CraftedSceneRenderer scene={scene} onDelete={removeCraftedScene} />
+            {/* A Studio station whose skill is not had yet draws semi-transparent (StationFadedScene); others as before.
+                Its own boundaries: a scene still loading (a font, a texture) or broken hides only itself, never the world. */}
+            <CatalogModelErrorBoundary path={scene.id} name={scene.name}>
+              <Suspense fallback={null}>
+                <StationFadedScene scene={scene} onDelete={removeCraftedScene} />
+              </Suspense>
+            </CatalogModelErrorBoundary>
           </SelectableWrapper>
         )
       })}
@@ -3703,7 +3744,7 @@ export function WorldObjectsRenderer() {
         const renderAsset = resolvedGlbPath !== ca.glbPath
           ? { ...ca, glbPath: resolvedGlbPath, scale: ca.scale || catalogDefinition?.defaultScale || 1 }
           : ca
-        return (
+        const node = (
           <SelectableWrapper
             key={renderAsset.id}
             id={renderAsset.id}
@@ -3718,7 +3759,7 @@ export function WorldObjectsRenderer() {
             <CatalogModelErrorBoundary path={renderAsset.imageUrl || renderAsset.glbPath} name={renderAsset.name}>
               <Suspense fallback={<PlaceholderBox />}>
                 {renderAsset.videoUrl
-                  ? <VideoPlaneRenderer objectId={renderAsset.id} videoUrl={renderAsset.videoUrl} scale={renderAsset.scale} frameStyle={renderAsset.imageFrameStyle} frameThickness={renderAsset.imageFrameThickness} mediaOpacity={renderAsset.mediaOpacity} />
+                  ? <VideoPlaneRenderer objectId={renderAsset.id} videoUrl={renderAsset.videoUrl} scale={renderAsset.scale} frameStyle={renderAsset.imageFrameStyle} frameThickness={renderAsset.imageFrameThickness} mediaOpacity={renderAsset.mediaOpacity} review={renderAsset.reviewControls === true} title={renderAsset.name} />
                   : renderAsset.imageUrl
                     ? (
                       <ImagePlaneRenderer
@@ -3744,6 +3785,9 @@ export function WorldObjectsRenderer() {
             </CatalogModelErrorBoundary>
           </SelectableWrapper>
         )
+        // A visitor's upload (the deployed Oasis, /u/<id>): drawn only while its file is there (lib/media/upload-gone.ts).
+        const uploadUrls = [ca.imageUrl, ca.videoUrl, ca.audioUrl]
+        return uploadUrls.some(isVisitorUpload) ? <UploadGate key={renderAsset.id} urls={uploadUrls}>{node}</UploadGate> : node
       })}
 
       {/* Spatial web primitives - buttons, sliders, selectors, text, and outputs */}
@@ -3761,7 +3805,12 @@ export function WorldObjectsRenderer() {
             initialRotation={t?.rotation || object.rotation}
             initialScale={t?.scale ?? object.scale}
           >
-            <SpatialWebObject3D object={object} interactionHint={nearestSpatialWebObjectId === object.id} />
+            {/* Its own boundaries (a plate's font still loading hides only that plate; Debugger, 1 Dec) */}
+            <CatalogModelErrorBoundary path={object.id} name={object.label}>
+              <Suspense fallback={null}>
+                <SpatialWebObject3D object={object} interactionHint={nearestSpatialWebObjectId === object.id} />
+              </Suspense>
+            </CatalogModelErrorBoundary>
           </SelectableWrapper>
         )
       })}

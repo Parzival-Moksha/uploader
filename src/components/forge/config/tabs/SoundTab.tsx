@@ -25,6 +25,7 @@ import {
   subscribeVoiceMessageEngine,
 } from '@/lib/voice/voice-message-engine'
 import { VoiceTypingSetup } from './VoiceTypingSetup'
+import { LocalModelPicker } from './LocalModelPicker'
 import { VoiceKeptLine } from './VoiceKeptLine'
 import { MicrophoneSetting } from './MicrophoneSetting'
 import { VoiceOutSection } from '@/components/village/VoiceOutSection'
@@ -198,7 +199,7 @@ function VoiceSwitch({ title, value, onChange }: { title: string; value: VoiceTy
 /**
  * Who turns his voice into text, twice over (the owner, 27 Nov: "voice typing ... local and cloud, and also the voice
  * messages, separately ... We need two switches"): voice typing (T, and the mic on text fields) and recorded voice
- * messages. Local is the same Moonshine Medium helper for both (the engine: ears.py; scribe.js for messages).
+ * messages. Local is the engine's helper (ears.py; scribe.js for messages), with the model picked under each switch.
  */
 function VoiceTypingSection() {
   const typing = useSyncExternalStore(subscribeVoiceTypingEngine, getVoiceTypingEngine, () => DEFAULT_VOICE_TYPING_ENGINE)
@@ -207,8 +208,15 @@ function VoiceTypingSection() {
     <section>
       <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Your voice to text</div>
       <div className="grid grid-cols-2 gap-3">
-        <VoiceSwitch title="Voice typing" value={typing} onChange={setVoiceTypingEngine} />
-        <VoiceSwitch title="Voice messages" value={messages} onChange={setVoiceMessageEngine} />
+        {/* Local: which model hears him, under each switch (the owner, 1 Dec; LocalModelPicker.tsx) */}
+        <div className="min-w-0">
+          <VoiceSwitch title="Voice typing" value={typing} onChange={setVoiceTypingEngine} />
+          {typing === 'local' && <LocalModelPicker use="typing" />}
+        </div>
+        <div className="min-w-0">
+          <VoiceSwitch title="Voice messages" value={messages} onChange={setVoiceMessageEngine} />
+          {messages === 'local' && <LocalModelPicker use="messages" />}
+        </div>
       </div>
       <div className="mt-1.5 text-[10px] leading-snug text-white/40">
         What you voice-type is kept with its sound, on this PC only.

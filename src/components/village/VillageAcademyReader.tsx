@@ -33,6 +33,10 @@ import {
   getAcademyState,
   openAcademyReader,
   postAcademy,
+  refreshSkillNeeds,
+  skillNeeds,
+  subscribeSkillNeeds,
+  refreshAcademy,
   readerContent,
   readerTrainee,
   selectAcademyTrainee,
@@ -81,6 +85,73 @@ function when(at: number | undefined): string {
 
 function Label({ children }: { children: string }) {
   return <div className="mb-1 text-[9.5px] uppercase tracking-[0.2em] text-white/45">{children}</div>
+}
+
+interface ProfJobView {
+  state: 'checking' | 'passed' | 'not-yet' | 'error'
+  steps: string[]
+  verdict: { pass: boolean; line: string; missing: string } | null
+  error: string | null
+}
+
+const PROF_CSS = `@keyframes profDots{0%,20%{opacity:.2}50%{opacity:1}100%{opacity:.2}}@keyframes profPass{0%{box-shadow:0 0 0 0 rgba(253,224,71,.9);filter:brightness(2)}100%{box-shadow:0 0 28px 2px rgba(253,224,71,.25);filter:brightness(1)}}`
+
+/** What Prof is doing, then the verdict. */
+function ProfPanel({ job, skill, color }: { job: ProfJobView; skill: AcademySkill; color: string }) {
+  return (
+    <div data-academy-prof={job.state} className="rounded-lg border px-3 py-2 text-[12.5px]" style={{ borderColor: job.state === 'passed' ? '#fde047' : `${color}88`, background: job.state === 'passed' ? 'rgba(253,224,71,0.12)' : 'rgba(255,255,255,0.04)', animation: job.state === 'passed' ? 'profPass 900ms ease-out' : undefined }}>
+      <style>{PROF_CSS}</style>
+      {job.state === 'checking' && (
+        <>
+          <div className="font-bold" style={{ fontFamily: VILLAGE_FONT_DISPLAY, color }}>Prof is checking: <span className="font-normal text-white/85" style={{ fontFamily: VILLAGE_FONT_BODY }}>{skill.proof}</span></div>
+          {job.steps.slice(-3).map((step, index, all) => (
+            <div key={`${index}-${step}`} className={index === all.length - 1 ? 'text-white/85' : 'text-white/45'}>
+              {step}{index === all.length - 1 && <span style={{ animation: 'profDots 1.2s infinite' }}> …</span>}
+            </div>
+          ))}
+        </>
+      )}
+      {job.state === 'passed' && job.verdict && (
+        <div><span className="font-bold text-yellow-200" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>Prof: passed! +{skill.xp} XP</span><div className="text-white/85">{job.verdict.line}</div></div>
+      )}
+      {job.state === 'not-yet' && job.verdict && (
+        <div><span className="font-bold text-amber-200" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>Prof: not yet.</span> <span className="text-white/85">{job.verdict.missing}</span><div className="text-white/55">{job.verdict.line}</div></div>
+      )}
+      {job.state === 'error' && <div className="text-rose-200">{job.error || 'Prof could not check it.'}</div>}
+    </div>
+  )
+}
+
+/** Tyler's one-time setup from a skill's sheet (POST /api/studio/tyler, then its progress), then a fresh look. */
+function StudioSetupButton() {
+  const [state, setState] = useState<'idle' | 'running' | 'done' | 'error'>('idle')
+  const [line, setLine] = useState('')
+  const run = async () => {
+    setState('running')
+    setLine('Getting the tools ready…')
+    const response = await fetch('/api/studio/tyler', { method: 'POST' }).catch(() => null)
+    const started = response ? await response.json().catch(() => null) as { ok?: boolean; error?: string } | null : null
+    if (!started?.ok) { setState('error'); setLine(started?.error || 'The setup could not start.'); return }
+    for (let i = 0; i < 200; i++) {
+      await new Promise(resolve => setTimeout(resolve, 3000))
+      const progress = await fetch('/api/studio/tyler', { cache: 'no-store' }).then(r => r.json()).catch(() => null) as { setup?: { done?: boolean; error?: string | null; bytes?: number; expected?: number } } | null
+      const setup = progress?.setup
+      if (setup?.error) { setState('error'); setLine(setup.error); return }
+      if (setup?.done) { setState('done'); setLine('Ready.'); void refreshSkillNeeds(); return }
+      if (setup?.expected) setLine(`Getting the tools ready… ${Math.min(99, Math.round(((setup.bytes || 0) / setup.expected) * 100))}%`)
+    }
+    setState('error')
+    setLine('It is taking long: look again in a minute.')
+    void refreshSkillNeeds()
+  }
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <button type="button" data-academy-setup disabled={state === 'running' || state === 'done'} onClick={() => { void run() }} className="rounded-md border border-amber-300/60 bg-amber-400/20 px-3 py-1.5 text-[12px] font-bold text-amber-50 transition hover:bg-amber-400/35 disabled:opacity-50">
+        {state === 'done' ? 'Set up ✓' : 'One-time setup, about a minute'}
+      </button>
+      {line && <span className={state === 'error' ? 'text-rose-200' : 'text-white/75'}>{line}</span>}
+    </div>
+  )
 }
 
 export function AcademySheet({ skill, content, trainee, trainees }: { skill: AcademySkill; content: AcademyContent; trainee: AcademyTraineeView | null; trainees: AcademyTraineeView[] }) {
@@ -158,6 +229,56 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
     if (await mark('verified', 'you', `You saw the proof: ${skill.proof}`)) showNotice(`${skill.name}: verified for ${trainee.name}, +${skill.xp} XP.`, 'info')
   }
 
+  // Prof (the owner, 1 Dec): "I'm ready" claims the skill and Prof checks it where the page can watch: what Prof
+  // reads, then a pass (the skill lights, its XP, the lightning) or "not yet" and the one thing missing.
+  // Does this machine have what the skill needs? (academy-store skillNeeds; the Studio's stations read the same.)
+  const machine = useSyncExternalStore(subscribeSkillNeeds, () => skillNeeds(skill.id), () => null)
+  const [prof, setProf] = useState<ProfJobView | null>(null)
+  const profKey = trainee ? `${trainee.key}|${skill.id}` : ''
+  useEffect(() => {
+    setProf(null)
+    if (!trainee) return
+    let gone = false
+    let timer: number | undefined
+    let seenChecking = false
+    const poll = async () => {
+      const response = await fetch(`/api/academy/prof?trainee=${encodeURIComponent(trainee.key)}&skill=${encodeURIComponent(skill.id)}`, { cache: 'no-store' }).catch(() => null)
+      const data = response && response.ok ? await response.json().catch(() => null) as { job?: ProfJobView | null } | null : null
+      if (gone) return
+      const job = data?.job || null
+      setProf(job)
+      if (job?.state === 'checking') {
+        seenChecking = true
+        timer = window.setTimeout(() => { void poll() }, 1200)
+      } else if (seenChecking && job) {
+        void refreshAcademy()
+        if (job.state === 'passed') window.dispatchEvent(new CustomEvent('oasis:quest-xp', { detail: { id: `academy-${skill.id}`, xp: skill.xp } }))
+      }
+    }
+    void poll()
+    const onStart = (event: Event) => { if ((event as CustomEvent<string>).detail === profKey) { window.clearTimeout(timer); void poll() } }
+    window.addEventListener('oasis:prof-start', onStart)
+    return () => { gone = true; window.clearTimeout(timer); window.removeEventListener('oasis:prof-start', onStart) }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profKey])
+
+  const ready = async () => {
+    if (!trainee) return
+    if (look !== 'claimed' && !(await mark('claimed'))) return
+    const body = engineOrder.map(id => engineAgents[id]).find(agent => agent && academyKeyOf(agent) === trainee.key)
+    setBusy(true)
+    const response = await fetch('/api/academy/prof', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ trainee: trainee.key, skill: skill.id, name: trainee.name, cwd: body?.cwd || null }) }).catch(() => null)
+    setBusy(false)
+    if (response && response.ok) {
+      window.dispatchEvent(new CustomEvent('oasis:prof-start', { detail: profKey }))
+      return
+    }
+    // No Prof here (no Claude Code on this machine): the old way, another agent or you.
+    if (checker) await askChecker()
+    else await sawIt()
+  }
+  const checking = prof?.state === 'checking'
+
   return (
     <div
       data-ui-panel="village-academy"
@@ -198,6 +319,15 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
           <div className="mb-3 rounded-lg border-l-2 bg-white/5 px-3 py-2" style={{ borderColor: color }}>
             <Label>{`${progress.state}${progress.by ? ` by ${progress.by}` : ''}${progress.at ? ` · ${when(progress.at)}` : ''}`}</Label>
             <div>{progress.proof || (progress.state === 'claimed' ? 'Claimed, not checked yet.' : 'No note.')}</div>
+          </div>
+        )}
+
+        {/* What this machine still lacks for it (a key, ffmpeg, a transcriber), and what to ask your agent. */}
+        {machine && !machine.met && (
+          <div data-academy-needs className="mb-3 rounded-lg border border-amber-300/40 bg-amber-400/10 px-3 py-2">
+            <div className="font-bold text-amber-100">{machine.missing}</div>
+            {machine.setup && <div className="mt-0.5 text-white/80">{machine.setup}</div>}
+            {machine.setupAction === 'studio' && <StudioSetupButton />}
           </div>
         )}
 
@@ -287,20 +417,20 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
       </div>
 
       {/* One button (the owner, 30 Nov): "the big challenging but satisfying button: I'm ready". It claims the skill
-          and hands it to the checker (Sensei, else Anorak, else another of your agents); alone, you check it yourself. */}
+          and Prof checks it (no Claude Code here: another of your agents, or you). */}
       <div className="flex shrink-0 flex-col gap-1 border-t border-white/10 pt-2.5">
+        {prof && <ProfPanel job={prof} skill={skill} color={color} />}
         <div className="flex items-center gap-2">
           <button
             type="button"
             data-academy-ready
-            {...(checker || !trainee ? { 'data-academy-check': '' } : { 'data-academy-saw': '' })}
-            disabled={busy || !trainee || look === 'verified' || look === 'locked'}
-            onClick={() => { void (checker ? askChecker() : sawIt()) }}
+            disabled={busy || checking || !trainee || look === 'verified' || look === 'locked'}
+            onClick={() => { void ready() }}
             className="flex-1 rounded-xl border-2 px-4 py-3 text-[20px] font-bold tracking-wide text-white transition hover:brightness-125 disabled:opacity-40"
             style={{ fontFamily: VILLAGE_FONT_DISPLAY, borderColor: color, background: `linear-gradient(180deg, ${color}55, ${color}22)`, boxShadow: `0 0 22px ${color}55, inset 0 0 14px ${color}33` }}
-            title={!trainee ? 'Pick your agent first (above)' : checker ? `${checker.name} gives your agent a small test and lights the skill when it passes` : 'Nobody else to check it: you looked yourself'}
+            title={!trainee ? 'Pick your agent first (above)' : 'Prof looks at what your agent did and lights the skill when the proof is there'}
           >
-            {look === 'verified' ? 'Done ✓' : look === 'claimed' ? 'Being checked…' : look === 'locked' ? 'Locked: finish what it needs first' : "I'm ready"}
+            {look === 'verified' ? 'Done ✓' : checking ? 'Prof is checking…' : look === 'locked' ? 'Locked: finish what it needs first' : look === 'claimed' ? "I'm ready again" : "I'm ready"}
           </button>
           {(look === 'claimed' || look === 'verified') && (
             <button type="button" data-academy-reset disabled={busy} onClick={() => { void mark('none') }} className={button} title="Back to not done (for another take)">

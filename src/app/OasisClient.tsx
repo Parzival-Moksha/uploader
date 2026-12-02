@@ -11,6 +11,7 @@ import { registerStoreHandler } from '@/lib/event-bus'
 import { registerAudioSubscriber } from '@/lib/audio-manager'
 import { trackOasisEvent } from '@/lib/oasis-telemetry-client'
 import { browserFamily, deviceClass, inAppBrowser } from '@/lib/device-class'
+import { visitorRid } from '@/lib/visitor-rid'
 import { rememberClientProfileOverride } from '@/lib/oasis-profile'
 import {
   DEFAULT_LOCAL_CAPABILITIES,
@@ -177,6 +178,8 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
         device: deviceClass(ua, typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0),
         browser: browserFamily(ua),
         inApp: inAppBrowser(ua),
+        // Do they come back (the owner, 1 Dec): a random number kept in this browser for 90 days, tied to nothing; hosted only.
+        ...(mode === 'hosted' ? { rid: visitorRid() } : {}),
       },
     })
 

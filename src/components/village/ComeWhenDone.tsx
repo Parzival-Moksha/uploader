@@ -34,7 +34,7 @@ export function VillageComingStrip() {
   const agents = useOasisStore(s => s.agentEngine.agents)
   const list = villageComingList()
     .map(([key, trip]) => {
-      const entry = Object.values(agents).find(agent => agent && (agent.sessionId || agent.id) === key)
+      const entry = Object.values(agents).find(agent => agent && (agent.identity || agent.sessionId || agent.id) === key)
       return entry ? { key, trip, name: entry.name || 'An agent' } : null
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)

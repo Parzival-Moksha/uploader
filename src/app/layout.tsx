@@ -24,8 +24,12 @@ const localOasis = !isHostedOasis()
 
 const UI_FONT_PRELOADS = ['cinzel', 'cormorant-garamond', 'space-grotesk', 'jetbrains-mono'].map(f => `/fonts/ui/${f}-latin.woff2`)
 
+// A packaged Oasis says its version in the window title, like its desktop icon (Anorak, 1 Dec: "Oasis 0.7.4");
+// the version is baked in by its start script. The workshop and the deployed Oasis have none and stay 'Oasis'.
+const OASIS_TITLE = process.env.NEXT_PUBLIC_OASIS_VERSION ? `Oasis ${process.env.NEXT_PUBLIC_OASIS_VERSION}` : 'Oasis'
+
 export const metadata: Metadata = {
-  title: 'Oasis',
+  title: OASIS_TITLE,
   description: 'Text-to-3D world builder',
   icons: localOasis
     ? { icon: [{ url: '/icons/oasis-local-48.png', sizes: '48x48', type: 'image/png' }, { url: '/favicon.svg', type: 'image/svg+xml' }], apple: '/icons/oasis-local-apple-180.png' }

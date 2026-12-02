@@ -7,7 +7,8 @@
 
 'use client'
 
-import { useRef, useCallback, useContext, Suspense, useMemo } from 'react'
+import { useRef, useCallback, useContext, Suspense, useMemo, useEffect, useState } from 'react'
+import { WORLD_OBJECTS_KICK_MS, shouldKickWorldObjects, worldObjectsCommittedFor } from '../../lib/forge/world-objects-ready'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
@@ -75,6 +76,23 @@ function EnvironmentIntensitySync({ lights }: { lights: WorldLight[] }) {
 
 export function ForgeRealm() {
   const groundPresetId = useOasisStore(s => s.groundPresetId)
+  const activeWorldId = useOasisStore(s => s.activeWorldId)
+  // Until this world's objects have committed (and a few kicks after, for the per-object boundaries), re-render them
+  // every 2 s: a boundary left waiting on a load that never settles is woken by any re-render from above (Debugger,
+  // 1 Dec; lib/forge/world-objects-ready.ts).
+  const [objectsKick, setObjectsKick] = useState(0)
+  useEffect(() => {
+    let after = 0
+    let kicks = 0
+    const timer = setInterval(() => {
+      const committed = worldObjectsCommittedFor()
+      if (!shouldKickWorldObjects(activeWorldId, committed, after, kicks)) { clearInterval(timer); return }
+      kicks += 1
+      if (committed === activeWorldId) after += 1
+      setObjectsKick(k => k + 1)
+    }, WORLD_OBJECTS_KICK_MS)
+    return () => clearInterval(timer)
+  }, [activeWorldId])
   const groundTiles = useOasisStore(s => s.groundTiles)
   const paintMode = useOasisStore(s => s.paintMode)
   const selectObject = useOasisStore(s => s.selectObject)
@@ -117,7 +135,10 @@ export function ForgeRealm() {
 
       {/* ░▒▓ WORLD OBJECTS — shared renderer for all placed assets ▓▒░ */}
       {/* Own boundaries: a model or a font still loading never holds up the ground (24 Nov: the realm waited ~30 s for a font). */}
-      <Suspense fallback={null}><WorldObjectsRenderer /></Suspense>
+      {/* A fresh boundary per world (Debugger, 1 Dec): updated across a world switch whose new content suspended, it stayed
+          on its fallback until a re-render from above (the Studio empty on a cold arrival, the old world's scenes still
+          held, hidden). Keyed, each world's objects mount into a boundary of their own; the kick above wakes it anyway. */}
+      <Suspense key={activeWorldId || 'none'} fallback={null}><WorldObjectsRenderer kick={objectsKick} /></Suspense>
 
       <Suspense fallback={null}><PortalGateLayer /></Suspense>
       {/* World menu trips: a portal a step ahead, the walk in, the travel view, the roll out (WorldTravelDirector). */}

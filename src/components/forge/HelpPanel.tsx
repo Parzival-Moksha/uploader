@@ -1,5 +1,6 @@
 'use client'
 
+import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { TRACKER_WORDS } from '@/lib/first-quests/copy'
 import { replayFirstQuests } from '@/lib/first-quests/state'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
@@ -125,8 +126,15 @@ const FEEDBACK_MAX_CHARS = 50_000
 /** The feedback box keeps what you typed when you switch tabs or close Help. */
 let feedbackDraft = ''
 
+/** On the deployed Oasis, feedback goes where the main menu's Feedback tile sends it (the Innkeeper's doorman keeps
+ *  each as a file and counts it in the daily line); /api/analytics/events drops user_feedback there (1 Dec). */
+const HOSTED_FEEDBACK_MAX_CHARS = 2000
+
 function FeedbackTab() {
   const activeWorldId = useOasisStore(state => state.activeWorldId)
+  const hosted = useIsHostedOasis()
+  const maxChars = hosted ? HOSTED_FEEDBACK_MAX_CHARS : FEEDBACK_MAX_CHARS
+  const [errorLine, setErrorLine] = useState('')
   const [text, setTextState] = useState(() => feedbackDraft)
   const setText = (next: string) => {
     feedbackDraft = next
@@ -143,7 +151,28 @@ function FeedbackTab() {
     setSending(true)
     setStatus('idle')
     setRelayed(false)
+    setErrorLine('')
     const path = typeof window !== 'undefined' ? window.location.pathname : ''
+    if (hosted) {
+      try {
+        const response = await fetch('/api/demo/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: trimmed.slice(0, HOSTED_FEEDBACK_MAX_CHARS), device: isProbablyMobileDevice() ? 'phone' : 'desktop', worldId: activeWorldId || undefined }),
+        })
+        if (response.ok) { setText(''); setStatus('sent') }
+        else {
+          const body = (response.status === 429 || response.status === 400) ? await response.json().catch(() => ({})) as { error?: string } : {}
+          setErrorLine(body.error || '')
+          setStatus('error')
+        }
+      } catch {
+        setStatus('error')
+      } finally {
+        setSending(false)
+      }
+      return
+    }
     try {
       const response = await fetch('/api/analytics/events', {
         method: 'POST',
@@ -181,8 +210,12 @@ function FeedbackTab() {
 
   return (
     <form onSubmit={submit} className="space-y-3">
-      <div className="text-[11px] leading-relaxed text-gray-300">
-        Let us know about bugs you find, features you would appreciate, or just a note for carbondev.
+      <div className="text-[11px] leading-relaxed text-gray-300" data-feedback-line>
+        {hosted
+          ? 'It goes straight to the people building the Oasis.'
+          // What really happens on an install (Debugger, 1 Dec): saved on this computer, handed to your own Debugger
+          // villager if there is one; nothing leaves the machine.
+          : <>Saved on this computer, and it wakes your Debugger villager if your village has one. If others would want the fix, tell your agent to send it as a pull request to <span className="font-mono text-gray-200">github.com/Parzival-Moksha/uploader</span>.</>}
       </div>
       <textarea
         value={text}
@@ -191,8 +224,8 @@ function FeedbackTab() {
           if (status !== 'idle') setStatus('idle')
         }}
         rows={7}
-        maxLength={FEEDBACK_MAX_CHARS}
-        placeholder="What happened? What would make this better?"
+        maxLength={maxChars}
+        placeholder="Bugs and features"
         className="w-full resize-none rounded-lg border px-3 py-2 text-xs leading-5 outline-none"
         style={{
           borderColor: 'rgba(168,85,247,0.22)',
@@ -201,7 +234,7 @@ function FeedbackTab() {
         }}
       />
       <div className="flex items-center justify-between gap-3">
-        <span className="text-[10px] text-gray-500">{text.length.toLocaleString()}/{FEEDBACK_MAX_CHARS.toLocaleString()}</span>
+        <span className="text-[10px] text-gray-500">{text.length.toLocaleString()}/{maxChars.toLocaleString()}</span>
         <button
           type="submit"
           disabled={!text.trim() || sending}
@@ -216,9 +249,9 @@ function FeedbackTab() {
         </button>
       </div>
       {status === 'sent' && (
-        <div className="text-[11px] text-emerald-300">{relayed ? 'Sent. The Debugger is on it.' : 'Sent. Thank you.'}</div>
+        <div className="text-[11px] text-emerald-300">{hosted ? 'Thank you: it reached us.' : relayed ? 'Sent. The Debugger is on it.' : 'Saved. Thank you.'}</div>
       )}
-      {status === 'error' && <div className="text-[11px] text-rose-300">Could not send. Try again in a moment.</div>}
+      {status === 'error' && <div className="text-[11px] text-rose-300">{errorLine || 'Could not send. Try again in a moment.'}</div>}
     </form>
   )
 }
@@ -350,7 +383,7 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
 
   const tabs: { key: Tab; label: string }[] = [
     { key: 'controls', label: 'Controls' },
-    { key: 'feedback', label: 'Feedback' },
+    { key: 'feedback', label: 'Bugs and features' },
     { key: 'credits', label: 'Credits' },
   ]
 

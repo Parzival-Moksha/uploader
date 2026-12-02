@@ -83,7 +83,8 @@ import { useVillageLeaving } from './village-leave'
 import { isStageWorldName, stationAtAnchor } from '../../lib/village/village-stage'
 import { getTagSettings } from '../../lib/village/tag-style'
 import { getVillageLooks, subscribeVillageLooks } from '../../lib/village/village-looks'
-import { getVillageHome, getVillageHomesVersion, subscribeVillageHomes, useVillageHomesSync } from './village-homes'
+import { getVillageHome, getVillageHomesFile, getVillageHomesVersion, subscribeVillageHomes, useVillageHomesSync } from './village-homes'
+import { staysIn } from '../../lib/village/village-homes'
 import { isVillageAgentHere, useVillageWorldsVersion } from './village-worlds'
 import { readableAccent, tagMarker } from '../../lib/village/village-tags'
 import { getAgentAccent, getPanelLookVersion, subscribePanelLook } from '../../lib/village/panel-look'
@@ -884,7 +885,10 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   const castPhase = useCastPhase(agentId)
   // Coming out of the portal after him (travel-companions.ts): the roll.
   const companionRolling = useSyncExternalStore(subscribeCompanions, () => { void getCompanionsVersion(); return isCompanionRolling(agentId) }, () => false)
-  const follower = useVillageFollower(agentId, placement, isVillageFollowOn(followKey, name) && !stone, visiting, staged ? Boolean(combatPose) : focused || Boolean(combatPose) || castPhase !== null, ownerBusy, staged || sent)
+  // It stays at its home in this world instead of following (homes file `stays`; Anorak in the Studio, 1 Dec).
+  useSyncExternalStore(subscribeVillageHomes, getVillageHomesVersion, () => 0)
+  const staysHere = staysIn(getVillageHomesFile(), useOasisStore.getState().viewingWorldId || useOasisStore.getState().activeWorldId, followKey)
+  const follower = useVillageFollower(agentId, placement, isVillageFollowOn(followKey, name) && !stone && !staysHere, visiting, staged ? Boolean(combatPose) : focused || Boolean(combatPose) || castPhase !== null, ownerBusy, staged || sent)
   // Its voice (village-companion.ts): the clip plays from its head, and it gestures while it talks.
   const speaking = useSyncExternalStore(subscribeVillageSpeech, () => {
     const speech = getVillageSpeech()
@@ -1116,11 +1120,17 @@ function PlazaSign({ position, children }: { position: Vec3; children: ReactNode
 }
 
 /**
- * Fixed per world, never where the camera happened to look at load, so desks stay put across reloads.
- * Worlds don't carry their own `village` spot yet (see resolveVillageOrigin): every world uses the spawn.
+ * Fixed per world, never where the camera happened to look at load, so desks stay put across reloads: the world's
+ * own ring spot from the homes file (the Studio's is off its stage, 1 Dec), else the spawn.
  */
 function useVillageOrigin(): VillageOrigin {
-  return useMemo(() => resolveVillageOrigin(null), [])
+  useSyncExternalStore(subscribeVillageHomes, getVillageHomesVersion, () => 0)
+  const world = useOasisStore(s => s.viewingWorldId || s.activeWorldId || '')
+  const ring = getVillageHomesFile().rings?.[world] ?? null
+  const x = ring?.x ?? null
+  const z = ring?.z ?? null
+  const yaw = ring?.yaw ?? null
+  return useMemo(() => resolveVillageOrigin(x === null || z === null ? null : { x, z, yaw: yaw ?? 0 }), [x, z, yaw])
 }
 
 function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin }) {
@@ -1295,7 +1305,7 @@ export function VillageWorld() {
   const avatars = village.avatars
   const seatsKey = roster.map(agent => `${agent.id}:${village.seats[agent.id] ?? 0}`).join('|')
   const homesKey = stage ? '' : roster.map(agent => {
-    const home = getVillageHome(worldId, agent.sessionId || agent.id)
+    const home = getVillageHome(worldId, agent.identity || agent.sessionId || agent.id)
     return home ? `${agent.id}\u0001${home.x}\u0001${home.z}\u0001${home.yaw}` : ''
   }).filter(Boolean).join('\u0002')
 

@@ -31,11 +31,22 @@ export const FOLLOW = {
   arriveDistance: 0.12,
   /** Standing still, it only turns once the owner is this far off its nose (radians). */
   turnDeadband: 0.06,
+  /**
+   * Never between him and what he faces (Anorak 1 Dec, Tyler following him from station to station in the Studio): a
+   * follower standing in front of him (within frontAngle of where he faces, nearer than frontReach) for frontDelay
+   * seconds walks to one step behind him, a little to his left (behindDistance back, behindSide aside, off the
+   * camera's line). The delay keeps it from answering every glance.
+   */
+  frontAngle: Math.PI / 3,
+  frontReach: 6,
+  frontDelay: 0.5,
+  behindDistance: 1.6,
+  behindSide: 0.9,
 } as const
 
 /** home: at its desk. follow: beside the owner. visit: it came to the owner because it needs them. stage: it stands where a scene puts it (the Council). return: walking back to the desk. */
 export type FollowMode = 'home' | 'follow' | 'visit' | 'stage' | 'return'
-export type FollowAct = 'stand' | 'walk' | 'aside'
+export type FollowAct = 'stand' | 'walk' | 'aside' | 'behind'
 
 export interface FollowState {
   mode: FollowMode
@@ -55,6 +66,8 @@ export interface FollowState {
   goalX: number
   goalZ: number
   goalHold: boolean
+  /** Seconds it has stood in front of him (FOLLOW.frontDelay). */
+  frontFor: number
 }
 
 export interface FollowTarget {
@@ -80,8 +93,21 @@ export interface FollowStepResult {
   arrivedHome: boolean
 }
 
+/** One step behind him and a little to his left (null when where he faces is not known). */
+export function behindSpot(target: FollowTarget): { x: number; z: number } | null {
+  const fx = target.forwardX
+  const fz = target.forwardZ
+  if (typeof fx !== 'number' || typeof fz !== 'number') return null
+  const length = Math.hypot(fx, fz)
+  if (length < 0.5) return null
+  const ux = fx / length
+  const uz = fz / length
+  // Back along his facing, and aside (the perpendicular (uz, -ux)).
+  return { x: target.x - ux * FOLLOW.behindDistance + uz * FOLLOW.behindSide, z: target.z - uz * FOLLOW.behindDistance - ux * FOLLOW.behindSide }
+}
+
 export function createFollowState(home: FollowHome): FollowState {
-  return { mode: 'home', act: 'stand', x: home.x, z: home.z, yaw: home.yaw, asideX: 0, asideZ: 0, turning: false, hasGoal: false, goalX: 0, goalZ: 0, goalHold: false }
+  return { mode: 'home', act: 'stand', x: home.x, z: home.z, yaw: home.yaw, asideX: 0, asideZ: 0, turning: false, hasGoal: false, goalX: 0, goalZ: 0, goalHold: false, frontFor: 0 }
 }
 
 function wrapAngle(angle: number): number {
@@ -247,6 +273,35 @@ export function stepFollow(
     }
   }
 
+  if (state.act === 'behind') {
+    // He walked off meanwhile: follow him as usual.
+    if (distance > FOLLOW.startDistance) {
+      state.act = 'walk'
+    } else {
+      const gx = state.goalX - state.x
+      const gz = state.goalZ - state.z
+      const left = Math.hypot(gx, gz)
+      const reach = FOLLOW.walkSpeed * step
+      if (left <= Math.max(FOLLOW.arriveDistance, reach)) {
+        state.x = state.goalX
+        state.z = state.goalZ
+        state.act = 'stand'
+        state.frontFor = 0
+        RESULT.moved = true
+      } else {
+        state.x += (gx / left) * reach
+        state.z += (gz / left) * reach
+        RESULT.moved = true
+        const yaw = turnToward(state.yaw, Math.atan2(gx, gz), FOLLOW.turnRate * step)
+        if (yaw !== state.yaw) {
+          state.yaw = yaw
+          RESULT.turned = true
+        }
+        return RESULT
+      }
+    }
+  }
+
   if (state.act === 'aside') {
     if (distance >= FOLLOW.asideClear) {
       state.act = 'stand'
@@ -262,6 +317,25 @@ export function stepFollow(
       }
       return RESULT
     }
+  }
+
+  // Standing in front of him (between him and what he faces): after a moment, to one step behind him.
+  if (state.act === 'stand') {
+    const behind = behindSpot(target)
+    if (behind && distance > 1e-3 && distance < FOLLOW.frontReach) {
+      const fx = target.forwardX as number
+      const fz = target.forwardZ as number
+      const flen = Math.hypot(fx, fz)
+      const ahead = (-dx * fx - dz * fz) / (distance * flen)
+      state.frontFor = ahead > Math.cos(FOLLOW.frontAngle) ? state.frontFor + step : 0
+      if (state.frontFor >= FOLLOW.frontDelay) {
+        state.goalX = behind.x
+        state.goalZ = behind.z
+        state.act = 'behind'
+        state.frontFor = 0
+        return RESULT
+      }
+    } else state.frontFor = 0
   }
 
   // Standing: turn toward the owner. A small deadband keeps it from twitching; a turn, once begun, is finished.

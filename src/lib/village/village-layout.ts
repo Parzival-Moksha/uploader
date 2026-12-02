@@ -121,6 +121,7 @@ export interface VillageRosterAgent {
   id: string
   name: string
   sessionId?: string | null
+  identity?: string | null
 }
 
 /** A seat held by an agent that left stays its own this long, so it gets its desk back when it returns. */
@@ -130,8 +131,9 @@ export const VILLAGE_MEMORY_KEEP_MS = 60 * 24 * 3600 * 1000
 const VILLAGE_MEMORY_MAX = 300
 
 /** The session is the agent (an observer moved here, a resumed one); brand-new agents go by id until they have one. */
-export function villageAgentKey(agent: { id: string; sessionId?: string | null }): string {
-  return agent.sessionId || agent.id
+export function villageAgentKey(agent: { id: string; sessionId?: string | null; identity?: string | null }): string {
+  // A villager that started a new thread keeps its seat, body and voice under the session it was first known by.
+  return agent.identity || agent.sessionId || agent.id
 }
 
 /**

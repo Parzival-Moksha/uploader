@@ -24,6 +24,10 @@ import { useVillageWorldsVersion, villageAgentWorld, villageWorldName } from './
 import { currentVillageWorld } from './village-homes'
 import { GuideInvite, SummonMoreLine } from './GuideInvite'
 import { FirstRunGreeting } from './FirstRunGreeting'
+import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { questPointsAtAgentsList, selfOpenedPanelShouldClose } from '../../lib/village/self-opened-panel'
+import { getFirstQuests } from '../../lib/first-quests/state'
+import { setAgentsListState } from '../../lib/village/agents-list-state'
 
 const COLLAPSED_KEY = 'oasis.village.agentsMenu.collapsed'
 const MARGIN = 16
@@ -135,7 +139,8 @@ function useRailButtonWidth(): number {
   return width
 }
 
-function useCollapsed(defaultValue: boolean): [boolean, (next: boolean) => void] {
+/** Returns [collapsed, set, chosen]: `chosen` is false while the person has never opened or closed it themselves. */
+function useCollapsed(defaultValue: boolean): [boolean, (next: boolean) => void, boolean] {
   const [collapsed, setCollapsed] = useState<boolean | null>(null)
   useEffect(() => {
     try {
@@ -147,7 +152,36 @@ function useCollapsed(defaultValue: boolean): [boolean, (next: boolean) => void]
     setCollapsed(next)
     try { window.localStorage.setItem(COLLAPSED_KEY, next ? '1' : '0') } catch { /* storage blocked */ }
   }
-  return [collapsed ?? defaultValue, set]
+  return [collapsed ?? defaultValue, set, collapsed !== null]
+}
+
+/**
+ * The empty village's list opens by itself (the invitation); a newcomer never chose it. It folds away once they walk
+ * more than a few metres from where it opened, or go to another world (Anorak, 1 Dec: Hustler's newcomer trap). Only
+ * while it is open by itself: a list the person opened stays. Not saved: the next empty landing offers it again.
+ */
+function useSelfOpenedFold(selfOpen: boolean, worldId: string): boolean {
+  const [folded, setFolded] = useState(false)
+  // Where and in which world it opened: set once, so a world change compares against the first world.
+  const anchor = useRef<{ position: [number, number, number] | null; world: string | null } | null>(null)
+  useEffect(() => {
+    if (!selfOpen || folded) return
+    const where = () => getPlayerAvatarPose()?.position ?? null
+    if (!anchor.current) anchor.current = { position: where(), world: worldId }
+    const check = () => {
+      const a = anchor.current
+      if (!a) return
+      if (!a.position) { a.position = where(); if (!a.position) return }
+      // Never while the first quests point at this list (summon your first agent; bring in a session): the hint says
+      // to use it (Anorak, 1 Dec). Walking there doesn't fold it; the next check after that quest can.
+      if (questPointsAtAgentsList(getFirstQuests().current)) { a.position = where(); return }
+      if (selfOpenedPanelShouldClose(a, { position: where(), world: useOasisStore.getState().activeWorldId })) setFolded(true)
+    }
+    check()
+    const timer = window.setInterval(check, 400)
+    return () => window.clearInterval(timer)
+  }, [selfOpen, folded, worldId])
+  return folded
 }
 
 /** A clock for the helpers' elapsed times; it only ticks while some are listed. */
@@ -235,7 +269,13 @@ export function VillageAgentsMenu() {
   // Until the newcomer opens or closes it himself: open only while the village is empty (it holds the one invitation),
   // folded once the first agent is there (the owner, 2026-11-22: "when the first agent spawns, the agent menu is not
   // expanded"). A choice he made is kept (useCollapsed).
-  const [collapsed, setCollapsed] = useCollapsed(phone || !villageEmpty)
+  const [savedCollapsed, setCollapsed, chosen] = useCollapsed(phone || !villageEmpty)
+  const activeWorldId = useOasisStore(s => s.activeWorldId)
+  const selfFolded = useSelfOpenedFold(!chosen && !savedCollapsed, activeWorldId)
+  const collapsed = savedCollapsed || (!chosen && selfFolded)
+  // What the quest hints read (lib/village/agents-list-state.ts): is the list standing open, and is the village empty.
+  useEffect(() => { setAgentsListState({ open: !collapsed && !screenAgentId, empty: villageEmpty }) }, [collapsed, screenAgentId, villageEmpty])
+  useEffect(() => () => setAgentsListState({ open: false, empty: false }), [])
   // The rows' own height, so the open list can rise above its tab instead of scrolling (desktop).
   const contentRef = useRef<HTMLDivElement>(null)
   const [contentHeight, setContentHeight] = useState(0)

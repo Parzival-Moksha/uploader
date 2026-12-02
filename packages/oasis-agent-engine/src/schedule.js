@@ -373,6 +373,7 @@ export class Scheduler {
     }
     agent.persist();
     this.log(`[${agent.name}] schedule: waking up (${message.label})`);
+    agent.wakeSentAt = now; // wakeState: a turn that ends after this is the wake-up's
     agent.wakeUp(message).catch((e) => this.log(`[${agent.name}] schedule: the wake-up could not go out (${e.message})`));
     this.onChange(agent);
     return 'woke';
@@ -392,4 +393,81 @@ export function scheduleSettingsFileFor(rosterFile) {
   const dir = path.dirname(rosterFile);
   const base = path.basename(rosterFile);
   return path.join(dir, /\.local\.json$/i.test(base) ? base.replace(/\.local\.json$/i, '.schedule.local.json') : base.replace(/(\.json)?$/i, '.schedule.json'));
+}
+
+// ------------------------------------------------------------------ schedules kept across a let-go
+// 1 Dec: Anorak's every-6-hours wake-up (the owner's standing order of 23 Nov) was gone for three days. On 28 Nov at
+// 16:14 the engine saw his session open in another window and let go of it (kill + watch): the kill took the agent out
+// of the roster with its schedule and appointments, and when it was driven again it came back as a new agent with none.
+// Now the schedule, the appointments and the day's wake count are put aside, by session, when the engine lets go,
+// and handed back when that session is driven by the Oasis again. Kept 30 days.
+const KEPT_MS = 30 * 24 * 3600_000;
+
+/** Next to the roster: data/agent-engine.local.json -> data/agent-engine.kept-schedules.local.json. */
+export function keptSchedulesFileFor(rosterFile) {
+  const dir = path.dirname(rosterFile);
+  const base = path.basename(rosterFile);
+  return path.join(dir, /\.local\.json$/i.test(base) ? base.replace(/\.local\.json$/i, '.kept-schedules.local.json') : base.replace(/(\.json)?$/i, '.kept-schedules.json'));
+}
+
+function readKept(file, now) {
+  let all = {};
+  try { all = Object.assign(Object.create(null), JSON.parse(fs.readFileSync(file, 'utf8')) || {}); } catch { all = Object.create(null); }
+  for (const [k, v] of Object.entries(all)) if (!v || typeof v.keptAt !== 'number' || now - v.keptAt > KEPT_MS) delete all[k];
+  return all;
+}
+
+function writeKept(file, all) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(all, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+/** Put an agent's schedule aside before it is let go. -> true when there was something to keep. */
+export function keepSchedule(file, agent, now = Date.now()) {
+  const hasSchedule = agent?.schedule && agent.schedule.every && agent.schedule.every !== 'off';
+  const appointments = Array.isArray(agent?.appointments) ? agent.appointments : [];
+  if (!agent?.sessionId || (!hasSchedule && !appointments.length)) return false;
+  const all = readKept(file, now);
+  all[agent.sessionId] = { name: agent.name, schedule: hasSchedule ? agent.schedule : null, appointments, wake: agent.wake || null, keptAt: now };
+  writeKept(file, all);
+  return true;
+}
+
+/** The schedule kept for a session, taken out of the file (null when none). */
+export function takeKeptSchedule(file, sessionId, now = Date.now()) {
+  if (!sessionId) return null;
+  const all = readKept(file, now);
+  // Own keys only: a session id like "__proto__" finds nothing (Merge Goat on 441600e8).
+  const kept = Object.hasOwn(all, sessionId) ? all[sessionId] : null;
+  if (!kept) return null;
+  delete all[sessionId];
+  writeKept(file, all);
+  return kept;
+}
+
+// ------------------------------------------------------------------ how a wake-up's turn went
+/**
+ * For whoever woke an agent (wakeNow, then wakeStatus; 1 Dec, Prophet: the Innermost watcher must learn "still running /
+ * ended, how", or a limit at night neither falls over nor retries). `since`: when it was woken.
+ * -> { state: queued | running | limit | done | needs-decision | crash, reason, at, until? }
+ *   limit: parked on a usage limit (the engine moves it to another account or resumes it when one is back, by itself),
+ *          or its turn ended on a limit error.
+ */
+export function wakeState(agent, { appointmentId = null, since = 0 } = {}, now = Date.now()) {
+  // Not sent yet: its appointment still waits (the agent was busy, quiet hours), or nothing went out since.
+  const waiting = appointmentId && (agent?.appointments || []).some((x) => x.id === appointmentId);
+  const sentAt = typeof agent?.wakeSentAt === 'number' ? agent.wakeSentAt : null;
+  if (waiting || sentAt === null || sentAt < since) return agent?.parked ? { state: 'limit', reason: 'parked until an account has usage again', at: now, until: agent.parked.until ?? null } : { state: 'queued', reason: null, at: now };
+  const o = agent.lastOutcome;
+  // A wake goes out only to an idle agent, so a turn that ended after it went out (and after the agent took it in) is its turn.
+  const ended = o && typeof o.at === 'number' && o.at >= sentAt && !agent.turnOpenAt && !agent.scheduledPending;
+  const isLimit = (reason) => /limit|quota|usage|overloaded|out of (credits|usage)/i.test(String(reason || ''));
+  if (agent.parked) return { state: 'limit', reason: 'parked until an account has usage again', at: now, until: agent.parked.until ?? null };
+  if (ended) {
+    if (o.outcome === 'error') return { state: isLimit(o.reason) ? 'limit' : 'crash', reason: o.reason ?? null, at: o.at };
+    if (o.outcome === 'needs-decision') return { state: 'needs-decision', reason: o.reason ?? null, at: o.at };
+    return { state: 'done', reason: o.reason ?? null, at: o.at };
+  }
+  return { state: 'running', reason: null, at: agent.turnOpenAt || sentAt };
 }

@@ -41,6 +41,9 @@ export const DEFAULT_AGENT_ENGINE_URL = 'ws://127.0.0.1:4530/ws'
  */
 export const ENGINE_OLDER_THAN_PAGE = 'The agent engine is older than this page: restart it in Menu > Settings > Misc (Restart next to Agent engine).'
 export const ENGINE_OUTDATED_EVENT = 'oasis:engine-outdated'
+/** Widened permissions the engine tells the page about when there is no Telegram (confirm.js): { lines } (SecurityNotices). */
+export const ENGINE_SECURITY_EVENT = 'oasis:engine-security'
+export interface EngineSecurityLine { id: string; at: number; text: string }
 
 /** An engine error that means "this engine doesn't have that command yet". */
 export function isUnknownCommandError(text: string | null | undefined): boolean {
@@ -255,8 +258,13 @@ export class AgentEngineClient {
   }
 
   /** Wakes the dictation model (Moonshine) so the first words come fast; ElevenLabs voice typing needs no warming. */
-  warmEars(engine?: 'elevenlabs' | 'local') {
-    return this.cmd('warmEars', engine ? { engine } : {})
+  warmEars(engine?: 'elevenlabs' | 'local', model?: string) {
+    return this.cmd('warmEars', { ...(engine ? { engine } : {}), ...(model ? { model } : {}) })
+  }
+
+  /** Whisper on the graphics card for voice messages: its add-on's state, or (install) install it now, once. */
+  earsGpuAddon(install = false) {
+    return this.cmd('earsGpuAddon', { install })
   }
 
   installEars() {
@@ -297,11 +305,11 @@ export class AgentEngineClient {
    * A recorded voice message: the engine keeps it, transcribes it (ElevenLabs Scribe, or on this computer when
    * `transcriber` is 'local': Settings > Sound > Voice messages), and the agent gets the transcript. Can take a while.
    */
-  voiceMessage(agentId: string, audio: string, mime: string, durationMs?: number, priority?: 'now' | 'later', transcriber?: 'elevenlabs' | 'local') {
+  voiceMessage(agentId: string, audio: string, mime: string, durationMs?: number, priority?: 'now' | 'later', transcriber?: 'elevenlabs' | 'local', localModel?: string) {
     // Long recordings take longer to transcribe: 2.5 minutes, plus a tenth of the recording's length in the cloud, its
     // whole length on this computer (measured well under that; the rest is room for a busy PC).
     const timeoutMs = 150_000 + Math.round((durationMs || 0) / (transcriber === 'local' ? 1 : 10))
-    return this.cmd('voiceMessage', { agentId, audio, mime, ...(durationMs ? { durationMs } : {}), ...(priority ? { priority } : {}), ...(transcriber ? { transcriber } : {}) }, { timeoutMs })
+    return this.cmd('voiceMessage', { agentId, audio, mime, ...(durationMs ? { durationMs } : {}), ...(priority ? { priority } : {}), ...(transcriber ? { transcriber } : {}), ...(transcriber === 'local' && localModel ? { localModel } : {}) }, { timeoutMs })
   }
 
   /** The sound of something voice-typed and sent, kept on this PC with the text as sent (never transcribed again). */
@@ -613,6 +621,10 @@ export class AgentEngineClient {
     }
   }
 
+  private emitSecurity(lines: EngineSecurityLine[]): void {
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(ENGINE_SECURITY_EVENT, { detail: { lines } }))
+  }
+
   private handleMessage(raw: unknown): void {
     let message: EngineServerMessage
     try {
@@ -628,6 +640,10 @@ export class AgentEngineClient {
         if (this.eyesCapturer) this.announceEyes()
         if (this.stageHandler) this.announceStage()
         if (typeof message.show === 'string') this.emitShow(message.show)
+        if (Array.isArray(message.security)) this.emitSecurity(message.security)
+        return
+      case 'security':
+        if (Array.isArray(message.lines)) this.emitSecurity(message.lines)
         return
       case 'show':
         if (typeof message.agentId === 'string') this.emitShow(message.agentId)

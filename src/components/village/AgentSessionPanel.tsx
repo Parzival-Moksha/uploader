@@ -327,7 +327,7 @@ function FollowPair({ agent }: { agent: EngineAgentState }) {
   return (
     <div data-agent-follow-pair className="flex flex-col gap-1">
       <FollowKitToggle agent={agent} />
-      <FollowWorldsToggle agentKey={agent.sessionId || agent.id} name={agent.name} kit />
+      <FollowWorldsToggle agentKey={agent.identity || agent.sessionId || agent.id} name={agent.name} kit />
     </div>
   )
 }

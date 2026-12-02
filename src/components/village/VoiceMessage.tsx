@@ -20,6 +20,7 @@ import { agentEngineFileUrl, getAgentEngineClient } from '../../lib/agent-engine
 import { keepBegin, keepBlob, keepChunk, keepForget, keptLine, keepList, keepUpdate, keptDuration, nextPerAgent } from '../../lib/voice-message-keep'
 import { useOasisStore } from '../../store/oasisStore'
 import { getVoiceMessageEngine } from '../../lib/voice/voice-message-engine'
+import { getLocalModel } from '../../lib/voice/local-voice-models'
 import { openMicrophone } from '../../lib/voice/mic-device'
 import { showNotice } from '../forge/GlobalNotice'
 
@@ -124,8 +125,9 @@ export async function sendRecording(agentId: string, r: Recording) {
   changed()
   try {
     const audio = await blobToBase64(r.blob)
-    // Settings > Sound > Voice messages: local (Moonshine) keeps the recording on this computer, cloud is ElevenLabs.
-    await getAgentEngineClient().voiceMessage(agentId, audio, r.blob.type, r.durationMs, r.priority, getVoiceMessageEngine())
+    // Settings > Sound > Voice messages: local keeps the recording on this computer (the model picked there: Moonshine,
+    // Parakeet v3 or Whisper Turbo), cloud is ElevenLabs.
+    await getAgentEngineClient().voiceMessage(agentId, audio, r.blob.type, r.durationMs, r.priority, getVoiceMessageEngine(), getLocalModel('messages'))
     if (voiceStore.recordings.get(agentId) === r) voiceStore.recordings.delete(agentId)
     forgetKept(agentId, r)
   } catch (error) {

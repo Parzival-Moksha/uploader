@@ -247,6 +247,9 @@ export interface CatalogPlacement {
   imageFrameStyle?: string
   /** Frame thickness multiplier (default 1, range 0.5-5) */
   imageFrameThickness?: number
+  /** A video an agent placed for him to review (place_media): framed (gilded unless named), its name above it, three
+   *  buttons under it (E back 5 s, F play / pause, G forward 5 s). The owner, 1 Dec. */
+  reviewControls?: boolean
   /** Beam color for 3D picture-building edges */
   imageBuildingFrameColor?: string
   /** Beam thickness for 3D picture-building edges, in world units */
@@ -295,6 +298,11 @@ export type ObjectInteractionAction =
   | {
       type: 'focus_agent_window'
       windowId?: string
+    }
+  | {
+      /** Opens the Character menu's Skills tab on an agent's lane (a skills board's E; the Studio, 1 Dec). Nothing else. */
+      type: 'open_skills'
+      agent?: string
     }
 
 export interface ObjectInteractionConfig {

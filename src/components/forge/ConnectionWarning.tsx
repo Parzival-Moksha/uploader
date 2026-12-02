@@ -14,6 +14,7 @@ import { useOasisStore } from '../../store/oasisStore'
 import { ENGINE_OUTDATED_EVENT, getAgentEngineClient } from '../../lib/agent-engine-client'
 import { connectionWarnings, type ConnectionWarningLine } from '../../lib/connection-watch'
 import { showNotice } from './GlobalNotice'
+import { SecurityNotices } from './SecurityNotices'
 
 const HEALTH_EVERY_MS = 10_000
 const RELAY_EVERY_MS = 15_000
@@ -128,7 +129,7 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     packaged: process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim',
     hosted: process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted',
   })
-  if (!lines.length) return null
+  if (!lines.length) return <SecurityNotices />
 
   const startRelay = async () => {
     setStartingRelay(true)
@@ -156,6 +157,8 @@ export function ConnectionWarning({ local }: { local: boolean }) {
   }
 
   return (
+    <>
+    <SecurityNotices />
     <div data-connection-warning className="pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_15)] flex w-max max-w-[min(760px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1.5" role="alert">
       {lines.map(line => (
         <div
@@ -171,5 +174,6 @@ export function ConnectionWarning({ local }: { local: boolean }) {
         </div>
       ))}
     </div>
+    </>
   )
 }

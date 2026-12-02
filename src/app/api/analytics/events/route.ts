@@ -21,6 +21,9 @@ export async function POST(request: NextRequest) {
     // quietly (the page has nothing to retry).
     if (isHostedOasis()) {
       const kept = keepHostedAnalytics(eventType, body?.worldId, body?.metadata)
+      // Feedback is never dropped with an ok (Anorak, 1 Dec): it is not kept here, so say so; the page sends it to the
+      // doorman's /api/demo/feedback instead (HelpPanel, the main menu's tile).
+      if (!kept && eventType === 'user_feedback') return NextResponse.json({ ok: false, error: 'feedback goes to /api/demo/feedback here' }, { status: 409 })
       if (!kept) return NextResponse.json({ ok: true })
       // Ids for a day only, and one word for coming back (Anorak, 29 Nov).
       const browserSession = readBrowserSession(request)

@@ -141,7 +141,7 @@ export async function claudeCodeCraftResponse(prompt: string, cliModel: string, 
   try {
     const stream = await craft.ready
     console.log(`[Craft:CC] ${cliModel} crafting: "${prompt.trim().slice(0, 60)}"`)
-    return new Response(stream, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' } })
+    return new Response(stream, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'X-Accel-Buffering': 'no' } })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     console.error(`[Craft:CC] ${message}`)

@@ -1,0 +1,77 @@
+// ░▒▓ THE MAKE VIDEO BUTTON FOLLOWS ITS JOB — Anorak, 2 Dec 03:40, from Hustler's stranger gate: for 62 s between the
+// second press and 'Summoned Tyler' the button still said 'No Tyler here: press Make Video again', so a newcomer
+// pressed again. Now: the moment a press starts it is busy and further presses do nothing until it resolves; a summon
+// reads 'Summoning Tyler…'; once the job is sent, 'Tyler is editing…' until his result is placed in the world (Done)
+// or his turn ends without it (his own last line, the reason). Pure parts here; the store drives them. ▓▒░
+
+export type StudioJobPhase = 'idle' | 'sending' | 'editing'
+
+let phase: StudioJobPhase = 'idle'
+export function studioJobPhase(): StudioJobPhase { return phase }
+export function setStudioJobPhase(next: StudioJobPhase): void { phase = next }
+/** A press while a summon or a job is going does nothing (the store asks this first). */
+export function studioJobBusy(): boolean { return phase !== 'idle' }
+
+export const SUMMONING_LINE = 'Summoning Tyler…'
+export const EDITING_LINE = 'Tyler is editing…'
+export const FOLLOW_EVERY_MS = 2000
+export const FOLLOW_GIVE_UP_MS = 45 * 60_000
+
+interface PlacementLike { videoUrl?: string; name?: string }
+interface AgentLike {
+  status?: string
+  log?: Array<{ type: string; text?: string; ts?: number }>
+}
+
+export type JobOutcome = { state: 'done'; line: string } | { state: 'failed'; line: string } | { state: 'editing'; line: string } | { state: 'asking'; line: string }
+
+/**
+ * Where the job stands: its result in the world (done), Tyler asking something (a card), his turn over without it
+ * (failed: his last words since the job was sent, first line), or still editing. `worked`: he has been working since
+ * the job was sent (a turn that never started is not a failure yet).
+ */
+export function jobOutcome(input: { job: string; placements: PlacementLike[]; agent: AgentLike | null | undefined; sentAt: number; worked: boolean; now: number }): JobOutcome {
+  const result = input.placements.find(p => p.videoUrl === `/api/studio/file/results/${input.job}.mp4`)
+  if (result) return { state: 'done', line: `Done · ${(result.name || 'your video').slice(0, 60)} is on the screen` }
+  // Gone after he worked (his agent closed or vanished; Merge Goat on ee8b35d4): a failure now, not 45 minutes of 'editing'.
+  if (input.worked && !input.agent) return { state: 'failed', line: 'Tyler left before the video was ready: press Make Video again.' }
+  const status = input.agent?.status
+  if (status === 'needs-decision') return { state: 'asking', line: 'Tyler is asking you something: open his panel (E next to him).' }
+  if (input.worked && (status === 'idle' || status === 'waiting' || status === 'error')) {
+    const said = [...(input.agent?.log || [])].reverse().find(e => e.type === 'text' && typeof e.text === 'string' && e.text.trim() && (e.ts ?? input.now) >= input.sentAt)
+    const first = said?.text?.trim().split(/\n+/)[0].replace(/[*_`#>]/g, '').trim() || ''
+    return { state: 'failed', line: first ? first.slice(0, 160) : 'Tyler stopped without a video: see his panel.' }
+  }
+  if (input.now - input.sentAt > FOLLOW_GIVE_UP_MS) return { state: 'failed', line: 'Tyler has not finished after 45 minutes: see his panel.' }
+  return { state: 'editing', line: EDITING_LINE }
+}
+
+/**
+ * Follow one sent job: every 2 s, read the world and Tyler (`read`), say the line when it changes (`onLine`), and end
+ * (`onEnd`) once it is done or failed. Returns a stop function.
+ */
+export function followStudioJob(args: {
+  job: string
+  sentAt: number
+  read: () => { placements: PlacementLike[]; agent: AgentLike | null | undefined }
+  onLine: (line: string) => void
+  onEnd: (outcome: JobOutcome) => void
+  now?: () => number
+  every?: number
+}): () => void {
+  const now = args.now || (() => Date.now())
+  let worked = false
+  let last = ''
+  let stopped = false
+  const tick = () => {
+    if (stopped) return
+    const { placements, agent } = args.read()
+    if (agent?.status === 'working') worked = true
+    const outcome = jobOutcome({ job: args.job, placements, agent, sentAt: args.sentAt, worked, now: now() })
+    if (outcome.line !== last) { last = outcome.line; args.onLine(outcome.line) }
+    if (outcome.state === 'done' || outcome.state === 'failed') { stopped = true; clearInterval(timer); args.onEnd(outcome) }
+  }
+  const timer = setInterval(tick, args.every ?? FOLLOW_EVERY_MS)
+  tick()
+  return () => { stopped = true; clearInterval(timer) }
+}

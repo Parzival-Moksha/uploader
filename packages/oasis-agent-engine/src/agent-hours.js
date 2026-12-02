@@ -105,7 +105,7 @@ export class AgentHours {
       return;
     }
     if (kind !== 'turn.end' && kind !== 'subagent.start' && kind !== 'subagent.end') return;
-    const who = { key: agent.sessionId || agent.id || agentId, name: agent.name || agentId };
+    const who = { key: agent.identity || agent.sessionId || agent.id || agentId, name: agent.name || agentId };
     let spans = this.spans.get(agentId);
     if (!spans) this.spans.set(agentId, (spans = new Map()));
     const waits = this.waits.get(agentId) || new Map();
@@ -135,6 +135,16 @@ export class AgentHours {
     // Helpers and waits that finished before this turn ended are done with.
     for (const [id, span] of spans) if (span.end !== null && span.end <= ts) spans.delete(id);
     for (const [id, wait] of waits) if (!wait.helper && wait.end !== null && wait.end <= ts) waits.delete(id);
+  }
+
+  /**
+   * Machine hours (Anorak, 1 Dec): a job the agent started and watched (scripts/detach.mjs) ran `ms`; booked under
+   * the agent's identity as kind 'machine', once per job id. Shown apart in Mindcraft, no XP.
+   */
+  bookMachine(agent, { ms, ts, job }) {
+    if (!this.enabled || !agent || !(ms >= 0) || typeof job !== 'string' || !job) return false;
+    this.push({ key: agent.identity || agent.sessionId || agent.id, name: agent.name || agent.id, ts: typeof ts === 'number' ? ts : Date.now(), kind: 'machine', ms, job: job.slice(0, 160) });
+    return true;
   }
 
   push(report) {

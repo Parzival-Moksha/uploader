@@ -184,6 +184,9 @@ try {
   c = await connect();
   const init2 = await c.until(0, of(g.id, 'init'), 15000, 'grok init after restart');
   check('Grok resumes its session after a restart (signed in again, session/load)', init2.sessionId === init.sessionId && lines(path.join(GROK, 'opened.jsonl')).some((o) => o.how === 'load'));
+  // Replayed block by block (like Codex): the engine's own notes are not shown as something said (Summoner, 30 Nov).
+  const replayed = c.events.filter((e) => e.agentId === g.id && e.kind === 'user' && e.replay).map((e) => e.text);
+  check('replayed history shows what was said, none of the engine notes', replayed.some((t) => /hello grok/.test(t)) && !replayed.some((t) => /^\s*\[Oasis (voice|you|eyes|village)\b/.test(t)), JSON.stringify(replayed.map((t) => t.slice(0, 40))));
   m = c.mark();
   await c.cmd('send', { agentId: g.id, text: 'back again' });
   await c.until(m, of(g.id, 'turn.end'), 15000, 'grok after restart');

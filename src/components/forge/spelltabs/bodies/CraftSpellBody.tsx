@@ -68,11 +68,12 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
     setError(null)
     setPrompt('')
     setActiveCrafts(n => n + 1)
-    setCraftingState(true, text)
+    // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
+    const spawn = derivePlayerCastSpawn(4)
+    setCraftingState(true, text, spawn.position)
     const originWorldId = useOasisStore.getState().activeWorldId
 
     const sceneId = `craft_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
-    const spawn = derivePlayerCastSpawn(4)
     const placeholderScene: CraftedScene = {
       id: sceneId,
       name: 'Crafting...',

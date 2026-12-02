@@ -7,8 +7,14 @@ export interface VillageStatus {
   ready: { dist: string; commit: string; at: string } | null
   head: string
   newerThanServing: number | null
+  /** Commits past the ready copy (null with no ready copy). */
+  newerThanReady?: number | null
   phase: string
   step: string | null
+  /** waiting | building | checking | ready (the build script reads the heavy line's own lines). */
+  stage?: string | null
+  /** The last clean commit a Build press makes, and how many newer changes don't build yet (Merge Goat names it). */
+  clean?: { commit: string; by: string | null; at: string | null; newer: number | null } | null
   startedAt: number | null
   error: string | null
 }
@@ -28,10 +34,14 @@ export function villageView(s: VillageStatus) {
     kind: 'village' as const,
     running,
     newer: n && n > 0 ? { label: `${n} newer commit${n === 1 ? '' : 's'}`, count: n } : null,
+    // Past the newest build (the ready copy when there is one): what no build carries yet (upgradeSummary).
+    unbuilt: s.ready ? (s.newerThanReady ?? null) : n,
     head: s.head,
     busy: ['building', 'proving', 'swapping'].includes(s.phase),
     phase: s.phase,
     step: s.step,
+    stage: s.stage ?? null,
+    clean: s.clean ?? null,
     startedAt: s.startedAt,
     ready: s.ready ? { commit: s.ready.commit, at: s.ready.at, dist: s.ready.dist } : null,
     error: s.error,

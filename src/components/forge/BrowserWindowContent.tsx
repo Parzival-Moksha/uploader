@@ -5,6 +5,7 @@ import type { AgentWindow } from '../../lib/agent-window-types'
 import { useOasisStore } from '../../store/oasisStore'
 import { normalizeBrowserSurfaceUrl } from '../../lib/browser-surface'
 import { sameOasisPath } from '../../lib/browser-window-focus'
+import { BROWSER_ADDRESS_FOCUS_EVENT, takePlacedBrowserWindow } from '../../lib/browser-window-arrival'
 
 const BROWSER_WELCOME_HTML = `
 <!doctype html>
@@ -83,6 +84,27 @@ export function BrowserWindowContent({ win }: { win: AgentWindow }) {
     addressInputRef.current.focus()
     addressInputRef.current.select()
   }, [normalizedUrl, win.id])
+
+  // Just placed by him: once the store has zoomed into it (as E does), the cursor goes to the address bar (the owner,
+  // 1 Dec; lib/browser-window-arrival.ts). The ask may come before this window is drawn in its focused view.
+  useEffect(() => {
+    const focusAddress = () => {
+      let tries = 0
+      const go = () => {
+        const input = addressInputRef.current
+        if (input && input.isConnected) { input.focus({ preventScroll: true }); input.select(); return }
+        if (++tries < 30) requestAnimationFrame(go)
+      }
+      requestAnimationFrame(go)
+    }
+    const onAsk = (event: Event) => {
+      if ((event as CustomEvent<{ id?: string }>).detail?.id !== win.id) return
+      if (takePlacedBrowserWindow(win.id)) focusAddress()
+    }
+    window.addEventListener(BROWSER_ADDRESS_FOCUS_EVENT, onAsk)
+    if (useOasisStore.getState().focusedAgentWindowId === win.id && takePlacedBrowserWindow(win.id)) focusAddress()
+    return () => window.removeEventListener(BROWSER_ADDRESS_FOCUS_EVENT, onAsk)
+  }, [win.id])
 
   useEffect(() => {
     if (!normalizedUrl) {

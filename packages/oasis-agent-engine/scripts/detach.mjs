@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tokenHeaders } from '../src/token.js';
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(SELF), '..', '..', '..');
@@ -36,9 +37,18 @@ if (args[0] === '--runner') {
     : spawn(job.command, { cwd: job.cwd, shell: true, stdio: ['ignore', out, out], windowsHide: true });
   if (!useWrapper) { try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* not allowed here */ } }
   fs.writeFileSync(status, JSON.stringify({ ...job, runner: process.pid, pid: child.pid, state: 'running' }, null, 2));
-  child.on('exit', (code) => {
+  child.on('exit', async (code) => {
     const endedAt = Date.now();
     fs.writeFileSync(status, JSON.stringify({ ...job, runner: process.pid, pid: child.pid, state: 'done', exit: code ?? 1, endedAt, minutes: Math.round((endedAt - job.startedAt) / 6000) / 10 }, null, 2));
+    // Machine hours (Anorak, 1 Dec): started by an agent of the engine (its secret is in this environment), the job's
+    // running time goes into Mindcraft under that agent, marked as machine time (the wait in the heavy line included:
+    // the job was the agent's from the moment it started it). Without an engine, nothing is booked.
+    if (process.env.OASIS_AGENT_SECRET) {
+      const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '');
+      try {
+        await fetch(`${base}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...tokenHeaders(process.env, base) }, body: JSON.stringify({ cmd: 'machineHours', job: path.basename(status, '.json') }), signal: AbortSignal.timeout(10_000) });
+      } catch { /* the engine is down: the job is still done */ }
+    }
     process.exit(0);
   });
 } else if (args[0] === '--status') {
@@ -57,7 +67,8 @@ if (args[0] === '--runner') {
   // --light (Tyler, 30 Nov): an upload or other non-heavy job: the wrapper's -Light (no heavy lock, no cool-down; below-normal, closed stdin
   // and the wait for leftovers stay). Never for a render or a headless browser, even one page (Hacker's rule).
   const light = (dash >= 0 ? args.slice(0, dash) : args).includes('--light');
-  const job = { name, command, cwd: path.resolve(opt('--cwd') || process.cwd()), log: `${base}.log`, startedAt: Date.now(), state: 'starting', light };
+  // agentId: who started it (machine hours are booked only for that agent, from this file's times; Merge Goat on 225ac689).
+  const job = { name, command, cwd: path.resolve(opt('--cwd') || process.cwd()), log: `${base}.log`, startedAt: Date.now(), state: 'starting', light, agentId: process.env.OASIS_AGENT_ID || null };
   fs.writeFileSync(`${base}.json`, JSON.stringify(job, null, 2));
   const runner = spawn(process.execPath, [SELF, '--runner', `${base}.json`], { detached: true, stdio: 'ignore', windowsHide: true });
   runner.unref();

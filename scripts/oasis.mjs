@@ -108,12 +108,34 @@ async function waitForPort(port, ms) {
 /** Runs a command to the end, showing its output, without blocking: the progress lines keep coming while a long step runs. `.cmd` shims on Windows need a shell; the arguments are fixed. */
 function runAsync(command, argv, options = {}) {
   const shell = WIN && !/\.exe$/i.test(command) && command !== process.execPath
+  const { capture, ...spawnOptions } = options
   return new Promise((resolve) => {
-    const child = spawn(command, argv, { cwd: HOME, stdio: 'inherit', windowsHide: true, shell, ...options })
+    // capture: the output still goes to the screen as it comes, and its last 64 KB are kept for capture.text
+    const child = spawn(command, argv, { cwd: HOME, stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit', windowsHide: true, shell, ...spawnOptions })
+    if (capture) {
+      capture.text = ''
+      const keep = (chunk, out) => { out.write(chunk); capture.text = (capture.text + chunk.toString('utf8')).slice(-65536) }
+      child.stdout.on('data', (chunk) => keep(chunk, process.stdout))
+      child.stderr.on('data', (chunk) => keep(chunk, process.stderr))
+    }
     child.on('error', () => resolve(1))
-    child.on('exit', (code) => resolve(code ?? 1))
+    // 'exit', not 'close': a process the install leaves behind may hold the pipes open; the last lines of a captured run
+    // get a moment to arrive first
+    child.on('exit', (code) => (capture ? setTimeout(() => resolve(code ?? 1), 300) : resolve(code ?? 1)))
   })
 }
+
+/**
+ * Whether a failed package install looks like a download that broke off (1 Dec: on GitHub's clean Mac ffmpeg-static's
+ * own download of its binary got status 618 and the whole first start stopped), not a real problem: then it is worth
+ * trying again. A broken lockfile, a wrong pnpm or a full disk are not retried.
+ */
+export function looksLikeDownloadFailure(text = '') {
+  return /Failed to download|statusCode: (?:[5-9]\d\d|408|429)|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|socket hang up|ERR_PNPM_FETCH_(?:5\d\d|408|429)|ERR_PNPM_META_FETCH_FAIL|ERR_SOCKET_TIMEOUT|UND_ERR_|network timeout|request to https?:\/\/\S+ failed/i.test(text)
+}
+
+/** How long to wait before try n (1-based) of the package step's retries. */
+export const PACKAGE_RETRY_WAIT_S = [10, 30]
 
 // ── the first start's progress ─────────────────────────────────────────────────────────────────────────────
 // A first start takes minutes (about 4 to 5 on a Windows laptop, 7 to 8 on GitHub's clean Mac). Without a word for
@@ -344,7 +366,15 @@ async function setup() {
     const [command, ...lead] = pnpm()
     // The Oasis has no pnpm-workspace.yaml; one here was written by another pnpm (pnpm 11 leaves a stub) and can change the install.
     if (fs.existsSync(path.join(HOME, 'pnpm-workspace.yaml'))) say('Note: a pnpm-workspace.yaml is in this folder; it is not the Oasis\'s own (another pnpm wrote it). If the install fails, delete it and start again.')
-    const code = await step(plan, 'packages', () => runAsync(command, [...lead, 'install', '--frozen-lockfile', ...(SLIM ? ['--prod=false'] : [])], { env: PNPM_QUIET_ENV() }))
+    // A download that breaks off is tried again, twice, after a wait (Anorak, 1 Dec; both ways in run this step)
+    let code = 1
+    for (let attempt = 0; ; attempt++) {
+      const capture = {}
+      code = await step(plan, 'packages', () => runAsync(command, [...lead, 'install', '--frozen-lockfile', ...(SLIM ? ['--prod=false'] : [])], { env: PNPM_QUIET_ENV(), capture }))
+      if (code === 0 || attempt >= PACKAGE_RETRY_WAIT_S.length || !looksLikeDownloadFailure(capture.text)) break
+      say(`A download failed, trying again, ${attempt + 1} of ${PACKAGE_RETRY_WAIT_S.length} (in ${PACKAGE_RETRY_WAIT_S[attempt]} s).`)
+      await sleep(PACKAGE_RETRY_WAIT_S[attempt] * 1000)
+    }
     if (code !== 0) return fail(`The package install failed (${chosenPnpm.label}: ${chosenPnpm.why}). Next: start again; if it fails the same way, delete the node_modules folder (another pnpm may have made it) and start again, or set OASIS_PNPM="corepack pnpm@${PNPM_VERSION}".`)
     if (SLIM) stamp(HOME, 'lock', path.join(HOME, 'pnpm-lock.yaml'))
     done.push('packages')
@@ -596,6 +626,7 @@ async function start() {
     fs.mkdirSync(path.dirname(FIRST_RUN_FILE), { recursive: true })
     fs.writeFileSync(FIRST_RUN_FILE, JSON.stringify({ at: new Date().toISOString(), node: process.versions.node, platform: `${os.platform()} ${os.arch()}` }, null, 2))
   }
+  desktopIcon()
   const url = villageUrl({ session: arg('--session'), firstRun })
   // The key goes to the browser, never to the output (a log or a chat window would keep it).
   openBrowser(REQUIRE_TOKEN ? villageUrl({ session: arg('--session'), firstRun, key: localToken() }) : url)
@@ -626,6 +657,100 @@ async function updateCommand() {
   }
   process.env.OASIS_UPDATE_FROM = before || 'an earlier version'
   return start()
+}
+
+// ── the desktop icon ────────────────────────────────────────────────────────────────────────────────────────
+// Anorak, 1 Dec (the owner: "I click on the icon on my desktop, and then it opens"): a packaged Oasis puts ONE icon on
+// the desktop on its first start, named with its version ("Oasis 0.7.4") and renamed by an update. It says so in one
+// line, it is made once (a deleted icon stays deleted), and OASIS_NO_DESKTOP_ICON=1 or --no-icon turns it off.
+// The icon carries no key: it runs a small starter in the Oasis folder (open-oasis.cmd / .sh, or the .command itself
+// on a Mac) that runs `scripts/oasis.mjs open`, which reads the key from this Oasis's data folder (token) as now.
+/** The settings a start ran with that its icon must repeat (other ports, another data folder, a film's homes). */
+export const ICON_ENV_KEYS = ['OASIS_WEB_PORT', 'OASIS_PORT', 'OASIS_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'HERMES_HOME', 'OASIS_STUDIO_DIR']
+
+export const iconName = (version) => (version ? `Oasis ${version}` : 'Oasis')
+
+/** What to do with the icon: make it (first time), rename it (a new version), or nothing. */
+export function desktopIconPlan({ state, iconExists, version, disabled }) {
+  if (disabled) return 'none'
+  if (!state) return 'make'
+  if (!iconExists) return 'none' // the person deleted it: it stays deleted
+  return state.name === iconName(version) ? 'none' : 'rename'
+}
+
+/** The starter the icon runs: the folder, the settings this start had, and `open`. Never the key. */
+export function iconStarter({ platform, home, node, env }) {
+  const set = ICON_ENV_KEYS.filter((k) => env[k])
+  if (platform === 'win32') {
+    // A batch file expands %; a quote or a line break would break out of set "K=V" (Merge Goat's LOW on e3682e46):
+    // % is doubled, and a value with a quote or a line break gets no icon at all (said in one line by the caller).
+    const bad = [...set.map((k) => env[k]), home, node].find((v) => /["\r\n]/.test(String(v)))
+    if (bad !== undefined) throw new Error('a setting or path holds a quote or a line break, so the icon would not be safe')
+    const cmd = (v) => String(v).replace(/%/g, '%%')
+    return ['@echo off', 'setlocal DisableDelayedExpansion', 'rem The Oasis desktop icon runs this: it opens the Oasis (and starts it if needed). No key in here.',
+      ...set.map((k) => `set "${k}=${cmd(env[k])}"`), `cd /d "${cmd(home)}"`, `"${cmd(node)}" scripts\\oasis.mjs open`, ''].join('\r\n')
+  }
+  const q = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`
+  return ['#!/bin/sh', '# The Oasis desktop icon runs this: it opens the Oasis (and starts it if needed). No key in here.',
+    ...set.map((k) => `export ${k}=${q(env[k])}`), `cd ${q(home)} || exit 1`, `exec ${q(node)} scripts/oasis.mjs open`, ''].join('\n')
+}
+
+function desktopFolder() {
+  // Tests and gate copies put it in a folder of their own, never on the real desktop
+  if (process.env.OASIS_DESKTOP_DIR) return fs.existsSync(process.env.OASIS_DESKTOP_DIR) ? process.env.OASIS_DESKTOP_DIR : ''
+  if (WIN) {
+    const r = spawnSync('powershell', ['-NoProfile', '-Command', "[Environment]::GetFolderPath('Desktop')"], { encoding: 'utf8', windowsHide: true, timeout: 15000 })
+    const dir = String(r.stdout || '').trim()
+    return dir && fs.existsSync(dir) ? dir : ''
+  }
+  const dir = path.join(os.homedir(), 'Desktop')
+  return fs.existsSync(dir) ? dir : ''
+}
+
+const ICON_STATE = () => path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'desktop-icon.json')
+
+/** Makes or renames the icon; never stops a start (any failure is one line and the start goes on). */
+function desktopIcon() {
+  if (!SLIM) return
+  const version = oasisVersion()
+  let state = null
+  try { state = JSON.parse(fs.readFileSync(ICON_STATE(), 'utf8')) } catch { /* none yet */ }
+  const plan = desktopIconPlan({ state, iconExists: !!state?.path && fs.existsSync(state.path), version, disabled: process.env.OASIS_NO_DESKTOP_ICON === '1' || args.includes('--no-icon') })
+  if (plan === 'none') return
+  try {
+    const desktop = state?.path ? path.dirname(state.path) : desktopFolder()
+    if (!desktop) return
+    const name = iconName(version)
+    const ext = WIN ? '.lnk' : process.platform === 'darwin' ? '.command' : '.desktop'
+    let file = path.join(desktop, name + ext)
+    // Another Oasis's icon already has this name (two installs on one machine): this one says its folder too
+    if (fs.existsSync(file) && file !== state?.path) file = path.join(desktop, `${name} (${path.basename(HOME)})${ext}`)
+    const starterText = iconStarter({ platform: process.platform, home: HOME, node: process.execPath, env: process.env })
+    if (WIN) {
+      const starter = path.join(HOME, 'open-oasis.cmd')
+      fs.writeFileSync(starter, starterText)
+      const ps = `$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:OASIS_ICON_FILE); $s.TargetPath=$env:OASIS_ICON_TARGET; $s.WorkingDirectory=$env:OASIS_ICON_HOME; $s.WindowStyle=7; $s.IconLocation=$env:OASIS_ICON_ICO; $s.Description='Opens the Oasis'; $s.Save()`
+      const r = spawnSync('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true, timeout: 20000, env: { ...process.env, OASIS_ICON_FILE: file, OASIS_ICON_TARGET: starter, OASIS_ICON_HOME: HOME, OASIS_ICON_ICO: path.join(HOME, 'public', 'icons', 'oasis-local.ico') } })
+      if (r.status !== 0 || !fs.existsSync(file)) throw new Error('the shortcut was not written')
+    } else if (process.platform === 'darwin') {
+      fs.writeFileSync(file, starterText, { mode: 0o755 })
+    } else {
+      const starter = path.join(HOME, 'open-oasis.sh')
+      // The Desktop Entry spec escapes ", $, ` and \ inside Exec in two layers; a path holding one gets no icon
+      // rather than a half-escaped line (Merge Goat's LOW on e3682e46)
+      if (/["$`\\\r\n]/.test(starter)) throw new Error('the Oasis folder\'s path holds a character a desktop entry cannot carry safely')
+      fs.writeFileSync(starter, starterText, { mode: 0o755 })
+      fs.writeFileSync(file, ['[Desktop Entry]', 'Type=Application', `Name=${name}`, `Exec=sh "${starter}"`, `Icon=${path.join(HOME, 'public', 'icons', 'oasis-local-192.png')}`, 'Terminal=false', ''].join('\n'), { mode: 0o755 })
+    }
+    if (plan === 'rename' && state?.path && state.path !== file) fs.rmSync(state.path, { force: true })
+    fs.mkdirSync(path.dirname(ICON_STATE()), { recursive: true })
+    fs.writeFileSync(ICON_STATE(), JSON.stringify({ path: file, name, version, at: new Date().toISOString() }, null, 2))
+    say(plan === 'make'
+      ? `Put an icon on your desktop: "${path.basename(file, ext)}". It opens the Oasis. Don't want it? Delete it; it won't come back.`
+      : `Renamed the desktop icon to "${path.basename(file, ext)}".`)
+  } catch (error) {
+    say(`(No desktop icon: ${String(error?.message || error).split('\n')[0]}. The Oasis works the same; \`node scripts/oasis.mjs open\` opens it.)`)
+  }
 }
 
 /** Opens the village in the default browser with the key; starts the Oasis first if it is not running. */

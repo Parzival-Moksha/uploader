@@ -18,6 +18,7 @@ import { keyShort } from '@/lib/controls/keybindings'
 import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { useAudioManager } from '@/lib/audio-manager'
 import { useOasisStore } from '@/store/oasisStore'
+import { getAgentsListState, subscribeAgentsListState } from '@/lib/village/agents-list-state'
 import { CLOSING, TRACKER_WORDS, questCopy, type HintPart } from '@/lib/first-quests/copy'
 import {
   QUEST_ORDER,
@@ -66,6 +67,8 @@ function Hint({ parts, codes, touch }: { parts: HintPart[]; codes: Record<string
 export function QuestTracker() {
   const state = useSyncExternalStore(subscribeFirstQuests, getFirstQuests, getFirstQuests)
   const codes = useControlCodes() as Record<string, string>
+  // Quest 6 words what is on screen: the Agents list open (an empty village opens it by itself) or closed.
+  const agentsList = useSyncExternalStore(subscribeAgentsListState, getAgentsListState, getAgentsListState)
   const touch = useIsMobileOasis()
   // The quest just finished: shown with its tick for a moment before the next.
   const [justDone, setJustDone] = useState<QuestId | null>(null)
@@ -149,7 +152,7 @@ export function QuestTracker() {
   }
 
   if (!state.active || !shown) return null
-  const copy = questCopy(shown, state.runtime, touch, install)
+  const copy = questCopy(shown, state.runtime, touch, install, agentsList, state.elsewhere ? (state.home?.name || 'the world you started in') : null)
   const index = QUEST_ORDER.indexOf(shown)
   const done = justDone !== null
 

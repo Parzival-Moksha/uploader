@@ -13,7 +13,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { Agent } from './agent.js';
+import { Agent, cleanAllowedTools } from './agent.js';
 import { HermesAgent, ACP_RUNTIMES, resolveHermesHome } from './hermes.js';
 import { Observer } from './observe.js';
 import { HookObserver } from './hooks.js';
@@ -30,17 +30,19 @@ import { tinyTurn } from './probe.js';
 import { LIMIT_RESUME_TEXT } from './agent.js';
 import { CHECK_EVERY_MS as NET_CHECK_EVERY_MS, Network, fileCheck, spanText } from './network.js';
 import { ProcWatch, RUNAWAY_WINDOW_MS, listOnce, workHelpers, helperText } from './procs.js';
-import { readSenders, resolveOrigin, stampText, voiceOrigin } from './origin.js';
+import { originWords, readSenders, resolveOrigin, stampText, voiceOrigin } from './origin.js';
+import { Confirmations, isModeRaise, suggestionsToRules } from './confirm.js';
+import { startQuestionsWatch } from './questions-watch.js';
 import { ScratchKeeper, ensureDefaultMarker } from './scratch.js';
 import { BROWSER_CHECK_EVERY_MS, checkBrowsers } from './browsers.js';
-import { Scheduler, DEFAULT_PROMPT, EVERY, REPEATS, appointmentLabel, describeSchedule, localDate, normalizeAppointment, normalizeSchedule, parseWhen, scheduleSettingsFileFor } from './schedule.js';
+import { Scheduler, DEFAULT_PROMPT, EVERY, REPEATS, appointmentLabel, describeSchedule, localDate, normalizeAppointment, normalizeSchedule, parseWhen, scheduleSettingsFileFor, keptSchedulesFileFor, keepSchedule, takeKeptSchedule, wakeState } from './schedule.js';
 import os from 'node:os';
 import { readOlderHistory } from './history.js';
 import { loadRoster, saveRoster, saveRosterNow } from './roster.js';
 import { keepVoiceTyping, openVoiceFolder, takeVoiceMessage, voiceKeptStats } from './scribe.js';
 import { takePictures } from './pictures.js';
 import { resolveClaude } from './claude.js';
-import { listen as earsListen, warmEars, earsStatus, stopEars, startEarsInstall, earsSetupState, autoInstallEars } from './ears.js';
+import { listen as earsListen, warmEars, earsStatus, stopEars, startEarsInstall, earsSetupState, autoInstallEars, gpuAddonState, startGpuAddonInstall } from './ears.js';
 import { listenScribe, hasLiveScribe, LIVE_SCRIBE_MODEL } from './scribe-live.js';
 import { readTextFile, serveAttachment, writeTextFile } from './files.js';
 import { startClipWatchdog, stopClipWatchdog, clipWatchdogState } from './clip-watchdog.js';
@@ -57,6 +59,12 @@ const ROOT = path.resolve(HERE, '..', '..', '..'); // af_oasis
 const ROSTER_FILE = process.env.OASIS_ROSTER || path.join(ROOT, 'data', 'agent-engine.local.json');
 /** What must survive a restart besides the roster (journal.js): next to the roster file. */
 const journal = new Journal(process.env.OASIS_JOURNAL || journalFileFor(ROSTER_FILE));
+/** Schedules put aside when the engine lets go of a session, handed back when it is driven again (schedule.js). */
+const KEPT_SCHEDULES_FILE = keptSchedulesFileFor(ROSTER_FILE);
+/** Where scripts/detach.mjs keeps its jobs' status files (machineHours reads a job's times there). */
+const JOBS_DIR = process.env.OASIS_JOBS_DIR || path.join(ROOT, 'logs', 'jobs');
+/** When this engine run started (wakeStatus: a wake asked before it never went out of this run). */
+const ENGINE_STARTED_AT = Date.now();
 /** Who each agent is: one md file per session (character.js), and what each avatar looks like (looks.js). */
 const CHARACTERS_DIR = process.env.OASIS_CHARACTERS || charactersDirFor(ROSTER_FILE);
 const characters = new Characters(CHARACTERS_DIR);
@@ -70,7 +78,7 @@ const looks = new Looks({
   enabled: process.env.OASIS_LOOKS === '1' || (process.env.OASIS_EDITION !== 'slim' && process.env.OASIS_LOOKS !== '0'),
   log: (...a) => hub.log(...a),
   // A new description goes into the card of everyone who wears that avatar.
-  onDescribed: (avatar) => { for (const a of agents.values()) if (a.sessionId && characters.read(a.sessionId).fields.avatar === avatar) refreshLook(a.sessionId); },
+  onDescribed: (avatar) => { for (const a of agents.values()) if (cardKey(a) && characters.read(cardKey(a)).fields.avatar === avatar) refreshLook(cardKey(a)); },
 });
 /** OASIS_RESUME=0: mid-turn agents come back as "stopped mid-turn" and wait for a word, as before. */
 const RESUME_ON = process.env.OASIS_RESUME !== '0';
@@ -129,6 +137,34 @@ const clients = new Set();
 let pendingShow = null; // { agentId, at }: the agent /oasis asked to show, for the page that is about to connect
 let snapshotTimer = null;
 let telegram = null; // the owner's Telegram line (telegram.js), only in the real engine
+/** The mission keeper hears answers and new questions (questions-watch.js), only in the real engine. */
+let questionsWatchOn = false;
+/** Widenings shown in the page when there is no Telegram (confirm.js notices): only his click there hides them. */
+const securityLines = [];
+/**
+ * Strict permissions (the owner, 1 Dec 12:19: "The Oasis should be maximally permissive... a big no to this Telegram
+ * yes"): one setting, OFF by default, for whoever wants cards no other program can answer. Off: everything as in 0.7.3
+ * (no YES, no dialog, no notices, one click). On (Settings > Agents): the whole chain below. Turning it on narrows, so
+ * anyone may; turning it off while on is a widening and takes the same YES.
+ */
+const STRICT_FILE = process.env.OASIS_STRICT_FILE || path.join(path.dirname(ROSTER_FILE), 'agent-engine.strict.local.json');
+function strictOn() { try { return JSON.parse(fs.readFileSync(STRICT_FILE, 'utf8')).on === true; } catch { return false; } }
+function setStrict(on) {
+  const tmp = `${STRICT_FILE}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ on: on === true, at: new Date().toISOString() }, null, 2));
+  fs.renameSync(tmp, STRICT_FILE);
+}
+/** Standing permission takes his YES on Telegram, else a native dialog (confirm.js; Anorak 1 Dec, A + B): Strict only. */
+const confirmations = new Confirmations({
+  telegram: () => (telegram ? { say: (t) => telegram.say(t) } : null),
+  log: (...a) => hub.log(...a),
+  page: (lines) => {
+    const at = Date.now();
+    for (const text of lines) securityLines.push({ id: `${at}-${securityLines.length}`, at, text });
+    securityLines.splice(0, Math.max(0, securityLines.length - 50));
+    broadcast({ type: 'security', lines: securityLines });
+  },
+});
 
 const hub = {
   emit(agentId, kind, payload = {}) {
@@ -149,6 +185,8 @@ const hub = {
       if (kind === 'hook') broadcast({ type: 'event', event });
       return;
     }
+    // A new thread (newThread): a page that loads later sees only the new one.
+    if (kind === 'thread') backlog.set(agentId, []);
     if (kind !== 'text.delta') {
       let list = backlog.get(agentId);
       if (!list) backlog.set(agentId, (list = []));
@@ -158,7 +196,7 @@ const hub = {
     broadcast({ type: 'event', event });
     telegram?.onEvent(event);
     agentHours.onEvent(event, agents.get(agentId));
-    if (/^(status|init|meta|model|mode|effort|eyes|speak|voice|chrome|schedule|account|context|exit|permission\.)/.test(kind)) scheduleSnapshot();
+    if (/^(status|init|meta|model|mode|effort|eyes|speak|voice|chrome|schedule|account|context|exit|thread|permission\.)/.test(kind)) scheduleSnapshot();
   },
   eyes: (agentId) => captureEyes(agentId),
   journal,
@@ -201,6 +239,8 @@ const hub = {
   onNetworkFailure: (agent, failure) => onNetworkFailure(agent, failure),
   /** The who-you-are note for an agent and what it was made from (agent.js sends it when due). */
   character: (agent) => characterFor(agent),
+  /** A widening an agent's own code wants to apply (its always-allow card's Allow): only after the owner confirms. */
+  requestWidening: ({ what, lines, apply, key }) => (strictOn() ? confirmations.request({ what, lines, apply, key }) : (apply(), { via: 'none' })),
   /** What a Claude villager knows by itself and another runtime is never told: who else is here, how to write to them, the village's notes. */
   village: (agent) => villageFor(agent),
   /** Where this engine listens: agents get it as OASIS_ENGINE_URL. */
@@ -271,10 +311,17 @@ function refreshLook(sessionId) {
   if (card.fields.avatar) characters.setFacts(sessionId, { look: lookLine(card.fields.avatar, null) });
 }
 
+/**
+ * The key of an agent's card and hours: the session it was first known by, kept across a new thread (newThread), else
+ * its session (every agent that never started a new thread). null before it has a session.
+ */
+function cardKey(agent) { return agent?.identity || agent?.sessionId || null; }
+
 /** The card of an agent (made on first use, with its name) -> { note, stamp, card }; null without a session. */
 function characterFor(agent) {
-  if (!agent?.sessionId || !characters.fileFor(agent.sessionId)) return null;
-  const card = characters.setFacts(agent.sessionId, { name: agent.name || undefined });
+  const key = cardKey(agent);
+  if (!key || !characters.fileFor(key)) return null;
+  const card = characters.setFacts(key, { name: agent.name || undefined });
   return { note: characterNote(card, { file: card.file, tools: ME_SCRIPT, showFiles: agent.kind === 'owned' }), stamp: cardStamp(card), card };
 }
 
@@ -286,7 +333,7 @@ function characterFor(agent) {
 function villageFor(agent) {
   const others = [...agents.values()].filter((a) => a.id !== agent.id && a.kind === 'owned').slice(0, 40).map((a) => {
     let role = '';
-    try { role = a.sessionId && characters.fileFor(a.sessionId) ? characters.read(a.sessionId).fields.role || '' : ''; } catch { role = ''; }
+    try { role = cardKey(a) && characters.fileFor(cardKey(a)) ? characters.read(cardKey(a)).fields.role || '' : ''; } catch { role = ''; }
     if (role.length > 70) role = `${role.slice(0, 69)}…`;
     const runtime = a.runtime && a.runtime !== 'claude' ? a.runtime : '';
     const about = [role, runtime].filter(Boolean).join(', ');
@@ -307,7 +354,7 @@ function villageFor(agent) {
 function findAgent(ref) {
   if (typeof ref !== 'string' || !ref.trim()) return null;
   const list = [...agents.values()];
-  return list.find((a) => a.id === ref) || list.find((a) => a.sessionId && a.sessionId === ref) || resolveStageAgent(ref, list);
+  return list.find((a) => a.id === ref) || list.find((a) => a.sessionId && a.sessionId === ref) || list.find((a) => a.identity && a.identity === ref) || resolveStageAgent(ref, list);
 }
 
 /** Watched sessions that were told who they are in this run: session id -> the card's stamp then. */
@@ -760,6 +807,22 @@ function scheduleAgent(ref) {
   return a;
 }
 
+/**
+ * Who asked, as a confirmation says it (Merge Goat on 32732178): the dialog or Telegram message must never vouch for
+ * itself, so a page-like socket (which a local script can imitate) is 'from an Oasis page connection', not 'the owner'.
+ */
+function confirmAsker(o) {
+  if (o?.kind === 'owner') return o.via === 'page' ? 'from an Oasis page connection' : 'from inside the Oasis';
+  return `by ${originWords(o)}`;
+}
+
+/** Who asked for a schedule change, as the engine knows it (origin.js), for the log. */
+function scheduleAsker(ctx) {
+  // No client at all: a call from inside the engine, not the owner (Merge Goat on 441600e8).
+  if (!ctx) return 'the engine itself (no sender known)';
+  return originWords(resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }));
+}
+
 function scheduleView(a) {
   const next = scheduler.nextWakeOf(a);
   return {
@@ -788,9 +851,11 @@ const commands = {
   installEars() { return startEarsInstall((m) => hub.log(m)); },
   /** The helper's setup as it stands (read-only: the page's line while it sets itself up, Settings > Sound). */
   earsSetup() { return earsSetupState(); },
-  warmEars({ engine } = {}) {
+  /** Settings > Sound > Voice messages: Whisper Turbo picked: install the graphics-card add-on now (once); asked again, its progress. */
+  earsGpuAddon({ install }) { return install ? startGpuAddonInstall((m) => hub.log(m)) : gpuAddonState(); },
+  warmEars({ engine, model } = {}) {
     if (engine === 'elevenlabs' && hasLiveScribe()) return { warming: false, ready: true, model: `elevenlabs ${LIVE_SCRIBE_MODEL}` };
-    return warmEars((m) => hub.log(m));
+    return warmEars((m) => hub.log(m), model);
   },
   listAgents: () => snapshots(),
   /** The Summon circle: which agents this machine can run (Claude Code, Codex, Hermes, Grok, Gemini), signed in or not, and the line to install what is missing (runtimes.js). */
@@ -808,7 +873,7 @@ const commands = {
 
   // runtime: 'claude' (default) or 'hermes' (hermes.js: a Hermes Agent over ACP; command / hermesHome say which one and where).
   // remote {host, hermes?, home?, cwd?, worldPort?}: a Hermes on another machine over SSH; its local cwd defaults to the home folder.
-  async spawnAgent({ name, cwd, sessionId, model, permissionMode, effort, fork, force, move, createCwd, worldTools, chrome, runtime, command, hermesHome, remote } = {}) {
+  async spawnAgent({ name, cwd, sessionId, model, permissionMode, effort, fork, force, move, createCwd, worldTools, chrome, runtime, command, hermesHome, remote, allowedTools, allowedOnly, allowRules } = {}, _ws, ctx) {
     if (runtime === 'hermes' && remote && !cwd) cwd = os.homedir();
     if (runtime && runtime !== 'claude' && !ACP_RUNTIMES[runtime]) throw new Error(`unknown runtime ${runtime} (claude, ${Object.keys(ACP_RUNTIMES).join(', ')})`);
     if (!cwd) throw new Error('cwd is required');
@@ -830,6 +895,11 @@ const commands = {
         throw new Error(`Hermes ${known.name === 'main' ? 'main home' : `profile "${known.name}"`} can't start: ${known.provider || 'its provider'} is not signed in or has no key. Fix: run \`${known.fix || 'hermes model'}\` in a terminal${ready.length ? `, or summon with a profile that is ready (${ready.join(', ')})` : ''}.`);
       }
     }
+    // Grok signed out: its only sign-in (grok.com) would start from the engine and may open a browser on the owner's
+    // desktop. Said before spawning instead, with the line that signs in (runtimes.js reads `grok models`).
+    if (runtime === 'grok' && !command && runtimesCached()?.grok?.loggedIn === false && !process.env.OASIS_GROK_BIN) {
+      throw new Error('Grok is not signed in on this computer. Fix: run `grok login` in a terminal, then summon again.');
+    }
     if (sessionId && !fork) {
       const dup = ownedAgents().find((a) => a.sessionId === sessionId);
       if (dup) throw new Error(`session ${sessionId} is already driven by agent ${dup.name}; use fork:true for a copy`);
@@ -843,7 +913,26 @@ const commands = {
     }
     const agent = ACP_RUNTIMES[runtime]
       ? new HermesAgent({ id: newId('agent'), runtime, name: name || (remote?.host ?? path.basename(cwd)), cwd, sessionId, continueSession: Boolean(sessionId), model, permissionMode, worldTools, command, hermesHome, remote }, hub)
-      : new Agent({ id: newId('agent'), name: name || path.basename(cwd), cwd, sessionId, model, permissionMode, effort, fork, worldTools, chrome: chrome === true }, hub);
+      : new Agent({ id: newId('agent'), name: name || path.basename(cwd), cwd, sessionId, model, permissionMode, effort, fork, worldTools, chrome: chrome === true,
+        // Its allowed list at the summon (Anorak, 2 Dec: Summon Tyler; the person's press is the yes). With Strict
+        // permissions on, it starts with none and the list waits for his YES like any widening.
+        ...(allowedTools && !strictOn() ? { allowedTools } : {}), ...(allowRules && !strictOn() ? { allowRules } : {}), ...(allowedOnly === true ? { allowedOnly: true } : {}) }, hub);
+    // A session the engine let go of earlier gets its schedule back (keepSchedule in letGoOfSessionsOpenElsewhere).
+    // Taken only once the agent exists, so a failed spawn leaves it kept (Merge Goat on 441600e8).
+    let kept = null;
+    if (sessionId && !fork) { try { kept = takeKeptSchedule(KEPT_SCHEDULES_FILE, sessionId); } catch (e) { hub.log(`schedule: could not read the kept schedules: ${e.message}`); } }
+    if (kept) {
+      agent.schedule = normalizeSchedule(kept.schedule);
+      agent.appointments = Array.isArray(kept.appointments) ? kept.appointments.filter((x) => x && typeof x.id === 'string' && typeof x.at === 'number') : [];
+      if (kept.wake && typeof kept.wake === 'object') agent.wake = { lastAt: typeof kept.wake.lastAt === 'number' ? kept.wake.lastAt : null, day: typeof kept.wake.day === 'string' ? kept.wake.day : null, count: Number(kept.wake.count) || 0 };
+    }
+    // An agent summoned in bypass is the same widening by another door (Anorak 1 Dec): the owner hears of it.
+    if (permissionMode === 'bypassPermissions' && strictOn()) confirmations.notice(`${agent.name} summoned in bypass (by ${ctx ? originWords(resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() })) : 'the Oasis'})`);
+    if (allowedTools && strictOn() && typeof agent.setAllowedTools === 'function') {
+      const list = cleanAllowedTools(allowedTools);
+      if (list) { try { confirmations.request({ key: `${agent.id}:allowed-tools`, what: `${agent.name}, just summoned, would always run, without asking each time:`, lines: list, apply: () => agent.setAllowedTools(list) }); } catch (e) { hub.log(`[${agent.name}] allowed tools not asked: ${e.message}`); } }
+    }
+    if (kept) hub.log(`[${agent.name}] schedule: given back from when the engine let go of it (${describeSchedule(agent.schedule)}, ${agent.appointments.length} appointment(s))`);
     addAgent(agent);
     agent.start();
     hub.persist();
@@ -946,7 +1035,7 @@ ${you.note}` : text);
    * Scribe (scribe.js, the Telegram module's key and request) or, transcriber 'local', by Moonshine Medium on this
    * computer, and the transcript sent like a typed message.
    */
-  async voiceMessage({ agentId, audio, mime, durationMs, priority, transcriber }, ws, ctx) {
+  async voiceMessage({ agentId, audio, mime, durationMs, priority, transcriber, localModel }, ws, ctx) {
     // His voice only from his page's socket (Merge Goat on d7f72c7c: audio over /api/cmd could make a generated clip
     // pass for him); anyone else is who their secret says, else unverified.
     const client = ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage) } : null);
@@ -955,7 +1044,7 @@ ${you.note}` : text);
     const names = [...agents.values()].map((x) => x.name).filter(Boolean);
     // transcriber 'local' (Settings > Sound > Voice messages): Moonshine on this computer, nothing leaves the PC (scribe.js).
     const local = transcriber === 'local';
-    const { fileId, mime: type, transcript } = await takeVoiceMessage({ audioBase64: audio, mime, keyterms: names, local, agent: a.name, durationMs });
+    const { fileId, mime: type, transcript } = await takeVoiceMessage({ audioBase64: audio, mime, keyterms: names, local, localModel: typeof localModel === 'string' ? localModel : null, agent: a.name, durationMs });
     if (!transcript) return { ok: false, error: local ? 'The local transcription heard no words in that recording.' : 'Scribe heard no words in that recording.' };
     const voice = { fileId, mime: type, ...(typeof durationMs === 'number' ? { durationMs: Math.round(durationMs) } : {}) };
     // ACP agents (Codex and the others) take no origin option: their text is stamped here, as send does (Merge Goat's NOTE).
@@ -985,16 +1074,66 @@ ${you.note}` : text);
    * Oasis page's socket (a browser always sends its Origin): not over HTTP, not from scripts, so an agent can't raise
    * its own or another agent's permissions with a command. (A local process can still forge an Origin.)
    */
-  setPermissionMode({ agentId, mode, restart }, ws) {
+  setPermissionMode({ agentId, mode, restart }, ws, ctx) {
+    const a = getAgent(agentId, { owned: true });
+    // A raise (to acceptEdits or bypass) of an existing agent applies only after the owner's YES on Telegram or in the
+    // engine's dialog, whoever asks, a stopped agent's next start included (confirm.js; Merge Goat's MEDIUM-HIGH).
+    if (strictOn() && isModeRaise(a.permissionMode, mode)) {
+      const o = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : (ws?.oasisPage ? { kind: 'owner', via: 'page' } : { kind: 'owner', via: 'oasis' });
+      const asked = confirmations.request({
+        key: `${a.id}:mode`,
+        what: `${a.name} would switch to ${mode === 'bypassPermissions' ? 'bypass (no permission prompts at all)' : 'accept edits (file changes without asking)'} (asked ${confirmAsker(o)}):`,
+        lines: [`${a.permissionMode || 'default'} -> ${mode}`],
+        apply: async () => {
+          await a.setPermissionMode(mode, { restart: true });
+          confirmations.notice(`${a.name} switched to ${mode}`);
+        },
+      });
+      hub.log(`[${a.name}] mode ${mode}: waiting for the owner's YES (${asked.via}) (asked by ${originWords(o)})`);
+      return { ok: true, data: { pending: true, ...asked } };
+    }
     const confirmed = restart === true && Boolean(ws?.oasisPage);
     if (restart === true && !confirmed) throw new Error('only the owner, from the Oasis page, can restart an agent into another mode');
-    return getAgent(agentId, { owned: true }).setPermissionMode(mode, { restart: confirmed });
+    return a.setPermissionMode(mode, { restart: confirmed });
   },
   setEffort({ agentId, effort }) { return getAgent(agentId, { owned: true }).setEffort(effort); },
   /** Claude in Chrome for an agent (chrome.js): restarts its process with the same session. */
   setChrome({ agentId, chrome }) { return getAgent(agentId, { owned: true }).setChrome(chrome); },
-  respond({ agentId, requestId, behavior, message, answers, always, updatedInput }) {
-    return getAgent(agentId, { owned: true }).respond(requestId, { behavior, message, answers, always, updatedInput });
+  respond({ agentId, requestId, behavior, message, answers, always, updatedInput }, ws, ctx) {
+    const a = getAgent(agentId, { owned: true });
+    // Cards are his page click (or his Telegram, inside the engine): never plain HTTP, never a socket that carries an
+    // agent's or a sender's secret (Anorak 1 Dec, B). A deny narrows: anyone may.
+    // Strict off (the default): as in 0.7.3, one click, 'Always allow' goes to the CLI as it was.
+    if (!strictOn()) return a.respond(requestId, { behavior, message, answers, always, updatedInput });
+    if (behavior !== 'deny') {
+      if (ctx?.via === 'http') throw new Error('a permission card is answered in the Oasis page or on Telegram, not over HTTP');
+      if (ws?.carriesSecret) throw new Error('a permission card is not answered by an agent');
+    }
+    const req = a.permissions?.get?.(requestId);
+    // 'Always allow' is a widening (Anorak 12:09): this one call is allowed now (as 'allow once', so his work does not
+    // wait for his phone); the standing rule lands in the agent's own allow-list only after his YES (confirm.js).
+    const standing = behavior === 'allow' && always && req && !req.synthetic;
+    const r = a.respond(requestId, { behavior, message, answers, always: standing ? false : always, updatedInput });
+    if (standing) {
+      const { rules, mode, skipped } = suggestionsToRules(req.permission_suggestions);
+      const lines = [...rules, ...(mode && isModeRaise(a.permissionMode, mode) ? [`mode: ${a.permissionMode || 'default'} -> ${mode}`] : [])];
+      if (lines.length && typeof a.setAllowedTools === 'function') {
+        try {
+          confirmations.request({
+            key: `${a.id}:always`,
+            what: `${a.name} asks to always allow (you clicked 'Always allow'; this call already ran once):`,
+            lines,
+            apply: async () => {
+              if (rules.length) a.setAllowedTools([...(a.allowedTools || []), ...rules.filter((t) => !(a.allowedTools || []).includes(t))]);
+              if (mode && isModeRaise(a.permissionMode, mode)) await a.setPermissionMode(mode, { restart: true });
+              confirmations.notice(`${a.name}: always allow ${lines.join(', ')}`);
+              scheduleSnapshot();
+            },
+          });
+        } catch (e) { hub.log(`[${a.name}] always allow not asked: ${e.message}`); }
+      } else hub.log(`[${a.name}] 'Always allow' answered as once: nothing the engine can keep for it${skipped.length ? ` (${skipped.join(', ')})` : ''}`);
+    }
+    return r;
   },
   contextUsage({ agentId }) { return getAgent(agentId, { owned: true }).refreshContext(); },
 
@@ -1037,11 +1176,122 @@ ${you.note}` : text);
     // Voice on/off is read from the name when it was never set (Anorak speaks by default): keep what it has now.
     a.speakSet = true;
     a.name = next;
-    if (a.sessionId && characters.fileFor(a.sessionId)) characters.setFacts(a.sessionId, { name: next });
+    if (cardKey(a) && characters.fileFor(cardKey(a))) characters.setFacts(cardKey(a), { name: next });
     hub.log(`[${next}] renamed from ${old}`);
     hub.persist();
     scheduleSnapshot();
     return a.snapshot();
+  },
+  /**
+   * The same villager on a fresh thread (1 Dec, Anorak and Prophet: an Innermost Loop build starts cold each episode):
+   * its process stops between turns, a new session starts, and its name, card, body, hours, schedule and account stay.
+   * `agent`: id, session or name. Claude agents only for now.
+   */
+  async newThread({ agentId, agent, why }, _ws, ctx) {
+    const a = findAgent(agentId ?? agent);
+    if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} runs in another window: only agents the Oasis runs get a new thread` : `unknown agent ${agentId ?? agent ?? ''}`);
+    if (typeof a.newThread !== 'function') throw new Error(`${a.name} runs on ${a.runtime || 'another runtime'}: a new thread is for Claude agents for now`);
+    // Who may cut an agent's working context (Merge Goat's LOW on 4ca27155): the agent itself, the owner, a named sender
+    // (a watcher script with its own secret, sender-secret.mjs) or the engine itself; not another agent, not an unknown
+    // caller. (Agent.newThread also refuses during a turn, a queued message or an open decision.)
+    if (ctx) {
+      const o = resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() });
+      const allowed = o.kind === 'owner' || o.kind === 'sender' || (o.kind === 'agent' && o.id === a.id);
+      if (!allowed) throw new Error(`a new thread for ${a.name} is asked by ${originWords(o)}: only ${a.name} itself, the owner or a named sender may start one`);
+    }
+    const from = a.sessionId;
+    await a.newThread(typeof why === 'string' ? why.slice(0, 200) : '');
+    hub.log(`[${a.name}] new thread: ${from ? from.slice(0, 8) : 'none'} -> ${a.sessionId ? a.sessionId.slice(0, 8) : 'none'}, same identity ${String(a.identity).slice(0, 8)} (asked by ${scheduleAsker(ctx)})`);
+    scheduleSnapshot();
+    return { ok: true, data: a.snapshot() };
+  },
+  /**
+   * An agent's own allowed tools (Claude Code rules: Read, Bash(node C:/x/say.mjs:*), an exact Bash(<command>)), beside
+   * the world tools. Standing permission is the owner's to give (Anorak, 1 Dec: the same act as 'always allow' on his
+   * card): a list that adds anything is taken only from his Oasis page (its socket), never from an agent's or a sender's
+   * secret. Removing is open to anyone: a list that only drops rules (or null) narrows. An agent asks with askAllowedTools.
+   */
+  setAllowedTools({ agentId, agent, tools }, ws, ctx) {
+    const a = findAgent(agentId ?? agent);
+    if (!a || a.kind !== 'owned' || typeof a.setAllowedTools !== 'function') throw new Error(a ? `${a.name}: allowed tools are for Claude agents the Oasis runs` : `unknown agent ${agentId ?? agent ?? ''}`);
+    const next = cleanAllowedTools(tools);
+    const now = a.allowedTools || [];
+    const narrows = !next || next.every((t) => now.includes(t));
+    const o = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : (ws?.oasisPage ? { kind: 'owner', via: 'page' } : { kind: 'owner', via: 'oasis' });
+    if (narrows || !strictOn()) {
+      const r = a.setAllowedTools(next);
+      hub.log(`[${a.name}] allowed tools ${narrows ? 'narrowed' : 'set'}: ${r.allowedTools ? r.allowedTools.join(' | ') : 'none'} (asked by ${originWords(o)})`);
+      scheduleSnapshot();
+      return { ok: true, data: r };
+    }
+    // Adding anything: only after the owner's YES on Telegram (or the engine's own dialog), whoever asked.
+    const added = next.filter((t) => !now.includes(t));
+    const asked = confirmations.request({
+      key: `${a.id}:allowed-tools`,
+      what: `${a.name} would always run, without asking each time (asked ${confirmAsker(o)}):`,
+      lines: added,
+      apply: () => { a.setAllowedTools(next); hub.log(`[${a.name}] allowed tools set after the owner's YES: ${next.join(' | ')}`); scheduleSnapshot(); },
+    });
+    hub.log(`[${a.name}] allowed tools: waiting for the owner's YES (${asked.via}): ${added.join(' | ')} (asked by ${originWords(o)})`);
+    return { ok: true, data: { pending: true, ...asked } };
+  },
+  /**
+   * Strict permissions: { on? } -> { on }. On: anyone (it narrows). Off while on: only after his YES (Telegram or the
+   * engine's dialog), as any widening.
+   */
+  strictPermissions({ on } = {}, ws, ctx) {
+    const now = strictOn();
+    if (on === undefined || on === now) return { ok: true, data: { on: now } };
+    const o = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : (ws?.oasisPage ? { kind: 'owner', via: 'page' } : { kind: 'owner', via: 'oasis' });
+    if (on === true) {
+      setStrict(true);
+      hub.log(`strict permissions: on (asked ${confirmAsker(o)})`);
+      return { ok: true, data: { on: true } };
+    }
+    const asked = confirmations.request({
+      key: 'engine:strict',
+      what: `Strict permissions would be switched off (asked ${confirmAsker(o)}):`,
+      lines: ['cards, always-allow and mode switches go back to one click, with no yes from you'],
+      apply: () => { setStrict(false); hub.log('strict permissions: off after the YES of the owner'); },
+    });
+    hub.log(`strict permissions: off waits for the owner's YES (${asked.via})`);
+    return { ok: true, data: { on: true, pending: true, ...asked } };
+  },
+  /**
+   * Ask the owner to always allow these rules for an agent: a card on his page; only his Allow there applies them
+   * (respond). Asking grants nothing, so any of us may raise it (an agent in default mode could not run the asking
+   * script without his click anyway); the card says who asked when it is not the agent itself. { tools, why? }
+   */
+  askAllowedTools({ agentId, agent, tools, why }, _ws, ctx) {
+    const a = findAgent(agentId ?? agent);
+    if (!a || a.kind !== 'owned' || typeof a.askAllowedTools !== 'function') throw new Error(a ? `${a.name}: allowed tools are for Claude agents the Oasis runs` : `unknown agent ${agentId ?? agent ?? ''}`);
+    const o = resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() });
+    const self = o.kind === 'agent' && o.id === a.id;
+    const r = a.askAllowedTools(tools, why, self || o.kind === 'owner' ? null : originWords(o));
+    hub.log(`[${a.name}] the owner is asked to always allow: ${r.tools.join(' | ')} (asked by ${originWords(o)})`);
+    scheduleSnapshot();
+    return { ok: true, data: r };
+  },
+  /**
+   * A job an agent started and watched has ended (scripts/detach.mjs, its runner): its minutes go into Mindcraft as
+   * that agent's machine hours. { job }: the job's id, its status file in the jobs folder. The times come from that
+   * file, not from the caller, and the file must name the calling agent as its starter (Merge Goat on 225ac689: else
+   * an agent could book made-up jobs). Only the agent itself can ask (its secret rides with the runner).
+   */
+  machineHours({ job }, _ws, ctx) {
+    const o = resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() });
+    const a = o.kind === 'agent' ? agents.get(o.id) : null;
+    if (!a) throw new Error(`machine hours are booked by the agent that started the job (asked by ${originWords(o)})`);
+    if (typeof job !== 'string' || !/^[a-z0-9][a-z0-9-]{0,159}$/.test(job)) throw new Error('job: the id of the job (its status file name, as detach.mjs printed it)');
+    let st = null;
+    try { st = JSON.parse(fs.readFileSync(path.join(JOBS_DIR, `${job}.json`), 'utf8')); } catch { st = null; }
+    if (!st) throw new Error(`no job ${job} in ${JOBS_DIR}`);
+    if (st.agentId !== a.id) throw new Error(`job ${job} was not started by ${a.name}`);
+    if (st.state !== 'done' || typeof st.startedAt !== 'number' || typeof st.endedAt !== 'number' || st.endedAt < st.startedAt) throw new Error(`job ${job} has not ended`);
+    const ms = Math.min(st.endedAt - st.startedAt, 7 * 86_400_000);
+    const booked = agentHours.bookMachine(a, { ms, ts: st.endedAt, job });
+    hub.log(`[${a.name}] machine hours: ${Math.round(ms / 60000)} min for "${String(st.name || job).slice(0, 60)}"${booked ? '' : ' (hours off in this engine)'}`);
+    return { ok: true, data: { booked, ms } };
   },
   restart({ agentId }) {
     const a = getAgent(agentId, { owned: true });
@@ -1060,10 +1310,10 @@ ${you.note}` : text);
     let n = 0;
     for (const p of Array.isArray(list) ? list.slice(0, 200) : []) {
       const a = p && agents.get(p.agentId);
-      if (!a?.sessionId || !characters.fileFor(a.sessionId)) continue;
+      if (!cardKey(a) || !characters.fileFor(cardKey(a))) continue;
       const avatar = typeof p.avatar === 'string' ? p.avatar.replace(/[?#].*$/, '') : undefined;
       if (avatar) looks.want(avatar, p.thumb);
-      characters.setFacts(a.sessionId, {
+      characters.setFacts(cardKey(a), {
         name: a.name || undefined,
         ...(avatar ? { avatar, look: lookLine(avatar, typeof p.avatarName === 'string' ? p.avatarName : null) } : {}),
         ...(typeof p.voice === 'string' ? { voice: p.voice } : {}),
@@ -1086,7 +1336,7 @@ ${you.note}` : text);
     const a = findAgent(agentId ?? agent);
     if (!a?.sessionId) throw new Error(a ? `${a.name} has no session yet` : `unknown agent ${agentId ?? agent ?? ''}`);
     characterFor(a);
-    characters.setOwn(a.sessionId, { ...(typeof role === 'string' ? { role } : {}), ...(typeof who === 'string' ? { who } : {}) });
+    characters.setOwn(cardKey(a), { ...(typeof role === 'string' ? { role } : {}), ...(typeof who === 'string' ? { who } : {}) });
     return commands.getCharacter({ agentId: a.id });
   },
   /**
@@ -1101,7 +1351,7 @@ ${you.note}` : text);
     const pictures = (await captureViews(a.id, view) || []).filter((p) => p && typeof p.data === 'string' && p.data.length <= EYES_MAX && /^image\/(jpeg|png|webp)$/.test(p.mediaType || '')).slice(0, 6);
     if (pictures.length) return { ok: true, data: { pictures: saveViews(a, view, pictures), live: true } };
     if (view === 'look') {
-      const card = a.sessionId ? characters.read(a.sessionId) : null;
+      const card = cardKey(a) ? characters.read(cardKey(a)) : null;
       const avatar = card?.fields.avatar;
       const thumb = avatar ? looks.thumbFor(avatar) : null;
       if (thumb) return { ok: true, data: { pictures: [{ path: thumb.replace(/\\/g, '/'), label: 'thumbnail', note: 'The Oasis is not open in a browser right now: this is your avatar\'s gallery picture, not a live view.' }], live: false } };
@@ -1122,7 +1372,7 @@ ${you.note}` : text);
    * intervals the first slot of the day), day 0-6 or a name (weekly, 0 = Sunday), prompt (its standing prompt; ""
    * goes back to the default). Fields left out keep their value.
    */
-  setSchedule({ agentId, agent, every, at, day, prompt }) {
+  setSchedule({ agentId, agent, every, at, day, prompt }, _ws, ctx) {
     const a = scheduleAgent(agentId ?? agent);
     const old = a.schedule || {};
     if (every !== undefined && !EVERY.includes(every)) throw new Error(`every: one of ${EVERY.join(', ')}`);
@@ -1136,13 +1386,14 @@ ${you.note}` : text);
       since: every !== undefined || at !== undefined || day !== undefined ? now() : old.since,
     }, now());
     a.schedule = next;
+    hub.log(`[${a.name}] schedule: set to ${describeSchedule(next)}${prompt !== undefined ? ' (its prompt changed)' : ''} (asked by ${scheduleAsker(ctx)})`);
     a.persist();
     a.emit('schedule', { schedule: next });
     scheduleSnapshot();
     return { ok: true, data: scheduleView(a) };
   },
   /** A one-off or repeating appointment: at ("16:20", "wed 16:20", "2026-11-25 16:20", "in 30m", ms), repeat (daily, weekly), note, prompt, by. */
-  addAppointment({ agentId, agent, at, repeat, note, prompt, by }) {
+  addAppointment({ agentId, agent, at, repeat, note, prompt, by }, _ws, ctx) {
     const a = scheduleAgent(agentId ?? agent);
     if (repeat != null && repeat !== '' && !REPEATS.includes(repeat)) throw new Error(`repeat: ${REPEATS.join(' or ')} (or leave it out)`);
     const appt = normalizeAppointment({ at, repeat, note, prompt, by }, now());
@@ -1151,38 +1402,62 @@ ${you.note}` : text);
     a.appointments = [...a.appointments, appt].sort((x, y) => x.at - y.at);
     a.persist();
     a.emit('schedule', { appointment: appt });
-    hub.log(`[${a.name}] schedule: ${appointmentLabel(appt)}${by ? ` (set by ${by})` : ''}`);
+    hub.log(`[${a.name}] schedule: ${appointmentLabel(appt)}${by ? ` (set by ${by})` : ''} (asked by ${scheduleAsker(ctx)})`);
     scheduleSnapshot();
     return { ok: true, data: { appointment: { ...appt, label: appointmentLabel(appt) }, ...scheduleView(a) } };
   },
-  removeAppointment({ agentId, agent, id }) {
+  removeAppointment({ agentId, agent, id }, _ws, ctx) {
     const a = scheduleAgent(agentId ?? agent);
+    const gone = a.appointments.find((x) => x.id === id);
     const before = a.appointments.length;
     a.appointments = a.appointments.filter((x) => x.id !== id);
     if (a.appointments.length === before) throw new Error(`no appointment ${id} for ${a.name}`);
+    // Logged like an add, with who asked (1 Dec: a removed appointment left no line in the log).
+    hub.log(`[${a.name}] schedule: removed ${gone ? appointmentLabel(gone) : id} (asked by ${scheduleAsker(ctx)})`);
     a.persist();
     a.emit('schedule', { removed: id });
     scheduleSnapshot();
     return { ok: true, data: scheduleView(a) };
   },
   /** Wake an agent now, the schedule's way (a one-off appointment at this minute): when it is idle, or after its turn. */
-  wakeNow({ agentId, agent, prompt, note, by }) {
+  /**
+   * Wake an agent now. fresh: true starts it on a new thread first (newThread; it must be between turns). The answer
+   * carries appointmentId and since: give them to wakeStatus to learn how that turn went.
+   */
+  async wakeNow({ agentId, agent, prompt, note, by, fresh }, _ws, ctx) {
     const a = scheduleAgent(agentId ?? agent);
-    const appt = normalizeAppointment({ at: now(), note: note || 'woken now', prompt: prompt || a.schedule?.prompt || DEFAULT_PROMPT, by }, now());
+    hub.log(`[${a.name}] schedule: woken now${fresh ? ' on a new thread' : ''}${by ? ` (set by ${by})` : ''} (asked by ${scheduleAsker(ctx)})`);
+    if (fresh) await commands.newThread({ agentId: a.id, why: note || 'woken on a new thread' }, _ws, ctx);
+    const since = now();
+    const appt = normalizeAppointment({ at: since, note: note || 'woken now', prompt: prompt || a.schedule?.prompt || DEFAULT_PROMPT, by }, since);
     a.appointments = [...a.appointments, appt];
     a.persist();
     const result = scheduler.check(a);
-    return { ok: true, data: { result: result || 'waiting', ...scheduleView(a) } };
+    return { ok: true, data: { result: result || 'waiting', appointmentId: appt.id, since, sessionId: a.sessionId, ...scheduleView(a) } };
+  },
+  /**
+   * How a wake-up's turn went (schedule.js wakeState), for whoever woke it: { state: queued | running | limit | done |
+   * needs-decision | crash, reason, at, until? }. appointmentId and since come from wakeNow.
+   */
+  wakeStatus({ agentId, agent, appointmentId, since }) {
+    const a = scheduleAgent(agentId ?? agent);
+    const t = Number(since) || 0;
+    // The engine restarted after the wake was asked and before it went out of this run: it is not coming.
+    if (t && t < ENGINE_STARTED_AT && !(typeof a.wakeSentAt === 'number' && a.wakeSentAt >= t) && !(appointmentId && a.appointments.some((x) => x.id === appointmentId))) {
+      return { ok: true, data: { state: 'crash', reason: 'the engine restarted after this wake-up; wake it again', at: ENGINE_STARTED_AT, agentId: a.id, sessionId: a.sessionId } };
+    }
+    return { ok: true, data: { ...wakeState(a, { appointmentId: appointmentId || null, since: t }, now()), agentId: a.id, sessionId: a.sessionId } };
   },
   /** Every owned agent's schedule, appointments and next wake-up, with the settings. */
   listSchedules() {
     return { ok: true, data: { settings: scheduler.settings, defaultPrompt: DEFAULT_PROMPT, now: now(), agents: ownedAgents().map(scheduleView) } };
   },
   /** Quiet hours ({ from, to } or null for none) and the daily cap of recurring wake-ups per agent. */
-  scheduleSettings({ quiet, dailyCap } = {}) {
+  scheduleSettings({ quiet, dailyCap } = {}, _ws, ctx) {
     const patch = {};
     if (quiet !== undefined) patch.quiet = quiet;
     if (dailyCap !== undefined) patch.dailyCap = dailyCap;
+    if (Object.keys(patch).length) hub.log(`schedule settings: ${JSON.stringify(patch)} (asked by ${scheduleAsker(ctx)})`);
     const settings = Object.keys(patch).length ? scheduler.setSettings(patch) : scheduler.settings;
     return { ok: true, data: { settings, defaultPrompt: DEFAULT_PROMPT } };
   },
@@ -1323,6 +1598,9 @@ async function letGoOfSessionsOpenElsewhere() {
     try {
       hub.log(`[${a.name}] session ${a.sessionId.slice(0, 8)} was opened in ${where(other)} (pid ${other.pid}): letting go, watching it instead`);
       const sessionPath = findSessionFile(a.sessionId, a.cwd);
+      try {
+        if (keepSchedule(KEPT_SCHEDULES_FILE, a)) hub.log(`[${a.name}] schedule: kept aside (${describeSchedule(a.schedule)}, ${a.appointments.length} appointment(s)); it comes back when the Oasis drives this session again`);
+      } catch (e) { hub.log(`[${a.name}] schedule: could not keep it aside: ${e.message}`); }
       commands.kill({ agentId: a.id, now: true });
       if (sessionPath) await commands.observe({ sessionPath, name: a.name });
     } catch (e) {
@@ -1436,7 +1714,7 @@ const server = http.createServer(async (req, res) => {
       }
       return sendJson(res, 200, { ok: true, ...network.view() });
     }
-    if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true, agents: agents.size, clients: clients.size, restart: restartInfo(), network: network.view(), procs: procWatch?.view() || null, helpers: helpersByName(), commit: ENGINE_COMMIT, idleRestart: idleRestartView(), scratch: scratch.view(), disk: scratch.disk.line, accounts: accounts.view(), pace: paceLines(), claude: resolveClaude(), runtimes: runtimesCached(), ears: earsStatus(), clipWatchdog: clipWatchdogState(), liveScribe: { model: LIVE_SCRIBE_MODEL, ready: hasLiveScribe() }, places: { missions: setting('missionsDir'), grill: setting('grillFile'), questions: setting('questionsDir') } });
+    if (req.method === 'GET' && url.pathname === '/health') return sendJson(res, 200, { ok: true, agents: agents.size, clients: clients.size, restart: restartInfo(), network: network.view(), procs: procWatch?.view() || null, helpers: helpersByName(), commit: ENGINE_COMMIT, idleRestart: idleRestartView(), scratch: scratch.view(), disk: scratch.disk.line, accounts: accounts.view(), pace: paceLines(), claude: resolveClaude(), runtimes: runtimesCached(), ears: earsStatus(), clipWatchdog: clipWatchdogState(), liveScribe: { model: LIVE_SCRIBE_MODEL, ready: hasLiveScribe() }, places: { missions: setting('missionsDir'), grill: setting('grillFile'), questions: setting('questionsDir') }, questionsWatch: questionsWatchOn });
     if (req.method === 'GET' && url.pathname === '/api/agents') return sendJson(res, 200, snapshots());
     if (req.method === 'GET' && url.pathname === '/api/sessions') return sendJson(res, 200, await commands.listSessions({}));
     if (req.method === 'POST' && url.pathname === '/hook') {
@@ -1519,12 +1797,14 @@ server.on('upgrade', (req, socket, head) => {
 wss.on('connection', (ws, req) => {
   // A browser tab of the Oasis (it sends its Origin): only such a socket may confirm a mode restart.
   ws.oasisPage = Boolean(req?.headers?.origin) && originAllowed(req.headers.origin);
+  // A socket opened with an agent's or a sender's secret is an agent's, never the owner's: it answers no card.
+  ws.carriesSecret = Boolean(req?.headers?.['x-oasis-agent-secret'] || req?.headers?.['x-oasis-sender-secret']);
   clients.add(ws);
   const bl = {};
   for (const [id, list] of backlog) if (agents.has(id)) bl[id] = list;
   const show = pendingShow && Date.now() - pendingShow.at < 90000 && agents.has(pendingShow.agentId) ? pendingShow.agentId : undefined;
   pendingShow = null;
-  ws.send(JSON.stringify({ type: 'hello', agents: snapshots(), backlog: bl, server: { port: PORT, commit: ENGINE_COMMIT, claude: resolveClaude().how, restart: restartInfo(), accounts: accounts.view(), network: network.view(), services: servicesView }, ...(show ? { show } : {}) }));
+  ws.send(JSON.stringify({ type: 'hello', agents: snapshots(), backlog: bl, server: { port: PORT, commit: ENGINE_COMMIT, claude: resolveClaude().how, restart: restartInfo(), accounts: accounts.view(), network: network.view(), services: servicesView }, ...(securityLines.length ? { security: securityLines } : {}), ...(show ? { show } : {}) }));
   ws.on('message', async (raw) => {
     let msg;
     try { msg = JSON.parse(String(raw)); } catch { return; }
@@ -1687,8 +1967,24 @@ server.listen(PORT, HOST, () => {
   // Telegram first (it only starts polling on the next tick): a resumed agent that owes a reply there is known to it.
   agentHours.start();
   telegram = startTelegram({ port: PORT, root: ROOT, log: hub.log, journal, listAgents: snapshots, send: (agentId, text, opts) => commands.send({ agentId, text, ...(opts?.source ? { source: opts.source } : {}) }), interrupt: (agentId) => commands.interrupt({ agentId }),
-    respond: (agentId, requestId, opts) => commands.respond({ agentId, requestId, ...opts }), pages: () => [...clients].filter((ws) => ws.readyState === 1 && ws.canSee).length });
+    respond: (agentId, requestId, opts) => commands.respond({ agentId, requestId, ...opts }), confirm: (text) => confirmations.answer(text), pages: () => [...clients].filter((ws) => ws.readyState === 1 && ws.canSee).length });
   void restoreRoster();
+  // The mission keeper (Morrow) hears when the owner answers a question or mission, or a question arrives (Anorak,
+  // 1 Dec 23:39). Stamped as from Mindcraft, never as the owner. OASIS_QUESTIONS_WATCH=0 turns it off, =1 on a spare.
+  if (process.env.OASIS_QUESTIONS_WATCH !== '0' && (PORT === 4530 || process.env.OASIS_QUESTIONS_WATCH === '1')) {
+    questionsWatchOn = true;
+    startQuestionsWatch({
+      questionsDir: setting('questionsDir'), missionsDir: setting('missionsDir'), agent: process.env.OASIS_QUESTIONS_WAKE || 'Morrow', log: (m) => hub.log(m),
+      send: async (name, text) => {
+        const a = findAgent(name);
+        if (!a || a.kind !== 'owned') return false;
+        const origin = { kind: 'sender', name: 'Mindcraft' };
+        if (a instanceof HermesAgent) await a.send(stampText(text, origin), { priority: 'later' });
+        else await a.send(text, { priority: 'later', origin });
+        return true;
+      },
+    });
+  }
   // A restart it asked for when everyone was idle: say it happened (Telegram, once).
   setTimeout(() => idleRestartDone(), 5000).unref?.();
 });

@@ -31,7 +31,7 @@ export const CONTROL_GROUPS: Array<{ id: ControlGroup; label: string }> = [
 export type ControlId =
   | 'walk-forward' | 'walk-back' | 'walk-left' | 'walk-right' | 'run' | 'walk-slow' | 'fly-up' | 'fly-down' | 'dance'
   | 'camera-mode'
-  | 'use' | 'focus' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-back' | 'video-forward' | 'talk' | 'delete'
+  | 'use' | 'focus' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-play' | 'video-back' | 'video-forward' | 'talk' | 'delete'
   | 'handle-move' | 'handle-turn' | 'handle-scale'
   | 'menu' | 'spellbook' | 'character' | 'quest-log' | 'rest'
 
@@ -59,13 +59,15 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   'fly-down': { id: 'fly-down', group: 'move', label: 'Down while flying free', code: 'KeyE' },
   dance: { id: 'dance', group: 'move', label: 'Dance', code: 'KeyX' },
   'camera-mode': { id: 'camera-mode', group: 'look', label: 'Camera: around a point, flying free, behind you', code: 'KeyC' },
-  use: { id: 'use', group: 'select', label: "Use: the nearest agent's panel, a video (play / pause), a window, a reading table (again to close)", code: 'KeyE' },
+  use: { id: 'use', group: 'select', label: "Use: the nearest agent's panel, a window, a reading table (again to close)", code: 'KeyE' },
   focus: { id: 'focus', group: 'select', label: "Full screen: an agent's view or a reading table (again to close); talk to Merlin", code: 'KeyF' },
   'next-agent': { id: 'next-agent', group: 'select', label: 'Next agent that needs you', code: 'KeyN' },
   'picture-prev': { id: 'picture-prev', group: 'select', label: 'Previous picture in the world', code: 'PageUp' },
   'picture-next': { id: 'picture-next', group: 'select', label: 'Next picture in the world', code: 'PageDown' },
-  'video-back': { id: 'video-back', group: 'select', label: 'Video: 10 seconds back (once you used it or selected it)', code: 'ArrowLeft' },
-  'video-forward': { id: 'video-forward', group: 'select', label: 'Video: 10 seconds forward', code: 'ArrowRight' },
+  // Near a video (the owner, 1 Dec): F plays and pauses, E 5 s back, G 5 s forward; the arrows step it once it is used.
+  'video-play': { id: 'video-play', group: 'select', label: 'Video in reach: play / pause', code: 'KeyF' },
+  'video-back': { id: 'video-back', group: 'select', label: 'Video in reach: 5 seconds back (the arrows once you used it)', code: 'KeyE', alt: ['ArrowLeft'] },
+  'video-forward': { id: 'video-forward', group: 'select', label: 'Video in reach: 5 seconds forward', code: 'KeyG', alt: ['ArrowRight'] },
   // Voice on V (the owner, 30 Nov: "I heard you propose V for voice. I agree"); T keeps working as the second key.
   talk: { id: 'talk', group: 'talk', label: 'Talk to the agent next to you (microphone on / off)', code: 'KeyV', alt: ['KeyT'] },
   delete: { id: 'delete', group: 'build', label: 'Delete the selected object, or dismiss the selected agent (asks first)', code: 'Delete', alt: ['Backspace'] },
@@ -155,7 +157,8 @@ function defaultCodes(id: ControlId): string[] {
   return [REBINDABLE[id].code!, ...(REBINDABLE[id].alt ?? [])]
 }
 
-/** Both actions have this key by default (E: use and fly down; T: talk and turn; the arrows: walk and step a video). */
+/** Both actions have this key by default (E: use, fly down and a video's 5 s back; F: full screen and a video's play;
+ *  T: talk and turn; the arrows: walk and step a video). */
 function sharedByDefault(a: ControlId, b: ControlId, code: string): boolean {
   return defaultCodes(a).includes(code) && defaultCodes(b).includes(code)
 }

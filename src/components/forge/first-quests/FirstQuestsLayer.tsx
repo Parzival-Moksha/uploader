@@ -15,6 +15,7 @@ import * as THREE from 'three'
 import {
   DUMMY_HITS_FOR_QUEST,
   applyFirstQuestsParam,
+  setQuestWorld,
   firstQuestsPayXp,
   completeQuest,
   decideFirstQuests,
@@ -43,7 +44,13 @@ function worldObjectCount(): number {
 export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
   const camera = useThree(s => s.camera)
   const quests = useSyncExternalStore(subscribeFirstQuests, getFirstQuests, getFirstQuests)
-  const current = quests.current
+  // A world-bound quest in another world (the light and the dummy stand in the chain's home world): nothing to detect.
+  const current = quests.elsewhere ? null : quests.current
+
+  // ── which world the player stands in (the chain's home is the first it is seen in) ──
+  const activeWorldId = useOasisStore(s => s.activeWorldId)
+  const worldName = useOasisStore(s => s.worldRegistry.find(w => w.id === s.activeWorldId)?.name ?? null)
+  useEffect(() => { setQuestWorld(activeWorldId ? { id: activeWorldId, name: worldName || 'the first world' } : null) }, [activeWorldId, worldName])
 
   // ── ?quests=1 / 0, noted before the address was cleaned: applied here, where hosted is known (never there) ──
   useEffect(() => { applyFirstQuestsParam(hosted) }, [hosted])

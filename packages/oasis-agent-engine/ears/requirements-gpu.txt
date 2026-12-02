@@ -1,0 +1,8 @@
+# The GPU add-on (Whisper on the graphics card): the engine (src/ears.js startGpuAddonInstall) installs it when a GPU
+# model is picked, into the same Python folder as requirements.txt, with faster-whisper 1.2.1 on top (--no-deps: it
+# would pull in the CPU onnxruntime). Every version pinned (Merge Goat, 2 Dec): ctranslate2 as Tyler's add-on has it;
+# the rest as they run together on this PC with faster-whisper 1.2.1 (C:/cb_video/claude/venv).
+ctranslate2==4.8.5
+tokenizers==0.23.2
+av==16.1.0
+huggingface_hub==1.32.0

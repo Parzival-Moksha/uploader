@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
-import { EMPTY_HOMES, cleanHome, isHomeKey, parseHomesFile, withAnswer, withCall, withHome, withRequest, withVillageWorld, type HomeRequest, type HomesFile } from '@/lib/village/village-homes'
+import { EMPTY_HOMES, cleanHome, isHomeKey, parseHomesFile, withAnswer, withCall, withHome, withRequest, withRing, withStay, withVillageWorld, type HomeRequest, type HomesFile } from '@/lib/village/village-homes'
 
 export function homesFilePath(env: NodeJS.ProcessEnv = process.env): string {
   return env.OASIS_VILLAGE_HOMES_FILE || path.join(process.cwd(), 'data', 'village-homes.local.json')
@@ -15,7 +15,7 @@ export async function readHomes(file = homesFilePath()): Promise<HomesFile> {
   try {
     return parseHomesFile(JSON.parse(await fs.readFile(file, 'utf8')))
   } catch {
-    return { ...EMPTY_HOMES, homes: {}, requests: [], done: [], calls: {} }
+    return { ...EMPTY_HOMES, homes: {}, requests: [], done: [], calls: {}, rings: {}, stays: {} }
   }
 }
 
@@ -95,6 +95,19 @@ export async function applyHomesAction(body: Record<string, unknown>, file = hom
     if (!isHomeKey(agent)) throw new HomesError('agent is needed')
     if (world !== null && !isHomeKey(world)) throw new HomesError('world is a world id, or null (sent home)')
     return { file: await change(f => withCall(f, agent, world), file) }
+  }
+  if (action === 'ring') {
+    const world = body.world
+    if (!isHomeKey(world)) throw new HomesError('world is needed')
+    const ring = body.ring === null ? null : cleanHome({ ...(body.ring as object), at: Date.now() })
+    if (body.ring !== null && !ring) throw new HomesError('ring needs x and z (numbers), or null for the spawn')
+    return { file: await change(f => withRing(f, world, ring ? { x: ring.x, z: ring.z, yaw: ring.yaw } : null), file) }
+  }
+  if (action === 'stay') {
+    const world = body.world
+    const agent = body.agent
+    if (!isHomeKey(world) || !isHomeKey(agent)) throw new HomesError('world and agent are needed')
+    return { file: await change(f => withStay(f, world, agent, body.stay !== false), file) }
   }
   throw new HomesError(`unknown action "${action}"`)
 }

@@ -35,6 +35,13 @@
       "file": "neon-harbor.world.json",
       "name": "Neon Harbor",
       "visibility": "private"
+    },
+    {
+      "slug": "studio",
+      "id": "world-studio-system",
+      "file": "studio.world.json",
+      "name": "Studio",
+      "visibility": "private"
     }
   ]
 }

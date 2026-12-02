@@ -57,6 +57,7 @@ function UnitRow({ unit, date, onRemoveManual }: { unit: WorkUnit; date: string;
             <span className="text-white/55">
               {unit.mission ? <> · on “{unit.mission}”</> : <> · no mission named</>}
               {unit.split ? <> · own {hms(unit.split.own)} + helpers {hms(unit.split.helpers)}</> : null}
+              {unit.machine ? <> · machine {hms(unit.machine)}</> : null}
             </span>
           )}
         </span>

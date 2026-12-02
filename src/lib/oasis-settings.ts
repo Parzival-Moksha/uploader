@@ -4,13 +4,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-export type OasisSettingKey = 'missionsDir' | 'grillFile' | 'academyDir' | 'anorakProCwd'
+export type OasisSettingKey = 'missionsDir' | 'grillFile' | 'academyDir' | 'anorakProCwd' | 'studioDir' | 'studioAgent'
 
 const ENV: Record<OasisSettingKey, string> = {
   missionsDir: 'OASIS_MISSIONS_DIR',
   grillFile: 'OASIS_GRILL_FILE',
   academyDir: 'OASIS_ACADEMY_DIR',
   anorakProCwd: 'OASIS_ANORAK_PRO_CWD',
+  // The Studio (lib/studio/studio.ts): where picked clips and finished videos are kept, and the villager Make Video
+  // speaks to (a name; Tyler unless set).
+  studioDir: 'OASIS_STUDIO_DIR',
+  studioAgent: 'OASIS_STUDIO_AGENT',
 }
 
 export function settingsFile(): string {

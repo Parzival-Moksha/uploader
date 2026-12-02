@@ -81,6 +81,21 @@ export function acpTool(u, mcpName = null) {
     return { name: 'Agent', input, summary: `${sub[1]} subagent: ${sub[2]}`, subagent: { id: String(raw.agentThreadId), name: sub[2], action: sub[1] } };
   }
   if (title === 'wait' && raw.senderThreadId) return { name: 'Wait', input: {}, summary: 'Wait: for its subagents' };
+  // Grok 1.x reaches MCP tools through two of its own (1 Dec): search_tool {query, limit} finds them, use_tool
+  // {tool_name: "<server>__<tool>", tool_input} calls one. Shown as the tool itself, as Claude's and Codex's are.
+  if (title === 'use_tool' && typeof raw.tool_name === 'string') {
+    const m = /^(.+?)__(.+)$/.exec(raw.tool_name);
+    const name = m ? `mcp__${m[1]}__${m[2]}` : raw.tool_name;
+    const input = raw.tool_input && typeof raw.tool_input === 'object' ? raw.tool_input : {};
+    return { name, input, summary: summarizeTool(name, input) };
+  }
+  // Grok's own file and shell tools, by their titles.
+  const file = raw.path || raw.file_path || raw.filePath || raw.target_file;
+  if (/^(read_file|view_file|read)$/i.test(title) && file) return { name: 'Read', input: { file_path: file }, summary: summarizeTool('Read', { file_path: file }) };
+  if (/^(write_file|create_file|write)$/i.test(title) && file) return { name: 'Write', input: { file_path: file }, summary: summarizeTool('Write', { file_path: file }) };
+  if (/^(edit_file|str_replace|search_replace|apply_patch|edit)$/i.test(title) && file) return { name: 'Edit', input: { file_path: file }, summary: summarizeTool('Edit', { file_path: file }) };
+  if (/^(run_command|run_terminal_cmd|bash|shell|execute|run_shell_command)$/i.test(title) && raw.command != null) { const t = commandTool(raw.command, raw.cwd); return { ...t, summary: t.name === 'Shell' ? `Shell: ${t.input.description}` : summarizeTool(t.name, t.input) }; }
+  if (title === 'search_tool' && raw.query != null) return { name: 'ToolSearch', input: { query: String(raw.query) }, summary: summarizeTool('ToolSearch', { query: String(raw.query) }) };
   if (mcpName && mcpName.startsWith('mcp__')) return { name: mcpName, input: raw, summary: summarizeTool(mcpName, raw) };
   const paths = Array.isArray(u.locations) ? u.locations.map((l) => l?.path).filter(Boolean) : [];
   const done = (name, input) => ({ name, input, summary: name === 'Shell' ? `Shell: ${input.description}` : summarizeTool(name, input) });

@@ -20,11 +20,24 @@ export interface QuestCopy {
 const c = (control: ControlId): HintPart => ({ control })
 
 /** `touch`: a phone or tablet (no keys, no mouse): the moving and casting quests say how by touch. */
-export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touch = false, install?: string | null): QuestCopy {
+/**
+ * `agentsList`: the village's Agents list as the person sees it now (open or not, empty village or not), so quest 6 says
+ * what is on screen (Anorak, 1 Dec: with the list already open, "press the Agents button" would close it).
+ */
+export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touch = false, install?: string | null, agentsList?: { open: boolean; empty: boolean }, elsewhereHome?: string | null): QuestCopy {
+  // The light and the dummy stand in the world the quests began in; from another world the box says where, and
+  // points at nothing that is not here (Anorak 22:02, Hustler's 0.7.4 pre-gate: 'Walk to the light' in the Studio).
+  if (elsewhereHome && (id === 'walk-to-light' || id === 'cast-dummy')) {
+    const title = id === 'walk-to-light' ? 'Walk to the light' : 'Hit the straw dummy three times'
+    return { title, hint: [`This one is in ${elsewhereHome}. Go back there: the World menu takes you, or the portal you came through.`] }
+  }
   if (touch) {
     if (id === 'walk-to-light') return { title: 'Walk to the light', hint: ['The joystick at the bottom left walks. Drag the world to look around.'] }
     if (id === 'cast-dummy') return { title: 'Hit the straw dummy three times', hint: ['You are holding a fire spell. Turn toward the dummy and tap Fire, bottom right.'] }
     if (id === 'place-thing') return { title: 'Put something in the world', hint: ['Open your spell book (the book on the left), pick a thing, then tap Place.'] }
+    if (id === 'summon-agent' && runtime) return { title: 'Summon your first agent', hint: agentsList?.open
+      ? [agentsList.empty ? 'An agent is an AI that lives here and builds with you. Tap Summon a guide in the list on the left.' : 'An agent is an AI that lives here and builds with you. Tap Summon an agent at the end of the list on the left.']
+      : ['An agent is an AI that lives here and builds with you. Tap the Agents button on the left and pick ', runtime === 'codex' ? 'Codex.' : 'Claude Code.'] }
     if (id === 'change-body') return { title: 'Change your body', hint: ['Open Character (the buttons on the left), tap Change body and pick one you like.'] }
     if (id === 'see-keys') return { title: 'See what you have', hint: ['Open Character (the buttons on the left), then Keys: the AI accounts and keys this computer has. They decide what your agents can do.'] }
     if (id === 'pick-agent') return { title: 'Pick the agent you want to build', hint: ['Open Character (the buttons on the left), then Skills: the Academy. Pick the agent you want to build and see the skills it needs.'] }
@@ -60,7 +73,11 @@ export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touc
         ? (install
             ? ['An agent is an AI that lives here and builds with you. It needs Claude Code or Codex on this computer. In a terminal: ', { code: install }, ' Then come back here.']
             : ['An agent is an AI that lives here and builds with you. It needs Claude Code or Codex on this computer: install one, sign in, then come back.'])
-        : ['An agent is an AI that lives here and builds with you. Press the Agents button and pick ', runtime === 'codex' ? 'Codex.' : runtime === 'claude' ? 'Claude Code.' : 'Claude Code or Codex.'],
+        // Two ways in (Anorak, 1 Dec; Battlemage's 0689b93b: E in the rune circle opens the same summon menu), worded
+        // for what is on screen: the list open (an empty village opens it by itself) or closed.
+        : agentsList?.open
+          ? ['An agent is an AI that lives here and builds with you. Press ', agentsList.empty ? 'Summon a guide' : 'Summon an agent', ' in the list on the left, or stand in the glowing circle and press ', c('use'), '.']
+          : ['An agent is an AI that lives here and builds with you. Press the Agents button on the left, or stand in the glowing circle and press ', c('use'), '. Pick ', runtime === 'codex' ? 'Codex.' : runtime === 'claude' ? 'Claude Code.' : 'Claude Code or Codex.'],
     }
     case 'talk-agent': return {
       title: 'Talk to your agent',

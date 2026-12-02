@@ -7,7 +7,7 @@ import { useSyncExternalStore } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import { homeSpotWorlds } from '../../lib/village/village-homes'
-import { VILLAGE_EVERYWHERE, agentWorld, isAgentHere, villageHomeWorldFrom, villageWorldsKey } from '../../lib/village/village-worlds'
+import { VILLAGE_EVERYWHERE, agentWorld, agentWorldWhy, isAgentHere, villageHomeWorldFrom, villageWorldsKey, type AgentWorldWhy } from '../../lib/village/village-worlds'
 import { isStageWorldName } from '../../lib/village/village-stage'
 import { getVillageFollowVersion, subscribeVillageFollow } from './village-companion'
 import { FOLLOW_DEFAULT } from '../../lib/village/village-follow'
@@ -53,6 +53,21 @@ export function villageAgentWorld(agentId: string): string | null {
     homeWorld: homeWorldOf(key),
     homeSpots: homeSpotWorlds(file, key),
   }, file.villageWorld, currentVillageWorld())
+}
+
+/** Which rule placed it (village-check.ts says why an agent is not drawn where he is). */
+export function villageAgentWorldWhy(agentId: string): AgentWorldWhy | null {
+  const state = useOasisStore.getState()
+  const agent = state.agentEngine.agents[agentId]
+  if (!agent) return null
+  const key = villageAgentKey({ id: agentId, sessionId: agent.sessionId })
+  const file = getVillageHomesFile()
+  return agentWorldWhy({
+    follows: isVillageFollowAcrossWorlds(key, agent.name) || isVillageComing(key),
+    calledTo: file.calls[key] ?? null,
+    homeWorld: homeWorldOf(key),
+    homeSpots: homeSpotWorlds(file, key),
+  }, file.villageWorld)
 }
 
 export function isVillageAgentHere(agentId: string): boolean {

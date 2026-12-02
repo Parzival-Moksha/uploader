@@ -6,6 +6,7 @@
 // No generation wait. No API polling. Pure silicon imagination.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { craftReasoningFields } from '@/lib/craft-reasoning'
 import { NextRequest, NextResponse } from 'next/server'
 import type { CraftedScene, CraftedPrimitive, PrimitiveType, CraftAnimation, CraftAnimationType } from '../../../lib/conjure/types'
 import { CRAFT_SYSTEM_PROMPT } from '../../../lib/craft-prompt'
@@ -157,6 +158,8 @@ export async function POST(request: NextRequest) {
         ],
         temperature: 0.7,
         response_format: { type: 'json_object' },
+        // Hosted: no thinking before building (the first piece in ~2 s, not 30-100 s; lib/craft-reasoning.ts).
+        ...craftReasoningFields(),
       }),
     })
 

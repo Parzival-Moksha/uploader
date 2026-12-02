@@ -1,0 +1,107 @@
+// ░▒▓ PROF — the Academy's trainer, who checks a skill after "I'm ready" ▓▒░
+//
+// THE RULE (Anorak and Merge Goat, 1 Dec): a learner's own text can steer a Prof pass, so a pass may only ever mean
+// XP, a lit skill and a solid station; it never grants a tool, a permission, a key, a paid spell or anything an agent
+// can act with. profProgressUpdate below is the only thing a verdict writes; a test holds it to that.
+// The owner, 1 Dec: "the teacher, the instructor, or the prof. Maybe the prof. Sounds cool." Prof is not a villager:
+// the Oasis runs one Claude Code check that may only read (Read, Glob, Grep): the learner's agent's own conversation
+// log and its folder. What Prof does shows as it happens ("Prof is reading the conversation..."), then a verdict: a
+// pass lights the skill and pays its XP; "not yet" says the one thing missing. Pure parts here (tested); the runner
+// is src/lib/academy-prof-server.ts, the route /api/academy/prof.
+
+import path from 'node:path'
+
+import type { AcademySkill, AcademyUpdate } from './village-academy'
+
+/** Where Claude Code keeps a session's conversation: ~/.claude/projects/<the folder, every non-alphanumeric a dash>/<id>.jsonl */
+export function claudeTranscriptPath(home: string, cwd: string, sessionId: string): string {
+  return path.join(home, '.claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`)
+}
+
+export const PROF_SYSTEM_PROMPT = [
+  'You are Prof, the trainer of the Oasis Academy. A learner says their AI agent can now do one skill. You check it, fairly and quickly.',
+  'You may only read: the agent\'s conversation log (JSON lines, the newest at the end: read the end first) and its working folder.',
+  'Pass only on evidence: the log shows the agent doing what the proof asks, or the folder holds the result. A claim alone is not evidence.',
+  'Do not run anything, do not write anything. Read at most a handful of files.',
+  'Answer with ONLY one JSON object, no code fence, no other text:',
+  '{"pass": true or false, "line": "<one short sentence to the learner, warm, plain words>", "missing": "<if not passed: the one thing still missing, as a next step; else empty>"}',
+].join('\n')
+
+export function profPrompt(input: { agentName: string; skill: Pick<AcademySkill, 'name' | 'what' | 'proof'>; transcript: string | null; folder: string | null }): string {
+  return [
+    `Skill: ${input.skill.name}`,
+    `What it is: ${input.skill.what}`,
+    `Proof wanted: ${input.skill.proof}`,
+    `The agent: ${input.agentName}`,
+    input.transcript ? `Its conversation log: ${input.transcript}` : 'Its conversation log: not available (judge from the folder).',
+    input.folder ? `Its working folder: ${input.folder}` : 'Its working folder: unknown.',
+    'Check it and answer with the JSON object.',
+  ].join('\n')
+}
+
+/** One stream-json line from the CLI -> what Prof is doing, said plainly (null: nothing to show). */
+export function profStepFromLine(line: string): string | null {
+  let raw: { type?: string; message?: { content?: Array<{ type?: string; name?: string; input?: Record<string, unknown> }> } }
+  try {
+    raw = JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (raw.type !== 'assistant' || !Array.isArray(raw.message?.content)) return null
+  for (const part of raw.message!.content!) {
+    if (part.type !== 'tool_use') continue
+    const input = part.input || {}
+    const file = typeof input.file_path === 'string' ? input.file_path : typeof input.path === 'string' ? input.path : ''
+    const base = file ? path.basename(file) : ''
+    if (part.name === 'Read') return base.endsWith('.jsonl') ? 'reading the conversation' : `reading ${base || 'a file'}`
+    if (part.name === 'Grep') return `searching for "${String(input.pattern || '').slice(0, 40)}"`
+    if (part.name === 'Glob') return `looking at the files${input.pattern ? ` (${String(input.pattern).slice(0, 40)})` : ''}`
+    return `using ${part.name}`
+  }
+  return null
+}
+
+export interface ProfVerdict {
+  pass: boolean
+  line: string
+  missing: string
+}
+
+/**
+ * What Prof says is stored as proof and shown: nothing that looks like a secret goes through (Merge Goat, 1 Dec: an
+ * injected transcript could make Prof quote a file). NAME=value pairs and long token-like runs become [hidden].
+ */
+export function redactProfText(text: string, max = 200): string {
+  return text
+    .replace(/\b[A-Za-z_][A-Za-z0-9_]{2,}\s*=\s*\S+/g, '[hidden]')
+    .replace(/\bsk-[A-Za-z0-9_-]{6,}/g, '[hidden]')
+    .replace(/[A-Za-z0-9_\-+/]{24,}={0,2}/g, '[hidden]')
+    .slice(0, max)
+}
+
+/** A trainee key Prof accepts: a session id or an agent id, letters, digits and dashes only (no path). */
+export function isProfTraineeKey(key: string): boolean {
+  return /^[A-Za-z0-9-]{1,80}$/.test(key)
+}
+
+/** The one write a verdict makes: that skill's state and proof for that trainee, by Prof. Nothing else. */
+export function profProgressUpdate(trainee: string, skill: string, verdict: ProfVerdict): AcademyUpdate {
+  return verdict.pass
+    ? { trainee, skill, state: 'verified', proof: `Prof: ${verdict.line}`, by: 'Prof' }
+    : { trainee, skill, state: 'claimed', proof: `Prof: not yet. ${verdict.missing}`, by: 'Prof' }
+}
+
+/** Prof's last words -> the verdict; anything unreadable is "not yet" with a plain reason (never a silent pass). */
+export function profVerdict(text: string): ProfVerdict {
+  const match = text.match(/\{[\s\S]*\}/)
+  if (match) {
+    try {
+      const raw = JSON.parse(match[0]) as { pass?: unknown; line?: unknown; missing?: unknown }
+      const line = typeof raw.line === 'string' ? redactProfText(raw.line.trim()) : ''
+      const missing = typeof raw.missing === 'string' ? redactProfText(raw.missing.trim()) : ''
+      if (raw.pass === true) return { pass: true, line: line || 'Passed.', missing: '' }
+      if (raw.pass === false) return { pass: false, line: line || 'Not yet.', missing: missing || 'Prof did not say what is missing: try again.' }
+    } catch { /* falls through */ }
+  }
+  return { pass: false, line: 'Prof could not give a clear answer.', missing: 'Press I\'m ready again.' }
+}

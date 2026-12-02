@@ -1,0 +1,176 @@
+// Tyler's studio pack on the page server (server only: it reads the disk): where the pack is inside this Oasis, and how
+// far its one-time setup is in a Tyler folder (a Python package and a speech model, about 0.5 GB), for the Make Video
+// button's "Getting Tyler's tools ready: x of y". The pack's own setup writes what is measured here.
+
+import { spawn, spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+
+import type { TylerSetup } from './summon-tyler'
+import { tylerAllowRules, type TylerAllowFile, type TylerAllowRules } from './tyler-allow'
+
+/** The pack inside this Oasis (Tyler's, committed into af_oasis; the package carries it). */
+export const TYLER_PACK_DIR = path.join('packages', 'tyler-studio')
+/** What the setup puts in .venv and .cache, about (Tyler, measured fresh: ~300 + ~464 MB). */
+export const TYLER_SETUP_BYTES = 770e6
+/** The folders the setup fills, inside a Tyler folder, and the file it leaves when it is done. */
+export const TYLER_SETUP_DIRS = ['.venv', '.cache']
+export const TYLER_SETUP_DONE = '.setup-done'
+
+export function tylerPackSource(root: string = process.cwd()): string {
+  return path.join(root, TYLER_PACK_DIR)
+}
+
+function sizeOf(dir: string, budget = { files: 200_000 }): number {
+  let total = 0
+  let entries: fs.Dirent[] = []
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return 0 }
+  for (const entry of entries) {
+    if (--budget.files < 0) break
+    const full = path.join(dir, entry.name)
+    if (entry.isSymbolicLink()) continue
+    if (entry.isDirectory()) total += sizeOf(full, budget)
+    else if (entry.isFile()) { try { total += fs.statSync(full).size } catch { /* gone */ } }
+  }
+  return total
+}
+
+
+/** How far a Tyler folder's setup is. Pure apart from reading the folder: tested with a temporary one. */
+export function tylerSetupProgress(cwd: string): TylerSetup {
+  if (fs.existsSync(path.join(cwd, TYLER_SETUP_DONE))) return { done: true, started: true, bytes: TYLER_SETUP_BYTES, expected: TYLER_SETUP_BYTES, error: null }
+  const run = runs().get(path.resolve(cwd))
+  const present = TYLER_SETUP_DIRS.filter(dir => fs.existsSync(path.join(cwd, dir)))
+  const bytes = present.reduce((sum, dir) => sum + sizeOf(path.join(cwd, dir)), 0)
+  return { done: false, started: present.length > 0 || Boolean(run?.running), bytes, expected: TYLER_SETUP_BYTES, error: run && !run.running ? run.error : null }
+}
+
+// The one-time setup, started at summon (Tyler, 1 Dec: '<python> setup.py --oasis-root <the Oasis>' in his folder; it
+// prints "SETUP n/5: …" then "SETUP DONE" or "SETUP FAILED: <why>"). One run per folder at a time; its last word is
+// kept for GET /api/studio/tyler. The command is fixed here: no part of it comes from a request.
+interface SetupRun { running: boolean; error: string | null }
+const g = globalThis as unknown as { __oasisTylerSetups?: Map<string, SetupRun> }
+const runs = () => (g.__oasisTylerSetups ||= new Map())
+
+/** The Python the Oasis's voice typing uses: OASIS_STT_PYTHON, else 'py -3.13' on Windows (then 'py -3'), else python3. */
+export function tylerPython(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Array<[string, string[]]> {
+  if (env.OASIS_STT_PYTHON) return [[env.OASIS_STT_PYTHON, []]]
+  return platform === 'win32' ? [['py', ['-3.13']], ['py', ['-3']], ['python', []]] : [['python3', []], ['python', []]]
+}
+
+/** Starts the setup in a Tyler folder unless it is done or already running. */
+export function startTylerSetup(cwd: string, oasisRoot: string = process.cwd()): void {
+  const key = path.resolve(cwd)
+  if (fs.existsSync(path.join(cwd, TYLER_SETUP_DONE)) || runs().get(key)?.running) return
+  const python = tylerPython().find(([cmd, args]) => spawnSync(cmd, [...args, '--version'], { windowsHide: true, timeout: 10_000 }).status === 0)
+  if (!python) { runs().set(key, { running: false, error: "no Python found for Tyler's tools: install Python 3.13 (python.org), then press Make Video again." }); return }
+  const run: SetupRun = { running: true, error: null }
+  runs().set(key, run)
+  const child = spawn(python[0], [...python[1], 'setup.py', '--oasis-root', oasisRoot], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  let last = ''
+  child.stdout?.on('data', (chunk: Buffer) => {
+    for (const line of chunk.toString('utf8').split(String.fromCharCode(10)).map(part => part.replace(String.fromCharCode(13), ''))) {
+      const failed = line.match(/^SETUP FAILED: (.*)$/)
+      if (failed) run.error = failed[1].trim()
+      if (line.trim()) last = line.trim()
+    }
+  })
+  child.stderr?.on('data', () => { /* pip's own noise: the SETUP lines say what matters */ })
+  child.on('error', error => { run.running = false; run.error = `Tyler's setup could not start: ${error.message}` })
+  child.on('close', code => {
+    run.running = false
+    if (code !== 0 && !run.error) run.error = `Tyler's setup stopped (${last || `exit ${code}`})`
+  })
+}
+
+/** What is at this path without following a link: 'none', 'link', 'dir' or 'file'. */
+function kindAt(target: string): 'none' | 'link' | 'dir' | 'file' {
+  try {
+    const stat = fs.lstatSync(target)
+    return stat.isSymbolicLink() ? 'link' : stat.isDirectory() ? 'dir' : 'file'
+  } catch {
+    return 'none'
+  }
+}
+
+/** The same bytes in both files. */
+function sameContent(a: string, b: string): boolean {
+  try { return fs.readFileSync(a).equals(fs.readFileSync(b)) } catch { return false }
+}
+
+/**
+ * Puts the pack into the Tyler folder: a pack file that is missing is copied, and one whose content differs is
+ * replaced, so a fixed setup.py or CLAUDE.md reaches a machine that summoned Tyler before (Merge Goat on 000c1ac4).
+ * Everything else in the folder (his work, config.json, .venv, .cache) is left alone. No links followed on either
+ * side: a link already in the folder (dangling or not), or a folder that is a link, is left alone and nothing is
+ * written through it (Merge Goat on 4edb85ad). A replaced file is written beside it and renamed over it.
+ */
+export function copyPack(from: string, to: string): void {
+  if (kindAt(to) === 'none') fs.mkdirSync(to, { recursive: true })
+  if (kindAt(to) !== 'dir') return
+  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name)
+    const target = path.join(to, entry.name)
+    if (entry.isSymbolicLink()) continue
+    if (entry.isDirectory()) { copyPack(source, target); continue }
+    if (!entry.isFile()) continue
+    const there = kindAt(target)
+    if (there === 'none') {
+      try { fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
+    } else if (there === 'file' && !sameContent(source, target)) {
+      const fresh = `${target}.oasis-new`
+      fs.rmSync(fresh, { force: true })
+      fs.copyFileSync(source, fresh, fs.constants.COPYFILE_EXCL)
+      fs.renameSync(fresh, target)
+    }
+  }
+}
+
+/**
+ * Makes every folder his list names (Anorak, 2 Dec 04:38, Hustler's pass 4: on a fresh copy work/inbox did not exist, and
+ * the engine rightly refuses a write under a root that does not exist, so his first Write was refused). Each folder is
+ * made one level at a time from the base it sits in (his folder or the studio folder), never through a link and never
+ * over a file. -> null when all exist as real folders, else the first that could not be made.
+ */
+export function ensureTylerFolders(folders: string[], bases: string[]): string | null {
+  for (const folder of folders) {
+    const target = path.resolve(folder)
+    const base = bases.map(b => path.resolve(b)).filter(b => target === b || target.startsWith(b + path.sep)).sort((a, b) => b.length - a.length)[0]
+    if (!base) return folder
+    if (kindAt(base) === 'none') { try { fs.mkdirSync(base, { recursive: true }) } catch { return folder } }
+    if (kindAt(base) !== 'dir') return folder
+    let at = base
+    for (const part of path.relative(base, target).split(path.sep).filter(Boolean)) {
+      at = path.join(at, part)
+      const kind = kindAt(at)
+      if (kind === 'none') { try { fs.mkdirSync(at) } catch { return folder } }
+      else if (kind !== 'dir') return folder
+    }
+  }
+  return null
+}
+
+/**
+ * His folder for a summon, from the pack inside this Oasis: the pack copied in, his allowed list filled for this computer
+ * (allow.json, tyler-allow.ts), and every folder that list names made before he exists, so the list and the disk always
+ * agree (Anorak, 2 Dec 04:38). A folder that cannot be made fails the summon with a plain line. Tested from an empty
+ * studio folder.
+ */
+export function prepareTylerFolder(source: string, studioRoot: string, platform: NodeJS.Platform = process.platform):
+  { ok: true; cwd: string; allowRules: TylerAllowRules | null } | { ok: false; error: string } {
+  const cwd = path.join(studioRoot, 'tyler')
+  try {
+    copyPack(source, cwd)
+  } catch (error) {
+    return { ok: false, error: `Tyler's folder could not be made: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  let allowRules: TylerAllowRules | null = null
+  try {
+    allowRules = tylerAllowRules(JSON.parse(fs.readFileSync(path.join(source, 'allow.json'), 'utf8')) as TylerAllowFile, { ty: cwd, studio: studioRoot, platform })
+  } catch { /* no list in this pack: he is summoned as before, asking */ }
+  if (allowRules) {
+    const missing = ensureTylerFolders([...allowRules.writeUnder, ...allowRules.readUnder], [cwd, studioRoot])
+    if (missing) return { ok: false, error: `Tyler's folder ${missing} could not be made (a file or a link is in its place, or no permission); the summon stopped. Move it away, then press Make Video again.` }
+  }
+  return { ok: true, cwd, allowRules }
+}

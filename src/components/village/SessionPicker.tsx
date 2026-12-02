@@ -23,7 +23,7 @@ import { takeSummonRequest, type SummonKind } from './summon-request'
 import { afterSummon } from './summon-arrival'
 import { START_PACKAGED } from '../../lib/connection-watch'
 import { SummonAvatarPicker, randomSummonAvatar } from './SummonAvatarPicker'
-import { CODEX_BODY, hermesProfileLabel, hermesProfileState, kindStates, pickHermesProfile, useEngineRuntimes, type KindState, type SummonRuntime } from './summon-runtimes'
+import { CODEX_BODY, GROK_BODY, hermesProfileLabel, hermesProfileState, kindStates, pickHermesProfile, useEngineRuntimes, type KindState, type SummonRuntime } from './summon-runtimes'
 import { ACP_MODE_LABEL, CODEX_MODES } from './agent-mode'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 import { cwdLabel, formatAgo, formatBytes } from './village-status'
@@ -203,13 +203,15 @@ const KINDS: Array<{ id: SummonKind; name: string; icon: string; picture: string
   { id: 'claude', name: 'Claude Code', icon: '✦', picture: `${TILE}/summon-claude-code.gpt2.webp` },
   { id: 'codex', name: 'Codex', icon: '◈', picture: `${TILE}/summon-codex.gpt2.webp` },
   { id: 'hermes', name: 'Hermes', icon: '☿', picture: `${TILE}/summon-hermes.gpt2.webp` },
+  // Grok Build (xAI). No picture of its own yet: the custom-NPC tile's art stands in.
+  { id: 'grok', name: 'Grok', icon: '𝕏', picture: `${TILE}/summon-custom-npc.gpt2.webp` },
   { id: 'phone', name: 'Phone call', icon: '☏', picture: `${TILE}/summon-djinn.gpt2.webp` },
 ]
 const PHONE: KindState = { ready: false, line: 'Live voice: not in the engine yet', missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] }
 
 function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<SummonRuntime, KindState>; onPick: (kind: SummonKind) => void }) {
   return (
-    <div className="grid shrink-0 grid-cols-4 gap-2 max-[700px]:grid-cols-2" role="tablist" aria-label="Kind of agent">
+    <div className="grid shrink-0 grid-cols-5 gap-2 max-[900px]:grid-cols-3 max-[700px]:grid-cols-2" role="tablist" aria-label="Kind of agent">
       {KINDS.map(item => {
         const on = item.id === kind
         const state = item.id === 'phone' ? PHONE : states[item.id]
@@ -227,7 +229,7 @@ function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<S
             label={item.name}
             sub={state.ready === null ? 'checking…' : state.line}
             selected={on}
-            badge={usable ? undefined : item.id === 'phone' ? 'not yet' : 'install'}
+            badge={usable ? undefined : item.id === 'phone' ? 'not yet' : missingBadge(state)}
             accent={ACCENT}
             title={usable ? `Summon a ${item.name} agent` : item.id === 'phone' ? `${item.name}: what is missing, and the keys it would use` : `${item.name}: ${state.missing}`}
             className="!min-h-[104px]"
@@ -239,11 +241,21 @@ function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<S
   )
 }
 
+/** What the tile's badge and the panel's title say: a sign-in, an engine restart, or an install. */
+function missingBadge(state: KindState): string {
+  return state.line === 'Sign in first' ? 'sign in' : state.line === 'Restart the agent engine' ? 'restart' : 'install'
+}
+function missingTitle(name: string, state: KindState): string {
+  if (state.line === 'Sign in first') return `${name} is installed, not signed in`
+  if (state.line === 'Restart the agent engine') return `${name} needs the agent engine restarted`
+  return `${name} is not on this computer yet`
+}
+
 /** A runtime this machine does not have yet: the one line that says what to do, and a way to look again. */
 function Missing({ name, state, onRecheck }: { name: string; state: KindState; onRecheck: () => void }) {
   return (
     <div className="flex flex-col gap-3 px-1 py-1" data-summon-missing>
-      <div className="text-[14px] font-black uppercase tracking-[0.12em]">{name} is not on this computer yet</div>
+      <div className="text-[14px] font-black uppercase tracking-[0.12em]">{missingTitle(name, state)}</div>
       <div className="text-[14px] leading-relaxed">{renderTicks(state.missing)}</div>
       <div className="text-[12px] opacity-60">The circle notices by itself a few seconds after it is done.</div>
       <div><KitButton onClick={onRecheck}>Look again</KitButton></div>
@@ -505,7 +517,9 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states,
 
 const CODEX_MODE_CHOICES: Array<[string, string]> = CODEX_MODES.map(mode => [mode, ACP_MODE_LABEL[mode] || mode])
 
-function NewCodex({ folder, folderNote, onBrowse, state, mode, model, onMode, onModel, onDone, onError, extras }: {
+/** A new Codex or Grok agent (both driven over ACP): name, model, its own modes, the avatar and who it is, the folder. */
+function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode, model, onMode, onModel, onDone, onError, extras }: {
+  runtime?: 'codex' | 'grok'
   extras?: ReactNode
   folder: { path: string; create: boolean }
   folderNote: string
@@ -524,7 +538,9 @@ function NewCodex({ folder, folderNote, onBrowse, state, mode, model, onMode, on
   const submit = (createCwd = folder.create) => {
     if (!ready) return
     const cwd = folder.path.trim()
-    const args: SpawnAgentArgs = { runtime: 'codex', name: name.trim() || 'Codex', cwd, permissionMode: mode || state.defaultMode || 'agent' }
+    const label = runtime === 'grok' ? 'Grok' : 'Codex'
+    const permissionMode = mode || state.defaultMode || (runtime === 'codex' ? 'agent' : '')
+    const args: SpawnAgentArgs = { runtime, name: name.trim() || label, cwd, ...(permissionMode ? { permissionMode } : {}) }
     if (model) args.model = model
     if (createCwd) args.createCwd = true
     setBusy(true)
@@ -542,18 +558,18 @@ function NewCodex({ folder, folderNote, onBrowse, state, mode, model, onMode, on
       .finally(() => setBusy(false))
   }
   return (
-    <form className="flex flex-col gap-4" data-summon-new="codex" onSubmit={event => { event.preventDefault(); submit() }}>
+    <form className="flex flex-col gap-4" data-summon-new={runtime} onSubmit={event => { event.preventDefault(); submit() }}>
       <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
       <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
-        <KitSelectField size="large" label="Model" value={model} onChange={event => onModel(event.target.value)} onKeyDown={stopKeys} title="Codex's own models, as it named them at its last start.">
-          <option value="">{"Codex's default"}</option>
+        <KitSelectField size="large" label="Model" value={model} onChange={event => onModel(event.target.value)} onKeyDown={stopKeys} title={`${runtime === 'grok' ? 'Grok' : 'Codex'}'s own models, as it named them.`}>
+          <option value="">{runtime === 'grok' ? "Grok's default" : "Codex's default"}</option>
           {state.models.map(option => <option key={option.value} value={option.value}>{option.displayName || option.value}</option>)}
         </KitSelectField>
-        <ModeSelect value={mode || state.defaultMode || 'agent'} modes={state.modes.length ? state.modes : CODEX_MODE_CHOICES} onChange={onMode} />
+        {(runtime === 'codex' || state.modes.length > 0) && <ModeSelect value={mode || state.defaultMode || (runtime === 'codex' ? 'agent' : '')} modes={state.modes.length ? state.modes : CODEX_MODE_CHOICES} onChange={onMode} />}
       </div>
       {extras}
       <div className="text-[12px] opacity-55">
-        Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key). It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.
+        {runtime === 'grok' ? 'Grok runs here on your own Grok sign-in (xAI).' : 'Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key).'} It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.
       </div>
       {state.hint && <div className={`rounded-lg px-3 py-2 text-[12.5px] ${/^(Getting Codex ready|Setting Codex up failed)/.test(state.hint) ? 'border border-amber-300/40 bg-amber-400/10 text-amber-100' : 'opacity-60'}`} data-summon-codex-setup>{state.hint}</div>}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -839,6 +855,8 @@ export function SessionPicker() {
   const [hermesMode, setHermesMode] = useState('')
   const [codexMode, setCodexMode] = useState('agent')
   const [codexModel, setCodexModel] = useState('')
+  const [grokModel, setGrokModel] = useState('')
+  const [grokMode, setGrokMode] = useState('')
   const [lastCwd, setLastCwd] = useState('')
   const [pickedCwd, setPickedCwd] = useState('')
   const [browsing, setBrowsing] = useState(false)
@@ -861,10 +879,10 @@ export function SessionPicker() {
     setCodexMode(saved.codexMode || 'agent')
     setCodexModel(saved.codexModel || '')
     const request = takeSummonRequest()
-    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' ? saved.kind : 'claude')
+    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' ? saved.kind : 'claude')
     setKind(startKind)
     setHere(Boolean(request?.here))
-    setAvatar(startKind === 'codex' ? CODEX_BODY : randomSummonAvatar())
+    setAvatar(startKind === 'codex' ? CODEX_BODY : startKind === 'grok' ? GROK_BODY : randomSummonAvatar())
     setRole('')
   }, [open])
 
@@ -891,10 +909,11 @@ export function SessionPicker() {
   const pickKind = (next: SummonKind) => {
     setKind(next)
     setError(null)
-    if (next === 'claude' || next === 'hermes' || next === 'codex') remember({ kind: next })
+    if (next === 'claude' || next === 'hermes' || next === 'codex' || next === 'grok') remember({ kind: next })
     // A Codex villager has its own look, so it reads apart from a Claude one at a glance (still changeable below).
     if (next === 'codex') setAvatar(CODEX_BODY)
-    else if (kind === 'codex' && avatar === CODEX_BODY) setAvatar(randomSummonAvatar())
+    else if (next === 'grok') setAvatar(GROK_BODY)
+    else if ((kind === 'codex' && avatar === CODEX_BODY) || (kind === 'grok' && avatar === GROK_BODY)) setAvatar(randomSummonAvatar())
   }
   const pickHalf = (next: 'new' | 'continue') => { setHalf(next); remember({ half: next }) }
   const setChoices = (patch: Partial<SpawnChoices>) => {
@@ -952,6 +971,26 @@ export function SessionPicker() {
             <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><NotYet onAddKey={onAddKey} /></div>
           ) : states[kind].ready === false ? (
             <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><Missing name={KINDS.find(item => item.id === kind)?.name || kind} state={states[kind]} onRecheck={() => setRecheck(n => n + 1)} /></div>
+          ) : kind === 'grok' ? (
+            <>
+              <ErrorBox error={error} onClear={() => setError(null)} />
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
+                <NewCodex
+                  runtime="grok"
+                  folder={folder}
+                  folderNote={folderNote}
+                  onBrowse={() => setBrowsing(true)}
+                  state={states.grok}
+                  mode={grokMode}
+                  model={grokModel}
+                  onMode={setGrokMode}
+                  onModel={setGrokModel}
+                  onDone={onDone}
+                  onError={setError}
+                  extras={extras}
+                />
+              </div>
+            </>
           ) : kind === 'codex' ? (
             <>
               <HalfTabs half={half} onPick={pickHalf} />

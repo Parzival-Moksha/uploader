@@ -1,0 +1,43 @@
+{
+  "_": "What Tyler's Make Video job does with each Studio station today: the one list the job and the Oasis page both read (Anorak, 1 Dec 15:03: a station must never look as if it works when it does not). Tyler owns it; move a station from soon to works in the same commit that makes it real.",
+  "works": [
+    "captions",
+    "style",
+    "sfx",
+    "vfx",
+    "music",
+    "fx-corner",
+    "upload-text",
+    "hook",
+    "shorts",
+    "upload",
+    "thumbnail"
+  ],
+  "always": {
+    "transcription": "Turns speech into the words every other station uses."
+  },
+  "soon": {
+    "illustration": "Soon: draws pictures into the video where they help (needs an image key).",
+    "voice": "Soon: an AI voice for narration (needs an ElevenLabs key).",
+    "diarization": "Soon: tells the speakers apart (needs a free Hugging Face token).",
+    "prompt": "Soon: follows what you say in the recording itself, like 'cut this part'."
+  },
+  "explain": {
+    "captions": "The words under the video, so people follow with the sound off.",
+    "style": "How tight the cuts are: calm, or machine-gun fast.",
+    "hook": "The first seconds, fast and dense, so people keep watching.",
+    "sfx": "Little whooshes and ticks on the cuts, so edits feel alive.",
+    "vfx": "Quick zooms and transitions that keep the eye busy.",
+    "music": "A music bed under your voice: calm, driving or funky.",
+    "thumbnail": "The picture people click on before they see the video.",
+    "illustration": "Pictures drawn into the video where words alone don't land.",
+    "voice": "A synthetic voice reads your script, no microphone needed.",
+    "upload-text": "Title, description and chapters, written from what you said.",
+    "shorts": "Your best minute, cut tall for phones: Shorts and TikTok.",
+    "transcription": "Turns your speech into text; every other station builds on it.",
+    "diarization": "Tells who is speaking when, so each voice is handled right.",
+    "prompt": "Say 'cut this part' while recording, and the edit listens.",
+    "fx-corner": "Names each effect on screen as it happens, so viewers learn.",
+    "upload": "Puts your video on YouTube, only when you switch it on."
+  }
+}

@@ -21,6 +21,8 @@ import { findNearestStation, stationLocalToWorld, type Vec3 } from '../../lib/vi
 import { villageKeyAction, VILLAGE_VIEW_NONE, nextVillageView, villageViewKey, type VillageView, type VillageViewKey, villageViewTargetOf } from '../../lib/village/village-keys'
 import { awayAgentWinsPrompt } from '../../lib/village/village-follow'
 import { getVillageSoundDebug } from './village-sound'
+import { getFirstQuests } from '@/lib/first-quests/state'
+import { firstQuestPlaces } from '@/lib/first-quests/world-places'
 
 export const VILLAGE_SESSION_LAYER = 'village-session'
 export const VILLAGE_PICKER_LAYER = 'village-picker'
@@ -727,7 +729,12 @@ export function updateVillageProximity(): void {
   updateNearbyMini(actor)
   // An agent within reach wins the E key; otherwise standing in the circle makes E summon.
   const plaza = places.plaza
-  const nextInPlaza = !nearby && Boolean(plaza && findNearestStation(actor, { plaza }, VILLAGE_PLAZA_RADIUS, VILLAGE_TALK_HEIGHT))
+  // The first quests' rune circle (quest 6, summon your first agent) counts as the summon circle while that quest is up:
+  // a newcomer standing in it presses E, as the plaza's circle has worked since 3 Nov (Anorak, 1 Dec, from Hustler's
+  // walk of 0.7.3: it marked the spot and took no key).
+  const questCircle = getFirstQuests().current === 'summon-agent' ? firstQuestPlaces() : null
+  const inQuestCircle = Boolean(questCircle && actor && Math.hypot(actor[0] - questCircle.summon[0], actor[2] - questCircle.summon[2]) <= questCircle.summonRadius)
+  const nextInPlaza = !nearby && (inQuestCircle || Boolean(plaza && findNearestStation(actor, { plaza }, VILLAGE_PLAZA_RADIUS, VILLAGE_TALK_HEIGHT)))
   if (nextInPlaza !== places.inPlaza) {
     places.inPlaza = nextInPlaza
     plazaListeners.forEach(listener => listener())

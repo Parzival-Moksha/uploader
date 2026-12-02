@@ -29,6 +29,17 @@ const TYLER = setting('tylerDir');
 const TYLER_PYTHON = TYLER ? venvPython(path.join(TYLER, 'Tyler', 'ears', '.venv')) : '';
 const TYLER_MODELS = TYLER ? path.join(TYLER, 'studio', '.cache', 'ears') : '';
 export const EARS_MODEL = process.env.OASIS_EARS_MODEL || 'moonshine-medium';
+// The local models each use may pick (the owner, 1 Dec, docs/questions/2026-11-27_which-local-voice-model.md:
+// 'parakeet v3 as option... I'll be able to choose between moonshine and parakeet. And for voice messages, we will
+// allow whisper turbo on gpu'). The page sends its pick (Settings > Sound); anything else is the machine's default.
+export const TYPING_MODELS = ['moonshine-medium', 'parakeet-v3'];
+export const MESSAGE_MODELS = ['moonshine-medium', 'parakeet-v3', 'whisper-turbo'];
+/** The GPU models (faster-whisper on the graphics card): they need the GPU add-on first. */
+export const GPU_MODELS = ['whisper-turbo'];
+export function pickModel(asked, allowed) {
+  if (typeof asked === 'string' && allowed.includes(asked)) return asked;
+  return allowed.includes(EARS_MODEL) ? EARS_MODEL : allowed[0];
+}
 const IDLE_MS = 20 * 60_000;
 const SETUP_OK = path.join(OWN_VENV, 'oasis-ears.ok');
 
@@ -170,19 +181,20 @@ export function autoInstallEars(log, { hasKey = false } = {}) {
 
 // --- the helper: one model, kept warm ----------------------------------------------------------------------------------
 class Helper extends EventEmitter {
-  constructor(python, models, log) {
+  constructor(python, models, log, model = EARS_MODEL) {
     super();
     this.setMaxListeners(50);
+    this.model = model;
     this.ready = false;
     this.dead = false;
     this.err = [];
     const threads = String(Math.max(2, Math.min(4, Math.floor((os.availableParallelism?.() || os.cpus().length) / 4))));
-    this.child = spawn(python, [path.join(EARS_DIR, 'ears.py'), '--model', EARS_MODEL, '--models-dir', models, '--threads', threads], {
+    this.child = spawn(python, [path.join(EARS_DIR, 'ears.py'), '--model', model, '--models-dir', models, '--threads', threads], {
       cwd: EARS_DIR,
       windowsHide: true,
-      env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' },
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1', EARS_CUDA_DIRS: cudaDirs().join(path.delimiter) },
     });
-    log?.(`ears: ${EARS_MODEL} starting (pid ${this.child.pid})`);
+    log?.(`ears: ${model} starting (pid ${this.child.pid})`);
     this.child.stdin.on('error', () => {});
     readline.createInterface({ input: this.child.stdout }).on('line', (line) => {
       let m;
@@ -221,12 +233,68 @@ let idleTimer = null;
 let session = null;
 let sids = 0;
 
-function getHelper(python, models, log) {
+function getHelper(python, models, log, model = EARS_MODEL) {
   clearTimeout(idleTimer);
-  if (helper && !helper.dead) return helper;
-  helper = new Helper(python, models, log);
+  if (helper && !helper.dead && helper.model === model) return helper;
+  // Another model asked for (the page's pick changed): the warm one goes, the asked one starts.
+  if (helper && !helper.dead) helper.kill();
+  helper = new Helper(python, models, log, model);
   return helper;
 }
+
+// --- the GPU add-on (Whisper on the graphics card), as Tyler's lib/ears.mjs does it -----------------------------------
+// NVIDIA's CUDA libraries are big (about 1.2 GB): a copy already on this PC is used when there is one (OASIS_EARS_CUDA,
+// or the brain folder's torch); else they come with the add-on. Installed once, when a GPU model is first picked.
+function cudaDirs() {
+  const dirs = [];
+  const own = (process.env.OASIS_EARS_CUDA || '').split(path.delimiter).filter(Boolean);
+  for (const d of own) if (fs.existsSync(d)) dirs.push(d);
+  const brain = setting('brainDir');
+  const torch = brain ? path.join(brain, 'venv', 'Lib', 'site-packages', 'torch', 'lib') : '';
+  if (torch && ['cublas64_12.dll', 'cudnn64_9.dll'].every((f) => fs.existsSync(path.join(torch, f)))) dirs.push(torch);
+  return dirs;
+}
+const gpuOkFile = (python) => path.join(path.dirname(path.dirname(python)), 'oasis-ears-gpu.ok');
+const gpuAddon = { state: 'idle', text: '' };
+/** The GPU add-on: installed (ready), being installed, failed, or not yet (idle); no Python yet: unavailable. */
+export function gpuAddonState() {
+  const { python } = earsPaths();
+  if (!python) return { state: 'unavailable', text: 'The voice helper is not set up yet: turn on local voice typing first.' };
+  if (fs.existsSync(gpuOkFile(python))) return { state: 'ready', text: '' };
+  return { ...gpuAddon };
+}
+/** Install the GPU add-on in the background (the owner picked Whisper on the graphics card); its progress in gpuAddonState. */
+export function startGpuAddonInstall(log) {
+  const { python } = earsPaths();
+  if (!python || gpuAddon.state === 'installing' || fs.existsSync(gpuOkFile(python))) return gpuAddonState();
+  gpuAddon.state = 'installing';
+  // NVIDIA's CUDA 12 and cuDNN 9 libraries, pinned (Merge Goat, 2 Dec), unless a copy is already on this PC.
+  const cuda = cudaDirs().length ? [] : ['nvidia-cublas-cu12==12.9.2.10', 'nvidia-cudnn-cu12==9.28.1.4'];
+  gpuAddon.text = `Installing the graphics-card add-on, one time (${cuda.length ? 'about 1.3 GB' : 'about 60 MB'})…`;
+  log?.(`ears: ${gpuAddon.text}`);
+  const pip = (args) => new Promise((resolve, reject) => {
+    const child = spawn(python, ['-m', 'pip', 'install', '--disable-pip-version-check', ...args], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1' } });
+    readline.createInterface({ input: child.stdout }).on('line', (l) => { if (/^(Collecting|Downloading|Installing)/.test(l)) gpuAddon.text = l.slice(0, 90); });
+    child.stderr.on('data', () => {});
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`pip exit ${code}`))));
+  });
+  (async () => {
+    await pip(['-r', path.join(EARS_DIR, 'requirements-gpu.txt'), ...cuda]);
+    await pip(['--no-deps', 'faster-whisper==1.2.1']);
+    fs.writeFileSync(gpuOkFile(python), `${new Date().toISOString()}
+`);
+    gpuAddon.state = 'ready';
+    gpuAddon.text = '';
+    log?.('ears: the graphics-card add-on is installed');
+  })().catch((e) => {
+    gpuAddon.state = 'failed';
+    gpuAddon.text = `The graphics-card add-on did not install (${e.message}). Press again to retry.`;
+    log?.(`ears: ${gpuAddon.text}`);
+  });
+  return gpuAddonState();
+}
+export { cudaDirs as earsCudaDirs };
 
 function sleepLater() {
   clearTimeout(idleTimer);
@@ -235,17 +303,18 @@ function sleepLater() {
 }
 
 /** Load the model ahead of the first press, so the first words come fast. Never installs or downloads. */
-export function warmEars(log) {
+export function warmEars(log, asked) {
   const { python, models } = earsPaths();
   if (!python || session) return { warming: false, ready: Boolean(helper?.ready) };
-  const h = getHelper(python, models, log);
+  const model = pickModel(asked, TYPING_MODELS);
+  const h = getHelper(python, models, log, model);
   sleepLater();
-  return { warming: !h.ready, ready: h.ready, model: EARS_MODEL };
+  return { warming: !h.ready, ready: h.ready, model };
 }
 
 export function earsStatus() {
   const { python, models } = earsPaths();
-  return { model: EARS_MODEL, python: python || null, models, warm: Boolean(helper && !helper.dead && helper.ready), loading: Boolean(helper && !helper.dead && !helper.ready) };
+  return { model: helper && !helper.dead ? helper.model : EARS_MODEL, python: python || null, models, warm: Boolean(helper && !helper.dead && helper.ready), loading: Boolean(helper && !helper.dead && !helper.ready), gpu: gpuAddonState().state };
 }
 
 export function stopEars() {
@@ -308,12 +377,14 @@ export async function listen(ws, url, log) {
   }
   if (ws.readyState !== 1) return;
   const { models } = earsPaths();
-  const h = getHelper(python, models, log);
+  // The page's pick for voice typing (Settings > Sound: Moonshine or Parakeet v3), else the machine's default.
+  const model = pickModel(url.searchParams.get('model'), TYPING_MODELS);
+  const h = getHelper(python, models, log, model);
   attached = h;
   h.on('msg', relay);
   h.once('exit', gone);
-  if (h.ready) json({ t: 'ready', model: EARS_MODEL, warm: true });
-  else json({ t: 'status', text: 'Waking up Moonshine…' });
+  if (h.ready) json({ t: 'ready', model, warm: true });
+  else json({ t: 'status', text: model === 'parakeet-v3' ? 'Waking up Parakeet…' : 'Waking up Moonshine…' });
   h.send({ t: 'start', sid, lang });
   for (const b of pending.splice(0)) h.send({ t: 'audio', pcm: b.toString('base64') });
   if (stopped) h.send({ t: 'stop' });
