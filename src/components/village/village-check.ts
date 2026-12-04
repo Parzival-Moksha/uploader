@@ -10,7 +10,6 @@
 
 import { useOasisStore } from '../../store/oasisStore'
 import { isVillageIdentityOffline, isVillageIdentityReady } from '../../lib/village/village-identity-client'
-import { showNotice } from '../forge/GlobalNotice'
 import { villageSoundSource } from './village-companion'
 import { currentVillageWorld } from './village-homes'
 import { isVillageAgentHere, villageAgentWorld, villageAgentWorldWhy, villageWorldName } from './village-worlds'
@@ -63,9 +62,10 @@ async function runCheck(): Promise<void> {
   const odd = missing.filter(v => v.unexpected)
   console.info(`[village-check] ${report.villagers.length - missing.length} of ${report.villagers.length} villagers drawn in ${report.worldName}${missing.length ? `; not here: ${missing.map(v => `${v.name} (${v.why})`).join('; ')}` : ''}`)
   await fetch('/api/village/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report) }).catch(() => {})
-  if (odd.length) {
-    showNotice(`Not in this world, and nobody chose that: ${odd.map(v => `${v.name} (${v.why})`).join('; ')}.`, 'warn')
-  }
+  // Not a notice (the owner, 3 Dec: '(an old one), and no home world is set', 'Not in this world, and nobody chose
+  // that. ASI Piller': 'it sounds like it means nothing'). The report goes to /api/village/check and the console above;
+  // agents read it there.
+  void odd
 }
 
 /** Mounted once by the village (VillageController). Returns the stop. */

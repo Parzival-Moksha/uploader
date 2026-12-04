@@ -294,6 +294,8 @@ export function shouldTriggerPortal(
 }
 
 export function markPortalTriggered(state: PortalTriggerState, nowMs: number): PortalTriggerState {
+  // A portal entered: one count on the deployed Oasis (lib/demo-hits.ts listens; a no-op anywhere else).
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:demo-hit', { detail: { e: 'portal' } }))
   return {
     ...state,
     lastTriggeredAtMs: nowMs,

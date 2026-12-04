@@ -14,6 +14,7 @@ import { FOLLOW_DEFAULT } from '../../lib/village/village-follow'
 import { currentVillageWorld, getVillageHomesFile, getVillageHomesVersion, setVillageWorld, subscribeVillageHomes } from './village-homes'
 import { getVillageIdentity, getVillageIdentityVersion, queueVillageIdentity, subscribeVillageIdentity } from '../../lib/village/village-identity-client'
 import { getVillageComeVersion, isVillageComing, subscribeVillageCome } from './village-come'
+import { isWatchFollowing } from '../../lib/village/watch-video'
 
 /** Its own home world, from the shared identity store (absent: the village's world). */
 function homeWorldOf(key: string): string | null {
@@ -44,11 +45,11 @@ export function villageAgentWorld(agentId: string): string | null {
   const state = useOasisStore.getState()
   const agent = state.agentEngine.agents[agentId]
   if (!agent) return null
-  const key = villageAgentKey({ id: agentId, sessionId: agent.sessionId })
+  const key = villageAgentKey({ id: agentId, sessionId: agent.sessionId, identity: agent.identity })
   const file = getVillageHomesFile()
   return agentWorld({
-    // Coming to him (come when done): in whatever world he is, like one that follows him.
-    follows: isVillageFollowAcrossWorlds(key, agent.name) || isVillageComing(key),
+    // Coming to him (come when done), or following him with a video to watch: in whatever world he is.
+    follows: isVillageFollowAcrossWorlds(key, agent.name) || isVillageComing(key) || isWatchFollowing(agent),
     calledTo: file.calls[key] ?? null,
     homeWorld: homeWorldOf(key),
     homeSpots: homeSpotWorlds(file, key),
@@ -60,10 +61,10 @@ export function villageAgentWorldWhy(agentId: string): AgentWorldWhy | null {
   const state = useOasisStore.getState()
   const agent = state.agentEngine.agents[agentId]
   if (!agent) return null
-  const key = villageAgentKey({ id: agentId, sessionId: agent.sessionId })
+  const key = villageAgentKey({ id: agentId, sessionId: agent.sessionId, identity: agent.identity })
   const file = getVillageHomesFile()
   return agentWorldWhy({
-    follows: isVillageFollowAcrossWorlds(key, agent.name) || isVillageComing(key),
+    follows: isVillageFollowAcrossWorlds(key, agent.name) || isVillageComing(key) || isWatchFollowing(agent),
     calledTo: file.calls[key] ?? null,
     homeWorld: homeWorldOf(key),
     homeSpots: homeSpotWorlds(file, key),
@@ -90,7 +91,9 @@ export function useVillageWorldsVersion(): string {
   const identity = useSyncExternalStore(subscribeVillageIdentity, getVillageIdentityVersion, () => 0)
   const come = useSyncExternalStore(subscribeVillageCome, getVillageComeVersion, () => 0)
   const world = useOasisStore(s => s.viewingWorldId || s.activeWorldId || '')
-  return villageWorldsKey({ homes, follow, identity, come, world })
+  // Who follows him with a video to watch (the engine chooses): they come into his world.
+  const watching = useOasisStore(s => s.agentEngine.order.filter(id => isWatchFollowing(s.agentEngine.agents[id])).join(','))
+  return `${villageWorldsKey({ homes, follow, identity, come, world })}|${watching}`
 }
 
 function worldIsPlain(world: string | null): world is string {
@@ -143,7 +146,7 @@ export function watchVillageHomeWorlds(): () => void {
       if (!agent) { fresh.delete(id); continue }
       if (!agent.sessionId) continue
       fresh.delete(id)
-      const key = villageAgentKey({ id, sessionId: agent.sessionId })
+      const key = villageAgentKey({ id, sessionId: agent.sessionId, identity: agent.identity })
       if (!homeWorldOf(key)) setVillageAgentHomeWorld(key, world)
     }
   }

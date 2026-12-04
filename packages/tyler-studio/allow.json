@@ -39,19 +39,19 @@
     "set_studio_station",
     {
       "tool": "place_media",
-      "ids": "^studio-result-(video|short|thumb|text)$"
+      "ids": "^studio-result-(video|short(-[2-6])?|thumb|text)$"
     },
     {
       "tool": "modify_object",
-      "ids": "^studio-result-(video|short|thumb|text)$"
+      "ids": "^studio-result-(video|short(-[2-6])?|thumb|text)$"
     },
     {
       "tool": "remove_object",
-      "ids": "^studio-result-(video|short|thumb|text)$"
+      "ids": "^studio-result-(video|short(-[2-6])?|thumb|text)$"
     },
     {
       "tool": "create_spatial_web_object",
-      "ids": "^studio-result-(video|short|thumb|text)$"
+      "ids": "^studio-result-(video|short(-[2-6])?|thumb|text)$"
     }
   ],
   "ask": {

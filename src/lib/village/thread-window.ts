@@ -16,11 +16,11 @@ export const THREAD_WINDOW_STEP = 120
 export const THREAD_WINDOW_ANCHOR_MARGIN = 20
 
 /** What the window needs of a thread group (village-thread.ts ThreadItem). */
-export type WindowGroup = { kind: 'entry'; key: string } | { kind: 'tools'; key: string; entries: ReadonlyArray<{ key: string }> }
+export type WindowGroup = { kind: 'entry'; key: string } | { kind: 'tools' | 'talk'; key: string; entries: ReadonlyArray<{ key: string }> }
 
 /** The entry a group is found again by: its first (a tool run's own key changes when older calls join it). */
 export function pinKeyOf(group: WindowGroup): string {
-  return group.kind === 'tools' && group.entries.length ? group.entries[0].key : group.key
+  return group.kind !== 'entry' && group.entries.length ? group.entries[0].key : group.key
 }
 
 /** Every entry's group, by the entry's key; a group's own key too (a tool run's "run:…", as anchors kept it). */
@@ -28,7 +28,7 @@ export function groupsByEntry(groups: readonly WindowGroup[]): Map<string, numbe
   const map = new Map<string, number>()
   groups.forEach((group, index) => {
     map.set(group.key, index)
-    if (group.kind === 'tools') for (const entry of group.entries) map.set(entry.key, index)
+    if (group.kind !== 'entry') for (const entry of group.entries) map.set(entry.key, index)
   })
   return map
 }

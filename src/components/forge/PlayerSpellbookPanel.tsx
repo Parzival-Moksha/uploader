@@ -465,7 +465,7 @@ export function PlayerSpellbookPanel({
                   // Not in this build: say why, and cast nothing.
                   if (notYet) {
                     useAudioManager.getState().play('buttonClick')
-                    showNotice(`${definition.name}: ${notYet}`, 'info')
+                    showNotice(`${definition.name}: ${notYet}`, 'info', { hint: true })
                     return
                   }
                   // "Needs a key": the keychain opens at that key, its field ready (the Character menu, Keys tab).

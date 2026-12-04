@@ -12,6 +12,7 @@ import { registerAudioSubscriber } from '@/lib/audio-manager'
 import { trackOasisEvent } from '@/lib/oasis-telemetry-client'
 import { browserFamily, deviceClass, inAppBrowser } from '@/lib/device-class'
 import { visitorRid } from '@/lib/visitor-rid'
+import { startDemoHits } from '@/lib/demo-hits'
 import { rememberClientProfileOverride } from '@/lib/oasis-profile'
 import {
   DEFAULT_LOCAL_CAPABILITIES,
@@ -21,6 +22,7 @@ import {
 } from '@/lib/oasis-mode-client'
 import { IntroOverlay } from '@/components/forge/splash/IntroOverlay'
 import { firstMinuteEnabled } from '@/lib/first-minute'
+import { threeSpellsEnabled } from '@/lib/three-spells'
 import { noteFirstQuestsParam } from '@/lib/first-quests/state'
 
 const Scene = dynamic(() => import('@/components/Scene'), {
@@ -59,6 +61,12 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
     else delete window.__oasisFallbackWorldId
   }, [fallbackWorldId, initialWorldId])
 
+  // What visitors do on the deployed Oasis, as counts (lib/demo-hits.ts; the owner, 2 Dec): started at once on mount,
+  // from the build's own hosted flag, so the world's first load is never missed.
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') startDemoHits()
+  }, [])
+
   useEffect(() => {
     const shortCodes: Record<string, string> = {}
     for (const world of worldRegistry) {
@@ -79,6 +87,8 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       const params = new URLSearchParams(window.location.search)
       // ?first-minute=1 (the demo's first-minute prototype): read now, before the address is cleaned; kept for the tab.
       firstMinuteEnabled(window.location.search)
+      // ?three-spells=1 / 0 (src/lib/three-spells.ts), kept for the tab before the address is cleaned.
+      threeSpellsEnabled(window.location.search)
       // ?quests=1 plays the first quests again, ?quests=0 turns them off (src/lib/first-quests/state.ts).
       noteFirstQuestsParam(window.location.search)
       const mobileOverride = params.get('mobile')

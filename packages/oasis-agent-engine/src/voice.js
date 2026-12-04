@@ -50,8 +50,14 @@ export function voicePickNote(script) {
 /** Said once with the first message after the switch went off: the agent has the habit by then. */
 export const VOICE_OFF_NOTE = '[Oasis voice: off now. No <spoken> line at the end of your replies any more.]';
 
+/**
+ * On a turn that is not the owner's (another agent, a script, the schedule; Anorak 3 Dec 11:28): village talk is not
+ * read to him and folds in his thread. Only when he must hear something from it does the agent mark the reply. No `]`.
+ */
+export const VOICE_VILLAGE_NOTE = '[Oasis voice: this message is not from the owner, so your reply is not read to him and folds in his thread. Write no <spoken> line, unless he must hear something from it (a failure, something ready for his press): then put <for-owner/> in your reply and end it with one <spoken>…</spoken> line.]';
+
 /** A text block that is one of the engine's own notes (eyes caption, voice note, who-you-are note): for the model, not for the thread. */
-export const ENGINE_NOTE = /^\[Oasis (eyes|voice|you|schedule|account|process): [^\]]*\]$/;
+export const ENGINE_NOTE = /^\[Oasis (eyes|voice|you|schedule|account|process|memory): [^\]]*\]$/;
 
 /** A reply without its spoken line, for places that only show text (Telegram). */
 export function stripSpoken(text) {

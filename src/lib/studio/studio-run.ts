@@ -57,7 +57,7 @@ export function studioRunCommand(ty: string, verb: 'job' | 'thumbs', job: unknow
 let running: string | null = null
 
 /** Run one job or thumbs: no shell, cwd his folder; the output's last lines come back. */
-export function runStudio(ty: string, verb: 'job' | 'thumbs', job: unknown, spawn: typeof nodeSpawn = nodeSpawn): Promise<StudioRunResult> {
+export function runStudio(ty: string, verb: 'job' | 'thumbs', job: unknown, spawn: typeof nodeSpawn = nodeSpawn, hooks: { onStart?: (pid: number | undefined) => void } = {}): Promise<StudioRunResult> {
   if (running) return Promise.resolve({ ok: false, message: `another studio run is going (${running}): wait for it` })
   const c = studioRunCommand(ty, verb, job)
   if ('error' in c) return Promise.resolve({ ok: false, message: c.error })
@@ -74,6 +74,8 @@ export function runStudio(ty: string, verb: 'job' | 'thumbs', job: unknown, spaw
       return
     }
     const timer = setTimeout(() => { try { child.kill() } catch { /* gone */ } }, RUN_TIMEOUT_MS[verb])
+    // Its small figure beside the Studio's agent (studio-build-file.ts) learns the process to watch.
+    try { hooks.onStart?.(child.pid) } catch { /* no figure */ }
     child.stdout?.on('data', keep)
     child.stderr?.on('data', keep)
     child.on('error', (e) => { clearTimeout(timer); running = null; resolve({ ok: false, message: `could not start: ${e.message}` }) })

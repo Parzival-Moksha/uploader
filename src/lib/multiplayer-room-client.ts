@@ -277,6 +277,66 @@ export function rememberedRoom(worldId: string): RememberedRoom | null {
   }
 }
 
+// ── the room's message size limit ─────────────────────────────────────────────────────────────────────────────
+// The room server takes messages up to 32 KiB (packages/oasis-room-server/src/server.ts maxPayload) and closes the
+// socket of a page that sends a bigger one (the owner's demo, 3 Dec 05:49 and 05:52: 'Max payload size exceeded'
+// after a large craft; the page then reloaded the world without the craft and the screen went grey). A message that
+// would not fit is never sent through the room: the send throws instead, which every sender here already catches; a
+// world command's rejection says 'too big for the room', and the presence layer then keeps the change through the
+// HTTP save as it does for any send error.
+export const ROOM_MESSAGE_MAX_BYTES = 30 * 1024
+
+/**
+ * A ceiling for the message's size as the room gets it (msgpack), or Infinity. Not the JSON alone (Merge Goat, on
+ * c0ed23fd: msgpack writes each decimal as a 9-byte float where JSON writes 1.5 in 3, so number-heavy payloads such as
+ * paint strokes come out bigger): the JSON's bytes plus what msgpack can add on top: 8 for a decimal (a float64 is 9
+ * bytes, its JSON at least 1), 4 for a whole number past 127 (up to 5 bytes; 0-127 take 1), and 3 for a string of 32
+ * characters or more and for an array or object of 16 entries or more (their headers grow to 5 bytes; shorter ones
+ * take 1, no more than JSON's quotes or brackets).
+ */
+export function roomMessageBytes(type: string, payload: unknown): number {
+  try {
+    const value = payload === undefined ? [type] : [type, payload]
+    let extra = 0
+    const seen = new Set<unknown>()
+    const walk = (v: unknown): void => {
+      if (typeof v === 'number') { extra += !Number.isInteger(v) ? 8 : Math.abs(v) > 127 ? 4 : 0; return }
+      if (typeof v === 'string') { if (v.length >= 32) extra += 3; return }
+      if (!v || typeof v !== 'object') return
+      if (seen.has(v)) throw new Error('cycle')
+      seen.add(v)
+      const entries = Array.isArray(v) ? v : Object.entries(v).map(([k, x]) => { if (k.length >= 32) extra += 3; return x })
+      if (entries.length >= 16) extra += 3
+      for (const x of entries) walk(x)
+      seen.delete(v)
+    }
+    walk(value)
+    return new TextEncoder().encode(JSON.stringify(value)).length + extra
+  } catch {
+    return Infinity
+  }
+}
+
+export class RoomMessageTooBig extends Error {
+  constructor(type: string, bytes: number) {
+    super(`too big for the room: a '${type}' of ${Number.isFinite(bytes) ? Math.ceil(bytes / 1024) : '?'} KiB (the room takes ${ROOM_MESSAGE_MAX_BYTES / 1024} KiB)`)
+    this.name = 'RoomMessageTooBig'
+  }
+}
+
+/** Every send of this room is checked first: one that would not fit throws instead of costing the page its room. */
+export function guardRoomSend(room: { send: (type: string, payload?: unknown) => void }): void {
+  const raw = room.send.bind(room)
+  room.send = (type: string, payload?: unknown) => {
+    const bytes = roomMessageBytes(type, payload)
+    if (bytes > ROOM_MESSAGE_MAX_BYTES) {
+      console.warn('[oasis-room] not sent through the room:', type, `${Math.ceil(bytes / 1024)} KiB`)
+      throw new RoomMessageTooBig(type, bytes)
+    }
+    return raw(type, payload)
+  }
+}
+
 export function rememberRoom(worldId: string, room: { roomId: string; reconnectionToken?: string } | null): void {
   try {
     if (typeof sessionStorage === 'undefined') return
@@ -366,6 +426,7 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
   }
 
   log('joined room', room.roomId, 'sessionId=', room.sessionId)
+  guardRoomSend(room)
   args.onConnectionState?.('connected')
 
   const emit = () => {

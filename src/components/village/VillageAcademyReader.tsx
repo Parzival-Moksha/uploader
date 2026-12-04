@@ -117,7 +117,7 @@ function ProfPanel({ job, skill, color }: { job: ProfJobView; skill: AcademySkil
       {job.state === 'not-yet' && job.verdict && (
         <div><span className="font-bold text-amber-200" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>Prof: not yet.</span> <span className="text-white/85">{job.verdict.missing}</span><div className="text-white/55">{job.verdict.line}</div></div>
       )}
-      {job.state === 'error' && <div className="text-rose-200">{job.error || 'Prof could not check it.'}</div>}
+      {job.state === 'error' && <div><span className="font-bold text-rose-200" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>Prof did not finish.</span> <span className="text-white/85">{job.error || 'No answer.'} Nothing was marked: press Try again.</span></div>}
     </div>
   )
 }
@@ -216,7 +216,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
     setBusy(true)
     try {
       await getAgentEngineClient().send(checker.id, text)
-      showNotice(`Asked ${checker.name} to check "${skill.name}" for ${trainee.name}.`, 'info')
+      showNotice(`Asked ${checker.name} to check "${skill.name}" for ${trainee.name}.`, 'info', { hint: true })
     } catch (error) {
       showNotice(`Could not reach ${checker.name}: ${error instanceof Error ? error.message : String(error)}`, 'error')
     } finally {
@@ -226,7 +226,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
 
   const sawIt = async () => {
     if (!trainee) return
-    if (await mark('verified', 'you', `You saw the proof: ${skill.proof}`)) showNotice(`${skill.name}: verified for ${trainee.name}, +${skill.xp} XP.`, 'info')
+    if (await mark('verified', 'you', `You saw the proof: ${skill.proof}`)) showNotice(`${skill.name}: verified for ${trainee.name}, +${skill.xp} XP.`, 'info', { hint: true })
   }
 
   // Prof (the owner, 1 Dec): "I'm ready" claims the skill and Prof checks it where the page can watch: what Prof
@@ -264,7 +264,8 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
 
   const ready = async () => {
     if (!trainee) return
-    if (look !== 'claimed' && !(await mark('claimed'))) return
+    // Nothing is claimed before Prof answers: Prof's verdict writes the skill (a pass, or not yet); a check that does
+    // not answer writes nothing (the owner, 4 Dec: 'Prof stopped, no answer', then 'Image gen claimed').
     const body = engineOrder.map(id => engineAgents[id]).find(agent => agent && academyKeyOf(agent) === trainee.key)
     setBusy(true)
     const response = await fetch('/api/academy/prof', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ trainee: trainee.key, skill: skill.id, name: trainee.name, cwd: body?.cwd || null }) }).catch(() => null)
@@ -274,6 +275,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
       return
     }
     // No Prof here (no Claude Code on this machine): the old way, another agent or you.
+    if (look !== 'claimed' && !(await mark('claimed'))) return
     if (checker) await askChecker()
     else await sawIt()
   }
@@ -430,7 +432,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
             style={{ fontFamily: VILLAGE_FONT_DISPLAY, borderColor: color, background: `linear-gradient(180deg, ${color}55, ${color}22)`, boxShadow: `0 0 22px ${color}55, inset 0 0 14px ${color}33` }}
             title={!trainee ? 'Pick your agent first (above)' : 'Prof looks at what your agent did and lights the skill when the proof is there'}
           >
-            {look === 'verified' ? 'Done ✓' : checking ? 'Prof is checking…' : look === 'locked' ? 'Locked: finish what it needs first' : look === 'claimed' ? "I'm ready again" : "I'm ready"}
+            {look === 'verified' ? 'Done ✓' : checking ? 'Prof is checking…' : look === 'locked' ? 'Locked: finish what it needs first' : prof?.state === 'error' ? 'Try again' : look === 'claimed' ? "I'm ready again" : "I'm ready"}
           </button>
           {(look === 'claimed' || look === 'verified') && (
             <button type="button" data-academy-reset disabled={busy} onClick={() => { void mark('none') }} className={button} title="Back to not done (for another take)">

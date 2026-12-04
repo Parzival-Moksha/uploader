@@ -54,11 +54,13 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   'walk-left': { id: 'walk-left', group: 'move', label: 'Walk left', code: 'KeyA', alt: ['ArrowLeft'] },
   'walk-right': { id: 'walk-right', group: 'move', label: 'Walk right', code: 'KeyD', alt: ['ArrowRight'] },
   run: { id: 'run', group: 'move', label: 'Run (hold)', code: 'ShiftLeft', alt: ['ShiftRight'] },
-  'walk-slow': { id: 'walk-slow', group: 'move', label: 'Walk slowly (hold); a tap turns mouse-look on / off', code: 'Space' },
+  'walk-slow': { id: 'walk-slow', group: 'move', label: 'Walk slowly (hold); in mouse-look, a tap turns it on / off', code: 'Space' },
   'fly-up': { id: 'fly-up', group: 'move', label: 'Up while flying free', code: 'KeyQ' },
   'fly-down': { id: 'fly-down', group: 'move', label: 'Down while flying free', code: 'KeyE' },
   dance: { id: 'dance', group: 'move', label: 'Dance', code: 'KeyX' },
-  'camera-mode': { id: 'camera-mode', group: 'look', label: 'Camera: around a point, flying free, behind you', code: 'KeyC' },
+  // With Shift it cycles the walking views (free mouse, mouse-look, orbit); with Ctrl+Shift it toggles noclip; alone it does nothing
+  // (the owner, 3 Dec 2026: lib/camera-modes.ts).
+  'camera-mode': { id: 'camera-mode', group: 'look', label: 'Camera: Shift cycles free mouse, mouse-look, noclip; Ctrl+Shift flies (noclip) and back', code: 'KeyC' },
   use: { id: 'use', group: 'select', label: "Use: the nearest agent's panel, a window, a reading table (again to close)", code: 'KeyE' },
   focus: { id: 'focus', group: 'select', label: "Full screen: an agent's view or a reading table (again to close); talk to Merlin", code: 'KeyF' },
   'next-agent': { id: 'next-agent', group: 'select', label: 'Next agent that needs you', code: 'KeyN' },
@@ -83,15 +85,16 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
 
 /** The rest, as they are today (src/components/forge/HelpPanel.tsx lists the same). */
 export const FIXED_CONTROLS: ControlDef[] = [
-  { id: 'mouse-look', group: 'look', label: 'Mouse-look', fixed: 'Left click on the world; Esc gives the mouse back' },
-  { id: 'zoom', group: 'look', label: 'Camera nearer / farther', fixed: 'Mouse wheel' },
+  // The free-mouse view is everyone's default since 3 Dec (lib/camera-modes.ts); mouse-look is one Shift+C away.
+  { id: 'mouse-look', group: 'look', label: 'Look around', fixed: 'Hold the right button and move the mouse. In mouse-look (Shift+C): left click on the world, Esc gives the mouse back' },
+  { id: 'zoom', group: 'look', label: 'Camera nearer / farther', fixed: 'Mouse wheel (third person, free mouse: all the way in is first person)' },
   { id: 'select-object', group: 'select', label: 'Select an object and open its fields', fixed: 'Double click' },
   { id: 'agent-walk-to', group: 'select', label: 'The selected agent walks there', fixed: 'Right click on the ground' },
   { id: 'undo', group: 'build', label: 'Undo / redo', fixed: 'Ctrl+Z / Ctrl+Y' },
   { id: 'copy-paste', group: 'build', label: 'Copy / paste (click where it goes)', fixed: 'Ctrl+C / Ctrl+V' },
   { id: 'dictate', group: 'talk', label: "Dictate into the open agent's box", fixed: 'Ctrl+Space' },
   { id: 'send', group: 'talk', label: 'Send what is in the box', fixed: 'Enter' },
-  { id: 'cast', group: 'combat', label: 'Cast the armed spell or fire', fixed: 'Left click (in mouse-look)' },
+  { id: 'cast', group: 'combat', label: 'Cast the armed spell or fire', fixed: 'Left click (in mouse-look at the crosshair; with a free mouse at the cursor)' },
   { id: 'mana', group: 'combat', label: 'Recharge mana', fixed: 'M (hold)' },
   { id: 'close', group: 'menus', label: 'Close the topmost thing; with nothing open, the menu', fixed: 'Esc' },
   { id: 'panorama', group: 'menus', label: 'Panorama screenshot', fixed: 'Ctrl+Shift+P' },

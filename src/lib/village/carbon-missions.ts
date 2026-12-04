@@ -18,6 +18,15 @@ import type { Mission } from './village-missions'
 
 export type CarbonState = 'open' | 'parked' | 'answered'
 export type CarbonKind = 'question' | 'task'
+export type CarbonGroup = 'only-you' | 'taste' | 'call' | ''
+
+/** The groups of the open list, in reading order (the owner, 3 Dec 2026: the list should show everything that waits on him, grouped). */
+export const CARBON_GROUPS: Array<{ id: CarbonGroup; label: string; hint: string }> = [
+  { id: 'only-you', label: 'Only you can do', hint: 'your face, your voice, your go, your money, your accounts, your hands' },
+  { id: 'taste', label: 'Your taste', hint: 'a look, a title, a cut' },
+  { id: 'call', label: 'Your call', hint: 'a direction' },
+  { id: '', label: 'Other', hint: '' },
+]
 
 export interface CarbonMission {
   file: string
@@ -43,6 +52,8 @@ export interface CarbonMission {
   /** He pressed "not enough to decide": when, and a fingerprint of the body as it was then. */
   /** 1, 2 or 3: the owner's next things, in Anorak's order (he sets it each morning); null: later. */
   now: number | null
+  /** How the open list is read at a glance: only he can do it, his taste, or his call; '' if the file names none. */
+  group: CarbonGroup
   unclear: { date: string; hash: string } | null
   /** Still unclear: the body has not changed since. Such a mission sinks below the other open ones. */
   sinking: boolean
@@ -104,6 +115,7 @@ export function parseCarbonMission(file: string, text: string): CarbonMission {
     took: num(head.took),
     hit: head.hit || '',
     now: /^[123]$/.test((head.now || '').trim()) ? Number(head.now.trim()) : null,
+    group: (['only-you', 'taste', 'call'].includes((head.group || '').trim()) ? (head.group || '').trim() : '') as CarbonGroup,
     ...unclearOf(head.unclear, body),
     backOn: state === 'parked' ? backOn(body) : '',
     body,

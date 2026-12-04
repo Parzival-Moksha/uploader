@@ -8,7 +8,7 @@
 
 import { attachmentsFromResult, attachmentForReadImage } from './files.js';
 import { ENGINE_NOTE } from './voice.js';
-import { readOriginLine } from './origin.js';
+import { fromWords, readOriginLine } from './origin.js';
 import { SCHEDULE_NOTE } from './schedule.js';
 
 export const STATUS = Object.freeze({
@@ -238,7 +238,7 @@ export class Normalizer {
     }
     for (const b of blocks) {
       if (b.type === 'text' && b.text) {
-        if (!parentToolUseId) this.turn.lastText = b.text;
+        if (!parentToolUseId) { this.turn.lastText = b.text; if (/<for-owner\s*\/>/i.test(b.text)) this.turn.forOwnerMarked = true; }
         this.emit('text', { messageId: message.id || null, text: b.text, parentToolUseId, model: message.model });
       } else if (b.type === 'tool_use') {
         this.toolNames.set(b.id, b.name);
@@ -391,7 +391,11 @@ export class Normalizer {
     const scheduled = Array.isArray(content) ? content.map((b) => (b?.type === 'text' ? SCHEDULE_NOTE.exec(b.text || '') : null)).find(Boolean)?.[1] : null;
     // Who it came from, as the engine wrote it (origin.js): read back from the transcript, the line itself not shown.
     const stamped = readOriginLine(text);
-    this.emit('user', { text: clip(stamped ? stamped.text : text, 4000), uuid: msg.uuid || null, replay: !!msg.isReplay, ...(stamped ? { origin: stamped.words } : {}), ...(scheduled ? { scheduled: scheduled.split(/, (?:due |\d\d:\d\d)/)[0] } : {}) });
+    // Who it is from, as a field (origin.js fromWords; Anorak 3 Dec 11:28): yesterday's threads fold too. The engine's
+    // carry-on notes after a restart, a limit or a lost line are not stamped: known by their fixed words.
+    const label = scheduled ? scheduled.split(/, (?:due |\d\d:\d\d)/)[0] : null;
+    const from = scheduled ? { kind: 'schedule', name: label } : stamped ? fromWords(stamped.words) : /^(The engine restarted while you were working|Your last turn was cut off: )/.test(text) ? { kind: 'resume' } : { kind: 'owner', via: 'page' };
+    this.emit('user', { text: clip(stamped ? stamped.text : text, 4000), uuid: msg.uuid || null, replay: !!msg.isReplay, ...(stamped ? { origin: stamped.words } : {}), from, ...(label ? { scheduled: label } : {}) });
   }
 
   onToolResult(b, toolUseResult, parentToolUseId) {
@@ -493,6 +497,8 @@ export class Normalizer {
       stopReason: r.stop_reason || null,
       errors: r.errors || undefined,
       notices: this.turn.notices.length ? this.turn.notices : undefined,
+      // The agent marked a reply in this turn for the owner (<for-owner/>; Anorak 3 Dec 11:28).
+      ...(this.turn.forOwnerMarked ? { forOwnerMarked: true } : {}),
     };
     this.turn.open = false;
     this.emit('turn.end', ev);

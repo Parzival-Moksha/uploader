@@ -47,6 +47,8 @@ export interface IdentitySettings {
   tagStyle?: Record<string, unknown>
   /** village-looks.ts VillageLooks. */
   looks?: Record<string, unknown>
+  /** village-talk-setting.ts: how a thread shows the talk between agents. */
+  threads?: Record<string, unknown>
 }
 
 export interface IdentityFile {
@@ -121,7 +123,7 @@ function cleanAgent(raw: unknown): IdentityAgent | null {
   return Object.keys(agent).length ? agent : null
 }
 
-const SETTINGS = ['tagStyle', 'looks'] as const
+const SETTINGS = ['tagStyle', 'looks', 'threads'] as const
 function cleanSetting(value: unknown): Record<string, unknown> | null | undefined {
   if (value === null) return null
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined

@@ -75,6 +75,8 @@ export function sendWorldChatMessage(text: string): boolean {
   const clean = cleanChatText(text)
   if (!clean || !worldChatSender) return false
   worldChatSender({ id: makeChatId(), text: clean })
+  // One count on the deployed Oasis (lib/demo-hits.ts), never the text.
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:demo-hit', { detail: { e: 'chat' } }))
   return true
 }
 

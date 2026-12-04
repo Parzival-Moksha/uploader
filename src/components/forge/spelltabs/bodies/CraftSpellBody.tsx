@@ -7,7 +7,8 @@
 
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { CRAFT_MAX_PIECES, craftShouldStop, craftStopLine, type CraftStop } from '../../../../lib/craft-limits'
 import { useOasisStore } from '../../../../store/oasisStore'
 import { dispatch } from '../../../../lib/event-bus'
 import { extractPartialCraftData } from '../../../../lib/craft-stream'
@@ -59,13 +60,28 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
   const noneAvailable = choices !== null && !choices.some(choice => choice.available)
   const [activeCrafts, setActiveCrafts] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  // One craft at a time, and it ends (lib/craft-limits.ts; the owner's playtest, 3 Dec: a runaway crocodile, and the
+  // next prompt went in while it still ran). The button says it is busy, counts the pieces, and Stop keeps what is made.
+  const busyRef = useRef(false)
+  const abortRef = useRef<AbortController | null>(null)
+  const [craftPieces, setCraftPieces] = useState(0)
+  const [stopNote, setStopNote] = useState('')
+  // Told to the page (oasis:crafts-active { count }): three spells waits for a craft to finish before its next cards.
+  useEffect(() => { window.dispatchEvent(new CustomEvent('oasis:crafts-active', { detail: { count: activeCrafts } })) }, [activeCrafts])
   const [expandNew, setExpandNew] = useState(defaultExpandNew)
   const [expandGallery, setExpandGallery] = useState(defaultExpandGallery)
 
   const handleCraft = useCallback(async () => {
     const text = prompt.trim()
-    if (!text) return
+    if (!text || busyRef.current) return
+    busyRef.current = true
+    const controller = new AbortController()
+    abortRef.current = controller
+    const startedAt = Date.now()
+    let stop: CraftStop = null
     setError(null)
+    setStopNote('')
+    setCraftPieces(0)
     setPrompt('')
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
@@ -89,6 +105,7 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: text, model: craftModel }),
+        signal: controller.signal,
       })
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Craft failed' }))
@@ -105,20 +122,28 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
       let accumulated = ''
       let lastObjectCount = 0
       while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        accumulated += decoder.decode(value, { stream: true })
+        let chunk: ReadableStreamReadResult<Uint8Array>
+        try { chunk = await reader.read() } catch { break } // Stop pressed: keep what came
+        if (chunk.done) break
+        accumulated += decoder.decode(chunk.value, { stream: true })
         const partial = extractPartialCraftData(accumulated)
         if (partial.name && partial.name !== 'Crafting...') {
           updateCraftedScene(sceneId, { name: partial.name })
         }
-        if (partial.objects.length > lastObjectCount) {
-          updateCraftedScene(sceneId, { objects: [...partial.objects] })
-          lastObjectCount = partial.objects.length
+        const shown = partial.objects.slice(0, CRAFT_MAX_PIECES)
+        if (shown.length > lastObjectCount) {
+          updateCraftedScene(sceneId, { objects: [...shown] })
+          lastObjectCount = shown.length
+          setCraftPieces(shown.length)
         }
+        stop = craftShouldStop(partial.objects.length, Date.now() - startedAt)
+        if (stop) { await reader.cancel().catch(() => {}); break }
       }
 
-      const finalParsed = extractPartialCraftData(accumulated)
+      const parsed = extractPartialCraftData(accumulated)
+      const finalParsed = { ...parsed, objects: parsed.objects.slice(0, CRAFT_MAX_PIECES) }
+      if (stop) setStopNote(craftStopLine(stop))
+      else if (controller.signal.aborted) setStopNote('Stopped: the craft keeps what it made.')
       if (finalParsed.objects.length === 0) {
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
         throw new Error('LLM returned no valid objects')
@@ -140,12 +165,14 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
       awardXp('CRAFT_SCENE', originWorldId)
       dispatch({ type: 'SAVE_WORLD' })
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Craft failed')
+      setError(controller.signal.aborted ? 'Stopped before the first piece.' : err instanceof Error ? err.message : 'Craft failed')
       const existing = useOasisStore.getState().craftedScenes.find(s => s.id === sceneId)
       if (existing && existing.objects.length === 0) {
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
       }
     } finally {
+      busyRef.current = false
+      abortRef.current = null
       void refreshDemoCredits()
       setActiveCrafts(n => {
         const next = n - 1
@@ -209,20 +236,37 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
               ? (cannotAfford ? creditsComeBackLine(credits) : `This craft: ${craftPrice} credit${craftPrice === 1 ? '' : 's'}. You have ${credits.creditsLeft}.`)
               : 'Streaming LLM scene composer'}
           </span>
-          <button
-            onClick={handleCraft}
-            disabled={!prompt.trim() || (!credits && noneAvailable) || cannotAfford}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed"
-            style={{
-              background: 'rgba(59, 130, 246, 0.3)',
-              color: '#93C5FD',
-              border: '1px solid rgba(59, 130, 246, 0.5)',
-            }}
-          >
-            {activeCrafts > 0 ? `Craft (${activeCrafts})` : 'Craft ⚙'}
-          </button>
+          <div className="flex items-center gap-1.5">
+            {activeCrafts > 0 && (
+              <button
+                onClick={() => abortRef.current?.abort()}
+                data-craft-stop
+                title="Stop: the craft keeps the pieces it has made"
+                className="px-2 py-1.5 rounded-lg text-xs font-bold"
+                style={{ background: 'rgba(239, 68, 68, 0.22)', color: '#fca5a5', border: '1px solid rgba(239, 68, 68, 0.5)' }}
+              >
+                Stop
+              </button>
+            )}
+            <button
+              onClick={handleCraft}
+              data-craft-busy={activeCrafts > 0 ? '1' : '0'}
+              disabled={!prompt.trim() || (!credits && noneAvailable) || cannotAfford || activeCrafts > 0}
+              className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed"
+              style={{
+                background: 'rgba(59, 130, 246, 0.3)',
+                color: '#93C5FD',
+                border: '1px solid rgba(59, 130, 246, 0.5)',
+              }}
+            >
+              {activeCrafts > 0 ? `Crafting… ${craftPieces} piece${craftPieces === 1 ? '' : 's'}` : 'Craft ⚙'}
+            </button>
+          </div>
         </div>
 
+        {stopNote && (
+          <div className="text-[10px] text-amber-300/90 font-mono">{stopNote}</div>
+        )}
         {error && (
           <div className="text-[10px] text-red-400 font-mono">{error}</div>
         )}

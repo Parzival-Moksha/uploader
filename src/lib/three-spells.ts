@@ -34,7 +34,7 @@ export const SPELL_SECONDS: Record<PoolSpellId, number | null> = {
   'machine-gun': 10,
   'brush-wand': 60,
   'random-object': 20,
-  'random-sky': 8,
+  'random-sky': 5,
   'portal-create': null,
   'text-to-3d': null,
   'text-3d': null,
@@ -44,6 +44,13 @@ export const SPELL_SECONDS: Record<PoolSpellId, number | null> = {
 
 /** Spells drawn only when this Oasis has said it can do them (own-media: uploads open). Closed until told. */
 const gatedOff = new Set<PoolSpellId>(['own-media'])
+/** Spells this page's spell book refuses (the deployed Oasis's 'not here' list): never drawn, a card must not lead to a refusal. */
+const refusedHere = new Set<PoolSpellId>()
+/** Merge Goat, 2 Dec: on the deployed Oasis the book refuses the browser and the upload spells; their cards only led there. */
+export function setRefusedSpells(ids: readonly PoolSpellId[]): void {
+  refusedHere.clear()
+  for (const id of ids) refusedHere.add(id)
+}
 /** GET /api/media/list's `uploads` (the doorman's OASIS_MEDIA_UPLOADS): own-media joins the draws only when true. */
 export function setMediaUploads(on: boolean): void {
   if (on) gatedOff.delete('own-media')
@@ -51,7 +58,26 @@ export function setMediaUploads(on: boolean): void {
 }
 /** The spells a draw may use now. */
 export function drawablePool(): PoolSpellId[] {
-  return THREE_SPELLS_POOL.filter(id => !gatedOff.has(id))
+  return THREE_SPELLS_POOL.filter(id => !gatedOff.has(id) && !refusedHere.has(id))
+}
+
+// ── the switch ──
+const SESSION_KEY = 'oasis-three-spells'
+/**
+ * Off unless NEXT_PUBLIC_OASIS_THREE_SPELLS=1 (the deployed Oasis's build) or ?three-spells=1 in the address (kept for
+ * the tab; ?three-spells=0 turns it off). OasisClient reads it before the page cleans its address.
+ */
+export function threeSpellsEnabled(search: string | null = typeof window !== 'undefined' ? window.location.search : null): boolean {
+  const session = (() => { try { return typeof window !== 'undefined' ? window.sessionStorage : null } catch { return null } })()
+  const param = search ? new URLSearchParams(search).get('three-spells') : null
+  if (param === '1' || param === 'on') { try { session?.setItem(SESSION_KEY, '1') } catch {} return true }
+  if (param === '0' || param === 'off') { try { session?.setItem(SESSION_KEY, '0') } catch {} return false }
+  try {
+    const kept = session?.getItem(SESSION_KEY)
+    if (kept === '1') return true
+    if (kept === '0') return false
+  } catch {}
+  return process.env.NEXT_PUBLIC_OASIS_THREE_SPELLS === '1'
 }
 
 /** After the world has really loaded: this long before the cue and the cards (the owner: "two seconds after"). */
@@ -151,6 +177,13 @@ export function spellDone(): boolean {
   return state.phase === 'casting' && state.endsAt === null
 }
 
+/** Back to three spells on purpose (the owner, 3 Dec: 'how do I get back to the three-spells mode?'): the cue and new cards. */
+export function restartThreeSpells(): void {
+  if (state.phase !== 'free') return
+  state = { ...state, phase: 'cue', chosen: null, endsAt: null }
+  emit()
+}
+
 /** Free play (the cards' own button, or the spell book opened): the guided round ends for good this visit. */
 export function freePlay(): void {
   if (state.phase === 'off' || state.phase === 'free') return
@@ -161,7 +194,7 @@ export function freePlay(): void {
 /** Tests only. */
 export function resetThreeSpellsForTests(): void {
   state = { phase: 'off', offer: [], chosen: null, endsAt: null, rounds: 0 }
-  gatedOff.clear(); gatedOff.add('own-media')
+  gatedOff.clear(); gatedOff.add('own-media'); refusedHere.clear()
   emit()
 }
 

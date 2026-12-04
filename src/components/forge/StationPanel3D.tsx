@@ -1,0 +1,580 @@
+'use client'
+// ░▒▓ A Studio station as a panel drawn in the world (show worlds, step 2; Architect's look, his mock in
+// C:/7c_oasis/docs/missions/studio-panel-mock.html; the rules in lib/studio/station-panel.ts) ▓▒░
+// A page element at the station (drei Html, 400 px a metre), so a mouse click or a tap hits its buttons with no 3D
+// picking (the owner, 2 Dec 14:06: "selecting objects has never worked"). Walk up and face it (station-focus): its
+// accent edge glows and the key badge rises; E frees the mouse for it, E or Esc gives it back; F is the quick change.
+// Its explainer fades in over a second as he comes near. Two layers (Architect, 2 Dec): a page element draws over
+// everything, walls included, so from afar the station is its 3D plate (a mesh: walls hide it) showing the setting, and
+// within about 6 m, in front and facing it, the page panel fades in over it and the plate goes (StationPanelPair).
+
+import { Html } from '@react-three/drei'
+import { useFrame } from '@react-three/fiber'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type SyntheticEvent } from 'react'
+import * as THREE from 'three'
+import type { SpatialWebObject } from '@/lib/spatial-web'
+import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
+import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
+import { STATION_ACCENTS, stationById, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
+import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
+import { useInputManager } from '@/lib/input-manager'
+import { useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
+import { useStationFocused } from '@/lib/studio/use-station-focus'
+import {
+  PANEL_LOCAL, PANEL_TILT_RAD, PANEL_WIDTH_PX, chipWord, chipsWord, keyStep, soonWord, levelSteps, modesFor, msLine, msOf, msStep, panelLine, panelShows,
+  readPanel, stepCount, stepRange, withMode, writePanel, type PanelKind, type PanelMode, type PanelState,
+} from '@/lib/studio/station-panel'
+import { StationFarPlate3D, type FarPlateModel } from './StationFarPlate3D'
+import { closeStationPanel, openStationPanel, playerPress, quickChangePanel, setPanelValue, stationPanelOpen, useStationPanelOpen } from './station-panel-control'
+import { useOasisStore } from '@/store/oasisStore'
+import { SHOWS, SHOW_SWITCH_ID, isShowName, showColor, showLabel, showOf } from '@/lib/studio/shows'
+import { addShow, applyShow, loadShows, showsLoaded, subscribeShows } from '@/lib/studio/shows-client'
+
+const CSS_ID = 'oasis-station-panel-css'
+// Architect's CSS, scoped under .osp (his mock, 2 Dec).
+const CSS = `
+.osp { --walnut:#6b3f22; --walnut-dark:#4a2a18; --face:#10262a; --brass:#c9a463; --brass-hi:#e8c88a; --cream:#ffe8c2; --muted:#d9c7a6;
+  font-family: Inter, system-ui, sans-serif; font-weight: 700; color: var(--cream); width: ${PANEL_WIDTH_PX}px; box-sizing: border-box; padding: 14px;
+  border-radius: 22px; background: linear-gradient(160deg, var(--walnut), var(--walnut-dark)); position: relative;
+  box-shadow: 0 0 0 3px var(--brass) inset, 0 10px 30px #0008; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  user-select: none; -webkit-user-select: none; touch-action: manipulation; transition: box-shadow .25s, filter .25s; }
+.osp * { box-sizing: border-box; }
+.osp .face { background: var(--face); border-radius: 12px; padding: 18px 22px 16px; position: relative;
+  box-shadow: 0 0 0 2px #0006 inset, 0 -3px 0 0 var(--accent) inset, 0 3px 0 0 var(--accent) inset; }
+.osp.near { box-shadow: 0 0 0 3px var(--brass) inset, 0 0 0 4px color-mix(in srgb, var(--accent) 70%, transparent), 0 0 46px 6px color-mix(in srgb, var(--accent) 45%, transparent), 0 10px 30px #0008; }
+.osp.far { filter: saturate(.85) brightness(.92); }
+.osp .key { position: absolute; top: -58px; left: 50%; transform: translateX(-50%); display: flex; gap: 10px; align-items: center; font-size: 22px; color: var(--cream); white-space: nowrap; }
+.osp .key b { display: inline-grid; place-items: center; min-width: 44px; height: 44px; padding: 0 6px; border-radius: 10px; background: var(--cream); color: #1b1410; font-size: 26px;
+  box-shadow: 0 4px 0 #8a6a40, 0 0 18px color-mix(in srgb, var(--accent) 60%, transparent); }
+.osp:not(.near) .key { display: none; }
+.osp .rivet { position: absolute; width: 12px; height: 12px; border-radius: 50%; background: radial-gradient(circle at 35% 35%, #fff2cc, var(--brass) 55%, #7a5b2e); }
+.osp .rivet.a { top: 7px; left: 7px } .osp .rivet.b { top: 7px; right: 7px } .osp .rivet.c { bottom: 7px; left: 7px } .osp .rivet.d { bottom: 7px; right: 7px }
+.osp h1 { margin: 0; font-size: 36px; letter-spacing: .12em; color: var(--brass-hi); text-align: center; line-height: 1.1; }
+.osp .plaque { margin: 10px auto 16px; background: linear-gradient(180deg, #d8b878, var(--brass)); color: #2a1a0e; border-radius: 6px; padding: 8px 12px; font-size: 19px;
+  line-height: 1.25; text-align: center; box-shadow: 0 2px 0 #7a5b2e; transition: opacity 1s ease; }
+.osp .modes { display: flex; gap: 8px; margin-bottom: 16px; }
+.osp button { font: inherit; cursor: pointer; }
+.osp .modes button, .osp .chips button { flex: 1; font-size: 22px; letter-spacing: .05em; color: var(--muted); background: #0b1a1d; border: 2px solid #2b4a4f; border-radius: 12px; padding: 12px 4px; min-height: 60px; }
+.osp .modes button.on, .osp .chips button.on { color: #1b1410; background: var(--accent); border-color: var(--cream); box-shadow: 0 0 16px color-mix(in srgb, var(--accent) 55%, transparent); }
+.osp .modes button:hover, .osp .chips button:hover, .osp .arrow:hover, .osp .levels button:hover { border-color: var(--brass-hi); }
+.osp .count { display: grid; grid-template-columns: 96px 1fr 96px; align-items: center; gap: 10px; }
+.osp .arrow { height: 96px; border-radius: 16px; border: 3px solid var(--brass); background: linear-gradient(180deg, #24403f, #0f2426); color: var(--cream); font-size: 54px; line-height: 1; box-shadow: 0 5px 0 #6d5530; }
+.osp .arrow:active { transform: translateY(4px); box-shadow: 0 1px 0 #6d5530; }
+.osp .value { text-align: center; font-size: 112px; line-height: .95; color: var(--cream); text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 50%, transparent); }
+.osp .unit { text-align: center; font-size: 20px; color: var(--muted); margin-top: 2px; }
+.osp .range { display: grid; grid-template-columns: 1fr auto 1fr; gap: 12px; align-items: center; margin-top: 14px; }
+.osp .mini { display: grid; grid-template-columns: 56px 1fr 56px; align-items: center; gap: 6px; background: #0b1a1d; border: 2px solid #2b4a4f; border-radius: 14px; padding: 6px; }
+.osp .mini .arrow { height: 56px; font-size: 30px; border-width: 2px; box-shadow: 0 3px 0 #6d5530; }
+.osp .mini .v { text-align: center; font-size: 46px; }
+.osp .range .to { font-size: 22px; color: var(--muted); }
+.osp .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.osp .chips button { flex: 1 1 30%; font-size: 21px; }
+.osp .levels { display: flex; gap: 6px; align-items: flex-end; height: 120px; margin: 4px 0 6px; }
+.osp .levels button { flex: 1; font-size: 19px; color: var(--muted); background: #0b1a1d; border: 2px solid #2b4a4f; border-radius: 12px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px; }
+.osp .levels button.on { background: var(--accent); color: #1b1410; border-color: var(--cream); }
+.osp .modes button.auto { border-style: dashed; }
+.osp .state { font-size: 15px; color: var(--brass-hi); text-align: center; margin-top: -8px; margin-bottom: 10px; letter-spacing: .08em; }
+.osp .line { text-align: center; font-size: 26px; color: var(--muted); margin: 6px 0 2px; letter-spacing: .04em; }
+.osp .foot { display: flex; justify-content: space-between; margin-top: 14px; font-size: 16px; color: var(--muted); letter-spacing: .04em; }
+.osp .foot kbd { font: inherit; color: var(--cream); background: #2b4a4f; border-radius: 6px; padding: 1px 7px; margin-right: 4px; }
+.osp .needs { text-align: center; font-size: 20px; color: #fca5a5; margin: -6px 0 10px; }
+.osp .msrow { display: grid; grid-template-columns: 64px 1fr 64px; align-items: center; gap: 10px; margin: 10px 0 2px; }
+.osp .msrow .arrow { height: 60px; font-size: 32px; border-width: 2px; box-shadow: 0 3px 0 #6d5530; }
+.osp .msrow .v { text-align: center; font-size: 46px; color: var(--cream); }
+.osp .notyet { text-align: center; font-size: 40px; line-height: 1.15; color: var(--cream); margin: 14px 0 10px; }
+.osp .soon { text-align: center; font-size: 72px; letter-spacing: .1em; color: var(--accent); margin: 6px 0 4px; line-height: 1.2; }
+.osp .always { text-align: center; font-size: 30px; letter-spacing: .12em; color: var(--brass-hi); margin: 4px 0 4px; line-height: 1.2; }
+.osp .always b { display: block; font-size: 84px; letter-spacing: .04em; color: var(--cream); line-height: 1.05; }
+.osp .tag { display: block; width: max-content; margin: 6px auto 0; font-size: 15px; letter-spacing: .14em; color: #1b1410; background: var(--show); border-radius: 999px; padding: 3px 12px; }
+.osp.show { width: 900px; }
+.osp.station { opacity: 0; pointer-events: none; transition: opacity .35s ease, box-shadow .25s, filter .25s; }
+.osp.station.shown { opacity: 1; pointer-events: auto; }
+.osp .shows button { border-color: color-mix(in srgb, var(--c) 60%, #2b4a4f); color: var(--c); }
+.osp .shows button.on { background: var(--c); color: #1b1410; border-color: var(--cream); }
+.osp .shows button.add { border-style: dashed; color: var(--muted); border-color: #2b4a4f; }
+.osp .newshow { display: flex; gap: 8px; margin-top: 10px; }
+.osp .newshow input { flex: 1; font: inherit; font-size: 24px; color: var(--cream); background: #0b1a1d; border: 2px solid var(--brass); border-radius: 12px; padding: 8px 12px; outline: none; text-transform: lowercase; }
+.osp .newshow button { font-size: 20px; color: #1b1410; background: var(--brass-hi); border: 2px solid var(--cream); border-radius: 12px; padding: 0 16px; }
+.osp .newshow button.cancel { background: #0b1a1d; color: var(--muted); border-color: #2b4a4f; }
+.osp .newerr { margin-top: 6px; font-size: 18px; color: #fca5a5; }
+`
+
+function useInjectedCss(): void {
+  useEffect(() => {
+    if (typeof document === 'undefined' || document.getElementById(CSS_ID)) return
+    const el = document.createElement('style')
+    el.id = CSS_ID
+    el.textContent = CSS
+    document.head.appendChild(el)
+  }, [])
+}
+
+/** Clicks, taps and the wheel on the panel stay on it (not the world behind: no cast, no camera drag, no zoom). */
+const stop = (event: SyntheticEvent) => { event.stopPropagation() }
+
+/** The show switch is a page element too: seen within this, in front of it. */
+const SWITCH_SEEN_M = 14
+/** Its body (Architect, 2 Dec: a gate, not an empty gap from inside): the plate's size in metres (900 px wide). */
+const GATE_W = 900 / 400
+const GATE_H = 1.15
+const GATE_POST_R = 0.06
+
+/** The switch's mesh body, always there: two brass posts from the ground and a walnut back with brass rivets, behind
+ *  the page plate (which draws over its front); from inside the Studio, looking back at the door, it is a gate. */
+function GateBody({ groundY }: { groundY: number }) {
+  const top = GATE_H / 2 + 0.12
+  const postH = top - groundY
+  const postY = (top + groundY) / 2
+  const halfW = GATE_W / 2 + GATE_POST_R + 0.02
+  return (
+    <group>
+      {[-halfW, halfW].map(x => (
+        <mesh key={x} position={[x, postY, -0.04]}>
+          <cylinderGeometry args={[GATE_POST_R, GATE_POST_R * 1.15, postH, 20]} />
+          <meshStandardMaterial color="#c9a463" metalness={0.6} roughness={0.35} />
+        </mesh>
+      ))}
+      <mesh position={[0, 0, -0.045]}>
+        <boxGeometry args={[GATE_W + 0.06, GATE_H + 0.06, 0.05]} />
+        <meshStandardMaterial color="#5a341d" roughness={0.75} />
+      </mesh>
+      {[[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([sx, sy]) => (
+        <mesh key={`${sx}${sy}`} position={[sx * (GATE_W / 2 - 0.05), sy * (GATE_H / 2 - 0.05), -0.075]}>
+          <sphereGeometry args={[0.025, 12, 8]} />
+          <meshStandardMaterial color="#c9a463" metalness={0.7} roughness={0.3} />
+        </mesh>
+      ))}
+    </group>
+  )
+}
+
+const MODE_WORD: Record<PanelMode, string> = { off: 'OFF', auto: 'AUTO', on: 'ON', count: 'COUNT', range: 'RANGE' }
+/** A level's bars, off lowest, its steps rising to full (Sound effects: low, medium, max; Pacing: its three). */
+const levelHeight = (i: number, n: number) => `${Math.round(100 * (0.34 + (0.66 * i) / Math.max(1, n - 1)))}%`
+
+/** Where he is for the panel's near rule: his body walking, else the view (flying, a frozen view). */
+function viewerSpot(camera: THREE.Camera): [number, number] {
+  const pose = getPlayerAvatarPose()
+  if (pose && useInputManager.getState().inputState === 'third-person') return [pose.position[0], pose.position[2]]
+  return [camera.position.x, camera.position.z]
+}
+
+/** Distance on the ground, metres in front of its face, and degrees between the view and the way to it. */
+function standing(camera: THREE.Camera, at: THREE.Vector3, facing: THREE.Vector3, view: THREE.Vector3): { d: number; front: number; angle: number } {
+  const [ax, az] = viewerSpot(camera)
+  const vx = ax - at.x, vz = az - at.z
+  const d = Math.hypot(vx, vz)
+  const nl = Math.hypot(facing.x, facing.z) || 1
+  const front = (vx * facing.x + vz * facing.z) / nl
+  camera.getWorldDirection(view)
+  const fl = Math.hypot(view.x, view.z)
+  const cos = d > 1e-6 && fl > 1e-6 ? (view.x / fl) * (-vx / d) + (view.z / fl) * (-vz / d) : 1
+  return { d, front, angle: (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI }
+}
+
+export function StationPanel3D({ object, kind, onShown, onSize }: { object: SpatialWebObject; kind: PanelKind; onShown?: (shown: boolean) => void; onSize?: (heightPx: number) => void }) {
+  useInjectedCss()
+  const station = stationById(object.id)
+  const key = station?.key ?? ''
+  const details = station?.details ?? []
+  const noAuto = Boolean(station?.noAuto)
+  // Tyler's job cannot do it yet (soon), or it runs on every clip (always): nothing to set, it says so.
+  const status = stationStatus(key)
+  const accent = STATION_ACCENTS[key] || '#f43f5e'
+  const near = useStationFocused(object.id)
+  const open = useStationPanelOpen(object.id)
+  const locked = useStudioStationLocked(object.id)
+  const why = useStudioStationWhy(object.id)
+  const s = readPanel(kind, object.value, details)
+  const explain = stationExplain(key)
+  const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
+  const unscale = scale > 0 ? 1 / scale : 1
+  const useKey = keyShort(controlCode('use'))
+  const turnKey = keyShort(controlCode('focus'))
+
+  // (The turn sound and its glows are the far plate's, which stays mounted beside it.)
+
+  // The value now (the key handler below outlives a render): a step back after a step up is never taken for 'no change'.
+  const latest = useRef(object.value)
+  latest.current = object.value
+  const set = (next: PanelState) => {
+    const value = writePanel(kind, next)
+    if (value !== latest.current) { latest.current = value; setPanelValue(object.id, value) }
+    playerPress()
+  }
+
+  // While it has the mouse: E or Esc gives it back; the arrow keys step it; F is the quick change.
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.repeat && event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      let handled = true
+      if (event.key === 'Escape' || matchesControl(event.code, 'use')) closeStationPanel()
+      else if (matchesControl(event.code, 'focus')) quickChangePanel(object.id)
+      // Every arrow walks the station's values in order (off, its 'on' values, auto; keyStep), Shorts' up and down its number.
+      else if (event.key === 'ArrowUp') set(keyStep(kind, readPanel(kind, latest.current, details), 'up', details, noAuto))
+      else if (event.key === 'ArrowDown') set(keyStep(kind, readPanel(kind, latest.current, details), 'down', details, noAuto))
+      else if (event.key === 'ArrowRight') set(keyStep(kind, readPanel(kind, latest.current, details), 'right', details, noAuto))
+      else if (event.key === 'ArrowLeft') set(keyStep(kind, readPanel(kind, latest.current, details), 'left', details, noAuto))
+      else handled = false
+      if (handled) { event.preventDefault(); event.stopImmediatePropagation() }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, kind, object.id])
+  // Gone from the world (another world, deleted) while it had the mouse: give it back (only if it is still this one's).
+  useEffect(() => () => { if (stationPanelOpen() === object.id) closeStationPanel() }, [object.id])
+
+  // Shown near, in front and facing (panelShows), or while it has the mouse; it fades in and out (CSS), and tells the
+  // pair so the far plate goes once it is up.
+  const groupRef = useRef<THREE.Group>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const shown = useRef(false)
+  // In the class list through React: a class added by hand was dropped by the next render (the owner, 2 Dec 21:30:
+  // at Shorts the board came and went with the plate flashing over it; at Captions the plate faded in, then vanished).
+  const [shownState, setShownState] = useState(false)
+  const at = useRef(new THREE.Vector3())
+  const facing = useRef(new THREE.Vector3())
+  const view = useRef(new THREE.Vector3())
+  const openRef = useRef(open)
+  openRef.current = open
+  useFrame(({ camera }) => {
+    const g = groupRef.current, root = rootRef.current
+    if (!g || !root) return
+    g.getWorldPosition(at.current)
+    g.getWorldDirection(facing.current)
+    const st = standing(camera, at.current, facing.current, view.current)
+    const want = openRef.current || panelShows(st.d, st.front, st.angle, shown.current)
+    if (want === shown.current) return
+    shown.current = want
+    setShownState(want)
+    onShown?.(want)
+  })
+
+  // The far plate is a picture of this panel at its size: it learns the height the page gave it.
+  useEffect(() => {
+    const el = rootRef.current
+    if (!el || !onSize) return
+    onSize(el.offsetHeight)
+    if (typeof ResizeObserver === 'undefined') return
+    const watch = new ResizeObserver(() => onSize(el.offsetHeight))
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [onSize])
+
+  const line = panelLine(key, s) || (kind === 'choice' && s.mode === 'on' && !details.length ? 'on' : '')
+  // Which show this setting belongs to: a small tag in the show's colour (the station keeps its own accent; Architect).
+  const show = useOasisStore(st => st.spatialWebObjects.find(o => o.id === SHOW_SWITCH_ID)?.value)
+  return (
+    <group scale={[unscale, unscale, unscale]}>
+      <group ref={groupRef} position={[PANEL_LOCAL.x, PANEL_LOCAL.y - object.position[1], PANEL_LOCAL.z]} rotation={[-PANEL_TILT_RAD, 0, 0]}>
+        <Html transform distanceFactor={1} zIndexRange={WORLD_Z_RANGE} style={{ pointerEvents: 'auto' }}>
+          <div
+            ref={rootRef}
+            className={`osp station${shownState ? ' shown' : ''} ${near || open ? 'near' : 'far'}`}
+            style={{ '--accent': accent } as CSSProperties}
+            data-studio-panel={object.id}
+            onPointerDown={stop} onPointerUp={stop} onClick={stop} onWheel={stop} onMouseDown={stop} onContextMenu={stop}
+          >
+            <div className="key">{open ? <><b>{useKey}</b> close</> : <><b>{useKey}</b> open</>}&nbsp;&nbsp;<b>{turnKey}</b> {noAuto ? 'off · on' : 'off · auto · on'}</div>
+            <span className="rivet a" /><span className="rivet b" /><span className="rivet c" /><span className="rivet d" />
+            <div className="face">
+              <h1>{(object.label || station?.label || '').toUpperCase()}</h1>
+              {show !== undefined && <span className="tag" style={{ '--show': showColor(showOf(show)) } as CSSProperties}>{showLabel(showOf(show))}</span>}
+              {/* The info shows itself: it fades in over a second as he comes near (the owner via Tyler, 2 Dec 14:25). */}
+              {explain && <div className="plaque" style={{ opacity: near || open ? 1 : 0 }}>{explain}</div>}
+              {locked && <div className="needs">{why || 'Needs setup'} · click to learn</div>}
+              {status === 'soon' && (soonWord(stationStatusLine(key))
+                ? <><div className="soon">SOON</div><div className="line">{stationStatusLine(key)}</div></>
+                : <div className="notyet">{stationStatusLine(key)}</div>)}
+              {status === 'always' && <><div className="always">ALWAYS<b>ON</b></div><div className="line">{stationStatusLine(key)}</div></>}
+              {status === 'works' && kind !== 'level' && (
+                <div className="modes">
+                  {modesFor(kind, noAuto).map(mode => (
+                    <button key={mode} className={s.mode === mode ? 'on' : ''} onClick={() => set(withMode(kind, s, mode, details))}>{MODE_WORD[mode]}</button>
+                  ))}
+                </div>
+              )}
+              {status === 'works' && kind === 'count' && s.mode === 'count' && (
+                <div className="count">
+                  <button className="arrow" aria-label="fewer" onClick={() => set(stepCount(s, -1))}>▼</button>
+                  <div><div className="value">{s.count}</div><div className="unit">{s.count === 1 ? 'short per video' : 'shorts per video'}</div></div>
+                  <button className="arrow" aria-label="more" onClick={() => set(stepCount(s, 1))}>▲</button>
+                </div>
+              )}
+              {status === 'works' && kind === 'count' && s.mode === 'range' && (
+                <>
+                  <div className="range">
+                    <div className="mini"><button className="arrow" onClick={() => set(stepRange(s, 'from', -1))}>▼</button><div className="v">{s.from}</div><button className="arrow" onClick={() => set(stepRange(s, 'from', 1))}>▲</button></div>
+                    <div className="to">to</div>
+                    <div className="mini"><button className="arrow" onClick={() => set(stepRange(s, 'to', -1))}>▼</button><div className="v">{s.to}</div><button className="arrow" onClick={() => set(stepRange(s, 'to', 1))}>▲</button></div>
+                  </div>
+                  <div className="unit" style={{ marginTop: 8 }}>shorts per video, Tyler picks within</div>
+                </>
+              )}
+              {status === 'works' && kind === 'choice' && s.mode === 'on' && details.length > 0 && (
+                <>
+                  <div className="state">{chipsWord(key)}</div>
+                  <div className="chips">
+                    {details.map(d => <button key={d} className={s.choice === d ? 'on' : ''} onClick={() => set({ ...s, mode: 'on', choice: d })}>{chipWord(d)}</button>)}
+                  </div>
+                </>
+              )}
+              {status === 'works' && kind === 'level' && (
+                <>
+                  <div className="state">LEVEL</div>
+                  <div className="levels">
+                    {(['off', ...levelSteps(details)] as string[]).map((level, i, all) => {
+                      const on = level === 'off' ? s.mode === 'off' : s.mode === 'on' && s.choice === level
+                      return <button key={level} className={on ? 'on' : ''} style={{ height: levelHeight(i, all.length) }} onClick={() => set(level === 'off' ? { ...s, mode: 'off' } : { ...s, mode: 'on', choice: level })}>{level.toUpperCase()}</button>
+                    })}
+                  </div>
+                  {/* A level in milliseconds (Pacing): the pause length, one step shorter or longer (on:<ms>). */}
+                  {station?.ms && (
+                    <div className="msrow">
+                      <button className="arrow" aria-label="shorter" onClick={() => set(msStep(s, -1, station.ms!))}>▼</button>
+                      <div className="v">{msOf(s, station.ms)} ms</div>
+                      <button className="arrow" aria-label="longer" onClick={() => set(msStep(s, 1, station.ms!))}>▲</button>
+                    </div>
+                  )}
+                  {station?.ms && <div className="line">{msLine(s, station.ms)}</div>}
+                  <div className="modes" style={{ margin: '8px 0 0' }}>
+                    <button className={`auto ${s.mode === 'auto' ? 'on' : ''}`} onClick={() => set({ ...s, mode: 'auto' })}>AUTO · Tyler decides</button>
+                  </div>
+                </>
+              )}
+              {status === 'works' && line && kind !== 'level' && <div className="line">{line}</div>}
+              <div className="foot">
+                <span>{status === 'works' && kind === 'level' ? (station?.ms ? 'a bar is a pause length: taller is longer' : 'a level is a bar: taller is louder') : 'click or tap'}</span>
+                <span>{open ? <><kbd>▲</kbd><kbd>▼</kbd><kbd>◀</kbd><kbd>▶</kbd> keys too</> : `${useKey} for the mouse`}</span>
+              </div>
+            </div>
+          </div>
+        </Html>
+      </group>
+    </group>
+  )
+}
+
+/**
+ * The show switch at the door (show worlds, step 2; Architect's look: one plate across the runner's end, a gate you
+ * walk through): the current show as the biggest word in the room, five chips in their colours. A click or a tap on a
+ * chip, F for the next show, E for the mouse. When the Studio opens it loads all five shows and sets the stations to the
+ * current one (only what differs, quietly); a switch then is a state change with a ~300 ms sweep (Tyler 14:25).
+ */
+export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
+  useInjectedCss()
+  const near = useStationFocused(object.id)
+  const open = useStationPanelOpen(object.id)
+  const current = showOf(object.value)
+  const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
+  const unscale = scale > 0 ? 1 / scale : 1
+  const useKey = keyShort(controlCode('use'))
+  const turnKey = keyShort(controlCode('focus'))
+
+  // The Studio opened: the five shows, and the stations set to the current one.
+  useEffect(() => {
+    let live = true
+    void loadShows(true).then(loaded => {
+      if (!live || !loaded) return
+      const st = useOasisStore.getState()
+      const value = st.spatialWebObjects.find(o => o.id === object.id)?.value
+      applyShow(value, st.spatialWebObjects, (id, v) => useOasisStore.getState().updateSpatialWebObject(id, { value: v }))
+    })
+    return () => { live = false }
+  }, [object.id])
+
+  // Every show: the five built in, then each one he added (the shows' own list once loaded).
+  const loaded = useSyncExternalStore(subscribeShows, showsLoaded, () => null)
+  const keys = useMemo(() => {
+    const out: string[] = SHOWS.map(x => x.key)
+    for (const k of Object.keys(loaded || {})) if (!out.includes(k)) out.push(k)
+    if (isShowName(current) && !out.includes(current)) out.push(current)
+    return out
+  }, [loaded, current])
+  const keysRef = useRef(keys)
+  keysRef.current = keys
+
+  const pick = (show: string) => {
+    // A show he added that this world's switch does not list yet: listed first (the store takes only listed values).
+    const sw = useOasisStore.getState().spatialWebObjects.find(o => o.id === object.id)
+    if (sw && !(sw.options || []).some(o => o.value === show)) {
+      useOasisStore.getState().updateSpatialWebObject(object.id, { options: [...(sw.options || []), { value: show, label: showLabel(show) }] })
+    }
+    if (show !== object.value) void useOasisStore.getState().interactSpatialWebObject(object.id, 'change', show)
+    playerPress()
+  }
+  const step = (dir: 1 | -1) => {
+    const list = keysRef.current
+    const i = Math.max(0, list.indexOf(showOf(useOasisStore.getState().spatialWebObjects.find(o => o.id === object.id)?.value)))
+    pick(list[(i + dir + list.length) % list.length])
+  }
+
+  // A new show (the owner, 2 Dec 18:10: "would be nice to be able to add", Reactions first): a name box; starting it
+  // frees the mouse and holds the walk (the panel's UI layer), so typing never moves him.
+  const [adding, setAdding] = useState(false)
+  const [name, setName] = useState('')
+  const [addError, setAddError] = useState('')
+  const startAdding = () => { setAdding(true); setAddError(''); openStationPanel(object.id) }
+  const create = async () => {
+    const wanted = name.trim().toLowerCase().replace(/\s+/g, '-')
+    if (!isShowName(wanted)) { setAddError('Lowercase letters and dashes, like reactions or late-night.'); return }
+    const made = await addShow(wanted)
+    if (!made.ok) { setAddError(made.error); return }
+    setAdding(false); setName(''); setAddError('')
+    // pick lists it on the switch first (the world keeps it, other viewers see it), then makes it the show.
+    pick(made.show)
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.repeat) return
+      // Typing a show's name: the keys are the box's.
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      let handled = true
+      if (event.key === 'Escape' || matchesControl(event.code, 'use')) closeStationPanel()
+      else if (matchesControl(event.code, 'focus') || event.key === 'ArrowRight' || event.key === 'ArrowDown') step(1)
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') step(-1)
+      else handled = false
+      if (handled) { event.preventDefault(); event.stopImmediatePropagation() }
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, object.id])
+  useEffect(() => () => { if (stationPanelOpen() === object.id) closeStationPanel() }, [object.id])
+
+  const groupRef = useRef<THREE.Group>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const shown = useRef(true)
+  const at = useRef(new THREE.Vector3())
+  const facing = useRef(new THREE.Vector3())
+  const view = useRef(new THREE.Vector3())
+  useFrame(({ camera }) => {
+    const g = groupRef.current, root = rootRef.current
+    if (!g || !root) return
+    g.getWorldPosition(at.current)
+    g.getWorldDirection(facing.current)
+    // In front of it and within SWITCH_SEEN_M: from behind or across the room it would draw over walls.
+    const st = standing(camera, at.current, facing.current, view.current)
+    const show = st.front > 0 && st.d <= SWITCH_SEEN_M
+    if (show !== shown.current) { shown.current = show; root.style.display = show ? '' : 'none' }
+  })
+
+  const accent = showColor(current)
+  return (
+    <group scale={[unscale, unscale, unscale]}>
+      <GateBody groundY={-object.position[1]} />
+      <group ref={groupRef}>
+        <Html transform distanceFactor={1} zIndexRange={WORLD_Z_RANGE} style={{ pointerEvents: 'auto' }}>
+          <div
+            ref={rootRef}
+            className={`osp show ${near || open ? 'near' : 'far'}`}
+            style={{ '--accent': accent } as CSSProperties}
+            data-studio-panel={object.id}
+            onPointerDown={stop} onPointerUp={stop} onClick={stop} onWheel={stop} onMouseDown={stop} onContextMenu={stop}
+          >
+            <div className="key">{open ? <><b>{useKey}</b> close</> : <><b>{useKey}</b> open</>}&nbsp;&nbsp;<b>{turnKey}</b> next show</div>
+            <span className="rivet a" /><span className="rivet b" /><span className="rivet c" /><span className="rivet d" />
+            <div className="face">
+              <h1>THE SHOW</h1>
+              <div className="plaque">Every station keeps its own settings for each show. Switch the show, and the whole Studio is set for it.</div>
+              <div className="value" style={{ fontSize: 88, margin: '6px 0 14px' }}>{showLabel(current)}</div>
+              <div className="chips shows">
+                {keys.map(k => (
+                  <button key={k} className={k === current ? 'on' : ''} style={{ '--c': showColor(k) } as CSSProperties} onClick={() => pick(k)}>{showLabel(k)}</button>
+                ))}
+                {!adding && <button className="add" onClick={startAdding}>+ NEW SHOW</button>}
+              </div>
+              {adding && (
+                <>
+                  <div className="newshow">
+                    <input
+                      autoFocus
+                      value={name}
+                      maxLength={32}
+                      placeholder="reactions"
+                      onChange={e => { setName(e.target.value); setAddError('') }}
+                      onKeyDown={e => {
+                        e.stopPropagation()
+                        if (e.key === 'Enter') void create()
+                        else if (e.key === 'Escape') { setAdding(false); setName(''); setAddError('') }
+                      }}
+                    />
+                    <button onClick={() => { void create() }}>CREATE</button>
+                    <button className="cancel" onClick={() => { setAdding(false); setName(''); setAddError('') }}>✕</button>
+                  </div>
+                  {addError
+                    ? <div className="newerr">{addError}</div>
+                    : <div className="unit" style={{ marginTop: 6 }}>starts as a copy of DEFAULT; set its stations after</div>}
+                </>
+              )}
+              <div className="foot"><span>click or tap a show</span><span>{open ? <><kbd>◀</kbd><kbd>▶</kbd> keys too</> : `${useKey} for the mouse`}</span></div>
+            </div>
+          </div>
+        </Html>
+      </group>
+    </group>
+  )
+}
+
+/**
+ * A panel station, both layers (Architect, 2 Dec): its 3D plate at the panel's place from afar (a mesh, so walls hide it;
+ * its wheel shows the setting, its own turn sound and glows), and the page panel fading in over it near, in front and
+ * facing; the plate goes once the panel is up, and comes back the moment the panel goes.
+ */
+export function StationPanelPair({ object, kind, canClickInteract }: { object: SpatialWebObject; kind: PanelKind; canClickInteract: boolean }) {
+  const station = stationById(object.id)
+  const key = station?.key ?? ''
+  const accent = STATION_ACCENTS[key] || '#f43f5e'
+  const [panelUp, setPanelUp] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const onShown = useCallback((shown: boolean) => {
+    if (timer.current) { clearTimeout(timer.current); timer.current = null }
+    if (shown) timer.current = setTimeout(() => setPanelUp(true), 350)
+    else setPanelUp(false)
+  }, [])
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
+  // The far plate is a picture of the panel (StationFarPlate3D; the owner, 4 Dec: one format per station, never the old
+  // drum beside the new panel), at the live panel's measured height.
+  const [heightPx, setHeightPx] = useState(520)
+  const onSize = useCallback((h: number) => { if (h > 0) setHeightPx(prev => (Math.abs(prev - h) > 1 ? h : prev)) }, [])
+  const locked = useStudioStationLocked(object.id)
+  const why = useStudioStationWhy(object.id)
+  const show = useOasisStore(st => st.spatialWebObjects.find(o => o.id === SHOW_SWITCH_ID)?.value)
+  const details = station?.details ?? []
+  const model = useMemo<FarPlateModel>(() => ({
+    stationKey: key,
+    title: object.label || station?.label || '',
+    accent,
+    kind,
+    state: readPanel(kind, object.value, details),
+    details,
+    noAuto: Boolean(station?.noAuto),
+    status: stationStatus(key),
+    statusLine: stationStatus(key) === 'works' ? '' : stationStatusLine(key),
+    locked: Boolean(locked),
+    why: why || '',
+    explain: stationExplain(key),
+    tag: show !== undefined ? { label: showLabel(showOf(show)), color: showColor(showOf(show)) } : null,
+    ms: station?.ms ? { value: `${msOf(readPanel(kind, object.value, details), station.ms)} ms`, line: msLine(readPanel(kind, object.value, details), station.ms) } : null,
+  }), [key, object.label, object.value, station, accent, kind, details, locked, why, show])
+  const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
+  const unscale = scale > 0 ? 1 / scale : 1
+  return (
+    <>
+      {/* The plate stands where the panel is: the same place, tilt and size (the panel's own group). */}
+      <group scale={[unscale, unscale, unscale]}>
+        <group position={[PANEL_LOCAL.x, PANEL_LOCAL.y - object.position[1], PANEL_LOCAL.z]} rotation={[-PANEL_TILT_RAD, 0, 0]}>
+          <StationFarPlate3D model={model} heightPx={heightPx} visible={!panelUp} onPress={canClickInteract && !panelUp ? () => { quickChangePanel(object.id) } : undefined} />
+        </group>
+      </group>
+      <StationPanel3D object={object} kind={kind} onShown={onShown} onSize={onSize} />
+    </>
+  )
+}

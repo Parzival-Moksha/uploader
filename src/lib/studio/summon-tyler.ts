@@ -51,6 +51,8 @@ export interface TylerDeps {
   wait: (ms: number) => Promise<void>
   /** A line on the page itself (the centre notice), for the moments that matter: the setup starts, ends or fails. */
   notice?: (line: string, tone: 'info' | 'error') => void
+  /** His setup has just finished: the Academy's station plates read again at once (oasis:skill-needs-refresh, 5197010a). */
+  toolsReady?: () => void
 }
 
 /** Makes Tyler and sends him the server's job text, unchanged. A line for the button. */
@@ -83,7 +85,7 @@ export async function summonTylerAndSend(text: string, job: string, deps: TylerD
         return { ok: false, line: `${tylerSetupLine(setup)} The job was not sent: press Make Video again once that is fixed.`, agentId: agent.id }
       }
       if (!setup || setup.done) {
-        if (waited) deps.notice?.(TYLER_READY_LINE, 'info')
+        if (waited) { deps.notice?.(TYLER_READY_LINE, 'info'); deps.toolsReady?.() }
         break
       }
       if (!waited) deps.notice?.(TYLER_SETUP_NOTICE, 'info')
@@ -117,6 +119,7 @@ function browserDeps(): TylerDeps {
     send: async (agentId, text) => (await client()).send(agentId, text),
     readSetup,
     notice: (line, tone) => { window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message: line, tone } })) },
+    toolsReady: () => { window.dispatchEvent(new CustomEvent('oasis:skill-needs-refresh')) },
     wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
   }
 }

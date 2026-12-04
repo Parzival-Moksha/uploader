@@ -23,6 +23,7 @@ import { groupAgentsByWorld } from '../../lib/village/village-worlds'
 import { useVillageWorldsVersion, villageAgentWorld, villageWorldName } from './village-worlds'
 import { currentVillageWorld } from './village-homes'
 import { GuideInvite, SummonMoreLine } from './GuideInvite'
+import { NoticeLogList, useUnreadNotices } from '../forge/GlobalNotice'
 import { FirstRunGreeting } from './FirstRunGreeting'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { questPointsAtAgentsList, selfOpenedPanelShouldClose } from '../../lib/village/self-opened-panel'
@@ -270,6 +271,7 @@ export function VillageAgentsMenu() {
   // folded once the first agent is there (the owner, 2026-11-22: "when the first agent spawns, the agent menu is not
   // expanded"). A choice he made is kept (useCollapsed).
   const [savedCollapsed, setCollapsed, chosen] = useCollapsed(phone || !villageEmpty)
+  const unreadNotices = useUnreadNotices()
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const selfFolded = useSelfOpenedFold(!chosen && !savedCollapsed, activeWorldId)
   const collapsed = savedCollapsed || (!chosen && selfFolded)
@@ -364,8 +366,14 @@ export function VillageAgentsMenu() {
         widthClassName="w-full"
         onClick={() => setCollapsed(!collapsed)}
         aria-expanded={!collapsed}
-        title={`${summary}. ${collapsed ? 'Show the agents' : 'Hide the list'}.`}
+        title={`${summary}${unreadNotices ? ` · ${unreadNotices} new notice${unreadNotices === 1 ? '' : 's'}` : ''}. ${collapsed ? 'Show the agents' : 'Hide the list'}.`}
       />
+      {/* What happened since he last looked (the notices that used to sit under a bell bottom right; Anorak, 2 Dec). */}
+      {unreadNotices > 0 && (
+        <span className="pointer-events-none absolute -right-1.5 -top-1.5 min-w-[20px] rounded-full border border-black/40 bg-rose-500 px-1.5 text-center text-[12px] font-bold leading-[20px] text-white shadow" data-agents-notice-count>
+          {unreadNotices > 99 ? '99+' : unreadNotices}
+        </span>
+      )}
       </div>
 
       {!collapsed && (
@@ -443,6 +451,11 @@ export function VillageAgentsMenu() {
             )
           })}
           {rows.length > 0 && <SummonMoreLine />}
+          {/* Notices: what happened (a microphone fell back, an agent failed, a build is ready), newest first. */}
+          <div className="mt-2 border-t border-white/10 px-1.5 pt-2" data-agents-notices>
+            <div className="mb-1 text-[11px] font-black uppercase tracking-[0.16em] text-white/60">Notices</div>
+            <div className="max-h-[240px] overflow-y-auto [scrollbar-width:thin]"><NoticeLogList /></div>
+          </div>
           </div>
         </div>
       )}

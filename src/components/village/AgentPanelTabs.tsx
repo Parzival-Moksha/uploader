@@ -9,10 +9,10 @@
 // at its top, and a font-size control for the text. The tab chosen is the same in the side panel (E) and on the full
 // screen (F). Built from the shared UI kit (Hipster's); the panel's frame and colours are the kit's, not set here.
 
-import { useSyncExternalStore, type ReactNode } from 'react'
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { KitSlider, KitChip } from '@/components/ui-kit'
 
-export type AgentPanelTab = 'thread' | 'settings' | 'mindcraft'
+export type AgentPanelTab = 'thread' | 'settings' | 'mindcraft' | 'build'
 
 const TAB_KEY = 'oasis.village.panelTab.v1'
 // The page shown survives a reload of this tab (with the panel Debugger's reload-resume.ts opens again).
@@ -46,6 +46,23 @@ export function useAgentPanelTab(): AgentPanelTab {
   return useSyncExternalStore(subscribe, () => tab, () => 'thread' as AgentPanelTab)
 }
 
+// ─── which of an agent's builds its Build tab shows (a small figure pressed, a chip in the tab) ─────
+const buildPicks: Record<string, string> = {}
+let buildPickVersion = 0
+const buildPickListeners = new Set<() => void>()
+
+export function setAgentBuildPick(agentId: string, buildId: string): void {
+  if (buildPicks[agentId] === buildId) return
+  buildPicks[agentId] = buildId
+  buildPickVersion += 1
+  buildPickListeners.forEach(listener => listener())
+}
+
+export function useAgentBuildPick(agentId: string): string | null {
+  useSyncExternalStore(listener => { buildPickListeners.add(listener); return () => { buildPickListeners.delete(listener) } }, () => buildPickVersion, () => 0)
+  return buildPicks[agentId] ?? null
+}
+
 /** A header word: its page, or the thread again when it is the page shown. */
 export function toggleAgentPanelTab(next: Exclude<AgentPanelTab, 'thread'>): void {
   setAgentPanelTab(tab === next ? 'thread' : next)
@@ -56,12 +73,25 @@ export function toggleAgentPanelTab(next: Exclude<AgentPanelTab, 'thread'>): voi
  * "Mindcraft" (with how many of its missions wait for him; only when there are some, or while it is shown) and
  * "Settings", in the header of the side panel and of the full screen.
  */
-export function AgentPanelHeaderTabs({ missions, large = false }: { missions: number; large?: boolean }) {
+export function AgentPanelHeaderTabs({ missions, large = false, build = null }: { missions: number; large?: boolean; build?: { state: string; observerId?: string | null } | null }) {
   const active = useAgentPanelTab()
   // The kit's header button (KitChip): its look follows the menu style; pressed while its page is shown.
   const big = large ? 'text-[11px]' : undefined
   return (
     <>
+      {/* A foreman's build (Anorak, 2 Dec 08:33): its session, read-only, while it runs and a while after. */}
+      {build?.observerId ? (
+        <KitChip
+          data-panel-tab="build"
+          data-active={active === 'build' ? '1' : '0'}
+          pressed={active === 'build'}
+          onClick={() => toggleAgentPanelTab('build')}
+          title={active === 'build' ? 'Back to its own thread' : 'The build it started, as it works: read-only'}
+          className={big}
+        >
+          Build{build.state === 'building' ? <span className="text-emerald-300">●</span> : null}
+        </KitChip>
+      ) : null}
       {/* Always there (the owner, 2026-11-23: "the Mindcraft button disappeared... I think it's important"); the
           number when missions wait. */}
       {(
@@ -120,6 +150,81 @@ export function setThreadFontScale(value: number): void {
 
 export function useThreadFontScale(): number {
   return useSyncExternalStore(subscribe, getThreadFontScale, () => THREAD_FONT.default)
+}
+
+// ─── the Settings' text size: small, medium, large ───────────────────────────────────────────────
+// The owner, 3 Dec: "in settings I can barely read stuff" (the old size); 4 Dec, at 1.5 x: "the text is bigger, but
+// now it's too big". Anorak's call (4 Dec 10:16): medium, 1.25 x, by default, and one control at the top of Settings
+// to pick small (the old size), medium or large (1.5 x), kept across restarts. The Settings menu and an agent's
+// Settings tab scale their TEXT by it (settings-text.ts), never the whole layout. A phone takes gentler steps.
+
+export type SettingsTextSize = 'small' | 'medium' | 'large'
+export const SETTINGS_TEXT_SIZES: Array<{ id: SettingsTextSize; label: string; factor: number }> = [
+  { id: 'small', label: 'Small', factor: 1 },
+  { id: 'medium', label: 'Medium', factor: 1.25 },
+  { id: 'large', label: 'Large', factor: 1.5 },
+]
+const SETTINGS_TEXT_KEY = 'oasis.settings.textSize.v1'
+let settingsTextSize: SettingsTextSize | null = null
+
+export function parseSettingsTextSize(raw: unknown): SettingsTextSize {
+  return raw === 'small' || raw === 'medium' || raw === 'large' ? raw : 'medium'
+}
+
+export function getSettingsTextSize(): SettingsTextSize {
+  if (settingsTextSize === null) {
+    let raw: unknown = null
+    if (typeof window !== 'undefined') {
+      try { raw = window.localStorage.getItem(SETTINGS_TEXT_KEY) } catch { raw = null }
+    }
+    settingsTextSize = parseSettingsTextSize(raw)
+  }
+  return settingsTextSize
+}
+
+export function setSettingsTextSize(next: SettingsTextSize): void {
+  settingsTextSize = parseSettingsTextSize(next)
+  try { window.localStorage.setItem(SETTINGS_TEXT_KEY, settingsTextSize) } catch { /* storage blocked */ }
+  notify()
+}
+
+export function useSettingsTextSize(): SettingsTextSize {
+  return useSyncExternalStore(subscribe, getSettingsTextSize, () => 'medium' as SettingsTextSize)
+}
+
+/** The text factor for a size: 1, 1.25, 1.5 on a desktop; half the step on a phone (1, 1.13, 1.25). */
+export function settingsZoomFor(size: SettingsTextSize, phone: boolean): number {
+  const factor = SETTINGS_TEXT_SIZES.find(s => s.id === size)?.factor ?? 1.25
+  return Math.round((phone ? 1 + (factor - 1) / 2 : factor) * 100) / 100
+}
+
+export function useSettingsZoom(): number {
+  const size = useSettingsTextSize()
+  const [phone, setPhone] = useState(() => typeof window !== 'undefined' && window.innerWidth <= 700)
+  useEffect(() => {
+    const onResize = () => setPhone(window.innerWidth <= 700)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  return settingsZoomFor(size, phone)
+}
+
+/** Small / Medium / Large, at the top of Settings (and of an agent's Settings tab). */
+export function SettingsTextSizeControl() {
+  const size = useSettingsTextSize()
+  return (
+    <div className="flex shrink-0 flex-col" data-settings-text-size={size} role="group" aria-label="Text size">
+      <span className="mb-0.5 text-[9px] font-bold uppercase tracking-[0.12em] opacity-60">Text size</span>
+      <div className="flex gap-1">
+        {SETTINGS_TEXT_SIZES.map(option => (
+          <KitChip key={option.id} pressed={size === option.id} onClick={() => setSettingsTextSize(option.id)} data-settings-text-option={option.id}
+            title={option.id === 'small' ? 'The old size' : option.id === 'medium' ? 'A quarter larger (the default)' : 'Half again as large'}>
+            {option.label}
+          </KitChip>
+        ))}
+      </div>
+    </div>
+  )
 }
 
 /** The thread at the chosen text size (one scale on the whole thread, so every part grows together). */

@@ -15,6 +15,9 @@ export interface EngineModelInfo {
   /** From the CLI's initialize: whether this model takes a thinking effort, and which levels. */
   supportsEffort?: boolean
   supportedEffortLevels?: EngineEffortLevel[]
+  /** An ACP agent's model (Codex, Grok): the efforts it really takes, as its own tool listed them, and its default. */
+  efforts?: string[]
+  defaultEffort?: string | null
 }
 
 /** `claude --effort` levels (Claude Code 2.1.318). A model may take only some (initialize models[].supportedEffortLevels). */
@@ -99,9 +102,50 @@ export interface EngineRuntimeState {
 export interface EngineHermesProfileState { name: string; path: string; model?: string | null; provider?: string | null; ready: boolean | null; fix?: string | null }
 export type EngineRuntimeReport = Partial<Record<EngineRuntime, EngineRuntimeState>>
 
+/**
+ * A foreman's build (Anorak, 2 Dec 08:33: "the build shows on its villager"): its bodiless build while it runs and for a
+ * while after it ends. observerId: the engine's hidden read-only observer of the build's running session (its snapshot
+ * carries buildOf), null once dropped.
+ */
+export interface EngineAgentBuild {
+  state: 'building' | 'done' | 'failed'
+  title?: string | null
+  step?: string | null
+  since?: number | null
+  observerId?: string | null
+}
+
+/**
+ * One of an agent's builds (Anorak, 3 Dec 08:10: "helpers get small bodies, not names"): every running one, and ended
+ * ones for a minute. id: the build file's name part ('' for the main one). 'ended': it said running, its process is gone.
+ */
+export interface EngineAgentBuildItem {
+  id: string
+  label?: string | null
+  state: 'building' | 'done' | 'failed' | 'ended'
+  step?: string | null
+  since?: number | null
+  endedAt?: number | null
+  observerId?: string | null
+  /** The build session's own open subagents, by name (Citizens' 0fa9b390): small figures too. */
+  helpers?: string[]
+}
+
 export interface EngineAgentSnapshot {
   id: string
   kind: EngineAgentKind
+  /** A foreman's build (engine logs/builds/<agentId>.json); null when none. */
+  build?: EngineAgentBuild | null
+  /** All its builds (small figures behind it; the Build tab picks one). */
+  builds?: EngineAgentBuildItem[] | null
+  /** A hidden observer of a foreman's build session: the foreman's id. Never on the ring, never in a menu. */
+  buildOf?: string | null
+  /** Locked by the owner (Citizens' a82d764e): only his page changes its mode, Chrome or allowed tools, or unlocks it. */
+  locked?: boolean
+  /** Only its allowed list, nothing asked: anything else is refused with one line (no card). */
+  allowedOnly?: boolean
+  /** Its video waiting for the owner (Anorak, 2 Dec 08:44: 'a video to watch'; lib/village/watch-video.ts). */
+  watch?: import('./village/watch-video').WatchRecord | null
   /** Missing on engines older than runtimes: Claude Code. */
   runtime?: EngineRuntime
   /** A Hermes on another machine (ssh). */
@@ -328,6 +372,10 @@ export type EngineErrorEvent = EngineEventEnvelope<'error'> & { message?: string
 export type EngineExitEvent = EngineEventEnvelope<'exit'> & { code?: number | null; signal?: string | null; stderr?: string[]; /** A planned stop to move to another Claude account: the session starts again at once. */ switching?: boolean }
 export type EngineModelEvent = EngineEventEnvelope<'model'> & { model?: string; resolved?: string; applied?: string; resolvedEffort?: string | null }
 /** Thinking effort switched for an owned agent (setEffort): live, or `applied: 'on next start'` when its process is down. */
+/** Its video to watch changed (made, following, later, watched): the record, or null. */
+export type EngineWatchEvent = EngineEventEnvelope<'watch'> & { watch: unknown }
+/** A foreman's build changed (started, a step, ended, its session moved): the whole build, or null. */
+export type EngineBuildEvent = EngineEventEnvelope<'build'> & { build: EngineAgentBuild | null }
 export type EngineEffortEvent = EngineEventEnvelope<'effort'> & { effort: string | null; resolvedEffort?: string | null; applied?: string }
 /** Permission mode switched for an owned agent (setPermissionMode). */
 export type EngineModeEvent = EngineEventEnvelope<'mode'> & { permissionMode: string; applied?: string }
@@ -362,6 +410,8 @@ export type KnownEngineEvent =
   | EngineModelEvent
   | EngineModeEvent
   | EngineEffortEvent
+  | EngineBuildEvent
+  | EngineWatchEvent
   | EngineHookEvent
   | EngineRemovedEvent
 
@@ -508,6 +558,9 @@ export interface EngineAccount {
   /** Whether a Chrome is connected to it (a full login only): { count } or { count: null, reason }, and the card's line. */
   browser?: { count: number | null; reason?: string; at: number } | null
   browserLine?: string | null
+  /** The engine's pace for its week (Citizens): used, per hour, when it runs dry at this pace and whether that is before
+   *  its reset. dryAt null: not running dry (or already out: see exhaustedUntil). */
+  pace?: { used: number; elapsed?: number; perHour: number; dryAt: number | null; dryBeforeReset: boolean; resetsAt: number | null; at: number } | null
 }
 export interface EngineAccountsView {
   /** "auto" (the account whose week ends first) or an account id. */
@@ -640,6 +693,12 @@ export interface EngineCommandMap {
   setModel: { args: { agentId: string; model: string }; result: { ok: boolean; data?: { model?: string }; error?: string } }
   setPermissionMode: { args: { agentId: string; mode: string; restart?: boolean }; result: { ok: boolean; error?: string; needsRestart?: boolean; data?: { permissionMode: string; applied: string; restarted: boolean } } }
   /** effort: a level, or null / 'default' for the CLI default. Live, no restart and no turn. */
+  /** A video to watch: 'later' (home for three hours) and 'watched' (it walks home); the owner's page only. */
+  /** The owner's page only: unlock (locked false), and allowed-only off (on false). */
+  setLocked: { args: { agentId: string; locked: boolean }; result: { ok: boolean; error?: string } }
+  setAllowedOnly: { args: { agentId: string; on: boolean }; result: { ok: boolean; error?: string } }
+  watchLater: { args: { agentId: string; videoId: string; minutes?: number }; result: { ok: boolean; error?: string } }
+  watchSeen: { args: { agentId: string; videoId: string }; result: { ok: boolean; error?: string } }
   setEffort: { args: { agentId: string; effort: string | null }; result: { ok: boolean; data?: { effort: string | null; resolvedEffort?: string | null }; error?: string } }
   /** Eyes on or off for an owned agent; kept in the roster. */
   setEyes: { args: { agentId: string; on: boolean }; result: { ok: boolean; data?: { eyes: boolean } } }

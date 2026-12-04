@@ -79,6 +79,19 @@ export const HOSTED_NOT_IN_BUILD: Partial<Record<SpellId, string>> = {
   'own-image-upload': 'Not on the public Oasis: uploads are in your own Oasis.',
 }
 
+/** The upload spells: on the public Oasis only while it takes uploads (the doorman's live switch, GET /api/media/list's
+ *  `uploads`; lib/media-uploads-client.ts). The owner, 1 Dec 23:30: strangers may upload. */
+export const HOSTED_UPLOAD_SPELLS: readonly SpellId[] = ['own-image-upload', 'own-video-upload', 'own-audio-upload']
+
+/** What the public Oasis refuses now: the list above, less the upload spells while it takes uploads (Innkeeper's
+ *  stranger walk, 3 Dec: the switch was on, yet the book refused Own image and the cards never offered it). */
+export function hostedNotInBuild(uploadsOn: boolean): Partial<Record<SpellId, string>> {
+  if (!uploadsOn) return HOSTED_NOT_IN_BUILD
+  const open: Partial<Record<SpellId, string>> = { ...HOSTED_NOT_IN_BUILD }
+  for (const id of HOSTED_UPLOAD_SPELLS) delete open[id]
+  return open
+}
+
 export function isHostedUserLockedSpell(id: SpellId): boolean {
   return (HOSTED_USER_LOCKED_SPELL_IDS as readonly SpellId[]).includes(id)
 }

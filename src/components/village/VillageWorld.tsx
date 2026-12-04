@@ -5,6 +5,7 @@
 // world: the roster comes from the agent engine, positions from village-layout.ts.
 
 import { Component, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { Html } from '@react-three/drei'
 import * as THREE from 'three'
@@ -79,6 +80,8 @@ import { ThreadFontScale, useAgentPanelTab } from './AgentPanelTabs'
 import { AgentMissionsPage } from './AgentMissionsPage'
 import { isComeToMeOn, subscribeComeToMe } from './come-to-me'
 import { AgentControls } from './AgentSessionPanel'
+import { AgentBuildView, hasBuildView } from './AgentBuildView'
+import { isWatchFollowing } from '../../lib/village/watch-video'
 import { useVillageLeaving } from './village-leave'
 import { isStageWorldName, stationAtAnchor } from '../../lib/village/village-stage'
 import { getTagSettings } from '../../lib/village/tag-style'
@@ -373,7 +376,7 @@ function StationTag({ agentId, colorKey, avatarKey, keys }: { agentId: string; c
 function DeskWindow({ agentId, nearby, mode, size: sizeFor }: { agentId: string; nearby: boolean; mode: 'desk' | 'screen'; size?: { width: number; height: number } }) {
   const agent = useOasisStore(s => s.agentEngine.agents[agentId])
   // The full screen (F) follows the chat look: transparency + blur for all, this agent's colour (PanelLook.tsx).
-  const look = usePanelLook(agent?.sessionId || agentId)
+  const look = usePanelLook(storedChoicesKey(agent, agentId))
   // The page shown on the full screen (thread or settings): a hook, so above the early return.
   const panelTab = useAgentPanelTab()
   // The one menu style (ui-kit): Glass keeps this agent's own look; a textured style dresses the screen like every menu.
@@ -423,10 +426,10 @@ function DeskWindow({ agentId, nearby, mode, size: sizeFor }: { agentId: string;
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[3px]" style={{ background: `linear-gradient(90deg, transparent, ${color}, transparent)` }} />
       <div className="flex min-h-0 flex-1 flex-col gap-2">
         {/* On the full screen, the same three pages as the side panel, chosen in its header (AgentPanelTabs.tsx). */}
-        {screen && panelTab !== 'thread' ? (
+        {screen && panelTab !== 'thread' && (panelTab !== 'build' || hasBuildView(agent)) ? (
           <>
             <SessionWindowHeader agent={agent} nearby={nearby} screen={screen} />
-            {panelTab === 'settings' ? <AgentControls agent={agent} /> : <AgentMissionsPage agentId={agent.id} name={agent.name} />}
+            {panelTab === 'settings' ? <AgentControls agent={agent} /> : panelTab === 'build' ? <AgentBuildView agent={agent} /> : <AgentMissionsPage agentId={agent.id} name={agent.name} />}
           </>
         ) : (
           <ThreadFontScale>
@@ -438,7 +441,7 @@ function DeskWindow({ agentId, nearby, mode, size: sizeFor }: { agentId: string;
           </ThreadFontScale>
         )}
       </div>
-      {screen && (agent.owned || agent.bridged
+      {screen && !(panelTab === 'build' && hasBuildView(agent)) && (agent.owned || agent.bridged
         ? <VillageComposer key={agentId} agentId={agentId} large />
         : <div className="shrink-0 border-t border-white/10 pt-2 text-[12px] text-cyan-100/90">One of your Claude Code sessions, as it was last. Press F to go back, then &ldquo;Talk to it here&rdquo; to carry it on.</div>)}
     </div>
@@ -520,7 +523,7 @@ function homeWindowAt(size: number): [number, number, number] {
  * In a Council (`staged`, village-council.ts) it stands where the scene puts it: its place on the circle, or in front.
  * Cost: one small callback per frame while it is away from its desk, none while it is home.
  */
-function useVillageFollower(agentId: string, placement: VillageStationPlacement, wanted: boolean, visiting: boolean, frozen: boolean, hold: boolean, staged = false) {
+function useVillageFollower(agentId: string, placement: VillageStationPlacement, wanted: boolean, visiting: boolean, frozen: boolean, hold: boolean, staged = false, behind = false) {
   const mover = useRef<THREE.Group>(null)
   const home = useMemo(() => ({ x: placement.anchor[0], z: placement.anchor[2], yaw: placement.rotationY }), [placement])
   const state = useRef<FollowState | null>(null)
@@ -531,6 +534,9 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
   frozenRef.current = frozen
   const holdRef = useRef(hold)
   holdRef.current = hold
+  // Keeping behind him (a video to watch): never to his side or in front (stepFollow).
+  const behindRef = useRef(behind)
+  behindRef.current = behind
   /** Where it stands (following) or is headed (visiting), for the others' choice of spot. One object, changed in place. */
   const spot = useRef<VisitSpot>({ x: home.x, z: home.z })
   // Its place in the line beside him (blocked-walk.ts): oldest first, out of the middle of his view; a spot where
@@ -721,7 +727,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       if (visit.arrived) setVillageArrived(agentId, true)
       result = visit
     } else {
-      result = stepFollow(follow, pose ? to : null, home, delta, frozenRef.current)
+      result = stepFollow(follow, pose ? to : null, home, delta, frozenRef.current, behindRef.current)
       if (result.moved && follow.mode === 'follow') {
         spot.current.x = follow.x
         spot.current.z = follow.z
@@ -821,7 +827,8 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   )
   const observed = kind !== 'owned'
   // "Follow me" (the agent panel's switch, remembered per session; on by default for Anorak).
-  const followKey = useOasisStore(s => s.agentEngine.agents[agentId]?.sessionId || agentId)
+  // Its identity first: a new thread keeps its switches, homes and calls (villageAgentKey; 3 Dec: the ASI Piller vanished).
+  const followKey = useOasisStore(s => s.agentEngine.agents[agentId]?.identity || s.agentEngine.agents[agentId]?.sessionId || agentId)
   useSyncExternalStore(subscribeVillageFollow, getVillageFollowVersion, () => 0)
   // It stays put while you talk to it (the camera frames it) and while it is hit or knocked out.
   // A trainee that is still stone (the Academy) stands at its desk whatever the switch says.
@@ -888,7 +895,10 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   // It stays at its home in this world instead of following (homes file `stays`; Anorak in the Studio, 1 Dec).
   useSyncExternalStore(subscribeVillageHomes, getVillageHomesVersion, () => 0)
   const staysHere = staysIn(getVillageHomesFile(), useOasisStore.getState().viewingWorldId || useOasisStore.getState().activeWorldId, followKey)
-  const follower = useVillageFollower(agentId, placement, isVillageFollowOn(followKey, name) && !stone && !staysHere, visiting, staged ? Boolean(combatPose) : focused || Boolean(combatPose) || castPhase !== null, ownerBusy, staged || sent)
+  // A video for him to watch (watch-video.ts; the engine chose it to follow): it follows, behind him, until he has
+  // watched it or said later, whatever its own Follow switch or a stay-here home says.
+  const watching = useOasisStore(s => isWatchFollowing(s.agentEngine.agents[agentId]))
+  const follower = useVillageFollower(agentId, placement, ((isVillageFollowOn(followKey, name) && !staysHere) || watching) && !stone, visiting, staged ? Boolean(combatPose) : focused || Boolean(combatPose) || castPhase !== null, ownerBusy, staged || sent, watching)
   // Its voice (village-companion.ts): the clip plays from its head, and it gestures while it talks.
   const speaking = useSyncExternalStore(subscribeVillageSpeech, () => {
     const speech = getVillageSpeech()
@@ -1154,7 +1164,10 @@ function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin
         <meshBasicMaterial color="#0f172a" transparent opacity={0.22} depthWrite={false} />
       </mesh>
       {empty && (
-        <PlazaSign position={[0, 1.7, 0]}>
+        // 3.4 m up, above the newcomer's line of sight: at 1.7 m this card (a page element, always drawn on top) stood
+        // between the Oasis Dusk landing and the first quest's ring of light 7 m ahead and hid most of it (Hustler's still,
+        // 3 Dec). From the landing camera it now spans about 2 to 15 degrees above the horizon, the ring 10 to 12 below.
+        <PlazaSign position={[0, 3.4, 0]}>
           {connection === 'open' ? (
             <>
               <div className="text-[11px] font-black uppercase tracking-[0.2em] text-emerald-200">The village is empty</div>
@@ -1262,7 +1275,8 @@ export function VillageWorld() {
   const rosterKey = useOasisStore(s => s.agentEngine.order
     .map(id => {
       const agent = s.agentEngine.agents[id]
-      return agent ? `${id}\u0001${agent.name}\u0001${agent.sessionId || ''}` : ''
+      // With its identity (3 Dec: the ASI Piller on a new session was seated, dressed and housed under it, as a slime).
+      return agent ? `${id}\u0001${agent.name}\u0001${agent.sessionId || ''}\u0001${agent.identity || ''}` : ''
     })
     .filter(Boolean)
     .join('\u0002'))
@@ -1282,8 +1296,8 @@ export function VillageWorld() {
   const castKey = stage ? [...getStageCast()].map(([id, at]) => `${id}\u0001${at.x.toFixed(2)}\u0001${at.z.toFixed(2)}\u0001${at.yaw.toFixed(4)}`).join('\u0002') : ''
 
   const roster = useMemo<VillageRosterAgent[]>(() => (rosterKey ? rosterKey.split('\u0002').map(item => {
-    const [id, name, sessionId] = item.split('\u0001')
-    return { id, name, sessionId: sessionId || null }
+    const [id, name, sessionId, identity] = item.split('\u0001')
+    return { id, name, sessionId: sessionId || null, identity: identity || null }
   }) : []), [rosterKey])
 
   // Desks and bodies are remembered per session (village-memory.ts): a reload, a newcomer or a world
@@ -1400,6 +1414,7 @@ export function VillageWorld() {
       <VillageEyes />
       <VillagePresence />
       <VillageVoice />
+      {/* A video to watch (VillageWatch.tsx) is a page card: it is mounted in VillageHud, never in this 3D tree. */}
       <VillageShow />
     </group>
   )

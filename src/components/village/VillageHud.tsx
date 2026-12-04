@@ -14,6 +14,7 @@ import { isInVillagePlaza, subscribeVillagePlaza } from './village-actions'
 import { VillageAgentsMenu } from './VillageAgentsMenu'
 import { AccountsWatch } from './AccountsWatch'
 import { NetworkWatch } from './NetworkWatch'
+import { VillageWatch } from './VillageWatch'
 import { VillageAcademyReader } from './VillageAcademyReader'
 import { GAME_HUD_TEXT, GameKeycap } from '../forge/GameKeycap'
 import { getTagSettings, subscribeTagSettings } from '../../lib/village/tag-style'
@@ -68,6 +69,9 @@ export function VillageHud() {
       <AccountsWatch />
       {/* "Offline since 19:26", large, while this PC has no internet (engine network.js). */}
       <NetworkWatch />
+      {/* A video to watch: the watched mark and the Later card. A page card: it lived inside the 3D scene until
+          3 Dec, where its <div>/<span>/<button> crashed the renderer ("R3F: Span is not part of the THREE namespace"). */}
+      <VillageWatch />
       {/* The Academy: the prompt at a node of the skill tree, and the node's sheet. */}
       <VillageAcademyReader />
 

@@ -29,6 +29,56 @@ export function isVillageIdentityReady(): boolean { return ready }
 export function isVillageIdentityOffline(): boolean { return offline }
 export function getVillageIdentity(): IdentityFile | null { return file }
 export function getVillageIdentityVersion(): number { return version }
+
+/** The choices an agent keeps (its voice and how it speaks, its panel colour, the body he picked). */
+export const STORED_CHOICES = ['voice', 'voicePicked', 'ownVoice', 'speed', 'accent', 'skin', 'skinPicked'] as const
+const VOICE_CHOICES = ['voice', 'ownVoice', 'speed', 'accent'] as const
+
+type KeyedAgent = { id: string; sessionId?: string | null; identity?: string | null }
+
+/**
+ * The key an agent's stored choices (voice, speed, panel colour) live under: its identity when that holds such a
+ * choice, else its current session when that does (a choice made while it ran on a later session), else its identity.
+ * By the choices themselves, not the entry: a page seats an agent under its identity (seat, seenAt) before any choice
+ * is there (Merge Goat on 09120856). Pure apart from the file.
+ */
+export function storedChoicesKey(agent: KeyedAgent | null | undefined, fallback = ''): string {
+  if (!agent) return fallback
+  const agents = (file?.agents || {}) as Record<string, Record<string, unknown> | undefined>
+  const holds = (key: string | null | undefined) => Boolean(key && agents[key] && VOICE_CHOICES.some(field => agents[key]?.[field] != null))
+  // A voice he picked under the session beats one only dealt under the identity (Merge Goat on e55eb003).
+  const picked = (key: string | null | undefined) => Boolean(key && agents[key]?.voicePicked === true)
+  if (picked(agent.sessionId) && !picked(agent.identity)) return agent.sessionId as string
+  if (holds(agent.identity)) return agent.identity as string
+  if (holds(agent.sessionId)) return agent.sessionId as string
+  return agent.identity || agent.sessionId || agent.id || fallback
+}
+
+/**
+ * Once per agent on a later session: the choices stored only under that session are copied into its identity entry,
+ * so both keys agree from then on (the identity's own choices win). Returns the copy ops queued (tests).
+ */
+export function adoptSessionChoices(agents: KeyedAgent[]): IdentityOp[] {
+  if (!file || offline || !ready) return []
+  const stored = file.agents as Record<string, Record<string, unknown> | undefined>
+  const ops: IdentityOp[] = []
+  for (const agent of agents) {
+    if (!agent.identity || !agent.sessionId || agent.identity === agent.sessionId) continue
+    const session = stored[agent.sessionId]
+    if (!session) continue
+    const own = stored[agent.identity] || {}
+    const set: Record<string, unknown> = {}
+    for (const field of STORED_CHOICES) if (own[field] == null && session[field] != null) set[field] = session[field]
+    // A body or voice he picked under the session wins over one only dealt under the identity (Merge Goat on e55eb003:
+    // the ASI Piller's identity got a dealt slime while his pick sat under the session).
+    for (const [value, pick] of [['skin', 'skinPicked'], ['voice', 'voicePicked']] as const) {
+      if (session[pick] === true && own[pick] !== true && session[value] != null) { set[value] = session[value]; set[pick] = true }
+    }
+    if (Object.keys(set).length) ops.push({ agent: agent.identity, set } as IdentityOp)
+  }
+  if (ops.length) queueVillageIdentity(ops)
+  return ops
+}
 export function subscribeVillageIdentity(listener: () => void): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }

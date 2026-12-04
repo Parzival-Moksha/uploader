@@ -444,6 +444,10 @@ export function ViewportScreenshotBridge() {
 
       try {
         const response = await fetch(`/api/oasis-tools${activeWorldId ? `?worldId=${encodeURIComponent(activeWorldId)}` : ''}`, { cache: 'no-store' })
+        // 403/404: this Oasis has no tools route (the deployed Oasis's doorman refuses it), so no agent will ever ask
+        // this page for a screenshot: stop asking until the world changes (Innkeeper, 3 Dec: every visitor's page
+        // asked a refused route every 2 s, forever).
+        if (response.status === 403 || response.status === 404) { cancelled = true; return }
         if (!response.ok) return
         const payload = await response.json().catch(() => null) as {
           screenshotPending?: boolean

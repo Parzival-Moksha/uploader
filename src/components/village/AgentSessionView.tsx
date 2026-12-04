@@ -25,9 +25,12 @@ import {
 } from './village-status'
 import { openVillageImages, pressVillageView } from './village-actions'
 import { AgentPanelHeaderTabs, setAgentPanelTab } from './AgentPanelTabs'
+import { hasBuildView } from '../../lib/village/village-build-figures'
 import { ParkedBanner } from './ParkedBanner'
 import { agentEngineFileUrl } from '../../lib/agent-engine-client'
 import { groupThread, threadImages, toolRunShape, type ThreadItem } from '../../lib/village/village-thread'
+import { fromLabel, talkBody, talkRowLabel } from '../../lib/village/village-talk'
+import { useTalkMode } from '../../lib/village/village-talk-setting'
 import { hasInjectedText, parseInjectedUserText, type TaskNotice } from '../../lib/village/village-injected'
 import { getOlderHistoryState, loadOlderHistory, noteThreadScroll, retryOlderHistory, subscribeOlderHistory } from './village-history'
 import { anchorKeyNow, anchorOf, firstOpenThisPage, readThreadAnchor, scrollToAnchor, writeThreadAnchor, type ThreadAnchor } from './thread-anchor'
@@ -392,7 +395,8 @@ function UserPictures({ images, compact }: { images: Array<{ fileId: string; nam
   )
 }
 
-const LogEntryView = memo(function LogEntryView({ entry, compact }: { entry: AgentLogEntry; compact: boolean }) {
+// mute: a build's read-only session (buildOf): its lines are never voiced, not even on a click (Citizens, 2 Dec).
+const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false }: { entry: AgentLogEntry; compact: boolean; mute?: boolean }) {
   const dim = entry.history ? 'opacity-90' : ''
   switch (entry.type) {
     case 'session':
@@ -442,7 +446,7 @@ const LogEntryView = memo(function LogEntryView({ entry, compact }: { entry: Age
           {entry.parentToolUseId && <span className="mr-1 text-[9px] font-black uppercase tracking-[0.12em] text-violet-200/90">subagent</span>}
           {!compact && !entry.parentToolUseId && <div className="-mb-0.5 text-right"><MessageTime ts={entry.ts} /></div>}
           <Markdown text={compact && said.text.length > 600 ? `${said.text.slice(0, 600)}…` : said.text} />
-          {said.spoken && !compact && !entry.parentToolUseId && <SpokenReply spoken={said.spoken} />}
+          {said.spoken && !compact && !mute && !entry.parentToolUseId && <SpokenReply spoken={said.spoken} />}
         </div>
       )
     }
@@ -589,6 +593,46 @@ export interface AgentSessionViewProps {
 // Memoised (Perf's open question, 27 Nov): the grouping builds a new run object on every log change, so without this
 // every folded run in view drew again on each streamed piece of a reply. Same run = the same entry objects (a log
 // entry object changes only when that entry does, e.g. a call's result arriving).
+/**
+ * Village talk (village-talk.ts; Anorak, 3 Dec 11:28): what other agents, scripts or a schedule said to this agent, and
+ * its replies, as one grey row in the tool-run style ('Citizens · READY …', '7 from the village'); a click unfolds each
+ * message with the agent's reply. Never his bubble, never voiced.
+ */
+const VillageTalkRow = memo(function VillageTalkRow({ item, compact }: { item: Extract<ThreadItem, { kind: 'talk' }>; compact: boolean }) {
+  const [open, setOpen] = useState(false)
+  const label = talkRowLabel(item.turns)
+  if (!open) {
+    return (
+      <button type="button" data-village-talk onClick={() => setOpen(true)} title="Talk between agents: click to read it" className="flex w-full items-start gap-2 rounded-lg border border-white/10 bg-slate-900/50 px-2.5 py-1 text-left text-[11.5px] text-slate-400 transition hover:border-white/25 hover:text-slate-200">
+        <span aria-hidden className="text-[9px] text-white/50">▶</span>
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+      </button>
+    )
+  }
+  return (
+    <div data-village-talk-open className="flex flex-col gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] p-1.5">
+      <button type="button" onClick={() => setOpen(false)} className="flex items-center gap-2 rounded px-1 text-left text-[11.5px] text-slate-300 hover:bg-white/5">
+        <span aria-hidden className="text-[9px] text-white/60">▼</span>
+        <span className="min-w-0 flex-1 truncate font-semibold">{label}</span>
+      </button>
+      {item.turns.map(turn => {
+        const message = turn.entries[0]
+        return (
+          <div key={turn.key} className="flex flex-col gap-1 border-l border-white/15 pl-2">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-400">{fromLabel(turn.from)}</div>
+            {message?.type === 'user' && <div className="whitespace-pre-wrap break-words text-[12px] text-slate-300">{talkBody(message.text)}</div>}
+            {groupThread(turn.entries.slice(1)).map(sub => (
+              <div key={sub.key}>
+                {sub.kind === 'tools' ? <ToolRunRow item={sub} compact={compact} /> : sub.kind === 'entry' ? <LogEntryView entry={sub.entry} compact={compact} mute /> : null}
+              </div>
+            ))}
+          </div>
+        )
+      })}
+    </div>
+  )
+})
+
 const ToolRunRow = memo(function ToolRunRow({ item, compact }: { item: Extract<ThreadItem, { kind: 'tools' }>; compact: boolean }) {
   const [open, setOpen] = useState(false)
   const calls = item.entries.length
@@ -716,6 +760,8 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
     ? agent.subagents.find(sub => sub.key === focusedSubagent.key) || null
     : null
   const subagentId = subagent ? subagent.toolUseId || subagent.key : null
+  // How the talk between agents shows in a thread (Settings > Agents; village-talk-setting.ts).
+  const talkMode = useTalkMode()
   const items = useMemo(() => {
     if (!log) return []
     if (subagentId) {
@@ -724,9 +770,10 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
       return groupThread(own.map(entry => ({ ...entry, parentToolUseId: null })))
     }
     // The desk window shows the recent conversation; the side panel and the screen show all of it.
-    const grouped = groupThread(compact ? log.slice(-60) : log)
+    // Village talk folds as he chose (Settings > Agents: Folded, Open, Hidden).
+    const grouped = groupThread(compact ? log.slice(-60) : log, talkMode)
     return compact ? grouped.slice(-10) : grouped
-  }, [log, compact, subagentId])
+  }, [log, compact, subagentId, talkMode])
   const canLoadOlder = Boolean(agent && !compact && !subagentId && selectHistoryCursor(agent))
   // Only the newest groups are drawn, more as he scrolls up (thread-window.ts; Perf, 27 Nov: a long thread was tens
   // of thousands of elements and a 600 ms frame on every E). The window starts at an entry's key, fixed when the
@@ -891,8 +938,8 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
           </div>
         )}
         {shownItems.map(item => (
-          <div key={item.key} data-thread-key={item.key} data-thread-entries={item.kind === 'tools' ? item.entries.map(entry => entry.key).join(' ') : item.key}>
-            {item.kind === 'tools' ? <ToolRunRow item={item} compact={compact} /> : <LogEntryView entry={item.entry} compact={compact} />}
+          <div key={item.key} data-thread-key={item.key} data-thread-entries={item.kind !== 'entry' ? item.entries.map(entry => entry.key).join(' ') : item.key}>
+            {item.kind === 'tools' ? <ToolRunRow item={item} compact={compact} /> : item.kind === 'talk' ? <VillageTalkRow item={item} compact={compact} /> : <LogEntryView entry={item.entry} compact={compact} mute={Boolean(agent.buildOf)} />}
           </div>
         ))}
         {!subagent && agent.live?.text && (
@@ -924,7 +971,7 @@ export function SessionWindowHeader({ agent, nearby, screen = false }: { agent: 
         <div className="flex shrink-0 items-center gap-1.5">
           <StatusPill status={status} label={status === 'needs-decision' ? 'needs you' : status} />
           {/* Its pages, as in the side panel: Mindcraft (its missions for you) and Settings. */}
-          {screen && <AgentPanelHeaderTabs missions={agent.openMissions || 0} large />}
+          {screen && <AgentPanelHeaderTabs missions={agent.openMissions || 0} large build={hasBuildView(agent) ? { state: agent.build?.state || (agent.builds.some(b => b.state === 'building') ? 'building' : 'done'), observerId: 'any' } : null} />}
           {/* Where the E panel has its buttons (the owner, 2026-11-20): back to the side panel (E), close (F or Esc). */}
           {screen && (
             <KitChip data-screen-to-panel="" onClick={() => pressVillageView('E')} title="Back to the side panel (E)" className="text-[11px]">

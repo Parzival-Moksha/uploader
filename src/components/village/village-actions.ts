@@ -16,6 +16,9 @@ import { dismissVillageAgent } from './village-leave'
 import { isVillageConfirmOpen } from './VillageConfirm'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
 import { getPlayerAvatarPose, markThirdPersonCameraRestored, requestPlayerAvatarTeleport } from '../../lib/player-avatar-runtime'
+import { facesSpot, isWatchFollowing } from '../../lib/village/watch-video'
+import { buildIdOfFigure } from '../../lib/village/village-build-figures'
+import { setAgentBuildPick, setAgentPanelTab } from './AgentPanelTabs'
 import { showNotice } from '../forge/GlobalNotice'
 import { findNearestStation, stationLocalToWorld, type Vec3 } from '../../lib/village/village-layout'
 import { villageKeyAction, VILLAGE_VIEW_NONE, nextVillageView, villageViewKey, type VillageView, type VillageViewKey, villageViewTargetOf } from '../../lib/village/village-keys'
@@ -192,6 +195,13 @@ function updateNearbyMini(actor: Vec3 | null): void {
 
 /** Open the parent's panel on one helper's work (the panel offers "back" to the whole thread). */
 export function focusVillageSubagent(agentId: string, key: string): boolean {
+  // A build's small figure: no thread of its own; its owner's Build tab, on that build (village-build-figures.ts).
+  const buildId = buildIdOfFigure(key)
+  if (buildId !== null) {
+    setAgentBuildPick(agentId, buildId)
+    setAgentPanelTab('build')
+    return focusVillageAgent(agentId)
+  }
   if (!focusVillageAgent(agentId)) return false
   useOasisStore.getState().agentEngineDispatch({ type: 'subagent/focus', agentId, key })
   return true
@@ -629,7 +639,7 @@ export function focusVillageAgent(agentId: string): boolean {
   if (!store.agentEngine.agents[agentId]) return false
   if (isVillageFocusBlocked()) {
     // enterAgentFocus would remember `placement` as the camera to return to (noclip after Esc).
-    showNotice('Finish or cancel what you are placing first (Esc)', 'warn')
+    showNotice('Finish placing first, or press Esc to cancel it.', 'warn', { hint: true })
     return false
   }
   // One camera owner at a time: drop any world agent-window / picture zoom first.
@@ -701,10 +711,27 @@ export function addVillageProximityRival(rival: ProximityRival): () => void {
   return () => { moreProximityRivals.delete(rival) }
 }
 
+/**
+ * A follower with a video to watch walks behind him and never takes his keys (no focus, no F prompt) unless he turns
+ * to face it (Anorak, 2 Dec 08:44). The anchors without the followers he does not face.
+ */
+function watchFollowersFaced(anchors: Record<string, Vec3>, actor: Vec3 | null, store: ReturnType<typeof useOasisStore.getState>): Record<string, Vec3> {
+  const followers = Object.keys(anchors).filter(id => isWatchFollowing(store.agentEngine.agents[id]))
+  if (!followers.length) return anchors
+  const pose = getPlayerAvatarPose()
+  const kept = { ...anchors }
+  for (const id of followers) {
+    const at = anchors[id]
+    const faced = Boolean(actor && pose && at && facesSpot([actor[0], actor[2]], [pose.forward[0], pose.forward[2]], [at[0], at[2]]))
+    if (!faced) delete kept[id]
+  }
+  return kept
+}
+
 export function updateVillageProximity(): void {
   const store = useOasisStore.getState()
   const actor = getVillageActorPosition()
-  const anchors = getVillageAnchors()
+  const anchors = watchFollowersFaced(getVillageAnchors(), actor, store)
   let nearby = findNearestStation(actor, anchors, VILLAGE_TALK_RADIUS, VILLAGE_TALK_HEIGHT)
   // An agent that walked up to the owner and stands close keeps the keys: the wall and the tree stay quiet
   // (as they do while an agent is open). Further off, whatever is nearer gets them, as before.
@@ -838,8 +865,7 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
       // one quiet line now and then says how.
       if (input.inputState !== 'noclip' && Date.now() - lastNoTargetHint > 8000) {
         lastNoTargetHint = Date.now()
-        const [kt, ke, kf] = (['talk', 'use', 'focus'] as const).map(id => keyLabel(controlCode(id)))
-        showNotice(`Walk up to an agent first: ${matchesControl(event.code, 'focus') ? kf : ke} opens the one whose ${kt} / ${ke} / ${kf} keys show.`, 'info')
+        showNotice('No agent is near you. Walk up to one first.', 'info', { hint: true })
       }
       return false
     case 'next': {

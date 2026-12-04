@@ -12,6 +12,7 @@ import { getLocalSessionId, getPvpEnabled, onPlayerState, sendPvpVitals } from '
 import { SettingsContext } from '@/components/scene-lib/contexts'
 import { resolveFontFamily } from '@/lib/fonts'
 import { readProfile } from '@/lib/profile-client'
+import { manaDanceTakesM } from '@/lib/mana-dance-key'
 
 type VitalsSource = {
   hp?: unknown
@@ -234,17 +235,25 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
     }
   }, [stopRecharge])
 
-  const startRecharge = useCallback(() => {
-    if (!visible || typeof window === 'undefined' || rechargeActiveRef.current) return
-    if (useInputManager.getState().hasActiveUILayer()) return
+  /** True when M is the mana dance's (a refill started or going: lib/mana-dance-key.ts); false leaves M to the menu. */
+  const startRecharge = useCallback((): boolean => {
+    if (typeof window === 'undefined') return false
     const current = vitalsRef.current
-    if (current.mana >= current.maxMana) return
+    const takes = manaDanceTakesM({
+      armed: visible,
+      refilling: rechargeActiveRef.current,
+      uiLayerOpen: useInputManager.getState().hasActiveUILayer(),
+      mana: current.mana,
+      maxMana: current.maxMana,
+    })
+    if (!takes || rechargeActiveRef.current) return takes
     rechargeActiveRef.current = true
     lastRechargeAtRef.current = performance.now()
     setRecharging(true)
     setPlayerManaRecharging(true)
     useAudioManager.getState().play('manaRecharge')
     rechargeTimerRef.current = window.setInterval(() => void rechargeTick(), 120)
+    return true
   }, [rechargeTick, visible])
 
   useEffect(() => {
@@ -254,14 +263,14 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
       if (event.code !== 'KeyM') return
       if (isTypingTarget(event.target)) return
-      event.preventDefault()
-      startRecharge()
+      // Taken only when a refill starts: mana full or a panel open, M opens or closes the main menu as unarmed.
+      if (startRecharge()) event.preventDefault()
     }
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code !== 'KeyM') return
       stopRecharge()
     }
-    const onStart = () => startRecharge()
+    const onStart = () => { startRecharge() }
     const onStop = () => stopRecharge()
 
     window.addEventListener('keydown', onKeyDown)

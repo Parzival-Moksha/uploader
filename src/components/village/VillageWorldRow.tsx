@@ -41,7 +41,7 @@ export function VillageWorldRow() {
     if (next === 'with') { save(VILLAGE_EVERYWHERE); return }
     // One world: where their homes are, not where he happens to stand (only a fresh Oasis takes this world).
     const world = villageHomeWorld() ?? (hereIsStage ? null : here)
-    if (!world) { showNotice('Go to the world they should live in first.', 'warn'); return }
+    if (!world) { showNotice('Go to the world they should live in first.', 'warn', { hint: true }); return }
     save(world)
   }
   const elsewhere = mode === 'one' && village && village !== here && !hereIsStage

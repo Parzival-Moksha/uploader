@@ -36,8 +36,31 @@ function presetPicture(preset: GroundPreset): string | null {
   return preset.customTextureUrl || (preset.assetName ? getTextureUrls(preset.assetName).diffuse : null)
 }
 
+/** The tools' own drawn pictures (Hipster, in place of emoji). */
+function ToolPicture({ id, size }: { id: string; size: number }) {
+  const p = { width: size, height: size, viewBox: '0 0 32 32', 'aria-hidden': true, fill: 'none', stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const }
+  switch (id) {
+    case 'paintbrush': return <svg {...p}><path d="M22 4 L28 10 L15 23 L9 17 Z" /><path d="M9 17 C5 17 4 21 4 24 C4 26 3 27 2 28 C7 28 13 27 15 23" fill="currentColor" stroke="none" opacity="0.9" /></svg>
+    case 'fullpaint': return <svg {...p}><path d="M6 13 L16 3 L27 14 L17 24 Z" /><path d="M6 13 L17 24" /><path d="M27 17 C27 17 30 21 30 23 A3 3 0 0 1 24 23 C24 21 27 17 27 17 Z" fill="currentColor" stroke="none" /><path d="M3 29 H22" opacity="0.6" /></svg>
+    case 'raise': return <svg {...p}><path d="M2 27 C8 27 10 15 16 15 C22 15 24 27 30 27" /><path d="M16 11 V3 M12 7 L16 3 L20 7" /></svg>
+    case 'lower': return <svg {...p}><path d="M2 15 C8 15 10 27 16 27 C22 27 24 15 30 15" /><path d="M16 3 V11 M12 7 L16 11 L20 7" /></svg>
+    default: return null
+  }
+}
+
+/** A brush size as a small grid of squares: 1, 3 or 5 tiles a side. */
+function BrushGrid({ n }: { n: number }) {
+  const cell = 18 / 5
+  const start = (18 - n * cell) / 2
+  return (
+    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden>
+      {Array.from({ length: n * n }, (_, i) => <rect key={i} x={start + (i % n) * cell + 0.4} y={start + Math.floor(i / n) * cell + 0.4} width={cell - 0.8} height={cell - 0.8} rx="0.5" fill="currentColor" />)}
+    </svg>
+  )
+}
+
 /** One of the two big tool cards: the chosen one filled with its colour, the other outlined, so they never look alike. */
-function ToolCard({ id, label, icon, color, chosen, onPick, compact }: { id: string; label: string; icon: string; color: string; chosen: boolean; onPick: () => void; compact: boolean }) {
+function ToolCard({ id, label, color, chosen, onPick, compact }: { id: string; label: string; icon?: string; color: string; chosen: boolean; onPick: () => void; compact: boolean }) {
   return (
     <button
       type="button"
@@ -49,7 +72,7 @@ function ToolCard({ id, label, icon, color, chosen, onPick, compact }: { id: str
         ? { borderColor: color, background: `${color}33`, color: '#fff', boxShadow: `0 0 18px ${color}55` }
         : { borderColor: `${color}88`, background: 'transparent', color }}
     >
-      <span className={compact ? 'text-lg leading-none' : 'text-2xl leading-none'} aria-hidden>{icon}</span>
+      <ToolPicture id={id} size={compact ? 22 : 34} />
       <span>{label}</span>
     </button>
   )
@@ -117,10 +140,10 @@ export function GroundTextureWindow() {
 
         {groundTool === 'paintbrush' && (
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12px] font-bold opacity-80">Brush</span>
+            <span className="kit-label !mb-0">Brush</span>
             {[1, 3, 5].map(size => (
-              <KitButton key={size} variant={paintBrushSize === size ? 'primary' : 'plain'} data-ground-brush-size={size} aria-pressed={paintBrushSize === size} onClick={() => setPaintBrushSize(size)} className="min-w-[56px] !py-2 text-[13px]">
-                {size}×{size}
+              <KitButton key={size} variant={paintBrushSize === size ? 'primary' : 'plain'} data-ground-brush-size={size} aria-pressed={paintBrushSize === size} onClick={() => setPaintBrushSize(size)} className="!inline-flex min-w-[72px] items-center gap-1.5 !py-2.5 !text-[14px] max-[700px]:min-w-[58px] max-[700px]:!py-1.5">
+                <BrushGrid n={size} />{size}×{size}
               </KitButton>
             ))}
             <div className="ml-auto">
@@ -130,16 +153,16 @@ export function GroundTextureWindow() {
         )}
 
         <div className="flex flex-wrap items-center gap-2" data-ground-scale={paintBrushStretch}>
-          <span className="text-[12px] font-bold opacity-80" title="How many metres one picture of the texture covers">Texture scale</span>
+          <span className="kit-label !mb-0" title="How many metres one picture of the texture covers, for both tools">Texture scale</span>
           {[1, 2, 4, 8].map(scale => (
-            <KitButton key={scale} variant={paintBrushStretch === scale ? 'primary' : 'plain'} aria-pressed={paintBrushStretch === scale} onClick={() => setPaintBrushStretch(scale)} className="min-w-[44px] text-[12px]">
+            <KitButton key={scale} variant={paintBrushStretch === scale ? 'primary' : 'plain'} aria-pressed={paintBrushStretch === scale} onClick={() => setPaintBrushStretch(scale)} className="min-w-[48px] !text-[13px]">
               {scale}×
             </KitButton>
           ))}
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2">
-          {!phone && <span className="kit-hint text-[11px]">{hint}</span>}
+          {!phone && <span className="kit-hint !text-[12.5px]">{hint}</span>}
           {painted > 0 && (
             <KitButton variant="danger" data-ground-clear onClick={clearAllGroundTiles} className="ml-auto text-[12px]" title={`${painted} painted tiles`}>
               Clear painted ground
@@ -175,7 +198,7 @@ export function GroundElevationWindow() {
         <div data-ground-strength>
           <KitSlider label="Strength" value={strength} min={0.1} max={10} step={0.1} onChange={setStrength} format={v => `${v.toFixed(1)} / s`} />
         </div>
-        {!phone && <div className="kit-hint text-[11px]">Hold the left button on the ground to {direction === 'up' ? 'raise' : 'lower'} it; release to save.</div>}
+        {!phone && <div className="kit-hint !text-[12.5px]">Hold the left button on the ground to {direction === 'up' ? 'raise' : 'lower'} it; release to save.</div>}
       </div>
     </SpellTabFrame>
   )

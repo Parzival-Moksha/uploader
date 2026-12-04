@@ -256,6 +256,9 @@ const INTRO_CSS = `
 
 interface Run { key: number; variant: IntroVariantId; phase: IntroPhase }
 
+/** The deployed Oasis (a stranger's first load): the intro ends at the walkable world. */
+const HOSTED = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+
 function canvasOnScreen(): boolean {
   return typeof document !== 'undefined' && document.querySelector('canvas') !== null
 }
@@ -296,10 +299,14 @@ export function IntroOverlay() {
     if (!runKey) return
     const mountedAt = performance.now()
     let sceneAt: number | null = canvasOnScreen() ? mountedAt : null
+    // On the deployed Oasis the intro ends when the world is walkable (introPhase; Perf, 4 Dec).
+    let playableAt: number | null = null
+    const onPlayable = () => { if (playableAt === null) playableAt = performance.now() }
+    if (HOSTED) window.addEventListener('oasis:world-playable', onPlayable)
     const timer = window.setInterval(() => {
       const now = performance.now()
       if (sceneAt === null && canvasOnScreen()) sceneAt = now
-      const phase = introPhase(now, mountedAt, sceneAt)
+      const phase = introPhase(now, mountedAt, sceneAt, HOSTED ? playableAt : undefined)
       if (phase === 'gone') {
         window.clearInterval(timer)
         setRun(current => (current && current.key === runKey ? null : current))
@@ -307,7 +314,10 @@ export function IntroOverlay() {
         setRun(current => (current && current.key === runKey && current.phase !== phase ? { ...current, phase } : current))
       }
     }, 100)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('oasis:world-playable', onPlayable)
+    }
   }, [runKey])
 
   if (!run) return null

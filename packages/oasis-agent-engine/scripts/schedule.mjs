@@ -1,7 +1,8 @@
 // Schedules: when agents wake up on their own (the engine's schedule.js). For Anorak and for the owner's shell.
 //
 //   node schedule.mjs list                                       every agent's schedule, appointments, next wake-up
-//   node schedule.mjs set <agent> <off|hourly|3h|6h|daily|weekly> [HH:MM] [weekday]
+//   node schedule.mjs set <agent> <off|hourly|3h|6h|daily|weekly> [HH:MM] [weekday] [--fresh | --keep-thread]
+//        --fresh: each wake-up starts it on a new thread (the agent itself, the owner or a named sender may set it)
 //   node schedule.mjs prompt <agent> "<standing prompt>"         its own standing prompt ("" for the default)
 //   node schedule.mjs add <agent> "<when>" "<note>" [--repeat daily|weekly] [--prompt "<what it is told>"]
 //        when: "16:20" (the next one), "wed 16:20", "tomorrow 9:00", "2026-11-25 16:20", "in 30m"
@@ -9,9 +10,9 @@
 //   node schedule.mjs wake <agent>                               wake it now (after its turn, when it is busy)
 //   node schedule.mjs settings [--quiet 01:00-08:00|off] [--cap 8]
 //
-// <agent>: a name (or the start of one), an agent id or a session id. OASIS_ENGINE_URL (default
+// <agent>: a name (or the start of one), an agent id or a session id. OASIS_SENDER=<name> asks as that named sender. OASIS_ENGINE_URL (default
 // http://127.0.0.1:4530). Appointments set here say who set them: OASIS_AGENT_ID's agent, else "the owner's shell".
-import { tokenHeaders } from '../src/token.js';
+import { agentHeaders } from '../src/token.js';
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value ?? null; };
 const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '');
@@ -19,7 +20,7 @@ const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/
 async function cmd(body) {
   let response;
   try {
-    response = await fetch(`${base}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...tokenHeaders() }, body: JSON.stringify(body) });
+    response = await fetch(`${base}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...agentHeaders() }, body: JSON.stringify(body) });
   } catch {
     throw new Error(`the Oasis engine does not answer at ${base}`);
   }
@@ -44,9 +45,10 @@ try {
     console.log(`quiet hours ${q ? `${q.from}-${q.to}` : 'off'} · daily cap ${all.settings.dailyCap} recurring wake-ups per agent\n`);
     for (const v of all.agents) show(v);
   } else if (action === 'set') {
-    const [agent, every, at, day] = rest;
+    const fresh = rest.includes('--fresh') ? true : rest.includes('--keep-thread') ? false : undefined;
+    const [agent, every, at, day] = rest.filter((x) => x !== '--fresh' && x !== '--keep-thread');
     if (!agent || !every) throw new Error('node schedule.mjs set <agent> <off|hourly|3h|6h|daily|weekly> [HH:MM] [weekday]');
-    show(await cmd({ cmd: 'setSchedule', agent, every, ...(at ? { at } : {}), ...(day ? { day } : {}) }));
+    show(await cmd({ cmd: 'setSchedule', agent, every, ...(at ? { at } : {}), ...(day ? { day } : {}), ...(fresh !== undefined ? { fresh } : {}) }));
   } else if (action === 'prompt') {
     const [agent, ...words] = rest;
     if (!agent) throw new Error('node schedule.mjs prompt <agent> "<standing prompt>"');

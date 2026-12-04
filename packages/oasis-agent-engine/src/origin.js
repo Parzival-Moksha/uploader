@@ -20,6 +20,56 @@ import path from 'node:path';
 
 export const SENDERS_DIR = process.env.OASIS_SENDERS_DIR || path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'senders');
 const NAME = /^[A-Za-z][A-Za-z0-9 ._-]{0,39}$/;
+/**
+ * Names nothing may take but their own (Anorak 3 Dec 11:52, Merge Goat's MEDIUM on 7ba62ac9: publishing in this village
+ * hangs on what counts as his word). Compared as skeletons, so case, spacing, punctuation and look-alike digits don't
+ * get past (0 -> o, 1/i/! -> l, 3 -> e, 4 -> a, 5 -> s, 7 -> t, rn -> m, vv -> w).
+ */
+export function nameSkeleton(name) {
+  return String(name || '').toLowerCase().replace(/[\s._\-'"]+/g, '')
+    .replace(/0/g, 'o').replace(/[1!|i]/g, 'l').replace(/3/g, 'e').replace(/4/g, 'a').replace(/5/g, 's').replace(/7/g, 't')
+    .replace(/rn/g, 'm').replace(/vv/g, 'w');
+}
+/** Always reserved: the owner by any name, and the engine's own phrases. His own names come from the ownerNames setting. */
+const RESERVED = ['owner', 'your schedule', 'an unverified', 'oasis from'].map(nameSkeleton);
+/** The village's lead agent, whose name only its own session may carry (agentNameAllowed). */
+const LEAD = nameSkeleton('anorak');
+let knownAgents = [];
+let ownerNames = [];
+/** The engine tells this module who exists (agents' names) and the owner's own names and handles (setting ownerNames). */
+export function setKnownNames({ agents, owner } = {}) {
+  if (Array.isArray(agents)) knownAgents = agents.map(nameSkeleton).filter(Boolean);
+  if (Array.isArray(owner)) ownerNames = owner.map(nameSkeleton).filter((n) => n.length >= 3);
+}
+/** Why a name reads as the owner (or null): 'owner' anywhere in it, or one of his own names. */
+function ownerLike(sk) {
+  if (RESERVED.some((r) => sk.includes(r))) return 'it reads as the owner or as the engine itself';
+  if (ownerNames.some((o) => sk.includes(o))) return "it reads as one of the owner's own names";
+  return null;
+}
+/** A named sender (a script, a watcher, a tool): never as him, as the lead agent, or as an existing agent. -> why, or null. */
+const NAME_HINT = "; give it a plain name of its own, as another session or a script, e.g. 'Desktop session 7c_oasis' (node sender-secret.mjs \"<name>\")";
+export function senderNameRefusal(name) {
+  if (!NAME.test(String(name || ''))) return `a sender's name is a letter, then letters, digits, space, dot, _ or - (40 at most): "${name}"`;
+  const sk = nameSkeleton(name);
+  const owner = ownerLike(sk);
+  if (owner) return `a sender may not be named "${name}": ${owner}${NAME_HINT}`;
+  if (sk.includes(LEAD)) return `a sender may not be named "${name}": it reads as Anorak${NAME_HINT}`;
+  if (knownAgents.includes(sk)) return `a sender may not be named "${name}": an agent of the village is called that${NAME_HINT}`;
+  return null;
+}
+export function senderNameAllowed(name) { return senderNameRefusal(name) === null; }
+/**
+ * An agent's name (spawn, rename): never as him; the lead agent's name only for the agent that already carries it.
+ * -> why, or null. current: the agent's name now (a rename), if any.
+ */
+export function agentNameRefusal(name, { current = null } = {}) {
+  const sk = nameSkeleton(name);
+  const owner = ownerLike(sk);
+  if (owner) return `an agent may not be named "${name}": ${owner}`;
+  if (sk.includes(LEAD) && !(current && nameSkeleton(current).includes(LEAD))) return `an agent may not be named "${name}": that name is Anorak's`;
+  return null;
+}
 
 export function newSecret() {
   return crypto.randomBytes(24).toString('hex');
@@ -38,7 +88,7 @@ export function readSenders(dir = SENDERS_DIR) {
   const out = [];
   for (const f of files) {
     const name = f.slice(0, -'.secret'.length);
-    if (!NAME.test(name)) continue;
+    if (!senderNameAllowed(name)) continue; // refused at delivery too (a file put there by hand)
     try { const secret = fs.readFileSync(path.join(dir, f), 'utf8').trim(); if (secret.length >= 32) out.push({ name, secret }); } catch { /* unreadable: skip */ }
   }
   return out;
@@ -46,7 +96,8 @@ export function readSenders(dir = SENDERS_DIR) {
 
 /** A named sender's secret, made once (never overwritten): the path it is in. */
 export function issueSender(name, dir = SENDERS_DIR) {
-  if (!NAME.test(name)) throw new Error(`a sender's name is a letter, then letters, digits, space, dot, _ or - (40 at most): "${name}"`);
+  const refused = senderNameRefusal(name);
+  if (refused) throw new Error(refused);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${name}.secret`);
   try { fs.writeFileSync(file, newSecret(), { flag: 'wx' }); } catch (e) { if (e.code !== 'EEXIST') throw e; }
@@ -85,6 +136,41 @@ export function originWords(o) {
   if (o.kind === 'sender') return o.name;
   if (o.kind === 'schedule') return 'your schedule';
   return `an unverified sender${o.claims ? ` (it says "${o.claims}")` : ''}`;
+}
+
+/**
+ * Who a turn is from, as a field the page can trust (Anorak 3 Dec 11:28: the owner's thread shows HIS conversation;
+ * what agents say to each other is village talk and folds; Summoner's shape): { kind: 'owner' | 'agent' | 'sender' |
+ * 'schedule' | 'resume' | 'unverified', name?, via? }. Read from the engine's own stamp words, so live messages and
+ * history (yesterday's transcripts) give the same answer. A Mindcraft answer is the owner's own (Mindcraft is the named
+ * sender that carries it).
+ */
+export function fromWords(words) {
+  const w = String(words ?? '').trim();
+  if (!w) return { kind: 'owner', via: 'page' };
+  if (w === 'the owner, on Telegram') return { kind: 'owner', via: 'telegram' };
+  if (w === 'the owner, by voice') return { kind: 'owner', via: 'voice' };
+  if (w === 'the owner, in the Oasis') return { kind: 'owner', via: 'page' };
+  if (w === 'your schedule') return { kind: 'schedule' };
+  if (w.startsWith('an unverified sender')) return { kind: 'unverified' };
+  const agent = /^(.+) \(an agent of this village\)$/.exec(w);
+  if (agent) return { kind: 'agent', name: agent[1] };
+  if (w === 'Mindcraft') return { kind: 'owner', via: 'mindcraft' };
+  return { kind: 'sender', name: w.slice(0, 60) };
+}
+
+/**
+ * The same, from the origin the engine resolved (Anorak 3 Dec 11:52): 'the owner' is decided by the CHANNEL the engine
+ * received it on (his page's socket, his voice, his Telegram chat, the engine itself, and Mindcraft's own secret for
+ * his answers there), never by a name anything supplies.
+ */
+export function originFrom(o) {
+  if (!o) return { kind: 'unverified' };
+  if (o.kind === 'owner') return { kind: 'owner', via: o.via === 'telegram' ? 'telegram' : o.via === 'voice' ? 'voice' : 'page' };
+  if (o.kind === 'sender') return o.name === 'Mindcraft' ? { kind: 'owner', via: 'mindcraft' } : { kind: 'sender', name: String(o.name).slice(0, 60) };
+  if (o.kind === 'agent') return { kind: 'agent', name: String(o.name).slice(0, 60) };
+  if (o.kind === 'schedule') return { kind: 'schedule' };
+  return { kind: 'unverified' };
 }
 
 /** The engine's line, first in what the agent reads. No "]" inside (the thread hides [Oasis …] lines). */

@@ -29,7 +29,7 @@ export interface AgentThingsHere {
 
 function agentKeyOf(agentId: string): string {
   const agent = useOasisStore.getState().agentEngine.agents[agentId]
-  return villageAgentKey({ id: agentId, sessionId: agent?.sessionId ?? null })
+  return villageAgentKey({ id: agentId, sessionId: agent?.sessionId ?? null, identity: agent?.identity ?? null })
 }
 
 /** What it built around its home in the world it lives in (null when it lives here, or that world can't be read). */

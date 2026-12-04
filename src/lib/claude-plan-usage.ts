@@ -44,6 +44,9 @@ export interface PlanUsage {
   subscription: boolean | null
   checkedAt: number
   error?: string
+  /** His other Claude accounts with a login of their own (the engine's accounts file), each asked the same way
+   *  (the owner, 2 Dec: "I'm only seeing the plan limits for my Gmail Claude Code"). */
+  others?: PlanUsage[]
 }
 
 // The separator is a middle dot, which a wrong code page turns into "Â·": one to three non-word characters.
@@ -113,13 +116,42 @@ export async function readPlanAccount(env: NodeJS.ProcessEnv = process.env): Pro
   }
 }
 
-function runUsageCommand(timeoutMs = 45_000): Promise<string> {
+/**
+ * The config folders of his other Claude accounts (the agent engine's data/claude-accounts.local.json: an account
+ * with a full login of its own has a configDir), the default one left out. Only the folders are read, never a token.
+ */
+export function parseAccountDirs(raw: string, defaultDir: string): string[] {
+  let data: unknown
+  try { data = JSON.parse(raw) } catch { return [] }
+  const list = Array.isArray(data) ? data : data && typeof data === 'object' ? ((data as { accounts?: unknown }).accounts ?? Object.values(data as object)) : []
+  const entries = Array.isArray(list) ? list : list && typeof list === 'object' ? Object.values(list as object) : []
+  const norm = (d: string) => path.resolve(d).toLowerCase()
+  const out: string[] = []
+  for (const e of entries) {
+    const dir = e && typeof e === 'object' ? (e as { configDir?: unknown }).configDir : null
+    if (typeof dir !== 'string' || !dir.trim()) continue
+    if (norm(dir) === norm(defaultDir) || out.some(d => norm(d) === norm(dir))) continue
+    out.push(dir.trim())
+  }
+  return out
+}
+
+async function otherAccountDirs(): Promise<string[]> {
+  const defaultDir = process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude')
+  try {
+    return parseAccountDirs(await fs.readFile(path.join(process.cwd(), 'data', 'claude-accounts.local.json'), 'utf8'), defaultDir)
+  } catch {
+    return []
+  }
+}
+
+function runUsageCommand(timeoutMs = 45_000, configDir?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const cli = resolveClaudeCli()
     const child = spawn(cli.command, [...cli.prefixArgs, '-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--max-turns', '1'], {
       cwd: os.tmpdir(),
       shell: cli.shell,
-      env: buildClaudeCliEnv(),
+      env: buildClaudeCliEnv(configDir ? ({ CLAUDE_CONFIG_DIR: configDir } as unknown as NodeJS.ProcessEnv) : undefined),
       windowsHide: true,
     })
     let out = ''
@@ -151,14 +183,20 @@ export function getPlanUsage(fresh = false): Promise<PlanUsage> {
   if (!fresh && cached && Date.now() - cached.checkedAt < CACHE_MS) return Promise.resolve(cached)
   if (pending) return pending
   pending = (async () => {
-    const account = await readPlanAccount()
-    try {
-      const text = await runUsageCommand()
-      const { windows, subscription } = parsePlanUsage(text)
-      cached = { ok: true, account, windows, subscription, checkedAt: Date.now(), ...(windows.length ? {} : { error: 'Claude Code /usage listed no limits' }) }
-    } catch (error) {
-      cached = { ok: false, account, windows: [], subscription: null, checkedAt: Date.now(), error: error instanceof Error ? error.message : String(error) }
+    // The default login and each other account with a login of its own, asked side by side.
+    const ask = async (configDir?: string): Promise<PlanUsage> => {
+      const account = await readPlanAccount(configDir ? { ...process.env, CLAUDE_CONFIG_DIR: configDir } : process.env)
+      try {
+        const text = await runUsageCommand(45_000, configDir)
+        const { windows, subscription } = parsePlanUsage(text)
+        return { ok: true, account, windows, subscription, checkedAt: Date.now(), ...(windows.length ? {} : { error: 'Claude Code /usage listed no limits' }) }
+      } catch (error) {
+        return { ok: false, account, windows: [], subscription: null, checkedAt: Date.now(), error: error instanceof Error ? error.message : String(error) }
+      }
     }
+    const dirs = await otherAccountDirs()
+    const [main, ...others] = await Promise.all([ask(), ...dirs.map(dir => ask(dir))])
+    cached = { ...main, ...(others.length ? { others } : {}) }
     return cached
   })().finally(() => { pending = null })
   return pending

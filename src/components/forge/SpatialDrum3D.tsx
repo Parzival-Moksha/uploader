@@ -16,9 +16,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import type { SpatialWebObject } from '@/lib/spatial-web'
 import { useOasisStore } from '@/store/oasisStore'
-import { drumAt, drumClip, drumOffset, drumSlot, drumStill, drumTurnTo, DRUM_SPACING, insideStationRing, optionFontSize, stationTurnHeard, type DrumMotion } from '@/lib/studio/drum'
+import { drumAt, drumClip, drumOffset, drumSlot, drumStill, drumTurnTo, DRUM_SPACING, optionFontSize, stationTurnHeard, type DrumMotion } from '@/lib/studio/drum'
+import { useStationFocused } from '@/lib/studio/use-station-focus'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
-import { STATION_ACCENTS, STATION_TURN_SOUND, optionMood, stationById, stationExplain, stationMode, stationStatus } from '@/lib/studio/studio-ids'
+import { STATION_ACCENTS, STATION_TURN_SOUND, optionMood, stationById, stationExplain, stationStatus } from '@/lib/studio/studio-ids'
 import { useAudioManager } from '@/lib/audio-manager'
 import { useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
 import { StudioPlate, plateLayout } from './StudioPlate'
@@ -34,20 +35,18 @@ const WINDOW_H = 0.3
  *  state reads from the arrival; its floor ring shows the state too. Sizes in world metres (the select's scale is
  *  divided out). */
 const PLATE_SCALE = 1.4
-const PLATE_CENTRE_Y = 1.5
-/** The station's floor ring, from the selector: centre (+2.0, -0.9) on its x / z, at world y 0.102, 2.08 to 2.16 m. */
-const RING = { x: 2.0, z: -0.9, y: 0.102, inner: 2.08, outer: 2.16 }
+export const PLATE_CENTRE_Y = 1.5
 const ROW_HALF = 0.11
 const CREAM = '#ffe8c2'
 const BRASS_TEXT = '#e8c88a'
 const PLAQUE_W = 0.8 // world 1.12 m at the plate's 1.4
 const PLAQUE_H = 0.214 // world 0.3 m
 const WALNUT_INK = '#2a1a0e'
-/** The turn's spell (Anorak 15:17: the placement burst read as glitch): small soft glows rising round the plate and the
- *  floor ring in the station's colour, gone in under half a second. */
+/** The turn's spell (Anorak 15:17: the placement burst read as glitch): small soft glows rising round the plate in the
+ *  station's colour, gone in under half a second. (The floor ring and its glows went with the floor discs: show worlds,
+ *  step 2, the owner 2 Dec 14:06: "the world could work without them".) */
 const SPARK_S = 0.45
 const PLATE_SPARKS = 22
-const RING_SPARKS = 30
 let glowTexture: THREE.Texture | null = null
 function softGlow(): THREE.Texture | null {
   if (glowTexture || typeof document === 'undefined') return glowTexture
@@ -93,7 +92,7 @@ function roundedOutline(w: number, h: number, r: number, line: number): THREE.Sh
   return shape
 }
 
-export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction, interactionHint, keyLabel }: {
+export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction, interactionHint: _nearestHint, keyLabel }: {
   object: SpatialWebObject
   accent: string
   canClickInteract: boolean
@@ -101,6 +100,9 @@ export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction
   interactionHint: boolean
   keyLabel: string
 }) {
+  // Lit and keyed while it is the station he stands at, facing it (station-focus.ts), not the nearest object.
+  const interactionHint = useStationFocused(object.id)
+  void _nearestHint
   const options = useMemo(() => object.options || [], [object.options])
   const n = options.length
   const index = Math.max(0, options.findIndex(option => option.value === object.value))
@@ -133,15 +135,13 @@ export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction
   const plaqueH = explain ? PLAQUE_H : 0
   const rowsHalf = faceHalf - (plaqueH ? (plaqueH + 0.02) / 2 : 0)
   const rowsY = plaqueH ? -(plaqueH + 0.02) / 2 : 0
-  const yaw = Array.isArray(object.rotation) ? object.rotation[1] || 0 : 0
   const keyHint = useRef<THREE.Group>(null)
   const sparks = useRef<THREE.Points>(null)
   const sparkMat = useRef<THREE.PointsMaterial>(null)
   const sparkBase = useMemo(() => {
-    // Where each glow starts (world metres from the selector): a ring round the plate's foot, and one on the floor ring.
+    // Where each glow starts (world metres from the selector): a ring round the plate's foot.
     const base: number[] = []
     for (let i = 0; i < PLATE_SPARKS; i++) { const a = (i / PLATE_SPARKS) * Math.PI * 2; base.push(Math.cos(a) * 0.95, PLATE_CENTRE_Y - (PLATE_H * PLATE_SCALE) / 2, Math.sin(a) * 0.25) }
-    for (let i = 0; i < RING_SPARKS; i++) { const a = (i / RING_SPARKS) * Math.PI * 2; base.push(RING.x + Math.cos(a) * 2.12, RING.y, RING.z + Math.sin(a) * 2.12) }
     return base
   }, [])
   const sparkPositions = useMemo(() => new Float32Array(sparkBase.length), [sparkBase])
@@ -153,10 +153,8 @@ export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction
   const windowMats = useRef<THREE.MeshStandardMaterial[]>([])
   const clock = useRef(0)
   const glow = useRef(0.8)
-  const ringMat = useRef<THREE.MeshStandardMaterial>(null)
   const ringFlash = useRef<number | null>(null)
   const firstPress = useRef(object.lastInteractionAt)
-  const mode = stationMode(object.value)
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
   const unscale = scale > 0 ? 1 / scale : 1
   // Two fixed lines filling the window (Architect: one line would need under 0.08 m in it), 'press F' below the window.
@@ -185,14 +183,9 @@ export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction
     glow.current += ((interactionHint ? 1.4 : 0.8) - glow.current) * Math.min(1, delta / 0.15)
     const windowGlow = status === 'soon' ? 0.6 : status === 'always' ? 1 : glow.current * (locked ? 0.5 : 1)
     for (const m of windowMats.current) if (m) m.emissiveIntensity = windowGlow
-    // The floor ring: on 1.2, off 0.12, auto a slow pulse 0.35 <-> 0.9 over 2.4 s; a press flashes 1.5 for 0.15 s.
-    if (ringMat.current) {
-      if (ringFlash.current === -1) ringFlash.current = c.elapsedTime
-      const flashing = ringFlash.current !== null && c.elapsedTime - ringFlash.current < 0.15
-      const pulse = 0.625 + 0.275 * Math.sin((c.elapsedTime * 2 * Math.PI) / 2.4)
-      ringMat.current.emissiveIntensity = status === 'soon' ? 0.3 : status === 'always' ? 1.2 : flashing ? 1.5 : mode === 'on' ? 1.2 : mode === 'off' ? 0.12 : pulse
-    }
-    // The spell: small soft glows rising, gone in SPARK_S (it starts with the ring's flash, on a press).
+    // A press starts the spell's clock.
+    if (ringFlash.current === -1) ringFlash.current = c.elapsedTime
+    // The spell: small soft glows rising, gone in SPARK_S (it starts on a press).
     if (sparks.current && sparkMat.current) {
       const since = ringFlash.current === null ? Infinity : c.elapsedTime - ringFlash.current
       const t = since / SPARK_S
@@ -200,9 +193,8 @@ export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction
       if (t < 1) {
         const rise = 1 - (1 - t) * (1 - t)
         for (let i = 0; i < sparkBase.length; i += 3) {
-          const onPlate = i < PLATE_SPARKS * 3
           sparkPositions[i] = sparkBase[i]
-          sparkPositions[i + 1] = sparkBase[i + 1] + (onPlate ? 1.7 : 0.55) * rise - object.position[1]
+          sparkPositions[i + 1] = sparkBase[i + 1] + 1.7 * rise - object.position[1]
           sparkPositions[i + 2] = sparkBase[i + 2]
         }
         const attr = sparks.current.geometry.getAttribute('position') as THREE.BufferAttribute | undefined
@@ -210,11 +202,8 @@ export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction
         sparkMat.current.opacity = 1 - t
       }
     }
-    // The key above the plate: shown while he stands inside the station's floor ring (there F is the station's).
-    if (keyHint.current) {
-      const pose = getPlayerAvatarPose()
-      keyHint.current.visible = Boolean(pose && insideStationRing(pose.position, object.position, yaw))
-    }
+    // The key above the plate: shown while this is the station he stands at, facing it (there F is the station's).
+    if (keyHint.current) keyHint.current.visible = interactionHint
     if (!turning.current) return
     const shown = drumAt(motion.current, c.elapsedTime)
     for (let i = 0; i < n; i++) {
@@ -247,11 +236,6 @@ export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction
   const windowW = PLATE_W - 0.2
   return (
     <group scale={[unscale, unscale, unscale]}>
-      {/* the station's floor ring, its state in light (Architect's rule: drawn over his ring's visible edge) */}
-      <mesh position={[RING.x, RING.y - object.position[1], RING.z]} rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[RING.inner, RING.outer, 96]} />
-        <meshStandardMaterial ref={ringMat} color={tintColor} emissive={tintColor} emissiveIntensity={0.6} toneMapped={false} />
-      </mesh>
       {/* the turn's spell: small soft glows in the station's colour */}
       <points ref={sparks} visible={false} frustumCulled={false}>
         <bufferGeometry>
@@ -260,7 +244,7 @@ export function SpatialDrum3D({ object, accent, canClickInteract, runInteraction
         <pointsMaterial ref={sparkMat} color={tintColor} size={0.09} sizeAttenuation map={softGlow() || undefined} transparent depthWrite={false} blending={THREE.AdditiveBlending} toneMapped={false} />
       </points>
       <group position={[0, PLATE_CENTRE_Y - object.position[1], 0]} scale={[PLATE_SCALE, PLATE_SCALE, PLATE_SCALE]}>
-      {/* the key that acts on this station, floating above the plate while he stands in its ring (the owner, 15:13) */}
+      {/* the key that acts on this station, floating above the plate while it is his (station-focus; the owner, 14:06) */}
       <group ref={keyHint} visible={false} position={[0, PLATE_H / 2 + 0.16, 0.05]}>
         <mesh>
           <circleGeometry args={[0.075, 32]} />

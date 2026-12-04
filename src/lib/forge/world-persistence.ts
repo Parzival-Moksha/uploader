@@ -19,6 +19,7 @@ import type { WorldWriteDecision } from './world-access'
 import type { SpatialWebObject } from '../spatial-web'
 import type { PaintStroke } from './paint-stroke'
 import type { Text3DObject } from './text-3d-object'
+import type { WorldSpawn } from '../world-spawn'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // WORLD STATE — the serializable snapshot of everything in a single Forge world
@@ -56,6 +57,8 @@ export interface WorldState {
   skyBackgroundId?: string
   /** The world's own ambience ('off' | 'wind' | 'birds' | 'drone', src/lib/ambience.ts); plays when Settings > Sound > Ambience is "The world's own". */
   ambience?: string
+  /** Where a newcomer lands when nothing else places him (lib/world-spawn.ts): { position, yaw }. None: (0, 0, 3) as before. */
+  spawn?: WorldSpawn
   /** User-generated ground presets (custom textures from Imagine) */
   customGroundPresets?: GroundPreset[]
   /** 3D agent windows placed in the world (Claude Code / Merlin / DevCraft panels) */

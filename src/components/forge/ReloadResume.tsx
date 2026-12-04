@@ -12,7 +12,7 @@ import { useThree } from '@react-three/fiber'
 import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager } from '../../lib/input-manager'
 import { getPlayerAvatarPose, getPlayerCameraOrbit, requestPlayerAvatarTeleport } from '../../lib/player-avatar-runtime'
-import { RESUME_KEY, captureResume, readResume, type ResumeState } from '../../lib/reload-resume'
+import { RESUME_DONE_FLAG, RESUME_KEY, RESUME_PLACED_FLAG, captureResume, readResume, type ResumeState } from '../../lib/reload-resume'
 import { currentVillageView, restoreVillageView } from '../village/village-actions'
 import { isVillageAgentHere } from '../village/village-worlds'
 
@@ -26,8 +26,8 @@ const GIVE_UP_MS = 120_000
 const LOOK_KEY_MS = 10 * 60_000
 
 /** Once per page: a hot update of this file remounts it, and must not put him back a second time. */
-const DONE_KEY = '__oasisReloadResumeDone'
-const pageFlags = globalThis as unknown as Record<string, boolean | undefined>
+const DONE_KEY = RESUME_DONE_FLAG
+const pageFlags = globalThis as unknown as Record<string, boolean | string | undefined>
 
 function readStored(): string | null {
   try { return window.sessionStorage.getItem(RESUME_KEY) } catch { return null }
@@ -117,6 +117,8 @@ export function ReloadResume() {
     }
 
     const restorePlace = (state: ResumeState) => {
+      // This world's own spawn must not move him again while he stays here (lib/world-spawn.ts spawnApplies).
+      if (state.player) pageFlags[RESUME_PLACED_FLAG] = state.worldId
       if (state.player) {
         const { position, yaw } = state.player
         requestPlayerAvatarTeleport({

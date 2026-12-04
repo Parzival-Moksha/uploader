@@ -23,7 +23,7 @@
 // (a raw argv array) for anything else; else OASIS_HERMES_BIN; else the Windows installer's venv; else `hermes`.
 // `hermesHome` sets HERMES_HOME here (a profile folder or a sandbox); `remote.home` does it on the other machine.
 import { randomUUID } from 'node:crypto';
-import { newSecret } from './origin.js';
+import { fromWords, newSecret, readOriginLine } from './origin.js';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -31,7 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onLines } from './claude.js';
 import { STATUS, clip, clipDeep } from './normalize.js';
-import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, voicePickNote } from './voice.js';
+import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, VOICE_VILLAGE_NOTE, isVoiceKey, voicePickNote } from './voice.js';
 import { outcomeForRoster, restoreOutcome, statusForOutcome } from './outcome.js';
 import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
@@ -41,6 +41,9 @@ import { registerAttachment } from './files.js';
 import { requiredToken } from './token.js';
 import { CODEX_ACP_MAIN, liveAdapter, seenModels, setupRuntime } from './runtimes.js';
 import { acpTool } from './acp-tools.js';
+import { handInNote, memoryDirFor } from './memory.js';
+import { oasisTodayFile } from './settings.js';
+import { modelFitsHarness } from './models.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const VOICE_SCRIPT = path.resolve(HERE, '..', 'scripts', 'voice.mjs').replace(/\\/g, '/');
@@ -155,6 +158,62 @@ export function resolveHermesHome(given, env = process.env) {
 }
 
 /**
+ * Models per harness, model and effort apart (the owner, 2 Dec 07:44: "the model and the reasoning effort separated,
+ * as for Claude"). What each tool itself lists in session/new (measured 2 Dec, no prompt): codex-acp 2.12.1 lists every
+ * model once per effort, 'gpt-6.2-sol[high]' (no separate effort option), so its effort is chosen through set_model;
+ * Grok Build 1.0.97 lists plain ids with _meta.reasoningEfforts per model (Grok 4.5 has no xhigh) and a configOptions
+ * select of category 'thought_level' (id 'reasoning_effort'). Both stay current by themselves: read anew at every
+ * session start from the tool itself, never from a list kept here.
+ */
+export function splitModelId(id) {
+  const m = /^(.+)\[([A-Za-z0-9_-]+)\]$/.exec(String(id || ''));
+  return m ? { base: m[1], effort: m[2] } : { base: String(id || ''), effort: null };
+}
+
+/** One row per model: { value, displayName, efforts, defaultEffort, ids } from the session's availableModels. */
+export function harnessModels(available) {
+  const rows = new Map();
+  for (const m of Array.isArray(available) ? available : []) {
+    if (!m?.modelId) continue;
+    const { base, effort } = splitModelId(m.modelId);
+    let row = rows.get(base);
+    if (!row) {
+      const name = String(m.name || base);
+      row = { value: base, displayName: (effort ? name.replace(/\s*\([^)]*\)\s*$/, '') : name) || base, efforts: [], defaultEffort: null, ids: [] };
+      rows.set(base, row);
+    }
+    row.ids.push(m.modelId);
+    if (effort && !row.efforts.includes(effort)) row.efforts.push(effort);
+    const listed = m._meta?.reasoningEfforts;
+    if (Array.isArray(listed) && listed.length) {
+      row.efforts = listed.map((e) => e?.value || e?.id).filter((e) => typeof e === 'string');
+      row.defaultEffort = listed.find((e) => e?.default)?.value || m._meta?.reasoningEffort || null;
+    }
+  }
+  return [...rows.values()];
+}
+
+/** The effort a model runs with: the one asked for when it offers it, else its own default, else medium, else its first. */
+export function effortFor(row, wanted) {
+  if (!row?.efforts?.length) return null;
+  if (wanted && row.efforts.includes(wanted)) return wanted;
+  return row.defaultEffort && row.efforts.includes(row.defaultEffort) ? row.defaultEffort : row.efforts.includes('medium') ? 'medium' : row.efforts[0];
+}
+
+/**
+ * The extra folders an ACP agent gets beside its cwd: its project's memory folder, made if missing, when the agent says
+ * it takes extra folders (initialize: agentCapabilities.sessionCapabilities.additionalDirectories). [] otherwise.
+ */
+export function extraFoldersFor(init, cwd, env = process.env) {
+  if (!init?.agentCapabilities?.sessionCapabilities?.additionalDirectories || !cwd) return [];
+  try {
+    const dir = memoryDirFor(cwd, env);
+    fs.mkdirSync(dir, { recursive: true });
+    return [dir];
+  } catch { return []; }
+}
+
+/**
  * ACP agents the engine runs (2026-11-24): Hermes, and other vendors' own command-line agents that speak the Agent
  * Client Protocol over stdio. Each runs on the person's own sign-in; the Oasis holds no key for them.
  * bin: an env var with the path (or a JSON argv, for tests); find: where its installer puts it; args: its ACP mode.
@@ -229,6 +288,8 @@ export class HermesAgent {
     this.name = spec.name;
     this.cwd = spec.cwd;
     this.sessionId = spec.sessionId || null;
+    /** The session its memory index and the Oasis-today page were handed in to (compose; once per session). */
+    this.handedIn = typeof spec.handedIn === 'string' ? spec.handedIn : null;
     // Who it is across threads (1 Dec, Anorak: a villager keeps its hours and card when it starts a new thread): the
     // session it was first known by. null = its session is its identity (every agent before newThread).
     this.identity = typeof spec.identity === 'string' && spec.identity ? spec.identity : null;
@@ -256,8 +317,13 @@ export class HermesAgent {
     this.speak = this.speakSet && typeof spec.speak === 'boolean' ? spec.speak : VOICE_DEFAULT.test(this.name || '');
     this.voiceChoice = isVoiceKey(spec.voiceChoice) ? spec.voiceChoice : null;
     this.voiceOffered = spec.voiceOffered === true;
-    this.effort = null;
+    // Its effort, apart from its model (Codex: the [effort] of its model id; Grok: its reasoning_effort option). Kept.
+    this.effort = typeof spec.effort === 'string' && /^[a-z0-9_-]{1,20}$/i.test(spec.effort) ? spec.effort : null;
     this.resolvedEffort = null;
+    // A model saved the old way, 'gpt-6.2-sol[high]' (Codex's combined id): kept as model and effort apart.
+    if (this.model) { const saved = splitModelId(this.model); if (saved.effort) { this.model = saved.base; this.effort = this.effort || saved.effort; } }
+    this.modelIds = null; // every id the tool listed, for the harness check (models.js)
+    this.effortOption = null; // the tool's own effort option id (Grok: 'reasoning_effort'), when it has one
     this.restartPending = false;
     this.hub = hub;
     this.proc = null;
@@ -308,7 +374,7 @@ export class HermesAgent {
     return {
       id: this.id, kind: this.kind, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId, identity: this.identity || this.sessionId,
       model: this.model, resolvedModel: this.resolvedModel, permissionMode: this.permissionMode,
-      effectivePermissionMode: this.effectivePermissionMode, effort: null, resolvedEffort: null,
+      effectivePermissionMode: this.effectivePermissionMode, effort: this.effort, resolvedEffort: this.resolvedEffort,
       eyes: this.eyes, chrome: false, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, alive: !!this.proc,
       pid: this.proc?.pid || null, pendingUser: this.pendingUser.size,
       permissions: [...this.permissions.values()].map((r) => this.describePermission(r)),
@@ -328,9 +394,10 @@ export class HermesAgent {
   rosterEntry() {
     return {
       id: this.id, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), model: this.model, permissionMode: this.permissionMode,
+      ...(this.effort ? { effort: this.effort } : {}),
       eyes: this.eyes, speak: this.speak,
       ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}),
-      ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}),
+      ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}),
       ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}),
       ...(this.proc?.pid ? { pid: this.proc.pid } : {}),
       ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}),
@@ -377,7 +444,7 @@ export class HermesAgent {
     }
     const [exe, ...args] = hermesCommand(this);
     this.secret = newSecret(); // origin.js: who writes, for the engine
-    const env = { ...process.env, PYTHONIOENCODING: 'utf-8', OASIS_AGENT_ID: this.id, OASIS_AGENT_SECRET: this.secret, ...(this.hub.url ? { OASIS_ENGINE_URL: this.hub.url } : {}) };
+    const env = { ...process.env, PYTHONIOENCODING: 'utf-8', OASIS_AGENT_ID: this.id, OASIS_AGENT_NAME: this.name, OASIS_AGENT_SECRET: this.secret, ...(this.hub.url ? { OASIS_ENGINE_URL: this.hub.url } : {}) };
     for (const key of Object.keys(env)) if (key === 'CLAUDECODE' || key.startsWith('CLAUDE_CODE_')) delete env[key];
     // A Hermes here only ever runs in a real Hermes home: one with a config.yaml (the profile folder given, else
     // HERMES_HOME, else the installer's home). A folder that is not one (2026-11-19: a working folder typed into
@@ -465,12 +532,17 @@ export class HermesAgent {
     // A remote Hermes works in the other machine's home folder (its shell says which), never in a path from here.
     const cwd = this.remote ? (this.remote.cwd || await Promise.race([this.remoteCwdReady, new Promise((r) => setTimeout(() => r(null), 10000))]) || '.') : this.cwd;
     this.acpCwd = cwd;
+    // Its project's memory folder (memory.js; Anorak, 2 Dec 06:46: every runtime reads and adds to the folder's memory),
+    // as the one extra folder it may write, for an agent that takes extra folders (codex-acp: they become its sandbox's
+    // writable roots, so 'me.mjs remember' never asks). Not for a remote Hermes (that folder is on this machine).
+    const extra = this.remote ? [] : extraFoldersFor(init, cwd);
+    const more = extra.length ? { additionalDirectories: extra } : {};
     let opened = null;
     if (this.mustLoad && this.sessionId && !this.canLoad) throw new Error(`${this.label} cannot continue a saved session here (it offers no session/load)`);
     if (this.sessionId && this.canLoad) {
       this.replaying = true;
       try {
-        opened = await this.signedIn(() => this.call('session/load', { sessionId: this.sessionId, cwd, mcpServers }, 120000));
+        opened = await this.signedIn(() => this.call('session/load', { sessionId: this.sessionId, cwd, mcpServers, ...more }, 120000));
         this.flushText({ history: true });
         this.emit('notice', { subtype: 'history', text: `resumed ${this.label} session ${this.sessionId.slice(0, 8)}` });
         if (this.mustLoad) { this.mustLoad = false; this.persist(); }
@@ -489,7 +561,7 @@ export class HermesAgent {
       }
     }
     if (!opened) {
-      opened = await this.signedIn(() => this.call('session/new', { cwd, mcpServers }, 120000));
+      opened = await this.signedIn(() => this.call('session/new', { cwd, mcpServers, ...more }, 120000));
       this.sessionId = opened?.sessionId || null;
       if (!this.sessionId) throw new Error('session/new returned no sessionId');
     }
@@ -499,9 +571,17 @@ export class HermesAgent {
     if (mode && mode !== this.effectivePermissionMode) {
       await this.call('session/set_mode', { sessionId: this.sessionId, modeId: mode }).then(() => { this.effectivePermissionMode = mode; }, (e) => this.hub.log(`[${this.name}] set_mode ${mode} failed: ${e.message}`));
     }
-    if (this.model && this.model !== this.resolvedModel) {
-      await this.call('session/set_model', { sessionId: this.sessionId, modelId: this.model }).then(() => { this.resolvedModel = this.model; }, (e) => this.hub.log(`[${this.name}] set_model ${this.model} failed: ${e.message}`));
+    // A saved model of another harness (a Grok model on a Codex villager) goes back to this harness's default, with a line.
+    if (this.model && this.modelIds?.length) {
+      const fits = modelFitsHarness(this.runtime, this.model, this.modelIds);
+      if (!fits.ok) {
+        this.emit('notice', { subtype: 'model', text: `${fits.why}: back to ${this.label}'s default (${this.resolvedModel || 'its own'})` });
+        this.hub.log(`[${this.name}] saved model ${this.model} is not ${this.label}'s: back to its default`);
+        this.model = null;
+      }
     }
+    // Its saved model and effort, applied apart (Codex: one set_model to base[effort]; Grok: set_model, then its effort option).
+    if (this.model || this.effort) await this.applyModelAndEffort(this.model || this.resolvedModel, this.effort).catch((e) => this.hub.log(`[${this.name}] model/effort not applied: ${e.message}`));
     this.isReady = true;
     this.reconnect.tries = 0;
     this.persist();
@@ -510,7 +590,7 @@ export class HermesAgent {
       tools: [], mcpServers: mcpServers.map((s) => ({ name: s.name, status: 'given' })), agents: [],
       claudeCodeVersion: null, runtime: this.runtime, hermesVersion: this.agentVersion, agentVersion: this.agentVersion,
     });
-    this.emit('meta', { models: this.models, subscription: null, claudeCodeVersion: null, permissionMode: this.effectivePermissionMode, resolvedEffort: null, runtime: this.runtime, hermesVersion: this.agentVersion, agentVersion: this.agentVersion, modes: this.availableModes || null });
+    this.emit('meta', { models: this.models, subscription: null, claudeCodeVersion: null, permissionMode: this.effectivePermissionMode, resolvedEffort: this.resolvedEffort, runtime: this.runtime, hermesVersion: this.agentVersion, agentVersion: this.agentVersion, modes: this.availableModes || null });
     this.recomputeStatus();
     this.pump();
   }
@@ -566,10 +646,21 @@ export class HermesAgent {
     if (Array.isArray(r?.modes?.availableModes)) this.availableModes = r.modes.availableModes.map((m) => m.id).filter(Boolean);
     const models = r?.models;
     if (models?.availableModels) {
-      this.models = models.availableModels.map((m) => ({ value: m.modelId, resolvedModel: m.modelId, displayName: m.name || m.modelId }));
-      this.resolvedModel = models.currentModelId || this.resolvedModel;
-      if (this.runtime !== 'hermes' && this.models.length) seenModels.set(this.runtime, { current: this.resolvedModel, list: this.models.map((m) => ({ id: m.value, name: m.displayName })) });
+      // One row per model with its efforts (harnessModels); the current one split into model and effort.
+      const rows = harnessModels(models.availableModels);
+      // The plain names first (they read well in a refusal line), then every id the tool takes.
+      this.modelIds = [...rows.map((row) => row.value), ...rows.flatMap((row) => row.ids)];
+      this.models = rows.map((row) => ({ value: row.value, resolvedModel: row.value, displayName: row.displayName, efforts: row.efforts, defaultEffort: row.defaultEffort }));
+      if (models.currentModelId) {
+        const now = splitModelId(models.currentModelId);
+        this.resolvedModel = now.base;
+        if (now.effort) this.resolvedEffort = now.effort;
+      }
+      if (this.runtime !== 'hermes' && this.models.length) seenModels.set(this.runtime, { current: this.resolvedModel, list: this.models.map((m) => ({ id: m.value, name: m.displayName, efforts: m.efforts, defaultEffort: m.defaultEffort })) });
     }
+    // The tool's own effort option (Grok: configOptions, category thought_level), and its current value.
+    const option = (Array.isArray(r?.configOptions) ? r.configOptions : []).find((o) => o?.category === 'thought_level' && o?.type === 'select');
+    if (option?.id) { this.effortOption = option.id; if (typeof option.currentValue === 'string') this.resolvedEffort = option.currentValue; }
     if (r?.modes?.currentModeId) this.effectivePermissionMode = r.modes.currentModeId;
   }
 
@@ -920,7 +1011,7 @@ export class HermesAgent {
   }
 
   // ------------------------------------------------------------------ messages
-  send(text, { priority, voice, images, source, scheduled } = {}) {
+  send(text, { priority, voice, images, source, scheduled, from: given } = {}) {
     const pictures = Array.isArray(images) ? images : [];
     if ((!text || !text.trim()) && !pictures.length) return Promise.reject(new Error('empty message'));
     const uuid = randomUUID();
@@ -981,10 +1072,12 @@ export class HermesAgent {
     this.sentSinceStart = true;
     const turnWasRunning = this.turnRunning;
     this.pendingUser.set(uuid, { text, sentAt: Date.now(), turnWasRunning, turnIndex: this.turnIndex });
-    this.queue.push({ uuid, text, images, picture, resume, scheduled });
+    this.queue.push({ uuid, text, images, picture, resume, scheduled, ...(given ? { from: given } : {}) });
     const shown = images.map((p) => ({ fileId: p.fileId, name: p.name, mediaType: p.mediaType }));
     const urgent = priority === 'now' && this.turnRunning;
-    this.emit('user.sent', { uuid, text, midTurn: turnWasRunning, priority: urgent ? 'now' : 'next', ...(picture?.data ? { eyes: true } : {}), ...(voice ? { voice } : {}), ...(shown.length ? { images: shown } : {}), ...(resume ? { auto: 'resume' } : {}), ...(scheduled ? { auto: 'schedule', scheduled: scheduled.label || 'scheduled' } : {}) });
+    const stamped = readOriginLine(text);
+    const from = resume ? { kind: 'resume' } : scheduled ? { kind: 'schedule', name: scheduled.label || 'scheduled' } : given || (stamped ? fromWords(stamped.words) : { kind: 'owner', via: 'page' });
+    this.emit('user.sent', { uuid, text, from, midTurn: turnWasRunning, priority: urgent ? 'now' : 'next', ...(picture?.data ? { eyes: true } : {}), ...(voice ? { voice } : {}), ...(shown.length ? { images: shown } : {}), ...(resume ? { auto: 'resume' } : {}), ...(scheduled ? { auto: 'schedule', scheduled: scheduled.label || 'scheduled' } : {}) });
     if (resume) {
       this.resumedAt = Date.now();
       this.emit('notice', { subtype: 'resumed', text: 'The engine restarted while this agent was working: it was told to carry on.' });
@@ -1013,10 +1106,22 @@ export class HermesAgent {
         blocks.push({ type: 'text', text: '[Oasis eyes: what your avatar sees from its desk in the village as the owner says this.]' });
       }
     }
+    // The first message of each session, whoever it is from: its memory index and the Oasis-today page, handed in once
+    // (memory.js handInNote; Anorak 3 Dec 11:45). Kept per session id, so a restart that loads the session repeats nothing.
+    if (!this.remote && this.sessionId && this.handedIn !== this.sessionId && !items.every((it) => isCommand(it.text))) {
+      let note = null;
+      try { note = handInNote({ memoryDir: memoryDirFor(this.cwd), todayFile: oasisTodayFile() }); } catch { note = null; }
+      if (note) blocks.push({ type: 'text', text: note });
+      this.handedIn = this.sessionId;
+      this.persist();
+    }
     const owner = items.some((it) => !it.resume && !/^\s*\/[a-z]/i.test(it.text || ''));
+    // Whose words these are (origin.js; Anorak 3 Dec 11:28): his own turn is read aloud to him; village talk is not,
+    // unless the agent marks its reply <for-owner/>.
+    const fromOwner = items.some((it) => !it.resume && !it.scheduled && !/^\s*\/[a-z]/i.test(it.text || '') && (it.from ? it.from.kind === 'owner' : (() => { const st = readOriginLine(it.text || ''); return !st || fromWords(st.words).kind === 'owner'; })()));
     if (owner) {
-      const voiceNote = this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
-      this.speakWentOff = false;
+      const voiceNote = !fromOwner ? (this.speak ? VOICE_VILLAGE_NOTE : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
+      if (fromOwner) this.speakWentOff = false;
       if (voiceNote) blocks.push({ type: 'text', text: voiceNote });
       if (this.hub.character) {
         let you = null;
@@ -1140,16 +1245,59 @@ export class HermesAgent {
     return { ok: true, data: { still_queued: this.queue.map((it) => it.uuid) } };
   }
 
+  /** The row of a model (its base id) in the tool's own list, or null. */
+  modelRow(model) {
+    const { base } = splitModelId(model);
+    return (this.models || []).find((m) => m.value === base) || null;
+  }
+
+  /**
+   * A model and an effort onto the running session, apart: Codex lists each effort as base[effort], so one set_model;
+   * Grok takes its model, then its effort option. Only what changed is sent.
+   */
+  async applyModelAndEffort(model, effort) {
+    if (!this.sessionId || !model) return;
+    const { base, effort: inId } = splitModelId(model);
+    const row = this.modelRow(base);
+    const want = effortFor(row, effort || inId || this.resolvedEffort);
+    if (row?.efforts?.length && !this.effortOption) {
+      const id = want ? `${base}[${want}]` : base;
+      if (base !== this.resolvedModel || want !== this.resolvedEffort) {
+        await this.call('session/set_model', { sessionId: this.sessionId, modelId: id });
+        this.resolvedModel = base; this.resolvedEffort = want;
+      }
+      return;
+    }
+    if (base !== this.resolvedModel) { await this.call('session/set_model', { sessionId: this.sessionId, modelId: base }); this.resolvedModel = base; }
+    if (this.effortOption && want && want !== this.resolvedEffort) {
+      // Grok answers with its options as they now are: the effort it reports is the one it confirmed.
+      const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.effortOption, value: want });
+      const now = (Array.isArray(res?.configOptions) ? res.configOptions : []).find((o) => o?.id === this.effortOption)?.currentValue;
+      this.resolvedEffort = typeof now === 'string' ? now : want;
+    }
+  }
+
+  /** The models this agent's own harness lists (a running session's, else the last one seen for its runtime). */
+  knownModelIds() {
+    if (this.modelIds?.length) return this.modelIds;
+    const seen = this.runtime !== 'hermes' ? seenModels.get(this.runtime) : null;
+    return seen?.list ? [...seen.list.map((m) => m.id), ...seen.list.flatMap((m) => (m.efforts || []).map((e) => `${m.id}[${e}]`))] : [];
+  }
+
   async setModel(model) {
-    if (!this.proc || !this.isReady) { this.model = model; this.persist(); this.emit('model', { model, applied: 'on next start' }); return { ok: true, data: { model } }; }
+    // Only its own harness's models (the owner, 2 Dec 07:44: "Grok agents only use the models available through Grok").
+    const fits = modelFitsHarness(this.runtime, model, this.knownModelIds());
+    if (!fits.ok) return { ok: false, error: fits.why };
+    const { base, effort } = splitModelId(model);
+    if (effort) this.effort = effort;
+    if (!this.proc || !this.isReady) { this.model = base; this.persist(); this.emit('model', { model: base, applied: 'on next start' }); return { ok: true, data: { model: base } }; }
     try {
-      await this.call('session/set_model', { sessionId: this.sessionId, modelId: model });
+      await this.applyModelAndEffort(base, this.effort);
     } catch (e) { return { ok: false, error: e.message }; }
-    this.model = model;
-    this.resolvedModel = model;
+    this.model = base;
     this.persist();
-    this.emit('model', { model, resolved: model });
-    return { ok: true, data: { model } };
+    this.emit('model', { model: base, resolved: this.resolvedModel, resolvedEffort: this.resolvedEffort });
+    return { ok: true, data: { model: base, effort: this.resolvedEffort } };
   }
 
   async setPermissionMode(mode) {
@@ -1166,7 +1314,21 @@ export class HermesAgent {
     return { ok: true };
   }
 
-  async setEffort() { return { ok: false, error: `a ${this.label} agent has no effort setting here` }; }
+  /** Its effort, apart from its model: only one its current model offers; the next turn runs with it. */
+  async setEffort(effort) {
+    const level = effort && effort !== 'default' ? String(effort) : null;
+    const row = this.modelRow(this.model || this.resolvedModel);
+    if (this.models && !row?.efforts?.length) return { ok: false, error: `${this.label}'s ${this.resolvedModel || 'model'} has no effort setting` };
+    if (level && row && !row.efforts.includes(level)) return { ok: false, error: `${row.displayName} takes ${row.efforts.join(', ')} (not "${level}")` };
+    this.effort = level;
+    if (!this.proc || !this.isReady) { this.persist(); this.emit('effort', { effort: level, applied: 'on next start' }); return { ok: true, data: { effort: level } }; }
+    try {
+      await this.applyModelAndEffort(this.model || this.resolvedModel, level || effortFor(row, null));
+    } catch (e) { return { ok: false, error: e.message }; }
+    this.persist();
+    this.emit('effort', { effort: level, resolvedEffort: this.resolvedEffort });
+    return { ok: true, data: { effort: level, resolvedEffort: this.resolvedEffort } };
+  }
   setChrome() { return { ok: false, error: 'Claude in Chrome is for Claude Code agents' }; }
 
   setVoiceChoice(voice) {

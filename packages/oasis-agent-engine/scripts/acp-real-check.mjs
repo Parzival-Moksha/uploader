@@ -1,7 +1,7 @@
 // A real ACP agent (src/hermes.js ACP_RUNTIMES: codex, grok, gemini, hermes) as a villager, from its own engine on port
 // 4545 (OASIS_PORT) with a throwaway roster; never the real engine on 4530. It runs on the person's own login.
 //
-//   node packages/oasis-agent-engine/scripts/acp-real-check.mjs <runtime> "<message>" ["<message>" ...] [--answer allow|deny] [--mode <its mode id>] [--cwd <folder>]
+//   [OASIS_CHECK_AS_OWNER=1] node packages/oasis-agent-engine/scripts/acp-real-check.mjs <runtime> "<message>" ["<message>" ...] [--answer allow|deny] [--mode <its mode id>] [--cwd <folder>]
 //
 // Every permission card is answered "deny" unless --answer allow (so no paid or world-changing tool runs by accident).
 // World tools go to the Oasis page at OASIS_WEB_URL (default 127.0.0.1:4516). Prints, per turn: the tools it called,
@@ -36,7 +36,10 @@ const engine = spawn(process.execPath, [path.join(PKG, 'src', 'index.js')], {
 });
 for (const s of [engine.stdout, engine.stderr]) s.on('data', (d) => logs.push(String(d)));
 for (let i = 0; i < 100 && !(await fetch(`http://127.0.0.1:${PORT}/health`).then((r) => r.ok, () => false)); i++) await sleep(100);
-const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+// OASIS_CHECK_AS_OWNER=1: the messages come from the Oasis page, as the owner's do in the village (else the engine labels
+// them 'an unverified sender', and a careful agent may rightly refuse). Only this throwaway engine, never 4530.
+const asOwner = process.env.OASIS_CHECK_AS_OWNER === '1' ? { headers: { origin: `http://127.0.0.1:${Number(process.env.OASIS_WEB_PORT) || 4516}` } } : undefined;
+const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, asOwner);
 const events = []; const replies = new Map(); let n = 0;
 await new Promise((res, rej) => { ws.on('error', rej); ws.on('message', (raw) => { const m = JSON.parse(String(raw)); if (m.type === 'hello') res(); if (m.type === 'reply') replies.get(m.id)?.(m); if (m.type === 'event') events.push(m.event); }); });
 const cmd = async (name, a = {}) => { const r = await new Promise((res) => { const id = ++n; replies.set(id, res); ws.send(JSON.stringify({ id, cmd: name, ...a })); }); return r.ok ? r.data : Promise.reject(new Error(r.error)); };
@@ -45,7 +48,8 @@ try {
   const desk = path.join(tmp, 'desk'); fs.mkdirSync(desk);
   const snap = await cmd('spawnAgent', { name: `${runtime} (check)`, cwd: cwdArg || desk, runtime, ...(mode ? { permissionMode: mode } : {}) });
   const t0 = Date.now();
-  for (;;) { const e = events.find((x) => x.agentId === snap.id && (x.kind === 'init' || (x.kind === 'status' && x.status === 'error'))); if (e) { if (e.kind !== 'init') throw new Error(e.reason); console.log(`session ${e.sessionId} · ${e.runtime} ${e.agentVersion || ''} · model ${e.model} · world tools ${e.mcpServers.map((s) => s.name).join(',') || 'none'} · ${((Date.now() - t0) / 1000).toFixed(1)} s`); break; } if (Date.now() - t0 > 90000) throw new Error('no session in 90 s'); await sleep(100); }
+  // A Claude Code villager (runtime 'claude', for a side-by-side check) opens its session with its first message: no wait.
+  for (; runtime !== 'claude';) { const e = events.find((x) => x.agentId === snap.id && (x.kind === 'init' || (x.kind === 'status' && x.status === 'error'))); if (e) { if (e.kind !== 'init') throw new Error(e.reason); console.log(`session ${e.sessionId} · ${e.runtime} ${e.agentVersion || ''} · model ${e.model} · world tools ${e.mcpServers.map((s) => s.name).join(',') || 'none'} · ${((Date.now() - t0) / 1000).toFixed(1)} s`); break; } if (Date.now() - t0 > 90000) throw new Error('no session in 90 s'); await sleep(100); }
   for (const text of messages) {
     const from = events.length;
     const t1 = Date.now();

@@ -6,6 +6,8 @@
 // Switch: ?first-minute=1 in the address (kept for the tab), or NEXT_PUBLIC_OASIS_FIRST_MINUTE=1. Off otherwise.
 // Pure state here (no React, no three): the layer draws, the overlay talks, the bolts ask for targets.
 
+import { threeSpellsEnabled } from './three-spells'
+
 export const FIRST_MINUTE_CASTS = 3
 /** The dummy stands this far ahead of where the newcomer lands. */
 export const DUMMY_DISTANCE_M = 5.5
@@ -41,6 +43,8 @@ export function getFirstMinuteState(): FirstMinuteState { return state }
 
 /** The switch: off unless the address says ?first-minute=1 (then kept for the tab) or the build turns it on. */
 export function firstMinuteEnabled(search: string | null = typeof window !== 'undefined' ? window.location.search : null): boolean {
+  // Three spells to choose from replaces this prototype (the owner, 1 Dec): with it on, this stays off.
+  if (threeSpellsEnabled(search)) return false
   if (process.env.NEXT_PUBLIC_OASIS_FIRST_MINUTE === '1') return true
   const session = (() => { try { return typeof window !== 'undefined' ? window.sessionStorage : null } catch { return null } })()
   const param = search ? new URLSearchParams(search).get('first-minute') : null

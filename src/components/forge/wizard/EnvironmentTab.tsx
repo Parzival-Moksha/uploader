@@ -6,6 +6,7 @@
 // Built only from Hipster's UI kit (src/components/ui-kit): the menu style switch in Settings restyles all of it.
 
 import { useEffect, useState, type ReactNode } from 'react'
+import { parseGroundPresetId } from '@/lib/forge/painted-ground'
 import { useOasisStore } from '@/store/oasisStore'
 import { SKY_BACKGROUNDS } from '@/lib/sky-backgrounds'
 import { GROUND_PRESETS, getTextureUrls, type GroundPreset } from '@/lib/forge/ground-textures'
@@ -201,7 +202,7 @@ function GroundSection() {
       <div className={TEXT}>Click a ground to cover the whole world with it, or the brush to paint it by hand.</div>
       <div className="grid grid-cols-3 gap-1.5">
         {presets.map(preset => {
-          const active = groundPresetId === preset.id
+          const active = parseGroundPresetId(groundPresetId).presetId === preset.id
           return (
             <div key={preset.id} className="relative">
               <KitPickTile picture={groundPicture(preset)} label={preset.name} selected={active} accent="#34d399" title={preset.description || preset.name} onClick={() => setGroundPreset(preset.id)} className="w-full" />

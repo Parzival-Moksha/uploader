@@ -8,7 +8,9 @@
 // desktop, under the old quest button's place; top centre and slim on a phone. The chain is Battlemage's
 // (lib/first-quests/state.ts); this only draws it. The words: lib/first-quests/copy.ts.
 
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { SettingsContext } from '@/components/scene-lib'
+import { isFreeMouseMode } from '@/lib/camera-modes'
 import { GameKeycap } from '@/components/forge/GameKeycap'
 import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
 import { OPEN_CONFIG_EVENT } from '@/components/game-menu/GameMenu'
@@ -58,7 +60,7 @@ function Hint({ parts, codes, touch }: { parts: HintPart[]; codes: Record<string
         if (typeof part === 'string') return <span key={i}>{part}</span>
         if ('code' in part) return <code key={i} className="pointer-events-auto select-text break-all rounded bg-white/10 px-1 py-[1px] font-mono text-[10.5px] text-amber-100">{part.code}</code>
         if ('control' in part) return <span key={i} className="mx-[1px] inline-block align-middle"><GameKeycap accent={GOLD}>{keyShort(codes[part.control] ?? '')}</GameKeycap></span>
-        return <span key={i} className="mx-[1px] inline-block align-middle"><GameKeycap accent={CYAN}>{touch ? 'tap' : part.mouse === 'drag' ? 'drag' : 'click'}</GameKeycap></span>
+        return <span key={i} className="mx-[1px] inline-block align-middle"><GameKeycap accent={CYAN}>{touch ? 'tap' : part.mouse === 'drag' ? 'drag' : part.mouse === 'right' ? 'right button' : 'click'}</GameKeycap></span>
       })}
     </span>
   )
@@ -70,6 +72,8 @@ export function QuestTracker() {
   // Quest 6 words what is on screen: the Agents list open (an empty village opens it by itself) or closed.
   const agentsList = useSyncExternalStore(subscribeAgentsListState, getAgentsListState, getAgentsListState)
   const touch = useIsMobileOasis()
+  // The free-mouse view (the default soon): the walking and casting quests say to hold the right button and point.
+  const freeMouse = isFreeMouseMode(useContext(SettingsContext).settings.controlMode)
   // The quest just finished: shown with its tick for a moment before the next.
   const [justDone, setJustDone] = useState<QuestId | null>(null)
   const lastCurrent = useRef<QuestId | null>(state.current)
@@ -152,7 +156,7 @@ export function QuestTracker() {
   }
 
   if (!state.active || !shown) return null
-  const copy = questCopy(shown, state.runtime, touch, install, agentsList, state.elsewhere ? (state.home?.name || 'the world you started in') : null)
+  const copy = questCopy(shown, state.runtime, touch, install, agentsList, state.elsewhere ? (state.home?.name || 'the world you started in') : null, freeMouse)
   const index = QUEST_ORDER.indexOf(shown)
   const done = justDone !== null
 

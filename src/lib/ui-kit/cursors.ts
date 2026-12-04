@@ -1,3 +1,4 @@
+import { afterWorldWalkable } from './image-pool'
 // The Oasis's own mouse cursors (the owner, 2026-11-25: "I'm seeing a vanilla mouse… three to five designs, and make
 // them selectable with one of them selected by default… the one for typing… all those could get a custom mouse
 // pointer"). Owned by Hipster.
@@ -97,5 +98,7 @@ export function applyCursorSet(set: CursorSetId): void {
   el.textContent = buildCursorCss(set)
   if (set === 'system' || typeof Image === 'undefined') return
   const sharp = (typeof window !== 'undefined' ? window.devicePixelRatio : 1) > 1
-  for (const kind of Object.keys(CURSOR_KINDS) as CursorKind[]) new Image().src = cursorUrl(set, kind, sharp)
+  // Fetched once the world is walkable (Perf, 4 Dec: they were among 46 pictures ahead of a stranger's world); a cursor
+  // shown before that loads when shown.
+  afterWorldWalkable(() => { for (const kind of Object.keys(CURSOR_KINDS) as CursorKind[]) new Image().src = cursorUrl(set, kind, sharp) })
 }

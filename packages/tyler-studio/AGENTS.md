@@ -52,6 +52,10 @@ Do exactly this:
    - **the short**, if the JSON has `short`: id `studio-result-short`, url `/api/studio/file/results/<job>-short.mp4`, kind video,
      paused, name "Short: <title>", offset (0.34, -2.33, 7.6), then scale 2.35 (it stands left of the screen as you face it).
      No short this time: `remove_object` `studio-result-short`, so the last job's short doesn't stand beside this video.
+     **More shorts**, if the JSON has `more_shorts` (the Shorts station on a count or a range): the N-th file in that list gets id
+     `studio-result-short-N` (N = 2 to 6), url `/api/studio/file/results/<job>-short-N.mp4`, kind video, paused, name "Short N: <title>",
+     offset (0.34, -2.33, 9.6 / 11.6 / 13.6 / 15.6 / 17.6) for N = 2 / 3 / 4 / 5 / 6, then scale 2.35. At most 6 shorts stand in the
+     world; name any past that in your reply. Every `studio-result-short-N` this job did not make: `remove_object` it.
    - **the title and chapters**: step 4b's panel `studio-result-text`, right of the screen.
    - **the thumbnail**: step 4c, in its frame right of the panel.
 4. Say one line: it's playing, and what you did (e.g. "cut 12 pauses, bold captions, music on"). If the JSON says the music is off for

@@ -20,6 +20,10 @@ import { SettingsContext } from '@/components/scene-lib'
 import { SpatialDial3D } from './SpatialDial3D'
 import { SpatialStation3D } from './SpatialStation3D'
 import { SpatialDrum3D } from './SpatialDrum3D'
+import { ShowSwitch3D, StationPanelPair } from './StationPanel3D'
+import { SHOW_SWITCH_ID } from '@/lib/studio/shows'
+import { panelKindFor } from '@/lib/studio/station-panel'
+import { stationById } from '@/lib/studio/studio-ids'
 import { SpatialStudioButton3D, isStudioButton } from './SpatialStudioButton3D'
 import { SpatialStudioOutput3D, isStudioOutput } from './SpatialStudioOutput3D'
 import { controlCode, keyShort } from '@/lib/controls/keybindings'
@@ -775,6 +779,15 @@ export function SpatialWebObject3D({
   // The Studio's output panels (its big screen, Tyler's Upload text) in Architect's plate system.
   if (isStudioOutput(object)) {
     return <SpatialStudioOutput3D object={object} accent={accent} />
+  }
+  // Show worlds, step 2: Shorts, Captions and Sound effects are a panel drawn as a page element at the station (a click
+  // or a tap hits it; E frees the mouse for it), in Architect's look; the others keep their drum until step 4.
+  if (object.type === 'select' && object.id === SHOW_SWITCH_ID) {
+    return <ShowSwitch3D object={object} />
+  }
+  const panelKind = object.type === 'select' ? panelKindFor(stationById(object.id)?.key) : null
+  if (panelKind) {
+    return <StationPanelPair object={object} kind={panelKind} canClickInteract={canRunDirectMeshInteraction} />
   }
   if (object.type === 'select' && visualStyle === 'station') {
     // The owner, 1 Dec 12:42: the station's selector is a drum (Debugger); Wizard's console stays for any other use.

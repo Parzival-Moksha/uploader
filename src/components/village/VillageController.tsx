@@ -6,6 +6,7 @@ import { useEffect } from 'react'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { useInputManager } from '../../lib/input-manager'
 import { useOasisStore } from '../../store/oasisStore'
+import { adoptSessionChoices, getVillageIdentityVersion, isVillageIdentityReady, subscribeVillageIdentity } from '../../lib/village/village-identity-client'
 import { effectiveStatus, selectAttentionQueue } from '../../store/slices/agentEngineSlice'
 import { playVillageChime, unlockVillageAudio } from './village-sound'
 import { loadSeen, markSeen, planUnseenRestore, saveSeen } from '../../lib/village/village-seen'
@@ -45,13 +46,32 @@ export function VillageController() {
     return () => client.stop()
   }, [])
 
+  // An agent on a later session: choices stored only under that session move into its identity entry, once (Merge
+  // Goat on 09120856: otherwise a voice picked then is never read, and a new one is dealt under the identity).
+  useEffect(() => {
+    let last = ''
+    const run = () => {
+      if (!isVillageIdentityReady()) return
+      const engine = useOasisStore.getState().agentEngine
+      const later = engine.order.map(id => engine.agents[id]).filter(agent => agent && agent.identity && agent.sessionId && agent.identity !== agent.sessionId)
+      const key = `${later.map(agent => `${agent.identity}>${agent.sessionId}`).join('|')}#${getVillageIdentityVersion()}`
+      if (key === last) return
+      last = key
+      if (later.length) adoptSessionChoices(later.map(agent => ({ id: agent.id, sessionId: agent.sessionId, identity: agent.identity })))
+    }
+    run()
+    const offStore = useOasisStore.subscribe(run)
+    const offIdentity = subscribeVillageIdentity(run)
+    return () => { offStore(); offIdentity() }
+  }, [])
+
   // "Finished while you weren't looking" survives a reload or an engine restart (village-seen.ts): after
   // each hello, agents whose last turn ended after your last look are unseen again; opening one marks it seen.
   useEffect(() => useOasisStore.subscribe((state, prev) => {
     const engine = state.agentEngine
     const before = prev.agentEngine
     if (engine === before) return
-    const keyOf = (id: string) => engine.agents[id]?.sessionId || id
+    const keyOf = (id: string) => engine.agents[id]?.identity || engine.agents[id]?.sessionId || id
     if (engine.connection.status === 'open' && before.connection.status !== 'open') {
       const agents = engine.order.map(id => engine.agents[id]).filter(Boolean).filter(agent => agent.owned)
         .map(agent => ({ id: agent.id, key: agent.identity || agent.sessionId || agent.id, status: agent.status, lastOutcomeAt: agent.lastOutcomeAt }))

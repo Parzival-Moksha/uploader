@@ -12,6 +12,8 @@ interface Entry {
   data: unknown
   at: number
   status: number
+  /** When the last read ended, whatever it got (0: never read). */
+  triedAt: number
   inFlight: Promise<void> | null
   listeners: Set<() => void>
 }
@@ -51,7 +53,7 @@ function forgetStored(url: string): void {
 function entry(url: string): Entry {
   let found = entries.get(url)
   if (!found) {
-    found = { data: undefined, at: 0, status: 0, inFlight: null, listeners: new Set() }
+    found = { data: undefined, at: 0, status: 0, triedAt: 0, inFlight: null, listeners: new Set() }
     entries.set(url, found)
   }
   return found
@@ -117,6 +119,7 @@ export function loadCachedJson(url: string): Promise<void> {
         if (persisted.has(url)) forgetStored(url)
       }
     } catch { /* keep the last answer */ } finally {
+      item.triedAt = Date.now()
       item.inFlight = null
       item.listeners.forEach(listener => listener())
     }
@@ -124,8 +127,20 @@ export function loadCachedJson(url: string): Promise<void> {
   return item.inFlight
 }
 
-/** Read it again only if the kept answer is older than maxAgeMs (or there is none). */
+/** A read that failed or was refused is asked again by refreshCachedJson no sooner than this (or its max age). */
+export const CACHED_JSON_RETRY_MS = 5_000
+
+/**
+ * Read it again only if the kept answer is older than maxAgeMs (or there is none), and never sooner than
+ * min(maxAgeMs, 5 s) after the last read ended, whatever it got. Without that floor a refused read (a 403: kept as
+ * nothing) counted as never read, and a caller that asks on every answer (a listener that reads, which the answer
+ * wakes again) looped as fast as the server answered: Debugger, 3 Dec, the demo on an iPhone (Innkeeper's item 1,
+ * taps that opened nothing): /api/academy/needs, 403 on the hosted page, asked about 370 times a second.
+ * loadCachedJson and invalidateCachedJson still read at once.
+ */
 export function refreshCachedJson(url: string, maxAgeMs: number): Promise<void> {
+  const item = entries.get(url)
+  if (item?.triedAt && Date.now() - item.triedAt < Math.min(maxAgeMs, CACHED_JSON_RETRY_MS)) return Promise.resolve()
   return cachedAge(url) > maxAgeMs ? loadCachedJson(url) : Promise.resolve()
 }
 

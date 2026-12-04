@@ -38,6 +38,28 @@ export function mergeModelLists(lists: Array<ModelOption[] | null | undefined>):
   return [...byValue.values()]
 }
 
+/** The harness an agent runs in: its runtime, 'claude' when it has none. */
+export function harnessOf(runtime: string | null | undefined): string {
+  return runtime && runtime !== 'claude' ? runtime : 'claude'
+}
+
+type ModelHolder = { runtime?: string | null; models?: ModelOption[] | null }
+
+/**
+ * One agent's model menu (the owner, 2 Dec 07:44: "agents should be at least defined by their harnesses... Grok agents
+ * only use the models available through Grok"): never another harness's models. Claude: its own list merged with the
+ * other Claude agents' (a newer one brings a new model), the aliases when none has started. Codex, Grok: its own tool's
+ * list, else another agent of the same runtime's; nothing before one has started. Hermes: its own (each profile has
+ * its own models). Pure: tested.
+ */
+export function harnessModelOptions(agent: ModelHolder, agents: ModelHolder[]): ModelOption[] {
+  const harness = harnessOf(agent.runtime)
+  const same = agents.filter(other => harnessOf(other.runtime) === harness).map(other => other.models)
+  if (harness === 'claude') return mergeModelLists([agent.models, ...same])
+  const own = agent.models?.length ? agent.models : harness === 'hermes' ? [] : (same.find(list => list?.length) || [])
+  return own.map(model => ({ value: model.value, ...(model.displayName ? { displayName: model.displayName } : {}) }))
+}
+
 /** A typed model id, trimmed; null when it can't be one (empty, spaces inside, absurdly long). */
 export function cleanModelId(input: string | null | undefined): string | null {
   const id = (input || '').trim()

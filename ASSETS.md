@@ -62,6 +62,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/audio/kenney` | 474 | Kenney (kenney.nl) | CC0 1.0 |
 | `public/audio/moksha-2-drew.mp3` | 1 | the Oasis: the line "Moksha, please help us find each other." (voice Drew) | The owner's own (made on his paid ElevenLabs plan; his ruling, 24 Nov), shipped with the Oasis |
 | `public/audio/spells-cc0/` | 1 | the Oasis: the list of shipped sounds (manifest.json); each sound has its own row | MIT with the code |
+| `public/crafted-thumbs/` | 6 | the Oasis | Made for the Oasis (pictures it took of the owner's own crafted scenes, named by the worlds that ship them); MIT with the code |
 | `public/favicon.svg` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/fonts/emoji/` | 13 | Google, Noto Emoji | SIL Open Font License 1.1 (OFL.txt beside the files) |
 | `public/fonts/gentilis_` | 1 | SIL International, Gentilis (as a three.js typeface file) | SIL Open Font License 1.1 |
@@ -87,7 +88,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/models/cyberpunk/` | 74 | Quaternius, Cyberpunk Game Kit | CC0 1.0 |
 | `public/models/fantasy-props/` | 201 | Quaternius, Fantasy RPG Pack | CC0 1.0 |
 | `public/models/highlands-fantasy/` | 17 | Visions Mind (V. E. Guerreiro), "Highlands Fantasy" 3D buildings pack, visionsmind.itch.io/highlands-fantasy-pack-3d | CC0 1.0 |
-| `public/models/kenney-` | 160 | Kenney (kenney.nl) | CC0 1.0 |
+| `public/models/kenney-` | 410 | Kenney (kenney.nl) | CC0 1.0 |
 | `public/models/quaternius-animations` | 5 | Quaternius, Universal Animation Library | CC0 1.0 |
 | `public/models/quaternius-base-characters/` | 58 | Quaternius, Ultimate Modular Characters | CC0 1.0 |
 | `public/models/quaternius-medieval-village/` | 374 | Quaternius, Medieval Village MegaKit | CC0 1.0 |
@@ -102,6 +103,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/skies/` | 15 | the Oasis | Made for the Oasis (generated panoramas, 2026-11-09); MIT with the code |
 | `public/splash/` | 15 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/studio-pack/captions-demo/` | 1 | the Oasis | Made by us: the Oasis owner's own screen recording (27 Nov 2026: his webcam and a still of an Oasis world), captions rendered by Tyler; no other person in it |
+| `public/studio-pack/fillers-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (2 Dec 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
 | `public/studio-pack/fonts/` | 2 | https://github.com/googlefonts/AntonFont | Anton, Copyright 2020 The Anton Project Authors; SIL Open Font License 1.1 (the notice is in the font file itself and in the README beside it); not made by us |
 | `public/studio-pack/illustration-demo/` | 1 | the Oasis | Made by us: generated on the owner's own image plan (his ChatGPT plan through Codex, with Nano Banana 2 as its fallback), 1 Dec 2026, no reference images, no person in it; MIT with the code |
 | `public/studio-pack/music/library/` | 12 | the Oasis | Made by us: generated with Google Lyria 3.5 on the owner's paid Google API, Sep-Nov 2026; his picks of 1 Dec 2026; MIT with the code |
@@ -109,6 +111,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/music/library/industrial.mp3` | 1 | the Oasis | Made by us: generated with Suno on the owner's Suno Pro plan, 14 Nov 2026; his pick of 1 Dec 2026; MIT with the code |
 | `public/studio-pack/music/library/library.json` | 1 | the Oasis | Made by us: the list of the music picks and their moods; MIT with the code |
 | `public/studio-pack/music/library/sludge.mp3` | 1 | the Oasis | Made by us: generated with Suno on the owner's Suno Pro plan, 14 Nov 2026; his pick of 1 Dec 2026; MIT with the code |
+| `public/studio-pack/pacing-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (2 Dec 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
 | `public/studio-pack/sfx/` | 198 | https://elevenlabs.io/terms | Made by us: ElevenLabs Sound Effects from text prompts, on the owner's paid plan; commercial use per its terms |
 | `public/studio-pack/station-art/` | 9 | the Oasis | Made by us: generated on the owner's own plans and keys, 1 Dec 2026 (hook, style: his ChatGPT plan through Codex; upload-text, shorts, video-fx: GPT Image 2.6 on his OpenRouter key), no reference images, no person in it; MIT with the code |
 | `public/studio-pack/thumbnails-demo/0_` | 1 | the Oasis | Made by us: GPT Image on the owner's ChatGPT plan, 1 Dec 2026, no reference images, no person in it; OpenAI assigns its outputs to the user |

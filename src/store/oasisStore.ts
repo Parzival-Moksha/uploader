@@ -115,9 +115,12 @@ import {
   type SpatialWebValue,
 } from '../lib/spatial-web'
 import { makeStudioVideo, pickStudioClip } from '../lib/studio/studio-client'
-import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine } from '../lib/studio/studio-ids'
+import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine, stationValue } from '../lib/studio/studio-ids'
 import { studioSkillToLearn } from '../lib/studio/studio-locks'
 import { noteStationTurn } from '../lib/studio/studio-notes'
+import { applyShow, noteShowStation } from '../lib/studio/shows-client'
+import { readWorldSpawn, type WorldSpawn } from '../lib/world-spawn'
+import { SHOW_SWITCH_ID } from '../lib/studio/shows'
 import { followStudioJob, setStudioJobPhase, studioJobBusy } from '../lib/studio/studio-job-follow'
 import { BROWSER_ADDRESS_FOCUS_EVENT, BROWSER_FOCUS_DELAY_MS, markPlacedBrowserWindow } from '../lib/browser-window-arrival'
 import {
@@ -812,6 +815,7 @@ interface OasisState {
   worldLights: WorldLight[]            // per-world placeable light sources
   worldSkyBackground: string           // per-world sky preset ID; empty while a world is still loading
   worldAmbience: string                // the world's own ambience (src/lib/ambience.ts); '' = none set
+  worldSpawn: WorldSpawn | null        // where a newcomer lands when nothing else places him (lib/world-spawn.ts)
   activeWorldId: string
   worldRegistry: WorldMeta[]
   _worldReady: boolean               // ░▒▓ GUARD: true after first successful world load ▓▒░
@@ -1527,6 +1531,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   worldLights: [],
   worldSkyBackground: '',
   worldAmbience: '',
+  worldSpawn: null,
   activeWorldId: isBrowser ? getActiveWorldId() : 'forge-default',
   worldRegistry: [],
   _worldReady: false,  // ░▒▓ GUARD: prevents saving empty state before world load completes ▓▒░
@@ -1651,6 +1656,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       worldLights: lights,
       worldSkyBackground: world.skyBackgroundId || 'night007',
       worldAmbience: world.ambience || '',
+      worldSpawn: readWorldSpawn(world.spawn),
       customGroundPresets: mergedCustom,
       placedAgentWindows: normalizedAgentWorldState.windows,
       placedAgentAvatars: normalizedAgentWorldState.avatars,
@@ -2375,7 +2381,13 @@ export const useOasisStore = create<OasisState>((set, get) => {
       return
     }
 
-    const chosen = requestedValue !== undefined && object.type === 'select' && (object.options || []).some(option => option.value === requestedValue)
+    // A Studio station also takes any value of its own set that its stored options don't list (a panel's count, range
+    // or level: show worlds, step 2).
+    const ownStation = stationById(id)
+    const chosen = requestedValue !== undefined && object.type === 'select' && (
+      (object.options || []).some(option => option.value === requestedValue)
+      || (ownStation !== null && typeof requestedValue === 'string' && stationValue(ownStation, requestedValue) === requestedValue)
+    )
     const nextValue = chosen ? requestedValue : getNextSpatialWebValue(object)
     if (nextValue !== undefined) {
       // A Studio station's drum answers the press itself (lastInteractionAt): its glows, its ring and the one turn
@@ -2386,8 +2398,14 @@ export const useOasisStore = create<OasisState>((set, get) => {
       } else if (typeof nextValue === 'string') {
         // His turn rides with his next message to Tyler (Anorak 15:25; lib/studio/studio-notes.ts).
         noteStationTurn(turned.key, nextValue)
+        // And into the current show's file, once the show switch stands in the Studio (show worlds, step 2).
+        noteShowStation(turned.key, nextValue, get().spatialWebObjects)
       }
       markInteraction({ value: nextValue }, 'change')
+      // The show switch turned: that show's values onto the stations, swept out from the switch (shows-client.ts).
+      if (id === SHOW_SWITCH_ID && typeof nextValue === 'string') {
+        applyShow(nextValue, get().spatialWebObjects, (stationId, value) => get().updateSpatialWebObject(stationId, { value }))
+      }
       if (object.action?.type === 'world_tool') {
         const ok = await runWorldToolAction(object.action, nextValue)
         if (ok) get().spawnPlacementVfx(effectPosition)
@@ -2463,6 +2481,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
             patchSpatialObject(id, { description: outcome.line, errorMessage: outcome.state === 'failed' ? outcome.line : undefined })
             if (outcome.state === 'failed') playSpatialWebSound('error')
             scheduleSpatialInteractionSave()
+            // A job that ended may have changed what this machine has: the Academy's station plates read again (5197010a).
+            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:skill-needs-refresh'))
           },
         })
       } else {
@@ -3673,7 +3693,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     // the load starts, overwriting the world we're about to read.
     cancelPendingSave()
     set({
-      ...(keepWorldReady ? {} : { _worldReady: false, worldSkyBackground: '', worldAmbience: '' }),
+      ...(keepWorldReady ? {} : { _worldReady: false, worldSkyBackground: '', worldAmbience: '', worldSpawn: null }),
       ...(markRemote ? { _isReceivingRemoteUpdate: true } : {}),
     }) // Block saves until load completes unless this is a silent remote refresh
 
@@ -3708,6 +3728,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
           worldLights: seedDefaultLights(),
           worldSkyBackground: '',
           worldAmbience: '',
+          worldSpawn: null,
           placedAgentWindows: [],
           placedAgentAvatars: [],
           liveAgentAvatarAudio: {},
@@ -3756,6 +3777,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         worldLights: lights,
         worldSkyBackground: world.skyBackgroundId || 'night007',
         worldAmbience: world.ambience || '',
+        worldSpawn: readWorldSpawn(world.spawn),
         customGroundPresets: mergedCustom,
         placedAgentWindows: normalizedAgentWorldState.windows,
         placedAgentAvatars: normalizedAgentWorldState.avatars,
@@ -3820,7 +3842,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       console.info('[World] Snapshot save skipped — room command authority owns the pending mutation')
       return
     }
-    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, viewingWorldId, customGroundPresets, placedAgentWindows, placedAgentAvatars, _loadedObjectCount, _worldLoadedAt } = get()
+    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, viewingWorldId, customGroundPresets, placedAgentWindows, placedAgentAvatars, _loadedObjectCount, _worldLoadedAt, worldSpawn } = get()
     const normalizedAgentWorldState = normalizeSharedAgentAvatarWorldState({
       windows: placedAgentWindows,
       avatars: placedAgentAvatars,
@@ -3864,6 +3886,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
       lights: worldLights,
       skyBackgroundId: worldSkyBackground,
       ambience: worldAmbience || undefined,
+      // Kept as loaded (no tool edits it yet; Wizard sets it in the seeds): a save never drops it.
+      ...(worldSpawn ? { spawn: worldSpawn } : {}),
       ...(relevantCustom.length > 0 && { customGroundPresets: relevantCustom }),
       agentWindows: normalizedAgentWorldState.windows,
       agentAvatars: normalizedAgentWorldState.avatars,
@@ -3968,6 +3992,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         behaviors: world?.behaviors || {},
         worldLights: lights,
         worldSkyBackground: world?.skyBackgroundId || 'night007',
+        worldSpawn: readWorldSpawn(world?.spawn),
         placedAgentWindows: normalizedAgentWorldState.windows,
         placedAgentAvatars: normalizedAgentWorldState.avatars,
         liveAgentAvatarAudio: {},
@@ -4093,6 +4118,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
           worldLights: defaultLights,
           worldSkyBackground: '',
           worldAmbience: '',
+          worldSpawn: null,
           selectedObjectId: null,
           paintMode: false,
           paintBrushPresetId: null,

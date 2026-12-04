@@ -12,6 +12,7 @@
 // line is not played over his dictation, it stays for the next E or F.
 
 import { useEffect } from 'react'
+import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { useOasisStore } from '../../store/oasisStore'
 import { pendingSpoken, splitSpoken } from '../../lib/village/village-spoken'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
@@ -42,6 +43,8 @@ const keyOf = (agent: Pick<EngineAgentState, 'id' | 'sessionId' | 'identity'>) =
 
 /** The line of this agent's latest reply, if the owner has not heard it yet. */
 function unheard(agent: EngineAgentState): { text: string; ts: number } | null {
+  // A build's hidden observer (buildOf) is never voiced: the build's text is for reading only (Citizens, 2 Dec).
+  if (agent.buildOf) return null
   const pending = pendingSpoken(agent.log)
   return pending && !isVillageReplyHeard(keyOf(agent), pending.ts) ? pending : null
 }
@@ -67,7 +70,7 @@ export function VillageVoice() {
       ;(window as unknown as Record<string, unknown>).__oasisVillageVoice = {
         say: (agentId: string, text: string, voice?: string) => {
           const agent = useOasisStore.getState().agentEngine.agents[agentId]
-          const settings = getAgentVoiceSettings(agent?.sessionId || agentId, agent?.name, agent?.voiceChoice)
+          const settings = getAgentVoiceSettings(storedChoicesKey(agent, agentId), agent?.name, agent?.voiceChoice)
           return speakVillageAgent(agentId, text, voice ? { ...settings, voice } : settings, true)
         },
         stop: () => stopVillageSpeech(),

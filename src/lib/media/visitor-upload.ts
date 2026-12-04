@@ -35,7 +35,12 @@ export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take
         },
       })
       const data = await res.json().catch(() => ({})) as { url?: string; error?: string }
-      if (!res.ok || !data.url) return { ok: false, line: data.error || `Upload failed (HTTP ${res.status}).` }
+      if (!res.ok || !data.url) {
+        // A refused upload, by kind, as one count (lib/demo-hits.ts; Anorak, 2 Dec 13:04): nginx's 413 included.
+        const k = res.status === 413 ? 'too-large' : res.status === 415 || res.status === 400 ? 'wrong-type' : res.status === 429 ? 'over-limit' : 'other'
+        if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:demo-hit', { detail: { e: 'upfail', fields: { k } } }))
+        return { ok: false, line: data.error || `Upload failed (HTTP ${res.status}).` }
+      }
       return { ok: true, url: data.url, name: file.name }
     }
     const form = new FormData()

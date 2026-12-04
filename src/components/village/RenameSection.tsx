@@ -29,7 +29,7 @@ export function RenameSection({ agentId, name }: { agentId: string; name: string
     setError(null)
     try {
       await getAgentEngineClient().rename(agentId, next)
-      showNotice(`${name} is now called ${next}.`, 'info')
+      showNotice(`${name} is now called ${next}.`, 'info', { hint: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {

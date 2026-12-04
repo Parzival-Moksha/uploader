@@ -5,6 +5,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { holdKeysFor, openTravelExit } from '../../lib/world-travel-exit'
+import { resetTravelReady, waitTravelReady } from '../../lib/travel-ready'
+/** The overlay's longest tunnel while the world still loads (PortalTransitionOverlay's LOAD_GATED_TUNNEL_MAX_S). */
+const LOAD_GATED_TUNNEL_MAX_S = 18
 import {
   DEFAULT_PORTAL_ACTIVATION_DEPTH,
   WELCOME_HUB_WORLD_ID,
@@ -28,6 +31,8 @@ import {
   PORTAL_TRANSITION_START_EVENT,
   preloadPortalRevealRoll,
   readPortalTransitionSettings,
+  portalClock,
+  waitPortalReveal,
   type PortalTransitionSettings,
 } from '../../lib/portal-transition-settings'
 import { useInputManager } from '../../lib/input-manager'
@@ -619,6 +624,7 @@ export function PortalGateLayer() {
     if (shouldManageInput) inputManager.enterUIFocus()
 
     if (settings.rollReveal) void preloadPortalRevealRoll()
+    const tripStartedAt = portalClock()
     emitPortalTransitionStart(gate, settings, targetWorldName)
     let inputReturned = false
     let releaseKeys: (() => void) | null = null
@@ -634,6 +640,10 @@ export function PortalGateLayer() {
         ? await options.arrivalPosePromise.catch(() => null)
         : derivePortalArrivalPose(gate)
       const switchedWorldId = await switcher()
+      // From here the flag judges the NEW world (as the World menu's trip does at its step 4): lowered at the trip's start,
+      // it went up again during the swallow while the old world was still on screen and steady, so neither the tunnel
+      // nor the roll waited for the new world (the rig proof, 3 Dec: the roll fired under the tunnel).
+      resetTravelReady()
       emitPortalTransitionReady()
       const targetWorldId = typeof switchedWorldId === 'string' ? switchedWorldId : options?.targetWorldId
       if (targetWorldId) {
@@ -644,6 +654,14 @@ export function PortalGateLayer() {
         settlePortalArrivalCamera(camera, arrivalPose)
       }
       await sleep(remainingTunnelMs)
+      // The roll out of the gate starts when the new world is drawn, not when the arrival was decided (the owner, 3 Dec
+      // 16:38: "the animation of my arrival, when I roll out of the portal gate, didn't play... synchronize me rolling out
+      // with when we actually load the map"). The tunnel overlay holds until the world draws steadily (travel-ready.ts);
+      // the roll used to start on its own clock under it. Now it waits for the overlay's own reveal (the page proof on this
+      // PC, 4 Dec: with a file still loading the tunnel held past the 'drawn' wait's cap and the roll ran under it), at
+      // most as long as the overlay holds its tunnel, then the drawn flag as before.
+      await waitPortalReveal((LOAD_GATED_TUNNEL_MAX_S + settings.swallowSeconds + 2) * 1000, tripStartedAt)
+      await waitTravelReady(500)
       if (settings.rollReveal) {
         // Controls back to the body first (its keys still held by the cinematic), so the roll's slide is drawn as it
         // happens; then the same exit as a trip from the World menu (world-travel-exit.ts): a portal at his back if

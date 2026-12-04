@@ -10,6 +10,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { clipInside, clipSeconds, makeVideoMessage, studioJobId, studioStations } from '@/lib/studio/studio'
 import { realFileInside, studioAgentName, studioDirs } from '@/lib/studio/studio-server'
+import { resultPlaces, type ResultPlaces, type WorldLike } from '@/lib/studio/result-places'
+import { loadWorld } from '@/lib/forge/world-server'
+import { getLocalUserId } from '@/lib/local-auth'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -31,6 +34,17 @@ export async function POST(request: NextRequest) {
 
   await fs.promises.mkdir(results, { recursive: true })
   const job = studioJobId()
+  // Where each result goes in this world (Architect, 4 Dec: each part at its own station, the video on the screen's face):
+  // read here from the world itself, given to Tyler as numbers (lib/studio/result-places.ts). Without the world, the old
+  // screen-relative words.
+  const worldId = typeof body.worldId === 'string' && /^world-[a-z0-9-]{4,60}$/i.test(body.worldId) ? body.worldId : null
+  let places: ResultPlaces | null = null
+  if (worldId) {
+    try {
+      const world = await loadWorld(worldId, await getLocalUserId())
+      if (world) places = resultPlaces(world as unknown as WorldLike)
+    } catch { /* the words without places */ }
+  }
   const text = makeVideoMessage({
     job,
     clipPath: clip,
@@ -38,6 +52,7 @@ export async function POST(request: NextRequest) {
     stations: studioStations(body.stations),
     resultsDir: results,
     worldId: typeof body.worldId === 'string' ? body.worldId : null,
+    places,
   })
   return NextResponse.json({ ok: true, agent: studioAgentName(), job, text })
 }

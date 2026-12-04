@@ -37,7 +37,7 @@ import { GameMenuTileArt, HOSTED_MENU_TILES, MENU_TILES, type MenuTileId } from 
 import { matchesControl } from '@/lib/controls/keybindings'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
-import { PooledImage, keepImages } from '@/lib/ui-kit/image-pool'
+import { PooledImage, keepImagesAfterWalkable } from '@/lib/ui-kit/image-pool'
 
 /** The slabs' depth, a share of their width (the owner, 24 Nov: "like 20% as deep as they are large"). */
 const TILE_DEPTH = 0.2
@@ -569,7 +569,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
         <div className="ogm-foot" style={{ top: size.h * 0.94 }}>
           <kbd>M</kbd> or <kbd>Esc</kbd> back to the world
           {/* The deployed Oasis counts returning visits with visitor-rid.ts (the owner and Anorak, 1 Dec): said plainly. */}
-          {hosted && <div data-menu-privacy="" style={{ marginTop: 4, fontSize: '0.8em', opacity: 0.7 }}>This site counts visits with a random number kept in your browser.</div>}
+          {hosted && <div data-menu-privacy="" style={{ marginTop: 4, fontSize: '0.8em', opacity: 0.7 }}>This site counts visits with a random number kept in your browser, and what happens here (steps, spells, time), never who you are.</div>}
         </div>
       </div>
     </div>
@@ -648,7 +648,8 @@ function closeMainMenuWithSound() {
 
 export function GameMenu() {
   // The tiles' paintings, loaded at page start and kept (image-pool.ts): the menu never opens on empty tiles.
-  useEffect(() => { keepImages(MENU_TILES.map(tile => tilePainting(tile.id))) }, [])
+  // Once the world is walkable (image-pool.ts; Perf, 4 Dec: they were among 46 pictures ahead of a stranger's world).
+  useEffect(() => { keepImagesAfterWalkable(MENU_TILES.map(tile => tilePainting(tile.id))) }, [])
   useMenuTriggers()
   const phase = useGameMenu(s => s.phase)
   const openCount = useGameMenu(s => s.openCount)

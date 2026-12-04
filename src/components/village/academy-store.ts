@@ -22,7 +22,7 @@ import { useOasisStore } from '../../store/oasisStore'
 import { leaveVillageFocus } from './village-actions'
 import { closeCharacter, getCharacterState, openCharacter } from './character-store'
 import { SettingsContext } from '../scene-lib/contexts'
-import { getCachedJson, loadCachedJson, refreshCachedJson, subscribeCachedJson } from '../../lib/cached-json'
+import { getCachedJson, getCachedStatus, loadCachedJson, refreshCachedJson, subscribeCachedJson } from '../../lib/cached-json'
 
 export const ACADEMY_REFRESH_MS = 2500
 export const VILLAGE_ACADEMY_LAYER = 'village-academy'
@@ -172,19 +172,48 @@ export function hasAcademySkill(id: string): boolean {
  */
 const NEEDS_URL = '/api/academy/needs'
 export function skillNeeds(id: string): AcademyNeeds | null {
-  void refreshCachedJson(NEEDS_URL, 60_000)
+  // Refused (403: the hosted page, a guest's browser; the check is for this machine's own page) or not here (404): not
+  // asked again from here; the 20 s re-read below still looks (Debugger, 3 Dec: every answer woke the stations' feed,
+  // which asked again: about 370 requests a second on the demo).
+  const status = getCachedStatus(NEEDS_URL)
+  if (status !== 403 && status !== 404) void refreshCachedJson(NEEDS_URL, 60_000)
   return getCachedJson<{ skills?: Record<string, AcademyNeeds> }>(NEEDS_URL)?.skills?.[id] || null
 }
 export function skillNeedsMet(id: string): boolean | null {
   const needs = skillNeeds(id)
   return needs ? needs.met : null
 }
-/** Called when the answer changes (a key added, a tool installed and looked at again). */
+/**
+ * Called when the answer changes. While anything listens, the answer is read again every 20 s and when the page is
+ * looked at again, and at once on oasis:skill-needs-refresh (a setup or a Make Video job that ended): a plate never
+ * stays on "needs setup" after the setup ran (Anorak, 2 Dec: the 0.7.4 gate's Thumbnail plate).
+ */
+let needsListeners = 0
+let needsTimer: number | null = null
+const lookAgain = () => { if (document.visibilityState === 'visible') void loadCachedJson(NEEDS_URL) }
 export function subscribeSkillNeeds(listener: () => void): () => void {
-  return subscribeCachedJson(NEEDS_URL, listener)
+  const off = subscribeCachedJson(NEEDS_URL, listener)
+  needsListeners += 1
+  if (needsListeners === 1 && typeof window !== 'undefined') {
+    needsTimer = window.setInterval(lookAgain, 20_000)
+    window.addEventListener('focus', lookAgain)
+    document.addEventListener('visibilitychange', lookAgain)
+  }
+  return () => {
+    off()
+    needsListeners -= 1
+    if (needsListeners === 0 && typeof window !== 'undefined') {
+      if (needsTimer !== null) window.clearInterval(needsTimer)
+      needsTimer = null
+      window.removeEventListener('focus', lookAgain)
+      document.removeEventListener('visibilitychange', lookAgain)
+    }
+  }
 }
-/** Look again now (after a key is added in Keys, or a setup ran). */
-export function refreshSkillNeeds(): Promise<void> {
+if (typeof window !== 'undefined') window.addEventListener('oasis:skill-needs-refresh', () => { void refreshSkillNeeds() })
+/** Look again now, past the server's probe cache (after a key is added in Keys, a setup or a job ran). */
+export async function refreshSkillNeeds(): Promise<void> {
+  await fetch(`${NEEDS_URL}?fresh=1`, { cache: 'no-store' }).catch(() => null)
   return loadCachedJson(NEEDS_URL)
 }
 

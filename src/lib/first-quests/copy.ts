@@ -8,7 +8,7 @@ import type { ControlId } from '@/lib/controls/keybindings'
 import type { QuestId } from './state'
 
 /** A piece of a hint line: words, a key from Settings > Controls, or a mouse action drawn as a key. */
-export type HintPart = string | { control: ControlId } | { mouse: 'click' | 'drag' } | { code: string }
+export type HintPart = string | { control: ControlId } | { mouse: 'click' | 'drag' | 'right' } | { code: string }
 
 export interface QuestCopy {
   title: string
@@ -24,7 +24,13 @@ const c = (control: ControlId): HintPart => ({ control })
  * `agentsList`: the village's Agents list as the person sees it now (open or not, empty village or not), so quest 6 says
  * what is on screen (Anorak, 1 Dec: with the list already open, "press the Agents button" would close it).
  */
-export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touch = false, install?: string | null, agentsList?: { open: boolean; empty: boolean }, elsewhereHome?: string | null): QuestCopy {
+/** `freeMouse`: the free-mouse view (lib/camera-modes.ts, third-person-free): the mouse is always free, the right
+ *  button held turns the view, a click casts where it points; the walking and casting quests say so. */
+export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touch = false, install?: string | null, agentsList?: { open: boolean; empty: boolean }, elsewhereHome?: string | null, freeMouse = false): QuestCopy {
+  if (freeMouse && !touch && !elsewhereHome) {
+    if (id === 'walk-to-light') return { title: 'Walk to the light', hint: [c('walk-forward'), c('walk-left'), c('walk-back'), c('walk-right'), ' to walk. Hold the ', { mouse: 'right' }, ' and move the mouse to turn the view.'] }
+    if (id === 'cast-dummy') return { title: 'Hit the straw dummy three times', hint: ['You are holding a fire spell. Point at the dummy and ', { mouse: 'click' }, ' to cast.'] }
+  }
   // The light and the dummy stand in the world the quests began in; from another world the box says where, and
   // points at nothing that is not here (Anorak 22:02, Hustler's 0.7.4 pre-gate: 'Walk to the light' in the Studio).
   if (elsewhereHome && (id === 'walk-to-light' || id === 'cast-dummy')) {

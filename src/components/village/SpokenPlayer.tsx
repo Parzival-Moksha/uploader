@@ -110,7 +110,7 @@ export function SpokenPlayer({ agentId, agentKey, agentName, own = null, spoken 
       }
     }
     const played = await speakVillageAgent(agentId, spoken, settings, true, false, startAt)
-    if (!played) showNotice('Could not play the spoken reply (see the console).', 'warn')
+    if (!played) showNotice('Could not play the spoken reply.', 'warn')
   }
 
   const toggle = () => {

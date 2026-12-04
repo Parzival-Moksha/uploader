@@ -6,6 +6,8 @@ export interface PlayerAvatarPose {
   forward: [number, number, number]
   /** A teleport may bring the walking camera with it (a reload puts it back: lib/reload-resume.ts); else it goes behind. */
   camera?: PlayerCameraOrbit
+  /** A world's spawn (lib/world-spawn.ts): the camera behind at the landing height, not a portal's arrival look-down. */
+  landing?: boolean
 }
 
 /** The walking camera around the player: its angle round, its height angle, and the zoom (0..1). */
@@ -60,6 +62,10 @@ export function getPlayerAvatarPose(): PlayerAvatarPose | null {
     yaw: latestPlayerAvatarPose.yaw,
     forward: cloneVec3(latestPlayerAvatarPose.forward),
     ...(latestPlayerAvatarPose.camera ? { camera: { ...latestPlayerAvatarPose.camera } } : {}),
+    // A world's spawn asked for before the avatar listens (it mounts after the world is ready, as on a fresh copy's
+    // first page) is read from here: without its landing flag the camera took a portal's 45-degree look-down instead of
+    // the landing height (Hustler's gate on main c2c235ba, 3 Dec: pitch -42.9, 0.7.4 -19.1; lib/landing-camera.ts).
+    ...(latestPlayerAvatarPose.landing ? { landing: true } : {}),
   }
 }
 
@@ -150,6 +156,7 @@ export function requestPlayerAvatarTeleport(pose: PlayerAvatarPose): void {
     yaw: pose.yaw,
     forward: cloneVec3(pose.forward),
     ...(pose.camera ? { camera: { ...pose.camera } } : {}),
+    ...(pose.landing ? { landing: true } : {}),
   }
   latestPlayerAvatarPose = next
   for (const listener of teleportListeners) {

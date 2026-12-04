@@ -115,7 +115,10 @@ def words_of(clip, dur, work):
         return [tuple(w) for w in json.loads(cache.read_text(encoding="utf-8"))]
     global _KEEP
     m = _KEEP = whisper_model()      # kept alive: freeing a CUDA model mid-run kills the process silently on Windows (1 Dec)
-    segs, _ = m.transcribe(load_audio(clip, dur), beam_size=5, word_timestamps=True, condition_on_previous_text=False)
+    # a prompt full of fillers makes Whisper WRITE the ums and uhs (it drops them otherwise: 4 Dec, the first live test cut none),
+    # so the FILLER WORDS station can find them
+    segs, _ = m.transcribe(load_audio(clip, dur), beam_size=5, word_timestamps=True, condition_on_previous_text=False,
+                           initial_prompt="Umm, let me think, like, hmm... Okay, uh, here's what I'm, um, thinking.")
     words = [(w.word.strip(), w.start, w.end) for s in segs for w in (s.words or []) if w.word.strip()]
     cache.write_text(json.dumps(words), encoding="utf-8")
     return words
@@ -139,6 +142,98 @@ def keep_ranges(words, dur, pacing):
             a = s1 - keep / 2 - 0.08
     out.append((a, min(dur, ws[-1][2] + max(0.4, lead))))
     return [(max(0.0, x), min(dur, y)) for x, y in out if y - x > 0.15]
+
+
+PACE = {"tight": 0.10, "natural": 0.20, "relaxed": 0.50}    # PACING station (the owner, 4 Dec): the gap left between two cuts, seconds
+PACE_MARGIN = 0.25                                         # the gate: no silence longer than the setting + this, anywhere in the film
+
+
+def _plain(w):
+    return re.sub(r"[^a-z']", "", w.lower())
+
+
+def drop_words(words, fillers_on):
+    """FILLER-WORD REMOVAL (the owner, 4 Dec): ums and uhs, and the stumble he named on 2 Dec (a word or two said twice:
+    'the the', 'if they, if they') -> the indexes to cut. Off = none."""
+    if not fillers_on:
+        return set()
+    out = {i for i, (w, _, _) in enumerate(words) if _plain(w) in FILLERS}
+    keep = [i for i in range(len(words)) if i not in out]
+    for n in (2, 1):                                        # a repeated 2-word, then 1-word, run: the FIRST copy goes
+        for k in range(len(keep) - 2 * n + 1):
+            a, b = keep[k:k + n], keep[k + n:k + 2 * n]
+            if any(i in out for i in a + b) or not all(_plain(words[i][0]) for i in a + b):
+                continue
+            if [_plain(words[i][0]) for i in a] == [_plain(words[i][0]) for i in b] and words[b[0]][1] - words[a[-1]][2] < 0.8:
+                out.update(a)
+    return out
+
+
+def quiet_spans(clip, dur, db=-38.0, min_s=0.3):
+    """the source's silences by the SOUND (ffmpeg silencedetect), not by the transcript: a breath, a pause the words don't show"""
+    r = subprocess.run([FF, "-hide_banner", "-t", f"{dur:.3f}", "-i", str(clip), "-map", "0:a:0", "-af", f"silencedetect=noise={db}dB:d={min_s}",
+                        "-f", "null", "-"], capture_output=True, text=True, errors="replace")
+    st = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
+    en = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    return list(zip(st, en + [dur] * (len(st) - len(en))))
+
+
+def keep_ranges_paced(words, dur, gap, fillers_on, quiet=()):
+    """the cut by the two stations: every pause longer than `gap` becomes exactly `gap` (half each side), fillers and stumbles go,
+    and quiet the words don't show (quiet_spans) is cut the same way. Returns (ranges, dropped word indexes)."""
+    drop = drop_words(words, fillers_on)
+    ws = [w for i, w in enumerate(words) if i not in drop]
+    if not ws:
+        return [(0.0, dur)], drop
+    half = gap / 2
+    cut_words = sorted((words[i][1], words[i][2]) for i in drop)
+    quiet_long = [(a, b) for a, b in quiet if b - a > gap]
+    out, a = [], max(0.0, ws[0][1] - max(half, 0.12))
+    for (_, _, e0), (_, s1, _) in zip(ws, ws[1:]):
+        gone = [d for d in cut_words if d[1] > e0 and d[0] < s1]        # a filler or a stumble between these two words
+        hush = any(q[1] > e0 and q[0] < s1 for q in quiet_long)        # or a silence the sound shows
+        if s1 - e0 > gap or gone or hush:
+            # only a REMOVED word holds an edge back; silence just triggers the cut (the word's own decay keeps its half gap)
+            end = min([e0 + half] + [d[0] for d in gone if d[0] >= e0])
+            start = max([s1 - half] + [d[1] for d in gone if d[1] <= s1])
+            if start - end > 0.02:
+                out.append((a, end))
+                a = start
+    out.append((a, min(dur, ws[-1][2] + 0.3)))
+    # silence the WORDS don't show: Whisper stretches a word's end over the pause after it (4 Dec: a 2.9 s pause survived the first
+    # version, which only cut a silence lying wholly inside one range). Any long silence that OVERLAPS a range loses its inside, half
+    # a gap kept at each end that touches speech.
+    pieces = list(out)
+    for qa, qb in quiet:
+        if qb - qa <= gap:
+            continue
+        nxt = []
+        for x, y in pieces:
+            lo, hi = max(qa, x), min(qb, y)
+            if hi - lo <= gap:
+                nxt.append((x, y))
+                continue
+            ra = lo + (half if qa > x else 0.0)            # silence starting inside the piece: keep half a gap after the speech
+            rb = hi - (half if qb < y else 0.0)            # silence ending inside the piece: keep half a gap before the speech
+            if rb - ra <= 0.02:
+                nxt.append((x, y))
+                continue
+            nxt += [(x, ra), (rb, y)]
+        pieces = nxt
+    return [(max(0.0, x), min(dur, y)) for x, y in pieces if y - x > 0.1], drop
+
+
+def voice_silences(clip, ranges, work, gap, db=-38.0):
+    """THE GATE, by measure: the CUT's own voice (the ranges' source sound joined, no music, no effects: those would fill a pause)
+    -> every silence longer than gap + PACE_MARGIN, in seconds of the cut"""
+    wav = work / "gate_voice.wav"
+    parts = "".join(f"[0:a]atrim={a:.3f}:{b:.3f},asetpts=PTS-STARTPTS[g{i}];" for i, (a, b) in enumerate(ranges))
+    graph = parts + "".join(f"[g{i}]" for i in range(len(ranges))) + f"concat=n={len(ranges)}:v=0:a=1[o]"
+    (work / "gate_graph.txt").write_text(graph, encoding="utf-8")
+    subprocess.run([FF, "-v", "error", "-y", "-i", str(clip), "-filter_complex_script", str(work / "gate_graph.txt"), "-map", "[o]", "-ac", "1",
+                    "-ar", "16000", str(wav)], check=True)
+    total = sum(b - a for a, b in ranges)
+    return [(round(a, 2), round(b, 2)) for a, b in quiet_spans(wav, total, db, gap + PACE_MARGIN)]
 
 
 def remap(t, ranges):
@@ -227,11 +322,18 @@ def write_words(words, ranges, path):
 def pick_short(words, ranges, lo=25.0, hi=60.0):
     """the Shorts station's window on the edit clock: a 60 s edit or shorter is its own short; otherwise the best 25-60 s of whole
     sentences (words per second, +1.5 for a question, +0.8 for a number, a nudge toward ~45 s). Returns (t0, t1) or None"""
+    got = pick_shorts(words, ranges, (1, 1), lo, hi)
+    return got[0] if got else None
+
+
+def pick_shorts(words, ranges, want=(1, 1), lo=25.0, hi=60.0):
+    """several windows that never overlap, best first. want = (least, most): a count N is (N, N); a range A-B keeps going past A only
+    while a window scores at least 60% of the best one (the owner's Shorts station, 2 Dec: off, auto, a count, or a range)."""
     total = sum(b - a for a, b in ranges)
     if total <= hi:
-        return (0.0, total)
+        return [(0.0, total)]
     ss = sentences(on_edit_clock(words, ranges))
-    best = None
+    cands = []
     for i in range(len(ss)):
         for j in range(i, len(ss)):
             t0, t1 = ss[i][0], ss[j][1]
@@ -242,9 +344,18 @@ def pick_short(words, ranges, lo=25.0, hi=60.0):
             text = " ".join(x for _, _, x in ss[i:j + 1])
             score = (len(text.split()) / (t1 - t0) + 1.5 * ("?" in text) + 0.8 * bool(re.search(r"\d", text))
                      - abs(t1 - t0 - 45) / 30)
-            if best is None or score > best[0]:
-                best = (score, max(0.0, t0 - 0.2), min(total, t1 + 0.4))
-    return (best[1], best[2]) if best else None
+            cands.append((score, max(0.0, t0 - 0.2), min(total, t1 + 0.4)))
+    cands.sort(reverse=True)
+    least, most = want
+    picked = []
+    for score, t0, t1 in cands:
+        if len(picked) >= most:
+            break
+        if len(picked) >= least and score < 0.6 * cands[0][0]:
+            break
+        if all(t1 <= a or t0 >= b for _, a, b in picked):
+            picked.append((score, t0, t1))
+    return [(a, b) for _, a, b in picked]
 
 
 def render_short(clip, words, ranges, window, screen, style, dst, enc, work):
@@ -479,7 +590,8 @@ def clip_kind(clip, samples=24):
     return kind, f"a face in {faces} of {seen} frames"
 
 
-def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, corner=False, upload=False, hook=False, shorts=False, thumbnail=False):
+def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, corner=False, upload=False, hook=False, shorts=False, thumbnail=False,
+        gap=None, fillers_on=None, quiet_db=-38.0):
     t0 = time.time()
     clip, out = Path(clip), Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -491,9 +603,23 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
     W = round(w * H / h / 2) * 2
     words = words_of(clip, dur, work)
     heard = time.time() - t0
-    ranges = keep_ranges(words, dur, pacing)
-    if pacing not in ("slow", "screen"):
-        words = [x for x in words if not is_filler(x[0], pacing)]
+    if gap is not None:                              # the PACING and FILLER WORDS stations (4 Dec): measured, the same for every clip kind
+        gate = None
+        for db in (quiet_db, quiet_db + 6, quiet_db + 10):  # a cut that fails the gate is re-cut, stricter, never shown as it is
+            ranges, dropped = keep_ranges_paced(words, dur, gap, bool(fillers_on), quiet_spans(clip, dur, db, gap + 0.05))
+            left = voice_silences(clip, ranges, work, gap)
+            gate = {"pacing_s": gap, "fillers_cut": len(dropped), "silences_over": left, "quiet_db": db}
+            if not left:
+                break
+        if gate["silences_over"]:
+            raise ValueError(f"the pacing gate failed after 3 cuts: {len(gate['silences_over'])} silence(s) over {gap + PACE_MARGIN:.2f} s "
+                             f"in the cut's own voice, e.g. {gate['silences_over'][:3]}")
+        # the captions never show a filler: with Filler words OFF the um stays in the sound, not in the words on screen (Merge Goat)
+        words = [x for i, x in enumerate(words) if i not in dropped and _plain(x[0]) not in FILLERS]
+    else:
+        ranges = keep_ranges(words, dur, pacing)
+        if pacing not in ("slow", "screen"):
+            words = [x for x in words if not is_filler(x[0], pacing)]
     hook_note, hook_len = None, 0.0
     body = list(ranges)                              # the edit without the hook (the short is cut from it)
     if hook:
@@ -562,12 +688,12 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
         cut_times.append(acc)
     if sfx and (MEDIA / "sfx" / "open.mp3").exists():
         inputs += ["-i", str(MEDIA / "sfx" / "open.mp3")]
-        fc.append(f"[{k}:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.35[op]")
+        fc.append(f"[{k}:a]aresample=48000,aformat=channel_layouts=stereo,volume={0.35 * float(sfx):.3f}[op]")
         mix.append("[op]")
         k += 1
     if sfx and cut_times and (MEDIA / "sfx" / "cut.mp3").exists():
         inputs += ["-i", str(MEDIA / "sfx" / "cut.mp3")]
-        fc.append(f"[{k}:a]aresample=48000,aformat=channel_layouts=stereo,volume=0.22,asplit={len(cut_times)}"
+        fc.append(f"[{k}:a]aresample=48000,aformat=channel_layouts=stereo,volume={0.22 * float(sfx):.3f},asplit={len(cut_times)}"
                   + "".join(f"[c{i}]" for i in range(len(cut_times))))
         for i, t in enumerate(cut_times):
             fc.append(f"[c{i}]adelay={int(t * 1000)}|{int(t * 1000)}[cd{i}]")
@@ -606,17 +732,25 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
         framed = thumb_frame(clip, body, pacing == "screen", work)
         if pacing == "screen":
             (work / "screen").write_text("1", encoding="utf-8")
-    short = None
-    if shorts:
-        sdst = out / f"{job}-short.mp4"
-        window = pick_short(words, body)
-        if window and not sdst.exists():
-            short = render_short(clip, words, body, window, pacing == "screen", captions, sdst, enc, work)
+    short, more = None, []
+    if shorts:                                       # True = one short; else (least, most) from a count or a range
+        want = (1, 1) if shorts is True else shorts
+        for n, window in enumerate(pick_shorts(words, body, want)):
+            sdst = out / (f"{job}-short.mp4" if n == 0 else f"{job}-short-{n + 1}.mp4")
+            if sdst.exists():
+                continue
+            got = render_short(clip, words, body, window, pacing == "screen", captions, sdst, enc, work)
+            if got and n == 0:
+                short = got
+            elif got:
+                more.append(str(got[0]))
     return {"job": job, "out": str(dst), "seconds_in": round(dur, 1), "seconds_out": round(total, 1), "cuts": len(ranges) - 1,
+            **({"pace_gate": gate} if gap is not None else {}),
             "heard_s": round(heard, 1), "total_s": round(time.time() - t0, 1),
             "music": "on" if bed_used else ("off" if music == "off" else "off: no music bed in this install"),
             **({"upload_words": str(words_txt)} if words_txt else {}), **({"hook": hook_note + (f"; its music fitted: {hook_cut}" if hook_cut else "")} if hook_note else {}),
             **({"short": str(short[0]), "short_s": round(short[1], 1)} if short else {}),
+            **({"more_shorts": more} if more else {}),
             **({"thumbnail_next": "studio_job.py --thumbs <the same job file>"} if framed else {})}
 
 
@@ -641,6 +775,48 @@ STATIONS = json.loads((HERE / "stations.json").read_text(encoding="utf-8"))
 NOT_BUILT = tuple(STATIONS.get("soon", {}))
 
 
+SFX_GAIN = {"low": 0.55, "medium": 1.0, "max": 1.6}           # the Sound effects levels (the owner's show settings, 2 Dec)
+MAX_SHORTS = 20                                                # a count has no ceiling on the station; the job stops at 20
+
+
+def short_count(value):
+    """the Shorts station: off -> False; auto / on -> True (one); on:count:N -> (N, N); on:range:A-B -> (A, B)"""
+    v = str(value).lower().replace(" ", "")
+    if v == "off":
+        return False
+    if v in ("auto", "on"):
+        return True
+    m = re.fullmatch(r"on:count:(\d{1,3})", v) or re.fullmatch(r"on:range:(\d{1,3})-(\d{1,3})", v)
+    if not m:
+        raise ValueError(f"shorts: {value!r} (auto, off, on, on:count:N, on:range:A-B)")
+    a = int(m.group(1))
+    b = int(m.group(2)) if m.lastindex == 2 else a
+    a, b = max(1, min(a, b)), min(MAX_SHORTS, max(a, b))
+    return (min(a, b), b)
+
+
+def paced(kv):
+    """the PACING and FILLER WORDS stations (4 Dec) -> (gap seconds, fillers on). pacing: off (the old style-based pauses) | auto
+    (natural, 200 ms) | on:tight | on:natural | on:relaxed | on:<ms> (50-2000). fillers: off | auto (= on) | on."""
+    v = kv.get("pacing", "auto").lower().replace(" ", "")
+    if v == "off":
+        gap = None
+    elif v in ("auto", "on"):
+        gap = PACE["natural"]
+    else:
+        d = v.split(":", 1)[1] if v.startswith("on:") else ""
+        if d in PACE:
+            gap = PACE[d]
+        elif d.isdigit() and 50 <= int(d) <= 2000:
+            gap = int(d) / 1000
+        else:
+            raise ValueError(f"pacing: {v!r} (off, auto, on:tight, on:natural, on:relaxed, on:<ms 50-2000>)")
+    f = kv.get("fillers", "auto").lower().replace(" ", "")
+    if f not in ("off", "on", "auto"):
+        raise ValueError(f"fillers: {f!r} (off, on, auto)")
+    return gap, f != "off"
+
+
 def v2(kv):
     """the v2 station lines -> run()'s switches; returns (captions, pacing, music, sfx, vfx, bed, corner, notes, auto, upload, hook, shorts, send, thumbnail)"""
     def get(k, ok_details=()):
@@ -656,13 +832,14 @@ def v2(kv):
     pacing = "slow" if ss == "off" else ("fast" if sd == "machine-gun" else "medium")
     ms, md = get("music", tuple(BEDS))
     music = "off" if ms == "off" else "on"
-    sfx = get("sfx")[0] != "off"
+    fs, fd = get("sfx", tuple(SFX_GAIN))                       # off | auto (= medium) | on:low | on:medium | on:max (2 Dec)
+    sfx = 0.0 if fs == "off" else SFX_GAIN[fd or "medium"]
     vs = get("vfx")[0]
     vfx = vs != "off"
     corner = get("fx-corner")[0] != "off"                      # auto = on: the station exists for his film idea (1 Dec)
     upload = get("upload-text")[0] != "off"                    # auto = on: the words file is free; the agent writes the text
     hook = get("hook")[0] != "off"                             # auto = on: a cold open from the clip's own densest seconds
-    shorts = get("shorts")[0] != "off"                         # auto = on: one 9:16 short, its best 25-60 s
+    shorts = short_count(kv.get("shorts", "auto"))             # auto = on: one 9:16 short, its best 25-60 s; on:count:N; on:range:A-B
     import thumbs
     thumbnail = get("thumbnail", thumbs.STYLES)[0] != "off"    # auto = on: five local thumbnails, no key (Anorak 15:26)
     us, ud = get("upload", ("unlisted", "public"))             # auto = OFF (Anorak 15:15): only a press of the station for this job
@@ -698,7 +875,8 @@ def parse_job(text):
         raise ValueError(f"{job}.mp4 already exists: never overwritten")
     if "style" in kv or "sfx" in kv or "vfx" in kv:                     # a Studio v2 job (the stations)
         captions, pacing, music, sfx, vfx, bed, corner, notes, auto, upload, hook, shorts, send, thumbnail = v2(kv)
-        return clip, job, out_dir, {"captions": captions, "pacing": pacing, "music": music, "sfx": sfx, "vfx": vfx, "bed": bed,
+        gap, fillers_on = paced(kv)
+        return clip, job, out_dir, {"gap": gap, "fillers_on": fillers_on, "captions": captions, "pacing": pacing, "music": music, "sfx": sfx, "vfx": vfx, "bed": bed,
                                     "corner": corner, "notes": notes, "auto": auto, "upload": upload, "hook": hook, "shorts": shorts, "send": send, "thumbnail": thumbnail}
     dials = {}
     for k, ok in DIALS.items():
@@ -733,7 +911,8 @@ if __name__ == "__main__":
                 if d["auto"]["style"]:
                     d["pacing"] = "screen"
                     d["bed"] = d.get("bed") or "explore"
-                    chose.append(f"style auto: gentle, only pauses over 4 s cut (a screen recording: {why})")
+                    chose.append(f"style auto: gentle (a screen recording: {why}); pauses follow the pacing station" if d.get("gap") is not None
+                                 else f"style auto: gentle, only pauses over 4 s cut (a screen recording: {why})")
                 if d["auto"]["vfx"]:
                     d["vfx"] = False
                     chose.append(f"video fx auto: no punch-in zooms (a screen recording: {why})")
@@ -742,7 +921,8 @@ if __name__ == "__main__":
             else:
                 chose.append(f"auto: camera defaults ({why})")
         res = run(clip, d["captions"], d["pacing"], d["music"], job, out_dir, sfx=d.get("sfx", True), vfx=d.get("vfx", True),
-                  bed=d.get("bed"), corner=d.get("corner", False), upload=d.get("upload", False), hook=d.get("hook", False), shorts=d.get("shorts", False), thumbnail=d.get("thumbnail", False))
+                  bed=d.get("bed"), corner=d.get("corner", False), upload=d.get("upload", False), hook=d.get("hook", False), shorts=d.get("shorts", False), thumbnail=d.get("thumbnail", False),
+                  gap=d.get("gap"), fillers_on=d.get("fillers_on"))
         if d.get("notes"):
             res["notes"] = d["notes"]
         if chose:

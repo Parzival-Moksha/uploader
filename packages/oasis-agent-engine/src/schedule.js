@@ -57,14 +57,15 @@ export function normalizeSchedule(input, now = Date.now()) {
   if (!input || typeof input !== 'object' || !EVERY.includes(input.every) || input.every === 'off') {
     // Off keeps its own prompt, so switching back on does not lose it.
     const prompt = typeof input?.prompt === 'string' && input.prompt.trim() ? input.prompt.trim().slice(0, PROMPT_MAX) : null;
-    return prompt ? { every: 'off', prompt } : null;
+    return prompt || input?.fresh === true ? { every: 'off', prompt, ...(input?.fresh === true ? { fresh: true } : {}) } : null;
   }
   const every = input.every;
   const at = parseClock(input.at) || (INTERVAL_HOURS[every] ? '00:00' : '09:00');
   const day = every === 'weekly' ? (Number.isInteger(input.day) && input.day >= 0 && input.day <= 6 ? input.day : 1) : undefined;
   const prompt = typeof input.prompt === 'string' && input.prompt.trim() ? input.prompt.trim().slice(0, PROMPT_MAX) : null;
   const since = typeof input.since === 'number' && Number.isFinite(input.since) ? input.since : now;
-  return { every, at, ...(day !== undefined ? { day } : {}), prompt, since };
+  // fresh: each recurring wake-up starts it on a new thread (same body, home and card; Anorak 2 Dec 08:33, the Daily Pill).
+  return { every, at, ...(day !== undefined ? { day } : {}), prompt, since, ...(input.fresh === true ? { fresh: true } : {}) };
 }
 
 export function normalizeSettings(input) {
@@ -135,6 +136,11 @@ export function nextSlot(schedule, after, quiet) {
 
 /** "hourly", "every 3 hours from 01:30", "daily at 09:00", "weekly on Wednesday at 16:20". */
 export function describeSchedule(schedule) {
+  const text = describeRhythm(schedule);
+  return schedule?.fresh && text !== 'off' ? `${text}, each on a new thread` : text;
+}
+
+function describeRhythm(schedule) {
   if (!schedule || schedule.every === 'off') return 'off';
   if (schedule.every === 'hourly') return schedule.at.endsWith(':00') ? 'hourly' : `hourly at :${schedule.at.slice(3)}`;
   if (INTERVAL_HOURS[schedule.every]) return `every ${INTERVAL_HOURS[schedule.every]} hours${schedule.at !== '00:00' ? ` from ${schedule.at}` : ''}`;
@@ -374,7 +380,12 @@ export class Scheduler {
     agent.persist();
     this.log(`[${agent.name}] schedule: waking up (${message.label})`);
     agent.wakeSentAt = now; // wakeState: a turn that ends after this is the wake-up's
-    agent.wakeUp(message).catch((e) => this.log(`[${agent.name}] schedule: the wake-up could not go out (${e.message})`));
+    // A fresh schedule: its recurring wake-up starts on a new thread first (Agent.newThread; it is idle here). Runtimes
+    // without threads, or an agent with no session yet, wake as before.
+    const fresh = recurring !== null && agent.schedule?.fresh === true && typeof agent.newThread === 'function' && agent.sessionId;
+    if (fresh) this.log(`[${agent.name}] schedule: on a new thread`);
+    const out = fresh ? agent.newThread('a new thread for its scheduled wake-up').then(() => agent.wakeUp(message)) : agent.wakeUp(message);
+    out.catch((e) => this.log(`[${agent.name}] schedule: the wake-up could not go out (${e.message})`));
     this.onChange(agent);
     return 'woke';
   }

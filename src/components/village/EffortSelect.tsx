@@ -13,10 +13,10 @@ import { isAcpRuntime } from '../../lib/agent-engine-types'
 
 export function EffortSelect({ agent }: { agent: EngineAgentState }) {
   const [busy, setBusy] = useState(false)
-  // A Hermes agent has no effort setting (engine hermes.js refuses setEffort).
-  if (!agent.owned || isAcpRuntime(agent.runtime)) return null
+  if (!agent.owned) return null
+  // Codex and Grok: their model's own efforts (engine hermes.js); a Hermes or a model without any: no picker.
   const levels = effortLevelsFor(agent)
-  if (!levels.length && !agent.effort) return null // this model has no effort setting
+  if (!levels.length && (!agent.effort || isAcpRuntime(agent.runtime))) return null // this model has no effort setting
   const current = agent.effort || ''
   return (
     <KitSelectField

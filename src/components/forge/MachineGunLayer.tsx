@@ -20,6 +20,7 @@ import { castOrigin, collectActorTargets, worldImpactAlong } from './bolts/aim'
 import { segmentSphereEntry } from './bolts/flight'
 import { sendPvpShot } from '@/lib/pvp-bridge'
 import { getPlayerMuzzleWorld } from './combat-stance'
+import { aimDirection, cursorAimNdc, freeMouseCasting, ndcFromEvent, setCursorAim } from '@/lib/cursor-aim'
 
 const ROUND_MS = 90
 const BULLET_DAMAGE = 8
@@ -86,7 +87,8 @@ interface Shot { point: THREE.Vector3; targetId: string | null; ground: boolean 
 /** A round along the crosshair (with a little spread): the first real mesh, terrain or ground, or an actor before it. */
 function traceShot(camera: THREE.Camera, scene: THREE.Object3D): Shot {
   camera.getWorldPosition(_origin)
-  camera.getWorldDirection(_dir)
+  // Third person, free mouse: along the cursor (lib/cursor-aim.ts); else the crosshair.
+  aimDirection(camera, cursorAimNdc(), _dir)
   _dir.x += (Math.random() - 0.5) * SPREAD_RAD * 2
   _dir.y += (Math.random() - 0.5) * SPREAD_RAD * 2
   _dir.z += (Math.random() - 0.5) * SPREAD_RAD * 2
@@ -157,13 +159,19 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
     }
     const onDown = (event: PointerEvent) => {
       if (event.button !== 0 || !onCanvas(event) || isTypingTarget(event.target)) return
-      if (document.pointerLockElement !== canvas && !isProbablyMobileDevice()) return
+      const free = freeMouseCasting()
+      if (document.pointerLockElement !== canvas && !isProbablyMobileDevice() && !free) return
       if (!armed() || !canCastBolt()) return
+      setCursorAim(free ? ndcFromEvent(event, canvas.getBoundingClientRect()) : null)
       event.preventDefault()
       event.stopImmediatePropagation()
       firingRef.current = true
       lastShotRef.current = 0 // first round right away
       setPlayerSpellCasting(true)
+    }
+    // Held with a free mouse: the rounds follow the cursor.
+    const onMove = (event: PointerEvent) => {
+      if (firingRef.current && freeMouseCasting() && onCanvas(event)) setCursorAim(ndcFromEvent(event, canvas.getBoundingClientRect()))
     }
     const onUp = (event: PointerEvent) => {
       if (event.button !== 0 || !firingRef.current) return
@@ -175,12 +183,13 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
       window.setTimeout(stop, 0)
     }
     const swallowClick = (event: MouseEvent) => {
-      if (armed() && onCanvas(event) && (document.pointerLockElement === canvas || isProbablyMobileDevice())) {
+      if (armed() && onCanvas(event) && (document.pointerLockElement === canvas || isProbablyMobileDevice() || freeMouseCasting())) {
         event.preventDefault()
         event.stopImmediatePropagation()
       }
     }
     window.addEventListener('pointerdown', onDown, { capture: true })
+    window.addEventListener('pointermove', onMove, { capture: true })
     window.addEventListener('pointerup', onUp, { capture: true })
     window.addEventListener('click', swallowClick, { capture: true })
     window.addEventListener('blur', stop)
@@ -188,6 +197,7 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
     return () => {
       stop()
       window.removeEventListener('pointerdown', onDown, { capture: true })
+      window.removeEventListener('pointermove', onMove, { capture: true })
       window.removeEventListener('pointerup', onUp, { capture: true })
       window.removeEventListener('click', swallowClick, { capture: true })
       window.removeEventListener('blur', stop)

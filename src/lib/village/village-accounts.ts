@@ -27,11 +27,23 @@ export function mainWindow(account: EngineAccount): { name: string; utilization:
   return null
 }
 
-/** "5h 70%", "week 8%", "5h unknown": one window, as the CLI last reported it; unknown when no figure was sent. */
-export function windowText(account: EngineAccount, name: 'five_hour' | 'seven_day'): string {
+/** "5h 70%", "week 8%", "5h unknown": one window, as the CLI last reported it; unknown when no figure was sent, or when
+ *  the window has reset since that reading (Citizens, 2 Dec: Yahoo's 5-hour figure was from 17 Nov). */
+export function windowText(account: EngineAccount, name: 'five_hour' | 'seven_day', now = Date.now()): string {
   const w = account.windows?.[name]
   const short = name === 'five_hour' ? '5h' : 'week'
-  return `${short} ${w && typeof w.utilization === 'number' ? `${Math.round(w.utilization * 100)}%` : 'unknown'}`
+  const stale = Boolean(w?.resetsAt && w.resetsAt < now)
+  return `${short} ${w && !stale && typeof w.utilization === 'number' ? `${Math.round(w.utilization * 100)}%` : 'unknown'}`
+}
+
+/** When it stops: "out until Fri 08:00" while it is out, "dry ~Thu 05:00 at this pace" when its pace runs it dry before
+ *  its reset, else '' (the engine's pace: Citizens). */
+export function paceText(account: EngineAccount, now = Date.now()): string {
+  const when = (ms: number) => new Date(ms).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }).replace(',', '')
+  if (account.exhaustedUntil && account.exhaustedUntil > now) return `out until ${when(account.exhaustedUntil)}`
+  const p = account.pace
+  if (p && p.dryBeforeReset && p.dryAt && p.dryAt > now) return `dry ~${when(p.dryAt)} at this pace`
+  return ''
 }
 
 /** The tooltip line for one window: the figure, when the CLI said it, and when the window resets. */

@@ -25,6 +25,10 @@ export interface StudioStation {
   noAuto?: boolean
   /** Old details the job still takes (aliases): kept as values, not offered. */
   legacy?: readonly string[]
+  /** Values beyond its details (Shorts: a count or a range, show worlds step 2): taken when they match. */
+  pattern?: RegExp
+  /** A level in milliseconds (Pacing): each named step's ms, and the stepper's range (on:<ms>). */
+  ms?: { steps: Readonly<Record<string, number>>; min: number; max: number; step: number }
 }
 
 /** The music beds in Tyler's library, in its order (plain names only). */
@@ -37,8 +41,15 @@ export const STUDIO_STATIONS: readonly StudioStation[] = [
   // One set of names with the five previews behind it (the owner, 1 Dec: "it doesn't rhyme").
   { key: 'captions', id: 'studio-captions', label: 'Captions', details: ['plain', 'calm-box', 'karaoke', 'punch', 'full-schizo'], skill: 'captions' },
   { key: 'style', id: 'studio-style', label: 'Style', details: ['vanilla', 'machine-gun'], skill: 'cleancut' },
+  // Tyler's two (4 Dec, the owner's walk via Anorak 10:13; his studio_job.py reads them, his stations.json lists them as
+  // working): the ums and uhs cut (off | on | auto = on), and how long a pause may last between two cuts: off (the old
+  // style-based pauses) | auto (= natural) | on:tight 100 ms | on:natural 200 | on:relaxed 500 | on:<ms> 50 to 2000.
+  { key: 'fillers', id: 'studio-fillers', label: 'Filler words', details: [], skill: null },
+  { key: 'pacing', id: 'studio-pacing', label: 'Pacing', details: ['tight', 'natural', 'relaxed'], skill: null,
+    pattern: /^on:([5-9]\d|[1-9]\d{2}|1\d{3}|2000)$/, ms: { steps: { tight: 100, natural: 200, relaxed: 500 }, min: 50, max: 2000, step: 50 } },
   { key: 'hook', id: 'studio-hook', label: 'Hook', details: [], skill: 'hook' },
-  { key: 'sfx', id: 'studio-sfx', label: 'Sound effects', details: [], skill: 'soundfx' },
+  // A level (show worlds, step 2; Tyler's show files: off | auto | on:low | on:medium | on:max); plain 'on' still reads.
+  { key: 'sfx', id: 'studio-sfx', label: 'Sound effects', details: ['low', 'medium', 'max'], skill: 'soundfx' },
   { key: 'vfx', id: 'studio-vfx', label: 'Video effects', details: [], skill: 'vfx' },
   // The owner's picks, straight from Tyler's library (public/studio-pack/music/library/library.json, in its order), so a
   // bed he adds there is a detail here (5b73ca94, 21c5884c): auto = explore for a screen recording or a gentle cut,
@@ -50,7 +61,8 @@ export const STUDIO_STATIONS: readonly StudioStation[] = [
   { key: 'illustration', id: 'studio-illustration', label: 'Illustration', details: [], skill: 'imagegen' },
   { key: 'voice', id: 'studio-voice', label: 'AI voice', details: [], skill: 'aivoice' },
   { key: 'upload-text', id: 'studio-uploadtext', label: 'Upload text', details: [], skill: 'uploadtext' },
-  { key: 'shorts', id: 'studio-shorts', label: 'Shorts', details: [], skill: 'shorts' },
+  // A count with no ceiling or a range (the owner, 2 Dec 14:06: "what if I want more than 10 shorts?").
+  { key: 'shorts', id: 'studio-shorts', label: 'Shorts', details: [], skill: 'shorts', pattern: /^on:(count:[1-9]\d{0,2}|range:[1-9]\d{0,2}-[1-9]\d{0,2})$/ },
   { key: 'transcription', id: 'studio-transcription', label: 'Transcription', details: [], skill: 'transcription' },
   { key: 'diarization', id: 'studio-diarization', label: 'Diarization', details: [], skill: 'diarization' },
   { key: 'prompt', id: 'studio-prompt', label: 'Prompt inside the video', details: [], skill: 'prompt' },
@@ -121,6 +133,7 @@ export function stationValue(station: StudioStation, raw: unknown): StationValue
   if (raw === 'auto') return fallback
   if (raw === 'off' || raw === 'on') return raw
   if (typeof raw === 'string' && raw.startsWith('on:') && (station.details.includes(raw.slice(3)) || station.legacy?.includes(raw.slice(3)))) return raw as StationValue
+  if (typeof raw === 'string' && station.pattern?.test(raw)) return raw as StationValue
   return fallback
 }
 
@@ -140,6 +153,17 @@ export const STUDIO_IDS = {
   resultShort: 'studio-result-short',
   resultText: 'studio-result-text',
 } as const
+
+/** At most this many shorts stand in the world from one job (Tyler, 2 Dec: "if he picks 5 shorts he should see 5", and
+ *  the Oasis must stay fast); any more stay files, named in Tyler's reply. */
+export const STUDIO_SHORTS_IN_WORLD = 6
+/** The shorts after the first stand in a row beyond it, this far apart on the screen's z (a short at scale 2.35 is ~1.3 m wide). */
+export const STUDIO_SHORT_ROW_STEP_M = 2
+
+/** Short n's fixed id: the first is studio-result-short, then studio-result-short-2 ... -6. */
+export function resultShortId(n: number): string {
+  return n <= 1 ? STUDIO_IDS.resultShort : `${STUDIO_IDS.resultShort}-${n}`
+}
 
 export const STUDIO_DEFAULT_AGENT = 'Tyler'
 

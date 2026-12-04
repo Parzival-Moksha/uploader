@@ -15,6 +15,7 @@ import {
   subscribeFirstMinute,
 } from '@/lib/first-minute'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { freeMouseCasting } from '@/lib/cursor-aim'
 
 const TAP_MAX_MS = 350
 const TAP_MAX_MOVE_PX = 12
@@ -59,7 +60,8 @@ export function FirstMinuteOverlay() {
       down = null
       if (!d || d.id !== e.pointerId) return
       const st = getFirstMinuteState()
-      if (st.done || !st.dummy || document.pointerLockElement) return
+      // Third person, free mouse: the bolt layer casts on the click itself, at the cursor (lib/cursor-aim.ts): not twice.
+      if (st.done || !st.dummy || document.pointerLockElement || freeMouseCasting()) return
       if (performance.now() - d.at > TAP_MAX_MS || Math.hypot(e.clientX - d.x, e.clientY - d.y) > TAP_MAX_MOVE_PX) return
       window.dispatchEvent(new CustomEvent('oasis:cast-firebolt'))
     }

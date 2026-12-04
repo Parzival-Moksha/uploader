@@ -29,7 +29,7 @@ import { KIT_CSS } from './kit-css'
 import { MENU_BLUR_MAX, MENU_STYLES, MENU_SWATCHES, DEFAULT_MENU_LOOK, setMenuLook, useMenuLook, type MenuStyleId, type ToggleLookId } from '@/lib/ui-kit/menu-look'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { CURSOR_SETS, type CursorSetId } from '@/lib/ui-kit/cursors'
-import { keepImages } from '@/lib/ui-kit/image-pool'
+import { keepImagesAfterWalkable } from '@/lib/ui-kit/image-pool'
 
 // ── style plumbing ─────────────────────────────────────────────────────────────────────────────
 
@@ -359,7 +359,8 @@ export function KitConfirmHost() {
   // The kit's plates and frames (the rail, the main menu, Mindcraft, these dialogs) are loaded at page start and kept for
   // the session (image-pool.ts): a CSS picture is otherwise asked for only when first drawn, and can be dropped and asked
   // for again later, which on a slow server shows bare buttons for seconds.
-  useEffect(() => { keepImages(KIT_PICTURES) }, [])
+  // Kept once the world is walkable (image-pool.ts; Perf, 4 Dec): the rail's own plates load when drawn anyway.
+  useEffect(() => { keepImagesAfterWalkable(KIT_PICTURES) }, [])
   const finish = useCallback((yes: boolean, value?: string) => {
     const current = pending
     pending = null
@@ -441,11 +442,11 @@ export function KitLookControls({ showStyle = true }: { showStyle?: boolean }) {
       {look.style === 'glass' && (
         <>
           <label className="flex flex-col gap-0.5" data-settings-look="blur">
-            <span className={`${label} flex justify-between`}><span>Blur</span><span className="tabular-nums">{look.blur}</span></span>
+            <span className={`${label} flex justify-between gap-2`}><span>Blur</span><span className="tabular-nums">{look.blur}</span></span>
             <input type="range" min={0} max={MENU_BLUR_MAX} step={1} value={look.blur} onChange={event => setMenuLook({ blur: Number(event.target.value) })} className="h-3 w-[100px] cursor-pointer accent-violet-300" aria-label="Blur" />
           </label>
           <label className="flex flex-col gap-0.5" data-settings-look="transparency">
-            <span className={`${label} flex justify-between`}><span>See-through</span><span className="tabular-nums">{look.transparency}%</span></span>
+            <span className={`${label} flex justify-between gap-2`}><span>See-through</span><span className="tabular-nums">{look.transparency}%</span></span>
             <input type="range" min={0} max={100} step={1} value={look.transparency} onChange={event => setMenuLook({ transparency: Number(event.target.value) })} className="h-3 w-[100px] cursor-pointer accent-violet-300" aria-label="See-through" />
           </label>
           <div ref={boxRef} className="relative">

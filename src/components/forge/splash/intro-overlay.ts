@@ -100,9 +100,17 @@ export type IntroPhase = 'showing' | 'leaving' | 'gone'
  * on screen (`sceneAtMs`), so they are spent over the world and not over the black page before it.
  * All times are on one clock (performance.now()).
  */
-export function introPhase(nowMs: number, mountedAtMs: number, sceneAtMs: number | null): IntroPhase {
+/**
+ * The intro's phase. On the owner's Oasis it shows INTRO_VISIBLE_MS over the drawn canvas. With `playableAtMs` (the
+ * deployed Oasis; Perf, 4 Dec, from the Innkeeper's cold first-load table: on a phone the intro stayed 5.3 s after the
+ * world was walkable, a stranger's first minutes are where they leave) it starts fading the moment the world is walkable
+ * and is gone INTRO_FADE_OUT_MS later. The hard cap holds either way.
+ */
+export function introPhase(nowMs: number, mountedAtMs: number, sceneAtMs: number | null, playableAtMs?: number | null): IntroPhase {
   const cap = mountedAtMs + INTRO_HARD_CAP_MS
-  const end = sceneAtMs === null ? cap : Math.min(cap, sceneAtMs + INTRO_VISIBLE_MS)
+  const end = playableAtMs !== undefined
+    ? (playableAtMs === null ? cap : Math.min(cap, playableAtMs + INTRO_FADE_OUT_MS))
+    : sceneAtMs === null ? cap : Math.min(cap, sceneAtMs + INTRO_VISIBLE_MS)
   if (nowMs >= end) return 'gone'
   if (nowMs >= end - INTRO_FADE_OUT_MS) return 'leaving'
   return 'showing'

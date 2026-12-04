@@ -18,6 +18,7 @@
 // members' spoken lines are kept here for `speak next`.
 
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { COUNCIL, councilAngle, councilFront, councilPlaces, councilRadius, type CouncilPlace, type CouncilPoint } from '../../lib/village/village-council'
 import { useOasisStore } from '../../store/oasisStore'
 import { getVillageDesk } from './village-actions'
@@ -252,7 +253,7 @@ function agentOf(agentId: string) {
 
 function voiceOfAgent(agentId: string): AgentVoiceSettings {
   const agent = agentOf(agentId)
-  return getAgentVoiceSettings(agent?.sessionId || agentId, agent?.name, agent?.voiceChoice)
+  return getAgentVoiceSettings(storedChoicesKey(agent, agentId), agent?.name, agent?.voiceChoice)
 }
 
 function owner(): CouncilPoint & { forwardX: number; forwardZ: number } | null {

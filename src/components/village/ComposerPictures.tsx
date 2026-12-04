@@ -97,10 +97,10 @@ export async function addPictureFiles(agentId: string, files: File[]): Promise<v
   if (!images.length) return
   const room = PICTURES_MAX - getComposerPictures(agentId).length
   if (room <= 0) {
-    showNotice(`At most ${PICTURES_MAX} pictures in one message.`, 'warn')
+    showNotice(`At most ${PICTURES_MAX} pictures in one message.`, 'warn', { hint: true })
     return
   }
-  if (images.length > room) showNotice(`At most ${PICTURES_MAX} pictures in one message: added the first ${room}.`, 'warn')
+  if (images.length > room) showNotice(`At most ${PICTURES_MAX} pictures in one message: added the first ${room}.`, 'warn', { hint: true })
   for (const file of images.slice(0, room)) {
     try {
       const picture = await preparePicture(file)

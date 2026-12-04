@@ -134,7 +134,7 @@ export function serializeCard({ fields = {}, who = '' }) {
  * The note an agent reads: who it is, in a few lines. No `]` inside (the thread hides `[Oasis you: …]` blocks,
  * normalize.js). `tools`: the path of scripts/me.mjs, so the agent can look at itself and around, and edit its card.
  */
-export function characterNote(card, { file = '', tools = '', showFiles = true } = {}) {
+export function characterNote(card, { file = '', tools = '', showFiles = true, memory = '' } = {}) {
   const f = card.fields || {};
   const parts = [`You are ${f.name || 'an agent'}, an agent in the owner's Oasis, a 3D village on this machine where the owner walks around and talks to you.`];
   if (f.role) parts.push(`Role: ${f.role}`);
@@ -149,6 +149,8 @@ export function characterNote(card, { file = '', tools = '', showFiles = true } 
   }
   // Not for a session in another window: it may not have the tool, so the mod says it there only when it does.
   if (showFiles) parts.push(SHOW_FILES);
+  // Its folder's memory, shared with every runtime working there (memory.js; the owner, 2 Dec: the exocortex).
+  if (memory) parts.push(memory);
   parts.push(DELETE_LINE);
   if (ASK_LATER) parts.push(ASK_LATER);
   // The village tells "needs you" from "finished" by this (2026-11-21): a mission file walks the agent up to the owner,

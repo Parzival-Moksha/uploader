@@ -91,7 +91,7 @@ export async function callVillageAgent(key: string, world: string | null): Promi
 function agentFor(request: HomeRequest): string | null {
   const engine = useOasisStore.getState().agentEngine
   if (request.agentId && engine.agents[request.agentId]) return request.agentId
-  return engine.order.find(id => villageAgentKey({ id, sessionId: engine.agents[id]?.sessionId }) === request.agentKey) || null
+  return engine.order.find(id => villageAgentKey({ id, sessionId: engine.agents[id]?.sessionId, identity: engine.agents[id]?.identity }) === request.agentKey) || null
 }
 
 /** Answers what agents asked (`me.mjs home here | x z | clear`) for the world this page shows. */

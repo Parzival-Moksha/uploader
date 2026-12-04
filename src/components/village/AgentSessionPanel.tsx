@@ -5,10 +5,12 @@
 // on phones. Typing never reaches the world: keydown stops here, keyup still bubbles so no
 // movement key can get stuck (the WASD-stuck bug class).
 
+import { settingsTextCss } from '@/components/forge/config/settings-text'
 import { useEffect, useMemo, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
+import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { kitConfirm } from '../ui-kit'
 import { ACP_MODE_LABEL, HERMES_MODES, MODE_LABEL, MODE_MEANING, PERMISSION_MODES, switchAgentMode } from './agent-mode'
-import { CUSTOM_MODEL_VALUE, cleanModelId, mergeModelLists, type ModelOption } from '../../lib/village/village-models'
+import { CUSTOM_MODEL_VALUE, cleanModelId, harnessModelOptions, type ModelOption } from '../../lib/village/village-models'
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
 import { effectiveStatus, type EngineAgentState } from '../../store/slices/agentEngineSlice'
@@ -40,7 +42,9 @@ import { AgentSettingsSections } from './AgentSettingsMenu'
 import { usePanelLook } from './PanelLook'
 import { dismissVillageAgent } from './village-leave'
 import { AgentWhereBar } from './AgentWhereBar'
-import { AgentPanelHeaderTabs, ThreadFontScale, ThreadFontSlider, useAgentPanelTab } from './AgentPanelTabs'
+import { AgentPanelHeaderTabs, ThreadFontScale, ThreadFontSlider, useAgentPanelTab, useSettingsZoom } from './AgentPanelTabs'
+import { AgentBuildView, hasBuildView } from './AgentBuildView'
+import { WatchBar } from './VillageWatch'
 import { AgentMissionsPage } from './AgentMissionsPage'
 import { KitSelectField, KitChip, kitPrompt } from '@/components/ui-kit'
 import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS, agentDisplayName, canTalkTo, cwdLabel, formatCost, modelLabel, statusColor, statusLabel } from './village-status'
@@ -131,11 +135,11 @@ export function AgentSessionPanel() {
   useEffect(() => { if (agentId && shown) raiseLayer('village-session', 'panel') }, [agentId, shown])
   // The remembered width (the owner drags the left edge); geometry reads it, this re-renders on a change.
   useSyncExternalStore(subscribeSessionPanelWidth, getSessionPanelWidth, () => null)
-  // Every agent's model list merged (village-models.ts): an agent started before a release still offers the new model.
-  const mergedModelsKey = useOasisStore(s => JSON.stringify(mergeModelLists(Object.values(s.agentEngine.agents).map(a => a.models))))
-  const mergedModels = useMemo(() => JSON.parse(mergedModelsKey) as ModelOption[], [mergedModelsKey])
+  // Its own harness's models only (village-models.ts harnessModelOptions; the owner, 2 Dec: no Grok model on a Claude agent).
+  const harnessModelsKey = useOasisStore(s => (agent ? JSON.stringify(harnessModelOptions(agent, Object.values(s.agentEngine.agents))) : '[]'))
+  const harnessModels = useMemo(() => JSON.parse(harnessModelsKey) as ModelOption[], [harnessModelsKey])
   // Transparency + blur for all agent chats, this agent's colour (PanelLook.tsx).
-  const { accent: panelAccent, ...panelLook } = usePanelLook(agent?.sessionId || agentId || '')
+  const { accent: panelAccent, ...panelLook } = usePanelLook(storedChoicesKey(agent, agentId || ''))
   // The one menu style (ui-kit): Glass keeps this agent's own colour, see-through and blur; a textured style dresses the panel like every menu.
   const menuStyle = useKitStyle()
   const textured = menuStyle !== 'glass'
@@ -145,9 +149,11 @@ export function AgentSessionPanel() {
   // F: the agent's own screen took over (camera + composer in the world); the layer above stays pushed.
   if (!agentId || !agent || screenAgentId === agentId) return null
   const geometry = getSessionPanelGeometry(viewport.width, viewport.height)
+  // Its build's read-only page, while there is one to show (else the thread, as before).
+  const showingBuild = panelTab === 'build' && hasBuildView(agent)
   const shownStatus = effectiveStatus(agent)
   const color = statusColor(shownStatus)
-  const models = mergeModelLists([agent.models, mergedModels])
+  const models = harnessModels
   const currentModel = agent.model || 'default'
   const style = geometry.side === 'right'
     ? { top: geometry.margin, right: geometry.margin, bottom: geometry.margin, width: geometry.width, zIndex }
@@ -224,7 +230,7 @@ export function AgentSessionPanel() {
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {/* Its pages: Mindcraft (its missions for you) and Settings; the thread when neither is pressed. */}
-          <AgentPanelHeaderTabs missions={agent.openMissions || 0} />
+          <AgentPanelHeaderTabs missions={agent.openMissions || 0} build={hasBuildView(agent) ? { state: agent.build?.state || (agent.builds.some(b => b.state === 'building') ? 'building' : 'done'), observerId: 'any' } : null} />
           <KitChip tone="danger" disabled={busy} onClick={dismiss} title={agent.owned ? 'Stop this agent and remove it from the village' : 'Stop observing'}>
             {agent.owned ? 'dismiss' : 'unobserve'}
           </KitChip>
@@ -240,12 +246,16 @@ export function AgentSessionPanel() {
       {/* Three pages (AgentPanelTabs.tsx, chosen in the header): the thread, its missions, its settings. */}
       {panelTab === 'settings' ? (
         <AgentControls agent={agent} />
+      ) : showingBuild ? (
+        <AgentBuildView agent={agent} />
       ) : panelTab === 'mindcraft' ? (
         <AgentMissionsPage agentId={agent.id} name={agent.name} />
       ) : (
         <>
       {/* Where it is when that is not here: Call here / Go there / Send home (village-worlds.ts). */}
       <AgentWhereBar agentId={agent.id} />
+      {/* Its video waiting for him: what, until when, and Later (VillageWatch.tsx). */}
+      <WatchBar agent={agent} />
 
       <div className="min-h-0 flex-1">
         <ThreadFontScale><AgentSessionView agentId={agent.id} variant="2d" /></ThreadFontScale>
@@ -253,8 +263,9 @@ export function AgentSessionPanel() {
         </>
       )}
 
-      {/* Keyed by agent: N to the next agent gets a fresh box, and T's "mic on" request finds it. */}
-      {agent.owned ? (
+      {/* Keyed by agent: N to the next agent gets a fresh box, and T's "mic on" request finds it. The build's page has
+          none: it is read-only, the foreman's own thread is one tab away. */}
+      {showingBuild ? null : agent.owned ? (
         agent.alive || agent.status !== 'error' ? composer : (
           <div className="shrink-0 border-t border-white/10 pt-2 text-[11.5px] text-rose-100/90">
             The process stopped. Sending a message restarts it.
@@ -332,13 +343,38 @@ function FollowPair({ agent }: { agent: EngineAgentState }) {
   )
 }
 
-export function AgentControls({ agent }: { agent: EngineAgentState }) {
-  const mergedModelsKey = useOasisStore(s => JSON.stringify(mergeModelLists(Object.values(s.agentEngine.agents).map(a => a.models))))
-  const mergedModels = useMemo(() => JSON.parse(mergedModelsKey) as ModelOption[], [mergedModelsKey])
-  const models = mergeModelLists([agent.models, mergedModels])
-  const currentModel = agent.model || 'default'
+/** 'locked' (and 'allowed only') in one word each, with his unlock / off. Nothing when neither. */
+function LockedRow({ agent }: { agent: EngineAgentState }) {
+  if (!agent.locked && !agent.allowedOnly) return null
+  const client = getAgentEngineClient()
+  const fail = (what: string) => (error: unknown) => showNotice(`${what} failed: ${describeError(error)}`, 'error')
   return (
-    <div data-agent-settings-tab className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-[11.5px]">
+    <div data-agent-locked-row className="flex flex-wrap items-center gap-2 text-[11.5px]">
+      {agent.locked && (
+        <>
+          <span data-agent-locked className="rounded border border-amber-300/50 px-1.5 py-0.5 font-semibold text-amber-100" title="Its mode, Chrome and allowed tools change only here, on your page. Keeps the village's agents and scripts from changing it by mistake or by instruction; not a wall against hostile software running as you.">locked</span>
+          <KitChip type="button" onClick={() => { void client.cmd('setLocked', { agentId: agent.id, locked: false }).catch(fail('Unlock')) }} title="Unlock: its settings can be changed again">Unlock</KitChip>
+        </>
+      )}
+      {agent.allowedOnly && (
+        <>
+          <span data-agent-allowed-only className="rounded border border-sky-300/50 px-1.5 py-0.5 text-sky-100" title="It runs only its allowed list; anything else is refused with one line, no card">allowed only</span>
+          <KitChip type="button" onClick={() => { void client.cmd('setAllowedOnly', { agentId: agent.id, on: false }).catch(fail('Allowed only off')) }} title="Let it ask you again for anything outside its list">Off</KitChip>
+        </>
+      )}
+    </div>
+  )
+}
+
+export function AgentControls({ agent }: { agent: EngineAgentState }) {
+  // Its own harness's models only (village-models.ts harnessModelOptions; the owner, 2 Dec: no Grok model on a Claude agent).
+  const harnessModelsKey = useOasisStore(s => JSON.stringify(harnessModelOptions(agent, Object.values(s.agentEngine.agents))))
+  const models = useMemo(() => JSON.parse(harnessModelsKey) as ModelOption[], [harnessModelsKey])
+  const settingsZoom = useSettingsZoom()
+  const currentModel = agent.model || (isAcpRuntime(agent.runtime) ? agent.resolvedModel || '' : 'default')
+  return (
+    <div data-agent-settings-tab className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pr-1 text-[11.5px]" data-settings-text={settingsZoom}>
+      <style>{settingsTextCss('[data-agent-settings-tab]', settingsZoom)}</style>
       {agent.owned ? (
         <>
           {/* Model, mode and thinking: one row (the owner, 2026-11-20: "they should fit in one line"). */}
@@ -361,7 +397,8 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
             >
               {!models.some(m => m.value === currentModel) && <option value="__current">{modelLabel(agent)}</option>}
               {models.map(model => <option key={model.value} value={model.value}>{model.displayName || model.value}</option>)}
-              <option value={CUSTOM_MODEL_VALUE}>Other model id…</option>
+              {/* A typed id is Claude Code's (its CLI takes any claude-… id); another harness offers only its own list. */}
+              {!isAcpRuntime(agent.runtime) && <option value={CUSTOM_MODEL_VALUE}>Other model id…</option>}
           </KitSelectField>
           {isAcpRuntime(agent.runtime) && (
             <KitSelectField
@@ -380,6 +417,8 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
           )}
           <EffortSelect agent={agent} />
           </div>
+          {/* Locked by the owner (Citizens' a82d764e): one word, and his own unlock (the engine takes it only from his page). */}
+          <LockedRow agent={agent} />
           {!isAcpRuntime(agent.runtime) && <ModeChooser agent={agent} />}
           <FollowPair agent={agent} />
           <div className="flex flex-wrap items-center gap-2">

@@ -169,7 +169,7 @@ export function MissionSheet({ mission, mode }: { mission: Mission; mode: 'side'
     const agents = engine.order.map(id => engine.agents[id]).filter(Boolean)
     const target = engine.connection.status === 'open' ? findMissionAgent(agents, mission.who) : null
     if (!target) {
-      showNotice('Logged. No agent in the village to take it: the note waits in the log of the mission.', 'warn')
+      showNotice('Logged. No agent in the village to take it: the note waits in the log of the mission.', 'warn', { hint: true })
       return
     }
     try {
@@ -182,7 +182,7 @@ export function MissionSheet({ mission, mode }: { mission: Mission; mode: 'side'
         villageAgents: agents.filter(agent => agent.owned && agent.id !== target.agent.id).map(agent => agent.name),
       }))
       await logMission(mission.file, `Handed to ${target.agent.name}.`, 'Mindcraft')
-      showNotice(`Sent to ${target.agent.name}`, 'info')
+      showNotice(`Sent to ${target.agent.name}`, 'info', { hint: true })
     } catch (error) {
       showNotice(`Logged, but not sent to ${target.agent.name}: ${error instanceof Error ? error.message : String(error)}`, 'error')
     }

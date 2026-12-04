@@ -6,6 +6,11 @@
 // Incremental: each file's byte offset, per-day totals and the replies it counted are kept in
 // prisma/data, so after the first pass (about a minute for gigabytes) a refresh only reads what was
 // appended since. A transcript Claude Code deletes keeps its counts: all time never shrinks.
+// The count (the owner, 2 Dec, via Anorak 17:14): the main number is ALL tokens, every part once: fresh input,
+// cache written, cache read and output, as people who count tokens count them (billions), with the four parts
+// shown beside it. Each model family's day keeps the four parts (index version 4; a version 3 index is migrated:
+// the files still on disk are read once more, the deleted ones keep their counts, and what of theirs was never
+// split by model shows as such, never guessed).
 // Server-side only.
 
 import { createReadStream, promises as fs } from 'node:fs'
@@ -28,13 +33,9 @@ export function totalTokens(c: TokenCounts): number {
   return c.input + c.cacheWrite + c.cacheRead + c.output
 }
 
-/**
- * The headline: what the models wrote (output, thinking included) plus fresh input. Cache reads are the
- * same context read again on every turn and would dwarf everything (tens of billions); cache writes are
- * input stored for reuse. Both are shown apart.
- */
+/** The main number: all tokens, every part once (the owner, 2 Dec: "people who token max speak in billions"). */
 export function headlineTokens(c: TokenCounts): number {
-  return c.output + c.input
+  return totalTokens(c)
 }
 
 export function addCounts(a: TokenCounts, b: TokenCounts): TokenCounts {
@@ -103,19 +104,22 @@ export interface FileState {
   keys: string[]
   days: Record<string, TokenCounts>
   models: Record<string, TokenCounts>
-  /** day -> model family -> [output, fresh input]: the daily charts. */
-  families?: Record<string, Partial<Record<ModelFamily, [number, number]>>>
+  /** day -> model family -> [output, fresh input, cache write, cache read]: the daily charts. A version 3 entry
+   *  has [output, fresh input] only (a transcript deleted before version 4: its cache parts are not split by model). */
+  families?: Record<string, Partial<Record<ModelFamily, number[]>>>
   /** Claude Code deleted the transcript: its counts stay. */
   gone?: boolean
+  /** Counted by version 3: read again from the start while it is still on disk (to split its cache parts by model). */
+  rescan?: boolean
 }
 
 export interface UsageIndex {
-  version: 3
+  version: 4
   files: Record<string, FileState>
   scannedAt: number
 }
 
-const INDEX_VERSION = 3
+const INDEX_VERSION = 4
 
 /** A reply's key as 16 hex digits (two 32-bit FNV-1a hashes): small enough to keep every reply's. */
 export function hashKey(key: string): string {
@@ -170,8 +174,8 @@ export function applyLines(state: FileState, text: string, seen: Set<string>): n
     if (usage.model !== '<synthetic>') {
       const day = (state.families ||= {})[usage.day] ||= {}
       const family = modelFamily(usage.model)
-      const [output, input] = day[family] || [0, 0]
-      day[family] = [output + usage.counts.output, input + usage.counts.input]
+      const [output = 0, input = 0, cacheWrite = 0, cacheRead = 0] = day[family] || []
+      day[family] = [output + usage.counts.output, input + usage.counts.input, cacheWrite + usage.counts.cacheWrite, cacheRead + usage.counts.cacheRead]
     }
     state.models[usage.model] = addCounts(state.models[usage.model] || ZERO_COUNTS, usage.counts)
   }
@@ -203,12 +207,19 @@ let progress = { done: 0, total: 0 }
 async function loadIndex(): Promise<UsageIndex> {
   if (current) return current
   try {
-    const parsed = JSON.parse(await fs.readFile(indexPath(), 'utf8')) as UsageIndex
-    if (parsed.version === INDEX_VERSION && parsed.files) current = parsed
+    const parsed = JSON.parse(await fs.readFile(indexPath(), 'utf8')) as { version?: number; files?: Record<string, FileState>; scannedAt?: number }
+    if (parsed.version === INDEX_VERSION && parsed.files) current = parsed as UsageIndex
+    else if (parsed.version === 3 && parsed.files) current = migrateFromV3(parsed.files)
   } catch { /* first run */ }
   current ??= { version: INDEX_VERSION, files: {}, scannedAt: 0 }
   seenKeys = new Set(Object.values(current.files).flatMap(state => state.keys))
   return current
+}
+
+/** Version 3 -> 4: every file is marked to be read again while it is on disk; a deleted one keeps its counts. */
+export function migrateFromV3(files: Record<string, FileState>): UsageIndex {
+  for (const state of Object.values(files)) state.rescan = true
+  return { version: INDEX_VERSION, files, scannedAt: 0 }
 }
 
 async function saveIndex(index: UsageIndex): Promise<void> {
@@ -238,8 +249,9 @@ export function refreshUsageIndex(): Promise<UsageIndex> {
         continue
       }
       let state = index.files[file]
-      // A file that shrank was rewritten: count it again from the start (its replies are free to count again).
-      if (!state || size < state.offset) {
+      // A file that shrank was rewritten, or one counted by version 3 (its cache parts were not split by model):
+      // count it again from the start (its replies are free to count again).
+      if (!state || size < state.offset || state.rescan) {
         for (const key of state?.keys || []) seenKeys.delete(key)
         state = index.files[file] = { size: 0, offset: 0, keys: [], days: {}, models: {}, families: {} }
       }
@@ -263,15 +275,22 @@ export function refreshUsageIndex(): Promise<UsageIndex> {
   return scanning
 }
 
-/** One day of the charts: output and fresh input per model family. */
+/** One day of the charts: the four parts per model family, and what was never split by model. */
 export interface UsageDay {
   day: string
-  families: Record<ModelFamily, { output: number; input: number }>
-  /** output + fresh input, all families */
+  families: Record<ModelFamily, TokenCounts>
+  /** Parts of the day no model family holds: transcripts deleted before the split by model was kept (version 3). */
+  unsplit: TokenCounts
+  /** The day's four parts, all families and the unsplit together. */
+  counts: TokenCounts
+  /** All tokens that day (counts, every part once). */
   total: number
   /** a day of the month still ahead */
   future?: boolean
 }
+
+/** One month of days for the monthly chart (flipped back and forth: the owner, 2 Dec, "back to November"). */
+export interface UsageMonth { key: string; label: string; days: UsageDay[] }
 
 export interface UsageSummary {
   today: TokenCounts
@@ -280,7 +299,9 @@ export interface UsageSummary {
   /** The last 7 days, oldest first (today last). */
   days7: UsageDay[]
   /** Every day of this month (work days), the ones still ahead marked future. */
-  month: { label: string; days: UsageDay[] }
+  month: UsageMonth
+  /** Every month from the first counted one to this one (at most 24), oldest first; the last is this month. */
+  months: UsageMonth[]
   byModel: Array<{ model: string; counts: TokenCounts }>
   firstDay: string | null
   scannedAt: number
@@ -289,8 +310,30 @@ export interface UsageSummary {
 }
 
 function emptyDay(day: string): UsageDay {
-  const families = Object.fromEntries(MODEL_FAMILIES.map(f => [f, { output: 0, input: 0 }])) as UsageDay['families']
-  return { day, families, total: 0 }
+  const families = Object.fromEntries(MODEL_FAMILIES.map(f => [f, { ...ZERO_COUNTS }])) as UsageDay['families']
+  return { day, families, unsplit: { ...ZERO_COUNTS }, counts: { ...ZERO_COUNTS }, total: 0 }
+}
+
+const familyCounts = (entry: number[]): TokenCounts => ({ output: entry[0] || 0, input: entry[1] || 0, cacheWrite: entry[2] || 0, cacheRead: entry[3] || 0 })
+const minus = (a: TokenCounts, b: TokenCounts): TokenCounts => ({
+  input: Math.max(0, a.input - b.input), cacheWrite: Math.max(0, a.cacheWrite - b.cacheWrite),
+  cacheRead: Math.max(0, a.cacheRead - b.cacheRead), output: Math.max(0, a.output - b.output),
+})
+
+function monthOf(key: string, today: string, byDay: Map<string, UsageDay>): UsageMonth {
+  const [year, month] = key.split('-').map(Number)
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  const days = Array.from({ length: daysInMonth }, (_, i) => {
+    const day = `${key}-${String(i + 1).padStart(2, '0')}`
+    return { ...(byDay.get(day) || emptyDay(day)), ...(day > today ? { future: true } : {}) }
+  })
+  const label = new Date(Date.UTC(year, month - 1, 15)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  return { key, label, days }
+}
+
+function previousMonth(key: string): string {
+  const [year, month] = key.split('-').map(Number)
+  return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`
 }
 
 function shiftDay(day: string, by: number): string {
@@ -303,28 +346,36 @@ function shiftDay(day: string, by: number): string {
 export function summarizeUsage(index: UsageIndex, now = new Date()): Omit<UsageSummary, 'indexing' | 'progress'> {
   const today = localDay(now)
   const weekStart = shiftDay(today, -6)
-  const monthPrefix = today.slice(0, 8)
+  // Every counted day: its four parts (days) and its split by model family (families); what no family holds is
+  // the unsplit rest (transcripts deleted before the split was kept).
   const byDay = new Map<string, UsageDay>()
   for (const state of Object.values(index.files)) {
-    for (const [day, families] of Object.entries(state.families || {})) {
-      if (day < weekStart && !day.startsWith(monthPrefix)) continue
+    for (const [day, counts] of Object.entries(state.days)) {
       const entry = byDay.get(day) || emptyDay(day)
-      for (const [family, pair] of Object.entries(families) as Array<[ModelFamily, [number, number]]>) {
-        entry.families[family].output += pair[0]
-        entry.families[family].input += pair[1]
-        entry.total += pair[0] + pair[1]
+      entry.counts = addCounts(entry.counts, counts)
+      byDay.set(day, entry)
+    }
+    for (const [day, families] of Object.entries(state.families || {})) {
+      const entry = byDay.get(day) || emptyDay(day)
+      for (const [family, parts] of Object.entries(families) as Array<[ModelFamily, number[]]>) {
+        entry.families[family] = addCounts(entry.families[family], familyCounts(parts))
       }
       byDay.set(day, entry)
     }
   }
+  for (const entry of byDay.values()) {
+    const split = MODEL_FAMILIES.reduce((sum, f) => addCounts(sum, entry.families[f]), ZERO_COUNTS)
+    entry.unsplit = minus(entry.counts, split)
+    entry.total = totalTokens(entry.counts)
+  }
   const days7 = Array.from({ length: 7 }, (_, i) => byDay.get(shiftDay(weekStart, i)) || emptyDay(shiftDay(weekStart, i)))
-  const [year, month] = today.split('-').map(Number)
-  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
-  const monthDays = Array.from({ length: daysInMonth }, (_, i) => {
-    const day = `${monthPrefix}${String(i + 1).padStart(2, '0')}`
-    return { ...(byDay.get(day) || emptyDay(day)), ...(day > today ? { future: true } : {}) }
-  })
-  const label = new Date(Date.UTC(year, month - 1, 15)).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  const thisMonth = today.slice(0, 7)
+  const firstCounted = [...byDay.keys()].sort()[0]?.slice(0, 7) ?? thisMonth
+  const months: UsageMonth[] = []
+  for (let key = thisMonth; months.length < 24; key = previousMonth(key)) {
+    months.unshift(monthOf(key, today, byDay))
+    if (key <= firstCounted) break
+  }
   let t = ZERO_COUNTS
   let w = ZERO_COUNTS
   let all = ZERO_COUNTS
@@ -343,7 +394,7 @@ export function summarizeUsage(index: UsageIndex, now = new Date()): Omit<UsageS
     .filter(([model]) => model !== '<synthetic>')
     .map(([model, counts]) => ({ model, counts }))
     .sort((a, b) => headlineTokens(b.counts) - headlineTokens(a.counts))
-  return { today: t, week: w, allTime: all, byModel, firstDay, scannedAt: index.scannedAt, days7, month: { label, days: monthDays } }
+  return { today: t, week: w, allTime: all, byModel, firstDay, scannedAt: index.scannedAt, days7, month: months[months.length - 1], months }
 }
 
 /** Current totals; starts a refresh in the background when the last one is older than `maxAgeMs`. */

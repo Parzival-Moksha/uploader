@@ -12,6 +12,11 @@
 import type { InputState } from './input-manager'
 
 export const RESUME_KEY = 'oasis.resume.v1'
+/** Set on the page once its reload's resume is done (ReloadResume); a world's spawn waits for it (lib/world-spawn.ts). */
+export const RESUME_DONE_FLAG = '__oasisReloadResumeDone'
+/** Set on the page to the world a reload's resume put him back in (ReloadResume): that world's spawn does not move him
+ *  again while he stays there, even when the world loads a second time (lib/world-spawn.ts). */
+export const RESUME_PLACED_FLAG = '__oasisReloadResumePlaced'
 export const RESUME_MAX_AGE_MS = 3 * 60 * 60 * 1000
 /** Mouse-look lost this recently still counts as on (a reload takes the lock away just before the page goes). */
 export const RESUME_LOOK_GRACE_MS = 1500

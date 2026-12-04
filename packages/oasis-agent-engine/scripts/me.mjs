@@ -1,5 +1,9 @@
 // An agent looks at itself and around, and keeps its own card (who it is in the Oasis).
 //
+//   node me.mjs remember "<title>" "<one-line hook>" --fact "<the fact>" [--type user|feedback|project|reference]
+//                                    keep one fact in this folder's memory (or the fact on stdin); every runtime's
+//                                    agents share it. Files only:
+//                                    no engine needed. Refuses anything shaped like a key or a token.
 //   node me.mjs card                 who you are: name, role, voice, look, place, your own words; and the card's file
 //   node me.mjs look                 a front picture of your avatar, saved as a file (read it to see it)
 //   node me.mjs around               four pictures of what is around you: ahead, right, behind, left
@@ -12,6 +16,13 @@
 //   node me.mjs come "<why>"         walk to the owner, wherever he is, with something he is waiting for: your
 //                                    <spoken> line is said when you get there. Only for what he asked to be told
 //                                    about or what blocks him, never a routine "finished" (at most once in 15 min)
+//   node me.mjs video "<title>" <file> [--until YYYY-MM-DD]
+//                                    a finished video for the owner (a file by its full path, or an http(s) URL):
+//                                    it shows in your thread, and the engine walks you to him and you follow him
+//                                    until he has watched it (three at most at once; its last useful day first)
+//   node me.mjs compact ["<what to keep>"]
+//                                    compact your own conversation (it is re-read at every step): FIRST write down what
+//                                    you must keep (remember, your notes, the decision log); it happens when this turn ends
 //   node me.mjs come later           he asked you to come when something is done and it is not yet: your turn's
 //                                    end does not walk you over; the next finished turn does
 //
@@ -25,6 +36,8 @@
 // Who is asking comes from the environment the engine starts each agent with: OASIS_AGENT_ID and
 // OASIS_ENGINE_URL (default http://127.0.0.1:4530), and its secret OASIS_AGENT_SECRET, so the engine knows who asks.
 import { agentHeaders } from '../src/token.js';
+import fs from 'node:fs';
+import { memoryDirFor, remember } from '../src/memory.js';
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value || null; };
 // Only the agent this runs in (origin.js, 28 Nov): no --agent or --session, so nobody speaks for another.
@@ -143,6 +156,26 @@ function printCard(c) {
   console.log(`\ncard file: ${c.file}`);
 }
 
+// remember: files only, before anything that talks to the engine (a sandboxed runtime can still keep a fact).
+if (action === 'remember') {
+  // --fact "<text>" (Summoner, 2 Dec: Grok's PowerShell turned 'echo …' into one word per line; a quoted argument is
+  // the same in every shell), else the fact on stdin.
+  const flags = ['--type', '--fact'];
+  const [title, hook] = rest.filter((x, i, all) => !flags.includes(x) && !flags.includes(all[i - 1]));
+  const ti = rest.indexOf('--type');
+  const fi = rest.indexOf('--fact');
+  let body = fi >= 0 ? String(rest[fi + 1] ?? '') : '';
+  if (fi < 0 && !process.stdin.isTTY) { try { body = fs.readFileSync(0, 'utf8'); } catch { body = ''; } }
+  try {
+    const r = remember({ dir: memoryDirFor(process.cwd()), title, hook, body, type: ti >= 0 ? rest[ti + 1] : 'project', by: process.env.OASIS_AGENT_NAME || null });
+    console.log(`${r.updated ? 'Updated' : 'Kept'}: ${r.file}`);
+    process.exit(0);
+  } catch (e) {
+    console.error(`Not kept: ${e.message}`);
+    process.exit(1);
+  }
+}
+
 try {
   const need = () => { if (!agent) throw new Error('who are you? OASIS_AGENT_ID is not set: me.mjs works only for an agent the engine started'); };
   if (action === 'card') {
@@ -164,11 +197,23 @@ try {
   } else if (action === 'home') {
     need();
     await home(rest);
+  } else if (action === 'video') {
+    need();
+    const until = flag('--until');
+    const [title, file] = args.slice(1);
+    if (!title || !file) throw new Error('node me.mjs video "<title>" <file or URL> [--until YYYY-MM-DD]');
+    const r = await cmd({ cmd: 'videoToWatch', agent, title, file, ...(until ? { until } : {}) });
+    console.log(r.already ? `Already waiting for him: ${title} (${r.state}).` : `A video to watch: ${title} (${r.state}). It is in your thread; you walk to him and follow him until he has watched it.`);
+  } else if (action === 'compact') {
+    need();
+    const keep = args.slice(1).join(' ').trim();
+    const r = await cmd({ cmd: 'compact', agent, ...(keep ? { keep } : {}) });
+    console.log(r?.pending === false ? 'Compacting now.' : 'You will be compacted when this turn ends: make sure what you must keep is written down.');
   } else if (action === 'come') {
     need();
     await come(rest);
   } else {
-    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later   [--agent <name, agent id or session id>]');
+    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | video "<title>" <file> [--until YYYY-MM-DD] | compact ["<what to keep>"]   [--agent <name, agent id or session id>]');
     process.exitCode = action ? 1 : 0;
   }
 } catch (error) {

@@ -14,7 +14,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { KeyboardControls, Stars, Grid, Environment, Html, useProgress } from '@react-three/drei'
 import { EffectComposer, Bloom, Vignette, ChromaticAberration } from '@react-three/postprocessing'
 import { BlendFunction } from 'postprocessing'
-import React, { Fragment, Suspense, useState, useRef, useContext, useEffect, useTransition, useCallback, useSyncExternalStore } from 'react'
+import React, { Fragment, Suspense, useState, useRef, useContext, useEffect, useMemo, useTransition, useCallback, useSyncExternalStore } from 'react'
 import * as THREE from 'three'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -49,7 +49,7 @@ import { SettingsContext, DragContext } from './scene-lib'
 import { ForgeRealm } from './realms/ForgeRealm'
 import PanoramaCapture from './forge/PanoramaCapture'
 import { ViewportScreenshotBridge } from './forge/ViewportScreenshotBridge'
-import { WizardConsole, type WizardMode } from './forge/WizardConsole'
+import type { WizardMode } from './forge/WizardConsole'
 import { WizardDockViewOffset } from './forge/WizardDockViewOffset'
 // AssetExplorerWindow deleted — functionality lives in WizardConsole
 import { ObjectInspector } from './forge/ObjectInspector'
@@ -57,16 +57,12 @@ import { ObjectHtmlOverlay } from './forge/ObjectHtmlOverlay'
 import { MindcraftMissionWindowBridge } from './forge/MindcraftMissionWindowBridge'
 import { ActionLogPanel } from './forge/ActionLog'
 import { ProfileButton } from './forge/ProfileButton'
-import { MerlinPanel } from './forge/MerlinPanel'
 import { AnorakPanel } from './forge/AnorakPanel'
 import { CodexPanel } from './forge/CodexPanel'
-import { AnorakProPanel } from './forge/AnorakProPanel'
-import { HermesPanel } from './forge/HermesPanel'
-import { OpenclawPanel, OPENCLAW_CONNECTED_KEY } from './forge/OpenclawPanel'
+import { OPENCLAW_CONNECTED_KEY } from './forge/openclaw-keys'
+// The big panels as their own chunks, off the first load (Innkeeper, 4 Dec; forge/lazy-panels.tsx).
+import { AnorakProPanel, GeminiLivePanel, HermesPanel, LipSyncLabPanel, MerlinPanel, OpenclawPanel, RealtimePanel, SessionPicker, VillageWorld, WizardConsole } from './forge/lazy-panels'
 import { ParzivalPanel } from './forge/ParzivalPanel'
-import { RealtimePanel } from './forge/RealtimePanel'
-import { GeminiLivePanel } from './forge/GeminiLivePanel'
-import { LipSyncLabPanel } from './forge/LipSyncLabPanel'
 import dynamic from 'next/dynamic'
 const DevcraftPanel = dynamic(() => import('./forge/DevcraftPanel'), { ssr: false })
 import { HelpPanel } from './forge/HelpPanel'
@@ -74,6 +70,7 @@ import { ConsolePanel } from './forge/ConsolePanel'
 import { useWorldLoader } from './forge/WorldObjects'
 import { completeQuest } from '@/lib/quests'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
+import { FREE_MOUSE_ADOPTED_KEY, adoptFreeMouseDefault, baseCameraOf, cameraKeyAction, isFreeMouseMode, nextWalkingView, noclipToggle, type ControlMode } from '@/lib/camera-modes'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID, WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { preloadPortalRevealRoll } from '@/lib/portal-transition-settings'
@@ -89,14 +86,12 @@ import { isProbablyMobileDevice, useMobileControls } from '@/lib/mobile-controls
 import { installHeldKeysRelease } from '@/lib/held-keys'
 import { useIsHostedOasis, useOasisCapabilities } from '@/lib/oasis-mode-client'
 import { isVillageProfileClient } from '@/lib/oasis-profile'
-import { VillageWorld } from './village/VillageWorld'
 import { BackgroundMusic } from './BackgroundMusic'
 import { BackgroundAmbience } from './BackgroundAmbience'
 import { VillageIdentityGate } from './village/VillageIdentityGate'
 import { VillageController } from './village/VillageController'
 import { VillageHud } from './village/VillageHud'
 import { AgentSessionPanel } from './village/AgentSessionPanel'
-import { SessionPicker } from './village/SessionPicker'
 import { readLatestFps, trackFrame } from '../lib/fps-meter'
 import { ReloadResume } from './forge/ReloadResume'
 import { BrowserWindowFocus } from './forge/BrowserWindowFocus'
@@ -109,7 +104,8 @@ import { setPlayModeActive } from '../lib/play-mode'
 import { openSummonMenu } from './village/summon-request'
 import { useAcademyEnabled } from './village/academy-store'
 import { installTestHarness } from '@/lib/test-harness'
-import { HOSTED_NOT_IN_BUILD, HOSTED_USER_LOCKED_SPELL_IDS, VILLAGE_NOT_IN_BUILD, isHostedUserLockedSpell, type SpellId } from '@/lib/spellbook'
+import { HOSTED_USER_LOCKED_SPELL_IDS, SPELL_DEFS, VILLAGE_NOT_IN_BUILD, hostedNotInBuild, isHostedUserLockedSpell, type SpellId } from '@/lib/spellbook'
+import { mediaUploadsOnNow, useMediaUploadsOn } from '@/lib/media-uploads-client'
 import { useWorldEvents } from '@/hooks/useWorldEvents'
 import { AgentWindowPortals } from './forge/AgentWindowPortals'
 import { requestPortalGateReveal } from './forge/PortalGateLayer'
@@ -154,6 +150,7 @@ import { GameMenuCameraDrift } from './game-menu/GameMenuCameraDrift'
 import { OasisVR, VREntryButton } from './vr/OasisVR'
 import { useOasisVR } from '@/lib/vr-state'
 import { FrameCapDriver, useFrameCapFps } from '@/components/forge/FrameCap'
+import { TravelReadyDriver } from '@/components/forge/TravelReadyDriver'
 import { AgentSelectionLayer } from './village/AgentSelectionLayer'
 import { GameTooltip } from './forge/GameTooltip'
 import { AnimationBrowser } from './forge/AnimationBrowser'
@@ -165,6 +162,8 @@ import { MobileOasisControls, useIsMobileOasis } from './forge/MobileOasisContro
 import { CombatBoltLayer } from './forge/CombatBoltLayer'
 import { MachineGunLayer } from './forge/MachineGunLayer'
 import { FirstMinuteLayer } from './forge/FirstMinuteLayer'
+import { ThreeSpellsLoadWatch } from './forge/three-spells/ThreeSpellsLoadWatch'
+import { ThreeSpellsOverlay } from './forge/three-spells/ThreeSpellsOverlay'
 import { FirstQuestsLayer } from './forge/first-quests/FirstQuestsLayer'
 import { TargetDummy } from './forge/first-minute/TargetDummy'
 import { QuestWorldLayer } from './forge/first-quests/QuestWorldLayer'
@@ -647,6 +646,7 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
   const fps = useFpsReading(fpsFontSize !== null && !mobileOasis)
   const agentScreenOpen = useSyncExternalStore(subscribeVillageScreen, () => getVillageScreen() !== null, () => false)
   const pointerLocked = useInputManager(s => s.pointerLocked)
+  const freeMouse = useInputManager(s => s.freeMouse)
   const selectedObjectId = useOasisStore(s => s.selectedObjectId)
   const hasAgentWindows = useOasisStore(s => s.placedAgentWindows.length > 0)
   const villageNearby = useOasisStore(s => Boolean(s.agentEngine.nearbyAgentId))
@@ -706,8 +706,10 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
       {selectedObjectId && hint(kb('handle-move'), 'Move')}
       {selectedObjectId && hint(kb('handle-turn'), 'Rotate')}
       {selectedObjectId && hint(kb('handle-scale'), 'Size')}
-      {hint(kb('camera-mode'), 'Camera')}
-      {hint('Esc', village ? 'Back' : 'Mouse', { dim: !village && !pointerLocked })}
+      {/* C alone no longer changes the view: Shift+C does (lib/camera-modes.ts). With a free mouse there is no mouse to
+          give back, so no Esc / Mouse hint. */}
+      {hint(`Shift ${kb('camera-mode')}`, 'Camera')}
+      {(village || !freeMouse) && hint('Esc', village ? 'Back' : 'Mouse', { dim: !village && !pointerLocked })}
       {village && hint(kb('talk'), villageNearby && nearbyName ? `Talk · ${nearbyName}` : 'Talk', { dim: !villageNearby })}
       {village && filmMode && (
         <span className="col-span-2 text-right text-[8.5px]" style={{ ...GAME_HUD_TEXT, color: '#fbbf24' }} title="Settings > Agents > Film mode">
@@ -1266,7 +1268,7 @@ function OnboardingSpawnPrimer({ controlMode }: { controlMode: OasisSettings['co
       ],
     }
     requestPlayerAvatarTeleport(pose)
-    if (controlMode !== 'third-person') return
+    if (baseCameraOf(controlMode) !== 'third-person') return
 
     frameOnboardingSpawnCamera(camera, terrainHeights, pose)
     window.requestAnimationFrame(() => frameOnboardingSpawnCamera(camera, useOasisStore.getState().terrainHeights, pose))
@@ -1405,6 +1407,26 @@ function RookieMerlinInteractionOverlay({
 /** The menus that open inside the rail's box (their layer ids). */
 const RAIL_MENU_IDS = ['settings', 'world-menu', 'profile', 'avatar-gallery']
 
+/** True from delayMs after the page's first 'oasis:world-playable' on (Scene's ScenePlayableSignal). */
+function useAfterWorldPlayable(delayMs: number): boolean {
+  const [after, setAfter] = useState(false)
+  useEffect(() => {
+    if (after) return
+    let timer: number | null = null
+    const onPlayable = () => { if (timer === null) timer = window.setTimeout(() => setAfter(true), delayMs) }
+    window.addEventListener('oasis:world-playable', onPlayable)
+    return () => { window.removeEventListener('oasis:world-playable', onPlayable); if (timer !== null) window.clearTimeout(timer) }
+  }, [after, delayMs])
+  return after
+}
+
+/** True from the first time flag is true on (a panel mounted once stays mounted, keeping its state). */
+function useOnceTrue(flag: boolean): boolean {
+  const [seen, setSeen] = useState(flag)
+  useEffect(() => { if (flag && !seen) setSeen(true) }, [flag, seen])
+  return seen || flag
+}
+
 export default function Scene() {
   const vrActive = useOasisVR(s => s.active)
   // Away mode's rest drives the Canvas's frameloop (see the Canvas below).
@@ -1412,6 +1434,9 @@ export default function Scene() {
   // The frame cap (FrameCap.tsx): with one, the Canvas waits ('never') and FrameCapDriver draws it when a frame is due.
   const capFps = useFrameCapFps()
   const hostedMode = useIsHostedOasis()
+  // The public Oasis's upload spells follow the doorman's live switch (lib/media-uploads-client.ts).
+  const mediaUploadsOn = useMediaUploadsOn(hostedMode)
+  const hostedRefusals = useMemo(() => hostedNotInBuild(mediaUploadsOn), [mediaUploadsOn])
   // ─═̷─ Village profile (?profile=village or NEXT_PUBLIC_OASIS_PROFILE=village): engine agents at
   // desks; hosted / combat / quest / realtime-NPC / forms / multiplayer layers stay unmounted. ─═̷─
   const villageProfile = !hostedMode && isVillageProfileClient()
@@ -1431,6 +1456,15 @@ export default function Scene() {
   // ─═̷─═̷─💾─═̷─═̷─{ SETTINGS PERSISTENCE }─═̷─═̷─💾─═̷─═̷─
   const [settings, setSettings] = useState<OasisSettings>(() => {
     const deviceDefaults = getDeviceDefaultSettings()
+    // The free mouse as everyone's default, switched once per browser (lib/camera-modes.ts adoptFreeMouseDefault): a
+    // saved mouse-look third person becomes the free mouse the first time; after that what he picks stays picked.
+    const adoptFreeMouse = (next: OasisSettings, savedMode: unknown): OasisSettings => {
+      let adopted = false
+      try { adopted = localStorage.getItem(FREE_MOUSE_ADOPTED_KEY) === '1' } catch { /* storage off */ }
+      const decided = adoptFreeMouseDefault(savedMode, adopted)
+      if (decided.adopt) { try { localStorage.setItem(FREE_MOUSE_ADOPTED_KEY, '1') } catch { /* storage off */ } }
+      return decided.mode ? { ...next, controlMode: decided.mode } : next
+    }
     if (typeof window !== 'undefined') {
       // Clean up Parzival-era key — start fresh with Oasis defaults
       if (localStorage.getItem('uploader-settings')) localStorage.removeItem('uploader-settings')
@@ -1438,7 +1472,7 @@ export default function Scene() {
       if (saved) {
         try {
           const parsed = JSON.parse(saved) as Partial<OasisSettings>
-          const next = mergeSettingsWithDefaults(deviceDefaults, parsed)
+          const next = adoptFreeMouse(mergeSettingsWithDefaults(deviceDefaults, parsed), parsed.controlMode)
           if (isProbablyMobileDevice() && localStorage.getItem(MOBILE_POSTFX_DEFAULTS_KEY) !== '1') {
             next.bloomEnabled = false
             next.vignetteEnabled = false
@@ -1449,6 +1483,7 @@ export default function Scene() {
           return deviceDefaults
         }
       }
+      return adoptFreeMouse(deviceDefaults, undefined)
     }
     return deviceDefaults
   })
@@ -1586,6 +1621,16 @@ export default function Scene() {
     setWizardOpen(false)
   }), [])
   const [realtimeOpen, setRealtimeOpen] = useState(false)
+  // On the deployed Oasis these panels mount 2 s after the world is walkable (or when they open, if sooner), so their
+  // chunks stay off a stranger's first load (Innkeeper, 4 Dec; forge/lazy-panels.tsx) and they are listening before
+  // anything can call them (Merge Goat on 3b0aca2d: Realtime hears 'oasis:realtime-start-talking', Gemini Live
+  // 'oasis:gemini-live-prompt', the Wizard console 'oasis:open-wizard-assets-tab' without being opened first). A local
+  // Oasis mounts them at once, as before.
+  const afterWalkable = useAfterWorldPlayable(2000)
+  const wizardMounted = useOnceTrue(wizardOpen || afterWalkable)
+  const openclawMounted = useOnceTrue(openclawOpen || afterWalkable)
+  const geminiMounted = useOnceTrue(geminiOpen || afterWalkable)
+  const realtimeMounted = useOnceTrue(realtimeOpen || afterWalkable)
   const [lipSyncLabOpen, setLipSyncLabOpen] = useState(false)
   const [parzivalOpen, setParzivalOpen] = useState(false)
   const [consoleOpen, setConsoleOpen] = useState(false)
@@ -1832,14 +1877,14 @@ export default function Scene() {
     const isCombat = spellId === 'firebolt' || spellId === 'lightning-bolt' || spellId === 'ice-bolt' || spellId === 'machine-gun'
     const hostedUserLocked = !canUseFullWizard && isHostedUserLockedSpell(spellId)
     // The public Oasis offers no agent, browser window or upload (greyed in the book; this holds for any other way in).
-    const hostedNotHere = hostedMode ? HOSTED_NOT_IN_BUILD[spellId] : undefined
+    const hostedNotHere = hostedMode ? hostedNotInBuild(mediaUploadsOnNow())[spellId] : undefined
     if (hostedNotHere) {
-      showNotice(hostedNotHere, 'warn')
+      showNotice(hostedNotHere, 'warn', { hint: true })
       return
     }
 
     if (hostedUserLocked) {
-      showNotice('That spell is local/admin only for now', 'warn')
+      showNotice('That spell is local/admin only for now', 'warn', { hint: true })
       return
     }
 
@@ -1851,7 +1896,7 @@ export default function Scene() {
     // Also short-circuits the elevation-brush-mode-without-panel leak: the
     // store side-effects don't run at all here. ─═̷─
     if (readOnlyForcesRp1 && !isCombat) {
-      showNotice("You don't have write access to this world", 'warn')
+      showNotice("You don't have write access to this world", 'warn', { hint: true })
       return
     }
 
@@ -1980,10 +2025,23 @@ export default function Scene() {
     }
   }
 
+  // oasis:cast-spell { spellId }: a spell cast through the book's own path from elsewhere (three spells' cards).
+  const castSpellRef = useRef(handleSpellbookCast)
+  castSpellRef.current = handleSpellbookCast
+  useEffect(() => {
+    const onCast = (event: Event) => {
+      const id = (event as CustomEvent<{ spellId?: string }>).detail?.spellId
+      if (id && id in SPELL_DEFS) castSpellRef.current(id as SpellId)
+    }
+    window.addEventListener('oasis:cast-spell', onCast)
+    return () => window.removeEventListener('oasis:cast-spell', onCast)
+  }, [])
+
+
   const updateSetting = <K extends keyof OasisSettings>(key: K, value: OasisSettings[K]) => {
     // Sync InputManager when control mode changes
     if (key === 'controlMode') {
-      useInputManager.getState().syncFromControlMode(value as 'orbit' | 'noclip' | 'third-person')
+      useInputManager.getState().syncFromControlMode(value as ControlMode)
     }
     setSettings(prev => ({ ...prev, [key]: value }))
   }
@@ -2002,7 +2060,7 @@ export default function Scene() {
     const handleMobileCameraMode = (event: Event) => {
       const detail = (event as CustomEvent<{ mode?: string; rp1Mode?: boolean }>).detail
       const mode = detail?.mode
-      if (mode !== 'orbit' && mode !== 'noclip' && mode !== 'third-person') return
+      if (mode !== 'orbit' && mode !== 'noclip' && mode !== 'third-person' && mode !== 'third-person-free') return
       useInputManager.getState().syncFromControlMode(mode)
       controlModeRef.current = mode
       setSettings(prev => ({
@@ -2015,13 +2073,12 @@ export default function Scene() {
     return () => window.removeEventListener('oasis:set-camera-mode', handleMobileCameraMode)
   }, [])
 
-  // ─═̷─═̷─🎮─═̷─═̷─{ CAMERA MODE HOTKEY: C cycles orbit→noclip→third-person }─═̷─═̷─🎮─═̷─═̷─
-  // ─═̷─ When the paint wand is armed, orbit is forbidden — the cycle is
-  // ─═̷─ noclip ↔ third-person only, because orbit's "rotate around a fixed
-  // ─═̷─ target" mode makes painting at a fixed distance nonsensical.
+  // ─═̷─═̷─🎮─═̷─═̷─{ CAMERA KEYS: Shift+C cycles the walking views, Ctrl+Shift+C toggles noclip }─═̷─═̷─🎮─═̷─═̷─
+  // The owner, 3 Dec 2026: C alone no longer cycles the views ("not something you accidentally hit and you're in
+  // noclip"); Shift+C goes third person free mouse -> third person mouse-look -> orbit; noclip keeps its own key and
+  // goes back to the view it left (lib/camera-modes.ts). Orbit is skipped while the paint wand is held.
+  const noclipBeforeRef = useRef<ControlMode | null>(null)
   useEffect(() => {
-    const MODES_DEFAULT: Array<'orbit' | 'noclip' | 'third-person'> = ['orbit', 'noclip', 'third-person']
-    const MODES_PAINT: Array<'orbit' | 'noclip' | 'third-person'> = ['noclip', 'third-person']
     const isTypingTarget = (target: EventTarget | null) => {
       const el = target as HTMLElement | null
       if (!el) return false
@@ -2033,26 +2090,23 @@ export default function Scene() {
       return tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
     }
     const handleKeyDown = (e: KeyboardEvent) => {
-      const plainWorldKey = !e.ctrlKey
-        && !e.metaKey
-        && !e.altKey
-        && !e.shiftKey
-        && matchesControl(e.code, 'camera-mode')
-        && !isTypingTarget(e.target)
-        && !useInputManager.getState().hasActiveUILayer()
-      if (plainWorldKey) {
-        e.preventDefault()
-        const painting = useOasisStore.getState().paintHeldActive
-        const modes = painting ? MODES_PAINT : MODES_DEFAULT
-        // If current mode isn't in the allowed set (e.g. orbit while painting),
-        // jump straight to the first allowed mode instead of incrementing.
-        const idx = modes.indexOf(controlModeRef.current)
-        const next = idx === -1 ? modes[0] : modes[(idx + 1) % modes.length]
-        controlModeRef.current = next
-        useInputManager.getState().syncFromControlMode(next)
-        useAudioManager.getState().play('modeSwitch')
-        setSettings(prev => ({ ...prev, controlMode: next }))
+      if (e.repeat || isTypingTarget(e.target) || useInputManager.getState().hasActiveUILayer()) return
+      const action = cameraKeyAction({ cameraKey: matchesControl(e.code, 'camera-mode'), shift: e.shiftKey, ctrl: e.ctrlKey, alt: e.altKey, meta: e.metaKey })
+      if (!action) return
+      e.preventDefault()
+      let next: ControlMode
+      if (action === 'noclip') {
+        const toggled = noclipToggle(controlModeRef.current, noclipBeforeRef.current)
+        noclipBeforeRef.current = toggled.before
+        next = toggled.next
+      } else {
+        next = nextWalkingView(controlModeRef.current, useOasisStore.getState().paintHeldActive)
+        noclipBeforeRef.current = null
       }
+      controlModeRef.current = next
+      useInputManager.getState().syncFromControlMode(next)
+      useAudioManager.getState().play('modeSwitch')
+      setSettings(prev => ({ ...prev, controlMode: next }))
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
@@ -2152,11 +2206,13 @@ export default function Scene() {
 
   // ─═̷─═̷─🔄─═̷─═̷─{ INITIAL SYNC — InputManager must match loaded settings on mount }─═̷─═̷─🔄─═̷─═̷─
   useEffect(() => {
-    // Direct set (not syncFromControlMode) — don't auto-request pointer lock on page load
+    // Direct set (not syncFromControlMode) — don't auto-request pointer lock on page load. The free-mouse mode is the
+    // third-person state with the free-mouse rule (lib/camera-modes.ts).
     const im = useInputManager.getState()
-    const current = im.inputState
-    if (current !== settings.controlMode) {
-      useInputManager.setState({ inputState: settings.controlMode })
+    const base = baseCameraOf(settings.controlMode)
+    const freeMouse = isFreeMouseMode(settings.controlMode)
+    if (im.inputState !== base || im.freeMouse !== freeMouse) {
+      useInputManager.setState({ inputState: base, freeMouse })
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []) // Only on mount — settings.controlMode is the initial value from localStorage
@@ -2165,9 +2221,12 @@ export default function Scene() {
     const im = useInputManager.getState()
     const current = im.inputState
     const isBaseCamera = current === 'orbit' || current === 'noclip' || current === 'third-person'
-    if (isBaseCamera && current !== settings.controlMode) {
-      useInputManager.setState({ inputState: settings.controlMode })
+    const base = baseCameraOf(settings.controlMode)
+    if (isBaseCamera && current !== base) {
+      useInputManager.setState({ inputState: base })
     }
+    const freeMouse = isFreeMouseMode(settings.controlMode)
+    if (im.freeMouse !== freeMouse) useInputManager.setState({ freeMouse })
   }, [inputState, settings.controlMode])
 
   // ─═̷─═̷─🧪─═̷─═̷─{ TEST HARNESS — Parzival's Hands }─═̷─═̷─🧪─═̷─═̷─
@@ -2271,6 +2330,8 @@ export default function Scene() {
         <MachineGunLayer enabled={effectiveRp1Mode} />
         {/* The first-minute prototype (off unless ?first-minute=1): a straw dummy and a bolt in hand on landing. */}
         <FirstMinuteLayer />
+        {/* Three spells to choose from (off unless its switch: src/lib/three-spells.ts): when the world has loaded. */}
+        <ThreeSpellsLoadWatch />
         {/* First quests on a fresh install (src/lib/first-quests/state.ts): decides once, ticks quests 1 to 3. */}
         <FirstQuestsLayer hosted={hostedMode} />
         {/* Its target, the straw dummy you see (Wizard's; renders nothing until the switch places it). */}
@@ -2296,6 +2357,8 @@ export default function Scene() {
         {!vrActive && !awayResting && capFps !== null && <FrameCapDriver fps={capFps} />}
         {/* Shaders, textures and geometry readied between frames, so turning around never meets them first */}
         {!vrActive && <SceneWarmup />}
+        {/* Tells the wormhole when the next world draws steadily (travel-ready.ts). */}
+        <TravelReadyDriver />
         {/* Near plane by height (no flicker from high up), far plane = Settings → Graphics → View distance */}
         {!vrActive && <CameraRange />}
         {/* Away mode: the world stops drawing while the owner is away (Settings → Graphics → Rest when away, F8) */}
@@ -2309,7 +2372,7 @@ export default function Scene() {
     </Canvas>
   )
   const showCenterCrosshair = (
-    ((settings.controlMode === 'noclip' || settings.controlMode === 'third-person') && (pointerLocked || mobileOasis)) ||
+    ((settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person') && (pointerLocked || mobileOasis)) ||
     inputState === 'paint'
   )
 
@@ -2325,7 +2388,7 @@ export default function Scene() {
       </KeyboardControls>
       {!hostedMode && <VREntryButton />}
       <MobileOasisControls
-        enabled={mobileOasis && (settings.controlMode === 'noclip' || settings.controlMode === 'third-person')}
+        enabled={mobileOasis && (settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person')}
         spellControlsEnabled={effectiveRp1Mode}
       />
       {/* HP / mana / XP. In the village only while a combat spell is armed. */}
@@ -2344,6 +2407,7 @@ export default function Scene() {
         </>
       )}
       <FirstMinuteOverlay />
+      <ThreeSpellsOverlay />
       <PlayerSpellbookPanel
         visible
         isOpen={spellbookOpen}
@@ -2351,7 +2415,7 @@ export default function Scene() {
         onCastSpell={handleSpellbookCast}
         readOnly={readOnlyForcesRp1}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
-        notInBuild={villageProfile ? VILLAGE_NOT_IN_BUILD : hostedMode ? HOSTED_NOT_IN_BUILD : undefined}
+        notInBuild={villageProfile ? VILLAGE_NOT_IN_BUILD : hostedMode ? hostedRefusals : undefined}
         canOpenWizard={canShowWizardConsole}
       />
       {!hideEditTools && <PlaceMenu />}
@@ -2494,7 +2558,7 @@ export default function Scene() {
       </div>
 
       {/* ✨ Wizard Console — hidden in view mode */}
-      {canShowWizardConsole && (
+      {canShowWizardConsole && (!hostedMode || wizardMounted) && (
         <WizardConsole
           isOpen={wizardOpen}
           initialTab={pendingWizardTab}
@@ -2585,19 +2649,19 @@ export default function Scene() {
           onClose={() => setHermesOpen(false)}
         />
       )}
-      {!villageProfile && (
+      {!villageProfile && (!hostedMode || openclawMounted) && (
         <OpenclawPanel
           isOpen={openclawOpen}
           onClose={closeOpenclawPanel}
         />
       )}
-      {!villageProfile && (
+      {!villageProfile && (!hostedMode || geminiMounted) && (
         <GeminiLivePanel
           isOpen={geminiOpen}
           onClose={() => setGeminiOpen(false)}
         />
       )}
-      {!villageProfile && (
+      {!villageProfile && (!hostedMode || realtimeMounted) && (
         <RealtimePanel
           isOpen={realtimeOpen}
           onClose={() => setRealtimeOpen(false)}
@@ -2861,8 +2925,9 @@ function SettingsMenu({ children, opacity }: { children: React.ReactNode; opacit
           data-ui-panel
           data-rail-menu="settings"
           data-kit-style={settingsLook.style}
-          className="kit-panel fixed bottom-4 left-[10.25rem] top-4 z-[var(--z-place)] flex w-[min(960px,calc(100vw-11.5rem))] overflow-hidden text-white shadow-[0_0_54px_rgba(0,0,0,0.68)] max-[700px]:bottom-2 max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto"
-          // A kit panel: the menu style, and for Glass the see-through, blur and colour, from its top right (ui-kit).
+          className="kit-panel fixed bottom-[104px] left-[10.25rem] right-4 top-4 z-[var(--z-place)] flex overflow-hidden text-white shadow-[0_0_54px_rgba(0,0,0,0.68)] max-[700px]:bottom-2 max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto"
+          // A kit panel: the menu style, and for Glass the see-through, blur and colour, from its top right (ui-kit). It reaches
+          // all the way to the right (the owner, 3 Dec: "it could extend all the way to the right"); it was 960 px at most.
           onMouseDown={event => event.stopPropagation()}
         >
           {children}

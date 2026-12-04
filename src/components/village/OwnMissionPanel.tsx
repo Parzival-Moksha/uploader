@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { commitBonusPct, commitInWindow, commitStateAt, commitWhen, easeFromMinutes, minutesLabel, OWN_MISSION_AGENT, runClock, stepMinutes, COMMIT_GRACE_MS, type Commitment } from '../../lib/village/own-mission'
-import { formatClock, type WorkSnapshot } from '../../lib/village/work-vow'
+import { formatClock, localDay, localOffsetMinutes, type WorkSnapshot } from '../../lib/village/work-vow'
 import { useOasisStore } from '../../store/oasisStore'
 import { openNextNow } from './NowMissions'
 import { commitOwnRun, uncommitOwnRun, endOwnRun, extendOwnRun, noteOwnRun, notifyOwnRun, pauseOwnRun, readOwnRunNotes, saveOwnRun, setRunDraft, startOwnRun } from './work-vow-client'
@@ -429,23 +429,42 @@ export function CommittedList({ snapshot, title = 'Committed' }: { snapshot: Wor
   )
 }
 
-/** The commitments he has been through: kept ones with their bonus (their glory), missed ones plainly. */
+/**
+ * The commitments he has been through. Today's are the card on the Carbon page ("kept 1 of 1" is about today); earlier days
+ * fold into a closed "Earlier" list, so a commitment from 25 Nov is not read as today's (the owner, 2 Dec 2026: "definitely not today").
+ */
 export function CommitHistory({ snapshot }: { snapshot: WorkSnapshot }) {
-  const list = snapshot.commitsDone || []
-  if (!list.length) return null
-  const kept = list.filter(c => c.state === 'kept')
-  const bonus = kept.reduce((sum, c) => sum + (c.bonusXp || 0), 0)
+  const all = snapshot.commitsDone || []
+  if (!all.length) return null
+  const now = Date.now()
+  const today = localDay(now)
+  const isToday = (c: Commitment) => localDay(c.at, localOffsetMinutes(c.at)) === today
+  const todays = all.filter(isToday)
+  const earlier = all.filter(c => !isToday(c))
+  const row = (c: Commitment) => (
+    <div key={c.id} className="flex flex-wrap items-baseline gap-x-2 border-b border-white/5 py-1 text-[12.5px]">
+      <span className="shrink-0" style={{ color: c.state === 'kept' ? GREEN : RED }}>{c.state === 'kept' ? '✓ kept' : '× missed'}</span>
+      <span className="shrink-0 tabular-nums text-white/60">{commitWhen(c.at)}</span>
+      <span className="min-w-0 flex-1 break-words text-white">{c.title} <span className="text-white/55">· {minutesLabel(c.minutes * 60)}{c.bonusPct ? ` · +${c.bonusPct}%` : ''}</span></span>
+      {c.state === 'kept' && c.bonusXp ? <span className="shrink-0 font-bold" style={{ color: GREEN }}>+{Math.round(c.bonusXp * 10) / 10} XP</span> : null}
+    </div>
+  )
+  const keptToday = todays.filter(c => c.state === 'kept')
+  const bonusToday = keptToday.reduce((sum, c) => sum + (c.bonusXp || 0), 0)
   return (
     <div data-own-mission="commit-history" className="mc-card mt-2 px-2 py-1.5">
-      <div className="mc-label">Commitments kept: {kept.length} of {list.length}{bonus ? ` · +${Math.round(bonus)} XP of bonus` : ''}</div>
-      {list.map(c => (
-        <div key={c.id} className="flex flex-wrap items-baseline gap-x-2 border-b border-white/5 py-1 text-[12.5px]">
-          <span className="shrink-0" style={{ color: c.state === 'kept' ? GREEN : RED }}>{c.state === 'kept' ? '✓ kept' : '× missed'}</span>
-          <span className="shrink-0 tabular-nums text-white/60">{commitWhen(c.at)}</span>
-          <span className="min-w-0 flex-1 break-words text-white">{c.title} <span className="text-white/55">· {minutesLabel(c.minutes * 60)}{c.bonusPct ? ` · +${c.bonusPct}%` : ''}</span></span>
-          {c.state === 'kept' && c.bonusXp ? <span className="shrink-0 font-bold" style={{ color: GREEN }}>+{Math.round(c.bonusXp * 10) / 10} XP</span> : null}
-        </div>
-      ))}
+      {todays.length > 0 && (
+        <>
+          <div className="mc-label">Commitments kept today: {keptToday.length} of {todays.length}{bonusToday ? ` · +${Math.round(bonusToday)} XP of bonus` : ''}</div>
+          {todays.map(row)}
+        </>
+      )}
+      {earlier.length > 0 && (
+        <details data-own-mission="commit-history-earlier">
+          <summary className="mc-label cursor-pointer">Earlier days: {earlier.filter(c => c.state === 'kept').length} kept of {earlier.length}</summary>
+          {earlier.map(row)}
+        </details>
+      )}
     </div>
   )
 }

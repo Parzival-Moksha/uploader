@@ -48,7 +48,7 @@ export function AcademyTraineeSelect({ trainee, trainees, className, data }: {
     if (!agent) return
     const result = await setAgentTraining({ id: agent.id, name: agentDisplayName(agent), sessionId: agent.sessionId }, true)
     if (result.ok) picked()
-    if (result.ok) showNotice(`${agentDisplayName(agent)} is in training: its skills show here.`, 'info')
+    if (result.ok) showNotice(`${agentDisplayName(agent)} is in training: its skills show here.`, 'info', { hint: true })
     else showNotice(`Could not start training: ${result.error}`, 'error')
   }
   return (

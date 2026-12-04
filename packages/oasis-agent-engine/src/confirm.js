@@ -21,11 +21,15 @@ export const CODE_TTL_MS = 10 * 60_000;
 export const NOTICE_GROUP_MS = 60_000;
 
 /** The modes that widen when an existing agent is switched up to them. */
-const RANK = { plan: 0, default: 1, dontAsk: 1, acceptEdits: 2, auto: 2, bypassPermissions: 3 };
-/** Does going from `from` to `to` widen? (null/unknown = default) */
+// auto: Claude Code's classifier approves commands it thinks safe, with no card: wider than accepting edits.
+const RANK = { plan: 0, default: 1, dontAsk: 1, acceptEdits: 2, auto: 2.5, bypassPermissions: 3 };
+/**
+ * Does going from `from` to `to` widen? (null/unknown = default.) Anything above default counts, auto included
+ * (Anorak 2 Dec 10:23: 'auto' slipping past Strict was a plain bug).
+ */
 export function isModeRaise(from, to) {
-  if (to !== 'acceptEdits' && to !== 'bypassPermissions') return false;
-  return (RANK[to] ?? 1) > (RANK[from] ?? 1);
+  if (!(to in RANK)) return false;
+  return RANK[to] > (RANK[from] ?? 1) && RANK[to] > 1;
 }
 
 /**

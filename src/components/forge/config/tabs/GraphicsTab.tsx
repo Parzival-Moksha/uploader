@@ -178,12 +178,13 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
           <div className="mb-1.5 text-sm text-gray-300">Camera Mode</div>
           <select
             value={settings.controlMode}
-            onChange={e => updateSetting('controlMode', e.target.value as 'orbit' | 'noclip' | 'third-person')}
+            onChange={e => updateSetting('controlMode', e.target.value as 'orbit' | 'noclip' | 'third-person' | 'third-person-free')}
             className="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1.5 text-sm text-gray-300 hover:border-emerald-500 focus:border-emerald-500 focus:outline-none transition-colors"
           >
+            <option value="third-person-free">Third Person, free mouse (hold right button to turn)</option>
+            <option value="third-person">Third Person, mouse-look</option>
             <option value="orbit">Orbit (Classic)</option>
             <option value="noclip">Noclip (fly)</option>
-            <option value="third-person">Third Person (Avatar)</option>
           </select>
         </div>
       </section>

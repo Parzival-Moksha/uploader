@@ -93,6 +93,14 @@ function kindAt(target: string): 'none' | 'link' | 'dir' | 'file' {
   }
 }
 
+/** A real folder, or a link the person made to one (only ever asked of the two bases, never of anything below them). */
+function isFolder(target: string): boolean {
+  const kind = kindAt(target)
+  if (kind === 'dir') return true
+  if (kind !== 'link') return false
+  try { return fs.statSync(target).isDirectory() } catch { return false }
+}
+
 /** The same bytes in both files. */
 function sameContent(a: string, b: string): boolean {
   try { return fs.readFileSync(a).equals(fs.readFileSync(b)) } catch { return false }
@@ -138,7 +146,9 @@ export function ensureTylerFolders(folders: string[], bases: string[]): string |
     const base = bases.map(b => path.resolve(b)).filter(b => target === b || target.startsWith(b + path.sep)).sort((a, b) => b.length - a.length)[0]
     if (!base) return folder
     if (kindAt(base) === 'none') { try { fs.mkdirSync(base, { recursive: true }) } catch { return folder } }
-    if (kindAt(base) !== 'dir') return folder
+    // The base itself may be a link the person chose (a studio folder in a synced drive: Merge Goat, 2 Dec); below it,
+    // nothing is followed.
+    if (!isFolder(base)) return folder
     let at = base
     for (const part of path.relative(base, target).split(path.sep).filter(Boolean)) {
       at = path.join(at, part)
@@ -165,9 +175,17 @@ export function prepareTylerFolder(source: string, studioRoot: string, platform:
     return { ok: false, error: `Tyler's folder could not be made: ${error instanceof Error ? error.message : String(error)}` }
   }
   let allowRules: TylerAllowRules | null = null
-  try {
-    allowRules = tylerAllowRules(JSON.parse(fs.readFileSync(path.join(source, 'allow.json'), 'utf8')) as TylerAllowFile, { ty: cwd, studio: studioRoot, platform })
-  } catch { /* no list in this pack: he is summoned as before, asking */ }
+  const listFile = path.join(source, 'allow.json')
+  // An older pack without a list: summoned as before, asking. A list that is there but broken never quietly becomes
+  // an asking Tyler (Merge Goat, 2 Dec): the summon stops and says so.
+  if (fs.existsSync(listFile)) {
+    try {
+      allowRules = tylerAllowRules(JSON.parse(fs.readFileSync(listFile, 'utf8')) as TylerAllowFile, { ty: cwd, studio: studioRoot, platform })
+    } catch (error) {
+      return { ok: false, error: `Tyler's allowed list in this Oasis is broken (${error instanceof Error ? error.message : String(error)}); the summon stopped. Update the Oasis, then press Make Video again.` }
+    }
+    if (!allowRules) return { ok: false, error: "Tyler's allowed list in this Oasis is empty; the summon stopped. Update the Oasis, then press Make Video again." }
+  }
   if (allowRules) {
     const missing = ensureTylerFolders([...allowRules.writeUnder, ...allowRules.readUnder], [cwd, studioRoot])
     if (missing) return { ok: false, error: `Tyler's folder ${missing} could not be made (a file or a link is in its place, or no permission); the summon stopped. Move it away, then press Make Video again.` }

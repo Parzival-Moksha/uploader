@@ -2,8 +2,8 @@
 
 // ░▒▓ VOICE WIDGET — voice typing that goes with the owner ▓▒░
 // Dictation (and a Scribe voice message) belongs to the agent, not to its panel: Esc closes the panel and the mic
-// stays on, so the owner can run around the Oasis and keep talking. This small card at the bottom left (above the
-// work clock) shows each one that is running: who it is for, how long, the last few words, Send and Stop.
+// stays on, so the owner can run around the Oasis and keep talking. This small card at the top centre (it was bottom left, over
+// the work clock) shows each one that is running: who it is for, how long, the last few words, Send and Stop.
 //   Send: the draft (and any pictures waiting in the box) goes to the agent now; the mic stops.
 //   Stop: the mic stops, the words stay in the agent's box; a voice message is kept as an unsent draft.
 // Not shown for the agent whose panel is open: the panel shows all of it. Plain and clean on purpose: the
@@ -24,6 +24,7 @@ import {
 import { clearComposerPictures, getComposerPictures } from './ComposerPictures'
 import { discardUnsent, formatClip, listenRecording, listeningTo, resendRecording, stopRecording, subscribeVoiceMessages, voiceMessageList, voiceMessagesVersion } from './VoiceMessage'
 import { showNotice } from '../forge/GlobalNotice'
+import { KitButton, useKitStyle } from '@/components/ui-kit'
 import { withStudioTurns } from '../../lib/studio/studio-notes'
 
 const TITLE_FONT = '"Arial Black", Impact, "Segoe UI Black", "Trebuchet MS", system-ui, "Apple Color Emoji", "Oasis Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif'
@@ -34,7 +35,7 @@ export async function sendDraftFromWidget(agentId: string, name: string): Promis
   const take = takeDraftForSend(agentId)
   const text = take.text.trim()
   if (!text && !pictures.length) {
-    showNotice(`Nothing to send to ${name} yet.`, 'info')
+    showNotice(`Nothing to send to ${name} yet.`, 'info', { hint: true })
     return
   }
   // The Studio stations he turned since his last message ride along when this is the Studio's villager (Tyler).
@@ -44,7 +45,7 @@ export async function sendDraftFromWidget(agentId: string, name: string): Promis
     take.sent()
     turns.sent()
     if (pictures.length) clearComposerPictures(agentId)
-    showNotice(`Sent to ${name}.`, 'info')
+    showNotice(`Sent to ${name}.`, 'info', { hint: true })
   } catch (error) {
     showNotice(`Send failed (the words stay in ${name}'s box): ${error instanceof Error ? error.message : String(error)}`, 'error')
   }
@@ -66,6 +67,7 @@ export function VillageVoiceWidget() {
   useSyncExternalStore(subscribeDictation, dictationVersion, () => 0)
   useSyncExternalStore(subscribeVoiceMessages, voiceMessagesVersion, () => 0)
   const focusedId = useOasisStore(s => s.agentEngine.focusedAgentId)
+  const kit = useKitStyle()
   const agents = useOasisStore(s => s.agentEngine.agents)
   // The md reader's mic (key md:<file>) shows in the reader itself and stops when it closes.
   const dictations = runningDictations().filter(d => d.agentId !== focusedId && !d.agentId.startsWith('md:'))
@@ -77,30 +79,27 @@ export function VillageVoiceWidget() {
   const nameOf = (id: string) => agents[id]?.name || 'an agent'
 
   return (
-    <div data-voice-widget className="oasis-voice-widget pointer-events-none fixed bottom-[76px] left-3 z-[calc(var(--z-hud)_+_11)] flex w-[236px] flex-col gap-1.5 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[124px]">
+    // Top centre, in the menus' own frame (the owner, 2 Dec: it drew over Mindcraft's small view bottom left; themed,
+    // smaller, a better font, a bigger timer). On the HUD layer: Mindcraft and the agent panel are above it.
+    <div data-voice-widget className="oasis-voice-widget pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_11)] flex w-[250px] -translate-x-1/2 flex-col gap-1.5 max-[700px]:left-auto max-[700px]:right-2 max-[700px]:top-[124px] max-[700px]:translate-x-0">
       {dictations.map(d => {
         const name = nameOf(d.agentId)
         const settling = d.phase === 'stopping'
         const words = lastWords(d.agentId, 10)
         return (
-          <div key={`d-${d.agentId}`} data-voice-item="dictation" className="pointer-events-auto rounded-lg border border-rose-300/40 bg-slate-950/90 p-2 text-white shadow-[0_10px_30px_rgba(0,0,0,0.5)] backdrop-blur-md">
+          <div key={`d-${d.agentId}`} data-voice-item="dictation" className="kit-panel pointer-events-auto px-2.5 py-2" data-kit-style={kit} data-compact>
             <div className="flex items-center gap-1.5">
               <span className={`h-2 w-2 shrink-0 rounded-full bg-rose-400 ${settling ? '' : 'animate-pulse'}`} style={{ boxShadow: `0 0 ${4 + Math.round(d.level * 18)}px #fb7185` }} />
-              <span data-part="title" className="min-w-0 flex-1 truncate text-[10px] uppercase tracking-[0.12em]" style={{ fontFamily: TITLE_FONT }}>
-                {settling ? 'settling' : 'voice typing'} <span className="text-white/60">· {name}</span>
-              </span>
-              <span data-part="timer" className="font-mono text-[11px] tabular-nums text-white/80">{formatClip(now - d.startedAt)}</span>
+              <span data-part="title" className="kit-label !mb-0 min-w-0 flex-1">{settling ? 'settling' : 'voice typing'}</span>
+              <span data-part="timer" className="text-[22px] font-bold leading-none tabular-nums" style={{ color: '#fb7185' }}>{formatClip(now - d.startedAt)}</span>
             </div>
+            <div data-part="name" className="mt-1 break-words text-center text-[15px] font-bold leading-tight">{name}</div>
             <div data-part="words" className="mt-1 min-h-[16px] line-clamp-2 break-words text-[11.5px] leading-snug text-white/85" title={words}>
               {words || <span className="text-white/45">{d.status || 'listening…'}</span>}
             </div>
-            <div className="mt-1.5 flex gap-1.5">
-              <button type="button" data-part="send" onClick={() => void sendDraftFromWidget(d.agentId, name)} className={`${button} border-emerald-300/50 bg-emerald-400/20 text-emerald-50 hover:bg-emerald-400/35`} title={`Send what you said to ${name} now`}>
-                Send
-              </button>
-              <button type="button" data-part="stop" disabled={settling} onClick={() => stopDictation(d.agentId)} className={`${button} border-white/20 bg-white/5 text-white/85 hover:bg-white/15`} title={`Stop the mic; the words stay in ${name}'s box`}>
-                Stop
-              </button>
+            <div className="mt-2 flex justify-center gap-3">
+              <KitButton variant="primary" data-part="send" onClick={() => void sendDraftFromWidget(d.agentId, name)} className="min-w-[84px]" title={`Send what you said to ${name} now`}>Send</KitButton>
+              <KitButton data-part="stop" disabled={settling} onClick={() => stopDictation(d.agentId)} className="min-w-[84px]" title={`Stop the mic; the words stay in ${name}'s box`}>Stop</KitButton>
             </div>
           </div>
         )
@@ -110,26 +109,27 @@ export function VillageVoiceWidget() {
         const recording = m.phase === 'recording'
         const unsent = m.phase === 'unsent'
         return (
-          <div key={`m-${m.agentId}`} data-voice-item="voice-message" className="pointer-events-auto rounded-lg border border-rose-300/40 bg-slate-950/90 p-2 text-white shadow-[0_10px_30px_rgba(0,0,0,0.5)] backdrop-blur-md">
+          <div key={`m-${m.agentId}`} data-voice-item="voice-message" className="kit-panel pointer-events-auto px-2.5 py-2" data-kit-style={kit} data-compact>
             <div className="flex items-center gap-1.5">
               <span className={`h-2 w-2 shrink-0 rounded-full ${recording ? 'animate-pulse bg-rose-400' : unsent ? 'bg-amber-300' : 'bg-sky-300'}`} />
-              <span data-part="title" className="min-w-0 flex-1 truncate text-[10px] uppercase tracking-[0.12em]" style={{ fontFamily: TITLE_FONT }}>
-                {recording ? 'recording' : unsent ? (m.interrupted ? `interrupted ${new Date(m.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'not sent') : 'sending'} <span className="text-white/60">· {name}</span>
+              <span data-part="title" className="kit-label !mb-0 min-w-0 flex-1">
+                {recording ? 'recording' : unsent ? (m.interrupted ? `interrupted ${new Date(m.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'not sent') : 'sending'}
               </span>
-              <span data-part="timer" className="font-mono text-[11px] tabular-nums text-white/80">{formatClip(recording ? now - m.startedAt : m.durationMs)}</span>
+              <span data-part="timer" className="text-[22px] font-bold leading-none tabular-nums" style={{ color: '#fb7185' }}>{formatClip(recording ? now - m.startedAt : m.durationMs)}</span>
             </div>
-            <div className="mt-1.5 flex gap-1.5">
+            <div data-part="name" className="mt-1 break-words text-center text-[15px] font-bold leading-tight">{name}</div>
+            <div className="mt-2 flex flex-wrap justify-center gap-3">
               {recording && (
                 <>
-                  <button type="button" data-part="send" onClick={() => stopRecording(m.agentId)} className={`${button} border-emerald-300/50 bg-emerald-400/20 text-emerald-50 hover:bg-emerald-400/35`} title={`Send this voice message to ${name}`}>Send</button>
-                  <button type="button" data-part="stop" onClick={() => stopRecording(m.agentId, { keep: true })} className={`${button} border-white/20 bg-white/5 text-white/85 hover:bg-white/15`} title="Stop recording and keep it to send later">Stop</button>
+                  <KitButton variant="primary" data-part="send" onClick={() => stopRecording(m.agentId)} className="min-w-[84px]" title={`Send this voice message to ${name}`}>Send</KitButton>
+                  <KitButton data-part="stop" onClick={() => stopRecording(m.agentId, { keep: true })} className="min-w-[84px]" title="Stop recording and keep it to send later">Stop</KitButton>
                 </>
               )}
               {unsent && (
                 <>
-                  <button type="button" data-part="send" onClick={() => resendRecording(m.agentId)} className={`${button} border-emerald-300/50 bg-emerald-400/20 text-emerald-50 hover:bg-emerald-400/35`}>Send</button>
-                  <button type="button" data-part="listen" onClick={() => listenRecording(m.agentId)} className={`${button} border-sky-300/40 bg-sky-400/15 text-sky-50 hover:bg-sky-400/30`} title="Listen to it before sending">{listeningTo() === m.agentId ? 'Stop' : 'Listen'}</button>
-                  <button type="button" data-part="discard" onClick={() => discardUnsent(m.agentId)} className={`${button} border-white/20 bg-white/5 text-white/70 hover:bg-white/15`} title="Throw this voice message away">Discard</button>
+                  <KitButton variant="primary" data-part="send" onClick={() => resendRecording(m.agentId)}>Send</KitButton>
+                  <KitButton data-part="listen" onClick={() => listenRecording(m.agentId)} title="Listen to it before sending">{listeningTo() === m.agentId ? 'Stop' : 'Listen'}</KitButton>
+                  <KitButton data-part="discard" onClick={() => discardUnsent(m.agentId)} title="Throw this voice message away">Discard</KitButton>
                 </>
               )}
               {!recording && !unsent && <span className="text-[11px] text-white/55">transcribing…</span>}

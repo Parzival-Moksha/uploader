@@ -41,7 +41,7 @@ export function ChromeToggle({ agent }: { agent: EngineAgentState }) {
           .setChrome(agent.id, !on)
           .then(result => {
             const applied = result?.data?.applied
-            if (applied && applied !== 'unchanged') showNotice(`Chrome ${!on ? 'on' : 'off'} for ${agent.name}: ${APPLIED[applied] || applied}.`, 'info')
+            if (applied && applied !== 'unchanged') showNotice(`Chrome ${!on ? 'on' : 'off'} for ${agent.name}: ${APPLIED[applied] || applied}.`, 'info', { hint: true })
           })
           .catch(error => {
             const message = error instanceof Error ? error.message : String(error)

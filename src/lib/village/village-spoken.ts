@@ -3,6 +3,8 @@
 // VOICE_NOTE). The thread hides the tag and shows a play button; the avatar speaks the text with an
 // ElevenLabs voice (/api/village/speak). Pure, so it can be tested.
 
+import { hasForOwner, isOwnerTurn, withoutForOwner } from './village-talk'
+
 /** What goes to text-to-speech at most (it costs per character). */
 export const SPOKEN_MAX_CHARS = 400
 
@@ -44,6 +46,8 @@ export function hasSpoken(text: string | null | undefined): boolean {
  */
 export function splitSpoken(text: string | null | undefined): SpokenSplit {
   if (typeof text !== 'string' || !text) return { text: text || '', spoken: null }
+  // The for-him marker (village-talk.ts) is kept in the text by the engine and never shown.
+  text = withoutForOwner(text)
   if (!hasSpoken(text)) return { text, spoken: null }
   let spoken: string | null = null
   let rest = text.replace(BLOCK, (_match, inner: string) => {
@@ -66,6 +70,7 @@ export function splitSpoken(text: string | null | undefined): SpokenSplit {
  */
 export function hideSpokenLive(text: string | null | undefined): string {
   if (typeof text !== 'string' || !text) return text || ''
+  text = withoutForOwner(text)
   let shown = hasSpoken(text) ? splitSpoken(text).text : text
   // A prefix of "<spoken>" at the very end.
   for (let length = Math.min(OPEN.length - 1, shown.length); length > 0; length -= 1) {
@@ -124,7 +129,18 @@ export function pendingSpoken(log: readonly SpokenLogEntryAt[]): { text: string;
     if (entry.type !== 'text' || entry.parentToolUseId) continue
     if (entry.history) return null
     const spoken = splitSpoken(entry.text).spoken
-    return spoken ? { text: spoken, ts: entry.ts } : null
+    if (!spoken) return null
+    // A reply in a turn from another agent, a script or a schedule is spoken only when marked for him (Citizens,
+    // 3 Dec: '<for-owner/>' with one <spoken> line). Find the turn's message.
+    if (!hasForOwner(entry.text)) {
+      for (let j = i - 1; j >= 0; j -= 1) {
+        const before = log[j]
+        if (before.type !== 'user') continue
+        if (!isOwnerTurn(before as Parameters<typeof isOwnerTurn>[0])) return null
+        break
+      }
+    }
+    return { text: spoken, ts: entry.ts }
   }
   return null
 }

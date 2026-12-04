@@ -12,7 +12,8 @@ import { keychainSnapshot } from './keychain-server'
 import { studioDirs } from './studio/studio-server'
 import { academySkillNeeds, type AcademyNeeds, type AcademyTool } from './village/village-academy'
 
-const TOOLS_TTL_MS = 60_000
+// Short: a setup that just ran shows within one look (the page reads again every 20 s while a plate listens).
+const TOOLS_TTL_MS = 15_000
 let toolsCache: { at: number; tools: Set<AcademyTool>; transcriberBy: string | null } | null = null
 let probing: Promise<{ tools: Set<AcademyTool>; transcriberBy: string | null }> | null = null
 
@@ -72,6 +73,21 @@ function runs(command: string, args: string[]): Promise<boolean> {
   })
 }
 
+let pythonCache: { stamp: string; opencv: boolean; whisper: boolean } | null = null
+
+/** OpenCV and faster-whisper: from Tyler's setup file when it ran, else one Python probe per change of that file. */
+async function pythonTools(studio: ReturnType<typeof studioConfig>, pythons: string[], fresh: boolean): Promise<{ opencv: boolean; whisper: boolean }> {
+  if (studio) return { opencv: studio.opencv, whisper: Boolean(studio.python) }
+  const stamp = `none:${pythons.join(',')}`
+  if (!fresh && pythonCache?.stamp === stamp) return pythonCache
+  let opencv = false
+  let whisper = false
+  for (const python of pythons) if (await runs(python, ['-I', '-c', 'import cv2'])) { opencv = true; break }
+  for (const python of pythons) if (await runs(python, ['-I', '-c', 'import faster_whisper'])) { whisper = true; break }
+  pythonCache = { stamp, opencv, whisper }
+  return pythonCache
+}
+
 /** The tools this computer has. `transcriberBy`: 'a key' or 'faster-whisper' (null: none). */
 export async function machineTools(fresh = false): Promise<{ tools: Set<AcademyTool>; transcriberBy: string | null }> {
   if (!fresh && toolsCache && Date.now() - toolsCache.at < TOOLS_TTL_MS) return toolsCache
@@ -86,14 +102,15 @@ export async function machineTools(fresh = false): Promise<{ tools: Set<AcademyT
     const filters = await output(ffmpeg, ['-hide_banner', '-filters'])
     if (filters !== null) tools.add('ffmpeg')
     if (studio ? studio.captionsOk : Boolean(filters && /subtitles/.test(filters))) tools.add('libass')
-    if (studio) { if (studio.opencv) tools.add('opencv') }
-    else for (const python of pythons) if (await runs(python, ['-I', '-c', 'import cv2'])) { tools.add('opencv'); break }
+    // Python is slow to start (1-3 s of CPU importing faster-whisper): probed only when Tyler's setup file changes
+    // or on a fresh look, never on the 20 s re-read (Merge Goat, 2 Dec). With his setup run its file answers:
+    // its venv has faster-whisper, and 'opencv' says whether OpenCV went in.
+    const py = await pythonTools(studio, pythons, fresh)
+    if (py.opencv) tools.add('opencv')
     if (chromeExtensionFound()) tools.add('chrome-ext')
     let transcriberBy: string | null = null
     if (process.env.ELEVENLABS_API_KEY || process.env.OPENAI_API_KEY) transcriberBy = 'a key'
-    else {
-      for (const python of pythons) if (await runs(python, ['-I', '-c', 'import faster_whisper'])) { transcriberBy = 'faster-whisper'; break }
-    }
+    else if (py.whisper) transcriberBy = 'faster-whisper'
     if (transcriberBy) tools.add('transcriber')
     toolsCache = { at: Date.now(), tools, transcriberBy }
     return toolsCache
@@ -108,8 +125,8 @@ export interface MachineNeeds {
 }
 
 /** Every skill of the main set: does this machine have what it needs? */
-export async function machineNeeds(): Promise<MachineNeeds> {
-  const [snapshot, keychain, probe] = await Promise.all([academySnapshot(), keychainSnapshot(), machineTools()])
+export async function machineNeeds(fresh = false): Promise<MachineNeeds> {
+  const [snapshot, keychain, probe] = await Promise.all([academySnapshot(), keychainSnapshot(), machineTools(fresh)])
   const held = new Set(keychain.keys.filter(key => key.state === 'have').map(key => key.id))
   // A transcription key held in Keys counts too (the same names the Keychain finds), not only the server's environment.
   const tools = new Set(probe.tools)

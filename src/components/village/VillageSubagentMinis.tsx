@@ -23,6 +23,7 @@ import { hideUndrawnSubtrees } from '../../lib/forge/undrawn-subtrees'
 import { stationLocalToWorld } from '../../lib/village/village-layout'
 import { miniSeats, subagentLook, visibleSubagents, type SubagentLook } from '../../lib/village/village-subagents'
 import { helperStatusLine } from '../../lib/village/running-subagents'
+import { buildFigureKey, buildFigureLook, buildFigureWords, buildHelperFigureKey, cappedFigures, visibleBuilds } from '../../lib/village/village-build-figures'
 import { requestPlayerAvatarTeleport } from '../../lib/player-avatar-runtime'
 import {
   focusVillageSubagent,
@@ -251,18 +252,28 @@ export function VillageSubagentMinis({ agentId, placement, avatarUrl, labelsVisi
   labelsVisible: boolean
   overlayZ: [number, number]
 }) {
-  const hasAny = useOasisStore(s => (s.agentEngine.agents[agentId]?.subagents.length || 0) > 0)
+  // Its helpers and, since 3 Dec, its builds (Anorak 08:10: helpers get small bodies, not names).
+  const hasAny = useOasisStore(s => ((s.agentEngine.agents[agentId]?.subagents.length || 0) + (s.agentEngine.agents[agentId]?.builds?.length || 0)) > 0)
   // Finished helpers leave after a minute: look again every few seconds while there are any.
   const now = useTick(hasAny, 5000)
   const key = useOasisStore(s => {
     const agent = s.agentEngine.agents[agentId]
-    if (!agent || !agent.subagents.length) return ''
-    return visibleSubagents(agent, now).map(sub => [sub.key, subagentLook(sub), sub.description, subagentLook(sub) === 'running' ? helperStatusLine(sub.lastToolName) : ''].join('\u0001')).join('\u0002')
+    if (!agent || (!agent.subagents.length && !agent.builds?.length)) return ''
+    // Subagents and builds together, oldest first: each a small figure, a build with its own one or two words.
+    const subs = visibleSubagents(agent, now).map(sub => ({ at: sub.startedAt, row: [sub.key, subagentLook(sub), sub.description, subagentLook(sub) === 'running' ? helperStatusLine(sub.lastToolName) : ''] }))
+    // A running build's own helpers (its session's subagents, Citizens' 0fa9b390) stand with it, each with its name.
+    const builds = visibleBuilds(agent.builds, now).flatMap(build => [
+      { at: build.since ?? 0, row: [buildFigureKey(build), buildFigureLook(build), buildFigureWords(build), build.state === 'building' ? build.step || '' : ''] },
+      ...(build.state === 'building' ? (build.helpers || []).map((helper, i) => ({ at: (build.since ?? 0) + 1 + i, row: [buildHelperFigureKey(build, helper), 'running', helper, ''] })) : []),
+    ])
+    return [...subs, ...builds].sort((a, b) => a.at - b.at).map(item => item.row.join('\u0001')).join('\u0002')
   })
-  const infos = useMemo<MiniInfo[]>(() => (key ? key.split('\u0002').map(item => {
+  const all = useMemo<MiniInfo[]>(() => (key ? key.split('\u0002').map(item => {
     const [subKey, look, description, doing] = item.split('\u0001')
     return { key: subKey, look: look as SubagentLook, description, doing: doing || '' }
   }) : []), [key])
+  // At most four stand behind it; the rest are a '+N' (Anorak, 3 Dec).
+  const { shown: infos, extra } = useMemo(() => cappedFigures(all), [all])
   const layout = useMemo(() => miniSeats(infos.length), [infos.length])
   const nearby = useSyncExternalStore(subscribeNearbyVillageMini, getNearbyVillageMini, () => null)
 
@@ -296,13 +307,18 @@ export function VillageSubagentMinis({ agentId, placement, avatarUrl, labelsVisi
           />
         )
       })}
-      {layout.overflowAt && (
-        <Html position={[layout.overflowAt.x, 0.6, layout.overflowAt.z]} center distanceFactor={7} zIndexRange={overlayZ} style={{ pointerEvents: 'none' }}>
-          <div className="select-none whitespace-nowrap rounded-full border border-violet-300/50 bg-slate-950/85 px-2 py-0.5 text-[11px] font-black text-violet-100">
-            +{layout.overflow} more helper{layout.overflow === 1 ? '' : 's'}
-          </div>
-        </Html>
-      )}
+      {(extra + layout.overflow > 0) && (() => {
+        const last = layout.overflowAt || layout.seats[layout.seats.length - 1]
+        if (!last) return null
+        const more = extra + layout.overflow
+        return (
+          <Html position={[last.x, 0.6, last.z - (layout.overflowAt ? 0 : 0.8)]} center distanceFactor={7} zIndexRange={overlayZ} style={{ pointerEvents: 'none' }}>
+            <div className="select-none whitespace-nowrap rounded-full border border-violet-300/50 bg-slate-950/85 px-2 py-0.5 text-[11px] font-black text-violet-100">
+              +{more}
+            </div>
+          </Html>
+        )
+      })()}
     </group>
   )
 }

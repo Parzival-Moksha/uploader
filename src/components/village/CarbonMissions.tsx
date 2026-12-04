@@ -8,10 +8,10 @@
 // with voice typing and quick answers. Answering writes into the file and tells Anorak.
 // Time with Mindcraft open is counted work at valor 1 (work-vow), so answering counts.
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAgentVoiceInput } from '../../hooks/useAgentVoiceInput'
 import { renderMarkdown } from '../../lib/anorak-renderers'
-import { ANSWER_MAX, nowMissions, askingAgent, quickAnswer, sortCarbon, splitCommands, type CarbonMission, type CarbonSort } from '../../lib/village/carbon-missions'
+import { ANSWER_MAX, CARBON_GROUPS, nowMissions, askingAgent, quickAnswer, sortCarbon, splitCommands, type CarbonMission, type CarbonSort } from '../../lib/village/carbon-missions'
 import { setDraftText } from '../../lib/voice/village-dictation'
 import { useOasisStore } from '../../store/oasisStore'
 import { focusVillageAgent } from './village-actions'
@@ -350,7 +350,9 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
 
   // Now: up to three, Anorak's order (2026-11-26); with the open filter the table below is Later, without them.
   const now = useMemo(() => nowMissions(missions || []), [missions])
-  const shown = useMemo(() => sortCarbon((missions || []).filter(m => filter === 'all' || (filter === 'mine' ? m.by.trim().toLowerCase() === 'owner' : m.state === filter)).filter(m => filter !== 'open' || !now.some(n => n.file === m.file)), filter === 'mine' ? 'newest' : sort), [missions, filter, sort, now])
+  const sorted = useMemo(() => sortCarbon((missions || []).filter(m => filter === 'all' || (filter === 'mine' ? m.by.trim().toLowerCase() === 'owner' : m.state === filter)).filter(m => filter !== 'open' || !now.some(n => n.file === m.file)), filter === 'mine' ? 'newest' : sort), [missions, filter, sort, now])
+  // The open list is read by group (only you / taste / call), each group in the chosen order.
+  const shown = useMemo(() => (filter === 'open' ? CARBON_GROUPS.flatMap(g => sorted.filter(m => m.group === g.id)) : sorted), [sorted, filter])
   const open = (missions || []).filter(m => m.state === 'open')
   const openMinutes = open.reduce((sum, m) => sum + (m.minutes || 0), 0)
   const current = selected ? (missions || []).find(m => m.file === selected) || null : null
@@ -365,7 +367,7 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
     <div data-mindcraft="carbon" className="flex h-full min-h-0 flex-1 flex-col gap-2 text-[14.5px]">
       {filter === 'open' && <NowCards missions={now} onOpen={file => setSelected(file)} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-white/75">{filter === 'open' ? <><b className="text-white">Later</b> · </> : null}<b className="text-white">{open.length - (filter === 'open' ? now.length : 0)} open</b>{openMinutes ? ` · about ${openMinutes} min of your time in all` : ''}</div>
+        <div className="text-white/75">{filter === 'open' ? <><b className="text-white">After these three</b> · </> : null}<b className="text-white">{open.length - (filter === 'open' ? now.length : 0)} open</b>{openMinutes ? ` · about ${openMinutes} min of your time in all` : ''}</div>
         <div className="flex flex-wrap items-center gap-1.5">
           <label className="mc-field flex items-center gap-1.5 px-2 py-1 text-[13px]">
             sort
@@ -393,9 +395,20 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
           <div className={`${header} sticky top-0 z-10 border-b border-white/10 bg-black/60 px-3 py-1.5 text-[11px] uppercase tracking-[0.12em] text-white/50`}>
             <span>mission</span><span className="text-right">priority</span><span className="text-right">min</span><span className="text-center" title="urgency">U</span><span className="text-center" title="impact">I</span><span className="text-center" title="ease">E</span><span className="text-right">asked</span>
           </div>
-          {shown.map(m => (
+          {shown.map((m, index) => (
+            <Fragment key={m.file}>
+            {filter === 'open' && (index === 0 || shown[index - 1].group !== m.group) && (() => {
+              const group = CARBON_GROUPS.find(g => g.id === m.group) || CARBON_GROUPS[CARBON_GROUPS.length - 1]
+              const members = shown.filter(x => x.group === m.group)
+              const minutes = members.reduce((sum, x) => sum + (x.minutes || 0), 0)
+              const time = minutes >= 60 ? `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}` : `${minutes} min`
+              return (
+                <div data-mindcraft="carbon-group" className="border-b border-white/10 bg-white/5 px-3 py-1.5 text-[13px]">
+                  <b className="text-white">{group.label}</b> <span className="text-white/60">· {members.length} · about {time}{group.hint ? ` · ${group.hint}` : ''}</span>
+                </div>
+              )
+            })()}
             <button
-              key={m.file}
               type="button"
               data-mindcraft="carbon-row"
               onClick={() => setSelected(m.file)}
@@ -413,6 +426,7 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
               <span className="text-center tabular-nums text-white/80">{m.ease ?? '—'}</span>
               <span className="text-right text-[13px] text-white/60">{dayShort(m.asked)}</span>
             </button>
+            </Fragment>
           ))}
         </div>
       )}

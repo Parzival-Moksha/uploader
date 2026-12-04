@@ -16,6 +16,7 @@
 import * as THREE from 'three'
 
 import { useInputManager } from '@/lib/input-manager'
+import { aimDirection } from '@/lib/cursor-aim'
 import { useOasisStore } from '@/store/oasisStore'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { REFERENCE_AVATAR_HEIGHT, getPlayerAvatarHeight } from '../combat-stance'
@@ -210,12 +211,13 @@ export function castOrigin(camera: THREE.Camera, aimDistance: number): { origin:
 /** How far off (seen from above) the crosshair may be and still send the bolt to the tutorial dummy. */
 const DUMMY_AIM_HELP_RAD = (18 * Math.PI) / 180
 
-export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, maxDistance = BOLT_MAX_RANGE_M): CombatAim {
+export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, maxDistance = BOLT_MAX_RANGE_M, aimNdc: { x: number; y: number } | null = null): CombatAim {
   camera.updateMatrixWorld()
   const camPos = new THREE.Vector3()
   const camDir = new THREE.Vector3()
   camera.getWorldPosition(camPos)
-  camera.getWorldDirection(camDir).normalize()
+  // Through the cursor in third person, free mouse (lib/cursor-aim.ts); else the camera's centre (the crosshair).
+  aimDirection(camera, aimNdc, camDir)
 
   // 1. What the crosshair is on.
   const actors = collectActorTargets(true)

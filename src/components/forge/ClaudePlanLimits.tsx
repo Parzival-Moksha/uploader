@@ -7,6 +7,9 @@
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { getCachedStatus, loadCachedJson, persistCachedJson, subscribeCachedJson, useCachedJson } from '@/lib/cached-json'
+import { useOasisStore } from '@/store/oasisStore'
+import { paceText } from '@/lib/village/village-accounts'
+import type { EngineAccount } from '@/lib/agent-engine-types'
 
 interface PlanWindow { key: string; label: string; percent: number; resetsText: string | null; timeZone: string | null; resetsAt: number | null }
 interface PlanUsage {
@@ -16,6 +19,31 @@ interface PlanUsage {
   subscription: boolean | null
   checkedAt: number
   error?: string
+  /** His other Claude accounts with a login of their own, each asked the same way. */
+  others?: PlanUsage[]
+}
+
+/** One account: who it is, and its limits (a number Claude Code doesn't give is said so, never zero). */
+function AccountLimits({ usage, now, first, engine }: { usage: PlanUsage; now: number; first: boolean; engine?: EngineAccount }) {
+  const account = usage.account
+  // The engine's pace for the same account (Citizens): out until when, or when it runs dry at this pace.
+  const pace = engine ? paceText(engine, now) : ''
+  const session = usage.windows.some(w => /session/i.test(w.key))
+  return (
+    <div className={first ? '' : 'mt-3 border-t border-white/10 pt-2'} data-plan-account={account?.email || account?.configDir || ''}>
+      <div className="truncate text-[11px] text-white/60" title={account ? `Claude Code's login in ${account.configDir}` : undefined}>
+        {account?.email
+          ? <>logged in as <span className="text-white/90">{account.email}</span>{account.plan ? ` · ${account.plan}` : ''}{usage.subscription === false ? ' · API key' : ''}</>
+          : 'account: not found in Claude Code’s config'}
+      </div>
+      {pace && <div className="mt-0.5 text-[11px] font-bold text-amber-200/90" data-plan-pace>{pace}</div>}
+      <div className="mt-2 space-y-2">
+        {!usage.ok && <div className="text-[11px] leading-snug text-amber-200/90">Limits not available: {usage.error || 'Claude Code did not answer'}</div>}
+        {usage.windows.map(w => <Meter key={w.key} window={w} now={now} />)}
+        {usage.ok && !session && <div className="text-[10px] text-white/45">Session (5 h): not listed by Claude Code right now</div>}
+      </div>
+    </div>
+  )
 }
 
 /** Fill colours: the plain series blue, the status warning and critical steps (validated dark palette). */
@@ -66,6 +94,8 @@ export function ClaudePlanLimits() {
   const [loading, setLoading] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const missing = useSyncExternalStore(listener => subscribeCachedJson(PLAN_URL, listener), () => [403, 404].includes(getCachedStatus(PLAN_URL)), () => false)
+  // The engine's accounts (its pace for each: Citizens), matched to each /usage block by email.
+  const engineAccounts = useOasisStore(s => s.agentEngine.connection.server?.accounts?.accounts)
   useEffect(() => { setNow(Date.now()) }, [usage])
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000)
@@ -81,8 +111,6 @@ export function ClaudePlanLimits() {
   // Hosted (no local Claude Code): nothing to show.
   if (missing) return null
 
-  const account = usage?.account
-  const session = usage?.windows.some(w => /session/i.test(w.key))
   return (
     <div className="border-b border-white/10 px-4 py-3" data-plan-limits>
       <div className="flex items-baseline justify-between gap-2">
@@ -97,17 +125,13 @@ export function ClaudePlanLimits() {
           {loading ? '…' : '↻'}
         </button>
       </div>
-      <div className="mt-0.5 truncate text-[10.5px] text-white/60" title={account ? `Claude Code's login on this machine (${account.configDir}): the terminal, the desktop app and the village's agents use it unless started with another CLAUDE_CONFIG_DIR.` : undefined}>
-        {account?.email
-          ? <>logged in as <span className="text-white/90">{account.email}</span>{account.plan ? ` · ${account.plan}` : ''}{usage?.subscription === false ? ' · API key' : ''}</>
-          : usage ? 'account: not found in Claude Code’s config' : 'reading the login…'}
-      </div>
-      <div className="mt-2 space-y-2">
-        {!usage && <div className="text-[11px] text-white/45">asking Claude Code for its limits…</div>}
-        {usage && !usage.ok && <div className="text-[11px] leading-snug text-amber-200/90">Limits not available: {usage.error || 'Claude Code did not answer'}</div>}
-        {usage?.windows.map(w => <Meter key={w.key} window={w} now={now} />)}
-        {usage?.ok && !session && <div className="text-[10px] text-white/45">Session (5 h): not listed by Claude Code right now</div>}
-      </div>
+      {!usage && <div className="mt-2 text-[11px] text-white/45">asking Claude Code for its limits…</div>}
+      {/* Each of his Claude accounts with a login of its own, the default one first (the owner, 2 Dec). */}
+      {usage && [usage, ...(usage.others || [])].map((u, i) => {
+        const email = u.account?.email?.toLowerCase()
+        const engine = email ? engineAccounts?.find(a => a.email?.toLowerCase() === email) : undefined
+        return <AccountLimits key={u.account?.configDir || i} usage={u} now={now} first={i === 0} engine={engine} />
+      })}
       {usage && (
         <div className="mt-1.5 text-[9.5px] text-white/35">
           checked {new Date(usage.checkedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · Claude Code /usage

@@ -109,7 +109,7 @@ function VoiceSection({ agent, agentKey }: { agent: Pick<EngineAgentState, 'id' 
               return
             }
             void speakVillageAgent(agent.id, sample, getAgentVoiceSettings(agentKey, agent.name, agent.voiceChoice), true).then(played => {
-              if (!played) showNotice('Could not play the voice (see the console).', 'warn')
+              if (!played) showNotice('Could not play the voice.', 'warn')
             })
           }}
           className={`shrink-0 rounded border px-2 py-1 text-[10.5px] font-bold transition ${sampling ? 'border-fuchsia-300/60 bg-fuchsia-400/20 text-fuchsia-50' : 'border-white/15 bg-white/5 text-white/80 hover:bg-white/15'}`}
@@ -177,12 +177,12 @@ function WalkingSection({ agentId, agentKey, name }: { agentId: string; agentKey
  * the full screen (F). Until 2026-11-20 they rolled down from a gear in the header; the owner: "this entire gear icon
  * that rolls down, all that needs to go to the settings menu".
  */
-export function AgentSettingsSections({ agent }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId' | 'owned' | 'speak' | 'voiceChoice' | 'title' | 'cwd' | 'kind' | 'schedule' | 'appointments' | 'nextWake' | 'wakesToday'> }) {
+export function AgentSettingsSections({ agent }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId' | 'identity' | 'owned' | 'speak' | 'voiceChoice' | 'title' | 'cwd' | 'kind' | 'schedule' | 'appointments' | 'nextWake' | 'wakesToday'> }) {
   const [gallery, setGallery] = useState(false)
   const [thumbFailed, setThumbFailed] = useState(false)
   useSyncExternalStore(subscribePanelLook, getPanelLookVersion, () => 0)
   useSyncExternalStore(subscribeVillageMemory, getVillageMemoryVersion, () => 0)
-  const agentKey = villageAgentKey({ id: agent.id, sessionId: agent.sessionId })
+  const agentKey = villageAgentKey({ id: agent.id, sessionId: agent.sessionId, identity: agent.identity })
   const look = getPanelLook()
   const accent = getAgentAccent(agentKey)
   const { skin, picked } = getVillageAgentSkin(agentKey)

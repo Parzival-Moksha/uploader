@@ -5,6 +5,8 @@
 // in Scene.tsx. Replaces the old monolithic SettingsContent pile.
 // ═══════════════════════════════════════════════════════════════════════════════
 
+import { parchmentInkCss, settingsTextCss } from './settings-text'
+import { SettingsTextSizeControl, useSettingsZoom } from '@/components/village/AgentPanelTabs'
 import { useEffect, useState } from 'react'
 import { CONFIG_TABS, type ConfigTabId } from './types'
 import { GraphicsTab } from './tabs/GraphicsTab'
@@ -86,13 +88,16 @@ export function ConfigMenu({ menuOpacity, onMenuOpacityChange, consoleControl, i
   }, [])
 
   const tabProps = { menuOpacity, onMenuOpacityChange, consoleControl }
+  const settingsZoom = useSettingsZoom()
 
   return (
-    <div className="oasis-settings flex min-h-0 w-full max-h-[inherit] flex-col max-[700px]:w-full">
+    // The text at the size picked at the top (small, medium, large; settings-text.ts), the layout as it was.
+    <div className="oasis-settings flex min-h-0 w-full max-h-[inherit] flex-col max-[700px]:w-full" data-settings-text={settingsZoom}>
+      <style>{[settingsTextCss('.oasis-settings', settingsZoom), parchmentInkCss('.oasis-settings')].join(' ')}</style>
       <style>{WIDE_CSS}</style>
       {/* ─═̷─═̷─ HEADER ─═̷─═̷─ */}
       <div className="shrink-0 bg-black/20 border-b border-white/10 px-3 pt-3 pb-2 max-[700px]:px-2 max-[700px]:pt-2">
-        <div className="flex items-center gap-3 mb-2">
+        <div className="flex flex-wrap items-center gap-3 mb-2">
           <SettingsCrest />
           <div className="min-w-0 flex-1">
             <div className="text-[12px] font-black uppercase tracking-[0.18em] text-white">Settings</div>
@@ -100,6 +105,7 @@ export function ConfigMenu({ menuOpacity, onMenuOpacityChange, consoleControl, i
               {CONFIG_TABS.find(t => t.id === activeTab)?.tooltip}
             </div>
           </div>
+          <SettingsTextSizeControl />
           <SettingsLookControls />
           <button
             type="button"

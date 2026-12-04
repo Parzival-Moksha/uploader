@@ -22,6 +22,7 @@ const ENV = {
   missionsDir: 'OASIS_MISSIONS_DIR',
   grillFile: 'OASIS_GRILL_FILE',
   questionsDir: 'OASIS_QUESTIONS_DIR',
+  oasisTodayFile: 'OASIS_TODAY_FILE',
   academyDir: 'OASIS_ACADEMY_DIR',
   anorakProCwd: 'OASIS_ANORAK_PRO_CWD',
   scribeEnv: 'OASIS_SCRIBE_ENV',
@@ -41,6 +42,19 @@ function fileSettings(file = SETTINGS_FILE) {
 }
 
 /** One place, or '' when this machine has none. */
+/**
+ * The 'Oasis today' page (who is here, how we talk, his standing words; Anorak 3 Dec 11:38): the oasisTodayFile setting,
+ * else oasis-today.md in the questions folder's parent, else beside the grill file; only a file that exists (Merge Goat's LOW on ae263bd9: a stranger's
+ * install must not be told to read a file it hasn't, nor learn this machine's folders). -> its path or null.
+ */
+export function oasisTodayFile({ env = process.env, file = SETTINGS_FILE } = {}) {
+  const grill = setting('grillFile', { env, file });
+  const questions = setting('questionsDir', { env, file });
+  const tries = [setting('oasisTodayFile', { env, file }), questions && path.join(path.dirname(questions), 'oasis-today.md'), grill && path.join(path.dirname(grill), 'oasis-today.md')].filter(Boolean);
+  for (const p of tries) { try { if (fs.statSync(p).isFile()) return p; } catch { /* the next */ } }
+  return null;
+}
+
 export function setting(key, { env = process.env, file = SETTINGS_FILE } = {}) {
   const fromEnv = ENV[key] && env[ENV[key]];
   if (fromEnv) return String(fromEnv).trim();

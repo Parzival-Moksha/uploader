@@ -29,6 +29,17 @@ export function keepLockThroughEscape(ms = 800, at = now()): void {
   keepLockUntil = at + ms
 }
 
+/**
+ * A pointer lock the page ends itself while he still holds his keys (the free-mouse view's right-button turn letting go,
+ * input-manager.ts endTurn): that unlock does not let go of them. The owner, 3 Dec, the first minute in the new copy:
+ * "I release the right mouse button, everything just completely stops... W gets swallowed" (W and Shift held through a
+ * turn got a synthetic keyup here). Esc, another app, a hidden tab still let go: their unlock is not announced.
+ */
+let keepKeysUntil = -Infinity
+export function keepKeysThroughUnlock(ms = 600, at = now()): void {
+  keepKeysUntil = at + ms
+}
+
 /** Keys down right now: code -> key (what a keyup for it needs). */
 const heldKeys = new Map<string, string>()
 let notify: ((what: string) => void) | null = null
@@ -103,8 +114,12 @@ export function installPointerRelease(): () => void {
   const onGot = (event: PointerEvent) => { if (event.target instanceof Element) captures.set(event.pointerId, event.target) }
   const onLost = (event: PointerEvent) => { captures.delete(event.pointerId) }
   const onLockChange = () => {
-    // Mouse-look ended (Esc, another app took the mouse): nothing keeps walking by itself.
-    if (!document.pointerLockElement) releaseHeldKeys()
+    // Mouse-look ended (Esc, another app took the mouse): nothing keeps walking by itself. Unless the page ended it
+    // itself with his keys still down (a free-mouse turn's end): those keep working.
+    if (!document.pointerLockElement) {
+      if (now() < keepKeysUntil) keepKeysUntil = -Infinity
+      else releaseHeldKeys()
+    }
     noteLockSettled()
     if (document.pointerLockElement && now() < cancelLockUntil) {
       cancelLockUntil = -Infinity

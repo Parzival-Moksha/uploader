@@ -6,6 +6,8 @@
 // src/lib/agent-engine-client.ts and src/components/village/.
 
 import type {
+  EngineAgentBuild,
+  EngineAgentBuildItem,
   EngineAccountsView,
   EngineNetworkView,
   EngineServicesView,
@@ -30,6 +32,7 @@ import type {
 import { ENGINE_RUNTIMES, isAcpRuntime } from '../../lib/agent-engine-types'
 import { isOasisNoteOnly } from '../../lib/village/oasis-notes'
 import { mergeRunningSubagents } from '../../lib/village/running-subagents'
+import { cleanWatch, type WatchRecord } from '../../lib/village/watch-video'
 
 export const AGENT_LOG_LIMIT = 300
 /** Once the owner scrolled back for older history, the log may grow this far before the oldest goes again. */
@@ -82,6 +85,8 @@ export type AgentLogEntry =
       engineNote?: boolean
       /** Who it came from, as the engine says it (engine origin.js): "the owner, in the Oasis", "Hustler (an agent of this village)", "Anorak", "an unverified sender". */
       origin?: string
+      /** Who it came from, structured (Citizens, 3 Dec): owner | agent | sender | schedule | resume | unverified. */
+      from?: { kind: string; name?: string | null; via?: string | null }
     })
   | (LogBase & { type: 'text'; text: string; parentToolUseId: string | null })
   | (LogBase & {
@@ -219,6 +224,18 @@ export interface EngineAgentState {
   account: { id: string; label: string } | null
   accountPin: string | null
   parked: { until: number | null } | null
+  /** A foreman's build, shown on it (its sign reads "building", its panel a read-only Build tab). */
+  build: EngineAgentBuild | null
+  /** A hidden observer of a foreman's build: the foreman's id. Kept for the Build tab, never in the order. */
+  buildOf: string | null
+  /** Every build it runs (and ended ones for a minute): small figures behind it, each with its own read-only view. */
+  builds: EngineAgentBuildItem[]
+  /** Its video waiting for the owner (watch-video.ts): its sign says WATCH, and it follows him while chosen. */
+  watch: WatchRecord | null
+  /** Locked by the owner: its settings say so in one word, and only his page changes them or unlocks it. */
+  locked: boolean
+  /** Only its allowed list: anything else refused with one line, no card. */
+  allowedOnly: boolean
   /** It waits for the internet (engine network.js), since then. */
   offline: { since: number } | null
   /** When it wakes up on its own (engine schedule.js). undefined fields stay null on engines older than schedules. */
@@ -402,6 +419,12 @@ export function createAgentState(
     account: null,
     accountPin: null,
     parked: null,
+    build: null,
+    buildOf: null,
+    builds: [],
+    watch: null,
+    locked: false,
+    allowedOnly: false,
     offline: null,
     schedule: null,
     appointments: [],
@@ -438,6 +461,47 @@ export function createAgentState(
 }
 
 /** Merge engine snapshot metadata into an agent. The snapshot is authoritative for status and decisions. */
+/** A build as the page keeps it: a known state, short texts; anything else is none. */
+export function cleanBuild(build: unknown): EngineAgentBuild | null {
+  if (!build || typeof build !== 'object') return null
+  const b = build as Record<string, unknown>
+  if (b.state !== 'building' && b.state !== 'done' && b.state !== 'failed') return null
+  const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null)
+  return { state: b.state, title: text(b.title), step: text(b.step), since: typeof b.since === 'number' ? b.since : null, observerId: text(b.observerId) }
+}
+
+/** A turn's sender as the page keeps it, or null. */
+export function cleanFrom(value: unknown): { kind: string; name?: string | null; via?: string | null } | null {
+  if (!value || typeof value !== 'object') return null
+  const v = value as Record<string, unknown>
+  if (typeof v.kind !== 'string' || !v.kind) return null
+  return { kind: v.kind.slice(0, 20), name: typeof v.name === 'string' ? v.name.slice(0, 60) : null, via: typeof v.via === 'string' ? v.via.slice(0, 20) : null }
+}
+
+/** An agent's builds as the page keeps them: known states, short texts, at most 12. */
+export function cleanBuilds(builds: unknown): EngineAgentBuildItem[] {
+  if (!Array.isArray(builds)) return []
+  const text = (value: unknown, max: number) => (typeof value === 'string' && value.trim() ? value.trim().replace(/\s+/g, ' ').slice(0, max) : null)
+  const out: EngineAgentBuildItem[] = []
+  for (const b of builds) {
+    if (!b || typeof b !== 'object') continue
+    const r = b as Record<string, unknown>
+    if (r.state !== 'building' && r.state !== 'done' && r.state !== 'failed' && r.state !== 'ended') continue
+    out.push({
+      id: typeof r.id === 'string' ? r.id.slice(0, 40) : '',
+      label: text(r.label, 20),
+      state: r.state,
+      step: text(r.step, 120),
+      since: typeof r.since === 'number' ? r.since : null,
+      endedAt: typeof r.endedAt === 'number' ? r.endedAt : null,
+      observerId: text(r.observerId, 80),
+      helpers: Array.isArray(r.helpers) ? r.helpers.map(h => text(h, 30)).filter((h): h is string => Boolean(h)).slice(0, 6) : [],
+    })
+    if (out.length >= 12) break
+  }
+  return out
+}
+
 export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot, at: number): EngineAgentState {
   const kind = snap.kind || agent.kind
   const status = snap.status || agent.status
@@ -484,6 +548,13 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     account: snap.account !== undefined ? snap.account ?? null : agent.account,
     accountPin: snap.accountPin !== undefined ? snap.accountPin ?? null : agent.accountPin,
     parked: snap.parked !== undefined ? snap.parked ?? null : agent.parked,
+    build: snap.build !== undefined ? cleanBuild(snap.build) : agent.build,
+    buildOf: snap.buildOf !== undefined ? snap.buildOf || null : agent.buildOf,
+    builds: snap.builds !== undefined ? cleanBuilds(snap.builds) : agent.builds,
+    watch: snap.watch !== undefined ? cleanWatch(snap.watch) : agent.watch,
+    // A snapshot leaves these out when false (agent.js snapshot): a missing field on a fresh snapshot is false.
+    locked: snap.locked === true,
+    allowedOnly: snap.allowedOnly === true,
     offline: snap.offline !== undefined ? snap.offline ?? null : agent.offline,
     schedule: snap.schedule !== undefined ? snap.schedule ?? null : agent.schedule,
     appointments: Array.isArray(snap.appointments) ? snap.appointments : agent.appointments,
@@ -650,7 +721,7 @@ interface FoldContext {
 const FOLDED_KINDS = new Set<string>([
   'init', 'meta', 'status', 'user.sent', 'user.consumed', 'user', 'text.delta', 'text', 'tool.start', 'tool.end',
   'todo', 'subagent.start', 'subagent.progress', 'subagent.end', 'permission.request', 'permission.resolved',
-  'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort', 'thread',
+  'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort', 'thread', 'build', 'watch',
 ])
 
 /** Fold one engine event into one agent. Pure; returns the same object for kinds it ignores. */
@@ -737,6 +808,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         // The engine's carry-on note (after a restart, or on another account): not the owner's words.
         ...(e.auto === 'resume' ? { engineNote: true } : {}),
         ...(typeof e.origin === 'string' ? { origin: e.origin } : {}),
+        ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}),
       })
     }
 
@@ -753,7 +825,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       if (e.replay && isAcpRuntime(a.runtime) && a.log[a.log.length - 1]?.type === 'user' && isOasisNoteOnly(e.text)) return a
       if (e.uuid) key = `u:${e.uuid}`
       else [key, a] = nextKey(a, 'u')
-      return pushLog(a, { type: 'user', key, ts, text: e.text || '', state: 'seen', history, ...(e.scheduled ? { scheduled: e.scheduled } : {}), ...(typeof e.origin === 'string' ? { origin: e.origin } : {}) })
+      return pushLog(a, { type: 'user', key, ts, text: e.text || '', state: 'seen', history, ...(e.scheduled ? { scheduled: e.scheduled } : {}), ...(typeof e.origin === 'string' ? { origin: e.origin } : {}), ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}) })
     }
 
     case 'text.delta': {
@@ -925,7 +997,10 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         const replayBurst = a.kind !== 'owned' && ts - a.firstSeenAt < OBSERVER_REPLAY_GRACE_MS
         // A turn its schedule started is not news for the owner: no "finished" sign, no walk up to him. It still
         // counts when it ended needing him (its status says so) or erred.
-        if (ctx.live && !ctx.focused && !replayBurst && !e.scheduled) a = { ...a, unseen: true }
+        // Village talk is not news for him either (Anorak, 3 Dec 11:28): a turn the engine says was not for him
+        // (turn.end forOwner false) sets no "finished" sign; an engine that does not say keeps the old way.
+        const forHim = (e as { forOwner?: boolean }).forOwner !== false
+        if (ctx.live && !ctx.focused && !replayBurst && !e.scheduled && forHim) a = { ...a, unseen: true }
       }
       ;[key, a] = nextKey(a, 'e')
       a = pushLog(a, {
@@ -1023,6 +1098,17 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       })
     }
 
+    case 'watch': {
+      // No line in its thread: its sign and its walk say it.
+      return { ...a, watch: cleanWatch(e.watch) }
+    }
+
+    case 'build': {
+      // No line in its thread: the sign and the Build tab show it. An engine that sends the list with it: that too.
+      const withList = (e as { builds?: unknown }).builds
+      return { ...a, build: cleanBuild(e.build), ...(withList !== undefined ? { builds: cleanBuilds(withList) } : {}) }
+    }
+
     case 'effort': {
       a = { ...a, effort: e.effort ?? null, resolvedEffort: e.resolvedEffort !== undefined ? e.resolvedEffort : a.resolvedEffort }
       ;[key, a] = nextKey(a, 'f')
@@ -1084,7 +1170,7 @@ function applyEvent(state: AgentEngineState, event: EngineEvent, live: boolean):
   return {
     ...next,
     agents: { ...next.agents, [event.agentId]: folded },
-    order: existing ? next.order : [...next.order, event.agentId],
+    order: existing || folded.buildOf ? next.order : [...next.order, event.agentId],
   }
 }
 
@@ -1126,10 +1212,11 @@ export function agentEngineReducer(state: AgentEngineState, action: AgentEngineA
         const unseen = Boolean(prev) && !focused && (prev.unseen || newestTurnEnd > prev.lastEventAt)
         agent = { ...agent, unseen, attentionSince: prev && unseen ? prev.attentionSince : agent.attentionSince }
         agents[snap.id] = withAttention(agent, action.at)
-        order.push(snap.id)
+        // A build's hidden observer: kept for its foreman's Build tab, never a body or a menu row.
+        if (!agents[snap.id].buildOf) order.push(snap.id)
       }
       // Keep the previous slot order for agents that survived a reconnect.
-      const kept = state.order.filter(id => agents[id])
+      const kept = state.order.filter(id => agents[id] && !agents[id].buildOf)
       const fresh = order.filter(id => !kept.includes(id))
       return {
         ...state,
@@ -1182,7 +1269,8 @@ export function agentEngineReducer(state: AgentEngineState, action: AgentEngineA
         const prev = state.agents[snap.id]
         agents[snap.id] = prev ? applySnapshot(prev, snap, action.at) : createAgentState(snap.id, action.at, snap)
       }
-      const order = [...state.order.filter(id => seen.has(id)), ...[...seen].filter(id => !state.order.includes(id))]
+      const shown = (id: string) => seen.has(id) && !agents[id]?.buildOf
+      const order = [...state.order.filter(shown), ...[...seen].filter(id => shown(id) && !state.order.includes(id))]
       return {
         ...state,
         agents,

@@ -132,9 +132,12 @@ export async function sendRecording(agentId: string, r: Recording) {
     forgetKept(agentId, r)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
+    // An empty take (he cancelled, or said nothing) is his own doing, not something that happened to him (the owner,
+    // 3 Dec: 'that was me cancelling the send... it was voluntary'): a passing hint, never a notice in the log.
+    const empty = /heard no words|empty recording/i.test(message)
     showNotice(/unknown command/i.test(message)
       ? 'This agent engine is older than voice messages: restart it (pnpm dev:engine). The recording is kept: send it again.'
-      : `Voice message not sent: ${message}. The recording is kept: click it to send again.`, 'error')
+      : empty ? 'Nothing was heard in that recording, so nothing was sent.' : `Voice message not sent: ${message}. The recording is kept: click it to send again.`, empty ? 'info' : 'error', empty ? { hint: true } : {})
     r.phase = 'unsent'
   }
   changed()
@@ -265,21 +268,22 @@ export function restoreKept(): Promise<void> {
       })
       if (interrupted) void keepUpdate(k.id, { state: 'unsent', durationMs }).catch(quiet)
       changed()
-      sayKept(k.agentId, keptLine({ ...k, durationMs }, 'NAME_HERE'))
+      // A take cut off by a reload happened to him (a notice); one he stopped himself is his own (a hint).
+      sayKept(k.agentId, keptLine({ ...k, durationMs }, 'NAME_HERE'), !interrupted)
     }
   })().finally(() => { restoring = null })
   return restoring
 }
 
 /** The line, once the agent's name is known (the roster comes after the page). */
-function sayKept(agentId: string, line: string) {
+function sayKept(agentId: string, line: string, hint = false) {
   let tries = 0
   const say = () => {
     const state = useOasisStore.getState()
     const name = state.agentEngine.agents[agentId]?.name
     // After the world is in (the notice line is mounted with the scene) and the agent is known.
     if ((!name || !state._worldReady) && tries++ < 120) { window.setTimeout(say, 500); return }
-    showNotice(line.split('NAME_HERE').join(name || 'an agent'), 'warn')
+    showNotice(line.split('NAME_HERE').join(name || 'an agent'), 'warn', hint ? { hint: true } : {})
   }
   window.setTimeout(say, 1200)
 }

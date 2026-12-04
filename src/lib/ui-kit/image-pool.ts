@@ -37,6 +37,36 @@ export function keepImages(urls: readonly string[], priority: 'high' | 'auto' = 
   }
 }
 
+// ── After the world is walkable ──
+// A stranger's cold first load fetched 46 pictures before the world was walkable (the Innkeeper's table, 4 Dec): the
+// kit's plates and frames, the menu tiles and the cursors, kept here at page start for later. They compete with the
+// code and the world for the first seconds. Pictures on the first screen still load as soon as they are drawn; only
+// the keeping for later waits for 'oasis:world-playable' (or WALKABLE_WAIT_MS, so a page without a world still gets them).
+const WALKABLE_WAIT_MS = 15_000
+let walkable = false
+const afterWalkable: Array<() => void> = []
+const goWalkable = () => {
+  if (walkable) return
+  walkable = true
+  afterWalkable.splice(0).forEach(f => f())
+}
+// Listening from the moment this module loads (Hipster, 4 Dec): a menu mounted after the world was already walkable then
+// keeps its pictures at once instead of waiting WALKABLE_WAIT_MS for an event that has passed.
+if (typeof window !== 'undefined') window.addEventListener('oasis:world-playable', goWalkable, { once: true })
+function whenWalkable(fn: () => void): void {
+  if (walkable || typeof window === 'undefined') { fn(); return }
+  afterWalkable.push(fn)
+  if (afterWalkable.length === 1) window.setTimeout(goWalkable, WALKABLE_WAIT_MS)
+}
+
+/** keepImages, once the world is walkable (Perf, 4 Dec): for pictures not on the first screen. */
+export function keepImagesAfterWalkable(urls: readonly string[], priority: 'high' | 'auto' = 'auto'): void {
+  whenWalkable(() => keepImages(urls, priority))
+}
+
+/** Runs fn once the world is walkable (or after WALKABLE_WAIT_MS). */
+export function afterWorldWalkable(fn: () => void): void { whenWalkable(fn) }
+
 export function isImageReady(url: string): boolean {
   return pool.entries.get(url)?.state === 'ready'
 }

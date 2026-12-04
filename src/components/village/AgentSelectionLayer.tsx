@@ -259,7 +259,7 @@ function useSelectionTarget(): Target | null {
   const villageKey = useOasisStore(s => {
     if (!villageId) return null
     const agent = s.agentEngine.agents[villageId]
-    return agent ? villageAgentKey({ id: agent.id, sessionId: agent.sessionId }) : null
+    return agent ? villageAgentKey({ id: agent.id, sessionId: agent.sessionId, identity: agent.identity }) : null
   })
   // The old kind of agent: a placed avatar that is the selected object.
   const avatarId = useOasisStore(s => (s.selectedObjectId && s.placedAgentAvatars.some(a => a.id === s.selectedObjectId) ? s.selectedObjectId : null))

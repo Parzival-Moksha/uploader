@@ -36,7 +36,13 @@ export function EmbeddedPage({ url, title }: { url: string; title?: string }) {
   )
 }
 
+const MEDIA_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'mp3', 'wav', 'ogg', 'oga', 'opus', 'm4a', 'mp4', 'webm', 'm4v'])
+
 export function detectMediaType(url: string): MediaType | null {
+  // A page is a page, whatever folder it sits in: a file with another extension (an .html of tracks in
+  // generated-videos/, the owner's 'Tick the music' mission, 1 Dec) opens as a link and is never played.
+  const ext = /\.([a-z0-9]{1,5})(?:[?#]|$)/i.exec(url.split(/[?#]/)[0])?.[1]?.toLowerCase()
+  if (ext && !MEDIA_EXTENSIONS.has(ext) && !/(?:fal\.media|fal-cdn\.|oaidalleapiprodscus\.|replicate\.delivery|elevenlabs\.io)/i.test(url)) return null
   if (/\/?generated-images\/|\.(?:png|jpg|jpeg|gif|webp)(?:\?|$)/i.test(url)) return 'image'
   if (/\/?generated-(?:voices|music)\/|\.(?:mp3|wav|ogg|oga|opus|m4a)(?:\?|$)/i.test(url)) return 'audio'
   if (/\/?generated-videos\/|\.(?:mp4|webm|m4v)(?:\?|$)/i.test(url)) return 'video'

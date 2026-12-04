@@ -17,6 +17,8 @@ import { useRef, useEffect, useState, useContext, useSyncExternalStore } from 'r
 import { geometryVersion, groundHeightAt, groundUnder, guardStep } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
 import { isDragLookOn } from '../../lib/drag-look'
+import { isFreeMouseTurning } from '../../lib/free-mouse-turn'
+import { firstPersonBlend, firstPersonBodyHidden, firstPersonCamera, zoomFloor } from '../../lib/camera-modes'
 import { useFrame, useLoader } from '@react-three/fiber'
 import { useKeyboardControls } from '@react-three/drei'
 import * as THREE from 'three'
@@ -59,13 +61,16 @@ import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { useOasisStore } from '../../store/oasisStore'
 import { getCachedJson, loadCachedJson, subscribeCachedJson } from '../../lib/cached-json'
 import { moveSideFor } from '../../lib/forge/move-side'
-import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, armedWeapon, castGestureFor, createHeldGun, measureAvatarHeight, playerHeightScale, setPlayerAvatarHeight } from './combat-stance'
+import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, armedWeapon, castGestureFor, createHeldGun, getPlayerAvatarHeight, measureAvatarHeight, playerHeightScale, setPlayerAvatarHeight } from './combat-stance'
 import { getLocalSessionId } from '../../lib/pvp-bridge'
 import { getVillageCombatVersion, getVillageVitals, isFlinching, subscribeVillageCombat } from '../../lib/village/village-combat'
 import { VillageCorpseDrop } from '../village/VillageCombatHud'
 import { capMaterialTextures, PHONE_OWN_BODY_TEXTURE_MAX } from '../../lib/forge/texture-cap'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
+import { PLAYER_PRESS_EVENT } from './station-panel-control'
 import { cameraNeverPlaced, landingCameraOrbit } from '../../lib/landing-camera'
+import { spawnApplies, spawnPose } from '../../lib/world-spawn'
+import { RESUME_DONE_FLAG, RESUME_KEY, RESUME_PLACED_FLAG, readResume } from '../../lib/reload-resume'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -73,7 +78,7 @@ import { cameraNeverPlaced, landingCameraOrbit } from '../../lib/landing-camera'
 
 interface PlayerAvatarProps {
   url: string
-  controlMode: 'orbit' | 'noclip' | 'third-person'
+  controlMode: 'orbit' | 'noclip' | 'third-person' | 'third-person-free'
   moveSpeed?: number
   mouseSensitivity?: number
 }
@@ -83,6 +88,8 @@ interface PlayerAvatarProps {
 // ═══════════════════════════════════════════════════════════════════════════
 
 const MAX_DELTA = 0.05
+/** His press at a Studio station (UAL1 'Interact'). */
+const PRESS_CLIP = 'ual-interact'
 const CAMERA_DISTANCE = 4.2
 const PROFILE_JSON_URL = '/api/profile'
 const TPS_MIN_CAMERA_DISTANCE = 1.2
@@ -211,6 +218,8 @@ export function PlayerAvatar({
   // Feet on the ground (feet-on-ground.ts): how high its foot bones sit above its soles, and the shift it has now.
   const soleRestRef = useRef<SoleRest | null>(null)
   const groundShiftRef = useRef(0)
+  /** The crafted floor's lift above the terrain under the feet, last frame (so stepping off a platform comes down). */
+  const floorLiftRef = useRef(0)
   const [vrm, setVrm] = useState<VRM | null>(null)
   const [avatarPoseReady, setAvatarPoseReady] = useState(false)
 
@@ -219,6 +228,10 @@ export function PlayerAvatar({
   const cameraElevation = useRef(0.3)   // Slightly above horizontal
   const cameraZoomTarget = useRef(DEFAULT_TPS_CAMERA_ZOOM)
   const cameraZoom = useRef(DEFAULT_TPS_CAMERA_ZOOM)
+  const _fpFeet = useRef(new THREE.Vector3())
+  const _fpPos = useRef(new THREE.Vector3())
+  const _fpLook = useRef(new THREE.Vector3())
+  const frameCameraRef = useRef<THREE.Camera | null>(null)
   const wasThirdPersonActiveRef = useRef(false)
   // ─═̷─ When TPS yields to a frozen state ('ui-focused'), the camera position
   // stays exactly where PlayerAvatar last placed it. On return, re-deriving
@@ -328,6 +341,26 @@ export function PlayerAvatar({
     terrainHeightsRef.current = terrainHeights
   }, [terrainHeights])
 
+  // A world's own spawn (lib/world-spawn.ts; Anorak 2 Dec 15:02): once per arrival, when the world is ready, unless a
+  // reload's resume is still to come here; a portal's arrival, a travel or a resume come later and win.
+  const worldSpawn = useOasisStore(s => s.worldSpawn)
+  const spawnAppliedForRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!worldReady) { spawnAppliedForRef.current = null; return }
+    let resumePending = false
+    const flags = globalThis as unknown as Record<string, unknown>
+    // A reload's resume put him back in a world: there its spawn waits until he has been somewhere else.
+    if (flags[RESUME_PLACED_FLAG] && flags[RESUME_PLACED_FLAG] !== activeWorldId) delete flags[RESUME_PLACED_FLAG]
+    const resumedHere = flags[RESUME_PLACED_FLAG] === activeWorldId
+    try {
+      const done = Boolean(flags[RESUME_DONE_FLAG])
+      resumePending = !done && readResume(window.sessionStorage.getItem(RESUME_KEY), Date.now(), activeWorldId) !== null
+    } catch { /* no storage */ }
+    if (!spawnApplies({ worldReady, worldId: activeWorldId, spawn: worldSpawn, appliedFor: spawnAppliedForRef.current, resumePending, resumedHere })) return
+    spawnAppliedForRef.current = activeWorldId
+    requestPlayerAvatarTeleport(spawnPose(worldSpawn!))
+  }, [activeWorldId, worldReady, worldSpawn])
+
   useEffect(() => {
     if (activeWorldId !== ROOKIE_WIZARD_WORLD_ID && activeWorldId !== QUEST_ZERO_WORLD_ID) {
       if (defaultSpawnAppliedForWorldRef.current === ROOKIE_WIZARD_WORLD_ID || defaultSpawnAppliedForWorldRef.current === QUEST_ZERO_WORLD_ID) {
@@ -354,9 +387,10 @@ export function PlayerAvatar({
   }, [activeWorldId, worldReady])
 
   useEffect(() => {
-    const applyZoomDelta = (delta: number) => {
+    // floor: third person, free mouse goes on past the closest third person into the eyes (lib/camera-modes.ts).
+    const applyZoomDelta = (delta: number, floor = 0) => {
       if (!Number.isFinite(delta) || delta === 0) return
-      cameraZoomTarget.current = clamp01(cameraZoomTarget.current + delta)
+      cameraZoomTarget.current = Math.max(floor, Math.min(1, cameraZoomTarget.current + delta))
     }
 
     const handleWheel = (event: WheelEvent) => {
@@ -371,7 +405,7 @@ export function PlayerAvatar({
       const wheelDelta = event.deltaY * deltaScale
       if (!Number.isFinite(wheelDelta) || wheelDelta === 0) return
 
-      applyZoomDelta(wheelDelta * TPS_ZOOM_WHEEL_SENSITIVITY)
+      applyZoomDelta(wheelDelta * TPS_ZOOM_WHEEL_SENSITIVITY, zoomFloor(input.freeMouse, isProbablyMobileDevice()))
       event.preventDefault()
     }
 
@@ -389,6 +423,26 @@ export function PlayerAvatar({
       window.removeEventListener('wheel', handleWheel)
       window.removeEventListener('oasis:tps-zoom-delta', handleMobileZoom as EventListener)
     }
+  }, [])
+
+  // A read-only look for page probes (website/docs/developer/free-mouse-camera.md): where the walking camera is, where
+  // the body is, whether it shows, and what the input manager holds. Reads refs only when called.
+  useEffect(() => {
+    const w = window as unknown as Record<string, unknown>
+    const look = () => {
+      const cam = frameCameraRef.current
+      const im = useInputManager.getState()
+      return {
+        azimuth: cameraAzimuth.current, elevation: cameraElevation.current, zoom: cameraZoom.current, zoomTarget: cameraZoomTarget.current,
+        camera: cam ? [cam.position.x, cam.position.y, cam.position.z] : null,
+        forward: cam ? cam.getWorldDirection(new THREE.Vector3()).toArray() : null,
+        feet: [positionRef.current.x, positionRef.current.y, positionRef.current.z],
+        height: getPlayerAvatarHeight(), bodyVisible: groupRef.current?.visible ?? null,
+        inputState: im.inputState, freeMouse: im.freeMouse, pointerLocked: im.pointerLocked, turnLock: im._turnLock, layers: [...im._uiLayerStack],
+      }
+    }
+    w.__oasisPlayerCamera = look
+    return () => { if (w.__oasisPlayerCamera === look) delete w.__oasisPlayerCamera }
   }, [])
 
   useEffect(() => {
@@ -552,6 +606,27 @@ export function PlayerAvatar({
     }
   }, [])
 
+  // A press at a Studio station (its panel, E, F): his nearest "press a button" movement, once, standing only (show
+  // worlds, step 2; the owner 2 Dec 14:06). Walking cancels it (the state machine); it hands back to idle when done.
+  useEffect(() => {
+    const onPress = () => {
+      const controller = animControllerRef.current
+      if (!controller || controller.state !== 'idle') return
+      void controller.preloadClip(PRESS_CLIP).then(ok => {
+        const c = animControllerRef.current
+        if (!ok || !c || c.state !== 'idle') return
+        c.transitionTo('custom', PRESS_CLIP, { loop: false })
+        const ms = (c.getClipDuration(PRESS_CLIP) ?? 1.2) * 1000
+        window.setTimeout(() => {
+          const now = animControllerRef.current
+          if (now && now.state === 'custom' && now.customAnimationId === PRESS_CLIP) now.transitionTo('idle')
+        }, ms)
+      })
+    }
+    window.addEventListener(PLAYER_PRESS_EVENT, onPress)
+    return () => window.removeEventListener(PLAYER_PRESS_EVENT, onPress)
+  }, [])
+
   useEffect(() => {
     const applyTeleportPose = (pose: PlayerAvatarPose) => {
       const [x, , z] = pose.position
@@ -559,10 +634,12 @@ export function PlayerAvatar({
       facingAngle.current = pose.yaw
       // A reload brings the walking camera back as it was (lib/reload-resume.ts); any other teleport puts it behind.
       const orbit = pose.camera
+      // A world's spawn lands the camera behind him at the landing height (lib/world-spawn.ts), not looking down.
+      const landing = !orbit && pose.landing ? landingCameraOrbit(pose.yaw) : null
       cameraAzimuth.current = normalizeAngle(orbit ? orbit.azimuth : pose.yaw + Math.PI)
       cameraElevation.current = orbit
         ? Math.max(MIN_ELEVATION, Math.min(MAX_ELEVATION, orbit.elevation))
-        : PORTAL_ARRIVAL_TPS_CAMERA_ELEVATION
+        : landing ? landing.elevation : PORTAL_ARRIVAL_TPS_CAMERA_ELEVATION
       cameraZoomTarget.current = orbit ? clamp01(orbit.zoom) : DEFAULT_TPS_CAMERA_ZOOM
       cameraZoom.current = cameraZoomTarget.current
       teleportCameraResetPendingRef.current = true
@@ -599,6 +676,7 @@ export function PlayerAvatar({
   // ═══════════════════════════════════════════════════════════════════
 
   useFrame((state, rawDelta) => {
+    frameCameraRef.current = state.camera
     const group = groupRef.current
     if (group) group.visible = !state.gl.xr.isPresenting && avatarPoseReady
     if (state.gl.xr.isPresenting) return
@@ -676,7 +754,11 @@ export function PlayerAvatar({
       const floor = groundHeightAt(state.scene, geometryKey, positionRef.current.x, positionRef.current.z, positionRef.current.y)
       const sole = lowestSole(soleRest)
       if (sole !== null) {
-        groundShiftRef.current = groundingStep(groundShiftRef.current, Math.max(positionRef.current.y, floor ?? -Infinity) - sole, delta)
+        // Height from what is under the feet NOW: when that floor drops (stepped off a platform) the body comes down.
+        const groundNow = Math.max(positionRef.current.y, floor ?? -Infinity)
+        const lift = groundNow - positionRef.current.y
+        groundShiftRef.current = groundingStep(groundShiftRef.current, groundNow - sole, delta, floorLiftRef.current - lift)
+        floorLiftRef.current = lift
         v.scene.position.y = groundShiftRef.current
       }
     }
@@ -726,7 +808,8 @@ export function PlayerAvatar({
     const mobile = getMobileInputSnapshot()
 
     // Drag look (lib/drag-look.ts): a browser without pointer lock turns the camera by dragging.
-    if (isThirdPersonActive && (pointerLocked || mobile.lookActive || isDragLookOn())) {
+    // Third person, free mouse: a right-button turn looks too, before its lock lands (lib/free-mouse-turn.ts).
+    if (isThirdPersonActive && (pointerLocked || mobile.lookActive || isDragLookOn() || isFreeMouseTurning())) {
       const mouseDelta = consumeMouseLookDelta()
       // A cinematic (world travel) holds the camera: the look input is dropped, not saved for later.
       if (!getPlayerCinematic() && (mouseDelta.x !== 0 || mouseDelta.y !== 0)) {
@@ -936,6 +1019,8 @@ export function PlayerAvatar({
       )
 
       // ── Position camera behind avatar using spherical coords ───
+      // Below 0 is the first-person end, only with a free mouse: leaving that mode brings the camera back out.
+      if (cameraZoomTarget.current < 0 && !useInputManager.getState().freeMouse) cameraZoomTarget.current = 0
       cameraZoom.current += (cameraZoomTarget.current - cameraZoom.current) * (1 - Math.exp(-TPS_ZOOM_SMOOTHING * delta))
       const zoomFraming = smoothstep01(cameraZoom.current / DEFAULT_TPS_CAMERA_ZOOM)
       const el = cameraElevation.current
@@ -969,6 +1054,17 @@ export function PlayerAvatar({
       lookTarget.y += lookTargetHeight
 
       state.camera.position.copy(positionRef.current).add(cameraLagRef.current).add(offset)
+      // The first-person end of the zoom (third person, free mouse; lib/camera-modes.ts): the camera goes to the
+      // eyes, a little in front of them, looking where the third-person camera looked; the body is hidden from halfway
+      // in, so the camera never shows the inside of the head.
+      const fp = firstPersonBlend(cameraZoom.current)
+      if (fp > 0) {
+        const feet = _fpFeet.current.copy(positionRef.current).add(cameraLagRef.current)
+        const eye = firstPersonCamera(feet, getPlayerAvatarHeight(), az, el, k)
+        state.camera.position.lerp(_fpPos.current.set(eye.position.x, eye.position.y, eye.position.z), fp)
+        lookTarget.lerp(_fpPos.current.addScaledVector(_fpLook.current.set(eye.look.x, eye.look.y, eye.look.z), 10), fp)
+        if (firstPersonBodyHidden(fp)) group.visible = false
+      }
       state.camera.lookAt(lookTarget)
 
       // ── Sprint VFX: FOV ramp + camera shake (same feel as noclip) ──

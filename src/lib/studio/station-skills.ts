@@ -43,6 +43,8 @@ export const STATION_CONTROLS: Readonly<Record<string, string>> = {
   'Studio · prompt inside the video': 'studio-prompt',
   'Studio · Effect labels': 'studio-fxcorner',
   'Studio · Upload': 'studio-upload',
+  'Studio · Filler words': 'studio-fillers',
+  'Studio · Pacing': 'studio-pacing',
 }
 
 export const PULSE_S = 0.42

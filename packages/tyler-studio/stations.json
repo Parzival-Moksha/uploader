@@ -11,13 +11,15 @@
     "hook",
     "shorts",
     "upload",
-    "thumbnail"
+    "thumbnail",
+    "fillers",
+    "pacing"
   ],
   "always": {
     "transcription": "Turns speech into the words every other station uses."
   },
   "soon": {
-    "illustration": "Soon: draws pictures into the video where they help (needs an image key).",
+    "illustration": "Not in Make Video yet.",
     "voice": "Soon: an AI voice for narration (needs an ElevenLabs key).",
     "diarization": "Soon: tells the speakers apart (needs a free Hugging Face token).",
     "prompt": "Soon: follows what you say in the recording itself, like 'cut this part'."
@@ -38,6 +40,8 @@
     "diarization": "Tells who is speaking when, so each voice is handled right.",
     "prompt": "Say 'cut this part' while recording, and the edit listens.",
     "fx-corner": "Names each effect on screen as it happens, so viewers learn.",
-    "upload": "Puts your video on YouTube, only when you switch it on."
+    "upload": "Puts your video on YouTube, only when you switch it on.",
+    "fillers": "Cuts the ums, uhs and stumbles out of your talk.",
+    "pacing": "How long a pause may last between two cuts."
   }
 }

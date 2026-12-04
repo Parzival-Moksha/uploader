@@ -11,6 +11,7 @@ import { SettingsContext } from '@/components/scene-lib/contexts'
 import { DESK_SCREEN_LIMIT, isDeskScreensMode, type DeskScreensMode } from '@/lib/village/desk-screens'
 import { isVillageSoundOn, setVillageSoundOn, subscribeVillageSound } from '@/components/village/village-sound'
 import { TAG_SIZE, TAG_STYLES, getTagSettings, getTagSettingsVersion, setTagSettings, subscribeTagSettings } from '@/lib/village/tag-style'
+import { TALK_MODES, setTalkMode, useTalkMode } from '@/lib/village/village-talk-setting'
 import { KitTabs, KitToggle } from '@/components/ui-kit'
 import { VillageWorldRow } from '@/components/village/VillageWorldRow'
 import { LEAVE_EFFECTS, getVillageLooks, getVillageLooksVersion, setVillageLooks, subscribeVillageLooks } from '@/lib/village/village-looks'
@@ -47,9 +48,35 @@ export function AgentsTab() {
   const tagSettings = getTagSettings()
   useSyncExternalStore(subscribeVillageLooks, getVillageLooksVersion, () => 0)
   const looks = getVillageLooks()
+  const talkMode = useTalkMode()
 
   return (
     <div className="space-y-4">
+      {/* What agents say to each other, in a thread (village-talk.ts; Anorak, 3 Dec 11:28). */}
+      <section>
+        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Threads</div>
+        <div className="py-1.5">
+          <div className="flex items-center justify-between gap-3 mb-1.5">
+            <span className="text-sm text-gray-300">Talk between agents in a thread</span>
+            <div className="flex overflow-hidden rounded-md border border-white/15" role="radiogroup" aria-label="Talk between agents in a thread">
+              {TALK_MODES.map(choice => (
+                <button
+                  key={choice.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={talkMode === choice.id}
+                  data-thread-talk={choice.id}
+                  onClick={() => setTalkMode(choice.id)}
+                  className={`px-3 py-1 text-xs font-semibold transition-colors ${talkMode === choice.id ? 'bg-cyan-600 text-white' : 'bg-transparent text-gray-400 hover:bg-white/10 hover:text-white'}`}
+                >
+                  {choice.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="text-[10px] text-gray-500">{TALK_MODES.find(choice => choice.id === talkMode)?.hint}</div>
+        </div>
+      </section>
       <section>
         <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Name tags</div>
         <div className="py-1.5">

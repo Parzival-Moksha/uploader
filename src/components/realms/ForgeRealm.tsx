@@ -16,6 +16,7 @@ import { GroundPlane } from '../forge/GroundPlane'
 import { TerrainMesh } from '../forge/TerrainMesh'
 import { WorldObjectsRenderer } from '../forge/WorldObjects'
 import { GROUND_PRESETS } from '../../lib/forge/ground-textures'
+import { parseGroundPresetId } from '@/lib/forge/painted-ground'
 import { useThumbnailGenerator } from '../../hooks/useThumbnailGenerator'
 import { PlayerAvatar } from '../forge/PlayerAvatar'
 import { PortalGateLayer } from '../forge/PortalGateLayer'
@@ -100,11 +101,13 @@ export function ForgeRealm() {
   const worldLights = useOasisStore(s => s.worldLights)
   const avatar3dUrl = useOasisStore(s => s.avatar3dUrl)
   const customGroundPresets = useOasisStore(s => s.customGroundPresets)
+  // A full paint stores its scale as 'preset@scale' (lib/forge/painted-ground.ts).
+  const groundId = useMemo(() => parseGroundPresetId(groundPresetId), [groundPresetId])
   const groundPreset = useMemo(
-    () => GROUND_PRESETS.find(p => p.id === groundPresetId)
-      || customGroundPresets.find(p => p.id === groundPresetId)
+    () => GROUND_PRESETS.find(p => p.id === groundId.presetId)
+      || customGroundPresets.find(p => p.id === groundId.presetId)
       || GROUND_PRESETS[0],
-    [customGroundPresets, groundPresetId],
+    [customGroundPresets, groundId.presetId],
   )
   const terrainParams = useOasisStore(s => s.terrainParams)
   const { settings } = useContext(SettingsContext)
@@ -128,7 +131,7 @@ export function ForgeRealm() {
       <EnvironmentIntensitySync lights={worldLights} />
 
       {/* GROUND — GroundPlane handles base ground + painted tiles + paint mode */}
-      <GroundPlane preset={groundPreset} groundTiles={groundTiles} paintMode={paintMode} customGroundPresets={customGroundPresets} />
+      <GroundPlane preset={groundPreset} groundTiles={groundTiles} paintMode={paintMode} customGroundPresets={customGroundPresets} groundScale={groundId.scale} />
 
       {/* TERRAIN — Simplex noise heightmap terrain */}
       {terrainParams && <TerrainMesh params={terrainParams} />}

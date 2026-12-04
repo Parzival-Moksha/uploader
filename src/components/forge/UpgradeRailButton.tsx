@@ -43,6 +43,18 @@ export function buildProgress(status: OasisUpdateStatus): string {
   return `${'▰'.repeat(at + 1)}${'▱'.repeat(STAGES.length - at - 1)} ${STAGE_WORD[stage]}`
 }
 
+/**
+ * The ready copy is the one already running (same commit, or built no later than it): pressing only restarts the page,
+ * so the button says RESTART, not Upgrade (the owner, 3 Dec: "from upgrade, it goes to restart").
+ */
+export function upgradeIsRestart(status: OasisUpdateStatus): boolean {
+  const ready = status.ready, running = status.running
+  if (!ready) return false
+  if (ready.commit && running?.commit) return ready.commit === running.commit
+  const r = ready.at ? Date.parse(ready.at) : NaN, n = running?.at ? Date.parse(running.at) : NaN
+  return Number.isFinite(r) && Number.isFinite(n) && r <= n
+}
+
 export function upgradeTooltip(status: OasisUpdateStatus, state: 'ready' | 'switching' | 'building' | 'failed' | 'newer'): string {
   const run = hhmm(status.running?.at)
   const lines = [run ? `Running: build from ${run}` : 'Running: the build you started']
@@ -73,6 +85,22 @@ export function UpgradeRailButton() {
   const failed = (local === 'failed' && localError) || (status.phase === 'failed' && status.error) || ''
   const count = status.newer?.count ?? 0
 
+  // Nothing newer to switch to: it only restarts the page (the agent engine has its own restart).
+  // Only with a ready copy to switch to (the switch needs one: with none it ends as a failed upgrade).
+  if (!switching && !building && !failed && status.phase === 'ready' && status.ready && upgradeIsRestart(status)) {
+    return (
+      <GameMenuButton
+        label="Restart"
+        sublabel="same version"
+        accent="#94a3b8"
+        aria-label="Restart the page on the version you already run"
+        title={`${upgradeTooltip(status, 'ready').split(NL)[0]}${NL}Restart: the page reloads on the same version (about 15 s). The agent engine restarts on its own, from Settings > Misc.`}
+        data-rail-button="upgrade"
+        data-upgrade-state="restart"
+        onClick={() => { void switchNow() }}
+      />
+    )
+  }
   if (ready || switching) {
     return (
       <GameMenuButton

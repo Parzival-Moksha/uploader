@@ -431,7 +431,7 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
                   if (!portalAction) {
                     showNotice(portalActionPreset === 'load_world'
                       ? 'Choose the world this portal goes to first (the list above the portals).'
-                      : 'Choose what this portal does first (the list above the portals).', 'warn')
+                      : 'Choose what this portal does first (the list above the portals).', 'warn', { hint: true })
                     return
                   }
                   enterPlacementMode({

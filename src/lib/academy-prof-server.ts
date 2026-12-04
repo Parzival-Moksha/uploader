@@ -99,13 +99,16 @@ export async function startProfCheck(input: { trainee: string; skill: string; ag
     '--tools', 'Read,Glob,Grep',
     ...(transcript ? ['--add-dir', path.dirname(transcript)] : []),
     '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--disable-slash-commands',
-    '--max-turns', '12',
+    // Prof is told to answer after a few reads; this cap only stops a run that will not (4 Dec: 12 was hit on a
+    // long conversation, eight searches and no answer).
+    '--max-turns', '30',
   ]
   const child = spawn(cli.command, [...cli.prefixArgs, ...args], { cwd, shell: cli.shell, env: buildClaudeCliEnv(), windowsHide: true })
   child.stdin.end(profPrompt({ agentName: input.agentName, skill, transcript, folder }))
 
   let buffer = ''
   let finalText = ''
+  let endedWhy = ''
   let stderr = ''
   const finish = async (fn: () => void) => {
     if (job.state !== 'checking') return
@@ -129,8 +132,11 @@ export async function startProfCheck(input: { trainee: string; skill: string; ag
       const step = profStepFromLine(line)
       if (step && job.steps[job.steps.length - 1] !== step) job.steps = [...job.steps, step].slice(-8)
       try {
-        const raw = JSON.parse(line) as { type?: string; result?: unknown; is_error?: boolean }
-        if (raw.type === 'result') finalText = raw.is_error ? '' : String(raw.result || '')
+        const raw = JSON.parse(line) as { type?: string; result?: unknown; is_error?: boolean; subtype?: unknown }
+        if (raw.type === 'result') {
+          finalText = raw.is_error ? '' : String(raw.result || '')
+          endedWhy = typeof raw.subtype === 'string' ? raw.subtype : ''
+        }
       } catch { /* not JSON */ }
     }
   })
@@ -142,9 +148,12 @@ export async function startProfCheck(input: { trainee: string; skill: string; ag
   child.on('close', code => {
     clearTimeout(timer)
     void finish(() => {
-      if (!finalText && code !== 0) {
+      // No answer is never a verdict: the page says so and offers to try again; nothing is written (4 Dec).
+      if (!finalText) {
         job.state = 'error'
-        job.error = `Prof stopped (${code}): ${stderr.trim().split('\n').pop() || 'no answer'}`.slice(0, 300)
+        job.error = endedWhy === 'error_max_turns'
+          ? 'Prof kept looking and ran out of steps before answering.'
+          : `Prof stopped before answering${stderr.trim() ? `: ${stderr.trim().split('\n').pop()}` : ` (code ${code})`}.`.slice(0, 300)
         return
       }
       job.verdict = profVerdict(finalText)

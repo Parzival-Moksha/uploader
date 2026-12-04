@@ -71,7 +71,7 @@ function buildPresence(): EnginePresence[] {
     .map(id => ({ id, agent: engine.agents[id], desk: getVillageDesk(id) }))
     .filter(item => item.agent && item.desk)
   return desks.map(({ id, agent, desk }) => {
-    const key = villageAgentKey({ id, sessionId: agent.sessionId })
+    const key = villageAgentKey({ id, sessionId: agent.sessionId, identity: agent.identity })
     let voice = ''
     if (agent.speak) {
       const chosen = villageVoice(getAgentVoiceSettings(key, agent.name, agent.voiceChoice).voice)

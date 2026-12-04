@@ -37,7 +37,11 @@ import { getOneMode, getSelection, setKeysTarget, subscribeOneMode } from '../..
 import { useOneMode } from '../../lib/one-mode/use-one-mode'
 import { skillNeeds, subscribeSkillNeeds } from '../village/academy-store'
 import { STUDIO_PREVIEW_NEAR_M, STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, previewPlays, previewStation, stationById } from '../../lib/studio/studio-ids'
-import { insideButtonReach, insideStationRing, stationRingCentre } from '../../lib/studio/drum'
+import { insideButtonReach } from '../../lib/studio/drum'
+import { pickStation, setStationInFocus, stationInFocus, stationSpot, type StationSpot } from '../../lib/studio/station-focus'
+import { PANEL_LOCAL, panelKindFor } from '../../lib/studio/station-panel'
+import { SHOW_SWITCH_ID } from '../../lib/studio/shows'
+import { playerPress, quickChangePanel, toggleStationPanel } from './station-panel-control'
 import { setStudioSkillNeeds, type SkillNeeds } from '../../lib/studio/studio-locks'
 
 function frameFor(id: string): HTMLIFrameElement | null {
@@ -115,7 +119,9 @@ function aimedBrowserWindowNow(): { id: string; distance: number } | null {
 export function nearestFunctionalObject(actor: Vec3 | null = actorNow()): { id: string; distance: number } | null {
   if (!actor) return null
   const store = useOasisStore.getState()
-  const nearest = findNearestSpatialWebObject(store.spatialWebObjects, actor, store.transforms, SPATIAL_WEB_INTERACTION_RADIUS)
+  // Not a Studio station: which one is his is station-focus's one choice (near, in front, facing), never the nearest.
+  const objects = store.spatialWebObjects.filter(o => !(o.type === 'select' && stationById(o.id)))
+  const nearest = findNearestSpatialWebObject(objects, actor, store.transforms, SPATIAL_WEB_INTERACTION_RADIUS)
   if (!nearest) return null
   const at = resolveSpatialWebObjectPosition(nearest, store.transforms[nearest.id])
   return { id: nearest.id, distance: Math.hypot(at[0] - actor[0], at[2] - actor[2]) }
@@ -226,21 +232,33 @@ function keysTargetNow() {
   })
 }
 
-/** The Studio station whose floor ring he stands in, or the Studio button within its reach (the nearest when they meet), or null. */
+/** How far in front of the show switch's gate its keys are his. */
+const SHOW_SWITCH_REACH_M = 5
+
+/** The Studio's stations as faces on the ground (lib/studio/station-focus.ts). */
+function stationSpotsNow(): StationSpot[] {
+  const s = useOasisStore.getState()
+  const spots: StationSpot[] = []
+  for (const o of s.spatialWebObjects) {
+    const station = o.type === 'select' ? stationById(o.id) : null
+    if (!station && !(o.type === 'select' && o.id === SHOW_SWITCH_ID)) continue
+    const t = s.transforms[o.id]
+    // A panel station is read from its panel (Architect's place for it); a drum and the show switch from themselves.
+    const local: [number, number] = station && panelKindFor(station.key) ? [PANEL_LOCAL.x, PANEL_LOCAL.z] : [0, 0]
+    const spot = stationSpot(o.id, (t?.position ?? o.position) as Vec3, (t?.rotation?.[1] ?? o.rotation?.[1] ?? 0) as number, local)
+    // The show switch is a gate over the path, read from further off (the owner, 21:30: its keys did nothing for him).
+    spots.push(o.id === SHOW_SWITCH_ID ? { ...spot, reach: SHOW_SWITCH_REACH_M } : spot)
+  }
+  return spots
+}
+
+/** The Studio station that is his (near, in front, facing: station-focus), or the Studio button within its reach, or null. */
 function studioStationHere(actor: Vec3 | null): string | null {
   if (!actor) return null
   const s = useOasisStore.getState()
+  const focusedStation = stationInFocus()
+  if (focusedStation && s.spatialWebObjects.some(o => o.id === focusedStation)) return focusedStation
   let best: { id: string; d: number } | null = null
-  for (const o of s.spatialWebObjects) {
-    if (o.type !== 'select' || !stationById(o.id)) continue
-    const t = s.transforms[o.id]
-    const position = (t?.position ?? o.position) as Vec3
-    const yaw = (t?.rotation?.[1] ?? o.rotation?.[1] ?? 0) as number
-    if (!insideStationRing(actor, position, yaw)) continue
-    const [cx, cz] = stationRingCentre(position, yaw)
-    const d = Math.hypot(actor[0] - cx, actor[2] - cz)
-    if (!best || d < best.d) best = { id: o.id, d }
-  }
   // The shrine and Make Video the same way, within their reach (Anorak 22:02): F and E press them, whatever is near.
   for (const o of s.spatialWebObjects) {
     if (o.type !== 'button' || (o.action?.type !== 'pick_clip' && o.action?.type !== 'studio_make_video')) continue
@@ -336,8 +354,13 @@ function onKeyDown(event: KeyboardEvent): void {
         event.preventDefault()
         event.stopImmediatePropagation()
         const skill = stationById(stationId)?.skill
+        // A panel (Shorts, Captions, Sound effects) or the show switch: E frees the mouse for it, F is the quick change.
+        const panel = stationId === SHOW_SWITCH_ID || panelKindFor(stationById(stationId)?.key) !== null
         if (stationAction === 'info') { if (skill) window.dispatchEvent(new CustomEvent('oasis:open-skill-sheet', { detail: { skillId: skill } })) }
-        else void useOasisStore.getState().interactSpatialWebObject(stationId, 'press')
+        else if (panel && matchesControl(event.code, 'use')) toggleStationPanel(stationId)
+        else if (panel && stationId === SHOW_SWITCH_ID) { void useOasisStore.getState().interactSpatialWebObject(stationId, 'press'); playerPress() }
+        else if (panel) quickChangePanel(stationId)
+        else { void useOasisStore.getState().interactSpatialWebObject(stationId, 'press'); playerPress() }
         return
       }
     }
@@ -389,7 +412,64 @@ if (typeof window !== 'undefined') {
 }
 
 /** While a browser window is focused: its page gets the keyboard, its own Esc, and the wheel. */
+/**
+ * The button of a Studio page panel under the crosshair (the screen's middle), or null. While the mouse is locked a
+ * click can't reach a page element, so the crosshair presses it (the owner, 2 Dec 21:30: "mouse clicks don't change
+ * it"; '+ NEW SHOW' could not be selected).
+ */
+function panelButtonUnderCrosshair(): HTMLElement | null {
+  if (typeof document === 'undefined' || !document.pointerLockElement) return null
+  const x = window.innerWidth / 2, y = window.innerHeight / 2
+  for (const el of document.elementsFromPoint(x, y)) {
+    if (!(el instanceof HTMLElement) || !el.closest('[data-studio-panel]')) continue
+    const button = el.closest('button')
+    return button instanceof HTMLElement ? button : null
+  }
+  return null
+}
+
 export function BrowserWindowFocus() {
+  // A click with the crosshair on a Studio page panel's button presses it (and nothing else: no cast, no turn).
+  useEffect(() => {
+    let swallowUntil = 0
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return
+      const button = panelButtonUnderCrosshair()
+      if (!button) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      swallowUntil = performance.now() + 600
+      button.click()
+    }
+    // The mouse events that follow the press belong to it.
+    const swallow = (event: Event) => { if (performance.now() < swallowUntil) { event.preventDefault(); event.stopImmediatePropagation() } }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('mousedown', swallow, true)
+    window.addEventListener('mouseup', swallow, true)
+    window.addEventListener('pointerup', swallow, true)
+    window.addEventListener('click', swallow, true)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('mousedown', swallow, true)
+      window.removeEventListener('mouseup', swallow, true)
+      window.removeEventListener('pointerup', swallow, true)
+      window.removeEventListener('click', swallow, true)
+    }
+  }, [])
+
+  // Which Studio station is his, ten times a second (station-focus.ts): the plates' key and glow and F all read it.
+  useEffect(() => {
+    const tick = () => {
+      const s = useOasisStore.getState()
+      if (!s.spatialWebObjects.some(o => o.type === 'select' && (stationById(o.id) || o.id === SHOW_SWITCH_ID))) { setStationInFocus(null); return }
+      const camera = getCameraSnapshot()
+      setStationInFocus(pickStation(actorNow(), camera ? camera.forward : null, stationSpotsNow(), stationInFocus()))
+    }
+    tick()
+    const timer = setInterval(tick, 100)
+    return () => { clearInterval(timer); setStationInFocus(null) }
+  }, [])
+
   // The prompt: four times a second, which window E would open (none while something holds focus).
   useEffect(() => {
     const tick = () => {

@@ -48,9 +48,12 @@ function UnitRow({ unit, date, onRemoveManual }: { unit: WorkUnit; date: string;
   const foldable = Boolean(unit.parts?.length)
   return (
     <div className="flex flex-col gap-0.5">
-      <div className={`flex items-start gap-3 text-white/90 ${foldable ? 'cursor-pointer' : ''}`} onClick={foldable ? () => setOpen(value => !value) : undefined}>
-        <span className="mt-[7px] h-2 w-2 shrink-0 rounded-full" style={{ background: UNIT_COLOR[unit.kind] }} />
-        <span className="min-w-0 flex-1 break-words">
+      {/* The value sits right after its label, larger (the owner, 2 Dec: 'the text is way too far, like seven, eight
+          hundred pixels away from the value... games need to be super easy to read'). */}
+      <div className={`flex items-start gap-2.5 text-[15px] text-white/90 ${foldable ? 'cursor-pointer' : ''}`} onClick={foldable ? () => setOpen(value => !value) : undefined}>
+        <span className="mt-[8px] h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: UNIT_COLOR[unit.kind] }} />
+        <span className="shrink-0 whitespace-nowrap font-bold tabular-nums" style={{ color: UNIT_COLOR[unit.kind] }}>{hms(unit.seconds)}</span>
+        <span className="min-w-0 break-words">
           {foldable ? (open ? '▾ ' : '▸ ') : ''}{unit.label}
           {/* XP is time; the mission only says what the time went to. */}
           {unit.kind === 'agent' && !unit.parts && (
@@ -61,7 +64,6 @@ function UnitRow({ unit, date, onRemoveManual }: { unit: WorkUnit; date: string;
             </span>
           )}
         </span>
-        <span className="shrink-0 whitespace-nowrap text-right font-bold tabular-nums">{hms(unit.seconds)}</span>
         {unit.kind === 'manual' && typeof unit.manualIndex === 'number' && onRemoveManual && (
           <button
             type="button"
@@ -77,10 +79,9 @@ function UnitRow({ unit, date, onRemoveManual }: { unit: WorkUnit; date: string;
       {open && unit.parts && (
         <div className="ml-5 flex flex-col gap-0.5 border-l border-white/10 pl-3">
           {unit.parts.map(part => (
-            <div key={part.label} className="flex items-start gap-3 text-white/75">
-              <span className="min-w-0 flex-1 break-words">{part.label}</span>
-              <span className="shrink-0 whitespace-nowrap tabular-nums">{hms(part.seconds)}</span>
-              <span className="min-w-[78px] shrink-0" />
+            <div key={part.label} className="flex items-start gap-2.5 text-[14px] text-white/75">
+              <span className="shrink-0 whitespace-nowrap font-bold tabular-nums">{hms(part.seconds)}</span>
+              <span className="min-w-0 break-words">{part.label}</span>
             </div>
           ))}
         </div>
@@ -267,6 +268,30 @@ function TodayBox({ tab, snapshot, mine, theirs, working }: { tab: 'carbon' | 's
 }
 
 /** Today's agents as rows: the ones working now on top, bigger, glowing, their timers ticking each second. */
+/**
+ * A day picked in the chart (the owner, 2 Dec: 'when I click on a particular day... that date's score to show... for
+ * each day, how many hours with what'): its hours and XP, then what the hours went to, most first.
+ */
+function PickedDay({ date, day, who, onClose }: { date: string; day: MindcraftDay | undefined; who: 'you' | 'agents'; onClose: () => void }) {
+  const units = [...(day?.units ?? [])].sort((a, b) => b.seconds - a.seconds)
+  return (
+    <div className="mc-card flex flex-col gap-2 px-4 py-3" data-mindcraft="picked-day">
+      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+        <span className="mc-strong text-[16px]">{dayLabel(date)}</span>
+        <span className="text-[22px] font-bold tabular-nums">{hms(day?.seconds ?? 0)}</span>
+        <span className="text-[17px] font-bold tabular-nums text-white/75">{Math.round((day?.xp ?? 0) * 10) / 10} XP</span>
+        {day?.bonusXp ? <span className="text-[14px] text-emerald-300">kept the vow · +{Math.round(day.bonusXp)} XP</span> : null}
+        {day?.penaltyXp ? <span className="text-[14px] text-rose-300">fell short of the vow · −{Math.round(day.penaltyXp)} XP</span> : null}
+        <span className="text-[13px] text-white/50">{who === 'you' ? 'your time' : "the agents' time"}</span>
+        <button type="button" onClick={onClose} className="ml-auto text-[13px] text-white/60 underline decoration-dotted hover:text-white">close</button>
+      </div>
+      {units.length === 0
+        ? <div className="text-[14px] text-white/55">Nothing counted that day.</div>
+        : <div className="flex flex-col gap-1">{units.map((unit, index) => <UnitRow key={index} unit={unit} date={date} />)}</div>}
+    </div>
+  )
+}
+
 function SiliconToday({ snapshot }: { snapshot: WorkSnapshot }) {
   const live = useLiveWork()
   const now = useSecond()
@@ -275,6 +300,8 @@ function SiliconToday({ snapshot }: { snapshot: WorkSnapshot }) {
 }
 
 export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {}) {
+  // A day clicked in the chart: its score and its hours by what (PickedDay).
+  const [pickedDay, setPickedDay] = useState<string | null>(null)
   useMindcraftLook() // the look (textures, typefaces) lives in mindcraft-look.tsx; this file carries its class names
   // Time in Mindcraft is work at valor 1 (the owner, 2026-11-20), wherever this view is shown.
   useEffect(() => {
@@ -363,17 +390,27 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
       </div>
       {/* Carbon fills the space and scrolls inside its own list; the other tabs scroll here. */}
       {/* Carbon scrolls too (the owner, 2026-11-24: in a narrow window the chart and Today stack and the list got no height). */}
-      <div className={`min-h-0 flex-1 overflow-y-auto pr-1 ${tab === 'carbon' ? 'flex flex-col gap-3' : ''}`}>
+      {/* A readable width in the middle (the owner, 2 Dec: 'everything looks a little too wide'). */}
+      <div className={`mx-auto min-h-0 w-full max-w-[1180px] flex-1 overflow-y-auto pr-1 ${tab === 'carbon' ? 'flex flex-col gap-3' : ''}`}>
         {tab === 'carbon' && (
           <>
             {/* Top left the chart, beside it today (the owner, 2026-11-23). */}
             <div className="flex shrink-0 flex-wrap items-start gap-3">
-              <div style={{ flex: '0 1 640px', minWidth: 320 }}><HoursChart owner={book.owner} oasis={book.oasis} today={snapshot.date} liveToday={{ carbon: mine, silicon: theirs }} rebuilt={book.rebuilt ?? null} hours={book.hours ?? []} /></div>
+              <div style={{ flex: '0 1 640px', minWidth: 320 }}><HoursChart owner={book.owner} oasis={book.oasis} today={snapshot.date} liveToday={{ carbon: mine, silicon: theirs }} rebuilt={book.rebuilt ?? null} hours={book.hours ?? []} onPickDay={setPickedDay} picked={pickedDay} /></div>
               <TodayCard book={book} snapshot={snapshot} onRemoveManual={removeManual} onSaved={() => { void load() }} />
             </div>
+            {pickedDay && <PickedDay date={pickedDay} day={book.owner.find(d => d.date === pickedDay)} who="you" onClose={() => setPickedDay(null)} />}
             {/* The list keeps room for itself and scrolls inside it, whatever stands above it. */}
-            <div className="flex min-h-[560px] flex-1 flex-col">
-              <CarbonMissions key={carbonFile || ''} initialFile={carbonFile || null} />
+            {/* Beside it, the silicon side (the owner, 3 Dec 2026): what each agent does today without him, so his list is seen next to theirs. */}
+            <div className="flex min-h-[560px] flex-1 flex-wrap items-stretch gap-3">
+              <div className="flex min-w-[420px] flex-[2_1_520px] flex-col">
+                <CarbonMissions key={carbonFile || ''} initialFile={carbonFile || null} />
+              </div>
+              <div data-mindcraft="agents-meanwhile" className="mc-card flex min-w-[260px] flex-[1_1_300px] flex-col gap-1 self-start overflow-y-auto px-3 py-2" style={{ maxHeight: 560 }}>
+                <div className="mc-strong text-[14px]">The agents, meanwhile</div>
+                <div className="text-[12.5px] text-white/55">What each one does today without you: its time, and the mission it counted on. Live ones on top.</div>
+                <SiliconToday snapshot={snapshot} />
+              </div>
             </div>
           </>
         )}
@@ -381,7 +418,7 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
           <div className="flex flex-col gap-3">
             {/* Top left the chart; beside it the last two days, today open, each agent and its time. */}
             <div className="flex flex-wrap items-start gap-3">
-              <div style={{ flex: '0 1 640px', minWidth: 320 }}><HoursChart owner={book.owner} oasis={book.oasis} today={snapshot.date} liveToday={{ carbon: mine, silicon: theirs }} rebuilt={book.rebuilt ?? null} hours={book.hours ?? []} /></div>
+              <div style={{ flex: '0 1 640px', minWidth: 320 }}><HoursChart owner={book.owner} oasis={book.oasis} today={snapshot.date} liveToday={{ carbon: mine, silicon: theirs }} rebuilt={book.rebuilt ?? null} hours={book.hours ?? []} onPickDay={setPickedDay} picked={pickedDay} /></div>
               <div className="mc-card min-w-[280px] flex-1 overflow-y-auto px-3 py-2" style={{ maxHeight: 372 }}>
                 <div className="mb-1 flex items-baseline justify-between gap-2">
                   <span className="mc-strong text-[14px]">Today, by agent</span>
@@ -393,6 +430,7 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
                 </div>
               </div>
             </div>
+            {pickedDay && <PickedDay date={pickedDay} day={book.oasis.find(d => d.date === pickedDay)} who="agents" onClose={() => setPickedDay(null)} />}
             {book.agents.length > 0 && (
               <div className="mc-card flex flex-col gap-1 px-3 py-2">
                 <div className="mc-strong text-[14px]">All days: who worked longest</div>

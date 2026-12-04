@@ -5,6 +5,7 @@
 //   GET  -> { supervisor: boolean, services: [{ name, label, state, managed, since, restarts, lastExit, log }] }
 //   POST { service: 'engine' | 'world' } -> 202 (the page server's own restart ends this request's server)
 import fs from 'node:fs'
+import { spawn } from 'node:child_process'
 import net from 'node:net'
 import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
@@ -64,6 +65,23 @@ export async function POST(request: NextRequest) {
   let key: string | null = null
   try { key = JSON.parse(fs.readFileSync(KEY_FILE, 'utf8')).key || null } catch { key = null }
   if (!key) return NextResponse.json({ error: 'The supervisor is not running: the servers run in windows of their own. Start the Oasis from the "Oasis app" desktop icon to restart them from here.' }, { status: 409 })
+  // The belt (Anorak 3 Dec 11:31): the engine is never restarted into a folder with unfinished engine work, an engine
+  // commit Merge Goat hasn't read, or an entry file that does not link (engine scripts/engine-ready.mjs, a child process).
+  if (service === 'engine') {
+    const root = process.env.OASIS_ROOT || process.cwd()
+    // A child process, awaited without blocking the page server (Merge Goat's LOW on 89d2ba11: spawnSync held every request).
+    const out = await new Promise<string>((resolve) => {
+      let text = ''
+      const child = spawn(process.execPath, [path.join(root, 'packages', 'oasis-agent-engine', 'scripts', 'engine-ready.mjs'), '--root', root], { windowsHide: true })
+      const timer = setTimeout(() => { try { child.kill() } catch { /* gone */ } }, 60_000)
+      child.stdout.on('data', (c: Buffer) => { text += c.toString('utf8') })
+      child.on('error', () => { clearTimeout(timer); resolve('') })
+      child.on('close', () => { clearTimeout(timer); resolve(text) })
+    })
+    let ready: { ok?: boolean; why?: string } = {}
+    try { ready = JSON.parse(out.trim().split(String.fromCharCode(10)).pop() || '{}') } catch { ready = { ok: false, why: 'the engine folder check did not run' } }
+    if (!ready.ok) return NextResponse.json({ error: `The engine was not restarted: ${ready.why || 'its folder is not ready'}.` }, { status: 409 })
+  }
   try {
     const res = await fetch(`${SUPERVISOR}/restart`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-oasis-key': key }, body: JSON.stringify({ service }), signal: AbortSignal.timeout(5000) })
     const answer = await res.json().catch(() => ({}))

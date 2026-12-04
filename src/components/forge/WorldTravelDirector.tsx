@@ -41,6 +41,7 @@ import {
 import { animatePortalCameraSwallow, settlePortalArrivalCamera } from './PortalGateLayer'
 import { showNotice } from './GlobalNotice'
 import { getWorldLoadState } from '../../lib/world-load-progress'
+import { DRAW_READY_CAP_MS, markTravelReady, resetTravelReady, travelReadyReason, waitTravelReady } from '../../lib/travel-ready'
 
 const BASE_CAMERAS: InputState[] = ['orbit', 'noclip', 'third-person']
 /** Part of the tunnel still shown after the new world is in (the rest of the travel view was the load itself). */
@@ -109,6 +110,7 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
   const finish = (outcome: TravelOutcome | 'skipped' | 'limit') => {
     if (finished) return
     finished = true
+    markTravelReady(`travel ended (${outcome})`)
     note(`done (${outcome}): controls back`)
     window.clearTimeout(hardLimit)
     window.removeEventListener('keydown', onKey, true)
@@ -175,6 +177,8 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
     note(skipped ? 'skipped before the step ended' : 'stepped in')
 
     // 4. Inside: the camera is swallowed, the travel view starts, the new world loads (as long as it takes).
+    // From here the way out waits until the new world draws steadily, not only until its files are in (travel-ready.ts).
+    resetTravelReady()
     if (!skipped && settings.enabled) {
       window.dispatchEvent(new CustomEvent(PORTAL_TRANSITION_START_EVENT, {
         detail: { settings, gateLabel: worldName ? `To ${worldName}` : 'Travel', targetWorldName: worldName, variant: gate.variant },
@@ -218,6 +222,12 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
       if (getWorldLoadState().isLoading) {
         note('assets still loading at the limit: the travel view ends anyway')
         window.dispatchEvent(new CustomEvent(PORTAL_TRANSITION_ABORT_EVENT))
+      } else {
+        // Files in is not ready to draw: wait for the warmer to finish and the frames to come in steadily, so the roll
+        // out is seen whole (the owner, 3 Dec: "I never really see the full un-glitched animation of me rolling out").
+        const drawn = await waitTravelReady(DRAW_READY_CAP_MS + 1000)
+        note(drawn ? `ready to draw: ${travelReadyReason()} after ${Math.round(performance.now() - issuedAt)} ms` : 'not steady at the limit: out anyway')
+        if (skipped) { finish('skipped'); return }
       }
       await pause(TUNNEL_TAIL_MS)
       if (uiFocused && useInputManager.getState().inputState === 'ui-focused') useInputManager.getState().returnToPrevious()

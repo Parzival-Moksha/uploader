@@ -47,7 +47,7 @@ import { AcademySheet } from './VillageAcademyReader'
 import { isTypingTarget } from './village-actions'
 import { AvatarGallery } from '../forge/AvatarGallery'
 import { ClaudeTokenScore } from '../forge/ClaudeTokenScore'
-import { shownAccounts, windowText } from '../../lib/village/village-accounts'
+import { paceText, shownAccounts, windowText } from '../../lib/village/village-accounts'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '../../lib/profile-defaults'
 import { topmostLayer, useLayer } from '@/lib/ui-kit/layers'
 import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
@@ -346,7 +346,7 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
                 return (
                   <div key={account.id} className="flex items-baseline justify-between gap-3 py-0.5" title={account.email || undefined}>
                     <span className={TEXT.strong}>{account.cli ? 'Command line login' : account.label}{account.plan ? ` · ${account.plan}` : ''}</span>
-                    <span className={`${TEXT.note} text-right`}>{out ? `out until ${new Date(account.exhaustedUntil!).toTimeString().slice(0, 5)}` : `${windowText(account, 'five_hour')} · ${windowText(account, 'seven_day')}`}</span>
+                    <span className={`${TEXT.note} text-right`}>{out ? `out until ${new Date(account.exhaustedUntil!).toTimeString().slice(0, 5)}` : `${windowText(account, 'five_hour')} · ${windowText(account, 'seven_day')}${paceText(account) ? ` · ${paceText(account)}` : ''}`}</span>
                   </div>
                 )
               })}

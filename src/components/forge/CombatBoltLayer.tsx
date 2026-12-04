@@ -96,6 +96,7 @@ import {
   BOREAL_TRAIL_SPACING_M, BorealSpiralGlyphMesh, BorealSpiralImpactMesh, BorealSpiralMesh,
   type BorealSpiralGlyph, type BorealSpiralImpact,
 } from './bolts/ice-bolt/boreal-spiral'
+import { cursorAimNdc, freeMouseCasting, ndcFromEvent, setCursorAim } from '@/lib/cursor-aim'
 
 // ─═̷─═̷─🔮 SPELLS AND DESIGNS ─═̷─═̷─🔮
 type FlightKind = 'comet' | 'solar' | 'phoenix' | 'tesla' | 'storm' | 'crystal' | 'frozen' | 'boreal'
@@ -416,7 +417,9 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     // only when the mana POST came back, so a turning player shot wherever they had turned to).
     const s = settingsRef.current
     const design = designFor(spell, s)
-    const aim = resolveCombatAim(camera, scene)
+    // Third person, free mouse: through the cursor the click came from (lib/cursor-aim.ts), used once.
+    const aim = resolveCombatAim(camera, scene, undefined, cursorAimNdc())
+    setCursorAim(null)
     const id = randomId()
     spawn(spell, design, aim, speed, damage, id, true)
     const log = debugLog()
@@ -443,7 +446,8 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
         speed, damage, seed: Math.floor(Math.random() * 0xffffffff), clientPredictionId: id,
       })
     }
-    window.dispatchEvent(new CustomEvent('oasis:spell-cast', { detail: { spell, damage } }))
+    // (direction: where it flew, for page probes of the aim; website/docs/developer/free-mouse-camera.md.)
+    window.dispatchEvent(new CustomEvent('oasis:spell-cast', { detail: { spell, damage, direction: [aim.direction.x, aim.direction.y, aim.direction.z] } }))
 
     // Spend locally now; the server records it (and corrects us) behind.
     if (known !== null && manaRef.current) {
@@ -527,8 +531,11 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     }
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || !isCanvasEvent(event) || isTypingTarget(event.target)) return
-      if (document.pointerLockElement !== canvas && !isProbablyMobileDevice()) return
+      // Mouse-look or a phone, as before; or third person, free mouse: a left click on the world casts at the cursor.
+      const free = freeMouseCasting()
+      if (document.pointerLockElement !== canvas && !isProbablyMobileDevice() && !free) return
       if (!canCastBolt() || !resolveActiveSpell()) return
+      setCursorAim(free ? ndcFromEvent(event, canvas.getBoundingClientRect()) : null)
       suppressCastFollowupUntilRef.current = Date.now() + 700
       event.preventDefault()
       event.stopImmediatePropagation()

@@ -4,15 +4,11 @@ import { memo } from 'react'
 import type { AgentWindow } from '../../lib/agent-window-types'
 import { resolveAgentWindowRenderMode } from '../../lib/agent-window-renderers'
 import { AnorakWindowContent } from './AnorakWindowContent'
-import { AnorakProPanel } from './AnorakProPanel'
 import { BrowserWindowContent } from './BrowserWindowContent'
 import { CodexWindowContent } from './CodexWindowContent'
-import { GeminiLivePanel } from './GeminiLivePanel'
-import { HermesPanel } from './HermesPanel'
-import { MerlinPanel } from './MerlinPanel'
-import { OpenclawPanel } from './OpenclawPanel'
+// The panels as their own chunks (Innkeeper, 4 Dec: off the deployed Oasis's first load; forge/lazy-panels.tsx).
+import { AnorakProPanel, GeminiLivePanel, HermesPanel, MerlinPanel, OpenclawPanel, RealtimePanel } from './lazy-panels'
 import { ParzivalWindowContent } from './ParzivalWindowContent'
-import { RealtimePanel } from './RealtimePanel'
 
 export const AgentWindowSurface = memo(function AgentWindowSurface({ win }: { win: AgentWindow }) {
   const winWidth = win.width || 800

@@ -101,7 +101,7 @@ async function poll(): Promise<void> {
 }
 
 type Agents = ReturnType<typeof useOasisStore.getState>['agentEngine']['agents']
-const keyOf = (id: string, agent: Agents[string]) => agent.sessionId || id
+const keyOf = (id: string, agent: Agents[string]) => agent.identity || agent.sessionId || id
 
 /**
  * Mounted once by the village. Returns the stop.

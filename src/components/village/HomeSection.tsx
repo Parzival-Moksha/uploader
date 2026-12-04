@@ -28,7 +28,7 @@ export function HomeSection({ agentKey, name }: { agentKey: string; name: string
   const run = (job: () => Promise<void>, done: string) => {
     setBusy(true)
     job()
-      .then(() => showNotice(done, 'info'))
+      .then(() => showNotice(done, 'info', { hint: true }))
       .catch(error => showNotice(`Could not save ${name}'s home: ${error instanceof Error ? error.message : String(error)}`, 'error'))
       .finally(() => setBusy(false))
   }
@@ -49,7 +49,7 @@ export function HomeSection({ agentKey, name }: { agentKey: string; name: string
           title={`${name} will stand where you stand now, facing the way you face, without a desk, in this world. The ground around it is its to build on.`}
           onClick={() => {
             const pose = getPlayerAvatarPose()
-            if (!pose) { showNotice('Stand somewhere in the world first (walk with your avatar).', 'warn'); return }
+            if (!pose) { showNotice('Stand somewhere in the world first (walk with your avatar).', 'warn', { hint: true }); return }
             const yaw = Math.atan2(pose.forward[0], pose.forward[2])
             // This world is its home world too (village-worlds.ts), whatever spots it has elsewhere.
             setVillageAgentHomeWorld(agentKey, world)

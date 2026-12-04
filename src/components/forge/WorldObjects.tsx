@@ -12,6 +12,7 @@
 
 import { matchesControl } from '@/lib/controls/keybindings'
 import React, { Suspense, useRef, useState, useEffect, useLayoutEffect, useCallback, useContext, useMemo } from 'react'
+import { studioPicturesHidden } from '@/lib/studio/result-places'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
 import { Center, Text3D, TransformControls, useGLTF, Html } from '@react-three/drei'
 import * as THREE from 'three'
@@ -1658,6 +1659,8 @@ export function VRMCatalogRenderer({ path, scale, objectId, displayName, activit
   // Feet on the ground (feet-on-ground.ts): how high its foot bones sit above its soles, and the shift it has now.
   const soleRestRef = useRef<SoleRest | null>(null)
   const groundShiftRef = useRef(0)
+  /** The crafted floor's lift above the ground it stands on, last frame (stepping off a platform comes down). */
+  const floorLiftRef = useRef(0)
   const groundAt = useRef({ place: new THREE.Vector3(), scale: new THREE.Vector3() })
   const [vrm, setVrm] = useState<VRM | null>(null)
   const [hovered, setHovered] = useState(false)
@@ -2180,7 +2183,11 @@ export function VRMCatalogRenderer({ path, scale, objectId, displayName, activit
       const floor = groundHeightAt(state.scene, geometryKey, place.x, place.z, place.y)
       const sole = lowestSole(soleRest)
       if (sole !== null && parentScale.y > 1e-3) {
-        groundShiftRef.current = groundingStep(groundShiftRef.current, Math.max(place.y, floor ?? -Infinity) - sole, delta)
+        // The same rule as the player: when the floor under its feet drops, it comes down (nobody stays up).
+        const groundNow = Math.max(place.y, floor ?? -Infinity)
+        const lift = groundNow - place.y
+        groundShiftRef.current = groundingStep(groundShiftRef.current, groundNow - sole, delta, floorLiftRef.current - lift)
+        floorLiftRef.current = lift
         v.scene.position.y = groundShiftRef.current / parentScale.y
       }
     }
@@ -3427,6 +3434,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
   const transforms = useOasisStore(s => s.transforms)
   const behaviors = useOasisStore(s => s.behaviors)
   const catalogAssets = useOasisStore(s => s.placedCatalogAssets)
+  const hiddenByResults = useMemo(() => studioPicturesHidden(catalogAssets.map(a => a.id)), [catalogAssets])
   const portalGates = useOasisStore(s => s.portalGates)
   const spatialWebObjects = useOasisStore(s => s.spatialWebObjects)
   const text3dObjects = useOasisStore(s => s.text3dObjects)
@@ -3736,6 +3744,9 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
 
       {/* ░▒▓ Catalog assets — pre-made models from ASSET_CATALOG ▓▒░ */}
       {catalogAssets.map(ca => {
+        // A Studio picture a Make Video result covers (the Shorts wall's art, the first thumbnail sample) is hidden
+        // while that result is there (Architect, 4 Dec; lib/studio/result-places.ts).
+        if (hiddenByResults.has(ca.id)) return null
         const t = transforms[ca.id]
         const catalogDefinition = resolveCatalogAssetDefinition(ca.catalogId)
         const resolvedGlbPath = ca.imageUrl || ca.videoUrl || ca.audioUrl

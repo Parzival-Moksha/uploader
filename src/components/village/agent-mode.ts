@@ -66,7 +66,7 @@ export async function switchAgentMode(agentId: string, name: string, mode: strin
   const client = getAgentEngineClient()
   try {
     await client.setPermissionMode(agentId, mode)
-    showNotice(`${name}: ${MODE_LABEL[mode] || mode}. ${MODE_MEANING[mode] || ''}`, 'info')
+    showNotice(`${name}: ${MODE_LABEL[mode] || mode}. ${MODE_MEANING[mode] || ''}`, 'info', { hint: true })
     return true
   } catch (error) {
     const data = (error as { data?: { needsRestart?: boolean } }).data
@@ -75,7 +75,7 @@ export async function switchAgentMode(agentId: string, name: string, mode: strin
   try {
     const reply = await client.setPermissionMode(agentId, mode, true) as { data?: { applied?: string } }
     const later = reply?.data?.applied === 'after this turn'
-    showNotice(`${name} restarts in ${MODE_LABEL[mode] || mode}${later ? ' after this turn' : ''}, same conversation.`, 'info')
+    showNotice(`${name} restarts in ${MODE_LABEL[mode] || mode}${later ? ' after this turn' : ''}, same conversation.`, 'info', { hint: true })
     return true
   } catch (error) {
     showNotice(`Mode switch failed: ${describeError(error)}`, 'error')

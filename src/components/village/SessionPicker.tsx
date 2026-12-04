@@ -31,7 +31,7 @@ import { FolderBrowser } from './FolderBrowser'
 import { getKeychainState, keyStates, openKeychain, refreshKeychain, subscribeKeychain } from './keychain-store'
 import { showNotice } from '../forge/GlobalNotice'
 import { KitButton, KitPanel, KitSelectField, KitTabs, KitTextField, KitTileButton, kitConfirm, kitPrompt } from '@/components/ui-kit'
-import { CUSTOM_MODEL_VALUE, cleanModelId, mergeModelLists, type ModelOption } from '../../lib/village/village-models'
+import { CUSTOM_MODEL_VALUE, cleanModelId, harnessOf, mergeModelLists, type ModelOption } from '../../lib/village/village-models'
 import { useLayer, zFor } from '@/lib/ui-kit/layers'
 
 const PAGE = 40
@@ -829,8 +829,9 @@ export function SessionPicker() {
   const open = useOasisStore(s => s.agentEngine.pickerOpen)
   const sessions = useOasisStore(s => s.agentEngine.sessions)
   const connected = useOasisStore(s => s.agentEngine.connection.status === 'open')
-  // The models the running agents know, merged (a newer agent brings new models to the menu).
-  const spawnModelsKey = useOasisStore(s => JSON.stringify(mergeModelLists(Object.values(s.agentEngine.agents).map(a => a.models)).filter(model => model.value !== 'default')))
+  // The models the running Claude agents know, merged (a newer agent brings new models to the menu); never another
+  // harness's (the owner, 2 Dec: a Grok model offered for a Claude agent). Codex and Grok forms list their own.
+  const spawnModelsKey = useOasisStore(s => JSON.stringify(mergeModelLists(Object.values(s.agentEngine.agents).filter(a => harnessOf(a.runtime) === 'claude').map(a => a.models)).filter(model => model.value !== 'default')))
   const spawnModels = useMemo(() => JSON.parse(spawnModelsKey) as ModelOption[], [spawnModelsKey])
   // Folders your sessions ran in, newest first: the default folder and one tap away in the folder browser.
   const recentFolders = useMemo(() => {

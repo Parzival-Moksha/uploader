@@ -330,6 +330,12 @@ let activeWarmer: SceneWarmer | null = null
 
 export function setActiveWarmer(warmer: SceneWarmer | null) { activeWarmer = warmer }
 
+/** Objects in view still waiting to be warmed (0 without a warmer or with warming off); travel-ready.ts waits for 0. */
+export function warmWaiting(): number {
+  const stats = activeWarmer?.getStats()
+  return stats && stats.enabled ? stats.waiting : 0
+}
+
 /** Compiles an object's shaders and uploads its textures before it is shown; resolves at once without a warmer. */
 export function precompileObject(object: Object3D): Promise<void> {
   return activeWarmer ? activeWarmer.precompile(object) : Promise.resolve()

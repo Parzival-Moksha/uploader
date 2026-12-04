@@ -1,683 +1,3016 @@
 {
-  "schemaVersion": 1,
-  "generatedAt": "2026-05-17",
-  "summary": {
-    "totalEntries": 26,
-    "thirdPartyProjects": 12,
-    "attributionStrictlyRequired": 0,
-    "notes": "All third-party assets are CC0 or royalty-free with no attribution requirement. Crediting is appreciated by most creators (Kenney, Poly Haven, Quaternius) but not contractually required. AI-generated art (Nano Banana / Seedream) terms are still evolving; commercial use is permitted but copyright protection may be limited."
-  },
-  "categories": {
-    "sound": [
-      {
-        "id": "mixkit-spell-pack",
-        "title": "Mixkit Spell & FX Sound Effects",
-        "author": "Mixkit",
-        "authorUrl": "https://mixkit.co",
-        "sourceUrl": "https://mixkit.co/free-sound-effects/",
-        "license": "Mixkit Sound Effects Free License",
-        "licenseUrl": "https://mixkit.co/license/#sfxFree",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/audio/spells/mixkit-choir-magic-shine-658.wav",
-          "public/audio/spells/mixkit-choir-magic-shine-658.ogg",
-          "public/audio/spells/mixkit-cinematic-swell-stark-transition-2675.wav",
-          "public/audio/spells/mixkit-cinematic-swell-stark-transition-2675.ogg",
-          "public/audio/spells/mixkit-explosion-hit-1704.wav",
-          "public/audio/spells/mixkit-explosion-hit-1704.ogg",
-          "public/audio/spells/mixkit-fairy-glitter-867.wav",
-          "public/audio/spells/mixkit-fairy-glitter-867.ogg",
-          "public/audio/spells/mixkit-fairy-sparkle-whoosh-869.wav",
-          "public/audio/spells/mixkit-fairy-sparkle-whoosh-869.ogg",
-          "public/audio/spells/mixkit-icicles-spell-whoosh-881.wav",
-          "public/audio/spells/mixkit-icicles-spell-whoosh-881.ogg",
-          "public/audio/spells/mixkit-magic-bubbles-spell-2999.wav",
-          "public/audio/spells/mixkit-magic-bubbles-spell-2999.ogg",
-          "public/audio/spells/mixkit-magic-sparkle-whoosh-2350.wav",
-          "public/audio/spells/mixkit-magic-sparkle-whoosh-2350.ogg",
-          "public/audio/spells/mixkit-magic-transition-sweep-presentation-2638.wav",
-          "public/audio/spells/mixkit-magic-transition-sweep-presentation-2638.ogg",
-          "public/audio/spells/mixkit-piano-horror-671.mp3",
-          "public/audio/spells/mixkit-relaxing-harp-sweep-2628.wav",
-          "public/audio/spells/mixkit-relaxing-harp-sweep-2628.ogg",
-          "public/audio/spells/mixkit-spellcaster-fairy-swoosh-1463.wav",
-          "public/audio/spells/mixkit-spellcaster-fairy-swoosh-1463.ogg"
-        ],
-        "notes": "12 spell SFX (cast / impact / ambience). Royalty-free for personal + commercial use, no attribution required, no sub-license restrictions."
-      },
-      {
-        "id": "kenney-rpg-audio",
-        "title": "Kenney RPG Audio",
-        "author": "Kenney Vleugels",
-        "authorUrl": "https://kenney.nl",
-        "sourceUrl": "https://kenney.nl/assets/rpg-audio",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/audio/kenney-rpg/"
-        ],
-        "notes": "RPG Audio pack (5 files including preview + url shortcuts). Kenney says 'Credit would be nice but not mandatory.'"
-      },
-      {
-        "id": "kenney-ui-audio",
-        "title": "Kenney UI SFX Set",
-        "author": "Kenney Vleugels",
-        "authorUrl": "https://kenney.nl",
-        "sourceUrl": "https://kenney.nl/assets/ui-audio",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/audio/kenney-ui/"
-        ],
-        "notes": "UI SFX pack."
-      },
-      {
-        "id": "kenney-impact-sounds",
-        "title": "Kenney Impact Sounds",
-        "author": "Kenney Vleugels",
-        "authorUrl": "https://kenney.nl",
-        "sourceUrl": "https://kenney.nl/assets/impact-sounds",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/audio/kenney_impact-sounds/"
-        ]
-      },
-      {
-        "id": "kenney-interface-sounds",
-        "title": "Kenney Interface Sounds",
-        "author": "Kenney Vleugels",
-        "authorUrl": "https://kenney.nl",
-        "sourceUrl": "https://kenney.nl/assets/interface-sounds",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/audio/kenney_interface-sounds/"
-        ]
-      },
-      {
-        "id": "kenney-voiceover-pack",
-        "title": "Kenney Voiceover Pack (Male/Female)",
-        "author": "Kenney Vleugels",
-        "authorUrl": "https://kenney.nl",
-        "sourceUrl": "https://kenney.nl/assets/voiceover-pack",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/audio/kenney_voiceover-pack/Male/",
-          "public/audio/kenney_voiceover-pack/Female/"
-        ]
-      },
-      {
-        "id": "kenney-voiceover-pack-fighter",
-        "title": "Kenney Voiceover Pack — Fighter",
-        "author": "Kenney Vleugels",
-        "authorUrl": "https://kenney.nl",
-        "sourceUrl": "https://kenney.nl/assets/voiceover-pack-fighter",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/audio/kenney_voiceover-pack-fighter/"
-        ],
-        "notes": "46 ogg grunts / shouts / death cries used for fighter NPCs."
-      }
+ "schemaVersion": 2,
+ "generatedAt": "2026-12-04T12:15:05+01:00",
+ "summary": {
+  "totalEntries": 158,
+  "thirdPartyProjects": 133,
+  "attributionStrictlyRequired": 5,
+  "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
+ },
+ "categories": {
+  "sound": [
+   {
+    "id": "public-audio-ambience",
+    "title": "audio/ambience",
+    "author": "Adam Clark",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0 (the edits too)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/ambience/manifest.json",
+     "public/audio/ambience/nightingale-evening.mp3"
     ],
-    "textures": [
-      {
-        "id": "polyhaven-ground",
-        "title": "Poly Haven Ground Textures (1K diffuse JPGs)",
-        "author": "Poly Haven contributors",
-        "authorUrl": "https://polyhaven.com",
-        "sourceUrl": "https://polyhaven.com/textures",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://polyhaven.com/license",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/ground/aerial_beach_01_diff_1k.jpg",
-          "public/ground/aerial_grass_rock_diff_1k.jpg",
-          "public/ground/aerial_rocks_04_diff_1k.jpg",
-          "public/ground/brown_mud_leaves_01_diff_1k.jpg",
-          "public/ground/coast_sand_rocks_02_diff_1k.jpg",
-          "public/ground/cobblestone_floor_13_diff_1k.jpg",
-          "public/ground/concrete_floor_02_diff_1k.jpg",
-          "public/ground/forest_ground_04_diff_1k.jpg",
-          "public/ground/forest_leaves_02_diff_1k.jpg",
-          "public/ground/forest_leaves_03_diff_1k.jpg",
-          "public/ground/ganges_river_pebbles_diff_1k.jpg",
-          "public/ground/gravelly_sand_diff_1k.jpg",
-          "public/ground/marble_01_diff_1k.jpg",
-          "public/ground/metal_plate_diff_1k.jpg",
-          "public/ground/rock_face_diff_1k.jpg",
-          "public/ground/rock_pitted_mossy_diff_1k.jpg",
-          "public/ground/rocky_terrain_02_diff_1k.jpg",
-          "public/ground/snow_03_diff_1k.jpg",
-          "public/ground/snow_field_aerial_diff_1k.jpg"
-        ],
-        "notes": "19 ground diffuse maps. CC0 — attribution appreciated but not required. See src/lib/forge/ground-textures.ts."
-      },
-      {
-        "id": "screaming-brain-tiny-texture-pack-1",
-        "title": "Tiny Texture Pack (sbs1) — 128x128 PNG tiles",
-        "author": "Screaming Brain Studios",
-        "authorUrl": "https://screamingbrainstudios.itch.io",
-        "sourceUrl": "https://opengameart.org/content/tiny-texture-pack",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/ground/sbs1/Bricks/",
-          "public/ground/sbs1/Grass/",
-          "public/ground/sbs1/Roofs/",
-          "public/ground/sbs1/Tile/",
-          "public/ground/sbs1/Wood/"
-        ],
-        "notes": "125 PNG tiles (5 categories x ~25 each). 'sbs' = Screaming Brain Studios. Public domain CC0."
-      },
-      {
-        "id": "screaming-brain-tiny-texture-pack-2",
-        "title": "Tiny Texture Pack 2 (sbs2) — 128x128 PNG tiles",
-        "author": "Screaming Brain Studios",
-        "authorUrl": "https://screamingbrainstudios.itch.io/tiny-texture-pack-2",
-        "sourceUrl": "https://screamingbrainstudios.itch.io/tiny-texture-pack-2",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/ground/sbs2/Brick/",
-          "public/ground/sbs2/Dirt/",
-          "public/ground/sbs2/Elements/",
-          "public/ground/sbs2/Metal/",
-          "public/ground/sbs2/Plaster/",
-          "public/ground/sbs2/Stone/",
-          "public/ground/sbs2/Tile/",
-          "public/ground/sbs2/Wood/"
-        ],
-        "notes": "160 PNG tiles across 8 categories. Pack 2 expansion. CC0."
-      }
+    "notes": "Adam Clark, \"Nightingale song May 2012\" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis. Details in manifest.json beside the file"
+   },
+   {
+    "id": "public-audio-kenney-rpg",
+    "title": "audio/kenney-rpg",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/kenney-rpg/Audio/beltHandle1.ogg",
+     "public/audio/kenney-rpg/Audio/beltHandle2.ogg",
+     "public/audio/kenney-rpg/Audio/bookClose.ogg",
+     "public/audio/kenney-rpg/Audio/bookFlip1.ogg",
+     "public/audio/kenney-rpg/Audio/bookFlip2.ogg",
+     "public/audio/kenney-rpg/Audio/bookFlip3.ogg",
+     "public/audio/kenney-rpg/Audio/bookOpen.ogg",
+     "public/audio/kenney-rpg/Audio/bookPlace1.ogg",
+     "public/audio/kenney-rpg/Audio/bookPlace2.ogg",
+     "public/audio/kenney-rpg/Audio/bookPlace3.ogg",
+     "public/audio/kenney-rpg/Audio/chop.ogg",
+     "public/audio/kenney-rpg/Audio/cloth1.ogg",
+     "public/audio/kenney-rpg/Audio/cloth2.ogg",
+     "public/audio/kenney-rpg/Audio/cloth3.ogg",
+     "public/audio/kenney-rpg/Audio/cloth4.ogg",
+     "public/audio/kenney-rpg/Audio/clothBelt.ogg",
+     "public/audio/kenney-rpg/Audio/clothBelt2.ogg",
+     "public/audio/kenney-rpg/Audio/creak1.ogg",
+     "public/audio/kenney-rpg/Audio/creak2.ogg",
+     "public/audio/kenney-rpg/Audio/creak3.ogg",
+     "public/audio/kenney-rpg/Audio/doorClose_1.ogg",
+     "public/audio/kenney-rpg/Audio/doorClose_2.ogg",
+     "public/audio/kenney-rpg/Audio/doorClose_3.ogg",
+     "public/audio/kenney-rpg/Audio/doorClose_4.ogg",
+     "public/audio/kenney-rpg/Audio/doorOpen_1.ogg",
+     "public/audio/kenney-rpg/Audio/doorOpen_2.ogg",
+     "public/audio/kenney-rpg/Audio/drawKnife1.ogg",
+     "public/audio/kenney-rpg/Audio/drawKnife2.ogg",
+     "public/audio/kenney-rpg/Audio/drawKnife3.ogg",
+     "public/audio/kenney-rpg/Audio/dropLeather.ogg"
     ],
-    "hdri": [
-      {
-        "id": "polyhaven-hdri",
-        "title": "Poly Haven 2K HDRIs + Tonemapped JPGs",
-        "author": "Poly Haven contributors",
-        "authorUrl": "https://polyhaven.com",
-        "sourceUrl": "https://polyhaven.com/hdris",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://polyhaven.com/license",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/hdri/NightSkyHDRI001_4K_TONEMAPPED.jpg",
-          "public/hdri/NightSkyHDRI004_4K_TONEMAPPED.jpg",
-          "public/hdri/NightSkyHDRI007_4K_TONEMAPPED.jpg",
-          "public/hdri/NightSkyHDRI008_4K_TONEMAPPED.jpg",
-          "public/hdri/alps_field_2k.hdr",
-          "public/hdri/autumn_ground_2k.hdr",
-          "public/hdri/belfast_sunset_puresky_2k.hdr",
-          "public/hdri/blue_grotto_2k.hdr",
-          "public/hdri/evening_road_01_puresky_2k.hdr",
-          "public/hdri/outdoor_umbrellas_2k.hdr",
-          "public/hdri/stadium_01_2k.hdr",
-          "public/hdri/sunny_vondelpark_2k.hdr",
-          "public/hdri/umhlanga_sunrise_2k.hdr"
-        ],
-        "notes": "9 .hdr HDRIs + 4 tonemapped night-sky JPGs. CC0. Used for scene lighting and sky backgrounds via drei <Environment>."
-      }
+    "notes": "53 files"
+   },
+   {
+    "id": "public-audio-kenney-ui",
+    "title": "audio/kenney-ui",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/kenney-ui/Audio/click1.ogg",
+     "public/audio/kenney-ui/Audio/click2.ogg",
+     "public/audio/kenney-ui/Audio/click3.ogg",
+     "public/audio/kenney-ui/Audio/click4.ogg",
+     "public/audio/kenney-ui/Audio/click5.ogg",
+     "public/audio/kenney-ui/Audio/mouseclick1.ogg",
+     "public/audio/kenney-ui/Audio/mouserelease1.ogg",
+     "public/audio/kenney-ui/Audio/rollover1.ogg",
+     "public/audio/kenney-ui/Audio/rollover2.ogg",
+     "public/audio/kenney-ui/Audio/rollover3.ogg",
+     "public/audio/kenney-ui/Audio/rollover4.ogg",
+     "public/audio/kenney-ui/Audio/rollover5.ogg",
+     "public/audio/kenney-ui/Audio/rollover6.ogg",
+     "public/audio/kenney-ui/Audio/switch1.ogg",
+     "public/audio/kenney-ui/Audio/switch10.ogg",
+     "public/audio/kenney-ui/Audio/switch11.ogg",
+     "public/audio/kenney-ui/Audio/switch12.ogg",
+     "public/audio/kenney-ui/Audio/switch13.ogg",
+     "public/audio/kenney-ui/Audio/switch14.ogg",
+     "public/audio/kenney-ui/Audio/switch15.ogg",
+     "public/audio/kenney-ui/Audio/switch16.ogg",
+     "public/audio/kenney-ui/Audio/switch17.ogg",
+     "public/audio/kenney-ui/Audio/switch18.ogg",
+     "public/audio/kenney-ui/Audio/switch19.ogg",
+     "public/audio/kenney-ui/Audio/switch2.ogg",
+     "public/audio/kenney-ui/Audio/switch20.ogg",
+     "public/audio/kenney-ui/Audio/switch21.ogg",
+     "public/audio/kenney-ui/Audio/switch22.ogg",
+     "public/audio/kenney-ui/Audio/switch23.ogg",
+     "public/audio/kenney-ui/Audio/switch24.ogg"
     ],
-    "models": [
-      {
-        "id": "kenney-furniture-kit",
-        "title": "Kenney Furniture Kit",
-        "author": "Kenney Vleugels",
-        "authorUrl": "https://kenney.nl",
-        "sourceUrl": "https://kenney.nl/assets/furniture-kit",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/kenney-furniture/ (140 .glb files)"
-        ],
-        "notes": "Beds, chairs, tables, kitchen, bathroom, plants, electronics."
-      },
-      {
-        "id": "kenney-animated-characters-1",
-        "title": "Kenney Animated Characters 1",
-        "author": "Kenney Vleugels",
-        "authorUrl": "https://kenney.nl",
-        "sourceUrl": "https://kenney.nl/assets/animated-characters",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/kenney-animated-characters/ (9 files)"
-        ]
-      },
-      {
-        "id": "quaternius-cyberpunk-kit",
-        "title": "Cyberpunk Game Kit",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/ (Character + Enemies + Pickups + Platforms + Textures)"
-        ],
-        "notes": "Quaternius' Ultimate Platformer / Cyberpunk Game Kit. CC0 — support on Patreon optional."
-      },
-      {
-        "id": "quaternius-modular-scifi-megakit",
-        "title": "Modular Sci-Fi MegaKit",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/modular-sci-fi-megakit",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/scifi-megakit/ (Textures + aliens + columns + decals + platforms + props + walls — ~400 files)"
-        ],
-        "notes": "270+ modular sci-fi pieces. CC0."
-      },
-      {
-        "id": "quaternius-scifi-essentials",
-        "title": "Sci-Fi Essentials Kit",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/sci-fi-essentials-kit",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/scifi-essentials/ (106 files)",
-          "public/models/quaternius-scifi/ (Aliens + Columns + Platforms + Props + Walls — ~377 files)"
-        ]
-      },
-      {
-        "id": "quaternius-medieval-village",
-        "title": "Medieval Village MegaKit",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/medieval-village-megakit",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/quaternius-medieval-village/ (374 gltf+bin files)"
-        ],
-        "notes": "Buildings, walls, corners, balconies. Largest single 3D pack in the repo."
-      },
-      {
-        "id": "quaternius-stylized-nature",
-        "title": "Quaternius Stylized Nature (Trees / Bushes / Flowers / Grass)",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/stylized-nature/ (137 files)"
-        ]
-      },
-      {
-        "id": "quaternius-fantasy-props",
-        "title": "Quaternius Fantasy RPG Pack (props)",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/fantasy-props/ (189 files — anvils, axes, banners, barrels, beds, benches, books, ...)"
-        ]
-      },
-      {
-        "id": "quaternius-base-characters",
-        "title": "Quaternius Ultimate Modular Characters Pack",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/quaternius-base-characters/characters/ (18 files)",
-          "public/models/quaternius-base-characters/hairstyles-rigged/ (20 files)",
-          "public/models/quaternius-base-characters/hairstyles-standalone/ (20 files)"
-        ],
-        "notes": "Modular base characters + hairstyles (rigged + standalone)."
-      },
-      {
-        "id": "quaternius-animations-ual",
-        "title": "Quaternius UAL Universal Animation Library (base meshes)",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/quaternius-animations/UAL1_Standard.glb",
-          "public/models/quaternius-animations-2/UAL2_Standard.glb",
-          "public/models/quaternius-animations-2/Mannequin_F.glb",
-          "public/animations/ual/ (2 .glb)"
-        ],
-        "notes": "Universal Animation Library — bases used to retarget animations onto VRMs/characters."
-      },
-      {
-        "id": "quaternius-train-pack",
-        "title": "Quaternius Train Pack (April 2019)",
-        "author": "Quaternius",
-        "authorUrl": "https://quaternius.com",
-        "sourceUrl": "https://quaternius.itch.io/",
-        "license": "CC0 1.0 Universal",
-        "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/trains/Train Pack - April 2019/"
-        ]
-      },
-      {
-        "id": "visionsmind-highlands-fantasy",
-        "title": "Highlands — Fantasy 3D Buildings Pack",
-        "author": "Visions Mind",
-        "authorUrl": "https://visionsmind.itch.io",
-        "sourceUrl": "https://visionsmind.itch.io/highlands-fantasy-pack-3d",
-        "license": "CC0 1.0 (named on the pack's own page)",
-        "licenseUrl": "https://visionsmind.itch.io/highlands-fantasy-pack-3d",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/highlands-fantasy/ (17 .glb — axe, barracks, barrel, cropfield, grass_01, ...)"
-        ],
-        "notes": "Stylized fantasy buildings. Imported via scripts/import-highlands.mjs. License text not bundled — verify against current itch.io terms before commercial release; pack page lists no usage restrictions."
-      },
-      {
-        "id": "random-objects",
-        "title": "Random Low-Poly Objects",
-        "author": "unknown / third-party itch.io pack",
-        "authorUrl": null,
-        "sourceUrl": null,
-        "license": "unknown",
-        "licenseUrl": null,
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/random-objects/ (12 .glb — bat, batclean, case, floppy, key, mage staff, multimeter, padlock, phone, portable heater, wrench)"
-        ],
-        "notes": "Source not identified in repo. Imported via the megakit/randomobjects pipeline (data/megakit-import.log). Need to track down the original itch.io / opengameart pack before public release."
-      },
-      {
-        "id": "psx-derelict-furniture",
-        "title": "PSX Derelict Furniture (low-poly)",
-        "author": "unknown / third-party itch.io pack",
-        "authorUrl": null,
-        "sourceUrl": null,
-        "license": "unknown",
-        "licenseUrl": null,
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/psx-derelict-furniture/ (6 .glb — chair, couch, fridge, mattress, shelf, vase)"
-        ],
-        "notes": "PSX-aesthetic furniture pack. Source not identified in repo. Likely an itch.io free pack — verify before release."
-      },
-      {
-        "id": "fixme-characters",
-        "title": "Characters (George / Leela / Mike / Stan)",
-        "author": "unknown / unattributed",
-        "authorUrl": null,
-        "sourceUrl": null,
-        "license": "unknown",
-        "licenseUrl": null,
-        "attributionRequired": false,
-        "usedIn": [
-          "public/models/characters/George.gltf",
-          "public/models/characters/Leela.gltf",
-          "public/models/characters/Mike.gltf",
-          "public/models/characters/Stan.gltf"
-        ],
-        "notes": "Four named character GLTFs (Khronos Blender exporter v1.7.33). Names suggest a Futurama-fan or stylised set; origin not documented in repo. Verify provenance before commercial release."
-      }
+    "notes": "53 files"
+   },
+   {
+    "id": "public-audio-kenney-impact-sounds",
+    "title": "audio/kenney_impact-sounds",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/kenney_impact-sounds/Audio/footstep_carpet_000.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_carpet_001.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_carpet_002.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_carpet_003.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_carpet_004.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_concrete_000.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_concrete_001.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_concrete_002.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_concrete_003.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_concrete_004.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_grass_000.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_grass_001.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_grass_002.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_grass_003.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_grass_004.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_snow_000.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_snow_001.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_snow_002.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_snow_003.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_snow_004.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_wood_000.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_wood_001.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_wood_002.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_wood_003.ogg",
+     "public/audio/kenney_impact-sounds/Audio/footstep_wood_004.ogg",
+     "public/audio/kenney_impact-sounds/Audio/impactBell_heavy_000.ogg",
+     "public/audio/kenney_impact-sounds/Audio/impactBell_heavy_001.ogg",
+     "public/audio/kenney_impact-sounds/Audio/impactBell_heavy_002.ogg",
+     "public/audio/kenney_impact-sounds/Audio/impactBell_heavy_003.ogg",
+     "public/audio/kenney_impact-sounds/Audio/impactBell_heavy_004.ogg"
     ],
-    "avatars": [
-      {
-        "id": "open-source-avatars",
-        "title": "Open Source Avatars / 100Avatars VRM Collection",
-        "author": "Polygonal Mind + community contributors (curated by ToxSam)",
-        "authorUrl": "https://www.opensourceavatars.com",
-        "sourceUrl": "https://github.com/ToxSam/open-source-avatars",
-        "license": "CC0 1.0 Universal (per-avatar VRM metadata may further specify)",
-        "licenseUrl": "https://github.com/PolygonalMind/100Avatars",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/avatars/gallery/Amazonas.vrm",
-          "public/avatars/gallery/Anna.vrm",
-          "public/avatars/gallery/Bruno.vrm",
-          "public/avatars/gallery/CaptainLobster.vrm",
-          "public/avatars/gallery/Cookieman.vrm",
-          "public/avatars/gallery/CoolAlien.vrm",
-          "public/avatars/gallery/CoolCow.vrm",
-          "public/avatars/gallery/CoolCyclops.vrm",
-          "public/avatars/gallery/CoolGuitar.vrm",
-          "public/avatars/gallery/CoolRadish.vrm",
-          "public/avatars/gallery/CoolSpaguetti.vrm",
-          "public/avatars/gallery/CosmicBot.vrm",
-          "public/avatars/gallery/Crustybutt_da_king.vrm",
-          "public/avatars/gallery/CuteMoth.vrm",
-          "public/avatars/gallery/Cyberpal.vrm",
-          "public/avatars/gallery/David.vrm",
-          "public/avatars/gallery/DreamEater.vrm",
-          "public/avatars/gallery/DreamFighter.vrm",
-          "public/avatars/gallery/EYECleric.vrm",
-          "public/avatars/gallery/EYEWizard.vrm",
-          "public/avatars/gallery/EYE_Diviner.vrm",
-          "public/avatars/gallery/Esktix__Magma.vrm",
-          "public/avatars/gallery/Eugenia.vrm",
-          "public/avatars/gallery/EvilPendra.vrm",
-          "public/avatars/gallery/GARY_GRIFTER_1_0.vrm",
-          "public/avatars/gallery/GoodKnight.vrm",
-          "public/avatars/gallery/Grifter_Squaddie__764.vrm",
-          "public/avatars/gallery/Harvester__Summer.vrm",
-          "public/avatars/gallery/HodlerKing.vrm",
-          "public/avatars/gallery/Juanita.vrm",
-          "public/avatars/gallery/King_Mutatio.vrm",
-          "public/avatars/gallery/LadyFawn.vrm",
-          "public/avatars/gallery/Mimic_Slime__Classic.vrm",
-          "public/avatars/gallery/Mocking_Spit__Sea_Sick.vrm",
-          "public/avatars/gallery/Mr.vrm",
-          "public/avatars/gallery/MushroomFairy.vrm",
-          "public/avatars/gallery/Mushy.vrm",
-          "public/avatars/gallery/Orion.vrm",
-          "public/avatars/gallery/PitcherDude.vrm",
-          "public/avatars/gallery/RippedJimbo.vrm",
-          "public/avatars/gallery/SportTV.vrm",
-          "public/avatars/gallery/Stingcake.vrm",
-          "public/avatars/gallery/StitchWitch.vrm",
-          "public/avatars/gallery/The_Worm.vrm",
-          "public/avatars/gallery/UnicornPerson.vrm",
-          "public/avatars/gallery/VIPE_Hero__2723.vrm",
-          "public/avatars/gallery/VIPE_Hero__2770.vrm",
-          "public/avatars/gallery/VIPE_Hero__2784.vrm",
-          "public/avatars/gallery/VIPE_Hero__2799.vrm",
-          "public/avatars/gallery/VIPE_Hero__2902.vrm",
-          "public/avatars/gallery/Witch.vrm"
-        ],
-        "notes": "53 VRM avatars. Names match the Polygonal Mind 100Avatars rounds + community contributions on Open Source Avatars (CC0 by default). Per-avatar licenses live inside each .vrm meta block — VRM 1.0 spec allows per-character permissions for redistribution, alterations, sexual / violent expression, commercial use. The 'VIPE_Hero__*' avatars came via VIPE.io which mints VRMs with per-avatar configurable licenses; assume CC0/free unless the in-file VRM metadata says otherwise. Open Source Avatars treats the gallery + metadata as CC0; per-avatar overrides win when present."
-      }
+    "notes": "130 files"
+   },
+   {
+    "id": "public-audio-kenney-interface-sounds",
+    "title": "audio/kenney_interface-sounds",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/kenney_interface-sounds/Audio/back_001.ogg",
+     "public/audio/kenney_interface-sounds/Audio/back_002.ogg",
+     "public/audio/kenney_interface-sounds/Audio/back_003.ogg",
+     "public/audio/kenney_interface-sounds/Audio/back_004.ogg",
+     "public/audio/kenney_interface-sounds/Audio/bong_001.ogg",
+     "public/audio/kenney_interface-sounds/Audio/click_001.ogg",
+     "public/audio/kenney_interface-sounds/Audio/click_002.ogg",
+     "public/audio/kenney_interface-sounds/Audio/click_003.ogg",
+     "public/audio/kenney_interface-sounds/Audio/click_004.ogg",
+     "public/audio/kenney_interface-sounds/Audio/click_005.ogg",
+     "public/audio/kenney_interface-sounds/Audio/close_001.ogg",
+     "public/audio/kenney_interface-sounds/Audio/close_002.ogg",
+     "public/audio/kenney_interface-sounds/Audio/close_003.ogg",
+     "public/audio/kenney_interface-sounds/Audio/close_004.ogg",
+     "public/audio/kenney_interface-sounds/Audio/confirmation_001.ogg",
+     "public/audio/kenney_interface-sounds/Audio/confirmation_002.ogg",
+     "public/audio/kenney_interface-sounds/Audio/confirmation_003.ogg",
+     "public/audio/kenney_interface-sounds/Audio/confirmation_004.ogg",
+     "public/audio/kenney_interface-sounds/Audio/drop_001.ogg",
+     "public/audio/kenney_interface-sounds/Audio/drop_002.ogg",
+     "public/audio/kenney_interface-sounds/Audio/drop_003.ogg",
+     "public/audio/kenney_interface-sounds/Audio/drop_004.ogg",
+     "public/audio/kenney_interface-sounds/Audio/error_001.ogg",
+     "public/audio/kenney_interface-sounds/Audio/error_002.ogg",
+     "public/audio/kenney_interface-sounds/Audio/error_003.ogg",
+     "public/audio/kenney_interface-sounds/Audio/error_004.ogg",
+     "public/audio/kenney_interface-sounds/Audio/error_005.ogg",
+     "public/audio/kenney_interface-sounds/Audio/error_006.ogg",
+     "public/audio/kenney_interface-sounds/Audio/error_007.ogg",
+     "public/audio/kenney_interface-sounds/Audio/error_008.ogg"
     ],
-    "animations": [
-      {
-        "id": "mixamo-animations",
-        "title": "Adobe Mixamo Animations (FBX)",
-        "author": "Adobe / Mixamo",
-        "authorUrl": "https://www.mixamo.com",
-        "sourceUrl": "https://www.mixamo.com",
-        "license": "Mixamo End User License (royalty-free for commercial + personal projects; no resale of standalone assets)",
-        "licenseUrl": "https://helpx.adobe.com/creative-cloud/faq/mixamo-faq.html",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/animations/Breakdance 1990.fbx",
-          "public/animations/Breakdance Freeze Var 3.fbx",
-          "public/animations/Breathing Idle.fbx",
-          "public/animations/Butterfly Twirl.fbx",
-          "public/animations/Capoeira.fbx",
-          "public/animations/Catwalk Walk Turn 180 Tight.fbx",
-          "public/animations/Dancing Twerk.fbx",
-          "public/animations/Drunk Walk.fbx",
-          "public/animations/Front Flip.fbx",
-          "public/animations/Front Twist Flip.fbx",
-          "public/animations/Hip Hop Dancing.fbx",
-          "public/animations/Jump.fbx",
-          "public/animations/Low Crawl.fbx",
-          "public/animations/Medium Run.fbx",
-          "public/animations/Mma Kick.fbx",
-          "public/animations/Moonwalk.fbx",
-          "public/animations/Praying.fbx",
-          "public/animations/Running.fbx",
-          "public/animations/Shuffling.fbx",
-          "public/animations/Situps.fbx",
-          "public/animations/Standing Idle To Fight Idle.fbx",
-          "public/animations/Thriller Part 3.fbx",
-          "public/animations/Twist Dance.fbx",
-          "public/animations/Unarmed Walk Forward.fbx"
-        ],
-        "notes": "24 character animations. Mixamo permits royalty-free use in commercial + personal projects; assets must be embedded in the product (cannot be resold standalone) and cannot be bulk-downloaded for ML training. No attribution required. Note: VRM avatars need bone-name retargeting before these can play (see project_vrm_animation_gap.md)."
-      }
+    "notes": "100 files"
+   },
+   {
+    "id": "public-audio-kenney-voiceover-pack-fighter",
+    "title": "audio/kenney_voiceover-pack-fighter",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/kenney_voiceover-pack-fighter/1.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/10.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/2.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/3.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/4.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/5.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/6.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/7.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/8.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/9.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/arcade_mode.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/battle_mode.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/begin.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/championship_mode.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/choose_your_character.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/combo.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/combo_breaker.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/deathmatch.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/fight.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/final_round.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/flawless_victory.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/game_over.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/it's_a_tie.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/kill_her.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/kill_him.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/kill_it.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/loser.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/multi_kill.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/player_1.ogg",
+     "public/audio/kenney_voiceover-pack-fighter/player_2.ogg"
     ],
-    "fonts": [
-      {
-        "id": "helvetiker",
-        "title": "Helvetiker Regular (Three.js bundled typeface)",
-        "author": "Magenta ltd",
-        "authorUrl": "http://www.magenta.gr",
-        "sourceUrl": "https://github.com/mrdoob/three.js/blob/dev/examples/fonts/helvetiker_regular.typeface.json",
-        "license": "MgOpen License (Bitstream Vera-style — modify+commercial OK, must rename if modified)",
-        "licenseUrl": "https://github.com/mrdoob/three.js/blob/dev/examples/fonts/LICENSE",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/fonts/helvetiker_regular.typeface.json"
-        ],
-        "notes": "Default Three.js example font, bundled here for offline TextGeometry. License permits commercial + modification (with rename)."
-      }
+    "notes": "46 files"
+   },
+   {
+    "id": "public-audio-kenney-voiceover-pack",
+    "title": "audio/kenney_voiceover-pack",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/kenney_voiceover-pack/Female/1.ogg",
+     "public/audio/kenney_voiceover-pack/Female/10.ogg",
+     "public/audio/kenney_voiceover-pack/Female/2.ogg",
+     "public/audio/kenney_voiceover-pack/Female/3.ogg",
+     "public/audio/kenney_voiceover-pack/Female/4.ogg",
+     "public/audio/kenney_voiceover-pack/Female/5.ogg",
+     "public/audio/kenney_voiceover-pack/Female/6.ogg",
+     "public/audio/kenney_voiceover-pack/Female/7.ogg",
+     "public/audio/kenney_voiceover-pack/Female/8.ogg",
+     "public/audio/kenney_voiceover-pack/Female/9.ogg",
+     "public/audio/kenney_voiceover-pack/Female/congratulations.ogg",
+     "public/audio/kenney_voiceover-pack/Female/correct.ogg",
+     "public/audio/kenney_voiceover-pack/Female/final_round.ogg",
+     "public/audio/kenney_voiceover-pack/Female/game_over.ogg",
+     "public/audio/kenney_voiceover-pack/Female/go.ogg",
+     "public/audio/kenney_voiceover-pack/Female/hurry_up.ogg",
+     "public/audio/kenney_voiceover-pack/Female/its_a_tie.ogg",
+     "public/audio/kenney_voiceover-pack/Female/level.ogg",
+     "public/audio/kenney_voiceover-pack/Female/level_up.ogg",
+     "public/audio/kenney_voiceover-pack/Female/mission_completed.ogg",
+     "public/audio/kenney_voiceover-pack/Female/mission_failed.ogg",
+     "public/audio/kenney_voiceover-pack/Female/new_highscore.ogg",
+     "public/audio/kenney_voiceover-pack/Female/objective_achieved.ogg",
+     "public/audio/kenney_voiceover-pack/Female/power_up.ogg",
+     "public/audio/kenney_voiceover-pack/Female/ready.ogg",
+     "public/audio/kenney_voiceover-pack/Female/round.ogg",
+     "public/audio/kenney_voiceover-pack/Female/set.ogg",
+     "public/audio/kenney_voiceover-pack/Female/time_over.ogg",
+     "public/audio/kenney_voiceover-pack/Female/war_call_for_backup.ogg",
+     "public/audio/kenney_voiceover-pack/Female/war_cover_me.ogg"
     ],
-    "ai-generated-art": [
-      {
-        "id": "nano-banana-spell-tiles",
-        "title": "Spell Book Tile Icons (Nano Banana / Gemini)",
-        "author": "Generated via Google Gemini 'Nano Banana' (the user) — Google does not claim ownership",
-        "authorUrl": "https://gemini.google.com",
-        "sourceUrl": "https://gemini.google.com",
-        "license": "Google Gemini Generative AI Terms (commercial use permitted, no attribution required)",
-        "licenseUrl": "https://policies.google.com/terms/generative-ai",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/ui/spellbook/tiles/*.gpt2.webp (26 icons)",
-          "public/ui/spellbook/tiles/_alternates/*.nano2.webp (26 alternates)"
-        ],
-        "notes": "Generated by the project owner via Gemini (Nano Banana / Riverflow substitute). Per Google's Generative AI Additional Terms, output content belongs to the user; commercial use is permitted with no attribution requirement. Copyright protection of pure-AI output may be limited in the US — strengthening via human edits is recommended for trademark/copyright concerns. The 'gpt2' filename suffix was a planned GPT-Image-2 pipeline that was substituted for Seedream; 'nano2' suffix was Nano-Banana-2 substituted for Riverflow. See public/ui/spellbook/manifest.json."
-      },
-      {
-        "id": "nano-banana-spellbook-frame",
-        "title": "Spell Book Frame / Page / Tab Embellishments",
-        "author": "Generated via Google Gemini + Seedream (the user)",
-        "authorUrl": "https://gemini.google.com",
-        "sourceUrl": null,
-        "license": "Google Gemini Generative AI Terms + Seedream Terms",
-        "licenseUrl": "https://policies.google.com/terms/generative-ai",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/ui/spellbook/frame/book-corner-{tl,tr,bl,br}.png",
-          "public/ui/spellbook/frame/divider.png",
-          "public/ui/spellbook/frame/tab-embellish-*.png (7 tabs)",
-          "public/ui/spellbook/frame/page-bg-*.jpg (7 page backgrounds)"
-        ],
-        "notes": "Generated via Seedream rendered on white background + offline chroma-key (substitute for gpt-image-1.5 native alpha). Per ByteDance's Seedream ToS, generated outputs may be used commercially. No attribution required for either pipeline."
-      },
-      {
-        "id": "nano-banana-hud",
-        "title": "HUD vials / bars / corners / backdrop",
-        "author": "Generated via Google Gemini + Seedream",
-        "authorUrl": "https://gemini.google.com",
-        "sourceUrl": null,
-        "license": "Google Gemini Generative AI Terms + Seedream Terms",
-        "licenseUrl": "https://policies.google.com/terms/generative-ai",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/ui/hud/vial-{hp,mana,xp}.png",
-          "public/ui/hud/bar-frame-{hp,mana,xp}.png",
-          "public/ui/hud/hud-corner-{tl,tr,bl,br}.png",
-          "public/ui/hud/hud-backdrop.png",
-          "public/ui/hud/iterations/ (variant exploration archive)"
-        ],
-        "notes": "RPG HUD asset atlas. Same AI pipeline as spell-tiles. The iterations/ folder retains design exploration variants tagged .seedream / .geminiflash."
-      },
-      {
-        "id": "wizard-textures-prompts",
-        "title": "Wizard UI texture prompt library + generated samples",
-        "author": "Generated via Google Gemini + Seedream",
-        "authorUrl": "https://gemini.google.com",
-        "sourceUrl": null,
-        "license": "Google Gemini Generative AI Terms + Seedream Terms",
-        "licenseUrl": "https://policies.google.com/terms/generative-ai",
-        "attributionRequired": false,
-        "usedIn": [
-          "public/ui/wizard-textures/prompts/ (negative prompt + 4 prompt packs)",
-          "public/ui/wizard-textures/generated/fresh-batch-2026-05-17/",
-          "public/ui/wizard-textures/generated/oasis-ui-alpha-lab/",
-          "public/ui/wizard-textures/generated/oasis-ui-native-alpha-lab/",
-          "public/ui/wizard-textures/generated/oasis-ui-style-lab/"
-        ],
-        "notes": "Internal exploration library — not all generated images ship in the live UI."
-      }
+    "notes": "92 files"
+   },
+   {
+    "id": "public-audio",
+    "title": "audio",
+    "author": "the Oasis: the line \"Moksha, please help us find each other.\"",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "The owner's own (made on his paid ElevenLabs plan; his ruling, 24 Nov), shipped with the Oasis",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/moksha-2-drew.mp3"
     ],
-    "user-generated": [
-      {
-        "id": "user-voice-recordings",
-        "title": "User voice recordings",
-        "author": "Project owner",
-        "authorUrl": null,
-        "sourceUrl": null,
-        "license": "Proprietary / owned by project",
-        "licenseUrl": null,
-        "attributionRequired": false,
-        "usedIn": [
-          "public/audio/spells/voice-1775536220869-8vaxl0.mp3",
-          "public/audio/spells/voice-1775545682433-9wal9b.mp3",
-          "public/audio/04515/welcome-sam.mp3",
-          "public/audio/04515/welcome-sam.json (ElevenLabs alignment data)",
-          "public/audio/anaal nathrakh spell.MP3"
-        ],
-        "notes": "User-generated, not third-party. Voice-* spell incantations + ElevenLabs TTS welcome message + user's personal recording. Not subject to external attribution. ElevenLabs alignment JSON is generated metadata about the user-owned audio."
-      },
-      {
-        "id": "user-generated-media-buckets",
-        "title": "User-generated media buckets (runtime)",
-        "author": "Project owner / end users",
-        "authorUrl": null,
-        "sourceUrl": null,
-        "license": "Proprietary / per-user",
-        "licenseUrl": null,
-        "attributionRequired": false,
-        "usedIn": [
-          "public/generated-images/",
-          "public/generated-music/",
-          "public/generated-videos/",
-          "public/generated-voices/",
-          "public/conjured/",
-          "public/crafted-thumbs/",
-          "public/portal-thumbs/",
-          "public/thumbs/",
-          "public/downloads/",
-          "public/lipsync/"
-        ],
-        "notes": "Runtime-generated buckets. Each item carries the underlying generator's license (Meshy, ElevenLabs, FAL, Replicate, etc.) — track per-asset in data/conjured-registry.json + data/generated-voice-library.json. Not third-party shipped assets."
-      }
+    "notes": "the Oasis: the line \"Moksha, please help us find each other.\" (voice Drew)"
+   },
+   {
+    "id": "sound-100-cc0-sfx-other-01-rubberduck-opengameart-cc0-1-0",
+    "title": "100 CC0 SFX other_01 (rubberduck, OpenGameArt)",
+    "author": "100 CC0 SFX other_01 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-bubbles.ogg"
     ]
-  }
+   },
+   {
+    "id": "sound-80-cc0-rpg-sfx-spell-01-rubberduck-opengameart-cc0-1-0",
+    "title": "80 CC0 RPG SFX spell_01 (rubberduck, OpenGameArt)",
+    "author": "80 CC0 RPG SFX spell_01 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-cast-whoosh.ogg"
+    ]
+   },
+   {
+    "id": "sound-80-cc0-rpg-sfx-item-gem-04-rubberduck-opengameart-cc0-",
+    "title": "80 CC0 RPG SFX item_gem_04 (rubberduck, OpenGameArt)",
+    "author": "80 CC0 RPG SFX item_gem_04 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-glitter.ogg"
+    ]
+   },
+   {
+    "id": "sound-80-cc0-rpg-sfx-item-misc-06-rubberduck-opengameart-cc0",
+    "title": "80 CC0 RPG SFX item_misc_06 (rubberduck, OpenGameArt)",
+    "author": "80 CC0 RPG SFX item_misc_06 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-harp-chime.ogg"
+    ]
+   },
+   {
+    "id": "sound-100-cc0-sfx-2-misc-02-rubberduck-opengameart-cc0-1-0",
+    "title": "100 CC0 SFX #2 misc_02 (rubberduck, OpenGameArt)",
+    "author": "100 CC0 SFX #2 misc_02 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-ice-whoosh.ogg"
+    ]
+   },
+   {
+    "id": "sound-80-cc0-rpg-sfx-misc-02-100-cc0-sfx-explosion-100-cc0-s",
+    "title": "80 CC0 RPG SFX misc_02 + 100 CC0 SFX explosion + 100 CC0 SFX #2 thunder_01 (rubberduck, OpenGameArt)",
+    "author": "80 CC0 RPG SFX misc_02 + 100 CC0 SFX explosion + 100 CC0 SFX #2 thunder_01",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-impact-boom.ogg"
+    ],
+    "notes": "80 CC0 RPG SFX misc_02 + 100 CC0 SFX explosion + 100 CC0 SFX #2 thunder_01 (rubberduck, OpenGameArt)"
+   },
+   {
+    "id": "sound-100-cc0-sfx-2-air-01-rubberduck-opengameart-cc0-1-0",
+    "title": "100 CC0 SFX #2 air_01 (rubberduck, OpenGameArt)",
+    "author": "100 CC0 SFX #2 air_01 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-portal-sweep.ogg"
+    ]
+   },
+   {
+    "id": "sound-100-cc0-sfx-2-misc-12-rubberduck-opengameart-cc0-1-0",
+    "title": "100 CC0 SFX #2 misc_12 (rubberduck, OpenGameArt)",
+    "author": "100 CC0 SFX #2 misc_12 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-shine-chord.ogg"
+    ]
+   },
+   {
+    "id": "sound-80-cc0-rpg-sfx-spell-02-rubberduck-opengameart-cc0-1-0",
+    "title": "80 CC0 RPG SFX spell_02 (rubberduck, OpenGameArt)",
+    "author": "80 CC0 RPG SFX spell_02 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-sparkle-whoosh.ogg"
+    ]
+   },
+   {
+    "id": "sound-100-cc0-sfx-2-misc-37-rubberduck-opengameart-cc0-1-0",
+    "title": "100 CC0 SFX #2 misc_37 (rubberduck, OpenGameArt)",
+    "author": "100 CC0 SFX #2 misc_37 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-swell.ogg"
+    ]
+   },
+   {
+    "id": "sound-100-cc0-sfx-2-air-02-rubberduck-opengameart-cc0-1-0",
+    "title": "100 CC0 SFX #2 air_02 (rubberduck, OpenGameArt)",
+    "author": "100 CC0 SFX #2 air_02 (rubberduck, OpenGameArt)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/cc0-swoosh.ogg"
+    ]
+   },
+   {
+    "id": "sound-synthesised-in-code-by-hipster-for-the-oasis-2026-11-2",
+    "title": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a muffled low tap, 55 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'",
+    "author": "Synthesised in code by Hipster for the Oasis, 2026-11-28",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0: made in code for the Oasis, no samples, no generation",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/click-felt-tap.wav"
+    ],
+    "notes": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a muffled low tap, 55 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'"
+   },
+   {
+    "id": "sound-synthesised-in-code-by-hipster-for-the-oasis-2026-11-2",
+    "title": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a low round thud, 75 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'",
+    "author": "Synthesised in code by Hipster for the Oasis, 2026-11-28",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0: made in code for the Oasis, no samples, no generation",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/click-soft-thud.wav"
+    ],
+    "notes": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a low round thud, 75 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'"
+   },
+   {
+    "id": "sound-synthesised-in-code-by-hipster-for-the-oasis-2026-11-2",
+    "title": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a short dry tick of a small wooden key, 40 ms, the sharpest; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'",
+    "author": "Synthesised in code by Hipster for the Oasis, 2026-11-28",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0: made in code for the Oasis, no samples, no generation",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/click-wood-tick.wav"
+    ],
+    "notes": "Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a short dry tick of a small wooden key, 40 ms, the sharpest; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched'"
+   },
+   {
+    "id": "sound-the-owner-s-own-incantation-his-2026-11-20-recording-a",
+    "title": "The owner's own incantation, his 2026-11-20 recording at 24:09, cut and levelled (was public/audio/spells/conjuration-incantation.mp3)",
+    "author": "The owner's own incantation, his 2026-11-20 recording at 24:09, cut and levelled",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "The owner's own recording, his to pass on with the Oasis; shipped by his decision (24 Nov 2026: 'it could super go live... my voice is all over YouTube').",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/conjure-owner.mp3"
+    ],
+    "notes": "The owner's own incantation, his 2026-11-20 recording at 24:09, cut and levelled (was public/audio/spells/conjuration-incantation.mp3)"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-a-deep-forceful-magic-",
+    "title": "ElevenLabs Sound Effects, prompt: a deep, forceful magic launch, a short low whoosh with a thump; take 3 of round 2, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: a deep, forceful magic launch, a short low whoosh with a thump",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it. Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-bolt-cast.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: a deep, forceful magic launch, a short low whoosh with a thump; take 3 of round 2, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-a-short-fiery-magic-im",
+    "title": "ElevenLabs Sound Effects, prompt: a short fiery magic impact, a compact fireball burst with a crackle; take 1 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: a short fiery magic impact, a compact fireball burst with a crackle",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-fire-impact.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: a short fiery magic impact, a compact fireball burst with a crackle; take 1 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-a-short-icy-magic-impa",
+    "title": "ElevenLabs Sound Effects, prompt: a short icy magic impact, crystalline ice shattering; take 2 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: a short icy magic impact, crystalline ice shattering",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-ice-impact.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: a short icy magic impact, crystalline ice shattering; take 2 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-a-short-electric-light",
+    "title": "ElevenLabs Sound Effects, prompt: a short electric lightning strike impact, a sharp crackling zap; take 3 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: a short electric lightning strike impact, a sharp crackling zap",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-lightning-impact.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: a short electric lightning strike impact, a sharp crackling zap; take 3 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-a-short-magical-harp-a",
+    "title": "ElevenLabs Sound Effects, prompt: a short magical harp arpeggio with a soft sparkle; take 2 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: a short magical harp arpeggio with a soft sparkle",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-music-made.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: a short magical harp arpeggio with a soft sparkle; take 2 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-a-soft-magical-materia",
+    "title": "ElevenLabs Sound Effects, prompt: a soft magical materialize, a gentle shimmering thump; take 3 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: a soft magical materialize, a gentle shimmering thump",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-place-object.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: a soft magical materialize, a gentle shimmering thump; take 3 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-a-deep-magical-portal-",
+    "title": "ElevenLabs Sound Effects, prompt: a deep magical portal opening, a swirling whoosh with a resonant hum; take 2 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: a deep magical portal opening, a swirling whoosh with a resonant hum",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-portal.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: a deep magical portal opening, a swirling whoosh with a resonant hum; take 2 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-an-angelic-choir-swell",
+    "title": "ElevenLabs Sound Effects, prompt: an angelic choir swell with a magical shine; take 2 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: an angelic choir swell with a magical shine",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-summon-agent.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: an angelic choir swell with a magical shine; take 2 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-elevenlabs-sound-effects-prompt-a-soft-magical-confirm",
+    "title": "ElevenLabs Sound Effects, prompt: a soft magical confirm chime for a game menu; take 3 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
+    "author": "ElevenLabs Sound Effects, prompt: a soft magical confirm chime for a game menu",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it (the owner, 24 Nov: 'we pay for the MP3s... it's used inside a work... we're packaging it'). Not CC0.",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/el-ui-confirm.ogg"
+    ],
+    "notes": "ElevenLabs Sound Effects, prompt: a soft magical confirm chime for a game menu; take 3 of 3, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster"
+   },
+   {
+    "id": "sound-squigglyfish-godot-4-hit-impact-vfx-sfx-free-sampler-s",
+    "title": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): critical_hit_01-05.wav, mono ogg",
+    "author": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/hit-critical-01.ogg",
+     "public/audio/spells-cc0/hit-critical-02.ogg",
+     "public/audio/spells-cc0/hit-critical-03.ogg",
+     "public/audio/spells-cc0/hit-critical-04.ogg",
+     "public/audio/spells-cc0/hit-critical-05.ogg"
+    ],
+    "notes": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): critical_hit_01-05.wav, mono ogg"
+   },
+   {
+    "id": "sound-squigglyfish-godot-4-hit-impact-vfx-sfx-free-sampler-s",
+    "title": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): energy_hit_01-05.wav, mono ogg",
+    "author": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/hit-energy-01.ogg",
+     "public/audio/spells-cc0/hit-energy-02.ogg",
+     "public/audio/spells-cc0/hit-energy-03.ogg",
+     "public/audio/spells-cc0/hit-energy-04.ogg",
+     "public/audio/spells-cc0/hit-energy-05.ogg"
+    ],
+    "notes": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): energy_hit_01-05.wav, mono ogg"
+   },
+   {
+    "id": "sound-squigglyfish-godot-4-hit-impact-vfx-sfx-free-sampler-s",
+    "title": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): ground_slam_01-05.wav, mono ogg",
+    "author": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/hit-groundslam-01.ogg",
+     "public/audio/spells-cc0/hit-groundslam-02.ogg",
+     "public/audio/spells-cc0/hit-groundslam-03.ogg",
+     "public/audio/spells-cc0/hit-groundslam-04.ogg",
+     "public/audio/spells-cc0/hit-groundslam-05.ogg"
+    ],
+    "notes": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): ground_slam_01-05.wav, mono ogg"
+   },
+   {
+    "id": "public-audio-spells-cc0",
+    "title": "audio/spells-cc0",
+    "author": "the Oasis: the list of shipped sounds",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/manifest.json"
+    ],
+    "notes": "the Oasis: the list of shipped sounds (manifest.json); each sound has its own row"
+   },
+   {
+    "id": "public-media-library-audio",
+    "title": "media-library/audio",
+    "author": "Adam Clark",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0 (the edits too)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/audio/nightingale-evening.mp3"
+    ],
+    "notes": "Adam Clark, \"Nightingale song May 2012\" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis"
+   },
+   {
+    "id": "public-studio-pack-music-library",
+    "title": "studio-pack/music/library",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: generated with Google Lyria 3.5 on the owner's paid Google API, Sep-Nov 2026; his picks of 1 Dec 2026; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/music/library/cathedral.mp3",
+     "public/studio-pack/music/library/doom.mp3",
+     "public/studio-pack/music/library/drive-2.mp3",
+     "public/studio-pack/music/library/drive.mp3",
+     "public/studio-pack/music/library/explore.mp3",
+     "public/studio-pack/music/library/hook.mp3",
+     "public/studio-pack/music/library/industrial.mp3",
+     "public/studio-pack/music/library/library.json",
+     "public/studio-pack/music/library/melancholy.mp3",
+     "public/studio-pack/music/library/monument.mp3",
+     "public/studio-pack/music/library/singleton.mp3",
+     "public/studio-pack/music/library/sludge.mp3",
+     "public/studio-pack/music/library/temple.mp3",
+     "public/studio-pack/music/library/tense.mp3",
+     "public/studio-pack/music/library/war-2.mp3",
+     "public/studio-pack/music/library/war.mp3"
+    ]
+   },
+   {
+    "id": "public-studio-pack-sfx",
+    "title": "studio-pack/sfx",
+    "author": "https://elevenlabs.io/terms",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: ElevenLabs Sound Effects from text prompts, on the owner's paid plan; commercial use per its terms",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/sfx/cut.mp3",
+     "public/studio-pack/sfx/library.json",
+     "public/studio-pack/sfx/library/axe_clang.mp3",
+     "public/studio-pack/sfx/library/boar.mp3",
+     "public/studio-pack/sfx/library/boing.mp3",
+     "public/studio-pack/sfx/library/boom_expand.mp3",
+     "public/studio-pack/sfx/library/braaam.mp3",
+     "public/studio-pack/sfx/library/braam_low.mp3",
+     "public/studio-pack/sfx/library/brush.mp3",
+     "public/studio-pack/sfx/library/buzzer.mp3",
+     "public/studio-pack/sfx/library/cabin_chime.mp3",
+     "public/studio-pack/sfx/library/campfire.mp3",
+     "public/studio-pack/sfx/library/cctv.mp3",
+     "public/studio-pack/sfx/library/chain_links.mp3",
+     "public/studio-pack/sfx/library/chap_alarm.mp3",
+     "public/studio-pack/sfx/library/chap_asipill_stamp.mp3",
+     "public/studio-pack/sfx/library/chap_cash_register.mp3",
+     "public/studio-pack/sfx/library/chap_crypto_block.mp3",
+     "public/studio-pack/sfx/library/chap_crypto_cipher.mp3",
+     "public/studio-pack/sfx/library/chap_crypto_mint.mp3",
+     "public/studio-pack/sfx/library/chap_curve_riser.mp3",
+     "public/studio-pack/sfx/library/chap_curve_swell.mp3",
+     "public/studio-pack/sfx/library/chap_curve_swell_b.mp3",
+     "public/studio-pack/sfx/library/chap_pill_fizz.mp3",
+     "public/studio-pack/sfx/library/chap_riff_chug.mp3",
+     "public/studio-pack/sfx/library/chap_riff_doom.mp3",
+     "public/studio-pack/sfx/library/chap_riff_lick.mp3",
+     "public/studio-pack/sfx/library/chap_riff_lick_metal.mp3",
+     "public/studio-pack/sfx/library/chap_shotgun_full.mp3",
+     "public/studio-pack/sfx/library/chap_shotgun_full_b.mp3"
+    ],
+    "notes": "198 files"
+   }
+  ],
+  "textures": [
+   {
+    "id": "public-crafted-thumbs",
+    "title": "crafted-thumbs",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis (pictures it took of the owner's own crafted scenes, named by the worlds that ship them); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/crafted-thumbs/crafted-mcp-1794212831037-7q2u.jpg",
+     "public/crafted-thumbs/crafted-mcp-1794212831219-qqak.jpg",
+     "public/crafted-thumbs/crafted-mcp-1794212958514-8u9j.jpg",
+     "public/crafted-thumbs/crafted-mcp-1794213656942-zwzn.jpg",
+     "public/crafted-thumbs/crafted-mcp-1794213657042-xu7n.jpg",
+     "public/crafted-thumbs/crafted-mcp-1794928682946-atuj.jpg"
+    ]
+   },
+   {
+    "id": "public-favicon-svg",
+    "title": "favicon.svg",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/favicon.svg"
+    ]
+   },
+   {
+    "id": "public-ground",
+    "title": "ground",
+    "author": "Poly Haven (polyhaven.com)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/ground/aerial_beach_01_diff_1k.jpg",
+     "public/ground/aerial_grass_rock_diff_1k.jpg",
+     "public/ground/aerial_grass_rock_diff_1k.webp",
+     "public/ground/aerial_rocks_04_diff_1k.jpg",
+     "public/ground/brown_mud_leaves_01_diff_1k.jpg",
+     "public/ground/brown_mud_leaves_01_diff_1k.webp",
+     "public/ground/coast_sand_rocks_02_diff_1k.jpg",
+     "public/ground/cobblestone_floor_13_diff_1k.jpg",
+     "public/ground/cobblestone_floor_13_diff_1k.webp",
+     "public/ground/concrete_floor_02_diff_1k.jpg",
+     "public/ground/concrete_floor_02_diff_1k.webp",
+     "public/ground/forest_ground_04_diff_1k.jpg",
+     "public/ground/forest_ground_04_diff_1k.webp",
+     "public/ground/forest_leaves_02_diff_1k.jpg",
+     "public/ground/forest_leaves_03_diff_1k.jpg",
+     "public/ground/ganges_river_pebbles_diff_1k.jpg",
+     "public/ground/gravelly_sand_diff_1k.jpg",
+     "public/ground/marble_01_diff_1k.jpg",
+     "public/ground/marble_01_diff_1k.webp",
+     "public/ground/metal_plate_diff_1k.jpg",
+     "public/ground/metal_plate_diff_1k.webp",
+     "public/ground/rock_face_diff_1k.jpg",
+     "public/ground/rock_face_diff_1k.webp",
+     "public/ground/rock_pitted_mossy_diff_1k.jpg",
+     "public/ground/rock_pitted_mossy_diff_1k.webp",
+     "public/ground/rocky_terrain_02_diff_1k.jpg",
+     "public/ground/snow_03_diff_1k.jpg",
+     "public/ground/snow_field_aerial_diff_1k.jpg",
+     "public/ground/snow_field_aerial_diff_1k.webp"
+    ]
+   },
+   {
+    "id": "public-ground-sbs1",
+    "title": "ground/sbs1",
+    "author": "Screaming Brain Studios, Tiny Texture Pack",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/ground/sbs1/Bricks/Bricks_01-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_02-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_03-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_04-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_05-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_06-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_07-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_08-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_09-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_10-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_11-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_12-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_13-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_14-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_15-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_16-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_17-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_18-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_19-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_20-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_21-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_22-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_23-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_24-128x128.png",
+     "public/ground/sbs1/Bricks/Bricks_25-128x128.png",
+     "public/ground/sbs1/Grass/Grass_01-128x128.png",
+     "public/ground/sbs1/Grass/Grass_02-128x128.png",
+     "public/ground/sbs1/Grass/Grass_03-128x128.png",
+     "public/ground/sbs1/Grass/Grass_04-128x128.png",
+     "public/ground/sbs1/Grass/Grass_05-128x128.png"
+    ],
+    "notes": "125 files"
+   },
+   {
+    "id": "public-ground-sbs2",
+    "title": "ground/sbs2",
+    "author": "Screaming Brain Studios, Tiny Texture Pack 2",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/ground/sbs2/Brick/Brick_01-128x128.png",
+     "public/ground/sbs2/Brick/Brick_02-128x128.png",
+     "public/ground/sbs2/Brick/Brick_03-128x128.png",
+     "public/ground/sbs2/Brick/Brick_04-128x128.png",
+     "public/ground/sbs2/Brick/Brick_05-128x128.png",
+     "public/ground/sbs2/Brick/Brick_06-128x128.png",
+     "public/ground/sbs2/Brick/Brick_07-128x128.png",
+     "public/ground/sbs2/Brick/Brick_08-128x128.png",
+     "public/ground/sbs2/Brick/Brick_09-128x128.png",
+     "public/ground/sbs2/Brick/Brick_10-128x128.png",
+     "public/ground/sbs2/Brick/Brick_11-128x128.png",
+     "public/ground/sbs2/Brick/Brick_12-128x128.png",
+     "public/ground/sbs2/Brick/Brick_13-128x128.png",
+     "public/ground/sbs2/Brick/Brick_14-128x128.png",
+     "public/ground/sbs2/Brick/Brick_15-128x128.png",
+     "public/ground/sbs2/Brick/Brick_16-128x128.png",
+     "public/ground/sbs2/Brick/Brick_17-128x128.png",
+     "public/ground/sbs2/Brick/Brick_18-128x128.png",
+     "public/ground/sbs2/Brick/Brick_19-128x128.png",
+     "public/ground/sbs2/Brick/Brick_20-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_01-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_02-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_03-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_04-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_05-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_06-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_07-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_08-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_09-128x128.png",
+     "public/ground/sbs2/Dirt/Dirt_10-128x128.png"
+    ],
+    "notes": "160 files"
+   },
+   {
+    "id": "public-icons",
+    "title": "icons",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/icons/oasis-local-192.png",
+     "public/icons/oasis-local-48.png",
+     "public/icons/oasis-local-512.png",
+     "public/icons/oasis-local-apple-180.png",
+     "public/icons/oasis-local-maskable-512.png",
+     "public/icons/oasis-local.ico"
+    ]
+   },
+   {
+    "id": "public-lipsync-wlipsync",
+    "title": "lipsync/wlipsync",
+    "author": "mrxz, wLipSync (browser runtime and starter profile)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/lipsync/wlipsync/README.txt",
+     "public/lipsync/wlipsync/profile.bin",
+     "public/lipsync/wlipsync/profile.json",
+     "public/lipsync/wlipsync/wlipsync-single.js"
+    ]
+   },
+   {
+    "id": "public-media-library",
+    "title": "media-library",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT with the code (a list of the media the Oasis ships)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/manifest.json"
+    ]
+   },
+   {
+    "id": "public-media-library-video",
+    "title": "media-library/video",
+    "author": "the lyrics of context is consciousness, as captions",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Performed by the Oasis's author, shipped with the Oasis by him",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/media-library/video/context-is-consciousness.en.vtt",
+     "public/media-library/video/context-is-consciousness.mp4",
+     "public/media-library/video/gemini-or-chatgpt.en.vtt",
+     "public/media-library/video/gemini-or-chatgpt.mp4",
+     "public/media-library/video/mo-sri-memeothy-steinberger.en.vtt",
+     "public/media-library/video/mo-sri-memeothy-steinberger.mp4",
+     "public/media-library/video/pihkal.en.vtt",
+     "public/media-library/video/pihkal.mp4"
+    ],
+    "notes": "the lyrics of context is consciousness, as captions (checked by him, 29 Nov 2026)"
+   },
+   {
+    "id": "public-oasislogo-jpg",
+    "title": "oasislogo.jpg",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/oasislogo.jpg"
+    ]
+   },
+   {
+    "id": "public-portal-thumbs",
+    "title": "portal-thumbs",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/portal-thumbs/clockwork-iris.svg",
+     "public/portal-thumbs/clockwork-iris.webp",
+     "public/portal-thumbs/crystal-cavern.svg",
+     "public/portal-thumbs/crystal-cavern.webp",
+     "public/portal-thumbs/hologram-gate.svg",
+     "public/portal-thumbs/hologram-gate.webp",
+     "public/portal-thumbs/mirror-pool.svg",
+     "public/portal-thumbs/mirror-pool.webp",
+     "public/portal-thumbs/rift-slit.svg",
+     "public/portal-thumbs/rift-slit.webp",
+     "public/portal-thumbs/solar-arch.svg",
+     "public/portal-thumbs/solar-arch.webp",
+     "public/portal-thumbs/stargate-vortex.svg",
+     "public/portal-thumbs/stargate-vortex.webp",
+     "public/portal-thumbs/threshold-ring.svg",
+     "public/portal-thumbs/threshold-ring.webp",
+     "public/portal-thumbs/verdant-arch.svg",
+     "public/portal-thumbs/verdant-arch.webp",
+     "public/portal-thumbs/void-door.svg",
+     "public/portal-thumbs/void-door.webp"
+    ]
+   },
+   {
+    "id": "public-thumbs",
+    "title": "thumbs",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis (pictures of the models above); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/thumbs/ac.jpg",
+     "public/thumbs/ac_side.jpg",
+     "public/thumbs/ac_stacked.jpg",
+     "public/thumbs/antenna1.jpg",
+     "public/thumbs/antenna2.jpg",
+     "public/thumbs/av_amazonas.jpg",
+     "public/thumbs/av_anna.jpg",
+     "public/thumbs/av_binky.jpg",
+     "public/thumbs/av_bruno.jpg",
+     "public/thumbs/av_captain_lobster.jpg",
+     "public/thumbs/av_cookieman.jpg",
+     "public/thumbs/av_cool_alien.jpg",
+     "public/thumbs/av_cool_cow.jpg",
+     "public/thumbs/av_cool_cyclops.jpg",
+     "public/thumbs/av_cool_guitar.jpg",
+     "public/thumbs/av_cool_radish.jpg",
+     "public/thumbs/av_cool_spaguetti.jpg",
+     "public/thumbs/av_cosmic_bot.jpg",
+     "public/thumbs/av_crustybutt.jpg",
+     "public/thumbs/av_cute_moth.jpg",
+     "public/thumbs/av_cyberpal.jpg",
+     "public/thumbs/av_david.jpg",
+     "public/thumbs/av_dream_eater.jpg",
+     "public/thumbs/av_dream_fighter.jpg",
+     "public/thumbs/av_esktix.jpg",
+     "public/thumbs/av_eugenia.jpg",
+     "public/thumbs/av_evil_pendra.jpg",
+     "public/thumbs/av_eye_cleric.jpg",
+     "public/thumbs/av_eye_diviner.jpg",
+     "public/thumbs/av_eye_wizard.jpg"
+    ],
+    "notes": "2057 files"
+   },
+   {
+    "id": "public-ui-keys-open",
+    "title": "ui/keys-open",
+    "author": "https://github.com/simple-icons/simple-icons",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/ui/keys-open/NOTICE.md",
+     "public/ui/keys-open/ads.svg",
+     "public/ui/keys-open/anthropic.svg",
+     "public/ui/keys-open/appledev.svg",
+     "public/ui/keys-open/card.svg",
+     "public/ui/keys-open/claude.svg",
+     "public/ui/keys-open/comet.svg",
+     "public/ui/keys-open/deepgram.svg",
+     "public/ui/keys-open/elevenlabs.svg",
+     "public/ui/keys-open/gemini.svg",
+     "public/ui/keys-open/giphy.svg",
+     "public/ui/keys-open/github.svg",
+     "public/ui/keys-open/google.svg",
+     "public/ui/keys-open/googleplay.svg",
+     "public/ui/keys-open/grok.svg",
+     "public/ui/keys-open/icons.json",
+     "public/ui/keys-open/instagram.svg",
+     "public/ui/keys-open/mac.svg",
+     "public/ui/keys-open/mistral.svg",
+     "public/ui/keys-open/netlify.svg",
+     "public/ui/keys-open/openrouter.svg",
+     "public/ui/keys-open/pi.svg",
+     "public/ui/keys-open/pixabay.svg",
+     "public/ui/keys-open/registrar.svg",
+     "public/ui/keys-open/resend.svg",
+     "public/ui/keys-open/stripe.svg",
+     "public/ui/keys-open/supabase.svg",
+     "public/ui/keys-open/telegram.svg",
+     "public/ui/keys-open/vercel.svg",
+     "public/ui/keys-open/vps.svg"
+    ],
+    "notes": "32 files"
+   },
+   {
+    "id": "public-voice",
+    "title": "voice",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/voice/ears-worklet.js"
+    ]
+   }
+  ],
+  "hdri": [
+   {
+    "id": "public-hdri",
+    "title": "hdri",
+    "author": "Poly Haven (polyhaven.com) and ambientCG night skies",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/hdri/NightSkyHDRI001_2K_TONEMAPPED.jpg",
+     "public/hdri/NightSkyHDRI001_4K_TONEMAPPED.jpg",
+     "public/hdri/NightSkyHDRI004_4K_TONEMAPPED.jpg",
+     "public/hdri/NightSkyHDRI007_4K_TONEMAPPED.jpg",
+     "public/hdri/NightSkyHDRI008_4K_TONEMAPPED.jpg",
+     "public/hdri/alps_field_2k.hdr",
+     "public/hdri/autumn_ground_2k.hdr",
+     "public/hdri/belfast_sunset_puresky_2k.hdr",
+     "public/hdri/blue_grotto_2k.hdr",
+     "public/hdri/evening_road_01_puresky_2k.hdr",
+     "public/hdri/outdoor_umbrellas_2k.hdr",
+     "public/hdri/stadium_01_2k.hdr",
+     "public/hdri/sunny_vondelpark_2k.hdr",
+     "public/hdri/umhlanga_sunrise_2k.hdr"
+    ]
+   },
+   {
+    "id": "public-skies",
+    "title": "skies",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis (generated panoramas, 2026-11-09); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/skies/README.md",
+     "public/skies/aurora_night.jpg",
+     "public/skies/aurora_night_env.hdr",
+     "public/skies/aurora_night_sky.jpg",
+     "public/skies/aurora_night_sky_env.hdr",
+     "public/skies/clear_day.jpg",
+     "public/skies/clear_day_env.hdr",
+     "public/skies/clear_day_sky.jpg",
+     "public/skies/clear_day_sky_env.hdr",
+     "public/skies/cyber_dusk.jpg",
+     "public/skies/cyber_dusk_env.hdr",
+     "public/skies/oasis_dusk.jpg",
+     "public/skies/oasis_dusk_env.hdr",
+     "public/skies/pastel_dawn.jpg",
+     "public/skies/pastel_dawn_env.hdr"
+    ]
+   }
+  ],
+  "models": [
+   {
+    "id": "public-models-cyberpunk",
+    "title": "models/cyberpunk",
+    "author": "Quaternius, Cyberpunk Game Kit",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Character/Character.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Enemy_2Legs.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Enemy_2Legs_Gun.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Enemy_Flying.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Enemy_Flying_Gun.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Enemy_Large.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Enemy_Large_Gun.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Turret_Cannon.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Turret_Gun.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Turret_GunDouble.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Enemies/Turret_Teleporter.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/License.txt",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Pickups and Objects/Collectible_Board.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Pickups and Objects/Collectible_Gear.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Pickups and Objects/Lever.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Pickups and Objects/Lootbox.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Pickups and Objects/Pickup_Health.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Pickups and Objects/Pickup_Heart.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Pickups and Objects/Pickup_Tank.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Pickups and Objects/Tank.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/AC.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/AC_Side.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/AC_Stacked.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/Antenna_1.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/Antenna_2.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/Cable_Long.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/Cable_Small.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/Cable_Thick.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/Computer.gltf",
+     "public/models/cyberpunk/Cyberpunk Game Kit - Quaternius/Platforms/Computer_Large.gltf"
+    ],
+    "notes": "74 files"
+   },
+   {
+    "id": "public-models-fantasy-props",
+    "title": "models/fantasy-props",
+    "author": "Quaternius, Fantasy RPG Pack",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/fantasy-props/Anvil.bin",
+     "public/models/fantasy-props/Anvil_Log.bin",
+     "public/models/fantasy-props/Axe_Bronze.bin",
+     "public/models/fantasy-props/Bag.bin",
+     "public/models/fantasy-props/Banner_1.bin",
+     "public/models/fantasy-props/Banner_1_Cloth.bin",
+     "public/models/fantasy-props/Banner_2.bin",
+     "public/models/fantasy-props/Banner_2_Cloth.bin",
+     "public/models/fantasy-props/Barrel.bin",
+     "public/models/fantasy-props/Barrel_Apples.bin",
+     "public/models/fantasy-props/Barrel_Holder.bin",
+     "public/models/fantasy-props/Bed_Twin1.bin",
+     "public/models/fantasy-props/Bed_Twin2.bin",
+     "public/models/fantasy-props/Bench.bin",
+     "public/models/fantasy-props/BookGroup_Medium_1.bin",
+     "public/models/fantasy-props/BookGroup_Medium_2.bin",
+     "public/models/fantasy-props/BookGroup_Medium_3.bin",
+     "public/models/fantasy-props/BookGroup_Small_1.bin",
+     "public/models/fantasy-props/BookGroup_Small_2.bin",
+     "public/models/fantasy-props/BookGroup_Small_3.bin",
+     "public/models/fantasy-props/BookStand.bin",
+     "public/models/fantasy-props/Book_5.bin",
+     "public/models/fantasy-props/Book_7.bin",
+     "public/models/fantasy-props/Book_Simplified_Single.bin",
+     "public/models/fantasy-props/Book_Stack_1.bin",
+     "public/models/fantasy-props/Book_Stack_2.bin",
+     "public/models/fantasy-props/Bookcase_2.bin",
+     "public/models/fantasy-props/Bottle_1.bin",
+     "public/models/fantasy-props/Bucket_Metal.bin",
+     "public/models/fantasy-props/Bucket_Wooden_1.bin"
+    ],
+    "notes": "201 files"
+   },
+   {
+    "id": "public-models-highlands-fantasy",
+    "title": "models/highlands-fantasy",
+    "author": "Visions Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/highlands-fantasy/axe.glb",
+     "public/models/highlands-fantasy/barracks.glb",
+     "public/models/highlands-fantasy/barrel.glb",
+     "public/models/highlands-fantasy/cropfield.glb",
+     "public/models/highlands-fantasy/grass_01.glb",
+     "public/models/highlands-fantasy/grass_02.glb",
+     "public/models/highlands-fantasy/grass_03.glb",
+     "public/models/highlands-fantasy/hut.glb",
+     "public/models/highlands-fantasy/shield.glb",
+     "public/models/highlands-fantasy/tower.glb",
+     "public/models/highlands-fantasy/towncenter.glb",
+     "public/models/highlands-fantasy/wallmid.glb",
+     "public/models/highlands-fantasy/watchtower.glb",
+     "public/models/highlands-fantasy/windmill.glb",
+     "public/models/highlands-fantasy/windmill_sails.glb",
+     "public/models/highlands-fantasy/woodcrate.glb",
+     "public/models/highlands-fantasy/woodfence.glb"
+    ],
+    "notes": "Visions Mind (V. E. Guerreiro), \"Highlands Fantasy\" 3D buildings pack, visionsmind.itch.io/highlands-fantasy-pack-3d"
+   },
+   {
+    "id": "public-models-kenney-animated-characters",
+    "title": "models/kenney-animated-characters",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/kenney-animated-characters/License.txt",
+     "public/models/kenney-animated-characters/characterMedium.fbx",
+     "public/models/kenney-animated-characters/idle.fbx",
+     "public/models/kenney-animated-characters/jump.fbx",
+     "public/models/kenney-animated-characters/run.fbx",
+     "public/models/kenney-animated-characters/survivorFemaleA.png",
+     "public/models/kenney-animated-characters/survivorMaleB.png",
+     "public/models/kenney-animated-characters/zombieA.png",
+     "public/models/kenney-animated-characters/zombieC.png"
+    ]
+   },
+   {
+    "id": "public-models-kenney-furniture",
+    "title": "models/kenney-furniture",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/kenney-furniture/bathroomCabinet.glb",
+     "public/models/kenney-furniture/bathroomCabinetDrawer.glb",
+     "public/models/kenney-furniture/bathroomMirror.glb",
+     "public/models/kenney-furniture/bathroomSink.glb",
+     "public/models/kenney-furniture/bathroomSinkSquare.glb",
+     "public/models/kenney-furniture/bathtub.glb",
+     "public/models/kenney-furniture/bear.glb",
+     "public/models/kenney-furniture/bedBunk.glb",
+     "public/models/kenney-furniture/bedDouble.glb",
+     "public/models/kenney-furniture/bedSingle.glb",
+     "public/models/kenney-furniture/bench.glb",
+     "public/models/kenney-furniture/benchCushion.glb",
+     "public/models/kenney-furniture/benchCushionLow.glb",
+     "public/models/kenney-furniture/bookcaseClosed.glb",
+     "public/models/kenney-furniture/bookcaseClosedDoors.glb",
+     "public/models/kenney-furniture/bookcaseClosedWide.glb",
+     "public/models/kenney-furniture/bookcaseOpen.glb",
+     "public/models/kenney-furniture/bookcaseOpenLow.glb",
+     "public/models/kenney-furniture/books.glb",
+     "public/models/kenney-furniture/cabinetBed.glb",
+     "public/models/kenney-furniture/cabinetBedDrawer.glb",
+     "public/models/kenney-furniture/cabinetBedDrawerTable.glb",
+     "public/models/kenney-furniture/cabinetTelevision.glb",
+     "public/models/kenney-furniture/cabinetTelevisionDoors.glb",
+     "public/models/kenney-furniture/cardboardBoxClosed.glb",
+     "public/models/kenney-furniture/cardboardBoxOpen.glb",
+     "public/models/kenney-furniture/ceilingFan.glb",
+     "public/models/kenney-furniture/chair.glb",
+     "public/models/kenney-furniture/chairCushion.glb",
+     "public/models/kenney-furniture/chairDesk.glb"
+    ],
+    "notes": "140 files"
+   },
+   {
+    "id": "public-models-kenney-medieval",
+    "title": "models/kenney-medieval",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/kenney-medieval/Textures/barrel.png",
+     "public/models/kenney-medieval/Textures/cobblestone.png",
+     "public/models/kenney-medieval/Textures/cobblestoneAlternative.png",
+     "public/models/kenney-medieval/Textures/cobblestonePainted.png",
+     "public/models/kenney-medieval/Textures/details.png",
+     "public/models/kenney-medieval/Textures/fence.png",
+     "public/models/kenney-medieval/Textures/planks.png",
+     "public/models/kenney-medieval/Textures/roof.png",
+     "public/models/kenney-medieval/Textures/tree.png",
+     "public/models/kenney-medieval/Textures/water.png",
+     "public/models/kenney-medieval/barrels.glb",
+     "public/models/kenney-medieval/battlement-corner-inner.glb",
+     "public/models/kenney-medieval/battlement-corner-outer.glb",
+     "public/models/kenney-medieval/battlement-half.glb",
+     "public/models/kenney-medieval/battlement.glb",
+     "public/models/kenney-medieval/bricks.glb",
+     "public/models/kenney-medieval/column-damaged.glb",
+     "public/models/kenney-medieval/column-paint-damaged.glb",
+     "public/models/kenney-medieval/column-paint.glb",
+     "public/models/kenney-medieval/column-wood.glb",
+     "public/models/kenney-medieval/column.glb",
+     "public/models/kenney-medieval/detail-barrel.glb",
+     "public/models/kenney-medieval/detail-crate-ropes.glb",
+     "public/models/kenney-medieval/detail-crate-small.glb",
+     "public/models/kenney-medieval/detail-crate.glb",
+     "public/models/kenney-medieval/dock-corner.glb",
+     "public/models/kenney-medieval/dock-side.glb",
+     "public/models/kenney-medieval/fence-top.glb",
+     "public/models/kenney-medieval/fence-wood.glb",
+     "public/models/kenney-medieval/fence.glb"
+    ],
+    "notes": "115 files"
+   },
+   {
+    "id": "public-models-kenney-urban",
+    "title": "models/kenney-urban",
+    "author": "Kenney (kenney.nl)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/kenney-urban/Textures/asphalt.png",
+     "public/models/kenney-urban/Textures/bars.png",
+     "public/models/kenney-urban/Textures/concrete.png",
+     "public/models/kenney-urban/Textures/dirt.png",
+     "public/models/kenney-urban/Textures/doors.png",
+     "public/models/kenney-urban/Textures/grass.png",
+     "public/models/kenney-urban/Textures/metal.png",
+     "public/models/kenney-urban/Textures/metal_wall.png",
+     "public/models/kenney-urban/Textures/planks.png",
+     "public/models/kenney-urban/Textures/rock.png",
+     "public/models/kenney-urban/Textures/roof.png",
+     "public/models/kenney-urban/Textures/roof_plates.png",
+     "public/models/kenney-urban/Textures/signs.png",
+     "public/models/kenney-urban/Textures/tiles.png",
+     "public/models/kenney-urban/Textures/treeA.png",
+     "public/models/kenney-urban/Textures/treeB.png",
+     "public/models/kenney-urban/Textures/truck.png",
+     "public/models/kenney-urban/Textures/truck_alien.png",
+     "public/models/kenney-urban/Textures/wall.png",
+     "public/models/kenney-urban/Textures/wall_garage.png",
+     "public/models/kenney-urban/Textures/wall_lines.png",
+     "public/models/kenney-urban/Textures/windows.png",
+     "public/models/kenney-urban/balcony-ladder-bottom.glb",
+     "public/models/kenney-urban/balcony-ladder-top.glb",
+     "public/models/kenney-urban/balcony-type-a.glb",
+     "public/models/kenney-urban/cliff-corner.glb",
+     "public/models/kenney-urban/cliff-side.glb",
+     "public/models/kenney-urban/detail-awning-small.glb",
+     "public/models/kenney-urban/detail-awning-wide.glb",
+     "public/models/kenney-urban/detail-barrier-strong-damaged.glb"
+    ],
+    "notes": "146 files"
+   },
+   {
+    "id": "public-models-quaternius-animations-2",
+    "title": "models/quaternius-animations-2",
+    "author": "Quaternius, Universal Animation Library",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/quaternius-animations-2/License.txt",
+     "public/models/quaternius-animations-2/Mannequin_F.glb",
+     "public/models/quaternius-animations-2/UAL2_Standard.glb"
+    ]
+   },
+   {
+    "id": "public-models-quaternius-animations",
+    "title": "models/quaternius-animations",
+    "author": "Quaternius, Universal Animation Library",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/quaternius-animations/License.txt",
+     "public/models/quaternius-animations/UAL1_Standard.glb"
+    ]
+   },
+   {
+    "id": "public-models-quaternius-base-characters",
+    "title": "models/quaternius-base-characters",
+    "author": "Quaternius, Ultimate Modular Characters",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/quaternius-base-characters/characters/Superhero_Female_FullBody.bin",
+     "public/models/quaternius-base-characters/characters/Superhero_Female_FullBody.gltf",
+     "public/models/quaternius-base-characters/characters/Superhero_Male_FullBody.bin",
+     "public/models/quaternius-base-characters/characters/Superhero_Male_FullBody.gltf",
+     "public/models/quaternius-base-characters/characters/T_Eye_Brown.png",
+     "public/models/quaternius-base-characters/characters/T_Eye_Normal.png",
+     "public/models/quaternius-base-characters/characters/T_Hair_1_BaseColor.png",
+     "public/models/quaternius-base-characters/characters/T_Hair_1_BaseColor_png.png",
+     "public/models/quaternius-base-characters/characters/T_Hair_1_Normal.png",
+     "public/models/quaternius-base-characters/characters/T_Hair_2_BaseColor.png",
+     "public/models/quaternius-base-characters/characters/T_Hair_2_BaseColor_png.png",
+     "public/models/quaternius-base-characters/characters/T_Hair_2_Normal.png",
+     "public/models/quaternius-base-characters/characters/T_Superhero_Female_Dark_BaseColor.png",
+     "public/models/quaternius-base-characters/characters/T_Superhero_Female_Normal.png",
+     "public/models/quaternius-base-characters/characters/T_Superhero_Female_Roughness.png",
+     "public/models/quaternius-base-characters/characters/T_Superhero_Male_Dark.png",
+     "public/models/quaternius-base-characters/characters/T_Superhero_Male_Normal.png",
+     "public/models/quaternius-base-characters/characters/T_Superhero_Male_Roughness.png",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Eyebrows_Female.bin",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Eyebrows_Female.gltf",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Eyebrows_Regular.bin",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Eyebrows_Regular.gltf",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Hair_Beard.bin",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Hair_Beard.gltf",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Hair_Buns.bin",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Hair_Buns.gltf",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Hair_Buzzed.bin",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Hair_Buzzed.gltf",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Hair_BuzzedFemale.bin",
+     "public/models/quaternius-base-characters/hairstyles-rigged/Hair_BuzzedFemale.gltf"
+    ],
+    "notes": "58 files"
+   },
+   {
+    "id": "public-models-quaternius-medieval-village",
+    "title": "models/quaternius-medieval-village",
+    "author": "Quaternius, Medieval Village MegaKit",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/quaternius-medieval-village/Balcony_Cross_Corner.bin",
+     "public/models/quaternius-medieval-village/Balcony_Cross_Corner.gltf",
+     "public/models/quaternius-medieval-village/Balcony_Cross_Straight.bin",
+     "public/models/quaternius-medieval-village/Balcony_Cross_Straight.gltf",
+     "public/models/quaternius-medieval-village/Balcony_Simple_Corner.bin",
+     "public/models/quaternius-medieval-village/Balcony_Simple_Corner.gltf",
+     "public/models/quaternius-medieval-village/Balcony_Simple_Straight.bin",
+     "public/models/quaternius-medieval-village/Balcony_Simple_Straight.gltf",
+     "public/models/quaternius-medieval-village/Corner_ExteriorWide_Brick.bin",
+     "public/models/quaternius-medieval-village/Corner_ExteriorWide_Brick.gltf",
+     "public/models/quaternius-medieval-village/Corner_ExteriorWide_Wood.bin",
+     "public/models/quaternius-medieval-village/Corner_ExteriorWide_Wood.gltf",
+     "public/models/quaternius-medieval-village/Corner_Exterior_Brick.bin",
+     "public/models/quaternius-medieval-village/Corner_Exterior_Brick.gltf",
+     "public/models/quaternius-medieval-village/Corner_Exterior_TopDown.bin",
+     "public/models/quaternius-medieval-village/Corner_Exterior_TopDown.gltf",
+     "public/models/quaternius-medieval-village/Corner_Exterior_TopOnly.bin",
+     "public/models/quaternius-medieval-village/Corner_Exterior_TopOnly.gltf",
+     "public/models/quaternius-medieval-village/Corner_Exterior_Wood.bin",
+     "public/models/quaternius-medieval-village/Corner_Exterior_Wood.gltf",
+     "public/models/quaternius-medieval-village/Corner_Interior_Big.bin",
+     "public/models/quaternius-medieval-village/Corner_Interior_Big.gltf",
+     "public/models/quaternius-medieval-village/Corner_Interior_Small.bin",
+     "public/models/quaternius-medieval-village/Corner_Interior_Small.gltf",
+     "public/models/quaternius-medieval-village/DoorFrame_Flat_Brick.bin",
+     "public/models/quaternius-medieval-village/DoorFrame_Flat_Brick.gltf",
+     "public/models/quaternius-medieval-village/DoorFrame_Flat_WoodDark.bin",
+     "public/models/quaternius-medieval-village/DoorFrame_Flat_WoodDark.gltf",
+     "public/models/quaternius-medieval-village/DoorFrame_Round_Brick.bin",
+     "public/models/quaternius-medieval-village/DoorFrame_Round_Brick.gltf"
+    ],
+    "notes": "374 files"
+   },
+   {
+    "id": "public-models-quaternius-scifi",
+    "title": "models/quaternius-scifi",
+    "author": "Quaternius, Sci-Fi Essentials Kit",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/quaternius-scifi/Aliens/Alien_Cyclop.bin",
+     "public/models/quaternius-scifi/Aliens/Alien_Cyclop.gltf",
+     "public/models/quaternius-scifi/Aliens/Alien_Oculichrysalis.bin",
+     "public/models/quaternius-scifi/Aliens/Alien_Oculichrysalis.gltf",
+     "public/models/quaternius-scifi/Aliens/Alien_Scolitex.bin",
+     "public/models/quaternius-scifi/Aliens/Alien_Scolitex.gltf",
+     "public/models/quaternius-scifi/Columns/Column_Astra.bin",
+     "public/models/quaternius-scifi/Columns/Column_Astra.gltf",
+     "public/models/quaternius-scifi/Columns/Column_Hollow.bin",
+     "public/models/quaternius-scifi/Columns/Column_Hollow.gltf",
+     "public/models/quaternius-scifi/Columns/Column_Large_Straight.bin",
+     "public/models/quaternius-scifi/Columns/Column_Large_Straight.gltf",
+     "public/models/quaternius-scifi/Columns/Column_MetalSupport.bin",
+     "public/models/quaternius-scifi/Columns/Column_MetalSupport.gltf",
+     "public/models/quaternius-scifi/Columns/Column_MetalSupport_Curve.bin",
+     "public/models/quaternius-scifi/Columns/Column_MetalSupport_Curve.gltf",
+     "public/models/quaternius-scifi/Columns/Column_Pipes.bin",
+     "public/models/quaternius-scifi/Columns/Column_Pipes.gltf",
+     "public/models/quaternius-scifi/Columns/Column_Round.bin",
+     "public/models/quaternius-scifi/Columns/Column_Round.gltf",
+     "public/models/quaternius-scifi/Columns/Column_Simple.bin",
+     "public/models/quaternius-scifi/Columns/Column_Simple.gltf",
+     "public/models/quaternius-scifi/Columns/T_PaddedWall_BaseColor.png",
+     "public/models/quaternius-scifi/Columns/T_PaddedWall_Normal.png",
+     "public/models/quaternius-scifi/Columns/T_PaddedWall_ORM.png",
+     "public/models/quaternius-scifi/Columns/T_Trim_01_BaseColor_Red.png",
+     "public/models/quaternius-scifi/Columns/T_Trim_01_Normal.png",
+     "public/models/quaternius-scifi/Columns/T_Trim_01_ORM.png",
+     "public/models/quaternius-scifi/Columns/T_Trim_02_BaseColor_Red.png",
+     "public/models/quaternius-scifi/Columns/T_Trim_02_Normal.png"
+    ],
+    "notes": "377 files"
+   },
+   {
+    "id": "public-models-scifi-essentials",
+    "title": "models/scifi-essentials",
+    "author": "Quaternius, Sci-Fi Essentials Kit",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/scifi-essentials/Enemy_EyeDrone.bin",
+     "public/models/scifi-essentials/Enemy_EyeDrone.gltf",
+     "public/models/scifi-essentials/Enemy_QuadShell.bin",
+     "public/models/scifi-essentials/Enemy_QuadShell.gltf",
+     "public/models/scifi-essentials/Enemy_Trilobite.bin",
+     "public/models/scifi-essentials/Enemy_Trilobite.gltf",
+     "public/models/scifi-essentials/Gun_Pistol.bin",
+     "public/models/scifi-essentials/Gun_Pistol.gltf",
+     "public/models/scifi-essentials/Gun_Revolver.bin",
+     "public/models/scifi-essentials/Gun_Revolver.gltf",
+     "public/models/scifi-essentials/Gun_Rifle.bin",
+     "public/models/scifi-essentials/Gun_Rifle.gltf",
+     "public/models/scifi-essentials/Gun_SMG_Ammo.bin",
+     "public/models/scifi-essentials/Gun_SMG_Ammo.gltf",
+     "public/models/scifi-essentials/Gun_Sniper.bin",
+     "public/models/scifi-essentials/Gun_Sniper.gltf",
+     "public/models/scifi-essentials/Gun_Sniper_Ammo.bin",
+     "public/models/scifi-essentials/Gun_Sniper_Ammo.gltf",
+     "public/models/scifi-essentials/Prop_Ammo.bin",
+     "public/models/scifi-essentials/Prop_Ammo.gltf",
+     "public/models/scifi-essentials/Prop_Ammo_Closed.bin",
+     "public/models/scifi-essentials/Prop_Ammo_Closed.gltf",
+     "public/models/scifi-essentials/Prop_Ammo_Small.bin",
+     "public/models/scifi-essentials/Prop_Ammo_Small.gltf",
+     "public/models/scifi-essentials/Prop_Barrel1.bin",
+     "public/models/scifi-essentials/Prop_Barrel1.gltf",
+     "public/models/scifi-essentials/Prop_Barrel2_Closed.bin",
+     "public/models/scifi-essentials/Prop_Barrel2_Closed.gltf",
+     "public/models/scifi-essentials/Prop_Barrel2_Open.bin",
+     "public/models/scifi-essentials/Prop_Barrel2_Open.gltf"
+    ],
+    "notes": "106 files"
+   },
+   {
+    "id": "public-models-scifi-megakit",
+    "title": "models/scifi-megakit",
+    "author": "Quaternius, Modular Sci-Fi MegaKit",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/scifi-megakit/Textures/T_Decals.jpg",
+     "public/models/scifi-megakit/Textures/T_PaddedWall_BaseColor.jpg",
+     "public/models/scifi-megakit/Textures/T_PaddedWall_Normal.png",
+     "public/models/scifi-megakit/Textures/T_PaddedWall_ORM.png",
+     "public/models/scifi-megakit/Textures/T_PaddingWall_Emissive.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_01_BaseColor.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_01_BaseColor_Red.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_01_DetailMask.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_01_Emissive.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_01_Normal.png",
+     "public/models/scifi-megakit/Textures/T_Trim_01_ORM.png",
+     "public/models/scifi-megakit/Textures/T_Trim_02_BaseColor.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_02_BaseColor_Blue.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_02_BaseColor_Red.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_02_DetailMask.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_02_Normal.png",
+     "public/models/scifi-megakit/Textures/T_Trim_02_ORM.png",
+     "public/models/scifi-megakit/Textures/T_Trim_03_BaseColor.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_03_Cables.jpg",
+     "public/models/scifi-megakit/Textures/T_Trim_03_Normal.png",
+     "public/models/scifi-megakit/Textures/T_Trim_03_ORM.png",
+     "public/models/scifi-megakit/aliens/Alien_Cyclop.bin",
+     "public/models/scifi-megakit/aliens/Alien_Oculichrysalis.bin",
+     "public/models/scifi-megakit/aliens/Alien_Scolitex.bin",
+     "public/models/scifi-megakit/aliens/alien_cyclop.gltf",
+     "public/models/scifi-megakit/aliens/alien_oculichrysalis.gltf",
+     "public/models/scifi-megakit/aliens/alien_scolitex.gltf",
+     "public/models/scifi-megakit/columns/Column_Astra.bin",
+     "public/models/scifi-megakit/columns/Column_Hollow.bin",
+     "public/models/scifi-megakit/columns/Column_Large_Straight.bin"
+    ],
+    "notes": "400 files"
+   },
+   {
+    "id": "public-models-studio",
+    "title": "models/studio",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: generated with Tripo (image-to-3D, v3.1) on the owner's Tripo developer account, a paying account (top-up 1 Dec 2026), from concept pictures made on the owner's own image plans; cut for the Studio; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/studio/ai-voice-booth.glb",
+     "public/models/studio/ai-voice-mic.glb",
+     "public/models/studio/captions-typewriter.glb",
+     "public/models/studio/hook-hook.glb",
+     "public/models/studio/illustration-machine.glb",
+     "public/models/studio/make-video-clapper.glb",
+     "public/models/studio/music-jukebox.glb",
+     "public/models/studio/pick-clip-vault.glb",
+     "public/models/studio/shorts-phone.glb",
+     "public/models/studio/sound-fx-machine.glb",
+     "public/models/studio/transcription-machine.glb",
+     "public/models/studio/upload-launcher.glb"
+    ]
+   },
+   {
+    "id": "public-models-stylized-nature",
+    "title": "models/stylized-nature",
+    "author": "Quaternius, Stylized Nature MegaKit",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/stylized-nature/Bush_Common.bin",
+     "public/models/stylized-nature/Bush_Common_Flowers.bin",
+     "public/models/stylized-nature/Clover_1.bin",
+     "public/models/stylized-nature/Clover_2.bin",
+     "public/models/stylized-nature/CommonTree_1.bin",
+     "public/models/stylized-nature/CommonTree_2.bin",
+     "public/models/stylized-nature/CommonTree_3.bin",
+     "public/models/stylized-nature/CommonTree_4.bin",
+     "public/models/stylized-nature/CommonTree_5.bin",
+     "public/models/stylized-nature/DeadTree_1.bin",
+     "public/models/stylized-nature/DeadTree_2.bin",
+     "public/models/stylized-nature/DeadTree_3.bin",
+     "public/models/stylized-nature/DeadTree_4.bin",
+     "public/models/stylized-nature/DeadTree_5.bin",
+     "public/models/stylized-nature/Fern_1.bin",
+     "public/models/stylized-nature/Flower_3_Group.bin",
+     "public/models/stylized-nature/Flower_3_Single.bin",
+     "public/models/stylized-nature/Flower_4_Group.bin",
+     "public/models/stylized-nature/Flower_4_Single.bin",
+     "public/models/stylized-nature/Grass_Common_Short.bin",
+     "public/models/stylized-nature/Grass_Common_Tall.bin",
+     "public/models/stylized-nature/Grass_Wispy_Short.bin",
+     "public/models/stylized-nature/Grass_Wispy_Tall.bin",
+     "public/models/stylized-nature/Mushroom_Common.bin",
+     "public/models/stylized-nature/Mushroom_Laetiporus.bin",
+     "public/models/stylized-nature/Pebble_Round_1.bin",
+     "public/models/stylized-nature/Pebble_Round_2.bin",
+     "public/models/stylized-nature/Pebble_Round_3.bin",
+     "public/models/stylized-nature/Pebble_Round_4.bin",
+     "public/models/stylized-nature/Pebble_Round_5.bin"
+    ],
+    "notes": "156 files"
+   },
+   {
+    "id": "public-models-trains",
+    "title": "models/trains",
+    "author": "Quaternius, Train Pack",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/trains/Train Pack - April 2019/FBX/CargoTrain_CoalContainer.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/CargoTrain_Container.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/CargoTrain_Wagon.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/CargoTrain_WagonEmpty.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/CargoTrain_WagonOpenContainer.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/HighSpeed_Front.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/HighSpeed_Wagon.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/Locomotive_CoalTender.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/Locomotive_Front.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/Locomotive_PassengerWagon.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/Locomotive_Wagon.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/RailwayTrack_Curve.fbx",
+     "public/models/trains/Train Pack - April 2019/FBX/RailwayTrack_Straight.fbx",
+     "public/models/trains/Train Pack - April 2019/License.txt",
+     "public/models/trains/Train Pack - April 2019/OBJ/CargoTrain_Front.obj",
+     "public/models/trains/Train Pack - April 2019/OBJ/CargoTrain_Wagon.mtl",
+     "public/models/trains/Train Pack - April 2019/OBJ/CargoTrain_WagonEmpty.obj",
+     "public/models/trains/Train Pack - April 2019/OBJ/HighSpeed_Front.mtl",
+     "public/models/trains/Train Pack - April 2019/OBJ/HighSpeed_Front.obj",
+     "public/models/trains/Train Pack - April 2019/OBJ/HighSpeed_Wagon.mtl",
+     "public/models/trains/Train Pack - April 2019/OBJ/Locomotive_Front.mtl",
+     "public/models/trains/Train Pack - April 2019/OBJ/Locomotive_Front.obj",
+     "public/models/trains/Train Pack - April 2019/OBJ/Locomotive_PassengerWagon.obj",
+     "public/models/trains/Train Pack - April 2019/OBJ/Locomotive_Wagon.mtl",
+     "public/models/trains/Train Pack - April 2019/OBJ/Locomotive_Wagon.obj",
+     "public/models/trains/Train Pack - April 2019/OBJ/RailwayTrack_Curve.mtl",
+     "public/models/trains/Train Pack - April 2019/OBJ/RailwayTrack_Curve.obj",
+     "public/models/trains/Train Pack - April 2019/OBJ/RailwayTrack_Straight.mtl",
+     "public/models/trains/Train Pack - April 2019/OBJ/RailwayTrack_Straight.obj",
+     "public/models/trains/Train Pack - April 2019/Preview.png"
+    ]
+   }
+  ],
+  "avatars": [
+   {
+    "id": "public-avatars-gallery-amazonas-vrm",
+    "title": "Amazonas",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Amazonas.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-anna-vrm",
+    "title": "Anna",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Anna.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-bruno-vrm",
+    "title": "Bruno",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Bruno.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-captainlobster-vrm",
+    "title": "Captain Lobster",
+    "author": "PolygonalMind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CaptainLobster.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-cookieman-vrm",
+    "title": "98_Cookieman",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Cookieman.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-coolalien-vrm",
+    "title": "Cool Alien",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CoolAlien.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-coolcow-vrm",
+    "title": "190_Cool Cow",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CoolCow.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-coolcyclops-vrm",
+    "title": "Cool Cyclops",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CoolCyclops.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-coolguitar-vrm",
+    "title": "143_Cool_Guitar",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CoolGuitar.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-coolradish-vrm",
+    "title": "Cool Radish",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CoolRadish.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-coolspaguetti-vrm",
+    "title": "Cool Spaguetti",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CoolSpaguetti.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-cosmicbot-vrm",
+    "title": "Cosmic Bot",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CosmicBot.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-crustybutt-da-king-vrm",
+    "title": "Crustybutt da gobblin king",
+    "author": "ToxSam",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Crustybutt_da_king.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-cutemoth-vrm",
+    "title": "Cute Moth",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CuteMoth.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-cyberpal-vrm",
+    "title": "Cyberpal",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Cyberpal.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-david-vrm",
+    "title": "David",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/David.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-dreameater-vrm",
+    "title": "Dream Eater",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/DreamEater.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-dreamfighter-vrm",
+    "title": "Dream Fighter",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/DreamFighter.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-eyecleric-vrm",
+    "title": "148_EYE Cleric",
+    "author": "PolygonalMind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/EYECleric.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-eyewizard-vrm",
+    "title": "113_EYE Wizard",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/EYEWizard.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-eye-diviner-vrm",
+    "title": "EYE Diviner",
+    "author": "ToxSam",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/EYE_Diviner.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-eugenia-vrm",
+    "title": "Eugenia",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Eugenia.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-evilpendra-vrm",
+    "title": "Evil Pendra",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/EvilPendra.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-gary-grifter-1-0-vrm",
+    "title": "GARY GRIFTER",
+    "author": "NEONGLITCH86",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/GARY_GRIFTER_1_0.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-goodknight-vrm",
+    "title": "Good Knight",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/GoodKnight.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-grifter-squaddie-764-vrm",
+    "title": "Grifter Squaddie #764",
+    "author": "ToxSam",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Grifter_Squaddie__764.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-hodlerking-vrm",
+    "title": "125_Holdler King",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/HodlerKing.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-juanita-vrm",
+    "title": "Juanita",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Juanita.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-king-mutatio-vrm",
+    "title": "King Mutatio",
+    "author": "0xfec33a90737254dcf9aa33188a11f32797197f93",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/King_Mutatio.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-ladyfawn-vrm",
+    "title": "Lady Fawn",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/LadyFawn.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-mr-vrm",
+    "title": "Mr. Receipt",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Mr.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-mushroomfairy-vrm",
+    "title": "Mushroom Fairy",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/MushroomFairy.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-mushy-vrm",
+    "title": "Mushy",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Mushy.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-orion-vrm",
+    "title": "Orion",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Orion.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-pitcherdude-vrm",
+    "title": "Pitcher Dude",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/PitcherDude.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-rippedjimbo-vrm",
+    "title": "Ripped Jimbo",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/RippedJimbo.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-sporttv-vrm",
+    "title": "Sport TV",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/SportTV.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-stingcake-vrm",
+    "title": "Stingcake",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Stingcake.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-stitchwitch-vrm",
+    "title": "Stitch Witch",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/StitchWitch.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-the-worm-vrm",
+    "title": "TheWorm",
+    "author": "ToxSam.eth Worm Disciple 46 COTW",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/The_Worm.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-unicornperson-vrm",
+    "title": "110_Unicorn Persona",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/UnicornPerson.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-vibedev-vrm",
+    "title": "Vibedev",
+    "author": "Parzival, made with Meshy",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "ours, not CC0: the founder's own likeness, free to wear inside the Oasis · 3D model made with Meshy (meshy.ai), credited as CC BY 4.0 asks",
+    "licenseUrl": null,
+    "attributionRequired": true,
+    "usedIn": [
+     "public/avatars/gallery/Vibedev.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-vibedevhendrix-vrm",
+    "title": "Vibedev Hendrix",
+    "author": "Parzival, made with Tripo",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "ours, not CC0: the founder's own likeness, free to wear inside the Oasis · 3D model made with Tripo (tripo3d.ai) from a photo of the founder, on his paid plan",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/VibedevHendrix.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-witch-vrm",
+    "title": "Witch",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Witch.vrm"
+    ]
+   }
+  ],
+  "animations": [
+   {
+    "id": "public-animations-ual",
+    "title": "animations/ual",
+    "author": "Quaternius, Universal Animation Library",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/animations/ual/UAL1_Core.glb",
+     "public/animations/ual/UAL1_Pro.glb",
+     "public/animations/ual/UAL1_Standard.glb",
+     "public/animations/ual/UAL2_Standard.glb"
+    ],
+    "notes": "Quaternius, Universal Animation Library (Standard and Pro; both CC0 1.0 per their License.txt)"
+   }
+  ],
+  "fonts": [
+   {
+    "id": "public-fonts-emoji",
+    "title": "fonts/emoji",
+    "author": "Google, Noto Emoji",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "SIL Open Font License 1.1 (OFL.txt beside the files)",
+    "licenseUrl": null,
+    "attributionRequired": true,
+    "usedIn": [
+     "public/fonts/emoji/OFL.txt",
+     "public/fonts/emoji/noto-emoji-1.woff2",
+     "public/fonts/emoji/noto-emoji-10.woff2",
+     "public/fonts/emoji/noto-emoji-11.woff2",
+     "public/fonts/emoji/noto-emoji-2.woff2",
+     "public/fonts/emoji/noto-emoji-3.woff2",
+     "public/fonts/emoji/noto-emoji-4.woff2",
+     "public/fonts/emoji/noto-emoji-5.woff2",
+     "public/fonts/emoji/noto-emoji-6.woff2",
+     "public/fonts/emoji/noto-emoji-7.woff2",
+     "public/fonts/emoji/noto-emoji-8.woff2",
+     "public/fonts/emoji/noto-emoji-9.woff2",
+     "public/fonts/emoji/oasis-emoji.css"
+    ]
+   },
+   {
+    "id": "public-fonts",
+    "title": "fonts",
+    "author": "SIL International, Gentilis (as a three.js typeface file)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "SIL Open Font License 1.1",
+    "licenseUrl": null,
+    "attributionRequired": true,
+    "usedIn": [
+     "public/fonts/gentilis_bold.typeface.json",
+     "public/fonts/helvetiker_bold.typeface.json",
+     "public/fonts/helvetiker_regular.typeface.json",
+     "public/fonts/inter-latin-700.woff"
+    ]
+   },
+   {
+    "id": "public-fonts-ui",
+    "title": "fonts/ui",
+    "author": "Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "SIL Open Font License 1.1 (OFL.txt beside the files)",
+    "licenseUrl": null,
+    "attributionRequired": true,
+    "usedIn": [
+     "public/fonts/ui/OFL.txt",
+     "public/fonts/ui/cinzel-latin-ext.woff2",
+     "public/fonts/ui/cinzel-latin.woff2",
+     "public/fonts/ui/cormorant-garamond-cyrillic-ext.woff2",
+     "public/fonts/ui/cormorant-garamond-cyrillic.woff2",
+     "public/fonts/ui/cormorant-garamond-latin-ext.woff2",
+     "public/fonts/ui/cormorant-garamond-latin.woff2",
+     "public/fonts/ui/cormorant-garamond-vietnamese.woff2",
+     "public/fonts/ui/jetbrains-mono-cyrillic-ext.woff2",
+     "public/fonts/ui/jetbrains-mono-cyrillic.woff2",
+     "public/fonts/ui/jetbrains-mono-greek.woff2",
+     "public/fonts/ui/jetbrains-mono-latin-ext.woff2",
+     "public/fonts/ui/jetbrains-mono-latin.woff2",
+     "public/fonts/ui/jetbrains-mono-vietnamese.woff2",
+     "public/fonts/ui/oasis-ui-fonts.css",
+     "public/fonts/ui/space-grotesk-latin-ext.woff2",
+     "public/fonts/ui/space-grotesk-latin.woff2",
+     "public/fonts/ui/space-grotesk-vietnamese.woff2"
+    ],
+    "notes": "Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono (their project authors)"
+   },
+   {
+    "id": "public-studio-pack-fonts",
+    "title": "studio-pack/fonts",
+    "author": "https://github.com/googlefonts/AntonFont",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Anton, Copyright 2020 The Anton Project Authors; SIL Open Font License 1.1 (the notice is in the font file itself and in the README beside it); not made by us",
+    "licenseUrl": null,
+    "attributionRequired": true,
+    "usedIn": [
+     "public/studio-pack/fonts/Anton-Regular.ttf",
+     "public/studio-pack/fonts/README.md"
+    ]
+   }
+  ],
+  "ai-generated-art": [
+   {
+    "id": "public-splash",
+    "title": "splash",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis (generated art); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/splash/agent-console.gpt2.webp",
+     "public/splash/agent-console.nano2.webp",
+     "public/splash/carbon-silicon.gpt2.webp",
+     "public/splash/carbon-silicon.nano2.webp",
+     "public/splash/halliday-workshop.gpt2.webp",
+     "public/splash/halliday-workshop.nano2.webp",
+     "public/splash/living-threejs.gpt2.webp",
+     "public/splash/living-threejs.nano2.webp",
+     "public/splash/manifest.json",
+     "public/splash/psychedelic-genesis.gpt2.webp",
+     "public/splash/psychedelic-genesis.nano2.webp",
+     "public/splash/retrowave-rp1.gpt2.webp",
+     "public/splash/retrowave-rp1.nano2.webp",
+     "public/splash/wizards-atrium.gpt2.webp",
+     "public/splash/wizards-atrium.nano2.webp"
+    ]
+   },
+   {
+    "id": "public-studio-pack-captions-demo",
+    "title": "studio-pack/captions-demo",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: the Oasis owner's own screen recording (27 Nov 2026: his webcam and a still of an Oasis world), captions rendered by Tyler; no other person in it",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/captions-demo/captions_five.mp4"
+    ]
+   },
+   {
+    "id": "public-studio-pack-fillers-demo",
+    "title": "studio-pack/fillers-demo",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: the owner's own on-camera take (2 Dec 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/fillers-demo/fillers.mp4"
+    ]
+   },
+   {
+    "id": "public-studio-pack-illustration-demo",
+    "title": "studio-pack/illustration-demo",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: generated on the owner's own image plan (his ChatGPT plan through Codex, with Nano Banana 2 as its fallback), 1 Dec 2026, no reference images, no person in it; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/illustration-demo/1_robot_painter.jpg"
+    ]
+   },
+   {
+    "id": "public-studio-pack-pacing-demo",
+    "title": "studio-pack/pacing-demo",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: the owner's own on-camera take (2 Dec 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/pacing-demo/pacing.mp4"
+    ]
+   },
+   {
+    "id": "public-studio-pack-station-art",
+    "title": "studio-pack/station-art",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: generated on the owner's own plans and keys, 1 Dec 2026 (hook, style: his ChatGPT plan through Codex; upload-text, shorts, video-fx: GPT Image 2.6 on his OpenRouter key), no reference images, no person in it; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/station-art/diarization.jpg",
+     "public/studio-pack/station-art/effect-labels.jpg",
+     "public/studio-pack/station-art/hook.jpg",
+     "public/studio-pack/station-art/prompt.jpg",
+     "public/studio-pack/station-art/shorts.jpg",
+     "public/studio-pack/station-art/style.jpg",
+     "public/studio-pack/station-art/upload-text.jpg",
+     "public/studio-pack/station-art/upload.jpg",
+     "public/studio-pack/station-art/video-fx.jpg"
+    ]
+   },
+   {
+    "id": "public-studio-pack-thumbnails-demo",
+    "title": "studio-pack/thumbnails-demo",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: GPT Image on the owner's ChatGPT plan, 1 Dec 2026, no reference images, no person in it; OpenAI assigns its outputs to the user",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/thumbnails-demo/0_default_oasis.jpg",
+     "public/studio-pack/thumbnails-demo/1_default_genius.jpg",
+     "public/studio-pack/thumbnails-demo/2_shocked_one_word.jpg",
+     "public/studio-pack/thumbnails-demo/3_cinematic_3d.jpg",
+     "public/studio-pack/thumbnails-demo/4_editorial_type.jpg",
+     "public/studio-pack/thumbnails-demo/5_real_screenshot.jpg"
+    ]
+   },
+   {
+    "id": "public-studio-pack-vfx-demo",
+    "title": "studio-pack/vfx-demo",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: the owner's own on-camera take (the Daily Pill of 29 Nov 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/studio-pack/vfx-demo/vfx.mp4"
+    ]
+   },
+   {
+    "id": "public-ui",
+    "title": "ui",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made for the Oasis (generated art); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/ui/cursors/forged/arrow.png",
+     "public/ui/cursors/forged/arrow@2x.png",
+     "public/ui/cursors/forged/busy.png",
+     "public/ui/cursors/forged/busy@2x.png",
+     "public/ui/cursors/forged/grab.png",
+     "public/ui/cursors/forged/grab@2x.png",
+     "public/ui/cursors/forged/grabbing.png",
+     "public/ui/cursors/forged/grabbing@2x.png",
+     "public/ui/cursors/forged/hand.png",
+     "public/ui/cursors/forged/hand@2x.png",
+     "public/ui/cursors/forged/move.png",
+     "public/ui/cursors/forged/move@2x.png",
+     "public/ui/cursors/forged/no.png",
+     "public/ui/cursors/forged/no@2x.png",
+     "public/ui/cursors/forged/resize-d.png",
+     "public/ui/cursors/forged/resize-d2.png",
+     "public/ui/cursors/forged/resize-d2@2x.png",
+     "public/ui/cursors/forged/resize-d@2x.png",
+     "public/ui/cursors/forged/resize-h.png",
+     "public/ui/cursors/forged/resize-h@2x.png",
+     "public/ui/cursors/forged/resize-v.png",
+     "public/ui/cursors/forged/resize-v@2x.png",
+     "public/ui/cursors/forged/text.png",
+     "public/ui/cursors/forged/text@2x.png",
+     "public/ui/cursors/glass/arrow.png",
+     "public/ui/cursors/glass/arrow@2x.png",
+     "public/ui/cursors/glass/busy.png",
+     "public/ui/cursors/glass/busy@2x.png",
+     "public/ui/cursors/glass/grab.png",
+     "public/ui/cursors/glass/grab@2x.png"
+    ],
+    "notes": "234 files"
+   }
+  ],
+  "user-generated": [
+   {
+    "id": "user-voice-recordings",
+    "title": "User voice recordings",
+    "author": "Project owner",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Proprietary / owned by project",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells/voice-1775536220869-8vaxl0.mp3",
+     "public/audio/spells/voice-1775545682433-9wal9b.mp3",
+     "public/audio/04515/welcome-sam.mp3",
+     "public/audio/04515/welcome-sam.json (ElevenLabs alignment data)",
+     "public/audio/anaal nathrakh spell.MP3"
+    ],
+    "notes": "User-generated, not third-party. Voice-* spell incantations + ElevenLabs TTS welcome message + user's personal recording. Not subject to external attribution. ElevenLabs alignment JSON is generated metadata about the user-owned audio."
+   },
+   {
+    "id": "user-generated-media-buckets",
+    "title": "User-generated media buckets (runtime)",
+    "author": "Project owner / end users",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Proprietary / per-user",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/generated-images/",
+     "public/generated-music/",
+     "public/generated-videos/",
+     "public/generated-voices/",
+     "public/conjured/",
+     "public/crafted-thumbs/",
+     "public/portal-thumbs/",
+     "public/thumbs/",
+     "public/downloads/",
+     "public/lipsync/"
+    ],
+    "notes": "Runtime-generated buckets. Each item carries the underlying generator's license (Meshy, ElevenLabs, FAL, Replicate, etc.) — track per-asset in data/conjured-registry.json + data/generated-voice-library.json. Not third-party shipped assets."
+   }
+  ],
+  "libraries": [
+   {
+    "id": "lib-a2ui-web-core",
+    "title": "@a2ui/web_core",
+    "author": "Google",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-google-genai",
+    "title": "@google/genai",
+    "author": "its contributors",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-modelcontextprotocol-sdk",
+    "title": "@modelcontextprotocol/sdk",
+    "author": "Anthropic, PBC",
+    "authorUrl": "https://anthropic.com",
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-pixiv-three-vrm",
+    "title": "@pixiv/three-vrm",
+    "author": "pixiv",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-prisma-client",
+    "title": "@prisma/client",
+    "author": "Tim Suchanek",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-react-three-drei",
+    "title": "@react-three/drei",
+    "author": "its contributors",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-react-three-fiber",
+    "title": "@react-three/fiber",
+    "author": "Paul Henschel",
+    "authorUrl": "https://github.com/drcmda",
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-react-three-postprocessing",
+    "title": "@react-three/postprocessing",
+    "author": "its contributors",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-zumer-snapdom",
+    "title": "@zumer/snapdom",
+    "author": "Juan Martin Muda",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-colyseus-js",
+    "title": "colyseus.js",
+    "author": "Endel Dreyer",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-ffmpeg-static",
+    "title": "ffmpeg-static",
+    "author": "Thefrank",
+    "authorUrl": "https://github.com/Thefrank",
+    "sourceUrl": null,
+    "license": "GPL-3.0-or-later",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-meshoptimizer",
+    "title": "meshoptimizer",
+    "author": "its contributors",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "see the package",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-next",
+    "title": "next",
+    "author": "its contributors",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-next-auth",
+    "title": "next-auth",
+    "author": "Balázs Orbán",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "ISC",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-prisma",
+    "title": "prisma",
+    "author": "Tim Suchanek",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-react",
+    "title": "react",
+    "author": "its contributors",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-react-dom",
+    "title": "react-dom",
+    "author": "its contributors",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-react-markdown",
+    "title": "react-markdown",
+    "author": "Espen Hovlandsdal",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-remark-gfm",
+    "title": "remark-gfm",
+    "author": "Titus Wormer",
+    "authorUrl": "https://wooorm.com",
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-sharp",
+    "title": "sharp",
+    "author": "Lovell Fuller",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-simplex-noise",
+    "title": "simplex-noise",
+    "author": "Jonas Wagner",
+    "authorUrl": "http://29a.ch/",
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-stripe",
+    "title": "stripe",
+    "author": "Stripe",
+    "authorUrl": "https://stripe.com/",
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-three",
+    "title": "three",
+    "author": "mrdoob",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-wlipsync",
+    "title": "wlipsync",
+    "author": "Noeri Huisman",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-zod",
+    "title": "zod",
+    "author": "Colin McDonnell",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-zustand",
+    "title": "zustand",
+    "author": "Paul Henschel",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   }
+  ]
+ }
 }

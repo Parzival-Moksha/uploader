@@ -10,6 +10,7 @@ import { useState } from 'react'
 import creditsData from '../../../data/credits.json'
 
 type CategoryKey =
+  | 'libraries'
   | 'sound'
   | 'textures'
   | 'hdri'
@@ -56,6 +57,8 @@ const CATEGORY_ORDER: { key: CategoryKey; label: string }[] = [
   { key: 'animations', label: 'Animations' },
   { key: 'fonts', label: 'Fonts' },
   { key: 'ai-generated-art', label: 'AI-generated art' },
+  // The code libraries the package ships (the cut writes them since d02c86a3).
+  { key: 'libraries', label: 'Libraries' },
 ]
 
 export function CreditsTab() {

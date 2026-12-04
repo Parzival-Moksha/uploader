@@ -9,6 +9,7 @@
 //     menu (AgentSettingsMenu.tsx).
 
 import { createContext, useContext, useState, useSyncExternalStore } from 'react'
+import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { useOasisStore } from '../../store/oasisStore'
 import type { EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
@@ -165,10 +166,12 @@ export function SpokenReply({ spoken }: { spoken: string }) {
   const agentId = useContext(SpokenAgentContext)
   const name = useOasisStore(s => (agentId ? s.agentEngine.agents[agentId]?.name ?? null : null))
   const sessionId = useOasisStore(s => (agentId ? s.agentEngine.agents[agentId]?.sessionId ?? null : null))
+  const identity = useOasisStore(s => (agentId ? s.agentEngine.agents[agentId]?.identity ?? null : null))
+  const choicesKey = storedChoicesKey(agentId ? { id: agentId, sessionId, identity } : null, agentId || '')
   const own = useOasisStore(s => (agentId ? s.agentEngine.agents[agentId]?.voiceChoice ?? null : null))
   if (!agentId) return null
   // A player: play and pause, seek, speed, and the whole line with the word being said lit (SpokenPlayer.tsx).
-  return <SpokenPlayer agentId={agentId} agentKey={sessionId || agentId} agentName={name} own={own} spoken={spoken} />
+  return <SpokenPlayer agentId={agentId} agentKey={choicesKey} agentName={name} own={own} spoken={spoken} />
 }
 
 /** Under a reply that has a spoken line: hear it (again). Cached by its text, so a replay costs nothing. */
@@ -190,7 +193,7 @@ export function SpokenPlayButton({ agentId, agentKey, agentName, own = null, spo
           return
         }
         void speakVillageAgent(agentId, spoken, getAgentVoiceSettings(agentKey, agentName, own), true).then(played => {
-          if (!played) showNotice('Could not play the spoken reply (see the console).', 'warn')
+          if (!played) showNotice('Could not play the spoken reply.', 'warn')
         })
       }}
       onKeyDown={event => event.stopPropagation()}

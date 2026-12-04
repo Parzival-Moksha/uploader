@@ -7,7 +7,8 @@
 // points at the guide (GuideInvite in the Agents list does the summoning). The line goes once the newcomer opens an
 // agent, summons the guide, or closes it. Kept per browser (localStorage).
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { getFirstQuests, subscribeFirstQuests } from '../../lib/first-quests/state'
 import { KitButton } from '@/components/ui-kit'
 import { useOasisStore } from '../../store/oasisStore'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
@@ -104,12 +105,27 @@ export function FirstRunGreeting() {
   // Opening an agent is the first step done: the line has said what it had to say.
   useEffect(() => { if (focused) closeFirstRunGreeting() }, [focused])
 
+  // The first quests' card sits top right (QuestTracker: right 168 px, 300 wide): the welcome line never lies over it
+  // (Anorak, 3 Dec, the 0.7.5 landing still: it cut the quest's own words). Wide windows: it keeps to the band between
+  // the rail and the card; narrower ones and phones: it sits under the card.
+  const questsUp = useSyncExternalStore(subscribeFirstQuests, () => getFirstQuests().active, () => false)
+  const [width, setWidth] = useState(() => (typeof window === 'undefined' ? 1600 : window.innerWidth))
+  useEffect(() => {
+    const onResize = () => setWidth(window.innerWidth)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  const place = !questsUp
+    ? 'left-1/2 top-[64px] w-max max-w-[min(820px,calc(100vw-24px))] -translate-x-1/2 max-[700px]:top-[120px]'
+    : width >= 1100
+      ? 'left-[190px] right-[484px] top-[64px]'
+      : 'left-1/2 top-[172px] w-max max-w-[min(820px,calc(100vw-24px))] -translate-x-1/2 max-[700px]:top-[150px]'
   const line = greetingLine(current)
   if (!line) return null
   return (
     <div
       data-first-run-greeting
-      className="pointer-events-auto fixed left-1/2 top-[64px] z-[var(--z-hud)] flex w-max max-w-[min(820px,calc(100vw-24px))] -translate-x-1/2 items-center gap-3 rounded-xl px-4 py-2.5 text-[13.5px] leading-snug text-white shadow-[0_10px_30px_rgba(0,0,0,0.45)] backdrop-blur-md max-[700px]:top-[120px]"
+      className={`pointer-events-auto fixed ${place} z-[var(--z-hud)] flex items-center gap-3 rounded-xl px-4 py-2.5 text-[13.5px] leading-snug text-white shadow-[0_10px_30px_rgba(0,0,0,0.45)] backdrop-blur-md`}
       style={{ background: 'rgba(15,12,30,0.82)', border: '1px solid rgba(167,139,250,0.45)' }}
       role="status"
     >

@@ -53,7 +53,7 @@ export function CharacterSection({ agentId, name }: { agentId: string; name: str
         setCard(data)
         setRole(data.role || '')
         setWho(data.who || '')
-        showNotice(`Saved. ${name} is told with your next message.`, 'info')
+        showNotice(`Saved. ${name} is told with your next message.`, 'info', { hint: true })
       })
       .catch(error => showNotice(`Character not saved: ${error instanceof Error ? error.message : String(error)}`, 'error'))
       .finally(() => setState('ready'))

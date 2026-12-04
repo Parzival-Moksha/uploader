@@ -5,6 +5,7 @@ import {
   DEFAULT_PORTAL_TRANSITION_SETTINGS,
   PORTAL_TRANSITION_ABORT_EVENT,
   PORTAL_TRANSITION_READY_EVENT,
+  PORTAL_TRANSITION_REVEAL_EVENT,
   PORTAL_TRANSITION_START_EVENT,
   normalizePortalTransitionSettings,
   type PortalTransitionEffect,
@@ -12,6 +13,7 @@ import {
 } from '../../lib/portal-transition-settings'
 import { WormholeCanvas, type WormholeVariant } from './WormholeCanvas'
 import { getWorldLoadState, subscribeWorldLoad } from '../../lib/world-load-progress'
+import { isTravelReady, resetTravelReady, subscribeTravelReady } from '../../lib/travel-ready'
 
 const WEBGL_WORMHOLE_VARIANTS: PortalTransitionEffect[] = [
   'bobbyroe-wormhole',
@@ -410,6 +412,7 @@ export function PortalTransitionOverlay() {
 
   useEffect(() => {
     const onStart = (event: Event) => {
+      resetTravelReady()
       const detail = (event as CustomEvent<PortalTransitionStartDetail>).detail
       const settings = normalizePortalTransitionSettings(detail?.settings || DEFAULT_PORTAL_TRANSITION_SETTINGS)
       if (!settings.enabled) return
@@ -441,34 +444,47 @@ export function PortalTransitionOverlay() {
   useEffect(() => subscribeWorldLoad(s => setWorldLoading(s.isLoading)), [])
   const worldLoadingRef = useRef(worldLoading)
   worldLoadingRef.current = worldLoading
+  // And until the new world draws steadily (travel-ready.ts; the owner, 3 Dec: the reveal and roll-out glitched): files
+  // in is not ready to draw, the first sight of each new shader and texture still stalls the graphics chip.
+  const [drawReady, setDrawReady] = useState(() => isTravelReady())
+  useEffect(() => subscribeTravelReady(() => setDrawReady(isTravelReady())), [])
+  const drawReadyRef = useRef(drawReady)
+  drawReadyRef.current = drawReady
 
   useEffect(() => {
     if (!active) return
     let frame = 0
+    // The roll out of the gate starts when this begins to reveal the new world (PortalGateLayer waits for it; the owner,
+    // 3 Dec: "synchronize me rolling out with when we actually load the map"), or when it ends without a reveal.
+    let revealed = false
+    const announce = () => { if (!revealed) { revealed = true; window.dispatchEvent(new Event(PORTAL_TRANSITION_REVEAL_EVENT)) } }
     const loop = () => {
       const elapsedSeconds = (nowMs() - active.startedAt) / 1000
       // Never a trap: the tunnel follows the scene's loading flag, which can stay up (any asset anywhere). Past this
       // the overlay ends whatever the flag says.
       if (elapsedSeconds > OVERLAY_MAX_SECONDS) {
+        announce()
         setActive(null)
         return
       }
-      const phase = phaseFor(active.settings, elapsedSeconds, worldLoadingRef.current || active.readyAt === null)
+      const phase = phaseFor(active.settings, elapsedSeconds, worldLoadingRef.current || active.readyAt === null || !drawReadyRef.current)
+      if (phase.phase === 'reveal') announce()
       setTick(elapsedSeconds)
       if (elapsedSeconds < phase.total + 0.08) {
         frame = requestAnimationFrame(loop)
       } else {
+        announce()
         setActive(null)
       }
     }
     frame = requestAnimationFrame(loop)
-    return () => cancelAnimationFrame(frame)
+    return () => { cancelAnimationFrame(frame); announce() }
   }, [active])
 
   if (!active) return null
 
   const settings = active.settings
-  const { phase, progress, effect, total } = phaseFor(settings, tick, worldLoading || active.readyAt === null)
+  const { phase, progress, effect, total } = phaseFor(settings, tick, worldLoading || active.readyAt === null || !drawReady)
   const totalProgress = Math.min(1, tick / Math.max(0.001, total))
   const revealFade = phase === 'reveal' ? 1 - progress : 1
   // 'none' for a phase = skip the overlay entirely. Camera animations driven
@@ -502,7 +518,9 @@ export function PortalTransitionOverlay() {
       style={{
         opacity,
         background: phase === 'reveal' ? `rgba(0,0,0,${0.68 * (1 - progress)})` : 'rgba(0,0,0,0.08)',
-        backdropFilter: `blur(${phase === 'tunnel' ? 3 + settings.intensity * 2 : progress * 2}px) hue-rotate(${totalProgress * 210}deg) saturate(${1 + settings.intensity * 0.55})`,
+        // Not while the 3D wormhole covers the screen: it hides everything behind it, so blurring the world back there
+        // every frame was pure cost (Perf, 3 Dec).
+        backdropFilter: phase === 'tunnel' && isWebglWormhole(effect) ? 'none' : `blur(${phase === 'tunnel' ? 3 + settings.intensity * 2 : progress * 2}px) hue-rotate(${totalProgress * 210}deg) saturate(${1 + settings.intensity * 0.55})`,
       }}
     >
       {/* WebGL wormhole variants run on a separate Three.js canvas overlaid

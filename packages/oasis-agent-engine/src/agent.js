@@ -20,15 +20,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnClaude, onLines } from './claude.js';
 import { Normalizer, STATUS, clipDeep, summarizeTool } from './normalize.js';
+import { memoryAllowRules, memoryDirFor, projectKey, rememberAllowRules } from './memory.js';
+/** me.mjs, as the who-you-are note names it (index.js ME_SCRIPT): forward slashes. */
+const ME_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'me.mjs').split(path.sep).join('/');
+import { modelFitsHarness } from './models.js';
 import { allowedByRules, askByRules, cleanAllowRules, idAsk, rulesText } from './allow-rules.js';
-import { newSecret, readOriginLine, stampText } from './origin.js';
+import { fromWords, newSecret, readOriginLine, stampText } from './origin.js';
 import { permissionHeadline } from './permission-reason.js';
 import { findSessionFile } from './sessions.js';
 import { readHistoryTail } from './history.js';
 import { droppedAfterInterrupt, expiredAtResult, interruptApplies, matchReplay } from './pending.js';
 import { engineSettingsArgs, worldToolsArgs } from './worldtools.js';
 import { chromeArgs } from './chrome.js';
-import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, voicePickNote } from './voice.js';
+import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, VOICE_VILLAGE_NOTE, isVoiceKey, voicePickNote } from './voice.js';
 import { outcomeForRoster, restoreOutcome, statusForOutcome } from './outcome.js';
 import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
@@ -36,6 +40,13 @@ import { CLI, limitFrom } from './accounts.js';
 import { networkFailureFrom } from './network.js';
 
 /** Said when a turn was refused for usage and the agent goes on on another account (accounts.js). */
+/** 'auto', or a whole number of tokens 100000..1000000 (the CLI refuses less than 100k), else null. */
+export function autocompactValue(v) {
+  if (v === 'auto') return 'auto';
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 100_000 && n <= 1_000_000 ? n : null;
+}
+
 export const LIMIT_RESUME_TEXT = 'Your last turn was cut off: the Claude account it ran on reached its usage limit. You now run on another account. Carry on from where you stopped.';
 /** After the internet came back (network.js). */
 export const NET_RESUME_TEXT = 'Your last turn was cut off: this PC lost its internet connection, and it is back now. Carry on from where you stopped.';
@@ -154,9 +165,20 @@ export class Agent {
     // Only its allowed tools, nothing asked (Anorak, 2 Dec: the summoned Tyler on a stranger's machine stopped on a
     // permission card and no video came): a call outside the list is refused at once, with one plain line in its thread.
     this.allowedOnly = spec.allowedOnly === true;
+    // Its own auto-compact window (the CLI's --autocompact; Anorak 3 Dec: a thread re-read at 800K on every turn is what
+    // burns the week): 'auto' or 100k..1M tokens; none = the CLI's default (compact near the end of the window).
+    this.autocompact = autocompactValue(spec.autocompact);
+    /** A compaction asked for (compact): { keep, by }, sent as '/compact' at its next pause. */
+    this.compactPending = null;
+    // Locked (Anorak 2 Dec 10:23; the foremen, the stranger's Tyler): its mode, Chrome switch and allowed tools change
+    // only from the owner's page (index.js lockGuard).
+    this.locked = spec.locked === true;
     // Rules the engine judges itself for such an agent (allow-rules.js): command regexes, read/write globs, tool names.
     this.allowRules = cleanAllowRules(spec.allowRules);
     this.model = spec.model || null;
+    // A model of another harness saved in the roster (the owner, 2 Dec: a Claude villager offered Grok 4.7) runs as the
+    // default instead, said once in the log.
+    if (this.model && !modelFitsHarness('claude', this.model).ok) { hub?.log?.(`[${spec.name}] saved model ${this.model} is not a Claude model: running the default`); this.model = null; }
     this.permissionMode = spec.permissionMode || null;
     this.effort = spec.effort || null;
     this.resolvedEffort = null; // what the CLI actually runs with (get_settings applied.effort), e.g. the default when effort is null
@@ -238,6 +260,9 @@ export class Agent {
       accountPin: this.accountPin,
       allowedTools: this.allowedTools,
       allowedOnly: this.allowedOnly,
+      autocompact: this.autocompact,
+      compactPending: Boolean(this.compactPending),
+      locked: this.locked,
       allowRules: this.allowRules,
       parked: this.parked ? { until: this.parked.until } : null,
       offline: this.offline ? { since: this.offline.since } : null,
@@ -245,7 +270,7 @@ export class Agent {
   }
 
   rosterEntry() {
-    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}) };
+    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}) };
   }
 
   /** Nothing running, nothing queued, no decision open: a scheduled wake-up may go out now. */
@@ -281,10 +306,22 @@ export class Agent {
     const inherited = !this.permissionMode && !this.allowedOnly && configDir ? (this.hub.inheritedSettings?.() || null) : null;
     args.push(...engineSettingsArgs({ base: inherited, configDir }));
     if (this.effort) args.push('--effort', this.effort);
+    if (this.autocompact) args.push('--autocompact', String(this.autocompact));
     // Its own engine's world server, always (the plugin is off for this session).
     if (this.worldTools) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false }));
     // Its own allowed tools go into the same --allowedTools list (one flag, so neither list replaces the other).
     withAllowedTools(args, this.allowedTools);
+    // Its folder's memory, read and written without a question (memory.js; Anorak 2 Dec 06:46-06:47: the engine's own
+    // spawn arguments, never the owner's settings files), for every villager, Strict or not, allowed-only or not.
+    // Both spellings of that folder: the main Claude folder's, and the account folder's the CLI itself names to the
+    // agent (its projects folder is a link to the main one, accounts.js linkProjects; 2 Dec 10:29 a memory write under
+    // .claude-yahoo stopped on a card for 8 hours because only the main spelling was allowed).
+    if (this.cwd) {
+      withAllowedTools(args, memoryAllowRules(memoryDirFor(this.cwd)));
+      if (configDir) withAllowedTools(args, memoryAllowRules(path.join(configDir, 'projects', projectKey(this.cwd), 'memory')));
+      // The rules above don't pass in default mode (a .claude* folder is 'sensitive' to the CLI); this one does.
+      withAllowedTools(args, rememberAllowRules(ME_SCRIPT_PATH));
+    }
     if (this.chrome) args.push(...chromeArgs());
     if (this.sessionId) {
       // --resume finds a session by id even from another cwd (verified), so look in every project dir.
@@ -327,7 +364,7 @@ export class Agent {
     this.noteChrome(account);
     // Its own secret for this process (origin.js): say.mjs and me.mjs send it, so the engine knows who writes.
     this.secret = newSecret();
-    const env = { CLAUDE_CODE_ATTACHMENTS_BY_PATH: '1', OASIS_AGENT_ID: this.id, OASIS_AGENT_SECRET: this.secret, ...(this.hub.url ? { OASIS_ENGINE_URL: this.hub.url } : {}), ...(account && this.hub.accountEnv ? this.hub.accountEnv(account.id) : {}) };
+    const env = { CLAUDE_CODE_ATTACHMENTS_BY_PATH: '1', OASIS_AGENT_ID: this.id, OASIS_AGENT_NAME: this.name, OASIS_AGENT_SECRET: this.secret, ...(this.hub.url ? { OASIS_ENGINE_URL: this.hub.url } : {}), ...(account && this.hub.accountEnv ? this.hub.accountEnv(account.id) : {}) };
     // Scratch agents live inside a git repository: keep them off the owner's auto-memory.
     if (path.resolve(this.cwd).toLowerCase().startsWith(SANDBOX_ROOT.toLowerCase())) env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
     this.hub.log(`[${this.name}] spawn claude ${args.join(' ')} (cwd ${this.cwd})`);
@@ -644,7 +681,53 @@ export class Agent {
     if (kind === 'turn.end' && this.limitHit?.kind) payload = { ...payload, limit: { kind: this.limitHit.kind, resetsAt: this.limitHit.resetsAt, window: this.limitHit.window, account: this.accountId } };
     // A turn the schedule started: the page does not mark it "finished, unseen" or walk the agent up to the owner.
     if (kind === 'turn.end' && this.scheduledRun && !this.scheduledMixed) payload = { ...payload, scheduled: true };
+    // Whose turn it was (Anorak 3 Dec 11:28): the page folds village talk and keeps his. A reply marked <for-owner/> by
+    // the agent is his too (the marker stays in the text; the page hides it).
+    if (kind === 'turn.end' && this.turnFrom) {
+      const marked = payload?.forOwnerMarked === true || /<for-owner\s*\/>/i.test(String(payload?.result ?? ''));
+      payload = { ...payload, from: this.turnFrom, ...(this.turnMixed ? { mixed: true } : {}), forOwner: Boolean(this.turnOwner || marked) };
+      this.turnFrom = null; this.turnMixed = false; this.turnOwner = false;
+    }
     this.emit(kind, payload);
+    // A compaction waits for the end of the turn it was asked in (or the warning's turn): then '/compact'.
+    if (kind === 'turn.end' && this.compactPending) setTimeout(() => this.fireCompact(), 300);
+  }
+
+  /**
+   * Compact its conversation at its next pause (index.js compact; Anorak 3 Dec 11:41). warn: first one line saying so,
+   * so it writes down what it must keep; the compaction waits for that turn to end. Without warn (it asked itself,
+   * having written its notes): at once when it is between turns, else when this turn ends.
+   */
+  askCompact({ keep = '', warn = false, warnText = '', origin = null, from = null } = {}) {
+    const what = String(keep || '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    this.compactPending = { keep: what, at: Date.now() };
+    this.emit('notice', { subtype: 'compact', text: warn ? 'It will be compacted at its next pause, after writing down what it must keep.' : 'It will be compacted at its next pause.' });
+    if (warn) return this.send(warnText, { ...(origin ? { origin } : {}), ...(from ? { from } : {}) }).then(() => ({ ok: true, data: { pending: true, warned: true } }));
+    if (this.isIdle()) this.fireCompact();
+    return Promise.resolve({ ok: true, data: { pending: !this.isIdle() } });
+  }
+
+  /** '/compact [what to keep]' as plain text (the CLI runs a slash command only as a plain-text message). */
+  fireCompact() {
+    const c = this.compactPending;
+    if (!c || !this.isIdle()) return;
+    this.compactPending = null;
+    this.send(`/compact${c.keep ? ` ${c.keep}` : ''}`).catch((e) => this.emit('notice', { subtype: 'compact', text: `The compaction could not go out: ${e.message}` }));
+  }
+
+  /** Its auto-compact window: 'auto', 100000..1000000 tokens, or null (the CLI's default). Applied by a restart of its process. */
+  setAutocompact(value) {
+    const next = value === null || value === undefined || value === '' ? null : autocompactValue(value);
+    if (value !== null && value !== undefined && value !== '' && next === null) throw new Error("autocompact: 'auto' or a number of tokens from 100000 to 1000000 (or null for the CLI's default)");
+    this.autocompact = next;
+    this.persist();
+    let applied = 'on next start';
+    if (this.proc) {
+      this.restartPending = true;
+      if (this.turnRunning || this.pendingUser.size) applied = 'after this turn';
+      else { applied = 'now'; this.kill(); }
+    }
+    return { autocompact: this.autocompact, applied };
   }
 
   async refreshContext() {
@@ -689,19 +772,19 @@ export class Agent {
    * this agent's process dying in between delivers it again at the next start, under the same uuid.
    */
   /** scheduled: { note, label } for a wake-up from the schedule (wakeUp): not the owner speaking. */
-  send(text, { priority, voice, images, source, scheduled, origin } = {}) {
+  send(text, { priority, voice, images, source, scheduled, origin, from } = {}) {
     const pictures = Array.isArray(images) ? images : [];
     if ((!text || !text.trim()) && !pictures.length) return Promise.reject(new Error('empty message'));
     // Who it comes from, said by the engine (origin.js): the first line it reads, kept in the journal and the transcript.
     if (origin) text = stampText(text || '', origin);
     const uuid = randomUUID();
     const kept = pictures.filter((p) => p.path).map((p) => ({ path: p.path, mediaType: p.mediaType, name: p.name }));
-    this.hub.journal?.queue(this.id, { uuid, text: text || '', ...(priority ? { priority } : {}), ...(source ? { source } : {}), ...(kept.length ? { images: kept } : {}), ...(scheduled ? { scheduled } : {}) });
+    this.hub.journal?.queue(this.id, { uuid, text: text || '', ...(priority ? { priority } : {}), ...(source ? { source } : {}), ...(kept.length ? { images: kept } : {}), ...(scheduled ? { scheduled } : {}), ...(from ? { from } : {}) });
     this.inFlight.add(uuid);
     if (scheduled) this.scheduledPending = uuid;
     // The owner (or Telegram, or another agent) joins a scheduled turn: from then on it is not the schedule's alone.
     else if (this.scheduledRun || this.scheduledPending) this.scheduledMixed = true;
-    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled }));
+    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from }));
     this.sendChain = run.then(() => { this.inFlight.delete(uuid); }, () => {
       this.inFlight.delete(uuid);
       // The sender was told it failed: it is theirs to send again, not ours. Unless the engine is closing: then
@@ -780,6 +863,24 @@ export class Agent {
    * Its own allowed tools (index.js setAllowedTools: a widening only by the owner's click, narrowing by anyone). They
    * reach the CLI at its next start: the process restarts now, or after the running turn (same session, as Chrome).
    */
+  /**
+   * Kept to its allowed list (allowed-only: default mode, no user settings, anything off the list refused with a plain
+   * line instead of a card), switched on or off for an agent that runs (index.js setAllowedOnly). Applied by a restart of
+   * its process, at once when it is idle, else after this turn.
+   */
+  setAllowedOnly(on) {
+    this.allowedOnly = on === true;
+    this.persist();
+    let applied = 'on next start';
+    if (this.proc) {
+      this.restartPending = true;
+      if (this.turnRunning || this.pendingUser.size) applied = 'after this turn';
+      else { applied = 'now'; this.kill(); }
+    }
+    this.emit('notice', { subtype: 'permissions', text: this.allowedOnly ? `Runs only its allowed list now (${applied}): anything else is refused without a card.` : `No longer kept to its allowed list (${applied}).` });
+    return { allowedOnly: this.allowedOnly, applied };
+  }
+
   setAllowedTools(list) {
     this.allowedTools = cleanAllowedTools(list);
     this.persist();
@@ -954,7 +1055,7 @@ export class Agent {
         // ones would count as "sent before this turn" and be given up on when that turn ends (pending.js).
         if (wrote === 1) await this.untilTurnRuns();
         if (e.scheduled) this.scheduledPending = e.uuid;
-        await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null });
+        await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null });
         wrote += 1;
         if (e.resume) resumed = true; else delivered += 1;
       } catch (err) {
@@ -988,7 +1089,7 @@ export class Agent {
     } catch { return ''; }
   }
 
-  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null } = {}) {
+  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null } = {}) {
     if (!this.proc) throw new Error(this.statusReason || 'agent process not running');
     let picture = null;
     // No eyes picture for the engine's own messages: the owner is not speaking, maybe not even there.
@@ -1014,8 +1115,15 @@ export class Agent {
     // Voice on: the note that asks for a <spoken> line rides along (voice.js); the thread never shows it.
     // Not on a slash command (/compact, /clear): the CLI only takes those as plain text.
     const command = /^\s*\/[a-z]/i.test(text);
-    const voiceNote = command || resume ? null : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
-    if (!command && !resume) this.speakWentOff = false;
+    // Who it is from (origin.js fromWords, the engine's own stamp; Anorak 3 Dec 11:28): the owner's turns are read aloud
+    // to him; anyone else's are village talk, not spoken unless the agent marks its reply for him.
+    const stampedFrom = readOriginLine(text);
+    // The channel's own answer when the engine gave one (index.js send: originFrom), else the stamp (a redelivery from an
+    // older journal). Never a name anything supplied (Anorak 3 Dec 11:52).
+    const from = resume ? { kind: 'resume' } : scheduled ? { kind: 'schedule', name: scheduled.label || 'scheduled' } : given || (stampedFrom ? fromWords(stampedFrom.words) : { kind: 'owner', via: 'page' });
+    const forOwner = from.kind === 'owner';
+    const voiceNote = command || resume ? null : !forOwner ? (this.speak ? VOICE_VILLAGE_NOTE : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
+    if (!command && !resume && forOwner) this.speakWentOff = false;
     if (voiceNote) content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: voiceNote }];
     // Who it is (character.js): with the first message after a start, after a compaction, and when its card changed.
     if (!command && !resume && this.hub.character) {
@@ -1048,8 +1156,11 @@ export class Agent {
     try { this.write(msg); } catch (e) { this.pendingUser.delete(uuid); throw e; }
     this.norm.openTurn();
     const shown = images.map((p) => ({ fileId: p.fileId, name: p.name, mediaType: p.mediaType }));
-    const stamped = readOriginLine(text);
-    this.emit('user.sent', { uuid, text: stamped ? stamped.text : text, ...(stamped ? { origin: stamped.words } : {}), midTurn: turnWasRunning, priority: msg.priority || 'next', ...(picture?.data ? { eyes: true } : {}), ...(voice ? { voice } : {}), ...(shown.length ? { images: shown } : {}), ...(resume ? { auto: 'resume' } : {}), ...(scheduled ? { auto: 'schedule', scheduled: scheduled.label || 'scheduled' } : {}) });
+    const stamped = stampedFrom;
+    // The turn's origin (turn.end): its first message's, mixed when another joins, for him when he is in it.
+    if (!turnWasRunning || !this.turnFrom) { this.turnFrom = from; this.turnMixed = false; this.turnOwner = forOwner; }
+    else { if (JSON.stringify(from) !== JSON.stringify(this.turnFrom)) this.turnMixed = true; if (forOwner) this.turnOwner = true; }
+    this.emit('user.sent', { uuid, text: stamped ? stamped.text : text, ...(stamped ? { origin: stamped.words } : {}), from, midTurn: turnWasRunning, priority: msg.priority || 'next', ...(picture?.data ? { eyes: true } : {}), ...(voice ? { voice } : {}), ...(shown.length ? { images: shown } : {}), ...(resume ? { auto: 'resume' } : {}), ...(scheduled ? { auto: 'schedule', scheduled: scheduled.label || 'scheduled' } : {}) });
     if (resume) {
       this.resumedAt = Date.now();
       const label = this.hub.accountLabel ? this.hub.accountLabel(this.accountId) : this.accountId;
@@ -1076,6 +1187,9 @@ export class Agent {
   }
 
   async setModel(model) {
+    // Only Claude models in a Claude Code villager (models.js; the owner, 2 Dec 07:4x).
+    const fit = modelFitsHarness('claude', model, this.meta?.models);
+    if (!fit.ok) return { ok: false, error: fit.why };
     if (!this.proc) { this.model = model; this.persist(); this.emit('model', { model, applied: 'on next start' }); return { ok: true, data: { model } }; }
     const r = await this.request('set_model', { model });
     if (r.ok) {

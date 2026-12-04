@@ -39,7 +39,8 @@ import { getSkyTransitionStyle } from './SkyTransition'
 import { SUN_SHADOW_DIM_UNIFORM } from '../../lib/forge/sun-shadow'
 import { sunShadowDimUniform } from './SunShadows'
 import type { GroundSharpness } from '../../lib/graphics-prefs'
-import { GROUND_DETAIL_MAP_FRAGMENT, GROUND_DETAIL_STRENGTH, groundAnisotropy, groundDetailScale, paintedCellRepeat } from '../../lib/forge/ground-sharpness'
+import { GROUND_DETAIL_MAP_FRAGMENT, GROUND_DETAIL_STRENGTH, groundAnisotropy, groundDetailScale } from '../../lib/forge/ground-sharpness'
+import { buildPaintedGroundArrays, fullGroundPictureMetres, groundPresetIdWithScale, paintedPictureMetres, parseGroundCellValue } from '../../lib/forge/painted-ground'
 
 const GROUND_SIZE = 100
 const TILE_SIZE = 1
@@ -63,7 +64,7 @@ function sayGroundEdge(): void {
   const now = Date.now()
   if (now - lastEdgeNoticeAt < 4000) return
   lastEdgeNoticeAt = now
-  showNotice('The ground ends at the gold line: paint and height reach 50 m from the centre. Objects can go anywhere.', 'info')
+  showNotice('The ground ends at the gold line: paint and height reach 50 m from the centre. Objects can go anywhere.', 'info', { hint: true })
 }
 
 function textureUrlsForPreset(preset: GroundPreset): { diffuse: string } | null {
@@ -72,9 +73,9 @@ function textureUrlsForPreset(preset: GroundPreset): { diffuse: string } | null 
   return null
 }
 
-function fullGroundRepeatForPreset(preset: GroundPreset): number {
-  const repeat = Number.isFinite(preset.tileRepeat) && preset.tileRepeat > 0 ? preset.tileRepeat : 1
-  return preset.customTextureUrl && repeat <= 4 ? DEFAULT_CUSTOM_FULL_GROUND_REPEAT : repeat
+/** Repeats over the 100 m ground: 100 / metres per picture (a full paint's scale, or the texture's own for old worlds). */
+function fullGroundRepeatForPreset(preset: GroundPreset, scale: number | null = null): number {
+  return GROUND_SIZE / fullGroundPictureMetres(preset, scale)
 }
 
 function clampGridIndex(value: number): number {
@@ -95,7 +96,8 @@ function buildReliefGroundGeometry(heights: number[]): THREE.BufferGeometry {
     for (let ix = 0; ix <= TERRAIN_GRID_SEGMENTS; ix++) {
       const height = normalized[terrainVertexIndex(ix, iz)] || 0
       positions.push(ix - HALF_GROUND_SIZE, height, iz - HALF_GROUND_SIZE)
-      uvs.push(ix / TERRAIN_GRID_SEGMENTS, iz / TERRAIN_GRID_SEGMENTS)
+      // As the flat plane maps them (V runs against z), so painted ground lines up on relief too.
+      uvs.push(ix / TERRAIN_GRID_SEGMENTS, 1 - iz / TERRAIN_GRID_SEGMENTS)
     }
   }
 
@@ -118,46 +120,6 @@ function buildReliefGroundGeometry(heights: number[]): THREE.BufferGeometry {
   return geometry
 }
 
-function buildReliefTileGeometry(tiles: [number, number][], heights: number[], stretch = 1): THREE.BufferGeometry {
-  const normalized = normalizeTerrainHeights(heights)
-  const positions: number[] = []
-  const uvs: number[] = []
-  const indices: number[] = []
-  const cellSize = Math.max(1, Math.floor(stretch || 1)) * TILE_SIZE
-
-  for (const [x, z] of tiles) {
-    const minX = clampGridIndex(x + HALF_GROUND_SIZE)
-    const minZ = clampGridIndex(z + HALF_GROUND_SIZE)
-    const maxX = clampGridIndex(x + cellSize + HALF_GROUND_SIZE)
-    const maxZ = clampGridIndex(z + cellSize + HALF_GROUND_SIZE)
-    const base = positions.length / 3
-    const x0 = minX - HALF_GROUND_SIZE
-    const x1 = maxX - HALF_GROUND_SIZE
-    const z0 = minZ - HALF_GROUND_SIZE
-    const z1 = maxZ - HALF_GROUND_SIZE
-    const h00 = (normalized[terrainVertexIndex(minX, minZ)] || 0) + TILE_RELIEF_OFFSET
-    const h10 = (normalized[terrainVertexIndex(maxX, minZ)] || 0) + TILE_RELIEF_OFFSET
-    const h11 = (normalized[terrainVertexIndex(maxX, maxZ)] || 0) + TILE_RELIEF_OFFSET
-    const h01 = (normalized[terrainVertexIndex(minX, maxZ)] || 0) + TILE_RELIEF_OFFSET
-
-    positions.push(
-      x0, h00, z0,
-      x1, h10, z0,
-      x1, h11, z1,
-      x0, h01, z1,
-    )
-    uvs.push(0, 0, 1, 0, 1, 1, 0, 1)
-    pushUpwardQuad(indices, base, base + 1, base + 2, base + 3)
-  }
-
-  const geometry = new THREE.BufferGeometry()
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
-  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
-  geometry.setIndex(indices)
-  geometry.computeVertexNormals()
-  geometry.computeBoundingSphere()
-  return geometry
-}
 
 // ░▒▓ PLACEHOLDER TEXTURE — 1x1 grey pixel, lazy-initialized (SSR-safe) ▓▒░
 // Forces GPU shader to compile WITH texture sampler from the start.
@@ -254,44 +216,17 @@ function useGroundDetail(matRef: React.RefObject<THREE.MeshStandardMaterial>, sh
   }, [uniforms, sharpness])
 }
 
-/** A painted group's texture: the shared one, or a clone that repeats inside a stretched cell. */
-function usePaintedTexture(url: string, stretch: number): THREE.Texture | null {
-  const gl = useThree(s => s.gl)
-  const { groundSharpness } = useGraphicsPrefs()
-  const repeat = paintedCellRepeat(stretch, groundSharpness)
-  const [texture, setTexture] = useState<THREE.Texture | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    let clone: THREE.Texture | null = null
-    loadCachedTexture(url, THREE.SRGBColorSpace).then(tex => {
-      if (cancelled || !tex) return
-      let use = tex
-      if (repeat > 1) {
-        clone = tex.clone()
-        clone.repeat.set(repeat, repeat)
-        clone.needsUpdate = true
-        use = clone
-      }
-      applyGroundAnisotropy(use, gl, groundSharpness)
-      // Upload before the first draw that uses it (no white frame).
-      gl.initTexture(use)
-      setTexture(use)
-    })
-    return () => { cancelled = true; clone?.dispose() }
-  }, [url, repeat, groundSharpness, gl])
-  return texture
-}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // BASE GROUND — The default texture, full 100x100m plane
 // ░▒▓ Shows on unpainted tiles (skipped when preset = 'none') ▓▒░
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function BaseGround({ preset }: { preset: GroundPreset }) {
+function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: number | null }) {
   const gl = useThree(s => s.gl)
   const matRef = useRef<THREE.MeshStandardMaterial>(null)
   const urls = useMemo(() => textureUrlsForPreset(preset), [preset.assetName, preset.customTextureUrl])
-  const tileRepeat = fullGroundRepeatForPreset(preset)
+  const tileRepeat = fullGroundRepeatForPreset(preset, scale)
   const [diffuse, setDiffuse] = useState<THREE.Texture | null>(null)
   const { groundSharpness } = useGraphicsPrefs()
   useGroundDetail(matRef, groundSharpness)
@@ -408,11 +343,11 @@ function BaseGround({ preset }: { preset: GroundPreset }) {
 // No remount on tile count change = no white flash, no texture reload.
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function ReliefGround({ preset, heights }: { preset: GroundPreset; heights: number[] }) {
+function ReliefGround({ preset, heights, scale = null }: { preset: GroundPreset; heights: number[]; scale?: number | null }) {
   const gl = useThree(s => s.gl)
   const matRef = useRef<THREE.MeshStandardMaterial>(null)
   const urls = useMemo(() => textureUrlsForPreset(preset), [preset.assetName, preset.customTextureUrl])
-  const tileRepeat = fullGroundRepeatForPreset(preset)
+  const tileRepeat = fullGroundRepeatForPreset(preset, scale)
   const [diffuse, setDiffuse] = useState<THREE.Texture | null>(null)
   const { groundSharpness } = useGraphicsPrefs()
   useGroundDetail(matRef, groundSharpness)
@@ -474,134 +409,58 @@ function ReliefGround({ preset, heights }: { preset: GroundPreset; heights: numb
   )
 }
 
-function TileGroupRenderer({ preset, tiles, stretch = 1 }: { preset: GroundPreset; tiles: [number, number][]; stretch?: number }) {
-  const meshRef = useRef<THREE.InstancedMesh>(null)
-  const matRef = useRef<THREE.MeshStandardMaterial>(null)
-  // Custom textures bypass the Poly Haven path builder
-  const urls = useMemo(() =>
-    preset.customTextureUrl
-      ? { diffuse: preset.customTextureUrl }
-      : getTextureUrls(preset.assetName),
-    [preset.assetName, preset.customTextureUrl])
-  // Loaded once and shared; a stretched cell may repeat it (Ground sharpness), then it is a clone.
-  // Stretch itself comes from the instance matrix; UVs stay 0..1 across the cell.
-  const diffuse = usePaintedTexture(urls.diffuse, stretch)
-
-  // ░▒▓ IMPERATIVE MATERIAL SYNC — R3F declarative updates can miss texture
-  // assignment on instancedMesh children. Force the GPU handshake here.
-  // The placeholder texture ensures the shader compiles with a sampler slot,
-  // so swapping to the real texture is a data change, not a shader recompile. ▓▒░
-  useEffect(() => {
-    const mat = matRef.current
-    if (!mat) return
-    if (diffuse) {
-      mat.map = diffuse
-      mat.color.set('#ffffff')
-    } else {
-      mat.map = getPlaceholderTexture()
-      mat.color.set(preset.color)
-    }
-    mat.needsUpdate = true
-  }, [diffuse, preset.color])
-
-  // ░▒▓ MOUNT GUARD — InstancedMesh initializes count=MAX_TILES_PER_GROUP,
-  // rendering 2048 identity-matrix ghosts at origin until the matrix effect
-  // runs. Zero the count immediately so no phantom tiles flash on screen. ▓▒░
-  useEffect(() => {
-    const mesh = meshRef.current
-    if (mesh) mesh.count = 0
-  }, [])
-
-  // Update instance matrices + visible count whenever tiles change
-  useEffect(() => {
-    const mesh = meshRef.current
-    if (!mesh) return
-    const dummy = new THREE.Object3D()
-    const count = Math.min(tiles.length, MAX_TILES_PER_GROUP)
-    const s = Math.max(1, stretch)
-    for (let i = 0; i < count; i++) {
-      const [x, z] = tiles[i]
-      // ░▒▓ Stretched cells render at sxsm. Position is the cell's lattice
-      // anchor + half-cell offset so the centered InstancedMesh quad lands
-      // exactly on the (x,z)..(x+s, z+s) footprint. ▓▒░
-      dummy.position.set(x + s / 2, 0.001, z + s / 2)
-      dummy.rotation.set(-Math.PI / 2, 0, 0)
-      dummy.scale.set(s, s, 1)
-      dummy.updateMatrix()
-      mesh.setMatrixAt(i, dummy.matrix)
-    }
-    mesh.count = count  // ← only render this many instances
-    mesh.instanceMatrix.needsUpdate = true
-  }, [tiles, stretch])
-
-  return (
-    <instancedMesh
-      ref={meshRef}
-      args={[undefined, undefined, MAX_TILES_PER_GROUP]}
-      frustumCulled={false}
-      receiveShadow
-    >
-      <planeGeometry args={[TILE_SIZE, TILE_SIZE]} />
-      {/* ░▒▓ Placeholder texture on mount ensures shader always has sampler slot ▓▒░ */}
-      <meshStandardMaterial
-        ref={matRef}
-        color={preset.color}
-        map={getPlaceholderTexture()}
-        roughness={1}
-        metalness={0}
-        envMapIntensity={0.15}
-        toneMapped
-        side={THREE.DoubleSide}
-        polygonOffset
-        polygonOffsetFactor={1}
-        polygonOffsetUnits={1}
-      />
-    </instancedMesh>
-  )
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
-// RELIEF TILE GROUP RENDERER — Painted tiles that conform to sculpted terrain
+// PAINTED GROUND — one mesh per (texture, scale): 1 m quads on the height map, world-anchored picture coordinates
+// (lib/forge/painted-ground.ts). The one rule (the owner, 1 Dec): Texture scale is metres per picture for the brush and
+// for full paint alike, so a painted patch continues a full ground of the same texture and scale seamlessly; it gets
+// the full ground's detail layer and filtering; every metre follows a valley (a stretched cell used to lie flat).
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function ReliefTileGroupRenderer({
-  preset,
-  tiles,
-  heights,
-  stretch = 1,
-}: {
+function PaintedGroundRenderer({ preset, cells, pictureMetres, heights }: {
   preset: GroundPreset
-  tiles: [number, number][]
-  heights: number[]
-  stretch?: number
+  cells: Array<[number, number, number]>
+  pictureMetres: number
+  heights: number[] | null
 }) {
   const gl = useThree(s => s.gl)
   const matRef = useRef<THREE.MeshStandardMaterial>(null)
-  const urls = useMemo(() =>
-    preset.customTextureUrl
-      ? { diffuse: preset.customTextureUrl }
-      : getTextureUrls(preset.assetName),
-    [preset.assetName, preset.customTextureUrl])
-  const diffuse = usePaintedTexture(urls.diffuse, stretch)
-  const geometry = useMemo(() => buildReliefTileGeometry(tiles, heights, stretch), [tiles, heights, stretch])
-
+  const { groundSharpness } = useGraphicsPrefs()
+  useGroundDetail(matRef, groundSharpness)
+  const url = preset.customTextureUrl || (preset.assetName ? getTextureUrls(preset.assetName).diffuse : null)
+  const [diffuse, setDiffuse] = useState<THREE.Texture | null>(null)
+  useEffect(() => {
+    if (!url) { setDiffuse(null); return }
+    let cancelled = false
+    loadCachedTexture(url, THREE.SRGBColorSpace).then(tex => {
+      if (cancelled || !tex) return
+      applyGroundAnisotropy(tex, gl, groundSharpness)
+      gl.initTexture(tex)
+      setDiffuse(tex)
+    })
+    return () => { cancelled = true }
+  }, [url, gl, groundSharpness])
+  // Raised a little more over relief (the terrain mesh is coarser than the flat plane's depth range).
+  const geometry = useMemo(() => {
+    const { positions, uvs, indices } = buildPaintedGroundArrays(cells, heights, pictureMetres, heights ? TILE_RELIEF_OFFSET : 0.001)
+    const g = new THREE.BufferGeometry()
+    g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+    g.setIndex(indices)
+    g.computeVertexNormals()
+    g.computeBoundingSphere()
+    return g
+  }, [cells, heights, pictureMetres])
   useEffect(() => () => geometry.dispose(), [geometry])
-
   useEffect(() => {
     const mat = matRef.current
     if (!mat) return
-    if (diffuse) {
-      mat.map = diffuse
-      mat.color.set('#ffffff')
-    } else {
-      mat.map = getPlaceholderTexture()
-      mat.color.set(preset.color)
-    }
+    mat.map = diffuse || getPlaceholderTexture()
+    mat.color.set(diffuse ? '#ffffff' : preset.color)
     mat.needsUpdate = true
   }, [diffuse, preset.color])
 
   return (
-    <mesh geometry={geometry} frustumCulled={false} receiveShadow>
+    <mesh geometry={geometry} receiveShadow>
       <meshStandardMaterial
         ref={matRef}
         color={preset.color}
@@ -618,6 +477,8 @@ function ReliefTileGroupRenderer({
     </mesh>
   )
 }
+
+
 
 // PAINT GRID OVERLAY — Shows the 1m grid when in paint mode
 function PaintGridOverlay() {
@@ -720,7 +581,8 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
   const fillFrom = useCallback((x: number, z: number) => {
     if (!paintBrushPresetId) return
     setNextGroundFadeOrigin(x, z)
-    setGroundPreset(paintBrushPresetId)
+    // The same scale as the brush (one rule): stored as 'preset@scale'.
+    setGroundPreset(groundPresetIdWithScale(paintBrushPresetId, useOasisStore.getState().paintBrushStretch))
   }, [paintBrushPresetId, setGroundPreset])
 
   const brushPreset = useMemo(() =>
@@ -957,9 +819,11 @@ interface GroundPlaneProps {
   groundTiles: Record<string, string>
   paintMode: boolean
   customGroundPresets?: GroundPreset[]
+  /** A full paint's scale in metres per picture (the ground id's @suffix); null: the texture's own size. */
+  groundScale?: number | null
 }
 
-export function GroundPlane({ preset, groundTiles, paintMode, customGroundPresets = [] }: GroundPlaneProps) {
+export function GroundPlane({ preset, groundTiles, paintMode, customGroundPresets = [], groundScale = null }: GroundPlaneProps) {
   const showBase = preset.id !== 'none' && Boolean(preset.assetName || preset.customTextureUrl)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
   const terrainBrushPanelOpen = useOasisStore(s => s.terrainBrushPanelOpen)
@@ -968,24 +832,19 @@ export function GroundPlane({ preset, groundTiles, paintMode, customGroundPreset
   const sculptActive = terrainBrushPanelOpen && terrainBrushMode === 'sculpt'
   const showBrushOverlay = paintMode || sculptActive
 
-  // ░▒▓ Tile cell decode — values are either bare `presetId` (legacy/stretch=1)
-  // or `presetId@stretch` (e.g. `grass@4`). Grouping is by `presetId__stretch`
-  // so each stretch tier renders as its own InstancedMesh (uniform scale + UV
-  // repeat per group). ▓▒░
+  // Painted cells by (texture, scale): one mesh each (lib/forge/painted-ground.ts). Stored values stay as they were:
+  // 'presetId' or 'presetId@scale', the scale read as metres per picture.
   const tileGroups = useMemo(() => {
-    const groups: Record<string, { presetId: string; stretch: number; tiles: [number, number][] }> = {}
+    const groups: Record<string, { presetId: string; stretch: number; cells: Array<[number, number, number]> }> = {}
     for (const [key, raw] of Object.entries(groundTiles)) {
       const [xs, zs] = key.split(',')
       const x = parseInt(xs, 10)
       const z = parseInt(zs, 10)
       if (isNaN(x) || isNaN(z)) continue
-      const atIdx = raw.indexOf('@')
-      const presetId = atIdx >= 0 ? raw.slice(0, atIdx) : raw
-      const stretchParsed = atIdx >= 0 ? parseInt(raw.slice(atIdx + 1), 10) : 1
-      const stretch = Number.isFinite(stretchParsed) && stretchParsed > 0 ? stretchParsed : 1
+      const { presetId, stretch } = parseGroundCellValue(raw)
       const groupKey = `${presetId}__${stretch}`
-      if (!groups[groupKey]) groups[groupKey] = { presetId, stretch, tiles: [] }
-      groups[groupKey].tiles.push([x, z])
+      if (!groups[groupKey]) groups[groupKey] = { presetId, stretch, cells: [] }
+      groups[groupKey].cells.push([x, z, stretch])
     }
     return groups
   }, [groundTiles])
@@ -993,30 +852,14 @@ export function GroundPlane({ preset, groundTiles, paintMode, customGroundPreset
   return (
     <group>
       {/* ░▒▓ Base ground — the default texture for unpainted areas ▓▒░ */}
-      {reliefActive ? <ReliefGround preset={preset} heights={terrainHeights} /> : showBase && <BaseGround preset={preset} />}
+      {reliefActive ? <ReliefGround preset={preset} heights={terrainHeights} scale={groundScale} /> : showBase && <BaseGround preset={preset} scale={groundScale} />}
 
-      {/* ░▒▓ Painted tiles — one stable InstancedMesh per (preset, stretch) ▓▒░ */}
-      {Object.entries(tileGroups).map(([groupKey, { presetId, stretch, tiles }]) => {
-        // Search both built-in and custom presets
+      {/* ░▒▓ Painted ground — one mesh per (texture, scale), on the height map ▓▒░ */}
+      {Object.entries(tileGroups).map(([groupKey, { presetId, stretch, cells }]) => {
         const tilePreset = GROUND_PRESETS.find(p => p.id === presetId)
           || customGroundPresets.find(p => p.id === presetId)
         if (!tilePreset || (!tilePreset.assetName && !tilePreset.customTextureUrl)) return null
-        return reliefActive ? (
-          <ReliefTileGroupRenderer
-            key={groupKey}
-            preset={tilePreset}
-            tiles={tiles}
-            heights={terrainHeights}
-            stretch={stretch}
-          />
-        ) : (
-          <TileGroupRenderer
-            key={groupKey}
-            preset={tilePreset}
-            tiles={tiles}
-            stretch={stretch}
-          />
-        )
+        return <PaintedGroundRenderer key={groupKey} preset={tilePreset} cells={cells} pictureMetres={paintedPictureMetres(stretch)} heights={reliefActive ? terrainHeights : null} />
       })}
 
       {/* ░▒▓ Paint mode overlays ▓▒░ */}

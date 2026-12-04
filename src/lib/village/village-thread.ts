@@ -4,23 +4,28 @@
 // files, edited 3 files") and opens on click. Pure, so it can be tested.
 
 import type { AgentLogEntry } from '../../store/slices/agentEngineSlice'
+import { splitVillageTalk, type TalkMode, type TalkTurn } from './village-talk'
 
 export type ToolLogEntry = Extract<AgentLogEntry, { type: 'tool' }>
 
 export type ThreadItem =
   | { kind: 'entry'; key: string; entry: AgentLogEntry }
   | { kind: 'tools'; key: string; entries: ToolLogEntry[]; summary: string; failed: number }
+  /** Village talk (village-talk.ts): turns from other agents, scripts, a schedule, folded into one row. */
+  | { kind: 'talk'; key: string; turns: TalkTurn[]; entries: AgentLogEntry[] }
 
 /** A picture or file the agent sent you is content, not work: it never folds away. */
 function standsAlone(entry: ToolLogEntry): boolean {
   return entry.name === 'SendUserFile'
 }
 
-export function groupThread(entries: readonly AgentLogEntry[]): ThreadItem[] {
+export function groupThread(entries: readonly AgentLogEntry[], talk: TalkMode = 'open'): ThreadItem[] {
+  // Village talk first (Anorak, 3 Dec 11:28): his conversation stays, what agents say to each other folds.
+  const pieces = splitVillageTalk(entries, talk)
   let lastText = -1
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]
-    if (entry.type === 'text' && !entry.parentToolUseId) {
+  for (let i = pieces.length - 1; i >= 0; i--) {
+    const piece = pieces[i]
+    if (piece.kind === 'shown' && piece.entry.type === 'text' && !piece.entry.parentToolUseId) {
       lastText = i
       break
     }
@@ -33,7 +38,13 @@ export function groupThread(entries: readonly AgentLogEntry[]): ThreadItem[] {
     items.push({ kind: 'tools', key: `run:${run[0].key}`, entries: run, summary, failed })
     run = []
   }
-  entries.forEach((entry, index) => {
+  pieces.forEach((piece, index) => {
+    if (piece.kind === 'talk') {
+      flush()
+      items.push({ kind: 'talk', key: piece.key, turns: piece.turns, entries: piece.turns.flatMap(turn => turn.entries) })
+      return
+    }
+    const entry = piece.entry
     if (index < lastText && entry.type === 'tool' && !standsAlone(entry)) {
       run.push(entry)
       return

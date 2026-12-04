@@ -13,10 +13,20 @@ export const DEFAULT_LOCOMOTION_SET: LocomotionSet = 'quaternius'
 /** Controller state → clip name in the free UAL1 pack. */
 const QUATERNIUS: Record<string, string> = { walk: 'Walk_Loop', run: 'Jog_Fwd_Loop', sprint: 'Sprint_Loop' }
 
+/**
+ * Whether a Mixamo gait (.fbx, kept out of every public build by the licence cut) may be loaded here: never in the
+ * package ("only what ships"), and never on a hosted Oasis, which is built from the same cut (Innkeeper, 3 Dec: on
+ * the live demo public/animations/Running.fbx is missing, and a phone's sprint stood in a T-pose).
+ */
+export function mixamoGaitsAvailable(): boolean {
+  if (process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') return false
+  return !packagedView()
+}
+
 export function getLocomotionSet(): LocomotionSet {
   if (typeof window === 'undefined') return DEFAULT_LOCOMOTION_SET
-  // The Mixamo clips are not in the package: with "only what ships" on, the free set whatever was picked.
-  if (packagedView()) return 'quaternius'
+  // The Mixamo clips are not in the package or on a hosted Oasis: there the free set, whatever was picked.
+  if (!mixamoGaitsAvailable()) return 'quaternius'
   try {
     const stored = window.localStorage.getItem(KEY)
     return stored === 'quaternius' || stored === 'mixamo' ? stored : DEFAULT_LOCOMOTION_SET
@@ -69,7 +79,7 @@ function readGaitPicks(): Partial<Record<GaitState, string>> {
 export function getGaitPick(state: GaitState): string | null {
   const id = readGaitPicks()[state]
   const choice = id ? GAIT_CHOICES[state].find(c => c.id === id) : undefined
-  return choice && !(choice.mixamo && packagedView()) ? choice.id : null
+  return choice && !(choice.mixamo && !mixamoGaitsAvailable()) ? choice.id : null
 }
 
 /** Pick a gait's clip; the player's avatar loads it at once (PlayerAvatar listens for GAIT_CHANGED_EVENT). */

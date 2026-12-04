@@ -66,7 +66,7 @@ function barPath(x: number, y: number, w: number, h: number): string {
   return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`
 }
 
-export function HoursChart({ owner, oasis, today, initial = 'both', liveToday, rebuilt = null, hours = [] }: { owner: MindcraftDay[]; oasis: MindcraftDay[]; today: string; initial?: Series; liveToday?: { carbon: number; silicon: number }; rebuilt?: RebuiltDays; hours?: HourBar[] }) {
+export function HoursChart({ owner, oasis, today, initial = 'both', liveToday, rebuilt = null, hours = [], onPickDay, picked = null }: { owner: MindcraftDay[]; oasis: MindcraftDay[]; today: string; initial?: Series; liveToday?: { carbon: number; silicon: number }; rebuilt?: RebuiltDays; hours?: HourBar[]; /** A click on a day (not in the 24 h view): that day's score and hours by what (Hipster, 2 Dec). */ onPickDay?: (date: string | null) => void; picked?: string | null }) {
   // 24: the last 24 clock hours, one bar an hour (the owner, 2026-11-24: "an hourly graph"); 7 and 28: days.
   const [range, setRange] = useState<24 | 7 | 28>(7)
   const [series, setSeries] = useState<Series>(initial)
@@ -147,7 +147,10 @@ export function HoursChart({ owner, oasis, today, initial = 'both', liveToday, r
                 {range === 7 && series === 'both' && (
                   <text x={pad.left + band * i + band / 2} y={height - pad.bottom + 31} textAnchor="middle" fontSize={11} fill="rgba(255,255,255,0.45)">{ratioLabel(d.carbon, d.silicon)}</text>
                 )}
-                <rect x={pad.left + band * i} y={pad.top} width={band} height={plotH} fill="transparent" onMouseEnter={() => setHover(i)} />
+                {!byHour && picked === d.date && <rect x={pad.left + band * i + 1} y={pad.top} width={band - 2} height={plotH} fill="rgba(255,255,255,0.07)" stroke="rgba(255,255,255,0.35)" rx={3} pointerEvents="none" />}
+                <rect x={pad.left + band * i} y={pad.top} width={band} height={plotH} fill="transparent" onMouseEnter={() => setHover(i)}
+                  style={!byHour && onPickDay ? { cursor: 'pointer' } : undefined}
+                  onClick={!byHour && onPickDay ? () => onPickDay(picked === d.date ? null : d.date) : undefined} />
               </g>
             )
           })}

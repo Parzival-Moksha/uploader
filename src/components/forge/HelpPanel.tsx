@@ -11,7 +11,12 @@ import { getAgentEngineClient } from '@/lib/agent-engine-client'
 import { relayFeedbackToDebugger } from '@/lib/feedback-relay'
 import { useUILayer } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
-import { CreditsTab } from './CreditsTab'
+import { CreditsRoll } from './CreditsRoll'
+import { KitButton, KitPanel, KitTabs } from '@/components/ui-kit'
+import { CONTROL_GROUPS, FIXED_CONTROLS, REBINDABLE, keyLabel, type ControlId } from '@/lib/controls/keybindings'
+import { useControlCodes } from '@/lib/controls/use-keybindings'
+import { requestConfigTab } from './config/config-tab-request'
+import { OPEN_CONFIG_EVENT } from '@/components/game-menu/GameMenu'
 
 type Tab = 'controls' | 'feedback' | 'credits'
 
@@ -26,96 +31,56 @@ function normalizeHelpPosition(value: unknown): { x: number; y: number } {
   return { x: pos.x, y: pos.y }
 }
 
-interface ShortcutRow {
-  keys: string[]
-  action: string
-  category: 'moving' | 'agents' | 'menus' | 'building'
-}
-
-// The keys as the code has them (checked 2026-11-23 with the agents who own input; the same list as /docs, Keys,
-// website/docs/user-guide/keys.md: change both).
-const SHORTCUTS: ShortcutRow[] = [
-  { keys: ['W', 'A', 'S', 'D'], action: 'Walk (or the arrows)', category: 'moving' },
-  { keys: ['Shift'], action: 'Run (hold)', category: 'moving' },
-  { keys: ['Space'], action: 'Walk slowly (hold)', category: 'moving' },
-  { keys: ['Space'], action: 'Mouse-look on / off (tap)', category: 'moving' },
-  { keys: ['Left Click'], action: 'On the world: the mouse turns the view; Esc gives it back', category: 'moving' },
-  { keys: ['Scroll'], action: 'Camera nearer / farther', category: 'moving' },
-  { keys: ['C'], action: 'Camera: around a point, flying free, behind you', category: 'moving' },
-  { keys: ['Q', 'E'], action: 'Up / down while flying free', category: 'moving' },
-  { keys: ['E'], action: "Nearest agent's panel; again to close", category: 'agents' },
-  { keys: ['F'], action: "Agent's full screen; again to close", category: 'agents' },
-  { keys: ['T'], action: 'Next to an agent: talk (microphone on / off)', category: 'agents' },
-  { keys: ['Ctrl', 'Space'], action: "Dictate into the open agent's box", category: 'agents' },
-  { keys: ['Enter'], action: 'Send what is in the box', category: 'agents' },
-  { keys: ['N'], action: 'Next agent that needs you', category: 'agents' },
-  { keys: ['Delete'], action: 'Dismiss the open or selected agent (asks first)', category: 'agents' },
-  { keys: ['Right Click'], action: 'On the ground: the selected agent walks there', category: 'agents' },
-  { keys: ['M'], action: 'Main menu', category: 'menus' },
-  { keys: ['Esc'], action: 'Close the topmost thing; with nothing open, the menu', category: 'menus' },
-  { keys: ['B'], action: 'Spell book', category: 'menus' },
-  { keys: ['F8'], action: 'Rest (away); any key wakes', category: 'menus' },
-  { keys: ['Double Click'], action: 'An object: select it and open its fields', category: 'building' },
-  { keys: ['R', 'T', 'Y'], action: 'Handles: move / turn / scale', category: 'building' },
-  { keys: ['Delete'], action: 'Delete the selected object', category: 'building' },
-  { keys: ['Ctrl', 'Z'], action: 'Undo (Ctrl+Y redo)', category: 'building' },
-  { keys: ['Ctrl', 'C'], action: 'Copy (Ctrl+V pastes, then click where it goes)', category: 'building' },
-  { keys: ['PgUp', 'PgDn'], action: 'Previous / next picture in the world', category: 'building' },
-  { keys: ['Ctrl', 'Shift', 'P'], action: 'Panorama screenshot', category: 'building' },
-]
-
-const CATEGORY_LABELS: Record<ShortcutRow['category'], string> = {
-  moving: 'Moving and the camera',
-  agents: 'Agents',
-  menus: 'Menus',
-  building: 'Building',
-}
-
-const CATEGORY_ORDER: ShortcutRow['category'][] = ['moving', 'agents', 'menus', 'building']
-
-function Kbd({ children }: { children: string }) {
+function Kbd({ children }: { children: React.ReactNode }) {
   return (
-    <span
-      className="inline-block rounded px-1.5 py-0.5 text-[10px] font-mono font-bold leading-none max-[700px]:text-[9px]"
-      style={{
-        background: 'rgba(255,255,255,0.12)',
-        border: '1px solid rgba(255,255,255,0.25)',
-        color: '#f1f5f9',
-        boxShadow: '0 1px 0 rgba(255,255,255,0.15)',
-      }}
-    >
+    <kbd className="inline-flex min-w-[24px] items-center justify-center rounded border bg-black/30 px-1.5 py-0.5 font-mono text-[11px] font-bold leading-none" style={{ borderColor: 'currentColor' }}>
       {children}
-    </span>
+    </kbd>
   )
 }
 
-function ControlsTab() {
+/** Help's Controls: the keys as they are now, read from Settings > Controls (never a second, stale list; the owner,
+ *  1 Dec: "do they correspond to the real keys that are now possible to remap?"), and a button that opens it. */
+function ControlsTab({ onClose }: { onClose: () => void }) {
+  const codes = useControlCodes()
+  const openSettings = () => {
+    onClose()
+    requestConfigTab('controls')
+    window.dispatchEvent(new CustomEvent(OPEN_CONFIG_EVENT))
+  }
   return (
-    <div className="space-y-3 max-[700px]:space-y-2">
-      {CATEGORY_ORDER.map(cat => (
-        <div key={cat}>
-          <div className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-purple-300 max-[700px]:mb-1">
-            {CATEGORY_LABELS[cat]}
-          </div>
-          <div className="space-y-1">
-            {SHORTCUTS.filter(s => s.category === cat).map((shortcut, index) => (
-              <div key={index} className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
-                <div className="flex items-center gap-1">
-                  {shortcut.keys.map((key, keyIndex) => (
-                    <span key={keyIndex} className="flex items-center gap-0.5">
-                      {keyIndex > 0 && <span className="mx-0.5 text-[9px] text-gray-500">+</span>}
-                      <Kbd>{key}</Kbd>
-                    </span>
-                  ))}
+    <div className="space-y-3 max-[700px]:space-y-2" data-help-controls>
+      <div className="flex items-center justify-between gap-2">
+        <span className="kit-hint !mt-0">Your keys, as set in Settings &gt; Controls.</span>
+        <KitButton onClick={openSettings} data-help-change-keys>Change keys</KitButton>
+      </div>
+      {CONTROL_GROUPS.map(group => {
+        const rebindable = (Object.keys(REBINDABLE) as ControlId[]).filter(id => REBINDABLE[id].group === group.id)
+        const fixed = FIXED_CONTROLS.filter(c => c.group === group.id)
+        if (!rebindable.length && !fixed.length) return null
+        return (
+          <div key={group.id}>
+            <div className="kit-label mb-1">{group.label}</div>
+            <div className="space-y-1">
+              {rebindable.map(id => (
+                <div key={id} className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2" data-help-control={id}>
+                  <span className="flex items-center gap-1">
+                    <Kbd>{keyLabel(codes[id])}</Kbd>
+                    {(REBINDABLE[id].alt ?? []).filter(code => code !== codes[id]).map(code => <Kbd key={code}>{keyLabel(code)}</Kbd>)}
+                  </span>
+                  <span className="min-w-0 text-[12px] leading-snug text-white/85 max-[700px]:text-[11px]">{REBINDABLE[id].label}</span>
                 </div>
-                <span className="min-w-0 text-left text-[11px] text-gray-300 max-[700px]:text-[10px]">
-                  {shortcut.action}
-                </span>
-              </div>
-            ))}
+              ))}
+              {fixed.map(c => (
+                <div key={c.id} className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2" data-help-control={c.id}>
+                  <Kbd>{c.fixed ?? ''}</Kbd>
+                  <span className="min-w-0 text-[12px] leading-snug text-white/85 max-[700px]:text-[11px]">{c.label}</span>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -226,27 +191,11 @@ function FeedbackTab() {
         rows={7}
         maxLength={maxChars}
         placeholder="Bugs and features"
-        className="w-full resize-none rounded-lg border px-3 py-2 text-xs leading-5 outline-none"
-        style={{
-          borderColor: 'rgba(168,85,247,0.22)',
-          background: 'rgba(15,23,42,0.72)',
-          color: '#f8fafc',
-        }}
+        className="kit-field w-full resize-none text-[13px] leading-5"
       />
       <div className="flex items-center justify-between gap-3">
-        <span className="text-[10px] text-gray-500">{text.length.toLocaleString()}/{maxChars.toLocaleString()}</span>
-        <button
-          type="submit"
-          disabled={!text.trim() || sending}
-          className="rounded-lg border px-3 py-2 text-[10px] font-bold uppercase tracking-[0.14em] transition disabled:opacity-45"
-          style={{
-            borderColor: 'rgba(34,211,238,0.28)',
-            background: 'rgba(8,51,68,0.32)',
-            color: '#cffafe',
-          }}
-        >
-          {sending ? 'Sending' : 'Send'}
-        </button>
+        <span className="kit-hint !mt-0">{text.length.toLocaleString()}/{maxChars.toLocaleString()}</span>
+        <KitButton type="submit" variant="primary" disabled={!text.trim() || sending}>{sending ? 'Sending' : 'Send'}</KitButton>
       </div>
       {status === 'sent' && (
         <div className="text-[11px] text-emerald-300">{hosted ? 'Thank you: it reached us.' : relayed ? 'Sent. The Debugger is on it.' : 'Saved. Thank you.'}</div>
@@ -393,72 +342,30 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
       style={{
         left: isMobile ? 12 : position.x,
         top: isMobile ? 58 : position.y,
-        width: isMobile ? 'calc(100vw - 24px)' : 320,
+        width: isMobile ? 'calc(100vw - 24px)' : 380,
         maxWidth: 'calc(100vw - 24px)',
-        opacity: 0.92,
       }}
+      data-help-panel
     >
-      <div
-        className="overflow-hidden rounded-xl shadow-2xl"
-        style={{
-          background: 'rgba(0,0,0,0.92)',
-          border: '1px solid rgba(168, 85, 247, 0.25)',
-          boxShadow: '0 8px 40px rgba(0,0,0,0.8), 0 0 20px rgba(168, 85, 247, 0.1)',
-        }}
-      >
+      {/* The menus' own frame and texture (the owner, 1 Dec: 'the help menu is so bad... it's still just glass'). The
+          header drags it on a desktop. */}
+      <KitPanel title="Help" onClose={onClose} onMouseDown={event => { if ((event.target as HTMLElement).closest('.kit-panel-head')) handleDragStart(event) }}>
+        <KitTabs tabs={tabs.map(item => ({ id: item.key, label: item.label }))} active={tab} onChange={setTab} />
         <div
-          className="flex cursor-move items-center justify-between px-3 py-2"
-          onMouseDown={handleDragStart}
-          style={{
-            borderBottom: '1px solid rgba(255,255,255,0.08)',
-            background: 'rgba(168,85,247,0.05)',
-          }}
-        >
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-white">Help</span>
-          </div>
-          <button
-            onClick={onClose}
-            className="flex h-6 w-6 items-center justify-center rounded text-xs text-gray-400 transition-colors hover:bg-white/10 hover:text-white"
-          >
-            x
-          </button>
-        </div>
-
-        <div className="flex" style={{ borderBottom: '1px solid rgba(255,255,255,0.08)' }}>
-          {tabs.map(item => (
-            <button
-              key={item.key}
-              onClick={() => setTab(item.key)}
-              className="flex-1 px-2 py-2 text-[10px] font-medium transition-all"
-              style={{
-                background: tab === item.key ? 'rgba(168,85,247,0.15)' : 'transparent',
-                color: tab === item.key ? '#d8b4fe' : '#9ca3af',
-                borderBottom: tab === item.key ? '2px solid #a855f7' : '2px solid transparent',
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-
-        <div
-          className="overflow-y-auto p-3"
-          style={{ maxHeight: isMobile ? 'calc(100vh - 156px)' : 'min(560px, calc(85vh - 124px))' }}
+          className="mt-2 overflow-y-auto"
+          style={{ maxHeight: isMobile ? 'calc(100vh - 170px)' : 'min(560px, calc(85vh - 124px))' }}
         >
           {tab === 'controls' && !hostedOasis && (
             <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-amber-200/25 bg-amber-200/5 px-2.5 py-2" data-help-replay-quests="">
               <span className="text-[11px] leading-snug text-white/75">{TRACKER_WORDS.replayHint}</span>
-              <button type="button" onClick={() => { replayFirstQuests(); onClose() }} className="shrink-0 rounded border border-amber-200/45 px-2 py-1 text-[11px] font-bold text-amber-100 hover:bg-amber-200/10">
-                {TRACKER_WORDS.replay}
-              </button>
+              <KitButton onClick={() => { replayFirstQuests(); onClose() }} className="shrink-0">{TRACKER_WORDS.replay}</KitButton>
             </div>
           )}
-          {tab === 'controls' && <ControlsTab />}
+          {tab === 'controls' && <ControlsTab onClose={onClose} />}
           {tab === 'feedback' && <FeedbackTab />}
-          {tab === 'credits' && <CreditsTab />}
+          {tab === 'credits' && <CreditsRoll />}
         </div>
-      </div>
+      </KitPanel>
     </div>,
     document.body,
   )

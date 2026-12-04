@@ -42,6 +42,25 @@ export const FOLLOW = {
   frontDelay: 0.5,
   behindDistance: 1.6,
   behindSide: 0.9,
+  /**
+   * A follower with a video for him to watch (Anorak, 2 Dec 08:44; the owner before: "you following me around is no
+   * bueno... it brings you into focus"): it keeps watchBehind metres behind him, never to his side or in front; when
+   * it is outside the cone of watchCone radians around straight behind him, or nearer than watchNear, for watchDelay
+   * seconds, it walks back there.
+   */
+  watchBehind: 2.5,
+  watchCone: Math.PI / 3,
+  watchNear: 1.6,
+  watchDelay: 1,
+  /**
+   * He turned to it, within reach of E (the owner, 3 Dec via Citizens: in another world it stepped away as soon as he
+   * was in E range, so he could never press E on it): facing it within watchFaceAngle and nearer than watchHoldReach,
+   * it holds still.
+   */
+  watchFaceAngle: Math.PI / 4,
+  watchHoldReach: 3.4,
+  /** ...and only while he stands (slower than this, m/s): walking on with it ahead, it still drops behind him. */
+  watchHoldSpeed: 0.6,
 } as const
 
 /** home: at its desk. follow: beside the owner. visit: it came to the owner because it needs them. stage: it stands where a scene puts it (the Council). return: walking back to the desk. */
@@ -68,6 +87,9 @@ export interface FollowState {
   goalHold: boolean
   /** Seconds it has stood in front of him (FOLLOW.frontDelay). */
   frontFor: number
+  /** Where he was at the last step (his speed, for the keep-behind hold); NaN before the first. */
+  lastX: number
+  lastZ: number
 }
 
 export interface FollowTarget {
@@ -94,7 +116,7 @@ export interface FollowStepResult {
 }
 
 /** One step behind him and a little to his left (null when where he faces is not known). */
-export function behindSpot(target: FollowTarget): { x: number; z: number } | null {
+export function behindSpot(target: FollowTarget, back: number = FOLLOW.behindDistance): { x: number; z: number } | null {
   const fx = target.forwardX
   const fz = target.forwardZ
   if (typeof fx !== 'number' || typeof fz !== 'number') return null
@@ -103,11 +125,11 @@ export function behindSpot(target: FollowTarget): { x: number; z: number } | nul
   const ux = fx / length
   const uz = fz / length
   // Back along his facing, and aside (the perpendicular (uz, -ux)).
-  return { x: target.x - ux * FOLLOW.behindDistance + uz * FOLLOW.behindSide, z: target.z - uz * FOLLOW.behindDistance - ux * FOLLOW.behindSide }
+  return { x: target.x - ux * back + uz * FOLLOW.behindSide, z: target.z - uz * back - ux * FOLLOW.behindSide }
 }
 
 export function createFollowState(home: FollowHome): FollowState {
-  return { mode: 'home', act: 'stand', x: home.x, z: home.z, yaw: home.yaw, asideX: 0, asideZ: 0, turning: false, hasGoal: false, goalX: 0, goalZ: 0, goalHold: false, frontFor: 0 }
+  return { mode: 'home', act: 'stand', x: home.x, z: home.z, yaw: home.yaw, asideX: 0, asideZ: 0, turning: false, hasGoal: false, goalX: 0, goalZ: 0, goalHold: false, frontFor: 0, lastX: NaN, lastZ: NaN }
 }
 
 function wrapAngle(angle: number): number {
@@ -176,6 +198,8 @@ export function stepFollow(
   home: FollowHome,
   dt: number,
   frozen = false,
+  /** Keep behind him (a follower with a video to watch): never to his side or in front. */
+  behind = false,
 ): FollowStepResult {
   RESULT.moved = false
   RESULT.turned = false
@@ -229,6 +253,11 @@ export function stepFollow(
     if (state.act !== 'stand') state.act = 'stand'
     return RESULT
   }
+  // Where he was a step ago (his speed: the keep-behind hold is only for him standing still).
+  const prevX = state.lastX
+  const prevZ = state.lastZ
+  state.lastX = target.x
+  state.lastZ = target.z
   const dx = target.x - state.x
   const dz = target.z - state.z
   const distance = Math.hypot(dx, dz)
@@ -319,8 +348,32 @@ export function stepFollow(
     }
   }
 
+  // Keeping behind him (a video to watch): anywhere but the cone behind him, or too close, for a moment: back there.
+  if (behind && state.act === 'stand') {
+    const spot = behindSpot(target, FOLLOW.watchBehind)
+    if (spot && distance > 1e-3) {
+      const fx = target.forwardX as number
+      const fz = target.forwardZ as number
+      const flen = Math.hypot(fx, fz)
+      // cos of the angle between where he faces and where it stands from him: -1 straight behind.
+      const ahead = (-dx * fx - dz * fz) / (distance * flen)
+      const off = ahead > -Math.cos(FOLLOW.watchCone) || distance < FOLLOW.watchNear
+      // He turned to it to talk (it is ahead of him, within reach): it stays where it is.
+      const speed = Number.isFinite(prevX) ? Math.hypot(target.x - prevX, target.z - prevZ) / step : 0
+      const faced = ahead > Math.cos(FOLLOW.watchFaceAngle) && distance < FOLLOW.watchHoldReach && speed < FOLLOW.watchHoldSpeed
+      state.frontFor = off && !faced ? state.frontFor + step : 0
+      if (state.frontFor >= FOLLOW.watchDelay) {
+        state.goalX = spot.x
+        state.goalZ = spot.z
+        state.act = 'behind'
+        state.frontFor = 0
+        return RESULT
+      }
+    }
+  }
+
   // Standing in front of him (between him and what he faces): after a moment, to one step behind him.
-  if (state.act === 'stand') {
+  if (!behind && state.act === 'stand') {
     const behind = behindSpot(target)
     if (behind && distance > 1e-3 && distance < FOLLOW.frontReach) {
       const fx = target.forwardX as number

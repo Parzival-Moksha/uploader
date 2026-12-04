@@ -40,12 +40,42 @@ export interface PortalCraftBodyProps {
 
 export const portalThumbUrl = (variant: PortalGateVariant, base = process.env.NEXT_PUBLIC_BASE_PATH || '') => `${base}/portal-thumbs/${variant}.webp`
 
+/** The two destinations' own pictures: a new world (a globe with a spark) and an existing one (a globe with a way in). */
+function DestinationPicture({ kind }: { kind: 'new' | 'existing' }) {
+  return (
+    <svg width="44" height="44" viewBox="0 0 44 44" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="20" cy="24" r="14" />
+      <ellipse cx="20" cy="24" rx="14" ry="5.5" opacity="0.7" />
+      <ellipse cx="20" cy="24" rx="5.5" ry="14" opacity="0.7" />
+      {kind === 'new'
+        ? <path d="M35 3 L36.6 7.4 L41 9 L36.6 10.6 L35 15 L33.4 10.6 L29 9 L33.4 7.4 Z" fill="currentColor" stroke="none" />
+        : <path d="M29 9 H41 M36 4 L41 9 L36 14" />}
+    </svg>
+  )
+}
+
+/** One of the two big halves: the chosen one filled with its colour. */
+function DestinationCard({ kind, chosen, onPick, color }: { kind: 'new' | 'existing'; chosen: boolean; onPick: () => void; color: string }) {
+  return (
+    <button type="button" onClick={onPick} aria-pressed={chosen} data-portal-destination={kind}
+      className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-lg border-2 px-2 py-4 text-center transition hover:brightness-125"
+      style={chosen ? { borderColor: color, background: `${color}2e`, color: '#fff', boxShadow: `0 0 20px ${color}55` } : { borderColor: `${color}77`, color }}>
+      <DestinationPicture kind={kind} />
+      <span className="text-[15px] font-black uppercase tracking-[0.1em]">{kind === 'new' ? 'New world' : 'Existing world'}</span>
+      <span className="text-[11.5px] font-normal normal-case tracking-normal opacity-75">{kind === 'new' ? 'Make one and name it' : 'Pick one you have'}</span>
+    </button>
+  )
+}
+
 export function PortalCraftBody({ worlds, activeWorldId, activeWorldName, hosted, onPlace, thumbFor = v => portalThumbUrl(v) }: PortalCraftBodyProps) {
   const [variant, setVariant] = useState<PortalGateVariant | null>(null)
   const [kind, setKind] = useState<'new' | 'existing' | null>(null)
   const [newName, setNewName] = useState('')
   const [worldId, setWorldId] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
+  // The style folds to one line once chosen, so the next step is obvious; 'Change' opens it again (the owner's
+  // playtest, 3 Dec, item 7).
+  const [stylesOpen, setStylesOpen] = useState(true)
   const stepTwo = useRef<HTMLElement>(null)
   // The style grid is tall: once a style is picked, bring the question into view.
   // After picking a door (and when 'new' or 'existing' opens its part), scroll the window all the way down so the button
@@ -74,29 +104,37 @@ export function PortalCraftBody({ worlds, activeWorldId, activeWorldName, hosted
 
   return (
     <div className="flex flex-col gap-3" data-portal-craft>
-      <section>
+      <section data-portal-step="style">
         <span className="kit-label">1 · The portal</span>
-        <div className="grid grid-cols-2 gap-2">
-          {PORTAL_GATE_VARIANT_DEFS.map(def => (
-            <KitPickTile
-              key={def.id}
-              picture={thumbFor(def.id)}
-              label={def.label}
-              accent={def.accent}
-              selected={variant === def.id}
-              onClick={() => setVariant(def.id)}
-              title={def.desc}
-            />
-          ))}
-        </div>
+        {variant && !stylesOpen ? (
+          <div className="flex items-center gap-3 rounded-lg border border-white/15 bg-white/5 p-2" data-portal-style-chosen>
+            <img src={thumbFor(variant)} alt="" className="h-14 w-14 rounded-md object-cover" />
+            <span className="min-w-0 flex-1 text-[15px] font-bold">{styleLabel}</span>
+            <KitChip onClick={() => setStylesOpen(true)} data-portal-style-change>Change</KitChip>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2">
+            {PORTAL_GATE_VARIANT_DEFS.map(def => (
+              <KitPickTile
+                key={def.id}
+                picture={thumbFor(def.id)}
+                label={def.label}
+                accent={def.accent}
+                selected={variant === def.id}
+                onClick={() => { setVariant(def.id); setStylesOpen(false) }}
+                title={def.desc}
+              />
+            ))}
+          </div>
+        )}
       </section>
 
       {variant && (
         <section ref={stepTwo}>
           <span className="kit-label">2 · Where does it lead?</span>
           <div className="flex gap-2">
-            <KitChip pressed={kind === 'new'} onClick={() => setKind('new')}>New world</KitChip>
-            <KitChip pressed={kind === 'existing'} onClick={() => setKind('existing')}>Existing world</KitChip>
+            <DestinationCard kind="new" chosen={kind === 'new'} onPick={() => setKind('new')} color="#3ef3e0" />
+            <DestinationCard kind="existing" chosen={kind === 'existing'} onPick={() => setKind('existing')} color="#f5c96a" />
           </div>
           {kind === 'new' && (
             <div className="mt-2">
@@ -134,8 +172,10 @@ export function PortalCraftBody({ worlds, activeWorldId, activeWorldName, hosted
         </span>
       )}
       <div ref={stepEnd} className="flex flex-col">
-        <KitButton variant="primary" disabled={!ready} onClick={place}>
-          {ready ? 'Place the portal' : variant ? 'Choose where it leads' : 'Choose a portal'}
+        {/* 'A big satisfying button' (the owner, 3 Dec): tall, gold, glowing when it can be pressed. */}
+        <KitButton variant="primary" disabled={!ready} onClick={place} data-portal-place
+          className={`!py-4 !text-[18px] font-black tracking-[0.14em] ${ready ? 'shadow-[0_0_26px_rgba(245,201,106,0.55)]' : ''}`}>
+          {ready ? 'PLACE PORTAL' : variant ? 'Choose where it leads' : 'Choose a portal'}
         </KitButton>
       </div>
     </div>

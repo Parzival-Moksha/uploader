@@ -68,7 +68,7 @@ function isMissing(error: unknown): boolean {
 
 function noticeOnPage(text: string): void {
   if (typeof window === 'undefined') return
-  window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message: text, tone: 'warn' } }))
+  window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message: text, tone: 'warn', from: 'Microphone' } }))
 }
 
 export interface OpenMicOptions {

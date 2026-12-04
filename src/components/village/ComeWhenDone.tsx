@@ -14,7 +14,7 @@ import { askComeWhenDone, clearVillageComing, comeWhenDoneWhat, getVillageComeVe
 
 /** Under the composer, next to "urgent". */
 export function ComeWhenDoneToggle({ agentId }: { agentId: string }) {
-  const key = useOasisStore(s => s.agentEngine.agents[agentId]?.sessionId || agentId)
+  const key = useOasisStore(s => s.agentEngine.agents[agentId]?.identity || s.agentEngine.agents[agentId]?.sessionId || agentId)
   useSyncExternalStore(subscribeVillageCome, getVillageComeVersion, () => 0)
   const asked = isComeWhenDoneAsked(key)
   const what = comeWhenDoneWhat(key)

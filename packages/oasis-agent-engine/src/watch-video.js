@@ -1,0 +1,86 @@
+// ░▒▓ A VIDEO TO WATCH — an agent with a finished video walks to the owner and follows him until he has watched it ▓▒░
+// The owner, 2 Dec 08:42: "I don't wanna miss videos, and they usually have an expiry date on them. I just want agents
+// who are done with videos to walk to me and follow me until I watch their video." Anorak 08:44 (the design) and
+// Summoner (the page half): ONE record per video, made by a fixed call (a watcher as a named sender, or the agent's own
+// me.mjs video), never by an agent's free words; the ENGINE decides who follows: at most three at once, soonest expiry
+// first, then the oldest, one per maker (its next video queues behind its first). The page marks it watched (played
+// 30 s, or to its end) or 'later' (20 minutes by default, then it comes again). This file is pure: records in, states out.
+
+export const MAX_FOLLOWERS = 3;
+export const LATER_MS = 20 * 60_000; // 'later' without minutes (the owner 3 Dec: three hours was 'the worst UX')
+export const MAX_RECORDS = 200;
+/** Watched or expired records are kept this long (for the log and the page's 'watched' line), then dropped. */
+export const KEEP_DONE_MS = 7 * 86_400_000;
+export const VIDEO_EXT = ['.mp4', '.webm', '.mov', '.m4v', '.mkv'];
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const localDay = (ms) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+
+/** A title: one line, 80 characters at most, never empty. */
+export function cleanTitle(t) {
+  const s = String(t ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (!s) throw new Error('a video to watch needs a title (one line, 80 characters at most)');
+  return s;
+}
+
+/** 'YYYY-MM-DD' (a real day), or null for none. */
+export function cleanDay(d) {
+  if (d === undefined || d === null || d === '') return null;
+  const s = String(d).trim();
+  if (!DAY.test(s) || localDay(new Date(`${s}T12:00:00`).getTime()) !== s) throw new Error(`until: a day as YYYY-MM-DD (got "${s.slice(0, 20)}")`);
+  return s;
+}
+
+/** Expired: its last useful day is before today. */
+export function expired(rec, now = Date.now()) {
+  return !!rec.expiresOn && rec.expiresOn < localDay(now);
+}
+
+/**
+ * Who does what now: Map id -> 'following' | 'waiting' | 'later' | 'watched' | 'expired'. The followers: open records
+ * (not watched, not expired, no 'later' still running), one per maker (its oldest open one), soonest expiry first
+ * (none last), then the oldest; the first MAX_FOLLOWERS follow, the rest wait at home with their sign lit.
+ */
+export function watchStates(records, now = Date.now()) {
+  const out = new Map();
+  const open = [];
+  for (const r of records) {
+    if (r.watchedAt) out.set(r.id, 'watched');
+    else if (expired(r, now)) out.set(r.id, 'expired');
+    else if (r.laterUntil && r.laterUntil > now) out.set(r.id, 'later');
+    else open.push(r);
+  }
+  // One per maker: its first open video (by when it was made); the others queue behind it.
+  const firstOf = new Map();
+  for (const r of [...open].sort((a, b) => a.madeAt - b.madeAt)) if (!firstOf.has(r.agentKey)) firstOf.set(r.agentKey, r);
+  const heads = [...firstOf.values()].sort((a, b) => {
+    if (a.expiresOn !== b.expiresOn) return !a.expiresOn ? 1 : !b.expiresOn ? -1 : a.expiresOn < b.expiresOn ? -1 : 1;
+    return a.madeAt - b.madeAt;
+  });
+  heads.forEach((r, i) => out.set(r.id, i < MAX_FOLLOWERS ? 'following' : 'waiting'));
+  for (const r of open) if (!out.has(r.id)) out.set(r.id, 'waiting');
+  return out;
+}
+
+/**
+ * What a maker's snapshot carries (Summoner's shape): its record that matters most now, or null.
+ * { id, title, expiresOn, file, state, queued: how many more of its videos wait behind this one }.
+ * Following first, then a waiting or 'later' one (the sign stays lit at home); watched and expired never show.
+ */
+export function watchViewFor(agentKey, records, states, fileUrl = (r) => r.url || null) {
+  const mine = records.filter((r) => r.agentKey === agentKey && ['following', 'waiting', 'later'].includes(states.get(r.id)));
+  if (!mine.length) return null;
+  const rank = { following: 0, waiting: 1, later: 2 };
+  const head = [...mine].sort((a, b) => rank[states.get(a.id)] - rank[states.get(b.id)] || a.madeAt - b.madeAt)[0];
+  return {
+    id: head.id, title: head.title, expiresOn: head.expiresOn || null, file: fileUrl(head), state: states.get(head.id),
+    ...(head.laterUntil && states.get(head.id) === 'later' ? { laterUntil: head.laterUntil } : {}),
+    queued: mine.length - 1,
+  };
+}
+
+/** Drop watched and expired records older than KEEP_DONE_MS, and keep at most MAX_RECORDS (the newest). */
+export function pruneRecords(records, now = Date.now()) {
+  const kept = records.filter((r) => (r.watchedAt ? now - r.watchedAt < KEEP_DONE_MS : expired(r, now) ? now - r.madeAt < KEEP_DONE_MS : true));
+  return kept.length > MAX_RECORDS ? [...kept].sort((a, b) => a.madeAt - b.madeAt).slice(-MAX_RECORDS) : kept;
+}

@@ -268,6 +268,17 @@ export class AnimationController {
 
     // Crossfade
     const newAction = this.mixer.clipAction(clip)
+    // The same clip for the new state (moving backwards, walk, run and sprint all play the backward jog): it keeps
+    // playing; only the state changes. Fading the one action in and out at once left it at weight 0, the body in its
+    // T-pose (the owner's iPhone, 3 Dec: Dash with the stick pulled back and Firebolt in hand; hand spread 1.12).
+    const loopOnceNext = state === 'custom' && options?.loop === false
+    if (newAction === this.currentAction && !loopOnceNext && newAction.isRunning()) {
+      newAction.stopFading()
+      newAction.setEffectiveWeight(1)
+      this.currentState = state
+      this.playingRunClip = state === 'walk' || state === 'run' || state === 'sprint' ? clipId : null
+      return
+    }
     newAction.reset()
     const loopOnce = state === 'custom' && options?.loop === false
     newAction.setLoop(loopOnce ? THREE.LoopOnce : THREE.LoopRepeat, loopOnce ? 1 : Infinity)

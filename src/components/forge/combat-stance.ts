@@ -32,7 +32,10 @@ export function measureAvatarHeight(vrm: VRM): number {
   return Number.isFinite(height) && height > 0.4 && height < 6 ? height : REFERENCE_AVATAR_HEIGHT
 }
 
-export function setPlayerAvatarHeight(height: number): void { avatarHeight = height }
+let avatarMeasured = false
+export function setPlayerAvatarHeight(height: number): void { avatarHeight = height; avatarMeasured = true }
+/** The player's own body has been loaded and measured (three spells waits for it before the cue). */
+export function playerAvatarMeasured(): boolean { return avatarMeasured }
 export function getPlayerAvatarHeight(): number { return avatarHeight }
 /** The player's height over the reference, clamped: camera heights and offsets are multiplied by it. */
 export function playerHeightScale(): number { return Math.max(0.6, Math.min(1.8, avatarHeight / REFERENCE_AVATAR_HEIGHT)) }

@@ -107,7 +107,11 @@ const TOOL_SERVERS = /mcp|native-messaging|chrome-native-host/i;
 // An ACP villager's own runtime, always there while it lives (29 Nov: the Restart dialog named codex1's codex-acp,
 // codex.exe app-server and node_repl as work that would be lost): its install under ~/.oasis/runtimes, the app
 // server, the REPL. Work it starts under them (a render, a script) still counts.
-const RUNTIME_PARTS = /[\\/]\.oasis[\\/]runtimes[\\/]|(^|\s)app-server(\s|$)|node_repl/i;
+// Hermes and Grok too (3 Dec: the owner's 'restart when everyone is idle' waited from 05:58 on 4060 Hermes's own
+// hermes.exe acp and its python, idle since the engine started): only their ACP entry points ('hermes acp', also as the
+// argument of its python; 'grok agent stdio'), not anything under their installs (Merge Goat on cc959b5c: a script
+// Hermes runs with its own python is work, and an idle restart must not cut it).
+const RUNTIME_PARTS = /[\\/]\.oasis[\\/]runtimes[\\/]|(^|\s)app-server(\s|$)|node_repl|\bhermes(\.exe)?"?\s+acp(\s|"|$)|\bgrok(\.exe)?"?\s+agent\s+stdio(\s|"|$)/i;
 const isTool = (p) => TOOL_SERVERS.test(p.cmd) || RUNTIME_PARTS.test(p.cmd) || RUNTIME_PARTS.test(p.path) || /^node_repl(\.exe)?$/i.test(p.name);
 export function workHelpers(list, rootPid) {
   return descendantsOf(list, rootPid).filter((p) => !GIT_HELPER.test(p.path) && !WRAPPERS.test(p.name) && !isTool(p));

@@ -1,6 +1,7 @@
 import type { EngineAgentStatus } from '../../lib/agent-engine-types'
 import { effectiveStatus, hasOpenDecision, runningSubagentCount, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { permissionSign } from '../../lib/village/village-decisions'
+import { watchSign } from '../../lib/village/watch-video'
 
 /** Ring / pill colours: green working, blue finished-waiting, amber needs-decision, red error, gray idle. */
 export const VILLAGE_STATUS_COLOR: Record<EngineAgentStatus, string> = {
@@ -58,6 +59,9 @@ function tagReason(reason: string): string {
   return one.length > 36 ? `${one.slice(0, 35)}…` : one
 }
 
+/** Gold: a video waits for him (its sign says WATCH). */
+export const VILLAGE_WATCH_COLOR = '#facc15'
+
 /** Violet: the agent itself waits or idles, but its helpers (subagents) are still working. */
 export const VILLAGE_HELPERS_COLOR = '#a855f7'
 
@@ -71,9 +75,21 @@ export interface VillageAgentLook {
 }
 
 /** What an agent's sign, desk and menu row show: its own status, unless only its helpers are still at it. */
-export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions' | 'subagents' | 'lastEventAt'> & { statusReason?: string | null; openMissions?: number; resumedAt?: number | null; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }, now?: number): VillageAgentLook {
+/** A foreman's sign while its bodiless build runs (Anorak, 2 Dec 08:33): "building", and the step when there is one. */
+export function buildLabel(build: EngineAgentState['build'] | null | undefined): string | null {
+  if (build?.state !== 'building') return null
+  return build.step ? `building · ${build.step.length > 40 ? `${build.step.slice(0, 39)}…` : build.step}` : 'building'
+}
+
+export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions' | 'subagents' | 'lastEventAt'> & { statusReason?: string | null; openMissions?: number; resumedAt?: number | null; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; build?: EngineAgentState['build']; watch?: EngineAgentState['watch'] }, now?: number): VillageAgentLook {
   const status = effectiveStatus(agent)
   const helpers = runningSubagentCount(agent, now)
+  // Its build runs: the sign says so for the whole build (a card for him still wins, below).
+  const building = buildLabel(agent.build)
+  if (building && !(agent.decisions || []).length) return { status: 'working', color: VILLAGE_STATUS_COLOR.working, label: `${building}${missionsNote(agent)}`, helpers }
+  // A video waiting for him (Anorak, 2 Dec 08:44): 'WATCH: <title> · until <day>', lit at home too while it waits.
+  const watching = watchSign(agent.watch, now ? new Date(now) : new Date())
+  if (watching && !(agent.decisions || []).length) return { status: 'waiting', color: VILLAGE_WATCH_COLOR, label: watching, helpers }
   if (helpers > 0 && (status === 'waiting' || status === 'idle')) {
     return { status: 'helpers', color: VILLAGE_HELPERS_COLOR, label: `helpers working (${helpers})`, helpers }
   }

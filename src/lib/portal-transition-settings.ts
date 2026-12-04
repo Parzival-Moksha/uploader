@@ -71,6 +71,26 @@ export const PORTAL_TRANSITION_STORAGE_KEY = 'oasis-portal-transition-vfx'
 export const PORTAL_TRANSITION_SETTINGS_EVENT = 'oasis:portal-transition-settings'
 export const PORTAL_TRANSITION_START_EVENT = 'oasis:portal-transition:start'
 export const PORTAL_TRANSITION_READY_EVENT = 'oasis:portal-transition:ready'
+/** The overlay begins to reveal the new world (or ends without a reveal): the moment the roll out of the gate starts. */
+export const PORTAL_TRANSITION_REVEAL_EVENT = 'oasis:portal-transition:reveal'
+
+// The last reveal's time, so a wait that starts after it does not miss it.
+let lastRevealAt = -Infinity
+const clockNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+if (typeof window !== 'undefined') window.addEventListener(PORTAL_TRANSITION_REVEAL_EVENT, () => { lastRevealAt = clockNow() })
+export function portalClock(): number { return clockNow() }
+
+/** Waits for the overlay's reveal (PORTAL_TRANSITION_REVEAL_EVENT) since `since` (a portalClock() time: one that came
+ *  already counts), at most timeoutMs; true when it came. */
+export function waitPortalReveal(timeoutMs: number, since = clockNow()): Promise<boolean> {
+  if (typeof window === 'undefined' || lastRevealAt >= since) return Promise.resolve(true)
+  return new Promise(resolve => {
+    const done = (came: boolean) => { window.clearTimeout(timer); window.removeEventListener(PORTAL_TRANSITION_REVEAL_EVENT, onReveal); resolve(came) }
+    const onReveal = () => done(true)
+    const timer = window.setTimeout(() => done(false), timeoutMs)
+    window.addEventListener(PORTAL_TRANSITION_REVEAL_EVENT, onReveal)
+  })
+}
 export const PORTAL_REVEAL_ROLL_EVENT = 'oasis:portal-reveal-roll'
 /** Ends the travel overlay at once, whatever phase it is in (a skipped or failed trip must never leave it up). */
 export const PORTAL_TRANSITION_ABORT_EVENT = 'oasis:portal-transition:abort'

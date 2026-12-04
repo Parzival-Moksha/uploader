@@ -6,6 +6,8 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { craftReasoningFields } from '@/lib/craft-reasoning'
+import { craftShouldStop } from '@/lib/craft-limits'
+import { extractPartialCraftData } from '@/lib/craft-stream'
 import { NextRequest } from 'next/server'
 import { CRAFT_SYSTEM_PROMPT } from '../../../../lib/craft-prompt'
 import { claudeCodeCraftModel, normalizeCraftModelId } from '../../../../lib/craft-models'
@@ -77,8 +79,13 @@ export async function POST(request: NextRequest) {
     const stream = new ReadableStream({
       async start(controller) {
         let sseBuffer = ''
+        // A craft ends (lib/craft-limits.ts): at the piece cap or the time cap the answer closes with what it has and the
+        // model is stopped, so a runaway (the owner's crocodile, 3 Dec: "kept adding to the tail") ends and stops costing.
+        const startedAt = Date.now()
+        let text = ''
+        let countedAt = 0
         try {
-          while (true) {
+          outer: while (true) {
             const { done, value } = await upstreamReader.read()
             if (done) break
 
@@ -95,10 +102,23 @@ export async function POST(request: NextRequest) {
                 const content = parsed.choices?.[0]?.delta?.content
                 if (content) {
                   controller.enqueue(encoder.encode(content))
+                  text += content
                 }
               } catch {
                 // malformed SSE chunk — skip
               }
+            }
+            // Pieces counted every ~2 KB (the parse reads the whole text so far); the clock every chunk.
+            let pieces = 0
+            if (text.length - countedAt > 2048) {
+              countedAt = text.length
+              pieces = extractPartialCraftData(text).objects.length
+            }
+            const stop = craftShouldStop(pieces, Date.now() - startedAt)
+            if (stop) {
+              console.warn(`[Craft:Stream] stopped (${stop}) after ${Math.round((Date.now() - startedAt) / 1000)} s, ${text.length} chars`)
+              await upstreamReader.cancel().catch(() => {})
+              break outer
             }
           }
         } catch (err) {

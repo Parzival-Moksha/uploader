@@ -41,7 +41,8 @@ export interface OasisSettings {
   loadingDebugger: boolean
   // ─═̷─═̷─🪟 WINDOW OPACITY ─═̷─═̷─🪟
   // ─═̷─═̷─🎮 CAMERA MODES ─═̷─═̷─🎮
-  controlMode: 'orbit' | 'noclip' | 'third-person'
+  /** 'third-person-free': third person with the mouse always free, the right button turns (lib/camera-modes.ts). */
+  controlMode: 'orbit' | 'noclip' | 'third-person' | 'third-person-free'
   mouseSensitivity: number
   moveSpeed: number
   // ─═̷─═̷─📐 FIELD OF VIEW ─═̷─═̷─📐

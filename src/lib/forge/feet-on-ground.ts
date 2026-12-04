@@ -22,10 +22,23 @@ export const RATE = 6
 
 /**
  * One frame of the correction. `offset`: the shift applied now; `gap`: ground height minus the lowest sole as the
- * body stands now (with that shift in it; positive: sunk, negative: above). Returns the next shift.
+ * body stands now (with that shift in it; positive: sunk, negative: above). `floorDrop`: how far the floor under the
+ * feet went DOWN since the last frame (the floor's lift above the terrain, last frame minus now; 0 when it did not).
+ * Returns the next shift.
+ *
+ * The owner, 3 Dec: on the ASI Pill's platform his feet rose, and when he stepped off he stayed up, "it goes up, it
+ * doesn't go back", floating everywhere until a crafted floor near his feet (the plaza circle) caught him. Stepping
+ * off put the platform's lift suddenly AIR or more above the new ground, which read as a jump, so it was kept. Now
+ * when the floor under the feet drops, the body comes down with it at once; a jump, where the floor stays, is still
+ * left alone. The same for every agent (WorldObjects).
  */
-export function groundingStep(offset: number, gap: number, dt: number): number {
+export function groundingStep(offset: number, gap: number, dt: number, floorDrop = 0): number {
   if (!Number.isFinite(gap) || !(dt > 0)) return offset
+  if (Number.isFinite(floorDrop) && floorDrop > 0.005) {
+    const lowered = Math.max(-MAX_SHIFT, offset - floorDrop)
+    gap += offset - lowered
+    offset = lowered
+  }
   // In the air on purpose: keep the shift as it is.
   if (gap < -AIR) return offset
   const target = Math.max(-MAX_SHIFT, Math.min(MAX_SHIFT, offset + gap))

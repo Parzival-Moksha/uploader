@@ -122,6 +122,8 @@ export function completeQuest(id: QuestId): boolean {
   if (progress[id]) return false // already done
 
   progress[id] = true
+  // The first quest a visit finishes: one count on the deployed Oasis (lib/demo-hits.ts; a no-op anywhere else).
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:demo-hit', { detail: { e: 'quest', once: true } }))
   localStorage.setItem(STORAGE_KEY, JSON.stringify(progress))
 
   // Award quest step bonus XP

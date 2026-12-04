@@ -26,8 +26,15 @@ function shippedGate(request: NextRequest, token: string, choice: string): Promi
   return gate
 }
 
+// Folders that moved: saved worlds still name the old path. quaternius-fantasy left in May (3a6af551) while its
+// pack lives on as fantasy-props (the same Quaternius models; 57 placements in his worlds, 2 Dec).
+const MOVED_FOLDERS: ReadonlyArray<readonly [string, string]> = [['/models/quaternius-fantasy/', '/models/fantasy-props/']]
+
 async function onlyWhatShips(request: NextRequest, token: string): Promise<NextResponse> {
   const { pathname } = request.nextUrl
+  for (const [from, to] of MOVED_FOLDERS) {
+    if (pathname.startsWith(from)) return NextResponse.rewrite(new URL(to + pathname.slice(from.length) + request.nextUrl.search, request.url))
+  }
   const choice = request.cookies.get('oasis-only-what-ships')?.value === 'on' ? 'on' : request.cookies.get('oasis-only-what-ships')?.value === 'off' ? 'off' : ''
   if (!GATE_POSSIBLE || !isGatedPath(pathname) || choice === 'off') return NextResponse.next()
   const verdict = gateVerdict(pathname, await shippedGate(request, token, choice))

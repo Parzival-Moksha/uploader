@@ -20,8 +20,9 @@ import { isVillageAgentHere, useVillageWorldsVersion, villageAgentWorld, village
 export function AgentWhereBar({ agentId }: { agentId: string }) {
   useVillageWorldsVersion()
   const sessionId = useOasisStore(s => s.agentEngine.agents[agentId]?.sessionId ?? null)
+  const identity = useOasisStore(s => s.agentEngine.agents[agentId]?.identity ?? null)
   const switchWorld = useOasisStore(s => s.switchWorld)
-  const key = villageAgentKey({ id: agentId, sessionId })
+  const key = villageAgentKey({ id: agentId, sessionId, identity })
   const here = currentVillageWorld()
   const world = villageAgentWorld(agentId)
   const calledHere = Boolean(here && getVillageHomesFile().calls[key] === here)
@@ -43,7 +44,7 @@ export function AgentWhereBar({ agentId }: { agentId: string }) {
         })
         if (yes) bring = found
       }
-      showNotice(await liveInThisWorld(agentId, bring), 'info')
+      showNotice(await liveInThisWorld(agentId, bring), 'info', { hint: true })
     } catch (error) {
       fail(error)
     } finally {

@@ -69,6 +69,7 @@ import { DEFAULT_CRAFT_MODEL, normalizeCraftModelId } from '../craft-models'
 import { ensureWorldShortCode, generateWorldShortCode, isWorldShortCodeCollision } from '../world-short-codes'
 import { formatAgentSkyPresetGuide, resolveSkyBackgroundToolPreset } from '../sky-backgrounds'
 import { STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, stationOptions, stationStatus, stationStatusLine, stationValue } from '../studio/studio-ids'
+import { panelTakesAnyValue } from '../studio/station-panel'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // HELPERS
@@ -2178,9 +2179,17 @@ tools.studio_run = async (args) => {
   const { studioDirs } = await import('../studio/studio-server')
   const ty = join(studioDirs().root, 'tyler')
   const verb = validStr(args.verb, '').trim()
+  // Each run stands as a small figure beside the Studio's agent while it goes (Tyler 3 Dec; studio-build-file.ts).
+  const { studioAgentKey, writeStudioBuild } = await import('../studio/studio-build-file')
+  const known = verb === 'setup' || verb === 'job' || verb === 'thumbs'
+  const key = known ? await studioAgentKey() : null
+  const startedAt = new Date().toISOString()
+  let started = verb === 'setup'
+  if (verb === 'setup') writeStudioBuild(key, 'setup', null, 'running', { startedAt })
   const r = verb === 'setup' ? await runStudioSetup(ty, process.cwd())
-    : verb === 'job' || verb === 'thumbs' ? await runStudio(ty, verb, args.job)
+    : verb === 'job' || verb === 'thumbs' ? await runStudio(ty, verb, args.job, undefined, { onStart: (pid) => { started = true; writeStudioBuild(key, verb, args.job, 'running', { pid, startedAt }) } })
     : { ok: false, message: 'verb: setup, job or thumbs' }
+  if (known && started) writeStudioBuild(key, verb as 'setup' | 'job' | 'thumbs', args.job, r.ok ? 'done' : 'failed', { startedAt })
   return { ok: r.ok, message: 'output' in r && r.output ? `${r.message}\n${r.output}` : r.message, data: { exit: 'exit' in r ? r.exit ?? null : null } }
 }
 
@@ -2193,7 +2202,8 @@ tools.set_studio_station = async (args) => {
   // auto, off, on, or on:<one of its details> (the shapes the Make Video message takes, stationValue).
   const value = validStr(args.value, '').trim().toLowerCase()
   if (stationValue(station, value) !== value) {
-    return { ok: false, message: `"${value}" is not a ${station.label} value. Its values: ${stationOptions(station).map(option => option.value).join(', ')}.` }
+    const forms = station.pattern ? ', on:count:N (N from 1) or on:range:A-B' : ''
+    return { ok: false, message: `"${value}" is not a ${station.label} value. Its values: ${stationOptions(station).map(option => option.value).join(', ')}${forms}.` }
   }
   if (stationStatus(station.key) !== 'works') {
     return { ok: false, message: `${station.label} has nothing to set: ${stationStatusLine(station.key)}` }
@@ -2204,7 +2214,9 @@ tools.set_studio_station = async (args) => {
   if (!object || object.type !== 'select') {
     return { ok: false, message: `This world has no ${station.label} station (${station.id}): load the Studio world first.` }
   }
-  if (!(object.options || []).some(option => option.value === value)) {
+  // A panel station (Shorts, Captions, Sound effects: show worlds, step 2) takes any value of its own set, as his panel
+  // does (a count with no ceiling is in no stored list); a drum only what its stored options list.
+  if (!panelTakesAnyValue(station.key) && !(object.options || []).some(option => option.value === value)) {
     return { ok: false, message: `This world's ${station.label} station has no "${value}". Its values: ${(object.options || []).map(option => option.value).join(', ')}.` }
   }
   const was = object.value ?? null

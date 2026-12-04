@@ -20,7 +20,8 @@ always-allowed commands, or switch an agent to bypass. That is the trust the Oas
 
 **Settings › Agents › Strict permissions** (off by default). Switched on:
 
-- "Always allow" (on a card or as a command list) and switching an agent to accept edits or bypass take effect only
+- "Always allow" (on a card or as a command list), switching an agent to a wider mode (accept edits, auto or bypass)
+  and switching Claude in Chrome on take effect only
   after your yes where no agent can reach: a message on your Telegram naming the agent and the exact commands, with a
   code to reply (`YES <code>`, ten minutes, once), or, without Telegram, a Yes/No window the Oasis opens itself
   (Windows and macOS; Linux with `zenity` or `kdialog`, else the change is refused). "Always allow" on a card still
@@ -34,3 +35,12 @@ always-allowed commands, or switch an agent to bypass. That is the trust the Oas
 What Strict can't do: an agent already in bypass can do what you can, including clicking a window on your screen or
 switching Strict off by editing the Oasis's settings file directly, without your yes. Nothing running as your user can
 be fully walled off from another program running as your user.
+
+## Locked agents
+
+A few agents carry the word **locked** in their settings (the builders who run your video pipelines, for example).
+Their mode, their Chrome switch and their allowed commands change only from your own Oasis page; an agent or script
+asking for it is refused with a plain line, and the refusal is written in the engine's log. What a lock is, honestly:
+it keeps the agents and scripts of the village from changing a locked agent by mistake or because something told them
+to; it does not stop hostile software running as you on this computer. **Unlock** in its settings takes the word away.
+Every change of an agent's mode or Chrome switch is written in the engine's log, with who asked.

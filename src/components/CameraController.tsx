@@ -557,7 +557,11 @@ export function CameraController() {
     }
     canvas.addEventListener('click', onClick)
     // When Escape had to stop a drag or a late lock, say so (lib/pointer-release.ts).
-    setPointerReleaseNotifier(text => showNotice(text, 'info'))
+    // 'Mouse released (blur, …)' meant nothing to a stranger (Anorak, 2 Dec): one plain hint, never in the log.
+    // In the free-mouse view (everyone's default since 3 Dec) a click does not look around: the right button held does.
+    setPointerReleaseNotifier(() => showNotice(useInputManager.getState().freeMouse
+      ? 'The mouse is free. Hold the right button and move the mouse to look around.'
+      : 'The mouse is free again. Click the world to look around.', 'info', { hint: true }))
     setDragLookNotifier((text, tone) => showNotice(text, tone || 'info'))
     return () => {
       canvas.removeEventListener('click', onClick)
