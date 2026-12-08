@@ -31,6 +31,8 @@ export interface KindState {
   defaultMode: string
   /** Hermes: which of its homes can start (engine `runtimes`, from 'hermes status'); [] until it has read them. */
   profiles: EngineHermesProfileState[]
+  /** The one line to paste, shown with a Copy button (never run by itself; Anorak 4 Dec). */
+  copy?: string
 }
 
 const LINES: Record<SummonRuntime, string> = {
@@ -55,6 +57,15 @@ function modelOptions(models: EngineRuntimeState['models']): Array<{ value: stri
   return list.map(model => ({ value: model.id, displayName: model.name }))
 }
 
+/**
+ * Windows PowerShell refuses npm.ps1 by its execution policy (the owner's first install, 4 Dec: 'npm install -g' x3,
+ * PSSecurityException); npm.cmd is no script to the policy (Tyler, d22a0229). On a Windows browser an npm line shown to
+ * paste says npm.cmd; elsewhere it stays npm. Pure: the platform test is passed in for tests.
+ */
+export function npmForShell(text: string, windows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)): string {
+  return windows ? text.replace(/(^|`|\s)npm install /g, '$1npm.cmd install ') : text
+}
+
 const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES[kind], missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] })
 
 /**
@@ -66,7 +77,16 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
   const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok') }
   if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok)) {
     const c = engine.claude
-    if (c) out.claude = c.found ? { ...out.claude, ready: true } : { ...out.claude, ready: false, line: 'Not installed', missing: c.install || 'Install Claude Code, then run `claude` once to sign in.' }
+    // The owner's first install (4 Dec): the Claude app only, and the circle's npm line failed for him. A newer engine
+    // says it in its own sentence (installText) with the native installer line to copy, and says a missing sign-in
+    // before he presses (signIn); an older engine's words stay as they were.
+    if (c) {
+      out.claude = !c.found
+        ? (c.installText
+          ? { ...out.claude, ready: false, line: 'Not installed', missing: c.installText, copy: c.install || undefined }
+          : { ...out.claude, ready: false, line: 'Not installed', missing: c.install || 'Install Claude Code, then run `claude` once to sign in.' })
+        : c.signIn ? { ...out.claude, ready: false, line: 'Sign in first', missing: c.signIn } : { ...out.claude, ready: true }
+    }
     const x = engine.codex
     if (x) {
       if (x.loggedIn) {
@@ -80,7 +100,7 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
           defaultMode: x.modes?.find(mode => mode.default)?.id || '',
         }
       }
-      else out.codex = { ...out.codex, ready: false, line: x.found ? 'Sign in first' : 'Not installed', missing: (x.found ? x.login : x.install) || x.install || 'Install Codex (`npm install -g @openai/codex`), then run `codex login` once.' }
+      else out.codex = { ...out.codex, ready: false, line: x.found ? 'Sign in first' : 'Not installed', missing: npmForShell((x.found ? x.login : x.install) || x.install || 'Install Codex (`npm install -g @openai/codex`), then run `codex login` once.') }
     }
     // Grok Build (xAI's CLI, ACP 'grok agent stdio'): live once found and signed in; an engine that does not say whether it
     // is signed in yet: live, with the sign-in line as a hint (the summon would answer with Grok's own sign-in error).

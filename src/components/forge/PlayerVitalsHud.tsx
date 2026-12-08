@@ -426,7 +426,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
           50% { opacity: 1; }
         }
       `}</style>
-      <div className="flex flex-col gap-0.5 rounded-md bg-black/45 px-1.5 py-0.5 backdrop-blur-sm">
+      <div className="flex flex-col gap-1 rounded-md bg-black/45 px-2.5 py-1.5 backdrop-blur-sm max-[700px]:gap-0.5 max-[700px]:px-1.5 max-[700px]:py-0.5 [@media(pointer:coarse)]:gap-0.5 [@media(pointer:coarse)]:px-1.5 [@media(pointer:coarse)]:py-0.5">
         <SlimBar tone="hp" value={vitals.hp} max={vitals.maxHp} />
         <SlimBar
           tone="mana"
@@ -451,7 +451,9 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
  */
 const VITALS_PLACEMENT = [
   'pointer-events-none fixed z-[calc(var(--z-hud)_+_5)] select-none left-1/2 -translate-x-1/2',
-  'bottom-5 w-[220px]',
+  // Desktop: bigger in combat (the owner, 5 Dec: 'make HP and mana bar in the middle when you're in combat mode somewhat
+  // bigger'); phones keep their small strip (it must stay clear of the rail and the thumb controls).
+  'bottom-5 w-[320px]',
   'max-[700px]:bottom-auto max-[700px]:top-2 max-[700px]:w-[120px]',
   '[@media(pointer:coarse)]:bottom-auto [@media(pointer:coarse)]:top-2 [@media(pointer:coarse)]:w-[120px]',
 ].join(' ')
@@ -475,14 +477,14 @@ function SlimBar({
   const fill = tone === 'hp' ? 'bg-gradient-to-r from-rose-700 to-red-400' : 'bg-gradient-to-r from-sky-700 to-cyan-300'
   return (
     <div className="min-w-0" data-vitals-bar={tone}>
-      <div className="flex items-baseline justify-between gap-1 text-[9px] font-black leading-none text-white/80">
+      <div className="flex items-baseline justify-between gap-1 text-[12px] font-black leading-none text-white/80 max-[700px]:text-[9px] [@media(pointer:coarse)]:text-[9px]">
         <span className="truncate">
           {tone === 'hp' ? 'HP' : 'Mana'}
           {note ? <span data-mana-rate="" className="ml-1 font-mono font-bold text-cyan-200/80">{note}</span> : null}
         </span>
         <span className="font-mono text-white/90">{Math.round(value)}/{Math.round(max)}</span>
       </div>
-      <div className="relative mt-0.5 h-1.5 overflow-hidden rounded-full bg-white/15">
+      <div className="relative mt-1 h-3 overflow-hidden rounded-full bg-white/15 max-[700px]:mt-0.5 max-[700px]:h-1.5 [@media(pointer:coarse)]:mt-0.5 [@media(pointer:coarse)]:h-1.5">
         <div className={`absolute inset-y-0 left-0 rounded-full ${fill} transition-[width] duration-150`} style={{ width: `${percent}%` }} />
         {refill && refill.pointPercent > 0 && percent < 100 ? (
           // The next point filling: the bar's edge moves, linear over its interval (started part way).

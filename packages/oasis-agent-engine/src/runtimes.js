@@ -10,6 +10,7 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { claudeInstallLine, claudeKnownDirs, claudeLoggedInNow, claudeNotInstalledSentence, isDesktopAppClaude, SIGN_IN_SENTENCE } from './signin.js';
 
 const WIN = process.platform === 'win32';
 const HOME = os.homedir();
@@ -20,11 +21,11 @@ export const CODEX_ACP_MAIN = path.join(CODEX_ACP_DIR, 'node_modules', '@agentcl
 /** The models an ACP agent offered at its last start, by runtime (hermes.js fills it): the circle's model list. */
 export const seenModels = new Map();
 
-/** A command on PATH (Windows: .exe, .cmd), or null. */
-function onPath(name) {
+/** A command on PATH (Windows: .exe, .cmd), or null. skip(p): a match not to take (look on). */
+export function onPath(name, skip = null, env = process.env, extraDirs = []) {
   const exts = WIN ? ['.exe', '.cmd', '.bat', ''] : [''];
-  for (const d of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
-    for (const e of exts) { const p = path.join(d, name + e); try { if (fs.statSync(p).isFile()) return p; } catch { /* next */ } }
+  for (const d of [...(env.PATH || '').split(path.delimiter).filter(Boolean), ...extraDirs]) {
+    for (const e of exts) { const p = path.join(d, name + e); try { if (fs.statSync(p).isFile() && !(skip && skip(p))) return p; } catch { /* next */ } }
   }
   return null;
 }
@@ -56,15 +57,18 @@ const firstVersion = (s) => (s && /(\d+\.\d+\.\d+)/.exec(s)?.[1]) || null;
 const exists = (p) => { try { return fs.existsSync(p); } catch { return false; } };
 
 async function claude() {
-  const bin = process.env.OASIS_CLAUDE_BIN || onPath('claude');
+  // The Claude desktop app's own claude.exe is not Claude Code (signin.js isDesktopAppClaude; the owner's install, 4 Dec).
+  const bin = process.env.OASIS_CLAUDE_BIN || onPath('claude', isDesktopAppClaude, process.env, claudeKnownDirs());
   const out = bin ? await run(bin, ['--version']) : null;
-  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(HOME, '.claude');
-  // On a Mac the login sits in the keychain: not readable from here without a prompt, so "can't tell".
-  const loggedIn = process.env.ANTHROPIC_API_KEY || process.env.CLAUDE_CODE_OAUTH_TOKEN ? true
-    : exists(path.join(dir, '.credentials.json')) ? true : process.platform === 'darwin' ? null : false;
+  const loggedIn = claudeLoggedInNow();
   // There but silent (hung, or a stand-in that prints no version): found, version unknown.
   const found = Boolean(bin) && (out != null || exists(bin));
-  return { found, version: firstVersion(out), loggedIn: found ? loggedIn : false, install: 'npm install -g @anthropic-ai/claude-code', login: 'claude (then /login)' };
+  return {
+    found, version: firstVersion(out), loggedIn: found ? loggedIn : false,
+    // The one line to paste (the page shows it with a Copy button) and the sentence around it (signin.js).
+    install: claudeInstallLine(), installText: claudeNotInstalledSentence(), login: 'claude', signInText: SIGN_IN_SENTENCE,
+    ...(!bin && onPath('claude') ? { desktopAppOnly: true } : {}),
+  };
 }
 
 function adapterVersion() {

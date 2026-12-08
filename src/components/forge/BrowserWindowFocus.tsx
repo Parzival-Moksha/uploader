@@ -20,7 +20,7 @@ import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager } from '../../lib/input-manager'
 import { dispatch } from '../../lib/event-bus'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
-import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { getPlayerAvatarPose, requestPlayerTurnToSee } from '../../lib/player-avatar-runtime'
 import { resolveAgentWindowRenderScale } from '../../lib/agent-avatar-utils'
 import { canFocusAgentWindowForViewer, type AgentWindow } from '../../lib/agent-window-types'
 import { getViewerUserIdClient } from '../../lib/viewer-identity-client'
@@ -29,7 +29,7 @@ import {
   aimedWindow, aimedWindowHit, browserWindowForE, enterLeavesFocus, facedWindow, focusedWindowKey, pageKeyLeaves, nearWindow, scrollFor, setBrowserWindowUnderE, wheelPixels, windowBeatsAgent,
   type BrowserWindowShape, type Vec3,
 } from '../../lib/browser-window-focus'
-import { addVillageProximityRival } from '../village/village-actions'
+import { addVillageProximityRival, isInVillagePlaza } from '../village/village-actions'
 import { getAudioElement } from './WorldObjects'
 import { VIDEO_BUTTON_EVENT, VIDEO_STEP_S, arrowsStepVideo, isWalkingKey, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys, type PlayState, type VideoSpot } from '../../lib/video-keys'
 import { pickKeysTarget, type Thing } from '../../lib/one-mode/keys-target'
@@ -41,7 +41,8 @@ import { insideButtonReach } from '../../lib/studio/drum'
 import { pickStation, setStationInFocus, stationInFocus, stationSpot, type StationSpot } from '../../lib/studio/station-focus'
 import { PANEL_LOCAL, panelKindFor } from '../../lib/studio/station-panel'
 import { SHOW_SWITCH_ID } from '../../lib/studio/shows'
-import { playerPress, quickChangePanel, toggleStationPanel } from './station-panel-control'
+import { openStationPanel, playerPress, quickChangePanel, stationPanelOpen, toggleStationPanel } from './station-panel-control'
+import { STATION_TURN_MS } from '../../lib/studio/station-turn'
 import { setStudioSkillNeeds, type SkillNeeds } from '../../lib/studio/studio-locks'
 
 function frameFor(id: string): HTMLIFrameElement | null {
@@ -252,6 +253,16 @@ function stationSpotsNow(): StationSpot[] {
   return spots
 }
 
+/** Where a station's panel stands (its face's spot, at the panel's height; the show switch at its own). */
+function stationPanelPoint(id: string): [number, number, number] {
+  const s = useOasisStore.getState()
+  const o = s.spatialWebObjects.find(x => x.id === id)
+  const spot = stationSpotsNow().find(x => x.id === id)
+  const position = (s.transforms[id]?.position ?? o?.position ?? [0, 0, 0]) as Vec3
+  const panel = o && stationById(id) && panelKindFor(stationById(id)?.key) !== null
+  return [spot?.x ?? position[0], panel ? PANEL_LOCAL.y : position[1], spot?.z ?? position[2]]
+}
+
 /** The Studio station that is his (near, in front, facing: station-focus), or the Studio button within its reach, or null. */
 function studioStationHere(actor: Vec3 | null): string | null {
   if (!actor) return null
@@ -357,7 +368,13 @@ function onKeyDown(event: KeyboardEvent): void {
         // A panel (Shorts, Captions, Sound effects) or the show switch: E frees the mouse for it, F is the quick change.
         const panel = stationId === SHOW_SWITCH_ID || panelKindFor(stationById(stationId)?.key) !== null
         if (stationAction === 'info') { if (skill) window.dispatchEvent(new CustomEvent('oasis:open-skill-sheet', { detail: { skillId: skill } })) }
-        else if (panel && matchesControl(event.code, 'use')) toggleStationPanel(stationId)
+        else if (panel && matchesControl(event.code, 'use')) {
+          // Its panel off his screen (facing away in its ring): he and the view turn to it first, then it opens
+          // (station-turn.ts; the camera holds still once a panel has the mouse, so the turn comes before).
+          const turnMs = stationPanelOpen() !== stationId && requestPlayerTurnToSee(stationPanelPoint(stationId), STATION_TURN_MS) ? STATION_TURN_MS : 0
+          if (turnMs) window.setTimeout(() => { if (stationPanelOpen() !== stationId) openStationPanel(stationId) }, turnMs)
+          else toggleStationPanel(stationId)
+        }
         else if (panel && stationId === SHOW_SWITCH_ID) { void useOasisStore.getState().interactSpatialWebObject(stationId, 'press'); playerPress() }
         else if (panel) quickChangePanel(stationId)
         else { void useOasisStore.getState().interactSpatialWebObject(stationId, 'press'); playerPress() }
@@ -463,7 +480,10 @@ export function BrowserWindowFocus() {
       const s = useOasisStore.getState()
       if (!s.spatialWebObjects.some(o => o.type === 'select' && (stationById(o.id) || o.id === SHOW_SWITCH_ID))) { setStationInFocus(null); return }
       const camera = getCameraSnapshot()
-      setStationInFocus(pickStation(actorNow(), camera ? camera.forward : null, stationSpotsNow(), stationInFocus()))
+      // In the summoning circle no station is his: E summons, as the circle says (the owner's install film, 4 Dec 08:50:
+      // standing in it, E opened a station's quest, 'it doesn't do what it says on E'; a fresh Studio's circle overlaps
+      // Video effects' and Hook's reach). No plate lights there, so no second E prompt.
+      setStationInFocus(isInVillagePlaza() ? null : pickStation(actorNow(), camera ? camera.forward : null, stationSpotsNow(), stationInFocus()))
     }
     tick()
     const timer = setInterval(tick, 100)

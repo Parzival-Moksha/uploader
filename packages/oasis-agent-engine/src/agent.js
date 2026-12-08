@@ -20,7 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnClaude, onLines } from './claude.js';
 import { Normalizer, STATUS, clipDeep, summarizeTool } from './normalize.js';
-import { memoryAllowRules, memoryDirFor, projectKey, rememberAllowRules } from './memory.js';
+import { meAllowRules, memoryAllowRules, memoryDirFor, projectKey } from './memory.js';
 /** me.mjs, as the who-you-are note names it (index.js ME_SCRIPT): forward slashes. */
 const ME_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'me.mjs').split(path.sep).join('/');
 import { modelFitsHarness } from './models.js';
@@ -32,12 +32,13 @@ import { readHistoryTail } from './history.js';
 import { droppedAfterInterrupt, expiredAtResult, interruptApplies, matchReplay } from './pending.js';
 import { engineSettingsArgs, worldToolsArgs } from './worldtools.js';
 import { chromeArgs } from './chrome.js';
-import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, VOICE_VILLAGE_NOTE, isVoiceKey, voicePickNote } from './voice.js';
+import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, villageNoteFor, voicePickNote } from './voice.js';
 import { outcomeForRoster, restoreOutcome, statusForOutcome } from './outcome.js';
 import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
 import { CLI, limitFrom } from './accounts.js';
 import { networkFailureFrom } from './network.js';
+import { authFailureFrom, SIGN_IN_SENTENCE } from './signin.js';
 
 /** Said when a turn was refused for usage and the agent goes on on another account (accounts.js). */
 /** 'auto', or a whole number of tokens 100000..1000000 (the CLI refuses less than 100k), else null. */
@@ -144,6 +145,7 @@ export class Agent {
     this.limitHit = null;
     /** The turn running now died on the network (network.js); the engine decides at its end. */
     this.netHit = null;
+    this.authHit = null;
     /** Waiting for the internet: { since, resume } (resume: a turn died on it and is carried on when it is back). */
     this.offline = null;
     /** Every account is out: messages wait in the journal until one comes back ({ until, resume }). */
@@ -287,6 +289,7 @@ export class Agent {
   // ------------------------------------------------------------------ process
   /** configDir: the chosen account's own Claude folder (a full login, accounts.js), or null for the default one. */
   buildArgs(configDir = null) {
+    this.configDirInUse = configDir;
     const args = [
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--replay-user-messages', '--forward-subagent-text',
@@ -295,8 +298,12 @@ export class Agent {
     if (this.model) args.push('--model', this.model);
     // An agent kept to its allowed list runs in default mode, whatever it was given or inherits (Merge Goat on
     // 52004e04: in acceptEdits it could edit its own allowed script before any call reached the engine), and without
-    // the person's own user settings, whose allow rules would pass unjudged: only this folder's project and local ones.
-    if (this.allowedOnly) args.push('--permission-mode', 'default', '--setting-sources', 'project,local');
+    // the person's own user settings, whose allow rules would pass unjudged. And without the folder's project and local
+    // settings too (Merge Goat's MEDIUM, Anorak 5 Dec 16:05): in a trusted folder their allow rules also pass unjudged
+    // (C:/cb_video/claude's local settings allow bare Bash: checked live 5 Dec, claude -p in the default mode, an
+    // off-list 'node -e' ran with 'project,local' and was refused with no sources). So its own list is the WHOLE limit.
+    // The engine's own --settings (the plugin off) is a flag, not a source: it still applies.
+    if (this.allowedOnly) args.push('--permission-mode', 'default', '--setting-sources', '');
     else if (this.permissionMode) args.push('--permission-mode', this.permissionMode);
     // One --settings for the session: with no mode of its own, on an account with a Claude folder of its own, the
     // owner's main permission settings (accounts.js inheritedPermissions: his written default mode and rules, never
@@ -318,9 +325,12 @@ export class Agent {
     // .claude-yahoo stopped on a card for 8 hours because only the main spelling was allowed).
     if (this.cwd) {
       withAllowedTools(args, memoryAllowRules(memoryDirFor(this.cwd)));
-      if (configDir) withAllowedTools(args, memoryAllowRules(path.join(configDir, 'projects', projectKey(this.cwd), 'memory')));
+      // With no account folder of its own, the CLI's is the one the engine was started with (CLAUDE_CONFIG_DIR, as a
+      // copy started from such a shell: the start smoke of 6 Dec read MEMORY.md under .claude-yahoo and was asked).
+      const cliDir = configDir || process.env.CLAUDE_CONFIG_DIR || null;
+      if (cliDir) withAllowedTools(args, memoryAllowRules(path.join(cliDir, 'projects', projectKey(this.cwd), 'memory')));
       // The rules above don't pass in default mode (a .claude* folder is 'sensitive' to the CLI); this one does.
-      withAllowedTools(args, rememberAllowRules(ME_SCRIPT_PATH));
+      withAllowedTools(args, meAllowRules(ME_SCRIPT_PATH));
     }
     if (this.chrome) args.push(...chromeArgs());
     if (this.sessionId) {
@@ -337,6 +347,11 @@ export class Agent {
       this.sessionId = randomUUID();
       args.push('--session-id', this.sessionId);
     }
+    // And everything else its start note tells it to do: its own card (named by its session, so after the id above),
+    // the Oasis-today page, the questions folder, say.mjs, SendUserFile (start-rules.js; the 0.7.8 gate, 6 Dec: a fresh
+    // agent's first act, reading its own card, waited on a card).
+    // Not for an agent kept to its allowed list: its list is the owner's, nothing is added to it (Merge Goat's LOW).
+    if (this.cwd && !this.allowedOnly) { try { withAllowedTools(args, this.hub.startRules?.(this) || []); } catch { /* no rules: it asks, as before */ } }
     return args;
   }
 
@@ -513,6 +528,9 @@ export class Agent {
     // The network (network.js): a turn that dies on a dead line is told to the engine at its end, which checks the line.
     const net = networkFailureFrom(msg);
     if (net && this.turnRunning) this.netHit = net;
+    // Not signed in (signin.js): the turn's end says so in one plain sentence, not the CLI's '/login'.
+    const auth = authFailureFrom(msg);
+    if (auth) this.authHit = auth;
     this.norm.handleStream(msg);
     if (msg.type === 'result') this.afterResult();
   }
@@ -526,6 +544,35 @@ export class Agent {
     else c.resolve({ ok: false, error: r.error || 'error' });
   }
 
+  /**
+   * What the engine judges a kept agent's call by: its own list, plus READING its own memory folder (both spellings, as
+   * buildArgs allows them), because its card tells it to read MEMORY.md at its start (Anorak 8 Dec, Hustler's ninth
+   * release test: the summoned Tyler was told to read its index and its list forbade it; the card and the list must
+   * agree). Reading only: writing there stays off its list. A folder that does not exist holds nothing (insideReal).
+   */
+  judgedRules() {
+    if (!this.allowedOnly || !this.cwd) return this.allowRules;
+    const dirs = [memoryDirFor(this.cwd)];
+    const cliDir = this.configDirInUse || process.env.CLAUDE_CONFIG_DIR || null;
+    if (cliDir) dirs.push(path.join(cliDir, 'projects', projectKey(this.cwd), 'memory'));
+    const r = this.allowRules || { commands: [], read: [], write: [], readUnder: [], writeUnder: [], tools: [] };
+    return { ...r, readUnder: [...(r.readUnder || []), ...dirs] };
+  }
+
+  /**
+   * Whether it may run this command line: always for an agent not kept to a list; a kept one only where its list allows
+   * it (Anorak 8 Dec, the sweep: every text the engine puts into a kept agent's turn names only what its list allows).
+   */
+  mayRun(command) {
+    if (!this.allowedOnly) return true;
+    return allowedByRules(this.judgedRules(), 'Bash', { command }, this.cwd);
+  }
+
+  /** Whether its list lets it run voice.mjs list and set (always, for an agent not kept to a list). */
+  mayPickVoice() {
+    return ['list', 'set george'].every((verb) => this.mayRun(`node "${VOICE_SCRIPT}" ${verb}`));
+  }
+
   onControlRequest(msg) {
     const req = msg.request || {};
     if (req.subtype === 'can_use_tool') {
@@ -535,7 +582,7 @@ export class Agent {
         // Inside its rules: allowed at once, no card (the person's summon was the yes).
         // Inside its rules, or an ask-class tool the person already said yes to in this turn: allowed at once.
         const asks = askByRules(this.allowRules, req.tool_name);
-        if (allowedByRules(this.allowRules, req.tool_name, req.input, this.cwd) || (asks && this.askCovers(req.input))) {
+        if (allowedByRules(this.judgedRules(), req.tool_name, req.input, this.cwd) || (asks && this.askCovers(req.input))) {
           try { this.write({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'allow', updatedInput: req.input || {} } } }); } catch { /* the process is gone */ }
           return;
         }
@@ -656,6 +703,16 @@ export class Agent {
     for (const key of expiredAtResult(this.pendingUser, this.turnIndex || 0)) this.dropPending(key, 'expired');
     this.interruptTurn = null;
     this.hostDenied.clear();
+    // Not signed in: its status and one line in its thread say what to do (a newcomer has no terminal open, and the
+    // CLI's own words name a command of a program he never ran). Nothing is retried: the next message tries again.
+    if (this.authHit) {
+      this.hub.log(`[${this.name}] not signed in (${this.authHit.text || 'authentication_failed'})`);
+      this.lastOutcome = { outcome: 'error', reason: SIGN_IN_SENTENCE, at: Date.now() };
+      this.emit('notice', { subtype: 'signin', text: SIGN_IN_SENTENCE });
+      this.authHit = null;
+      this.netHit = null; // an auth failure is not the network
+      this.persist();
+    }
     // Zero-cost context meter after each turn.
     this.refreshContext();
     this.recomputeStatus();
@@ -1122,7 +1179,9 @@ export class Agent {
     // older journal). Never a name anything supplied (Anorak 3 Dec 11:52).
     const from = resume ? { kind: 'resume' } : scheduled ? { kind: 'schedule', name: scheduled.label || 'scheduled' } : given || (stampedFrom ? fromWords(stampedFrom.words) : { kind: 'owner', via: 'page' });
     const forOwner = from.kind === 'owner';
-    const voiceNote = command || resume ? null : !forOwner ? (this.speak ? VOICE_VILLAGE_NOTE : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
+    // Say.mjs only for an agent that may run it: not one kept to its list without it, not a build agent (Tyler, 6 Dec).
+    const canSay = !this.building && !this.buildFor && (!this.allowedOnly || (this.allowedTools || []).some((r) => String(r).includes('say.mjs')));
+    const voiceNote = command || resume ? null : !forOwner ? (this.speak ? villageNoteFor(from, canSay) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
     if (!command && !resume && forOwner) this.speakWentOff = false;
     if (voiceNote) content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: voiceNote }];
     // Who it is (character.js): with the first message after a start, after a compaction, and when its card changed.
@@ -1145,8 +1204,10 @@ export class Agent {
       content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: this.processNote }];
       this.processNote = null;
     }
-    // Once: a voiced agent that has no voice of its own yet learns how to pick one.
-    if (voiceNote === VOICE_NOTE && !this.voiceChoice && !this.voiceOffered) {
+    // Once: a voiced agent that has no voice of its own yet learns how to pick one. Not a kept agent whose list refuses
+    // voice.mjs (Hustler on d183c573, the ninth's test: the summoned Tyler, who has no shell, was told to run it; the
+    // same kind as say.mjs and MEMORY.md): it speaks with the voice it was dealt, and the owner can still change it.
+    if (voiceNote === VOICE_NOTE && !this.voiceChoice && !this.voiceOffered && this.mayPickVoice()) {
       this.voiceOffered = true;
       this.persist();
       content.push({ type: 'text', text: voicePickNote(VOICE_SCRIPT) });

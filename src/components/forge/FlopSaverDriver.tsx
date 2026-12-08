@@ -13,7 +13,7 @@ import { useFlopCaps } from '../../lib/use-flop-caps'
 import { FlopWatcher, PHONE_FLOOR_LEVEL, getFlopLevel, levelForMode, setFlopLevel } from '../../lib/flop-saver'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 import { useOasisVR } from '../../lib/vr-state'
-import { VR_FLOP_FLOOR } from '../../lib/vr-perf'
+import { VR_FLOP_CEILING, VR_FLOP_FLOOR } from '../../lib/vr-perf'
 import { FLOP_HIGH_FPS } from '../../lib/flop-saver'
 import { currentFrameCapFps } from './FrameCap'
 
@@ -32,7 +32,7 @@ export function FlopSaverDriver() {
   const floor = vrActive ? Math.max(phoneFloor, VR_FLOP_FLOOR) : phoneFloor
   const levelFor = (watcherLevel: number) => {
     const level = levelForMode(mode, watcherLevel, floor)
-    return vrActive ? Math.max(level, VR_FLOP_FLOOR) : level
+    return vrActive ? Math.min(VR_FLOP_CEILING, Math.max(level, VR_FLOP_FLOOR)) : level
   }
 
   useEffect(() => {

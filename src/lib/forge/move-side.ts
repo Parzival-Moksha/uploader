@@ -37,3 +37,24 @@ export function moveSideFor(moveYaw: number, facingYaw: number): MoveSide | null
   if (d < 157.5) return left ? 'backLeft' : 'backRight'
   return 'back'
 }
+
+/**
+ * Camera forward and the world move for axes at a camera azimuth (PlayerAvatar's basis: yaw atan2(x, z),
+ * forward (-sin, -cos), right perpendicular). moveX is to the camera's right, moveZ along its forward.
+ */
+export function stickWorldMove(moveX: number, moveZ: number, cameraAzimuth: number): { x: number; z: number; fx: number; fz: number } {
+  const fx = -Math.sin(cameraAzimuth)
+  const fz = -Math.cos(cameraAzimuth)
+  return { fx, fz, x: fx * moveZ - fz * moveX, z: fz * moveZ + fx * moveX }
+}
+
+/**
+ * Which directional clip a stick asks for. The owner's iPhone: pulling the stick back played "run left".
+ * A pull back (moveZ negative), even with a small sideways bias, is the backward jog, never the left or
+ * right strafe. Null: no move, or forward (the normal gait).
+ */
+export function clipSideForStick(moveX: number, moveZ: number, cameraAzimuth: number): MoveSide | null {
+  const m = stickWorldMove(moveX, moveZ, cameraAzimuth)
+  if (m.x * m.x + m.z * m.z <= 1e-8) return null
+  return moveSideFor(Math.atan2(m.x, m.z), Math.atan2(m.fx, m.fz))
+}

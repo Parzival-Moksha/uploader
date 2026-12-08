@@ -13,6 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useMindcraftLook } from './mindcraft-look'
 import { ManualTimeForm } from './ManualTimeForm'
 import { CarbonMissions } from './CarbonMissions'
+import { HisWordsMissions } from './HisWordsMissions'
 import { HoursChart, type HourBar, type RebuiltDays } from './MindcraftChart'
 import { CommitHistory, CommittedList, runningClock } from './OwnMissionPanel'
 import { useLiveWork } from './useLiveWork'
@@ -407,6 +408,7 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
                 <CarbonMissions key={carbonFile || ''} initialFile={carbonFile || null} />
               </div>
               <div data-mindcraft="agents-meanwhile" className="mc-card flex min-w-[260px] flex-[1_1_300px] flex-col gap-1 self-start overflow-y-auto px-3 py-2" style={{ maxHeight: 560 }}>
+                <HisWordsMissions />
                 <div className="mc-strong text-[14px]">The agents, meanwhile</div>
                 <div className="text-[12.5px] text-white/55">What each one does today without you: its time, and the mission it counted on. Live ones on top.</div>
                 <SiliconToday snapshot={snapshot} />
@@ -416,6 +418,7 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
         )}
         {tab === 'silicon' && (
           <div className="flex flex-col gap-3">
+            <HisWordsMissions />
             {/* Top left the chart; beside it the last two days, today open, each agent and its time. */}
             <div className="flex flex-wrap items-start gap-3">
               <div style={{ flex: '0 1 640px', minWidth: 320 }}><HoursChart owner={book.owner} oasis={book.oasis} today={snapshot.date} liveToday={{ carbon: mine, silicon: theirs }} rebuilt={book.rebuilt ?? null} hours={book.hours ?? []} onPickDay={setPickedDay} picked={pickedDay} /></div>

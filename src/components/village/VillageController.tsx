@@ -7,6 +7,7 @@ import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { useInputManager } from '../../lib/input-manager'
 import { useOasisStore } from '../../store/oasisStore'
 import { adoptSessionChoices, getVillageIdentityVersion, isVillageIdentityReady, subscribeVillageIdentity } from '../../lib/village/village-identity-client'
+import { placeBuildAgents } from './build-agent-homes'
 import { effectiveStatus, selectAttentionQueue } from '../../store/slices/agentEngineSlice'
 import { playVillageChime, unlockVillageAudio } from './village-sound'
 import { loadSeen, markSeen, planUnseenRestore, saveSeen } from '../../lib/village/village-seen'
@@ -44,6 +45,23 @@ export function VillageController() {
     const client = getAgentEngineClient()
     client.start()
     return () => client.stop()
+  }, [])
+
+  // One agent per video (build-agent-homes.ts): a new build agent gets a spot beside its show agent and its body.
+  useEffect(() => {
+    let last = ''
+    const run = () => {
+      const engine = useOasisStore.getState().agentEngine
+      const key = `${engine.order.filter(id => engine.agents[id]?.buildFor).map(id => `${id}:${engine.agents[id]?.sessionId || ''}`).join(',')}#${isVillageIdentityReady() ? 1 : 0}`
+      if (key === last) return
+      last = key
+      if (key.startsWith('#')) return
+      void placeBuildAgents()
+    }
+    run()
+    const offStore = useOasisStore.subscribe(run)
+    const offIdentity = subscribeVillageIdentity(run)
+    return () => { offStore(); offIdentity() }
   }, [])
 
   // An agent on a later session: choices stored only under that session move into its identity entry, once (Merge

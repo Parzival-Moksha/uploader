@@ -68,7 +68,7 @@ import {
 import { DEFAULT_CRAFT_MODEL, normalizeCraftModelId } from '../craft-models'
 import { ensureWorldShortCode, generateWorldShortCode, isWorldShortCodeCollision } from '../world-short-codes'
 import { formatAgentSkyPresetGuide, resolveSkyBackgroundToolPreset } from '../sky-backgrounds'
-import { STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, stationOptions, stationStatus, stationStatusLine, stationValue } from '../studio/studio-ids'
+import { STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, agentUploadRefusal, stationOptions, stationStatus, stationStatusLine, stationValue } from '../studio/studio-ids'
 import { panelTakesAnyValue } from '../studio/station-panel'
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -76,7 +76,10 @@ import { panelTakesAnyValue } from '../studio/station-panel'
 // ═══════════════════════════════════════════════════════════════════════════
 
 const CATALOG_MAP = new Map(ASSET_CATALOG.map(a => [a.id, a]))
-const INTERNAL_OASIS_BASE_URL = process.env.OASIS_URL || 'http://127.0.0.1:4516'
+// This page server's own address (oasis.mjs sets OASIS_URL; Next's -p port as PORT otherwise): never another copy's.
+const INTERNAL_OASIS_BASE_URL = process.env.OASIS_URL || `http://127.0.0.1:${process.env.PORT || 4516}`
+/** This copy's engine (oasis.mjs sets both names): a job runner tells only its own engine (0.7.8 gate, 6 Dec). */
+const INTERNAL_ENGINE_URL = (process.env.OASIS_ENGINE_URL || process.env.OASIS_ENGINE_HTTP_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '')
 // Inherit userId from env so MCP-created worlds match the browser's userId filter.
 // Falls back to 'local-user' for fresh installs without ADMIN_USER_ID.
 const LOCAL_USER_ID = process.env.ADMIN_USER_ID || 'local-user'
@@ -2055,6 +2058,11 @@ tools.create_spatial_web_object = async (args) => {
             : type === 'text' || type === 'output' ? ''
               : null
   const value = validSpatialWebValue(args.value, fallbackValue)
+  { const wall = agentUploadRefusal(id, value); if (wall) return { ok: false, message: wall } }
+  // Nor a control of its own that would set Upload on when pressed (set_value onto studio-upload).
+  { const t = validStr(args.targetObjectId || args.targetId, ''); const a = String(args.actionType || args.action || '').toLowerCase()
+    const wall = (a === 'set_value' || a === 'set') ? agentUploadRefusal(t, validSpatialWebValue(args.actionValue ?? args.valueToSet, null)) : null
+    if (wall) return { ok: false, message: wall } }
   const actionType = validStr(args.actionType || args.action, '').toLowerCase()
   const destinationArgs = parseLooseObject(args.destination)
   const testMode = validBool(args.testMode, false) || validBool(destinationArgs.testMode, false)
@@ -2175,22 +2183,34 @@ tools.create_spatial_web_object = async (args) => {
 tools.studio_run = async (args) => {
   // A person's own computer only: the hosted Oasis runs nobody's programs.
   if (process.env.OASIS_MODE === 'hosted') return { ok: false, message: 'studio_run runs on your own Oasis, not on the hosted one' }
-  const { runStudio, runStudioSetup } = await import('../studio/studio-run')
-  const { studioDirs } = await import('../studio/studio-server')
-  const ty = join(studioDirs().root, 'tyler')
+  const { runStudioSetup, startStudioRun, studioRunStatus } = await import('../studio/studio-run')
+  const { studioAgentName, studioDirs } = await import('../studio/studio-server')
+  const root = studioDirs().root
+  const ty = join(root, 'tyler')
   const verb = validStr(args.verb, '').trim()
+  if (verb === 'status') return studioRunStatus(root, args.job)
   // Each run stands as a small figure beside the Studio's agent while it goes (Tyler 3 Dec; studio-build-file.ts).
-  const { studioAgentKey, writeStudioBuild } = await import('../studio/studio-build-file')
+  const { studioAgentKey, studioBuildTarget, writeStudioBuild } = await import('../studio/studio-build-file')
   const known = verb === 'setup' || verb === 'job' || verb === 'thumbs'
   const key = known ? await studioAgentKey() : null
   const startedAt = new Date().toISOString()
-  let started = verb === 'setup'
-  if (verb === 'setup') writeStudioBuild(key, 'setup', null, 'running', { startedAt })
-  const r = verb === 'setup' ? await runStudioSetup(ty, process.cwd())
-    : verb === 'job' || verb === 'thumbs' ? await runStudio(ty, verb, args.job, undefined, { onStart: (pid) => { started = true; writeStudioBuild(key, verb, args.job, 'running', { pid, startedAt }) } })
-    : { ok: false, message: 'verb: setup, job or thumbs' }
-  if (known && started) writeStudioBuild(key, verb as 'setup' | 'job' | 'thumbs', args.job, r.ok ? 'done' : 'failed', { startedAt })
-  return { ok: r.ok, message: 'output' in r && r.output ? `${r.message}\n${r.output}` : r.message, data: { exit: 'exit' in r ? r.exit ?? null : null } }
+  if (verb === 'setup') {
+    writeStudioBuild(key, 'setup', null, 'running', { startedAt })
+    const r = await runStudioSetup(ty, process.cwd())
+    writeStudioBuild(key, 'setup', null, r.ok ? 'done' : 'failed', { startedAt })
+    return { ok: r.ok, message: r.message, data: { exit: null } }
+  }
+  if (verb !== 'job' && verb !== 'thumbs') return { ok: false, message: 'verb: setup, job, thumbs or status' }
+  // job and thumbs run in the background (Anorak 4 Dec 14:37: a 9-minute take outlived the tool call and never landed):
+  // the answer comes within about 40 s; the Oasis places the results and tells the Studio's agent when it ends.
+  const r = await startStudioRun(ty, verb, args.job, {
+    studioRoot: root,
+    base: INTERNAL_OASIS_BASE_URL,
+    engine: INTERNAL_ENGINE_URL,
+    agent: studioAgentName(),
+    build: studioBuildTarget(key, verb, args.job, startedAt),
+  })
+  return { ok: r.ok, message: r.output ? `${r.message}\n${r.output}` : r.message, data: { exit: r.exit ?? null, ...(r.data || {}) } }
 }
 
 tools.set_studio_station = async (args) => {
@@ -2205,6 +2225,9 @@ tools.set_studio_station = async (args) => {
     const forms = station.pattern ? ', on:count:N (N from 1) or on:range:A-B' : ''
     return { ok: false, message: `"${value}" is not a ${station.label} value. Its values: ${stationOptions(station).map(option => option.value).join(', ')}${forms}.` }
   }
+  // The Upload wall: an agent never switches Upload on, only his hand at the station does (studio-ids.ts).
+  const wall = agentUploadRefusal(station.id, value)
+  if (wall) return { ok: false, message: wall }
   if (stationStatus(station.key) !== 'works') {
     return { ok: false, message: `${station.label} has nothing to set: ${stationStatusLine(station.key)}` }
   }
@@ -2777,6 +2800,8 @@ tools.modify_object = async (args) => {
   const spatialIdx = (state.spatialWebObjects || []).findIndex(object => object.id === objectId)
   if (spatialIdx >= 0) {
     const object = state.spatialWebObjects![spatialIdx]
+    const wall = args.value !== undefined ? agentUploadRefusal(object.id, validSpatialWebValue(args.value, null)) : null
+    if (wall) return { ok: false, message: wall }
     if (args.label) { object.label = validStr(args.label, object.label); changes.push('label') }
     if (args.value !== undefined) { object.value = validSpatialWebValue(args.value, object.value ?? null); changes.push('value') }
     if (args.accentColor) { object.accentColor = validStr(args.accentColor, object.accentColor || '#38bdf8'); changes.push('accentColor') }

@@ -38,6 +38,13 @@ export interface Mission {
    * other one only) or `blocked by`. `target` is the other mission's file name or title, as written.
    */
   relation?: { kind: 'duplicate of' | 'merged into' | 'blocked by'; target: string }
+  /**
+   * Missions agents work from the owner's own words (3 Dec 2026 ask, 5 Dec): `his-words:` is the day he said it,
+   * `stands:` one plain line (who, what stands, what is next), `needs:` is "nothing" or the one question card that waits on him.
+   */
+  hisWords?: string
+  stands?: string
+  needs?: string
   /** The whole file. */
   markdown: string
 }
@@ -108,6 +115,9 @@ export function parseMission(file: string, text: string): Mission {
     priority: complete ? Math.round((nums.ease * nums.impact * nums.urgency / 125) * 100) / 100 : null,
     tldr: plainText(doneWhen) || firstParagraph(lines, bodyStart),
     picture: head.picture || '',
+    hisWords: head['his-words'] || '',
+    stands: plainText(head.stands || ''),
+    needs: plainText(head.needs || ''),
     ...(() => {
       for (const kind of ['duplicate of', 'merged into', 'blocked by'] as const) if (head[kind]) return { relation: { kind, target: head[kind] } }
       return {}

@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { claudeKnownDirs, isDesktopAppClaude } from './signin.js';
 
 const KEEP = new Set([
   'CLAUDE_CONFIG_DIR',
@@ -62,12 +63,14 @@ export function resolveClaude() {
       : { command: bin, prefixArgs: [], how: 'OASIS_CLAUDE_BIN' };
     return cached;
   }
-  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  // PATH, then where the installers put it (an engine started before the install keeps its old PATH); never the
+  // Claude desktop app's own claude.exe (signin.js; the owner's second laptop, 4 Dec).
+  const dirs = [...(process.env.PATH || '').split(path.delimiter).filter(Boolean), ...claudeKnownDirs()];
   if (process.platform === 'win32') {
     // Native installer: a real claude.exe on PATH.
     for (const d of dirs) {
       const exe = path.join(d, 'claude.exe');
-      if (fs.existsSync(exe)) return (cached = { command: exe, prefixArgs: [], how: 'claude.exe on PATH' });
+      if (fs.existsSync(exe) && !isDesktopAppClaude(exe)) return (cached = { command: exe, prefixArgs: [], how: 'claude.exe on PATH' });
     }
     // npm global install: parse claude.cmd for the target it launches.
     for (const d of dirs) {
@@ -88,7 +91,15 @@ export function resolveClaude() {
       return (cached = { command: cmd, prefixArgs: [], how: 'claude.cmd via shell', shell: true });
     }
   }
-  return (cached = { command: 'claude', prefixArgs: [], how: 'claude on PATH' });
+  // A real file named claude elsewhere (Mac, Linux): that one. Else the bare name, NOT cached: once he installs Claude
+  // Code, the next summon looks again instead of keeping 'not found' until an engine restart.
+  if (process.platform !== 'win32') {
+    for (const d of dirs) {
+      const f = path.join(d, 'claude');
+      if (fs.existsSync(f) && !isDesktopAppClaude(f)) return (cached = { command: f, prefixArgs: [], how: 'claude on PATH' });
+    }
+  }
+  return { command: 'claude', prefixArgs: [], how: 'claude not found (on PATH or where its installers put it)' };
 }
 
 /**
@@ -98,7 +109,10 @@ export function resolveClaude() {
  */
 export function spawnClaude(args, { cwd, env = {} }) {
   const r = resolveClaude();
-  return spawn(r.command, [...r.prefixArgs, ...args], {
+  // Through cmd.exe (the claude.cmd fallback) an empty argument would vanish (--setting-sources '' then eats the next
+  // flag): there it is written as "" for the shell to pass on as empty.
+  const argv = r.shell ? args.map((a) => (a === '' ? '""' : a)) : args;
+  return spawn(r.command, [...r.prefixArgs, ...argv], {
     cwd,
     env: cleanEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],

@@ -66,6 +66,9 @@ function Hint({ parts, codes, touch }: { parts: HintPart[]; codes: Record<string
   )
 }
 
+/** The quests whose finish was already announced (its voice line) on this page. */
+const ANNOUNCED = new Set<QuestId>()
+
 export function QuestTracker() {
   const state = useSyncExternalStore(subscribeFirstQuests, getFirstQuests, getFirstQuests)
   const codes = useControlCodes() as Record<string, string>
@@ -98,6 +101,10 @@ export function QuestTracker() {
     lastCurrent.current = state.current
     if (!before || before === state.current || !state.done.includes(before)) return // skipped or unchanged: no tick
     setJustDone(before)
+    // Once per quest on this page, whatever moves the tracker again (the owner's install film, 4 Dec 05:49 to 06:09:
+    // "Objective Achieved" three times for two quests, "what do you mean Objective Achieved").
+    if (ANNOUNCED.has(before)) return
+    ANNOUNCED.add(before)
     try { useAudioManager.getState().play('objectiveAchieved') } catch { /* a sound never breaks a quest */ }
   }, [state.current, state.done])
 

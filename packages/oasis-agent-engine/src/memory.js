@@ -101,8 +101,13 @@ export function remember({ dir, title, hook, body, type = 'project', by = null }
   });
 }
 
-/** The lines every runtime gets in its who-you-are note. */
-export function memoryNote(dir, meScript) {
+/**
+ * The lines every runtime gets in its who-you-are note. A KEPT agent (its allowed list only, no shell: the summoned Tyler)
+ * reads its index with its Read tool (agent.js judgedRules lets it) and is told nothing its list refuses: no me.mjs, no
+ * fact writing (Anorak 8 Dec, Hustler's ninth: a 'cat MEMORY.md' refused at his first turn).
+ */
+export function memoryNote(dir, meScript, { kept = false } = {}) {
+  if (kept) return `Your memory: ${dir}. Read its MEMORY.md (the index) at your start with your Read tool, never a shell command; you keep no facts there yourself.`;
   return `Your memory: ${dir} (this folder's, shared by every agent working here, whatever its runtime). Read its MEMORY.md (the index) at your start. To keep a fact, prefer: node "${meScript}" remember "<title>" "<one-line hook>" --fact "<the fact, a few sentences>"; it adds the index line safely (the same quoted form works in bash and PowerShell). Writing a fact file yourself (Write or Edit) asks the owner in default mode, so use me.mjs remember; if you do write one, add only its own line to MEMORY.md after reading it again; never rewrite the index. Never put a key or a token in memory (where to find it is fine).`;
 }
 
@@ -127,7 +132,33 @@ export function folderRulePath(dir, platform = process.platform) {
 export function rememberAllowRules(meScript) {
   const p = String(meScript || '').split('\\').join('/');
   if (!p) return [];
-  return [`Bash(node "${p}" remember:*)`, `Bash(node ${p} remember:*)`];
+  return [...shellRules(`node "${p}" remember`), ...shellRules(`node ${p} remember`)];
+}
+
+/**
+ * One command prefix for both shells Claude Code may use (Hustler's 0.7.8 release test, 7 Dec: on Windows a newcomer's
+ * first agent ran me.mjs through its PowerShell tool and sat 309 s on a card, since only Bash rules existed). Claude
+ * Code's own docs (code.claude.com/docs/en/permissions, PowerShell): 'PowerShell permission rules use the same shape as
+ * Bash rules'; it parses the PowerShell AST and checks each command of a compound one on its own (|, ;, and && / || on
+ * PowerShell 7+), so this allows nothing wider than the Bash rule: a second command chained after it still asks.
+ * PowerShell takes the documented 'prefix *' form; Bash keeps its ':*', which the docs call equivalent.
+ */
+export function shellRules(prefix) {
+  return [`Bash(${prefix}:*)`, `PowerShell(${prefix} *)`];
+}
+
+/**
+ * Every verb of the agent's own me.mjs, with no card in any mode (Hustler's 0.7.8 gate, 5 Dec 15:47: a fresh agent's
+ * FIRST act, 'me.mjs card' as its note tells it, waited on a permission card in the default mode; a newcomer meets a
+ * question about the Oasis's own script before anything else). Each verb touches only the agent itself (its card, its
+ * pictures, its home, its memory, its own compaction) or walks it to the owner with what he asked for; the owner's rule
+ * (1 Dec): no confirmation prompts by default. Both spellings, like rememberAllowRules; a chain or a substitution in the
+ * same command still asks (Claude Code checks each part).
+ */
+export function meAllowRules(meScript) {
+  const p = String(meScript || '').split('\\').join('/');
+  if (!p) return [];
+  return [...shellRules(`node "${p}"`), ...shellRules(`node ${p}`)];
 }
 
 /** Read and write a memory folder without being asked (the engine's own spawn arguments; never the owner's files). */

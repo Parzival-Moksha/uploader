@@ -7,7 +7,18 @@
 // 30 s, or to its end) or 'later' (20 minutes by default, then it comes again). This file is pure: records in, states out.
 
 export const MAX_FOLLOWERS = 3;
-export const LATER_MS = 20 * 60_000; // 'later' without minutes (the owner 3 Dec: three hours was 'the worst UX')
+export const LATER_MS = 20 * 60_000; // 'later' without minutes (the owner 3 Dec: three hours was 'the worst UX'; Anorak
+// 5 Dec: his word stands). Only once per video: a second 'later' dismisses it (watch in the thread).
+/** Closed video files (watched or dismissed) remembered apart from the records, so none is ever offered again. */
+export const MAX_CLOSED = 1000;
+/** A video's key: its file (or URL), case-blind. A re-render under the same path is the same video. */
+export const videoKey = (r) => String(r?.path || r?.url || '').toLowerCase();
+/** The closed list with this record's key added (or kept): [{ key, state: 'watched'|'dismissed', at, title }]. */
+export function closeVideo(closed, rec, state, at = Date.now()) {
+  const key = videoKey(rec);
+  if (!key) return closed;
+  return [...closed.filter((c) => c.key !== key), { key, state, at, title: String(rec.title || '').slice(0, 80) }].slice(-MAX_CLOSED);
+}
 export const MAX_RECORDS = 200;
 /** Watched or expired records are kept this long (for the log and the page's 'watched' line), then dropped. */
 export const KEEP_DONE_MS = 7 * 86_400_000;
@@ -46,6 +57,7 @@ export function watchStates(records, now = Date.now()) {
   const open = [];
   for (const r of records) {
     if (r.watchedAt) out.set(r.id, 'watched');
+    else if (r.dismissedAt) out.set(r.id, 'dismissed');
     else if (expired(r, now)) out.set(r.id, 'expired');
     else if (r.laterUntil && r.laterUntil > now) out.set(r.id, 'later');
     else open.push(r);
@@ -81,6 +93,7 @@ export function watchViewFor(agentKey, records, states, fileUrl = (r) => r.url |
 
 /** Drop watched and expired records older than KEEP_DONE_MS, and keep at most MAX_RECORDS (the newest). */
 export function pruneRecords(records, now = Date.now()) {
-  const kept = records.filter((r) => (r.watchedAt ? now - r.watchedAt < KEEP_DONE_MS : expired(r, now) ? now - r.madeAt < KEEP_DONE_MS : true));
+  const done = (r) => r.watchedAt || r.dismissedAt;
+  const kept = records.filter((r) => (done(r) ? now - done(r) < KEEP_DONE_MS : expired(r, now) ? now - r.madeAt < KEEP_DONE_MS : true));
   return kept.length > MAX_RECORDS ? [...kept].sort((a, b) => a.madeAt - b.madeAt).slice(-MAX_RECORDS) : kept;
 }

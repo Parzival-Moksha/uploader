@@ -44,6 +44,9 @@ export function createTurnTracker(startPx = TURN_START_PX): TurnTracker {
 let turningNow = false
 /** Whether a right-button turn is going (PlayerAvatar takes the look then, locked or not). */
 export function isFreeMouseTurning(): boolean { return turningNow }
+let heldNow = false
+/** Whether the right button is held on the world now, turning or not yet (E's turn to a station leaves it to his hand). */
+export function isFreeMouseHeld(): boolean { return heldNow }
 
 export interface FreeMouseTurnDeps {
   /** The free-mouse mode is on and the world may be turned now (a walking state, no panel open, not a phone). */
@@ -74,6 +77,7 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
   // Whether this hold's drag turns from here (drag-look was off at the press).
   let pushing = true
   const finish = () => {
+    heldNow = false
     const { wasTurn } = tracker.up()
     if (!wasTurn) return
     turningNow = false
@@ -84,6 +88,7 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     if (e.button !== 2 || e.pointerType === 'touch' || !deps.active() || !deps.onWorld(e.target)) return
     pushing = !(deps.dragTurns?.() ?? false)
     tracker.down(e.clientX, e.clientY)
+    heldNow = true
   }
   const onMove = (e: PointerEvent) => {
     if (!tracker.held) return
@@ -111,6 +116,7 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     window.removeEventListener('contextmenu', onMenu, true)
     window.removeEventListener('blur', onAway)
     document.removeEventListener('visibilitychange', onHidden)
+    heldNow = false
     if (turningNow) { turningNow = false; deps.endTurn() }
   }
 }

@@ -66,6 +66,7 @@ import {
   PHOENIX_TRAIL_SPACING_M, PhoenixEmberMesh, PhoenixExplosionMesh, PhoenixFeatherMesh,
   type PhoenixEmber, type PhoenixExplosion,
 } from './bolts/firebolt/phoenix-feather'
+import { BoltSmoke, emitBoltSmoke, endBoltSmoke } from './bolts/firebolt/bolt-smoke'
 // Lightning designs
 import {
   PlasmaFilamentImpactMesh, PlasmaFilamentMesh, buildPlasmaBolt,
@@ -75,10 +76,6 @@ import {
   TeslaCoilImpactMesh, TeslaCoilMesh, TeslaCoilTrailMesh,
   type TeslaCoilImpact, type TeslaCoilTrailPuff,
 } from './bolts/lightning-bolt/tesla-coil'
-import {
-  StormLanceDropletMesh, StormLanceImpactMesh, StormLanceMesh,
-  type StormLanceDroplet, type StormLanceImpact,
-} from './bolts/lightning-bolt/storm-lance'
 import {
   THUNDERBOLT_TELEGRAPH_S, THUNDERBOLT_TTL_S, ThunderboltImpactMesh, ThunderboltMesh, buildThunderbolt, thunderboltPhase,
   type ThunderboltImpact, type ThunderboltStrike,
@@ -97,17 +94,18 @@ import {
   type BorealSpiralGlyph, type BorealSpiralImpact,
 } from './bolts/ice-bolt/boreal-spiral'
 import { cursorAimNdc, freeMouseCasting, ndcFromEvent, setCursorAim } from '@/lib/cursor-aim'
+import { isFreeMouseHeld } from '@/lib/free-mouse-turn'
 
 // ─═̷─═̷─🔮 SPELLS AND DESIGNS ─═̷─═̷─🔮
-type FlightKind = 'comet' | 'solar' | 'phoenix' | 'tesla' | 'storm' | 'crystal' | 'frozen' | 'boreal'
+type FlightKind = 'comet' | 'solar' | 'phoenix' | 'tesla' | 'crystal' | 'frozen' | 'boreal'
 
-/** Which flying look a spell + design letter is; null for the non-flying lightning designs (A plasma, D thunderbolt). */
+/** Which flying look a spell + design letter is; null for the non-flying lightning designs (A plasma, D thunderbolt).
+ *  Lightning C (Storm Lance) is deleted (the owner, 5 Dec): a saved or remote 'C' plays as A. */
 function flightKindFor(spell: CombatSpellId, design: string): FlightKind | null {
   const d = (design || 'A').toUpperCase()
   if (spell === 'firebolt') return d === 'B' ? 'solar' : d === 'C' ? 'phoenix' : 'comet'
   if (spell === 'ice-bolt') return d === 'B' ? 'frozen' : d === 'C' ? 'boreal' : 'crystal'
   if (d === 'B') return 'tesla'
-  if (d === 'C') return 'storm'
   return null
 }
 
@@ -118,16 +116,30 @@ function resolveActiveSpell(): CombatSpellId | null {
   return null
 }
 
+/** Each spell's designs (the Bolt lab's letters). */
+const DESIGNS: Record<CombatSpellId, string[]> = { 'firebolt': ['A', 'B', 'C'], 'lightning-bolt': ['A', 'B', 'D'], 'ice-bolt': ['A', 'B', 'C'] }
 function designFor(spell: CombatSpellId, settings: OasisSettings): string {
+  // Random each cast unless the Bolt lab says otherwise (the owner, 5 Dec: 'each bolt could be a random bolt').
+  if (settings.boltDesignRandom !== false) {
+    const list = DESIGNS[spell]
+    return list[Math.floor(Math.random() * list.length)]
+  }
   return spell === 'firebolt' ? settings.fireboltDesign : spell === 'lightning-bolt' ? settings.lightningBoltDesign : settings.iceBoltDesign
 }
+
+/**
+ * A cast's time, and where in it the bolt leaves the hand (the owner, 5 Dec: firing five a second the throw started
+ * over each time; 'I don't think it should be possible to launch infinite fire bolts... it's a more exciting battle if
+ * it's limited'). One throw per bolt, played at the speed that fits this time; a click during it is kept for when it ends.
+ */
+const CAST_INTERVAL_MS: Record<CombatSpellId, number> = { 'firebolt': 550, 'lightning-bolt': 450, 'ice-bolt': 500 }
+const RELEASE_FRACTION = 0.35
 
 type TrailFx =
   | ({ kind: 'comet' } & CometTailSmokePuff)
   | ({ kind: 'solar' } & SolarFlareTrailPuff)
   | ({ kind: 'phoenix' } & PhoenixEmber)
   | ({ kind: 'tesla' } & TeslaCoilTrailPuff)
-  | ({ kind: 'storm' } & StormLanceDroplet)
   | ({ kind: 'crystal' } & CrystalSpearTrailFlake)
   | ({ kind: 'frozen' } & FrozenFlameSnowflake)
   | ({ kind: 'boreal' } & BorealSpiralGlyph)
@@ -137,7 +149,6 @@ type ImpactFx =
   | ({ kind: 'solar' } & SolarFlareExplosion)
   | ({ kind: 'phoenix' } & PhoenixExplosion)
   | ({ kind: 'tesla' } & TeslaCoilImpact)
-  | ({ kind: 'storm' } & StormLanceImpact)
   | ({ kind: 'crystal' } & CrystalSpearImpact)
   | ({ kind: 'frozen' } & FrozenFlameImpact)
   | ({ kind: 'boreal' } & BorealSpiralImpact)
@@ -168,11 +179,6 @@ const FLIGHT: Record<FlightKind, { spacing: number; trailCap: number; trail: (p:
     spacing: 0.3, trailCap: 100,
     trail: p => ({ kind: 'tesla', id: randomId(), position: p, age: 0, ttl: 0.55, seed: seed() }),
     impact: p => ({ kind: 'tesla', id: randomId(), position: p, age: 0, ttl: 0.85, seed: seed(), normalUp: [0, 1, 0] }),
-  },
-  storm: {
-    spacing: 0.28, trailCap: 120,
-    trail: p => ({ kind: 'storm', id: randomId(), position: p, age: 0, ttl: 0.55, seed: seed() }),
-    impact: p => ({ kind: 'storm', id: randomId(), position: p, age: 0, ttl: 0.85, seed: seed(), normalUp: [0, 1, 0] }),
   },
   crystal: {
     spacing: CRYSTAL_TRAIL_SPACING_M, trailCap: 120,
@@ -399,12 +405,24 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   }, [])
 
   // ─═̷─ The cast ─═̷─
+  const queuedCastRef = useRef<number | null>(null)
+  const castingTimerRef = useRef<number | null>(null)
+  const releaseTimerRef = useRef<number | null>(null)
+  const castBoltRef = useRef<(forcedSpell?: CombatSpellId) => void>(() => {})
   const castBolt = useCallback((forcedSpell?: CombatSpellId) => {
     if (!enabledRef.current || !canCastBolt()) return
-    const now = performance.now()
-    if (now - lastCastAtRef.current < BOLT_DEFAULT_COOLDOWN_MS) return
     const spell = forcedSpell ?? resolveActiveSpell()
     if (!spell) return
+    const now = performance.now()
+    const interval = CAST_INTERVAL_MS[spell] ?? 500
+    // Still in the last cast's time: this click waits for its end (one kept, not a queue).
+    const wait = lastCastAtRef.current + interval - now
+    if (wait > 0) {
+      if (queuedCastRef.current === null) {
+        queuedCastRef.current = window.setTimeout(() => { queuedCastRef.current = null; castBoltRef.current(forcedSpell) }, wait)
+      }
+      return
+    }
     const { speed, damage, cost } = spellStatsRef.current
     const known = manaNow(manaRef.current)
     if (known !== null && known < cost) {
@@ -421,64 +439,85 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     const aim = resolveCombatAim(camera, scene, undefined, cursorAimNdc())
     setCursorAim(null)
     const id = randomId()
-    spawn(spell, design, aim, speed, damage, id, true)
-    const log = debugLog()
-    if (log) {
-      log.push({ id, spell, design, fromHand: aim.fromHand, origin: v3(aim.origin), direction: v3(aim.direction), aimPoint: v3(aim.aimPoint), impactDistance: aim.impactDistance, impactObjectId: aim.impactObjectId })
-      if (log.length > 40) log.splice(0, log.length - 40)
-    }
 
-    const cast = castSound(spell, s)
-    if (!playBoltSound(cast?.url ?? null, null, 0.8 * (cast?.volume ?? 1))) useAudioManager.getState().play('fireboltCast')
+    // The throw: one per bolt, sized to the cast time; the body counts as casting until it ends.
+    window.dispatchEvent(new CustomEvent('oasis:cast-gesture', { detail: { spell, ms: interval } }))
     setPlayerSpellCasting(true)
-    window.setTimeout(() => setPlayerSpellCasting(false), BOLT_CAST_ANIMATION_MS)
+    if (castingTimerRef.current !== null) window.clearTimeout(castingTimerRef.current)
+    castingTimerRef.current = window.setTimeout(() => { castingTimerRef.current = null; setPlayerSpellCasting(false) }, interval + 60)
 
-    if (getPvpEnabled()) {
-      localBoltIdsRef.current.add(id)
-      if (localBoltIdsRef.current.size > 100) {
-        const oldest = localBoltIdsRef.current.values().next().value
-        if (oldest) localBoltIdsRef.current.delete(oldest)
+    // The bolt leaves the hand a third into the throw, with its sound and, in a shared world, its message.
+    // (Not after a world switch or a K.O. in the throw's first third, nor after the layer is gone: Merge Goat, 69c5eac1.)
+    const castWorld = useOasisStore.getState().activeWorldId
+    const spendMana = () => {
+      // Spend locally at the release; the server records it (and corrects us) behind.
+      if (known !== null && manaRef.current) {
+        const view = manaRef.current
+        window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { mana: known - cost, maxMana: view.maxMana, manaPerSecond: view.perSecond } }))
       }
-      sendPvpCast({
-        spell, design,
-        ox: aim.origin.x, oy: aim.origin.y, oz: aim.origin.z,
-        dx: aim.direction.x, dy: aim.direction.y, dz: aim.direction.z,
-        speed, damage, seed: Math.floor(Math.random() * 0xffffffff), clientPredictionId: id,
+      pendingCastsRef.current += 1
+      const settle = (progression: unknown) => {
+        pendingCastsRef.current = Math.max(0, pendingCastsRef.current - 1)
+        const p = progression as { mana?: unknown } | undefined
+        if (!p || typeof p.mana !== 'number') return null
+        return { ...p, mana: Math.max(0, p.mana - cost * pendingCastsRef.current) }
+      }
+      void fetch('/api/profile/spells/firebolt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ worldId: useOasisStore.getState().activeWorldId, spell }),
       })
+        .then(async response => {
+          const data = await response.json().catch(() => ({})) as SpellCastResponse
+          if (typeof data.spell?.speedMetersPerSecond === 'number') spellStatsRef.current.speed = data.spell.speedMetersPerSecond
+          if (typeof data.spell?.damage === 'number') spellStatsRef.current.damage = data.spell.damage
+          const progression = settle(data.progression)
+          if (!response.ok || !data.ok) {
+            if (progression) window.dispatchEvent(new CustomEvent('oasis:firebolt-failed', { detail: { ...data, progression } }))
+            return
+          }
+          if (progression) window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: progression }))
+        })
+        .catch(() => { settle(undefined) })
     }
-    // (direction: where it flew, for page probes of the aim; website/docs/developer/free-mouse-camera.md.)
-    window.dispatchEvent(new CustomEvent('oasis:spell-cast', { detail: { spell, damage, direction: [aim.direction.x, aim.direction.y, aim.direction.z] } }))
-
-    // Spend locally now; the server records it (and corrects us) behind.
-    if (known !== null && manaRef.current) {
-      const view = manaRef.current
-      window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { mana: known - cost, maxMana: view.maxMana, manaPerSecond: view.perSecond } }))
-    }
-    pendingCastsRef.current += 1
-    const settle = (progression: unknown) => {
-      pendingCastsRef.current = Math.max(0, pendingCastsRef.current - 1)
-      const p = progression as { mana?: unknown } | undefined
-      if (!p || typeof p.mana !== 'number') return null
-      return { ...p, mana: Math.max(0, p.mana - cost * pendingCastsRef.current) }
-    }
-    void fetch('/api/profile/spells/firebolt', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ worldId: useOasisStore.getState().activeWorldId, spell }),
-    })
-      .then(async response => {
-        const data = await response.json().catch(() => ({})) as SpellCastResponse
-        if (typeof data.spell?.speedMetersPerSecond === 'number') spellStatsRef.current.speed = data.spell.speedMetersPerSecond
-        if (typeof data.spell?.damage === 'number') spellStatsRef.current.damage = data.spell.damage
-        const progression = settle(data.progression)
-        if (!response.ok || !data.ok) {
-          if (progression) window.dispatchEvent(new CustomEvent('oasis:firebolt-failed', { detail: { ...data, progression } }))
-          return
+    const release = () => {
+      releaseTimerRef.current = null
+      if (useOasisStore.getState().activeWorldId !== castWorld || !canCastBolt()) return
+      spawn(spell, design, aim, speed, damage, id, true)
+      const log = debugLog()
+      if (log) {
+        log.push({ id, spell, design, fromHand: aim.fromHand, origin: v3(aim.origin), direction: v3(aim.direction), aimPoint: v3(aim.aimPoint), impactDistance: aim.impactDistance, impactObjectId: aim.impactObjectId })
+        if (log.length > 40) log.splice(0, log.length - 40)
+      }
+      const cast = castSound(spell, s)
+      if (!playBoltSound(cast?.url ?? null, null, 0.8 * (cast?.volume ?? 1))) useAudioManager.getState().play('fireboltCast')
+      if (getPvpEnabled()) {
+        localBoltIdsRef.current.add(id)
+        if (localBoltIdsRef.current.size > 100) {
+          const oldest = localBoltIdsRef.current.values().next().value
+          if (oldest) localBoltIdsRef.current.delete(oldest)
         }
-        if (progression) window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: progression }))
-      })
-      .catch(() => { settle(undefined) })
+        sendPvpCast({
+          spell, design,
+          ox: aim.origin.x, oy: aim.origin.y, oz: aim.origin.z,
+          dx: aim.direction.x, dy: aim.direction.y, dz: aim.direction.z,
+          speed, damage, seed: Math.floor(Math.random() * 0xffffffff), clientPredictionId: id,
+        })
+      }
+      // (direction: where it flew, for page probes of the aim; website/docs/developer/free-mouse-camera.md.)
+      window.dispatchEvent(new CustomEvent('oasis:spell-cast', { detail: { spell, damage, direction: [aim.direction.x, aim.direction.y, aim.direction.z] } }))
+      // The mana goes when the bolt leaves the hand: one cancelled by a K.O. or a world switch costs nothing (Merge Goat, 354460b6).
+      spendMana()
+    }
+    if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current)
+    releaseTimerRef.current = window.setTimeout(release, Math.round(interval * RELEASE_FRACTION))
   }, [camera, scene, spawn])
+  castBoltRef.current = castBolt
+  useEffect(() => () => {
+    if (queuedCastRef.current !== null) window.clearTimeout(queuedCastRef.current)
+    if (castingTimerRef.current !== null) window.clearTimeout(castingTimerRef.current)
+    if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current)
+  }, [])
 
   useEffect(() => {
     void preloadSpellSoundManifest().then(() => {
@@ -541,10 +580,24 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
       event.stopImmediatePropagation()
       castBolt(undefined)
     }
+    // Holding the right button (turning the view), a left click is no pointerdown: browsers send a pointer's second button
+    // as a move. Its mousedown comes all the same: then it casts at the crosshair (the owner, 5 Dec: 'holding the right
+    // mouse I should be able to shoot wherever the crosshair is, and when I release, shoot wherever I click').
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0 || !isFreeMouseHeld() || !isCanvasEvent(event) || isTypingTarget(event.target)) return
+      if (!canCastBolt() || !resolveActiveSpell()) return
+      setCursorAim(null)
+      suppressCastFollowupUntilRef.current = Date.now() + 700
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      castBolt(undefined)
+    }
+    window.addEventListener('mousedown', onMouseDown, { capture: true })
     window.addEventListener('pointerdown', onPointerDown, { capture: true })
     window.addEventListener('pointerup', swallowCastFollowup, { capture: true })
     window.addEventListener('click', swallowCastFollowup, { capture: true })
     return () => {
+      window.removeEventListener('mousedown', onMouseDown, { capture: true })
       window.removeEventListener('pointerdown', onPointerDown, { capture: true })
       window.removeEventListener('pointerup', swallowCastFollowup, { capture: true })
       window.removeEventListener('click', swallowCastFollowup, { capture: true })
@@ -588,7 +641,12 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
         const look = FLIGHT[kind]
         const actors = bolt.local ? actorsLocal : (actorsRemote ??= collectActorTargets(false))
         const step = stepBolt(bolt, delta, actors, look.spacing)
-        for (const p of step.trail) newTrails.push(look.trail(p, bolt))
+        // Every firebolt leaves the smoke trail (bolt-smoke.tsx; the owner, 5 Dec); the comet's own old puffs are gone.
+        if (bolt.spell === 'firebolt') {
+          emitBoltSmoke(bolt.id, bolt.position, step.bolt?.position ?? step.impact?.position ?? bolt.position)
+          if (!step.bolt) endBoltSmoke(bolt.id)
+        }
+        if (kind !== 'comet') for (const p of step.trail) newTrails.push(look.trail(p, bolt))
         if (step.bolt) nextBolts.push(step.bolt)
         if (step.impact) {
           // Burst a hand's breadth in front of the surface, not inside it.
@@ -659,6 +717,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   return (
     <group name="combat-bolt-layer">
       {warm && <BoltWarmup />}
+      <BoltSmoke enabled={settings.boltSmoke !== false} />
       {fx.trails.map(t => <TrailView key={t.id} fx={t} />)}
       {fx.bolts.map(b => <BoltView key={b.id} bolt={b} />)}
       {fx.impacts.map(i => <ImpactView key={i.id} fx={i} />)}
@@ -674,10 +733,10 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
 
 // ─═̷─═̷─🔥 WARM-UP SET ─═̷─═̷─🔥
 const WARM_Y = -1000
-const FLIGHT_KINDS: FlightKind[] = ['comet', 'solar', 'phoenix', 'tesla', 'storm', 'crystal', 'frozen', 'boreal']
+const FLIGHT_KINDS: FlightKind[] = ['comet', 'solar', 'phoenix', 'tesla', 'crystal', 'frozen', 'boreal']
 const KIND_SPELL: Record<FlightKind, [CombatSpellId, string]> = {
   comet: ['firebolt', 'A'], solar: ['firebolt', 'B'], phoenix: ['firebolt', 'C'],
-  tesla: ['lightning-bolt', 'B'], storm: ['lightning-bolt', 'C'],
+  tesla: ['lightning-bolt', 'B'],
   crystal: ['ice-bolt', 'A'], frozen: ['ice-bolt', 'B'], boreal: ['ice-bolt', 'C'],
 }
 
@@ -724,6 +783,15 @@ const BoltWarmup = memo(function BoltWarmup() {
       <ImpactFx kind="critical" position={[0, 0, 0]} hold={0.1} />
       <ImpactFx kind="energy" position={[0, 0, 0]} hold={0.1} />
       <ImpactFx kind="groundslam" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="stonespikes" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="tidalnova" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="tornado" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="waterimpact" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="skypillar" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="prismshatter" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="inkbloom" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="fireflies" position={[0, 0, 0]} hold={0.1} />
+      <ImpactFx kind="confettipop" position={[0, 0, 0]} hold={0.1} />
     </group>
   )
 })
@@ -734,7 +802,6 @@ function BoltView({ bolt }: { bolt: FlyingBolt }) {
     case 'solar': return <SolarFlareMesh projectile={bolt} />
     case 'phoenix': return <PhoenixFeatherMesh projectile={bolt} />
     case 'tesla': return <TeslaCoilMesh projectile={bolt} />
-    case 'storm': return <StormLanceMesh projectile={bolt} />
     case 'crystal': return <CrystalSpearMesh projectile={bolt} />
     case 'frozen': return <FrozenFlameMesh projectile={bolt} />
     case 'boreal': return <BorealSpiralMesh projectile={bolt} />
@@ -748,7 +815,6 @@ function TrailView({ fx }: { fx: TrailFx }) {
     case 'solar': return <SolarFlareTrailMesh puff={fx} />
     case 'phoenix': return <PhoenixEmberMesh ember={fx} />
     case 'tesla': return <TeslaCoilTrailMesh puff={fx} />
-    case 'storm': return <StormLanceDropletMesh droplet={fx} />
     case 'crystal': return <CrystalSpearTrailFlakeMesh flake={fx} />
     case 'frozen': return <FrozenFlameSnowflakeMesh flake={fx} />
     case 'boreal': return <BorealSpiralGlyphMesh glyph={fx} />
@@ -761,7 +827,6 @@ function ImpactView({ fx }: { fx: ImpactFx }) {
     case 'solar': return <SolarFlareExplosionMesh explosion={fx} />
     case 'phoenix': return <PhoenixExplosionMesh explosion={fx} />
     case 'tesla': return <TeslaCoilImpactMesh impact={fx} />
-    case 'storm': return <StormLanceImpactMesh impact={fx} />
     case 'crystal': return <CrystalSpearImpactMesh impact={fx} />
     case 'frozen': return <FrozenFlameImpactMesh impact={fx} />
     case 'boreal': return <BorealSpiralImpactMesh impact={fx} />

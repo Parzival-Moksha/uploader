@@ -218,7 +218,11 @@ export class AnimationController {
   // ── STATE TRANSITIONS ────────────────────────────────────────────────
 
   /** Transition to a new animation state with crossfade */
-  transitionTo(state: AnimState, customAnimId?: string, options?: { loop?: boolean }): void {
+  /**
+   * options.timeScale: a custom clip's speed (a cast's throw squeezed into its cast time); options.restart: the same custom
+   * clip playing already starts again from its beginning (one throw per bolt), instead of being left as it is.
+   */
+  transitionTo(state: AnimState, customAnimId?: string, options?: { loop?: boolean; timeScale?: number; restart?: boolean }): void {
     if (this.disposed) return
 
     // Determine the clip ID
@@ -241,7 +245,8 @@ export class AnimationController {
       if (state === 'custom' && customAnimId) {
         this.loadClip(customAnimId).then(loaded => {
           if (loaded && !this.disposed && this.transitionGeneration === gen) {
-            this.transitionTo(state, customAnimId)
+            // Its options too: a once-only gesture that loaded late used to loop (no 'loop: false' passed on).
+            this.transitionTo(state, customAnimId, options)
           }
         })
       }
@@ -256,6 +261,13 @@ export class AnimationController {
     }
 
     // Already playing this state? Skip. (A run that changes its lean is not the same clip.)
+    // The same custom clip asked to start again (a new throw): from its beginning, at its new speed.
+    if (options?.restart && state === 'custom' && this.currentAction && this.currentState === 'custom' && this.customAnimId === customAnimId) {
+      this.currentAction.reset()
+      this.currentAction.timeScale = options.timeScale ?? 1
+      this.currentAction.play()
+      return
+    }
     if (this.currentAction && this.currentState === state && (state !== 'custom' || this.customAnimId === customAnimId) && (!(state === 'walk' || state === 'run' || state === 'sprint') || this.playingRunClip === clipId)) {
       return
     }
@@ -285,7 +297,8 @@ export class AnimationController {
     newAction.clampWhenFinished = loopOnce
     // Adjust animation playback speed per state for foot sync
     newAction.timeScale = state === 'run' ? this.config.runTimeScale
-      : state === 'sprint' ? this.config.sprintTimeScale : 1
+      : state === 'sprint' ? this.config.sprintTimeScale
+      : state === 'custom' && options?.timeScale ? options.timeScale : 1
     if (!this.currentAction) {
       newAction.setEffectiveWeight(1)
       newAction.play()

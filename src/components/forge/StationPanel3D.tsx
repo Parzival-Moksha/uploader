@@ -25,6 +25,8 @@ import {
   readPanel, stepCount, stepRange, withMode, writePanel, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
 import { StationFarPlate3D, type FarPlateModel } from './StationFarPlate3D'
+import { hasPreview, previewPlan } from '@/lib/studio/station-preview'
+import { playStationPreview, stationPreviewLabel, stationPreviewPlaying, stopStationPreview, subscribeStationPreview, toggleStationPreview } from '@/lib/studio/station-preview-player'
 import { closeStationPanel, openStationPanel, playerPress, quickChangePanel, setPanelValue, stationPanelOpen, useStationPanelOpen } from './station-panel-control'
 import { useOasisStore } from '@/store/oasisStore'
 import { SHOWS, SHOW_SWITCH_ID, isShowName, showColor, showLabel, showOf } from '@/lib/studio/shows'
@@ -77,6 +79,16 @@ const CSS = `
 .osp .line { text-align: center; font-size: 26px; color: var(--muted); margin: 6px 0 2px; letter-spacing: .04em; }
 .osp .foot { display: flex; justify-content: space-between; margin-top: 14px; font-size: 16px; color: var(--muted); letter-spacing: .04em; }
 .osp .foot kbd { font: inherit; color: var(--cream); background: #2b4a4f; border-radius: 6px; padding: 1px 7px; margin-right: 4px; }
+.osp .hear { display: flex; align-items: center; justify-content: center; gap: 12px; width: 100%; margin: 12px 0 2px; min-height: 58px; font-size: 24px; letter-spacing: .08em;
+  color: var(--cream); background: linear-gradient(180deg, #24403f, #0f2426); border: 3px solid var(--brass); border-radius: 14px; box-shadow: 0 4px 0 #6d5530; }
+.osp .hear.on { background: var(--accent); color: #1b1410; border-color: var(--cream); box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 60%, transparent); }
+.osp .hear:hover { border-color: var(--brass-hi); }
+.osp .hear:active { transform: translateY(3px); box-shadow: 0 1px 0 #6d5530; }
+.osp .hear.on { animation: osp-hear-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes osp-hear-pulse { from { box-shadow: 0 0 18px color-mix(in srgb, var(--accent) 60%, transparent); } to { box-shadow: 0 0 28px color-mix(in srgb, var(--accent) 75%, transparent); } }
+.osp .hear:disabled { opacity: .45; cursor: default; }
+.osp .hear kbd { font: inherit; font-size: 18px; background: #0b1a1d; color: var(--cream); border-radius: 6px; padding: 1px 8px; }
+.osp .chips button.playing, .osp .levels button.playing { outline: 3px solid var(--cream); outline-offset: 2px; }
 .osp .needs { text-align: center; font-size: 20px; color: #fca5a5; margin: -6px 0 10px; }
 .osp .msrow { display: grid; grid-template-columns: 64px 1fr 64px; align-items: center; gap: 10px; margin: 10px 0 2px; }
 .osp .msrow .arrow { height: 60px; font-size: 32px; border-width: 2px; box-shadow: 0 3px 0 #6d5530; }
@@ -192,6 +204,17 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
   const useKey = keyShort(controlCode('use'))
   const turnKey = keyShort(controlCode('focus'))
 
+  // Music and Sound effects: hear the setting (lib/studio/station-preview.ts; the owner's Studio take, 5 Dec 11:13: 'it
+  // should have a freaking play button'). The HEAR button and P (while it has the mouse) play or stop the setting; a chip or
+  // a bar picks it and plays it, and stops it when it is the one playing; a step while one plays switches to the new one.
+  const previews = hasPreview(key) && status === 'works'
+  const styleValue = useOasisStore(st => st.spatialWebObjects.find(o => o.id === 'studio-style')?.value)
+  const playingHere = useSyncExternalStore(subscribeStationPreview, () => stationPreviewPlaying() === object.id, () => false)
+  const playingLabel = useSyncExternalStore(subscribeStationPreview, stationPreviewLabel, () => null)
+  const planFor = (state: PanelState) => (previews ? previewPlan(key, state, styleValue) : null)
+  const planForRef = useRef(planFor)
+  planForRef.current = planFor
+
   // (The turn sound and its glows are the far plate's, which stays mounted beside it.)
 
   // The value now (the key handler below outlives a render): a step back after a step up is never taken for 'no change'.
@@ -202,6 +225,18 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
     if (value !== latest.current) { latest.current = value; setPanelValue(object.id, value) }
     playerPress()
   }
+  /** A pick that sounds: `start` (a chip, a bar) plays it, or stops it when it is what plays; a step or a mode switches
+   *  only while one plays (off stops it). */
+  const setAndHear = (next: PanelState, start: boolean) => {
+    const plan = planForRef.current(next)
+    const playing = stationPreviewPlaying() === object.id
+    if (start && playing && plan && stationPreviewLabel() === plan.label) { stopStationPreview(); return }
+    set(next)
+    if (plan && (start || playing)) playStationPreview(object.id, plan)
+    else if (playing) stopStationPreview()
+  }
+  const setAndHearRef = useRef(setAndHear)
+  setAndHearRef.current = setAndHear
 
   // While it has the mouse: E or Esc gives it back; the arrow keys step it; F is the quick change.
   useEffect(() => {
@@ -214,10 +249,13 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
       if (event.key === 'Escape' || matchesControl(event.code, 'use')) closeStationPanel()
       else if (matchesControl(event.code, 'focus')) quickChangePanel(object.id)
       // Every arrow walks the station's values in order (off, its 'on' values, auto; keyStep), Shorts' up and down its number.
-      else if (event.key === 'ArrowUp') set(keyStep(kind, readPanel(kind, latest.current, details), 'up', details, noAuto))
-      else if (event.key === 'ArrowDown') set(keyStep(kind, readPanel(kind, latest.current, details), 'down', details, noAuto))
-      else if (event.key === 'ArrowRight') set(keyStep(kind, readPanel(kind, latest.current, details), 'right', details, noAuto))
-      else if (event.key === 'ArrowLeft') set(keyStep(kind, readPanel(kind, latest.current, details), 'left', details, noAuto))
+      else if (event.key === 'ArrowUp') setAndHearRef.current(keyStep(kind, readPanel(kind, latest.current, details), 'up', details, noAuto), false)
+      else if (event.key === 'ArrowDown') setAndHearRef.current(keyStep(kind, readPanel(kind, latest.current, details), 'down', details, noAuto), false)
+      else if (event.key === 'ArrowRight') setAndHearRef.current(keyStep(kind, readPanel(kind, latest.current, details), 'right', details, noAuto), false)
+      else if (event.key === 'ArrowLeft') setAndHearRef.current(keyStep(kind, readPanel(kind, latest.current, details), 'left', details, noAuto), false)
+      // P: hear this setting, or stop it (Music, Sound effects).
+      else if (event.code === 'KeyP' && planForRef.current(readPanel(kind, latest.current, details)) !== null) toggleStationPreview(object.id, planForRef.current(readPanel(kind, latest.current, details)))
+      else if (event.code === 'KeyP' && stationPreviewPlaying() === object.id) stopStationPreview()
       else handled = false
       if (handled) { event.preventDefault(); event.stopImmediatePropagation() }
     }
@@ -236,6 +274,8 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
   // In the class list through React: a class added by hand was dropped by the next render (the owner, 2 Dec 21:30:
   // at Shorts the board came and went with the plate flashing over it; at Captions the plate faded in, then vanished).
   const [shownState, setShownState] = useState(false)
+  useEffect(() => { if (!shownState && !open && stationPreviewPlaying() === object.id) stopStationPreview() }, [shownState, open, object.id])
+  useEffect(() => () => { if (stationPreviewPlaying() === object.id) stopStationPreview() }, [object.id])
   const at = useRef(new THREE.Vector3())
   const facing = useRef(new THREE.Vector3())
   const view = useRef(new THREE.Vector3())
@@ -294,7 +334,7 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
               {status === 'works' && kind !== 'level' && (
                 <div className="modes">
                   {modesFor(kind, noAuto).map(mode => (
-                    <button key={mode} className={s.mode === mode ? 'on' : ''} onClick={() => set(withMode(kind, s, mode, details))}>{MODE_WORD[mode]}</button>
+                    <button key={mode} className={s.mode === mode ? 'on' : ''} onClick={() => setAndHear(withMode(kind, s, mode, details), false)}>{MODE_WORD[mode]}</button>
                   ))}
                 </div>
               )}
@@ -319,7 +359,7 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
                 <>
                   <div className="state">{chipsWord(key)}</div>
                   <div className="chips">
-                    {details.map(d => <button key={d} className={s.choice === d ? 'on' : ''} onClick={() => set({ ...s, mode: 'on', choice: d })}>{chipWord(d)}</button>)}
+                    {details.map(d => <button key={d} className={`${s.mode === 'on' && s.choice === d ? 'on' : ''}${playingHere && playingLabel === d ? ' playing' : ''}`} onClick={() => setAndHear({ ...s, mode: 'on', choice: d }, previews)}>{chipWord(d)}</button>)}
                   </div>
                 </>
               )}
@@ -329,7 +369,7 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
                   <div className="levels">
                     {(['off', ...levelSteps(details)] as string[]).map((level, i, all) => {
                       const on = level === 'off' ? s.mode === 'off' : s.mode === 'on' && s.choice === level
-                      return <button key={level} className={on ? 'on' : ''} style={{ height: levelHeight(i, all.length) }} onClick={() => set(level === 'off' ? { ...s, mode: 'off' } : { ...s, mode: 'on', choice: level })}>{level.toUpperCase()}</button>
+                      return <button key={level} className={`${on ? 'on' : ''}${playingHere && playingLabel === level ? ' playing' : ''}`} style={{ height: levelHeight(i, all.length) }} onClick={() => setAndHear(level === 'off' ? { ...s, mode: 'off' } : { ...s, mode: 'on', choice: level }, previews && level !== 'off')}>{level.toUpperCase()}</button>
                     })}
                   </div>
                   {/* A level in milliseconds (Pacing): the pause length, one step shorter or longer (on:<ms>). */}
@@ -342,10 +382,19 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
                   )}
                   {station?.ms && <div className="line">{msLine(s, station.ms)}</div>}
                   <div className="modes" style={{ margin: '8px 0 0' }}>
-                    <button className={`auto ${s.mode === 'auto' ? 'on' : ''}`} onClick={() => set({ ...s, mode: 'auto' })}>AUTO · Tyler decides</button>
+                    <button className={`auto ${s.mode === 'auto' ? 'on' : ''}`} onClick={() => setAndHear({ ...s, mode: 'auto' }, false)}>AUTO · Tyler decides</button>
                   </div>
                 </>
               )}
+              {previews && (() => {
+                const plan = planFor(s)
+                return (
+                  <button className={`hear${playingHere ? ' on' : ''}`} disabled={!plan && !playingHere} onClick={() => (playingHere ? stopStationPreview() : toggleStationPreview(object.id, plan))}>
+                    {playingHere ? `■ STOP ${(playingLabel || '').toUpperCase()}` : plan ? `▶ HEAR ${plan.label.toUpperCase()}` : 'OFF · NOTHING TO HEAR'}
+                    {open && <kbd>P</kbd>}
+                  </button>
+                )
+              })()}
               {status === 'works' && line && kind !== 'level' && <div className="line">{line}</div>}
               <div className="foot">
                 <span>{status === 'works' && kind === 'level' ? (station?.ms ? 'a bar is a pause length: taller is longer' : 'a level is a bar: taller is louder') : 'click or tap'}</span>
@@ -566,12 +615,16 @@ export function StationPanelPair({ object, kind, canClickInteract }: { object: S
   }), [key, object.label, object.value, station, accent, kind, details, locked, why, show])
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
   const unscale = scale > 0 ? 1 / scale : 1
+  // E and F would act on this one now (station-focus.ts): the plate's edge lights (Anorak, 4 Dec).
+  const lit = useStationFocused(object.id)
+  // Its preview plays (station-preview-player.ts): the far plate's HEAR row reads STOP and its edge pulses (Architect, 5 Dec).
+  const playing = useSyncExternalStore(subscribeStationPreview, () => stationPreviewPlaying() === object.id, () => false)
   return (
     <>
       {/* The plate stands where the panel is: the same place, tilt and size (the panel's own group). */}
       <group scale={[unscale, unscale, unscale]}>
         <group position={[PANEL_LOCAL.x, PANEL_LOCAL.y - object.position[1], PANEL_LOCAL.z]} rotation={[-PANEL_TILT_RAD, 0, 0]}>
-          <StationFarPlate3D model={model} heightPx={heightPx} visible={!panelUp} onPress={canClickInteract && !panelUp ? () => { quickChangePanel(object.id) } : undefined} />
+          <StationFarPlate3D model={{ ...model, playing }} heightPx={heightPx} visible={!panelUp} lit={lit} playing={playing} onPress={canClickInteract && !panelUp ? () => { quickChangePanel(object.id) } : undefined} />
         </group>
       </group>
       <StationPanel3D object={object} kind={kind} onShown={onShown} onSize={onSize} />

@@ -11,6 +11,21 @@ import { ENGINE_NOTE } from './voice.js';
 import { fromWords, readOriginLine } from './origin.js';
 import { SCHEDULE_NOTE } from './schedule.js';
 
+/**
+ * The short line an agent wrote for the owner inside a turn another agent started (Anorak 5 Dec 18:28, the owner: 'only
+ * what concerns him comes to him, as a separate short line'): the first <for-owner>…</for-owner>, one line, at most 200
+ * characters, or null.
+ */
+export function forOwnerLineOf(text) {
+  // Any length inside (a long one is clipped to 200, never dropped); the note's own example is not a line for him
+  // (Merge Goat's two NITs on 350cb8bc), so the first block that is a real line counts (his NIT on a5a88aa1).
+  for (const m of String(text || '').slice(0, 20000).matchAll(/<for-owner>([\s\S]+?)<\/for-owner>/gi)) {
+    const line = m[1].replace(/\s+/g, ' ').trim();
+    if (line && !/^one short line$/i.test(line)) return line.slice(0, 200);
+  }
+  return null;
+}
+
 export const STATUS = Object.freeze({
   WORKING: 'working',
   WAITING: 'waiting',
@@ -238,7 +253,13 @@ export class Normalizer {
     }
     for (const b of blocks) {
       if (b.type === 'text' && b.text) {
-        if (!parentToolUseId) { this.turn.lastText = b.text; if (/<for-owner\s*\/>/i.test(b.text)) this.turn.forOwnerMarked = true; }
+        if (!parentToolUseId) {
+          this.turn.lastText = b.text;
+          if (/<for-owner\s*\/>/i.test(b.text)) this.turn.forOwnerMarked = true;
+          // One short line for him inside a turn another agent started (Anorak 5 Dec 18:28): <for-owner>…</for-owner>.
+          const line = forOwnerLineOf(b.text);
+          if (line && !this.turn.forOwnerLine) this.turn.forOwnerLine = line;
+        }
         this.emit('text', { messageId: message.id || null, text: b.text, parentToolUseId, model: message.model });
       } else if (b.type === 'tool_use') {
         this.toolNames.set(b.id, b.name);
@@ -447,7 +468,9 @@ export class Normalizer {
       return { outcome: 'needs-decision', reason: plan ? 'plan' : 'question' };
     }
     if (ctx.permissionMode === 'plan' && /plan/i.test(t.lastText)) return { outcome: 'needs-decision', reason: 'plan' };
-    if (/\?\s*(\*\*)?\s*$/.test(t.lastText.trim())) return { outcome: 'needs-decision', reason: 'question-text' };
+    // Every reply here ends with its <spoken> line, so the question is looked for before it (Summoner 5 Dec, the agents
+    // log: a question in text never turned the agent 'needs you'; hermes.js already did this).
+    if (/\?\s*(\*\*)?\s*$/.test(t.lastText.replace(/<spoken>[\s\S]*?<\/spoken>\s*$/i, '').trim())) return { outcome: 'needs-decision', reason: 'question-text' };
     return { outcome: 'done-waiting', reason: 'end_turn' };
   }
 
@@ -499,6 +522,8 @@ export class Normalizer {
       notices: this.turn.notices.length ? this.turn.notices : undefined,
       // The agent marked a reply in this turn for the owner (<for-owner/>; Anorak 3 Dec 11:28).
       ...(this.turn.forOwnerMarked ? { forOwnerMarked: true } : {}),
+      // The one line the agent wrote for him (<for-owner>…</for-owner>): the page lifts it into his lane, the rest folds.
+      ...(this.turn.forOwnerLine ? { forOwnerLine: this.turn.forOwnerLine } : {}),
     };
     this.turn.open = false;
     this.emit('turn.end', ev);

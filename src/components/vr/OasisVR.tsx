@@ -1,21 +1,30 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useFrame, useThree } from '@react-three/fiber'
+import { advance, useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useOasisStore } from '@/store/oasisStore'
 import { useInputManager } from '@/lib/input-manager'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, setPlayerAvatarPose, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
 import { setCameraSnapshot } from '@/lib/camera-bridge'
-import { useOasisVR, vrFailureMessage, vrHeadsetHere, VR_LINK_CHECK } from '@/lib/vr-state'
+import { useOasisVR, checkVRSupport, vrBrowserCanUseHeadset, vrFailureMessage } from '@/lib/vr-state'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { vrSnapTurn, vrStick, vrTeleportAllowed, vrTextLines, vrWalkStep } from '@/lib/vr-controls'
 import { getVillageAnchors, getVillageStation, leaveVillageFocus } from '../village/village-actions'
 import { selectNextAgentForN } from '@/store/slices/agentEngineSlice'
 import { startRecording, stopRecording, voiceMessageList } from '../village/VoiceMessage'
 import { openMicrophone } from '@/lib/voice/mic-device'
-import { VR_FRAMEBUFFER_SCALE, VrFrameMeter, vrBodyDrawn } from '@/lib/vr-perf'
+import { createVrGpuTimer, vrFramebufferScale, VrFrameMeter, VrFrameTiming, vrBodyDrawn } from '@/lib/vr-perf'
+import { getGraphicsPrefs, setGraphicsPref } from '@/lib/graphics-prefs'
+import { useSavedGraphicsPrefs } from '@/lib/use-graphics-prefs'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { vrLog, vrLogEnd, vrLogFlush, vrLogFrame, vrLogNow, vrLogOnce, vrLogStart } from '@/lib/vr-log'
+import { getAwayState } from '@/lib/away-mode'
+import { installVrFrameBridge } from '@/lib/vr-frame-bridge'
+import { withVrBaseLayer } from '@/lib/vr-base-layer'
+import { VrInputSession, vrCurrentSource, vrPanelCanInteract } from '@/lib/vr-input-session'
+import { vrVoiceBlockMessage } from '@/lib/vr-voice'
 
 const WIDTH = 1536
 const HEIGHT = 1024
@@ -26,46 +35,62 @@ const currentWorldId = () => {
   return viewingWorldId || activeWorldId
 }
 type PanelButton = { x: number; y: number; w: number; h: number; action: () => void }
+const vrPageContext = (frameloop: string) => ({ frameloop, awayResting: getAwayState().resting,
+  visibility: document.visibilityState, focus: document.hasFocus() })
 
 /** Outside Canvas: a user gesture is required to start an immersive session. */
 export function VREntryButton() {
   const vr = useOasisVR()
-  const [requested, setRequested] = useState(false)
+  const hosted = useIsHostedOasis()
+  const graphics = useSavedGraphicsPrefs()
   const [busy, setBusy] = useState(false)
   const [micMessage, setMicMessage] = useState('')
+  const [browserEligible, setBrowserEligible] = useState(true)
+  useEffect(() => {
+    setBrowserEligible(vrBrowserCanUseHeadset({ userAgent: navigator.userAgent, mobile: isProbablyMobileDevice() }))
+  }, [])
   // On load only a small button (the owner, 28 Nov: no popup); the play-area line and the real start come after it.
   const [open, setOpen] = useState(false)
-  useEffect(() => { setRequested(new URLSearchParams(location.search).get('vr') === '1') }, [])
-  if (vr.active || (!vr.available && !requested)) return null
+  if (vr.active || !browserEligible || (hosted && !vr.available)) return null
   if (!open) {
     return (
       <button type="button" data-oasis-vr-entry onClick={() => setOpen(true)}
-        className="fixed right-4 top-16 z-[300] rounded-lg border border-cyan-300/50 bg-slate-950/85 px-3 py-1.5 text-xs font-bold text-cyan-100 shadow">
-        {vr.available ? 'Enter VR' : 'VR help'}
+        className="pointer-events-auto rounded-lg border border-cyan-300/50 bg-slate-950/85 px-3 py-1.5 text-xs font-bold text-cyan-100 shadow">
+        {vr.available ? 'Enter VR' : 'VR'}
       </button>
     )
   }
   return (
-    <div data-oasis-vr-entry className="fixed right-4 top-16 z-[300] max-w-xs rounded-xl border border-cyan-300/40 bg-slate-950/95 p-3 text-sm text-white shadow-xl">
+    <div data-oasis-vr-entry className="pointer-events-auto max-h-[calc(100dvh-1rem)] w-80 max-w-full overflow-y-auto rounded-xl border border-cyan-300/40 bg-slate-950/95 p-3 text-sm text-white shadow-xl">
       <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="float-right -mr-1 -mt-1 rounded px-2 py-1 text-xs text-slate-300 hover:bg-white/10">✕</button>
       {vr.available && (
         <>
-          <button type="button" disabled={busy} className="rounded-lg bg-cyan-300 px-4 py-2 font-bold text-slate-950 disabled:opacity-40"
+          <button type="button" disabled={busy || vr.checking || !vr.enter} className="rounded-lg bg-cyan-300 px-4 py-2 font-bold text-slate-950 disabled:opacity-40"
             onClick={() => {
               if (!vr.enter) return
               setBusy(true)
               void vr.enter().finally(() => setBusy(false))
             }}>{busy ? 'Starting VR…' : 'Enter VR'}</button>
-          <button type="button" className="ml-2 rounded-lg border border-slate-500 px-2 py-2 text-xs"
+          {!hosted && <button type="button" className="ml-2 rounded-lg border border-slate-500 px-2 py-2 text-xs"
             onClick={() => {
               setMicMessage('Checking microphone…')
               void openMicrophone({ echoCancellation: true, noiseSuppression: true }).then(stream => {
                 stream.getTracks().forEach(track => track.stop())
                 setMicMessage('Microphone ready. You can enter VR.')
               }).catch(() => setMicMessage('Allow microphone access in the browser, and choose the Quest microphone in Oasis Sound settings.'))
-            }}>Check mic</button>
+            }}>Check mic</button>}
         </>
       )}
+      {!hosted && <button type="button" disabled={vr.checking || busy || !vr.check}
+        onClick={() => { void vr.check?.() }}
+        className="mt-2 rounded-lg border border-slate-500 px-2 py-2 text-xs disabled:opacity-40">
+        {vr.checking ? 'Checking…' : 'Check again'}
+      </button>}
+      <button type="button" disabled={busy} className="mt-2 rounded-lg border border-slate-500 px-2 py-2 text-xs disabled:opacity-40"
+        onClick={() => setGraphicsPref('vrSharpness', graphics.vrSharpness === 'faster' ? 'sharper' : 'faster')}>
+        Picture: {graphics.vrSharpness === 'faster' ? 'Faster (0.6)' : 'Sharper (0.8)'} · change
+      </button>
+      <p className="mt-1 text-xs text-slate-400">Picture quality applies when you enter VR.</p>
       <p className="mt-2 text-xs text-slate-300" role="status">{vr.message}</p>
       {micMessage && <p className="mt-1 text-xs text-slate-300" role="status">{micMessage}</p>}
     </div>
@@ -74,7 +99,9 @@ export function VREntryButton() {
 
 /** Same scene and local engine, with an XR rig and WebGL UI. No DOM-overlay dependency. */
 export function OasisVR() {
+  const hosted = useIsHostedOasis()
   const { gl, camera: baseCamera, scene } = useThree()
+  const getCanvas = useThree(state => state.get)
   const camera = baseCamera as THREE.PerspectiveCamera
   const runtime = useMemo(() => {
     const rig = new THREE.Group()
@@ -104,10 +131,14 @@ export function OasisVR() {
       new THREE.MeshBasicMaterial({ map: fpsTexture, transparent: true, depthTest: false, depthWrite: false, toneMapped: false }))
     fpsPlate.name = 'Oasis VR frame rate'
     fpsPlate.renderOrder = 10_000
-    fpsPlate.position.set(0, -0.3, -1)
+    fpsPlate.position.set(0.65, -0.4, -2)
     fpsPlate.visible = false
     return {
       rig, panel, canvas, texture, controllers, rays,
+      exitReason: '', endMessage: '', entryFrames: 0,
+      input: new VrInputSession(vrLog), scale: 0.8,
+      timing: new VrFrameTiming(), renderTiming: new VrFrameTiming(), gpuTimer: null as ReturnType<typeof createVrGpuTimer>,
+      panelNormal: new THREE.Vector3(), panelOffset: new THREE.Vector3(),
       fpsCanvas, fpsTexture, fpsPlate, meter: new VrFrameMeter(), fpsText: '' as string,
       bodies: [] as THREE.Object3D[], bodiesScannedAt: -Infinity, bodiesCheckedAt: -Infinity, bodyPosition: new THREE.Vector3(),
       raycaster: new THREE.Raycaster(), origin: new THREE.Vector3(), direction: new THREE.Vector3(),
@@ -117,12 +148,13 @@ export function OasisVR() {
       normal: new THREE.Vector3(), normalMatrix: new THREE.Matrix3(),
       sphere: new THREE.Sphere(new THREE.Vector3(), 0.85), hit: new THREE.Vector3(),
       buttons: [] as PanelButton[], pointed: null as string | null, recording: null as string | null,
-      smooth: false, scroll: 0, snapLatched: false, previous: new Map<string, boolean>(),
+      recordingStartedAt: 0, recordingOrigin: 'grip' as 'grip' | 'panel', voicePending: false, voiceToken: 0,
+      scroll: 0,
       lastDraw: 0, lastScroll: 0, shownAgent: '',
       notice: '',
     }
   }, [gl])
-  const actions = useRef<{ draw: () => void; openPanel: () => void; next: () => void; voice: (start: boolean) => void } | null>(null)
+  const actions = useRef<{ draw: () => void; openPanel: () => void; next: () => void; voice: (start: boolean) => void; keepVoice: (reason: string) => void } | null>(null)
   const headPose = useCallback(() => {
     // XR's ArrayCamera has no parent. Its getWorldPosition() would overwrite the rig transform.
     runtime.rig.updateMatrixWorld(true)
@@ -148,10 +180,67 @@ export function OasisVR() {
     const r = runtime
     let disposed = false
     let activeSession: XRSession | null = null
+    let tracing = false
+    let frameTimer = 0
+    let renders = 0
+    let stopFrameBridge: (() => void) | null = null
+    let nativeProbe: number | null = null
+    let watching = true
+    const isXrDraw = () => gl.xr.enabled && gl.xr.isPresenting &&
+      (gl.getRenderTarget() as (THREE.WebGLRenderTarget & { isXRRenderTarget?: boolean }) | null)?.isXRRenderTarget === true
+    const renderBefore = scene.onBeforeRender
+    const renderAfter = scene.onAfterRender
+    const before: typeof scene.onBeforeRender = function (...args) {
+      if (watching && tracing && isXrDraw()) {
+        if (!hosted) r.renderTiming.begin(performance.now())
+        const target = gl.getRenderTarget()
+        vrLogOnce('first-render-begin', { width: target?.width, height: target?.height,
+          background: scene.background instanceof THREE.Texture ? 'texture' : scene.background ? 'color' : 'none', near: camera.near, far: camera.far })
+      }
+      renderBefore.apply(scene, args)
+    }
+    const after: typeof scene.onAfterRender = function (...args) {
+      if (watching && isXrDraw()) {
+        if (!hosted) { r.timing.end(performance.now()); r.renderTiming.end(performance.now()) }
+        try { r.gpuTimer?.end() } catch { r.gpuTimer = null }
+        renders++; vrLogOnce('first-render-end')
+      }
+      renderAfter.apply(scene, args)
+    }
+    scene.onBeforeRender = before
+    scene.onAfterRender = after
+    const startFrameWatch = () => {
+      if (hosted) return
+      window.clearInterval(frameTimer)
+      renders = 0
+      let seconds = 0
+      let previousRenders = 0
+      const start = performance.now()
+      frameTimer = window.setInterval(() => {
+        vrLog('XR heartbeat', { seconds: ++seconds, elapsedMs: Math.round(performance.now() - start),
+          frameloop: getCanvas().frameloop, active: useOasisVR.getState().active, presenting: gl.xr.isPresenting,
+          renders: renders - previousRenders, calls: gl.info.render.calls, triangles: gl.info.render.triangles,
+          programs: gl.info.programs?.length, contextLost: gl.getContext().isContextLost() })
+        const cpu = r.timing.report(), render = r.renderTiming.report()
+        let gpu: ReturnType<NonNullable<typeof r.gpuTimer>['take']> | null = null
+        try { gpu = r.gpuTimer?.take() ?? null } catch { r.gpuTimer = null }
+        vrLog('XR timing', { ...cpu, renderCpuAvgMs: render.cpuAvgMs, renderCpuP95Ms: render.cpuP95Ms,
+          gpuMs: gpu?.gpuFrames ? gpu.gpuAvgMs : null, gpuFrames: gpu?.gpuFrames ?? 0, scale: r.scale })
+        vrLog('input-state', { ...r.input.snapshot(), recording: r.recording, voicePending: r.voicePending,
+          recordingOrigin: r.recording ? r.recordingOrigin : null, worldId: currentWorldId(), panelVisible: r.panel.visible,
+          head: [r.head.x, r.head.y, r.head.z],
+          controllers: Array.from(activeSession?.inputSources ?? []).map(source => ({ hand: source.handedness,
+            axes: source.gamepad ? Array.from(source.gamepad.axes) : [],
+            pressed: source.gamepad ? source.gamepad.buttons.map(button => button.pressed) : [],
+            connected: source.gamepad?.connected ?? false, profiles: source.profiles })) })
+        previousRenders = renders
+        vrLogFlush()
+      }, 1000)
+    }
     let saved: { parent: THREE.Object3D | null; position: THREE.Vector3; quaternion: THREE.Quaternion; near: number; far: number; fov: number; zoom: number; aspect: number } | null = null
     const selected = () => useOasisStore.getState().agentEngine.focusedAgentId
     const setSelected = (id: string | null) => {
-      if (r.recording && r.recording !== id) { stopRecording(r.recording, { keep: true }); r.recording = null }
+      if (r.recording && r.recording !== id) keepVoice('agent-change')
       // Focus only: desktop framing must never move a VR user's head.
       useOasisStore.getState().agentEngineDispatch({ type: 'focus', agentId: id })
       r.scroll = 0
@@ -164,6 +253,7 @@ export function OasisVR() {
       draw()
     }
     const next = () => {
+      if (hosted) return
       const engine = useOasisStore.getState().agentEngine
       const here = engine.order.filter(id => getVillageStation(id))
       const attention = selectNextAgentForN({ ...engine, order: here })
@@ -171,75 +261,123 @@ export function OasisVR() {
       if (id) setSelected(id)
       openPanel()
     }
-    const voice = (start: boolean) => {
+    const voice = (start: boolean, origin: 'grip' | 'panel' = 'panel') => {
+      if (hosted) return
+      if (start && !r.input.canInteract) { r.notice = r.input.statusLine; draw(); return }
       if (start) {
         const id = selected() || r.pointed || useOasisStore.getState().agentEngine.nearbyAgentId
         if (r.recording) return
         if (!id) { r.notice = 'Select an agent with right trigger before recording.'; openPanel(); return }
         setSelected(id)
         r.notice = ''
+        const blocked = vrVoiceBlockMessage(voiceMessageList(), id)
+        if (blocked) { vrLog('voice-blocked', { agentId: id, origin, reason: blocked }); openPanel(); return }
         r.recording = id
-        void startRecording(id).then(() => {
-          if (!voiceMessageList().some(v => v.agentId === id && v.phase === 'recording') && r.recording === id) {
+        r.recordingOrigin = origin; r.voicePending = true
+        const token = ++r.voiceToken
+        const started = startRecording(id)
+        r.recordingStartedAt = voiceMessageList().find(v => v.agentId === id)?.startedAt ?? 0
+        vrLog('voice-start', { agentId: id, origin, startedAt: r.recordingStartedAt, visibility: r.input.visibility })
+        void started.then(() => {
+          if (token !== r.voiceToken || r.recording !== id) return
+          r.voicePending = false
+          if (!voiceMessageList().some(v => v.agentId === id && v.startedAt === r.recordingStartedAt && v.phase === 'recording')) {
             r.recording = null
             r.notice = 'Microphone unavailable. Exit VR and use Check mic before re-entering.'
           }
           draw()
+        }).catch(() => {
+          if (token !== r.voiceToken) return
+          keepVoice('start-error'); r.notice = 'Microphone unavailable. Exit VR and use Check mic before re-entering.'; draw()
         })
         openPanel()
-      } else if (r.recording) {
-        stopRecording(r.recording)
-        r.recording = null
+      } else if (r.recording && r.recordingOrigin === origin) {
+        if (r.voicePending || activeSession?.visibilityState !== 'visible') keepVoice('release-before-ready-or-focus-lost')
+        else {
+          const ours = voiceMessageList().find(v => v.agentId === r.recording && v.startedAt === r.recordingStartedAt && v.phase === 'recording')
+          vrLog('voice-release', { agentId: r.recording, origin, startedAt: r.recordingStartedAt, send: Boolean(ours), visibility: r.input.visibility })
+          if (ours) stopRecording(ours.agentId)
+          r.recording = null; ++r.voiceToken
+        }
       }
       draw()
+    }
+    const keepVoice = (reason: string) => {
+      if (!r.recording) return
+      const ours = voiceMessageList().find(v => v.agentId === r.recording && v.startedAt === r.recordingStartedAt && v.phase === 'recording')
+      vrLog('voice-keep', { reason, agentId: r.recording, startedAt: r.recordingStartedAt, origin: r.recordingOrigin, matched: Boolean(ours) })
+      r.recording = null; r.voicePending = false; ++r.voiceToken
+      if (ours) stopRecording(ours.agentId, { keep: true })
     }
     const draw = () => {
       const ctx = r.canvas.getContext('2d')
       if (!ctx) return
       const engine = useOasisStore.getState().agentEngine
+      const clips = voiceMessageList()
+      if (r.recording && !r.voicePending && !clips.some(v => v.agentId === r.recording && v.startedAt === r.recordingStartedAt && v.phase === 'recording')) {
+        vrLog('voice-ended-outside-grip', { agentId: r.recording, startedAt: r.recordingStartedAt })
+        r.recording = null; ++r.voiceToken
+      }
       const id = selected()
-      const agent = id ? engine.agents[id] : null
+      const agent = !hosted && id ? engine.agents[id] : null
       if ((id || '') !== r.shownAgent) { r.scroll = 0; r.shownAgent = id || '' }
       ctx.fillStyle = '#0c1628'; ctx.fillRect(0, 0, WIDTH, HEIGHT)
       ctx.strokeStyle = '#67e8f9'; ctx.lineWidth = 5; ctx.strokeRect(4, 4, WIDTH - 8, HEIGHT - 8)
       ctx.font = 'bold 46px sans-serif'; ctx.fillStyle = '#a5f3fc'
       ctx.fillText((agent?.name || 'Oasis · VR').slice(0, 45), 42, 65)
-      ctx.font = '28px sans-serif'; ctx.fillStyle = r.recording ? '#fda4af' : '#a5b4cc'
-      const recording = voiceMessageList().find(v => v.agentId === id)
-      ctx.fillText(r.recording ? 'RECORDING · release left grip to send · B cancels' : r.notice ||
-        `${engine.connection.status === 'open' ? 'Agents connected' : 'Agent engine: ' + engine.connection.status} · ${recording?.phase || agent?.status || 'point at an agent and press right trigger'}`, 42, 110)
-      const text = agent ? agent.log.filter(e => e.type === 'text' || e.type === 'user').slice(-24)
+      ctx.font = '24px sans-serif'; ctx.fillStyle = r.recording ? '#fda4af' : '#a5b4cc'
+      const recording = clips.find(v => v.agentId === id)
+      const blockedVoice = hosted ? '' : vrVoiceBlockMessage(clips, id, r.recording ? { agentId: r.recording, startedAt: r.recordingStartedAt } : undefined)
+      const status = r.recording ? (r.voicePending ? 'Waiting for the microphone. Release grip to stop waiting.' :
+        `RECORDING · ${r.recordingOrigin === 'grip' ? 'release left grip' : 'press Send'} to send · B stops and keeps`) : blockedVoice || r.notice ||
+        (hosted ? 'Explore this world in VR. Agent voice is available in your local Oasis.' :
+        `${engine.connection.status === 'open' ? 'Agents connected' : 'Agent engine: ' + engine.connection.status} · ${recording?.phase || agent?.status || 'point at an agent and press right trigger'}`)
+      vrTextLines(status, 100).slice(0, 2).forEach((line, i) => ctx.fillText(line, 42, 110 + i * 27))
+      const text = hosted ?
+        'Left stick: walk. Walking: off in this panel stops stick movement. Left trigger: point down at ground and teleport.\nRight stick left / right: snap turn.\nRight grip or Y: open / hide this panel.\nRight trigger: press a panel button.\n\nChoose Exit VR to return to the browser.\nUploads and other browser panels are available there.\n\nVoice conversations with local agents require your local Oasis.' : agent ? agent.log.filter(e => e.type === 'text' || e.type === 'user').slice(-24)
         .map(e => e.type === 'text' ? `${agent.name}: ${e.text}` : e.type === 'user' ? `You: ${e.text}` : '').join('\n\n')
         + (agent.live?.text ? `\n\n${agent.name}: ${agent.live.text}` : '') :
-        'Welcome to the same Oasis world in VR.\n\nLeft trigger: point down at ground and teleport.\nRight stick left / right: snap turn.\nRight trigger: select a pointed agent or panel button.\nLeft grip: hold to record; release to send to selected agent.\nRight grip or Y: open / hide this panel.\nX: next agent. A: reopen this panel. B: cancel / close.\nRight stick up / down: scroll this transcript.\n\nFull browser windows, building, world portals and permission\ndialogs are on the desktop: Exit VR to use them.'
+        'Welcome to the same Oasis world in VR.\n\nLeft stick: walk. Walking: off in this panel stops stick movement. Left trigger: point down at ground and teleport.\nRight stick left / right: snap turn.\nRight trigger: select a pointed agent or panel button.\nLeft grip: hold to record; release to send to selected agent.\nRight grip or Y: open / hide this panel.\nX: next agent. A: reopen this panel. B: stop and keep voice / close.\nRight stick up / down: scroll this transcript.\n\nFull browser windows, building, world portals and permission\ndialogs are on the desktop: Exit VR to use them.'
       const lines = vrTextLines(text || 'No messages yet. Hold left grip to talk.', 72)
-      const visibleLines = 17
+      const visibleLines = 14
       r.scroll = Math.min(r.scroll, Math.max(0, lines.length - visibleLines))
       const start = Math.max(0, lines.length - visibleLines - r.scroll)
       ctx.font = '30px monospace'; ctx.fillStyle = '#f1f5f9'
       lines.slice(start, start + visibleLines).forEach((line, i) => ctx.fillText(line, 42, 167 + i * 37))
       if (agent?.decisions.length) {
         ctx.fillStyle = '#fcd34d'; ctx.font = 'bold 28px sans-serif'
-        ctx.fillText('Decision waiting. Exit VR to review the full request.', 42, 822)
+        ctx.fillText('Decision waiting. Exit VR to review the full request.', 42, 709)
       }
       r.buttons = []
-      const button = (label: string, index: number, action: () => void) => {
-        const x = 35 + index * 300, y = 855, w = 280, h = 94
+      const button = (label: string, index: number, action: () => void, y = 855, w = 280, h = 94) => {
+        const x = 35 + index * 300
         ctx.fillStyle = '#183b52'; ctx.fillRect(x, y, w, h)
         ctx.strokeStyle = '#508fa3'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h)
-        ctx.fillStyle = '#fff'; ctx.font = 'bold 27px sans-serif'; ctx.fillText(label, x + 16, y + 57)
-        r.buttons.push({ x, y, w, h, action })
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 27px sans-serif'; ctx.fillText(label, x + 16, y + h / 2 + 10)
+        r.buttons.push({ x, y, w, h, action: () => { vrLog('panel-button', { label, ...r.input.snapshot() }); action() } })
       }
-      button('Next agent', 0, next)
-      button(r.recording ? 'Send voice' : 'Record voice', 1, () => voice(!r.recording))
-      button(r.smooth ? 'Walking: on' : 'Walking: off', 2, () => { r.smooth = !r.smooth; draw() })
+      const sharpness = getGraphicsPrefs().vrSharpness
+      button(`Picture: ${sharpness === 'faster' ? 'Faster' : 'Sharper'} · change`, 0, () => {
+        const next = getGraphicsPrefs().vrSharpness === 'faster' ? 'sharper' : 'faster'
+        setGraphicsPref('vrSharpness', next)
+        vrLog('quality-selected', { sharpness: next, activeScale: r.scale, nextScale: vrFramebufferScale(getGraphicsPrefs()), applies: 'next-entry' })
+        draw()
+      }, 765, 660, 66)
+      ctx.fillStyle = '#cbd5e1'; ctx.font = '25px sans-serif'
+      ctx.fillText(`Now ${r.scale}; next entry ${vrFramebufferScale(getGraphicsPrefs())}.`, 730, 785)
+      ctx.fillText('Exit and re-enter to apply.', 730, 817)
+      if (!hosted) {
+        button('Next agent', 0, next)
+        button(r.recording ? 'Send voice' : 'Record voice', 1, () => voice(!r.recording, r.recording ? r.recordingOrigin : 'panel'))
+      }
+      button(r.input.walking ? 'Walking: on' : 'Walking: off', 2, () => { r.input.setWalking(!r.input.walking); draw() })
       button('Close panel', 3, () => { r.panel.visible = false })
-      button('Exit VR', 4, () => { void activeSession?.end() })
+      button('Exit VR', 4, () => { r.exitReason = 'panel-exit'; void activeSession?.end() })
       ctx.fillStyle = '#94a3b8'; ctx.font = '25px sans-serif'
-      ctx.fillText('Teleport + snap turn by default · Meta button stays with the headset', 42, 993)
+      ctx.fillText(r.input.statusLine, 42, 993)
       r.texture.needsUpdate = true
     }
-    actions.current = { draw, openPanel, next, voice }
+    actions.current = { draw, openPanel, next, voice, keepVoice }
     const setRay = (controller: THREE.Group) => {
       controller.getWorldPosition(r.origin); controller.getWorldQuaternion(r.quat)
       r.direction.set(0, 0, -1).applyQuaternion(r.quat).normalize()
@@ -258,8 +396,11 @@ export function OasisVR() {
       return id
     }
     const select = (controller: THREE.Group) => {
+      if (!r.input.canInteract) { vrLog('select-ignored', r.input.snapshot()); return }
       setRay(controller)
       if (r.panel.visible) {
+        r.panel.getWorldDirection(r.panelNormal)
+        if (!vrPanelCanInteract(r.panelOffset.copy(r.head).sub(r.panel.position).dot(r.panelNormal))) return
         const hit = r.raycaster.intersectObject(r.panel)[0]
         if (hit?.uv) {
           const x = hit.uv.x * WIDTH, y = (1 - hit.uv.y) * HEIGHT
@@ -267,11 +408,13 @@ export function OasisVR() {
           return
         }
       }
-      const id = aimedAgent()
+      const id = hosted ? null : aimedAgent()
       if (id) { setSelected(id); openPanel() }
     }
     const teleport = (controller: THREE.Group) => {
-      if (!r.lastPose || r.worldId !== currentWorldId()) return
+      if (!r.input.canInteract || !r.lastPose || r.worldId !== currentWorldId()) {
+        vrLog('teleport-ignored', { ...r.input.snapshot(), entryWorld: r.worldId, worldId: currentWorldId() }); return
+      }
       setRay(controller)
       const hit = r.raycaster.intersectObjects(scene.children, true).find(hit => {
         if (hit.object === r.panel || !hit.face || !(hit.object as THREE.Mesh).isMesh) return false
@@ -289,39 +432,63 @@ export function OasisVR() {
       r.rig.position.y = terrainY
       headPose()
       publishTrackedPose()
+      vrLog('teleport', { x: r.head.x, y: r.head.y, z: r.head.z })
     }
     const controllerCleanups = r.controllers.map(controller => {
-      const connected = (event: { data: XRInputSource }) => { controller.userData.xrInput = event.data }
+      const connected = (event: { data: XRInputSource }) => {
+        controller.userData.xrInput = event.data
+        controller.userData.xrHand = event.data.handedness
+        r.input.sourceChanged(event.data.handedness)
+        vrLog('controller-connected', { hand: event.data.handedness, profiles: event.data.profiles, gamepad: Boolean(event.data.gamepad) })
+      }
       const disconnected = () => {
-        if ((controller.userData.xrInput as XRInputSource | undefined)?.handedness === 'left' && r.recording) {
-          stopRecording(r.recording, { keep: true }); r.recording = null
-        }
+        const hand = (controller.userData.xrInput as XRInputSource | undefined)?.handedness || controller.userData.xrHand || 'none'
+        vrLog('controller-disconnected', { hand })
+        if (hand === 'left') keepVoice('controller-disconnected')
         delete controller.userData.xrInput
-        r.snapLatched = false; r.previous.clear()
+        r.input.sourceChanged(hand)
       }
       const onSelect = () => {
         const source = controller.userData.xrInput as XRInputSource | undefined
+        if (!source || !r.input.selectAllowed(source.handedness)) {
+          vrLog('select-without-current-press', { hand: source?.handedness || 'none', ...r.input.snapshot() }); return
+        }
         if (source?.handedness === 'left') teleport(controller)
         else if (source?.handedness === 'right') select(controller)
       }
       const squeezeStart = () => {
+        if (!r.input.canInteract) { vrLog('squeeze-ignored', r.input.snapshot()); return }
         const hand = (controller.userData.xrInput as XRInputSource | undefined)?.handedness
-        if (hand === 'left') voice(true)
+        if (hand === 'left') voice(true, 'grip')
         else if (hand === 'right') { if (r.panel.visible) r.panel.visible = false; else openPanel() }
       }
-      const squeezeEnd = () => { if ((controller.userData.xrInput as XRInputSource | undefined)?.handedness === 'left') voice(false) }
+      const squeezeEnd = () => { if ((controller.userData.xrInput as XRInputSource | undefined)?.handedness === 'left') voice(false, 'grip') }
+      const logged = (['selectstart', 'selectend', 'select', 'squeezestart', 'squeezeend', 'squeeze'] as const).map(type => {
+        const handler = () => {
+          const hand = controller.userData.xrHand || 'none'
+          if (type === 'selectstart') r.input.armSelect(hand)
+          vrLog('controller-event', { type, hand, ...r.input.snapshot() })
+        }
+        controller.addEventListener(type, handler)
+        return () => controller.removeEventListener(type, handler)
+      })
       controller.addEventListener('connected', connected)
       controller.addEventListener('disconnected', disconnected)
       controller.addEventListener('select', onSelect)
       controller.addEventListener('squeezestart', squeezeStart)
       controller.addEventListener('squeezeend', squeezeEnd)
       return () => {
+        logged.forEach(off => off())
         controller.removeEventListener('connected', connected); controller.removeEventListener('disconnected', disconnected)
         controller.removeEventListener('select', onSelect); controller.removeEventListener('squeezestart', squeezeStart)
         controller.removeEventListener('squeezeend', squeezeEnd)
       }
     })
     const onStart = () => {
+      vrLog('sessionstart', { ...vrPageContext(getCanvas().frameloop), presenting: gl.xr.isPresenting })
+      vrLogFlush()
+      r.entryFrames = 0
+      startFrameWatch()
       const pose = getPlayerAvatarPose()
       r.worldId = currentWorldId()
       r.lastPose = null
@@ -333,22 +500,58 @@ export function OasisVR() {
       if (store.focusedImageId) store.focusImage(null)
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
       useInputManager.getState().releasePointerLock()
+      vrLog('start-focus-released')
       r.rig.position.set(pose?.position[0] ?? camera.position.x, 0, pose?.position[2] ?? camera.position.z)
       r.rig.position.y = groundAt(r.rig.position.x, r.rig.position.z)
       const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(saved.quaternion)
       r.rig.rotation.set(0, Math.atan2(-forward.x, -forward.z), 0)
       r.rig.add(camera); camera.position.set(0, 0, 0); camera.quaternion.identity()
+      vrLog('start-camera-attached')
       camera.add(r.fpsPlate); r.fpsPlate.visible = false; r.fpsText = ''; r.meter.reset()
       r.bodies = []; r.bodiesScannedAt = -Infinity; r.bodiesCheckedAt = -Infinity
       camera.near = 0.05; camera.updateProjectionMatrix()
       r.rig.updateMatrixWorld(true)
-      r.previous.clear(); r.snapLatched = false; r.smooth = false; r.lastScroll = 0; r.notice = ''
+      r.input.start(activeSession?.visibilityState || 'visible')
+      r.timing = new VrFrameTiming(); r.renderTiming = new VrFrameTiming()
+      try { r.gpuTimer = hosted ? null : createVrGpuTimer(gl.getContext()) } catch { r.gpuTimer = null }
+      r.lastScroll = 0; r.notice = ''
+      const rates = activeSession as (XRSession & { frameRate?: number; supportedFrameRates?: ArrayLike<number> }) | null
+      vrLogNow('session-frame-rate', { frameRate: rates?.frameRate ?? null,
+        supportedFrameRates: rates?.supportedFrameRates ? Array.from(rates.supportedFrameRates) : null, scale: r.scale })
       useOasisVR.setState({ active: true, message: 'VR is running. Right grip opens the VR panel.' })
+      vrLog('start-store-active', { active: useOasisVR.getState().active, frameloop: getCanvas().frameloop })
+      const state = getCanvas()
+      if (state.frameloop !== 'always') state.setFrameloop('always')
+      stopFrameBridge?.()
+      stopFrameBridge = installVrFrameBridge(gl.xr, getCanvas, advance, error => {
+        r.exitReason = 'frame-error'
+        r.endMessage = 'VR stopped while drawing the world. The error was saved in the VR log. Try again from Blank Slate.'
+        vrLogNow('xr-frame-error', { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error).slice(0, 300) })
+        void activeSession?.end().catch(() => {})
+      }, current => vrLogOnce('three-xr-frame', { frameloop: current.frameloop, presenting: current.gl.xr.isPresenting }))
+      vrLogNow('xr-frame-bridge-installed', { frameloop: getCanvas().frameloop })
+      if (activeSession) {
+        // One independent callback, no GL work: distinguishes browser frame delivery from the Three/Fiber handoff.
+        nativeProbe = activeSession.requestAnimationFrame(() => {
+          nativeProbe = null
+          vrLogNow('native-xr-frame', { visibility: activeSession?.visibilityState })
+        })
+      }
       // The first XR frame supplies the real head pose; then place the panel.
       r.lastDraw = -1
     }
     const onEnd = () => {
-      if (r.recording) { stopRecording(r.recording, { keep: true }); r.recording = null }
+      stopFrameBridge?.(); stopFrameBridge = null
+      if (nativeProbe !== null && activeSession) activeSession.cancelAnimationFrame(nativeProbe)
+      nativeProbe = null
+      if (tracing) vrLog('sessionend', { reason: r.exitReason || 'runtime-or-user-end', frameloop: getCanvas().frameloop })
+      tracing = false
+      window.clearInterval(frameTimer)
+      keepVoice('session-end')
+      r.input.setVisibility('hidden')
+      if (!hosted) vrLogEnd(r.exitReason || 'runtime-or-user-end')
+      try { r.gpuTimer?.dispose() } catch { /* telemetry must not prevent exit */ }
+      r.gpuTimer = null
       activeSession = null
       r.panel.visible = false
       camera.remove(r.fpsPlate); r.fpsPlate.visible = false
@@ -369,7 +572,7 @@ export function OasisVR() {
         requestPlayerAvatarTeleport(r.lastPose)
       }
       r.lastPose = null
-      useOasisVR.setState({ active: false, message: 'VR ended. You can enter again.' })
+      useOasisVR.setState({ active: false, message: r.endMessage || 'VR ended. You can enter again.' })
     }
     const enter = async () => {
       if (!navigator.xr || activeSession) return
@@ -383,80 +586,183 @@ export function OasisVR() {
       }
       let session: XRSession | null = null
       try {
-        useOasisVR.setState({ message: 'Starting VR. Check the PC browser and headset for any prompt.' })
+        if (!hosted) vrLogStart()
+        tracing = true; r.exitReason = ''; r.endMessage = ''
+        r.scale = vrFramebufferScale(getGraphicsPrefs())
+        vrLog('enter-button', { worldId: currentWorldId(), ...vrPageContext(getCanvas().frameloop), scale: r.scale })
+        const context = gl.getContext()
+        try {
+          const debug = context.getExtension('WEBGL_debug_renderer_info')
+          vrLog('context', { contextLost: context.isContextLost(),
+            renderer: debug ? String(context.getParameter(debug.UNMASKED_RENDERER_WEBGL)) : 'unavailable' })
+        } catch { vrLog('context-details-unavailable') }
+        useOasisVR.setState({ message: hosted ? 'Starting VR. Check the headset for any prompt.' :
+          'Connecting to the headset. This Link setup has taken about 35 seconds. Please wait for it to finish connecting.' })
+        vrLog('request-session-begin')
+        vrLogFlush()
         session = await navigator.xr.requestSession('immersive-vr', { requiredFeatures: ['local-floor'] })
+        vrLog('request-session-resolved', { visibility: session.visibilityState })
         if (disposed) { await session.end(); return }
         activeSession = session
         session.addEventListener('visibilitychange', () => {
-          if (session?.visibilityState !== 'visible' && r.recording) {
-            stopRecording(r.recording, { keep: true }); r.recording = null
+          if (disposed || session !== activeSession) return
+          vrLog('session-visibility', { visibility: session?.visibilityState || 'ended' })
+          if (r.input.setVisibility(session?.visibilityState || 'hidden')) {
+            if (session?.visibilityState !== 'visible') keepVoice('xr-focus-lost')
+            else r.lastDraw = -1
+            draw()
           }
+        })
+        session.addEventListener('inputsourceschange', event => {
+          if (disposed || session !== activeSession) return
+          vrLog('input-sources-change', { added: Array.from(event.added).map(source => source.handedness),
+            removed: Array.from(event.removed).map(source => source.handedness) })
+          r.input.reset('input-sources-change')
+          if (Array.from(event.removed).some(source => source.handedness === 'left')) keepVoice('input-source-removed')
         })
         gl.xr.setReferenceSpaceType('local-floor')
         gl.xr.enabled = true
-        gl.xr.setFramebufferScaleFactor(VR_FRAMEBUFFER_SCALE)
+        gl.xr.setFramebufferScaleFactor(r.scale)
         gl.xr.setFoveation(1)
-        await gl.xr.setSession(session)
+        vrLog('renderer-set-session-begin', { frameloop: getCanvas().frameloop })
+        vrLogFlush()
+        // Three awaits this native GPU/context migration before it creates the XR layer. Log that boundary
+        // separately: even Blank Slate hung on the first attempt, so shader count alone cannot explain it.
+        const compatible = context.makeXRCompatible
+        let wrapped: typeof compatible | null = null
+        try {
+          if (compatible) {
+            wrapped = function () {
+              vrLog('make-xr-compatible-begin'); vrLogFlush()
+              return compatible.call(context).then(() => { vrLog('make-xr-compatible-resolved'); vrLogFlush() }, error => {
+                vrLog('make-xr-compatible-error', { message: String(error).slice(0, 300) }); vrLogFlush()
+                throw error
+              })
+            }
+            try { context.makeXRCompatible = wrapped } catch { wrapped = null }
+          }
+          const baseLayer = /Windows/i.test(navigator.userAgent)
+          vrLogNow('layer-compatibility', { baseLayer, scope: 'Windows desktop', reason: 'native XR frames absent with projection layer' })
+          await withVrBaseLayer(session, baseLayer, () => gl.xr.setSession(session))
+          const reference = gl.xr.getReferenceSpace()
+          reference?.addEventListener('reset', () => {
+            if (disposed || session !== activeSession) return
+            r.input.reset('reference-space-reset')
+            keepVoice('reference-space-reset')
+            r.lastDraw = -1
+            vrLogNow('reference-space-reset', { x: r.head.x, y: r.head.y, z: r.head.z })
+          })
+        } finally {
+          if (wrapped && context.makeXRCompatible === wrapped) context.makeXRCompatible = compatible
+        }
+        vrLog('renderer-set-session-resolved', { frameloop: getCanvas().frameloop, presenting: gl.xr.isPresenting,
+          layer: gl.xr.getBaseLayer()?.constructor.name, enabledFeatures: session.enabledFeatures })
+        vrLogFlush()
         const listener = camera.children.find(c => c.type === 'AudioListener') as THREE.AudioListener | undefined
         if (listener?.context.state === 'suspended') void listener.context.resume().catch(() => {})
       } catch (error) {
+        vrLog('entry-error', { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error).slice(0, 300) }); r.exitReason = 'entry-error'
+        if (!hosted) vrLogEnd('entry-error')
         if (session) { try { await session.end() } catch { /* already ended */ } }
         activeSession = null
-        if (!disposed) useOasisVR.setState({ message: vrFailureMessage(error) })
+        tracing = false
+        window.clearInterval(frameTimer)
+        if (!disposed) useOasisVR.setState({ message: vrFailureMessage(error, false, { hosted }) })
       }
     }
     gl.xr.addEventListener('sessionstart', onStart)
     gl.xr.addEventListener('sessionend', onEnd)
     r.controllers.forEach((controller, i) => { controller.add(r.rays[i]); r.rig.add(controller) })
     scene.add(r.rig, r.panel)
-    useOasisVR.setState({ enter, checking: true })
-    if (!window.isSecureContext) useOasisVR.setState({ available: false, checking: false, message: 'VR needs HTTPS or localhost. Use PC Link with local Oasis, or a trusted HTTPS address.' })
-    else if (!navigator.xr) useOasisVR.setState({ available: false, checking: false, message: 'This browser does not expose WebXR. Use current Chrome or Edge on the PC. ' + VR_LINK_CHECK })
-    else void navigator.xr.isSessionSupported('immersive-vr').then(supported => {
-      // Only a real headset: a phone answers "supported" for itself (vr-state.ts vrHeadsetHere).
-      const available = vrHeadsetHere({ supported, userAgent: navigator.userAgent, mobile: isProbablyMobileDevice() })
-      if (!disposed) useOasisVR.setState({
-        available,
-        checking: false,
-        message: available ? 'Clear your play area, then enter VR.' : supported
-          ? 'This phone reports VR support for itself. Use Chrome or Edge on the Windows PC with Quest Link running.'
-          : 'No immersive headset is available to this browser. ' + VR_LINK_CHECK,
+    let checkingSupport = false
+    const check = async () => {
+      if (disposed || activeSession || checkingSupport) return
+      checkingSupport = true
+      useOasisVR.setState({ checking: true, message: 'Checking for a VR headset…' })
+      const result = await checkVRSupport({
+        secure: window.isSecureContext, xr: navigator.xr, userAgent: navigator.userAgent,
+        mobile: isProbablyMobileDevice(), hosted,
       })
-    }).catch(error => { if (!disposed) useOasisVR.setState({ available: false, checking: false, message: vrFailureMessage(error, true) }) })
+      checkingSupport = false
+      if (!disposed) useOasisVR.setState({ ...result, checking: false })
+    }
+    useOasisVR.setState({ enter, check })
+    void check()
     return () => {
       disposed = true
+      r.exitReason = 'component-cleanup'
       if (activeSession) void activeSession.end().catch(() => {})
       onEnd()
+      watching = false
+      if (scene.onBeforeRender === before) scene.onBeforeRender = renderBefore
+      if (scene.onAfterRender === after) scene.onAfterRender = renderAfter
       controllerCleanups.forEach(off => off())
       gl.xr.removeEventListener('sessionstart', onStart); gl.xr.removeEventListener('sessionend', onEnd)
       scene.remove(r.rig, r.panel)
-      useOasisVR.setState({ enter: null, available: false })
+      useOasisVR.setState({ enter: null, check: null, available: false })
       actions.current = null
     }
-  }, [gl, camera, scene, runtime, headPose, publishTrackedPose])
+  }, [gl, camera, scene, runtime, headPose, publishTrackedPose, hosted, getCanvas])
+
+  // Earliest callback: distinguishes no XR driver, tracking loss, a later callback failure and a stalled render.
+  useFrame(state => {
+    if (!gl.xr.isPresenting || hosted) return
+    runtime.timing.begin(performance.now())
+    try { runtime.gpuTimer?.begin() } catch { runtime.gpuTimer = null }
+    vrLogOnce('first-xr-callback', { frameloop: state.frameloop, presenting: true, priority: state.internal.priority })
+    if (++runtime.entryFrames <= 5) vrLogNow(`XR frame ${runtime.entryFrames}`, { ...vrPageContext(state.frameloop), priority: state.internal.priority })
+    vrLogFrame()
+  }, -1000)
 
   // Before the ordinary scene callbacks; desktop camera writers yield while gl.xr.isPresenting.
   useFrame((state, delta, frame) => {
     if (!gl.xr.isPresenting) return
+    const r = runtime
     const referenceSpace = gl.xr.getReferenceSpace()
     // Lost tracking can leave the XR camera's last matrix in place, including across sessions.
-    if (!referenceSpace || !frame?.getViewerPose(referenceSpace)) return
-    const r = runtime
+    const tracked = Boolean(referenceSpace && frame?.getViewerPose(referenceSpace))
+    if (r.input.setTracked(tracked)) {
+      if (!tracked) actions.current?.keepVoice('tracking-lost')
+      actions.current?.draw()
+    }
+    if (!tracked) return
+    vrLogOnce('first-tracked-frame')
+    vrLogOnce('head-pose-begin')
     headPose()
+    vrLogOnce('head-pose-end', { x: r.head.x, y: r.head.y, z: r.head.z })
     const yaw = Math.atan2(-r.forward.x, -r.forward.z)
     r.pointed = null
-    for (const controller of r.controllers) {
-      const source = controller.userData.xrInput as XRInputSource | undefined
+    if (r.panel.visible) {
+      r.panel.getWorldDirection(r.panelNormal)
+      if (!vrPanelCanInteract(r.panelOffset.copy(r.head).sub(r.panel.position).dot(r.panelNormal))) {
+        r.panel.visible = false
+        vrLog('panel-hidden-near-head', { ...r.input.snapshot() })
+      }
+    }
+    for (const [controllerIndex, controller] of r.controllers.entries()) {
+      const previousSource = controller.userData.xrInput as XRInputSource | undefined
+      const source = vrCurrentSource(previousSource, controller.userData.xrHand, controllerIndex, gl.xr.getSession()?.inputSources ?? [])
+      if (source !== previousSource) {
+        if (previousSource?.handedness === 'left') actions.current?.keepVoice('controller-source-changed')
+        controller.userData.xrInput = source
+        if (source) controller.userData.xrHand = source.handedness
+        r.input.sourceChanged(source?.handedness || controller.userData.xrHand || 'none')
+        vrLog('controller-rebound', { hand: source?.handedness || controller.userData.xrHand || 'none', connected: Boolean(source) })
+      }
+      r.rays[controllerIndex].visible = Boolean(source && r.input.canInteract)
       if (!source?.gamepad) continue
+      const rising = r.input.buttons(source.handedness, source.gamepad.buttons)
+      if (!r.input.canInteract) continue
       const [x, y] = vrStick(source.gamepad.axes)
       if (source.handedness === 'right') {
-        const turn = vrSnapTurn(x, r.snapLatched); r.snapLatched = turn.latched
+        const turn = vrSnapTurn(x, r.input.snapLatched); r.input.snapLatched = turn.latched
         if (turn.radians) {
           // Turn around the head, not the centre of the user's real room.
           r.origin.copy(r.head).sub(r.rig.position).applyAxisAngle(UP, turn.radians)
           r.rig.position.copy(r.head).sub(r.origin)
           r.rig.rotation.y += turn.radians
           headPose()
+          vrLog('snap-turn', { radians: turn.radians })
         }
         if (Math.abs(y) > 0.5 && state.clock.elapsedTime - r.lastScroll > 0.18) {
           r.scroll = Math.max(0, r.scroll + (y < 0 ? 3 : -3)); r.lastScroll = state.clock.elapsedTime
@@ -477,21 +783,16 @@ export function OasisVR() {
         const ray = r.rays[r.controllers.indexOf(controller)]
         ray.scale.z = nearest
         ray.material.color.set(r.pointed ? '#fcd34d' : '#67e8f9')
-      } else if (source.handedness === 'left' && r.smooth && !r.recording) {
+      } else if (source.handedness === 'left' && r.input.canWalk) {
         const [dx, dz] = vrWalkStep(x, y, yaw, delta)
         r.rig.position.x += dx; r.rig.position.z += dz
         r.rig.position.y = groundAt(r.head.x + dx, r.head.z + dz)
         headPose()
       }
-      for (const index of [4, 5]) {
-        const key = `${source.handedness}:${index}`
-        const down = Boolean(source.gamepad.buttons[index]?.pressed)
-        const edge = down && !r.previous.get(key)
-        r.previous.set(key, down)
-        if (!edge) continue
+      for (const index of rising.filter(index => index === 4 || index === 5)) {
         if (source.handedness === 'left' && index === 4) actions.current?.next()
         else if (source.handedness === 'right' && index === 5) {
-          if (r.recording) { stopRecording(r.recording, { cancel: true }); r.recording = null; actions.current?.draw() }
+          if (r.recording) { actions.current?.keepVoice('B'); actions.current?.draw() }
           else { r.panel.visible = false; useOasisStore.getState().agentEngineDispatch({ type: 'focus', agentId: null }) }
         } else if (source.handedness === 'right' && index === 4) actions.current?.openPanel()
         else if (source.handedness === 'left' && index === 5) {
@@ -538,6 +839,7 @@ export function OasisVR() {
     publishTrackedPose()
     r.snapshotCamera.position.copy(r.head); r.snapshotCamera.quaternion.copy(r.headQuaternion)
     setCameraSnapshot(r.snapshotCamera)
+    vrLogOnce('vr-callback-end')
   }, -0.5)
 
   useEffect(() => () => {

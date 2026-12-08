@@ -15,12 +15,13 @@ import { ageText, useServicesView } from '../forge/config/tabs/services-view'
 
 export function ServicesLights({ onOpen, className = '', style }: { onOpen?: () => void; className?: string; style?: CSSProperties }) {
   const socket = useOasisStore(s => s.agentEngine.connection.status)
-  const { data, slow, error } = useServicesView()
+  const { data, slow, error, unreachable } = useServicesView()
   if (socket === 'disabled') return null
   const engineState = socket === 'open' ? 'running' : socket === 'connecting' ? 'starting' : 'down'
   const world = data?.services.find(s => s.name === 'world') || null
   // The page answered this request, so it runs; the supervisor's view adds since when and whether it is tired.
-  const worldState = error && !data ? 'down' : world ? (world.state === 'stopping' || world.state === 'starting' ? 'starting' : world.state === 'running' ? 'running' : 'down') : slow ? 'starting' : 'running'
+  // No answer from the page server: down, even with a report cached from before (the owner's install film, 4 Dec 22:06).
+  const worldState = unreachable || (error && !data) ? 'down' : world ? (world.state === 'stopping' || world.state === 'starting' ? 'starting' : world.state === 'running' ? 'running' : 'down') : slow ? 'starting' : 'running'
   const since = (name: string) => {
     const s = data?.services.find(x => x.name === name)
     const at = s?.startedAt || s?.since

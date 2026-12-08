@@ -13,6 +13,7 @@
 // The retargetClip() function bridges these worlds.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { worldWalkable } from '../world-walkable'
 import * as THREE from 'three'
 import ualCoreClips from './ual-core-clips.json'
 import type { VRM } from '@pixiv/three-vrm'
@@ -825,6 +826,8 @@ async function loadUALClip(entry: LocalAnimation): Promise<THREE.AnimationClip |
 
     if (!pack) {
       if (ANIMLIB_DEBUG) console.log(`[AnimLib:UAL] Loading pack ${entry.filename}`)
+      // The pack (0.8 MB core) waits until the world is walkable: it must not share the first seconds with the ground.
+      await worldWalkable()
       const loader = new GLTFLoader()
       const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>((resolve, reject) => {
         loader.load(url, resolve as any, undefined, reject)
@@ -1032,6 +1035,7 @@ export async function loadClipFromGLTF(
 
       const url = `${OASIS_BASE}${gltfPath}`
       if (ANIMLIB_DEBUG) console.log(`[AnimLib:GLTF] Loading /${clipPattern.source}/ from ${url}`)
+      await worldWalkable()
 
       const gltf = await new Promise<{ scene: THREE.Group; animations: THREE.AnimationClip[] }>((resolve, reject) => {
         loader.load(url, resolve as any, undefined, reject)

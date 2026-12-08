@@ -8,13 +8,15 @@
 //   GET  /file/<id>          a file an agent sent with SendUserFile (files.js; only those, by random id)
 import { tokenAllowed } from './token.js';
 import { oasisTodayFile, setting } from './settings.js';
+import { braveLink } from './brave-link.js';
+import { wsContext, fromOwnersPage } from './ws-context.js';
 import http from 'node:http';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Agent, cleanAllowedTools } from './agent.js';
-import { HermesAgent, ACP_RUNTIMES, resolveHermesHome } from './hermes.js';
+import { HermesAgent, ACP_RUNTIMES, resolveHermesHome, runtimeModeFor } from './hermes.js';
 import { Observer } from './observe.js';
 import { buildView, buildsView, readAllBuilds } from './builds.js';
 import { HookObserver } from './hooks.js';
@@ -24,17 +26,19 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { checkIn, isBridged, queueForBridge, aliveBridges, dumpInboxes, restoreInboxes } from './bridge.js';
 import { Journal, journalFileFor } from './journal.js';
 import { restartLine, transcriptTurnOpen, wasMidTurn } from './resume.js';
-import { Characters, characterNote, cardStamp, charactersDirFor } from './character.js';
+import { Characters, QUESTIONS_DIR, characterNote, cardStamp, charactersDirFor } from './character.js';
+import { allowedByRules } from './allow-rules.js';
 import { Looks } from './looks.js';
 import { Accounts, CACHE_COLD_MS, CLI, accountsFilesFor, inheritedPermissions, inheritedSettingsArgs, paceLine } from './accounts.js';
 import { tinyTurn } from './probe.js';
 import { LIMIT_RESUME_TEXT } from './agent.js';
 import { CHECK_EVERY_MS as NET_CHECK_EVERY_MS, Network, fileCheck, spanText } from './network.js';
-import { ProcWatch, RUNAWAY_WINDOW_MS, listOnce, workHelpers, helperText } from './procs.js';
-import { originWords, readSenders, resolveOrigin, stampText, voiceOrigin, agentNameRefusal, originFrom, setKnownNames } from './origin.js';
+import { ProcWatch, RUNAWAY_WINDOW_MS, listOnce, workHelpers, helperText, processNote } from './procs.js';
+import { originWords, readSenders, resolveOrigin, stampText, voiceOrigin, agentNameRefusal, originFrom, setKnownNames, nameSkeleton, jobMessageRefusal } from './origin.js';
 import { Confirmations, isModeRaise, suggestionsToRules } from './confirm.js';
 import { startQuestionsWatch } from './questions-watch.js';
 import { memoryDirFor, memoryNote } from './memory.js';
+import { sayLine, startAllowRules, todayLine } from './start-rules.js';
 import { modelFitsHarness } from './models.js';
 import { ScratchKeeper, ensureDefaultMarker } from './scratch.js';
 import { BROWSER_CHECK_EVERY_MS, checkBrowsers } from './browsers.js';
@@ -48,7 +52,7 @@ import { resolveClaude } from './claude.js';
 import { listen as earsListen, warmEars, earsStatus, stopEars, startEarsInstall, earsSetupState, autoInstallEars, gpuAddonState, startGpuAddonInstall } from './ears.js';
 import { listenScribe, hasLiveScribe, LIVE_SCRIBE_MODEL } from './scribe-live.js';
 import { readTextFile, registerAttachment, serveAttachment, writeTextFile } from './files.js';
-import { LATER_MS, VIDEO_EXT, cleanDay, cleanTitle, pruneRecords, watchStates, watchViewFor } from './watch-video.js';
+import { LATER_MS, VIDEO_EXT, cleanDay, cleanTitle, closeVideo, pruneRecords, videoKey, watchStates, watchViewFor } from './watch-video.js';
 import { startClipWatchdog, stopClipWatchdog, clipWatchdogState } from './clip-watchdog.js';
 import { startTelegram } from './telegram.js';
 import { AgentHours } from './agent-hours.js';
@@ -56,6 +60,8 @@ import { tokenHeaders } from './token.js';
 import { isVoiceKey, listVoices } from './voice.js';
 import { createStage, resolveStageAgent } from './stage.js';
 import { runtimesCached, runtimesView, setupRuntime } from './runtimes.js';
+import { claudeLoggedInNow, claudeSignInProblem } from './signin.js';
+import { addEntry, entryFromEvent, logEntry, ownerLogView } from './owner-log.js';
 import fs from 'node:fs';
 import net from 'node:net';
 
@@ -180,6 +186,13 @@ function setStrict(on) {
   fs.writeFileSync(tmp, JSON.stringify({ on: on === true, at: new Date().toISOString() }, null, 2));
   fs.renameSync(tmp, STRICT_FILE);
 }
+/**
+ * "Claude may reach my Brave (the wallets' browser)" (brave-link.js; Anorak 4 Dec): ON by default and untouched while
+ * on; only his own page flips it (ws.oasisPage, never an HTTP/script call). While off, the start checks whether an
+ * update put Brave's registration back and the page says so.
+ */
+const BRAVE_LINK_FILE = process.env.OASIS_BRAVE_LINK_FILE || path.join(path.dirname(ROSTER_FILE), 'agent-engine.brave-link.local.json');
+const braveSwitch = braveLink({ file: BRAVE_LINK_FILE });
 /** Standing permission takes his YES on Telegram, else a native dialog (confirm.js; Anorak 1 Dec, A + B): Strict only. */
 const confirmations = new Confirmations({
   telegram: () => (telegram ? { say: (t) => telegram.say(t) } : null),
@@ -222,6 +235,10 @@ const hub = {
     broadcast({ type: 'event', event });
     telegram?.onEvent(event);
     agentHours.onEvent(event, agents.get(agentId));
+    // His log (owner-log.js): what of this concerns him, in one plain line, if anything.
+    if (kind === 'turn.end' || kind === 'permission.request') {
+      try { const e = entryFromEvent(agentId, agents.get(agentId)?.name, kind, payload); if (e) noteOwner({ ...e, agentId, agentName: agents.get(agentId)?.name }); } catch { /* the log never breaks an event */ }
+    }
     if (/^(status|init|meta|model|mode|effort|eyes|speak|voice|chrome|schedule|account|context|exit|thread|permission\.)/.test(kind)) scheduleSnapshot();
   },
   eyes: (agentId) => captureEyes(agentId),
@@ -269,6 +286,8 @@ const hub = {
   requestWidening: ({ what, lines, apply, key }) => (strictOn() ? confirmations.request({ what, lines, apply, key }) : (apply(), { via: 'none' })),
   /** What a Claude villager knows by itself and another runtime is never told: who else is here, how to write to them, the village's notes. */
   village: (agent) => villageFor(agent),
+  /** What its start note tells it to do, allowed in its spawn (start-rules.js; Anorak 6 Dec: the class, not one card per gate). */
+  startRules: (agent) => { const key = cardKey(agent); return startAllowRules({ cardFile: key ? characters.fileFor(key) : '', todayFile: oasisTodayFile() || '', questionsDir: QUESTIONS_DIR, sayScript: SAY_SCRIPT, viewsDir: VIEW_DIR }); },
   /** Where this engine listens: agents get it as OASIS_ENGINE_URL. */
   url: `http://${HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST}:${PORT}`,
   persist() {
@@ -369,13 +388,20 @@ function cardKey(agent) { return agent?.identity || agent?.sessionId || null; }
  * One line for every agent, every runtime (Anorak 3 Dec 11:38, the owner: is every new agent told who else is here, how
  * to talk to them and where the Oasis stands?): where to read it, never the page itself (the note is re-read each turn).
  */
-const oasisTodayLine = () => { const f = oasisTodayFile(); return f ? `Read ${f.split(String.fromCharCode(92)).join('/')} at your start: who is here, how we talk, his standing words, where the Oasis stands.` : ''; };
+const oasisTodayLine = (kept = false) => todayLine(oasisTodayFile(), { kept });
 
 function characterFor(agent) {
   const key = cardKey(agent);
   if (!key || !characters.fileFor(key)) return null;
   const card = characters.setFacts(key, { name: agent.name || undefined });
-  return { note: characterNote(card, { file: card.file, tools: ME_SCRIPT, showFiles: agent.kind === 'owned', memory: [agent.cwd ? memoryNote(memoryDirFor(agent.cwd), ME_SCRIPT) : '', oasisTodayLine()].filter(Boolean).join(' ') }), stamp: cardStamp(card), card };
+  // A kept agent's card offers only what its list allows (characterNote `allows`; Anorak 8 Dec).
+  const rules = agent.allowedOnly === true ? (typeof agent.judgedRules === 'function' ? agent.judgedRules() : agent.allowRules) || null : undefined;
+  const allows = rules === undefined ? null : {
+    command: (command) => allowedByRules(rules, 'Bash', { command }, agent.cwd),
+    write: (file_path) => allowedByRules(rules, 'Write', { file_path }, agent.cwd),
+    tool: (name) => allowedByRules(rules, name, {}, agent.cwd),
+  };
+  return { note: characterNote(card, { file: card.file, tools: ME_SCRIPT, showFiles: agent.kind === 'owned', allows, memory: [agent.cwd ? memoryNote(memoryDirFor(agent.cwd), ME_SCRIPT, { kept: agent.allowedOnly === true }) : '', oasisTodayLine(agent.allowedOnly === true)].filter(Boolean).join(' ') }), stamp: cardStamp(card), card };
 }
 
 /**
@@ -395,7 +421,7 @@ function villageFor(agent) {
   const lines = [
     "[Oasis village: you are one of the owner's agents in his village; each is its own session he walks up to and talks to.",
     others.length ? `Here now: ${others.join('; ')}.` : 'No other agents are here now.',
-    `To write to one of them: node "${SAY_SCRIPT}" "<their name>" "<text>"; write only your words: the engine itself marks who sent it ([Oasis from: <your name>]), and a "From ..." you type naming someone else shows as quoted. Their messages reach you the same way, and you answer them with it (not only in your own thread).`,
+    sayLine(SAY_SCRIPT),
   ];
   // The folder's memory is not here: since the owner's yes of 2 Dec 06:44 ("they will need to be part of the exocortex")
   // every villager gets it in its card (characterFor -> memory.js memoryNote), and an ACP agent that takes extra folders
@@ -612,7 +638,7 @@ const procWatch = process.env.OASIS_PROC_WATCH === '0' ? null : new ProcWatch({
     const span = RUNAWAY_WINDOW_MS >= 60_000 ? `${Math.round(RUNAWAY_WINDOW_MS / 60_000)} min` : `${Math.round(RUNAWAY_WINDOW_MS / 1000)} s`;
     const cmd = (info.cmd || '').replace(/[\[\]]/g, '').replace(/\s+/g, ' ').trim().slice(0, 100);
     a.emit('notice', { subtype: 'process', text: `${info.name} (pid ${info.pid}) under this agent has held ${pct}% of a core for ${span}${cmd ? `: ${cmd}` : ''}. If it is not meant to run, it can be stopped.` });
-    a.processNote = `[Oasis process: your ${info.name} (pid ${info.pid}${cmd ? `, ${cmd}` : ''}) has held about ${pct}% of a core for ${span}. If it is not meant to run, stop it (taskkill /PID ${info.pid} /F).]`;
+    a.processNote = processNote({ name: info.name, pid: info.pid, cmd, pct, span, canStop: typeof a.mayRun !== 'function' || a.mayRun(`taskkill /PID ${info.pid} /F`) });
   },
 });
 procWatch?.start();
@@ -931,7 +957,13 @@ const commands = {
   },
   listAgents: () => snapshots(),
   /** The Summon circle: which agents this machine can run (Claude Code, Codex, Hermes, Grok, Gemini), signed in or not, and the line to install what is missing (runtimes.js). */
-  runtimes({ fresh } = {}) { return runtimesView({ fresh: Boolean(fresh) }); },
+  // claude.signIn: the sentence a summon would be refused with now (signin.js; the engine's own login read now, and the
+  // Oasis's accounts), or null; the Summon circle shows it before he presses (Anorak 4 Dec 22:17).
+  async runtimes({ fresh } = {}) {
+    const r = await runtimesView({ fresh: Boolean(fresh) });
+    if (!r?.claude?.found || process.env.OASIS_CLAUDE_BIN) return r;
+    return { ...r, claude: { ...r.claude, signIn: claudeSignInProblem({ loggedIn: claudeLoggedInNow(), accounts: accounts.tokens.length }) } };
+  },
   /** One-time setup of a runtime's adapter (Codex: the Oasis's ACP adapter, ~540 MB, into ~/.oasis/runtimes). A Codex summon does it by itself too. */
   setupRuntime({ runtime } = {}) { return setupRuntime(String(runtime || ''), (m) => hub.log(m)); },
   listLive: () => [...readLiveRegistry()].map(([sessionId, r]) => ({ sessionId, ...r })),
@@ -976,6 +1008,13 @@ const commands = {
     // desktop. Said before spawning instead, with the line that signs in (runtimes.js reads `grok models`).
     if (runtime === 'grok' && !command && runtimesCached()?.grok?.loggedIn === false && !process.env.OASIS_GROK_BIN) {
       throw new Error('Grok is not signed in on this computer. Fix: run `grok login` in a terminal, then summon again.');
+    }
+    // Claude Code signed out (Anorak 4 Dec 22:17, the owner's first install: 'I could not even summon an agent'): said
+    // before spawning, in one sentence a newcomer can act on (signin.js), unless the Oasis runs on accounts of its own.
+    // A stand-in claude (OASIS_CLAUDE_BIN: tests, the proof) decides its own sign-in.
+    if ((!runtime || runtime === 'claude') && !command && !process.env.OASIS_CLAUDE_BIN) {
+      const why = claudeSignInProblem({ installed: !/not found/.test(resolveClaude().how), loggedIn: claudeLoggedInNow(), accounts: accounts.tokens.length });
+      if (why) { hub.log(`summon refused: ${why}`); throw new Error(why); }
     }
     if (sessionId && !fork) {
       const dup = ownedAgents().find((a) => a.sessionId === sessionId);
@@ -1087,6 +1126,7 @@ const commands = {
     const client = ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage) } : null);
     const origin = resolveOrigin({ ctx: client, source, agents: ownedAgents(), senders: readSenders() });
     if (origin.kind === 'unverified') hub.log(`[${a.name}] a message from an unverified sender${origin.claims ? ` (says "${origin.claims}")` : ''}`);
+    { const why = jobMessageRefusal(text, origin); if (why) { hub.log(`[${a.name}] ${why}`); throw new Error(why); } }
     const hasPictures = Array.isArray(images) && images.length > 0;
     if (a.kind !== 'owned' && hasPictures) {
       throw new Error('pictures cannot go to this session yet: it runs in another window and the Oasis mod only carries text there. Send the text alone, or use Move it here to send pictures');
@@ -1357,6 +1397,81 @@ ${you.note}` : text);
    * its process stops between turns, a new session starts, and its name, card, body, hours, schedule and account stay.
    * `agent`: id, session or name. Claude agents only for now.
    */
+  /**
+   * The same villager on another runtime (Anorak 6 Dec 00:44, the owner's runtime trial: 'Codex to one agent and Grok
+   * to the other... see how Grok agents are not full citizens yet'). Between turns only. It keeps its agent id, name,
+   * folder and identity (so its card, body, home, skin and hours: the page keys them on identity || session || id),
+   * its permission mode, world tools, eyes, voice, schedule, appointments and wake count. It starts a fresh session on
+   * the new runtime (a thread does not cross runtimes); the old session stays on disk and is named in the answer, so a
+   * later change back can continue it (sessionId). runtime: claude or one of ACP_RUNTIMES (grok, codex, hermes).
+   * Asked by the owner, a named sender or Anorak; not by another agent.
+   */
+  async changeRuntime({ agentId, agent, runtime, model, effort, sessionId } = {}, _ws, ctx) {
+    const a = findAgent(agentId ?? agent);
+    if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} runs in another window: only agents the Oasis runs change runtime` : `unknown agent ${agentId ?? agent ?? ''}`);
+    const to = String(runtime || '').toLowerCase();
+    if (to !== 'claude' && !ACP_RUNTIMES[to]) throw new Error(`unknown runtime ${runtime ?? ''} (claude, ${Object.keys(ACP_RUNTIMES).join(', ')})`);
+    const from = a.runtime || 'claude';
+    if (from === to) throw new Error(`${a.name} already runs on ${to}`);
+    if (a.remote) throw new Error(`${a.name} runs on another machine: its runtime is that machine's`);
+    const asker = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : { kind: 'owner', via: 'oasis' };
+    const lead = asker.kind === 'agent' && asker.id && nameSkeleton(asker.name || '').includes(nameSkeleton('anorak'));
+    if (!(asker.kind === 'owner' || asker.kind === 'sender' || lead)) throw new Error(`${a.name}'s runtime is changed by ${originWords(asker)}: only the owner, a named sender or Anorak may`);
+    // Its restrictions never fall off by a move (Merge Goat's MEDIUM on 16c968d3). A locked agent's settings change only
+    // from his page; an agent kept to its allowed list, or locked, stays on Claude, the only runtime that keeps either.
+    lockGuard(a, _ws, ctx, 'runtime');
+    if (to !== 'claude' && a.locked) throw new Error(`${a.name} is locked, and only Claude keeps a lock: it stays on Claude`);
+    if (to !== 'claude' && a.allowedOnly) throw new Error(`${a.name} runs on its allowed list only, and only Claude keeps that limit: it stays on Claude`);
+    // Its mode keeps what the owner gave it (Anorak 6 Dec): the other runtime's equivalent, never wider; none: refused.
+    const CLAUDE_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions', 'auto'];
+    const BACK = { 'agent-full-access': 'bypassPermissions', agent: 'default', 'read-only': 'default', accept_edits: 'acceptEdits', dont_ask: 'dontAsk' };
+    const mode = a.permissionMode || null;
+    const nextMode = to === 'claude' ? (!mode || CLAUDE_MODES.includes(mode) ? mode : BACK[mode] || undefined) : mode;
+    if (nextMode === undefined) throw new Error(`${a.name}'s mode ${mode} has no equivalent on Claude: choose its mode on its runtime first`);
+    if (to !== 'claude') { const fit = runtimeModeFor(to, mode); if (!fit.ok) throw new Error(`${a.name}'s mode ${fit.why}`); }
+    if (typeof a.isIdle === 'function' && !a.isIdle()) throw new Error(`${a.name} is busy (a turn, a queued message or an open decision): its runtime changes between turns`);
+    if (to === 'grok' && runtimesCached()?.grok?.loggedIn === false && !process.env.OASIS_GROK_BIN) throw new Error('Grok is not signed in on this computer. Fix: run `grok login` in a terminal.');
+    if (model && to === 'claude') { const fit = modelFitsHarness('claude', model); if (!fit.ok) throw new Error(fit.why); }
+    const identity = a.identity || a.sessionId || null;
+    const oldSession = a.sessionId || null;
+    // Its Claude settings (allowed tools and rules, account pin, model, effort) ride along on the other runtime and
+    // come back with it, so there and back gives back what it had.
+    const claudeSide = from === 'claude'
+      ? { model: a.model || null, effort: a.effort || null, allowedTools: a.allowedTools || null, allowRules: a.allowRules || null, account: a.accountPin || null }
+      : (a.keptClaude || null);
+    const spec = {
+      id: a.id, name: a.name, cwd: a.cwd, identity, model: model || null, permissionMode: nextMode || null,
+      effort: effort || null, worldTools: a.worldTools !== false, eyes: a.eyes === true, speak: a.speak, speakSet: true,
+      voiceChoice: a.voiceChoice || null, voiceOffered: a.voiceOffered === true, schedule: a.schedule || null,
+      appointments: a.appointments || [], wake: a.wake || null,
+      ...(sessionId ? { sessionId: String(sessionId), continueSession: true } : {}),
+    };
+    if (to === 'claude' && claudeSide) {
+      if (!model && claudeSide.model) spec.model = claudeSide.model;
+      if (!effort && claudeSide.effort) spec.effort = claudeSide.effort;
+      if (claudeSide.allowedTools) spec.allowedTools = claudeSide.allowedTools;
+      if (claudeSide.allowRules) spec.allowRules = claudeSide.allowRules;
+      if (claudeSide.account) spec.account = claudeSide.account;
+    }
+    if (to !== 'claude' && claudeSide) spec.keptClaude = claudeSide;
+    const next = to === 'claude' ? new Agent(spec, hub) : new HermesAgent({ ...spec, runtime: to }, hub);
+    // The old process ends first (its exit is quiet, as for a new thread), so nothing of it lands under the new one.
+    if (a.proc) {
+      a.switching = true;
+      a.kill();
+      const until = Date.now() + 8000;
+      while (a.proc && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+      if (a.proc) { a.kill({ now: true }); await new Promise((r) => setTimeout(r, 500)); }
+    }
+    a.schedule = null; // its schedule went to the new one: the old object never fires it
+    addAgent(next);
+    hub.emit(next.id, 'thread', { from: oldSession, why: `runtime ${from} -> ${to}` });
+    hub.log(`[${next.name}] runtime ${from} -> ${to} (old session ${oldSession ? oldSession.slice(0, 8) : 'none'} kept on disk; same id and identity ${String(identity).slice(0, 8)}; asked by ${originWords(asker)})`);
+    next.start();
+    hub.persist();
+    scheduleSnapshot();
+    return { ok: true, from, to, oldSession, data: next.snapshot() };
+  },
   async newThread({ agentId, agent, why }, _ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} runs in another window: only agents the Oasis runs get a new thread` : `unknown agent ${agentId ?? agent ?? ''}`);
@@ -1427,6 +1542,21 @@ ${you.note}` : text);
     });
     hub.log(`strict permissions: off waits for the owner's YES (${asked.via})`);
     return { ok: true, data: { on: true, pending: true, ...asked } };
+  },
+  /**
+   * Claude may reach my Brave: { on?, again? } -> { on, restored? }. Anyone may read; only his own page may change it
+   * (a websocket from the Oasis page, no HTTP ctx): no agent, script or message can flip it.
+   */
+  braveLink({ on, again } = {}, ws, ctx) {
+    if (on === undefined && again !== true) return { ok: true, data: braveSwitch.state() };
+    // His page's click arrives as ctx {via:'ws', browser:true} (runCommand -> wsContext); HTTP and any socket with an
+    // agent's or a sender's secret are refused (Merge Goat on 0ab25bd8).
+    if (!fromOwnersPage(ctx)) throw new Error('only the owner can switch this, on his Oasis page (Settings > Agents)');
+    let data;
+    if (again === true) data = braveSwitch.offAgain();
+    else data = on === false ? braveSwitch.setOff() : braveSwitch.setOn();
+    hub.log(`brave link: ${data.on ? 'on (Brave reachable, as before)' : 'off (Brave unreachable for every Claude session)'}, by the owner's page`);
+    return { ok: true, data };
   },
   /**
    * Ask the owner to always allow these rules for an agent: a card on his page; only his Allow there applies them
@@ -1595,6 +1725,9 @@ ${you.note}` : text);
       where = { path: real };
     }
     const key = agentKeyOf(a);
+    // A file he has watched or dismissed is never offered again, under any record or agent.
+    const closedAs = closedVideos.find((c) => c.key === videoKey(where));
+    if (closedAs) { hub.log(`[${a.name}] video "${t}": already ${closedAs.state} (${closedAs.title}), not offered again`); return { ok: true, data: { id: null, state: closedAs.state, already: true, closed: true } }; }
     const same = videoRecords.find((r) => r.agentKey === key && !r.watchedAt && ((where.url && r.url === where.url) || (where.path && r.path && r.path.toLowerCase() === where.path.toLowerCase())));
     if (same) { refreshVideos(); return { ok: true, data: { id: same.id, state: videoStates.get(same.id) || 'waiting', already: true } }; }
     const rec = { id: `video-${randomUUID().slice(0, 8)}`, agentKey: key, title: t, ...where, expiresOn, madeAt: now(), by: originWords(o) };
@@ -1607,16 +1740,22 @@ ${you.note}` : text);
     const attachments = rec.path ? [{ id: fileUrl.slice('/file/'.length), name: path.basename(rec.path), size: fs.statSync(rec.path).size, isImage: false, mediaType: VIDEO_TYPES[path.extname(rec.path).toLowerCase()] || null }] : [];
     hub.emit(a.id, 'tool.end', { toolUseId, name: 'SendUserFile', isError: false, output: rec.url ? `A video to watch: ${t} (${rec.url})` : `A video to watch: ${t}`, parentToolUseId: null, ...(attachments.length ? { attachments } : {}) });
     hub.log(`[${a.name}] video to watch: "${t}"${expiresOn ? ` until ${expiresOn}` : ''} (${rec.url || path.basename(rec.path)}; brought by ${originWords(o)})`);
+    noteOwner({ kind: 'done', agentId: a.id, agentName: a.name, text: `${a.name} has a video for you: ${t}${expiresOn ? ` (until ${expiresOn})` : ''}.`, ref: `video|${rec.id}` });
     refreshVideos();
     return { ok: true, data: { id: rec.id, state: videoStates.get(rec.id), file: fileUrl } };
   },
-  /** { agentId, videoId } (not 'id': a socket message's id is its reply's). He sends a follower home for three hours (then it comes again; a 'later' that lands in quiet hours waits for their end). */
+  /**
+   * { agentId, videoId } (not 'id': a socket message's id is its reply's). He sends a follower home for 20 minutes (the
+   * owner 3 Dec: three hours was 'the worst UX'; Anorak 5 Dec: his word stands; the page may ask 1 to 180), and only
+   * once: a second 'later' dismisses it for good (watch in the thread). A 'later' in quiet hours waits for their end.
+   */
   watchLater({ agentId, agent, videoId, minutes }, ws, ctx) {
     ownerOnly(ws, ctx, "'later' on a video");
     const r = findVideo({ agentId, agent, videoId });
-    // Short by default (the owner 3 Dec: three hours was 'the worst UX'); the page may ask 1 to 180 minutes.
+    if (r.laterCount >= 1) return commands.watchDismiss({ agentId, agent, videoId }, ws, ctx);
     const m = Number(minutes);
     let until = now() + (Number.isFinite(m) && m >= 1 ? Math.min(m, 180) * 60_000 : LATER_MS);
+    r.laterCount = (r.laterCount || 0) + 1;
     for (let i = 0; i < 96 && isQuiet(until, scheduler.settings.quiet); i++) until += 15 * 60_000;
     r.laterUntil = until;
     saveVideos();
@@ -1628,9 +1767,21 @@ ${you.note}` : text);
   watchSeen({ agentId, agent, videoId }, ws, ctx) {
     ownerOnly(ws, ctx, 'marking a video watched');
     const r = findVideo({ agentId, agent, videoId });
-    if (!r.watchedAt) { r.watchedAt = now(); saveVideos(); hub.log(`video "${r.title}": watched`); }
+    if (!r.watchedAt) { r.watchedAt = now(); closedVideos = closeVideo(closedVideos, r, 'watched', r.watchedAt); saveVideos(); hub.log(`video "${r.title}": watched`); }
     refreshVideos();
     return { ok: true, data: { id: r.id, state: 'watched' } };
+  },
+  /** He sends it off for good (the page's Send home, a second 'later'): closed like watched, never offered again. */
+  watchDismiss({ agentId, agent, videoId }, ws, ctx) {
+    ownerOnly(ws, ctx, 'dismissing a video');
+    const r = findVideo({ agentId, agent, videoId });
+    if (!r.watchedAt && !r.dismissedAt) { r.dismissedAt = now(); closedVideos = closeVideo(closedVideos, r, 'dismissed', r.dismissedAt); saveVideos(); hub.log(`video "${r.title}": dismissed`); }
+    refreshVideos();
+    return { ok: true, data: { id: r.id, state: r.watchedAt ? 'watched' : 'dismissed' } };
+  },
+  /** His log, newest first: { limit?, since? } -> [{ id, at, kind: needs | done | broke, agentId, agentName, text }]. Read-only. */
+  ownerLog({ limit, since } = {}) {
+    return { ok: true, data: ownerLogView(ownerLog, { limit: Number(limit) || 100, since: Number(since) || 0 }) };
   },
   /** Every video record with its state now. */
   listVideos() {
@@ -1863,12 +2014,34 @@ else hub.log('claude runs through cmd.exe: the one-writer watch is off');
 // watch-video.js (the owner 2 Dec 08:42, Anorak 08:44, Summoner's page half): one record per finished video; the
 // engine decides who follows him (at most three, soonest expiry first), the page marks watched or 'later'.
 const WATCH_FILE = process.env.OASIS_WATCH_FILE || path.join(path.dirname(ROSTER_FILE), 'agent-engine.watch.local.json');
+// ─── His log: what concerns him, newest first (owner-log.js; Anorak 5 Dec 21:10, mission agents-log) ───
+const OWNER_LOG_FILE = process.env.OASIS_OWNER_LOG_FILE || path.join(path.dirname(ROSTER_FILE), 'agent-engine.owner-log.local.json');
+let ownerLog = [];
+try { const j = JSON.parse(fs.readFileSync(OWNER_LOG_FILE, 'utf8')); if (Array.isArray(j?.entries)) ownerLog = j.entries.filter((e) => e && typeof e.text === 'string'); } catch { /* none yet */ }
+/** One line for his log ({ kind: needs | done | broke, text, agentId?, agentName?, ref? }); saved, and sent to his pages. */
+function noteOwner(fields) {
+  const before = ownerLog.length;
+  const entry = logEntry({ ...fields, at: now() });
+  ownerLog = addEntry(ownerLog, entry);
+  if (!entry || (ownerLog.length === before && !ownerLog.includes(entry))) return;
+  try { const tmp = `${OWNER_LOG_FILE}.${process.pid}.tmp`; fs.writeFileSync(tmp, JSON.stringify({ v: 1, entries: ownerLog }, null, 1)); fs.renameSync(tmp, OWNER_LOG_FILE); } catch (e) { hub.log(`owner log: could not save: ${e.message}`); }
+  broadcast({ type: 'ownerlog', entry });
+}
 const VIDEO_TYPES = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska' };
 let videoRecords = [];
-try { const j = JSON.parse(fs.readFileSync(WATCH_FILE, 'utf8')); if (Array.isArray(j?.records)) videoRecords = j.records.filter((r) => r && typeof r.id === 'string' && typeof r.agentKey === 'string'); } catch { /* none yet */ }
+// Video files he has watched or dismissed, never offered again under any record (Anorak's mission, 5 Dec, watch in the
+// thread): kept apart from the records, which are pruned after a week.
+let closedVideos = [];
+try {
+  const j = JSON.parse(fs.readFileSync(WATCH_FILE, 'utf8'));
+  if (Array.isArray(j?.records)) videoRecords = j.records.filter((r) => r && typeof r.id === 'string' && typeof r.agentKey === 'string');
+  if (Array.isArray(j?.closed)) closedVideos = j.closed.filter((c) => c && typeof c.key === 'string' && c.key);
+  // Records watched before this list existed close their files too.
+  for (const r of videoRecords) if (r.watchedAt && !closedVideos.some((c) => c.key === videoKey(r))) closedVideos = closeVideo(closedVideos, r, 'watched', r.watchedAt);
+} catch { /* none yet */ }
 function saveVideos() {
   const tmp = `${WATCH_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ v: 1, records: videoRecords }, null, 1));
+  fs.writeFileSync(tmp, JSON.stringify({ v: 1, records: videoRecords, closed: closedVideos }, null, 1));
   fs.renameSync(tmp, WATCH_FILE);
 }
 /** What the page plays: the engine's own /file/<id> for a file here, or the record's http(s) URL. */
@@ -1881,7 +2054,14 @@ let videoStates = new Map();
 function refreshVideos() {
   const before = videoRecords.length;
   videoRecords = pruneRecords(videoRecords, now());
-  if (videoRecords.length !== before) { try { saveVideos(); } catch (e) { hub.log(`videos: could not save: ${e.message}`); } }
+  // An open record whose file he has already watched or dismissed (another record, the same file) closes as that.
+  let closedNow = 0;
+  for (const r of videoRecords) {
+    if (r.watchedAt || r.dismissedAt) continue;
+    const c = closedVideos.find((x) => x.key === videoKey(r));
+    if (c) { if (c.state === 'watched') r.watchedAt = now(); else r.dismissedAt = now(); closedNow++; hub.log(`video "${r.title}": already ${c.state} (the same file as "${c.title}"), not offered again`); }
+  }
+  if (videoRecords.length !== before || closedNow) { try { saveVideos(); } catch (e) { hub.log(`videos: could not save: ${e.message}`); } }
   const prev = videoStates;
   videoStates = watchStates(videoRecords, now());
   for (const r of videoRecords) {
@@ -2011,7 +2191,7 @@ async function runCommand(msg, ws = null, ctx = null) {
   // A socket is his page only with the page's Origin and no secret; one that carries an agent's or a sender's secret is
   // that agent or sender, whatever Origin it sends; any other socket is an unverified local caller (Merge Goat on
   // a82d764e). Known limit since 1 Dec: a local program can forge the page's Origin without a secret.
-  return await fn(msg, ws, ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage), agentSecret: ws.agentSecret || null, senderSecret: ws.senderSecret || null } : null));
+  return await fn(msg, ws, ctx || wsContext(ws));
 }
 
 /** Control requests resolve to {ok:false, error} instead of throwing; report those as failed replies. */
@@ -2358,6 +2538,8 @@ portProbe.close(() => server.listen(PORT, HOST, () => {
   // A packaged engine sets voice typing's local helper up by itself on its first start (ears.js autoInstallEars).
   try { autoInstallEars((m) => hub.log(m), { hasKey: hasLiveScribe() }); } catch (e) { hub.log(`ears: could not start its setup: ${e.message}`); }
   hub.log(`Oasis agent engine on http://${HOST}:${PORT}  (ws /ws)  claude: ${resolveClaude().how}`);
+  // While his Brave switch is off: did an update put Brave's registration back? Said once here and on his page; never undone silently.
+  try { const b = braveSwitch.state(); if (!b.on) hub.log(`brave link: off${b.restored ? ': Claude Code restored the link to Brave (an update?); his page offers to switch it off again' : ''}`); } catch {}
   journal.load();
   journal.beat();
   // Telegram first (it only starts polling on the next tick): a resumed agent that owes a reply there is known to it.
@@ -2371,6 +2553,8 @@ portProbe.close(() => server.listen(PORT, HOST, () => {
     questionsWatchOn = true;
     startQuestionsWatch({
       questionsDir: setting('questionsDir'), missionsDir: setting('missionsDir'), agent: process.env.OASIS_QUESTIONS_WAKE || 'Morrow', log: (m) => hub.log(m),
+      // His log: a question filed in his list waits for him (Anorak 5 Dec 21:10, agents log, first step).
+      onChange: (c) => { if (c.dir === 'questions' && c.what === 'new question') noteOwner({ kind: 'needs', agentName: c.by || null, text: `${c.by ? `${c.by} asks you` : 'A question for you'} in your list: ${c.title || c.file}`, ref: `question|${c.file}` }); },
       send: async (name, text) => {
         const a = findAgent(name);
         if (!a || a.kind !== 'owned') return false;

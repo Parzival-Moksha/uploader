@@ -19,6 +19,7 @@ export { STUDIO_DEFAULT_AGENT, STUDIO_IDS, STUDIO_STATIONS, stationValue, studio
 export const STUDIO_VIDEO_EXTS = ['.mp4', '.mov', '.m4v', '.webm', '.mkv'] as const
 /** The clip route stops when the disk would keep less than this free. */
 export const STUDIO_MIN_FREE_BYTES = 5 * 1024 ** 3
+export { STUDIO_PIECE_BYTES, STUDIO_PIECE_MAX } from './studio-ids'
 
 /** Every station's value by its key, each only from its set (anything else, or none: auto). */
 export function studioStations(raw: unknown): Record<string, StationValue> {
@@ -134,7 +135,7 @@ export function makeVideoMessage(input: { job: string; clipPath: string; seconds
     // comes in its own gilt frame (Architect, 4 Dec: half-transparent on the screen, its frame behind it, was a
     // distraction; framed on their own, with the review title and buttons place_media gives a video).
     input.places ? placedWhenDone(input.job, input.places) : (
-    `when done: read the position and rotation of the object "${STUDIO_IDS.screen}"${where} (get_world_state), and first remove_object any earlier placement whose url starts with /api/studio/file/results/ and any panel labelled "Upload text" that is not one of the ids below (from before ids were fixed). Then place each with the screen's rotation and its fixed id, so it replaces the last job's: ` +
+    `when done: read the position and rotation of the object "${STUDIO_IDS.screen}"${where} (get_world_state), then place each with the screen's rotation and its fixed id, so it replaces the last job's: ` +
       `(1) the video: place_media with url /api/studio/file/results/${input.job}.mp4, kind video, audioState paused, frameStyle gilt, id ${STUDIO_IDS.resultVideo}, name a short title of the video, at the screen's position plus (0.34, -2.33, 0); ` +
       `(2) the shorts, when the job made any (when it made none: remove_object ${shortIds.join(', ')}): the first: place_media with url /api/studio/file/results/${input.job}-short.mp4, kind video, audioState paused, frameStyle gilt, id ${STUDIO_IDS.resultShort}, name "Short: " and the title, at the screen's position plus (0.34, -2.33, 7.6); then each further short the job made (more_shorts, in order; at most ${STUDIO_SHORTS_IN_WORLD - 1} more, ${STUDIO_SHORTS_IN_WORLD} in the world in all, any past that stay files and your reply names them): short N from /api/studio/file/results/${input.job}-short-N.mp4, kind video, audioState paused, frameStyle gilt, id ${STUDIO_IDS.resultShort}-N, name "Short N: " and the title, in a row beyond the first: ${shortRow}; and remove_object each of ${shortIds.slice(1).join(', ')} this job did not make; ` +
       `(3) the thumbnail, when the job made one (when it made none: remove_object ${STUDIO_IDS.thumbPick}): place_media with url /api/studio/file/results/${input.job}-thumb.jpg, kind image, frameStyle gilt, id ${STUDIO_IDS.thumbPick}, name "Thumbnail: " and the title, at the screen's position plus (0.34, -2.33, -14.5); ` +

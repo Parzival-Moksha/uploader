@@ -35,6 +35,12 @@ export const SKY_BACKGROUNDS = [
   { id: 'lobby', name: 'Lobby (St Fagans)', path: null, preset: 'lobby' },
 ] as const
 
+/** A generated sky's tiny preview (128x64, ~1 KB; scripts/make-sky-previews.mjs), painted until its full picture is in. */
+export function skyPreviewPath(backgroundId: string | null | undefined): string | null {
+  const sky = SKY_BACKGROUNDS.find(entry => entry.id === backgroundId) as { path?: string | null } | undefined
+  return sky?.path && sky.path.endsWith('.jpg') ? sky.path.replace(/.jpg$/, '_preview.jpg') : null
+}
+
 export const AGENT_SKY_BACKGROUND_IDS = [
   'stars',
   'oasis_dusk',

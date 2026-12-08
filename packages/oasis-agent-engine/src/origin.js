@@ -227,3 +227,14 @@ export function voiceOrigin({ ctx, agents = [], senders = [] }) {
   if (ctx?.via === 'ws' && ctx.browser) return { kind: 'owner', via: 'voice' };
   return resolveOrigin({ ctx: ctx || { via: 'http' }, agents, senders });
 }
+
+/**
+ * A Studio job's end (STUDIO JOB/THUMBS DONE/FAILED, scripts/studio-job-run.mjs) is taken only from a named sender this
+ * engine knows by its own secret (Anorak 6 Dec, the 0.7.8 gate: another copy's runner on 5216 told the owner's real
+ * Tyler on 4530 'STUDIO JOB DONE', unverified, and his engine took it). -> the refusal line, or null.
+ */
+export function jobMessageRefusal(text, origin) {
+  if (!/^\s*STUDIO (?:JOB|THUMBS) (?:DONE|FAILED)\b/.test(String(text || ''))) return null;
+  if (origin?.kind === 'sender') return null;
+  return "a Studio job message without this engine's own secret (another copy's runner?): refused";
+}

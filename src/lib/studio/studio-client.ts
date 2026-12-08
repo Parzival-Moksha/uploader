@@ -4,7 +4,7 @@
 // the villager the Studio is bound to. Local Oasis only. No Node modules here, and no static import of the agent
 // engine client (it imports the store, which calls this).
 
-import { STUDIO_DEFAULT_AGENT, STUDIO_NO_CLIP_LINE, studioAgentFor } from './studio-ids'
+import { STUDIO_DEFAULT_AGENT, STUDIO_NO_CLIP_LINE, STUDIO_PIECE_BYTES, studioAgentFor } from './studio-ids'
 import { clearStudioTurns, rememberStudioAgent } from './studio-notes'
 import { TYLER_OFFER_LINE, summonTylerAndSend, tylerStep } from './summon-tyler'
 
@@ -27,6 +27,11 @@ function shortName(name: string): string {
   return name.length > 28 ? `${name.slice(0, 18)}…${name.slice(-8)}` : name
 }
 
+/** The clip on its way to the shrine now (its short name and how far, in percent), or null: Make Video pressed meanwhile
+ *  says so instead of 'Pick a clip first' or sending the clip that was there before (studioCopyingLine). */
+let copying: { name: string; percent: number | null } | null = null
+export function clipCopying(): { name: string; percent: number | null } | null { return copying }
+
 /**
  * The shrine: opens the file picker now (call it from the press itself: the picker needs the click or key), then
  * copies the chosen clip, telling `update` its progress and, when it is kept, its path (the shrine's value).
@@ -46,30 +51,95 @@ export function pickStudioClip(update: (u: StudioObjectUpdate) => void): void {
     if (!file) return
     const name = shortName(file.name)
     update({ description: `Copying ${name}…`, errorMessage: undefined })
-    const xhr = new XMLHttpRequest()
-    xhr.open('PUT', '/api/studio/clip')
-    xhr.setRequestHeader('x-file-name', encodeURIComponent(file.name))
-    xhr.setRequestHeader('content-type', file.type || 'application/octet-stream')
+    const mine = { name, percent: null as number | null }
+    copying = mine
     let lastPercent = -1
-    xhr.upload.onprogress = (event) => {
-      if (!event.lengthComputable) return
-      const percent = Math.floor((event.loaded / event.total) * 100)
+    const onPercent = (percent: number) => {
+      mine.percent = percent
       if (percent >= lastPercent + 5) { lastPercent = percent; update({ description: `Copying ${name}… ${percent}%` }) }
     }
-    xhr.onload = () => {
-      let data: { ok?: boolean; path?: string; size?: number; error?: string } = {}
-      try { data = JSON.parse(xhr.responseText || '{}') } catch { /* not JSON */ }
-      if (xhr.status >= 200 && xhr.status < 300 && data.ok && data.path) {
-        update({ value: data.path, description: `${name} · ${megabytes(data.size || file.size)}`, errorMessage: undefined })
-      } else {
-        const line = data.error || `The copy failed (HTTP ${xhr.status}).`
-        update({ description: line, errorMessage: line })
-      }
-    }
-    xhr.onerror = () => update({ description: 'The copy stopped: is the Oasis still running?', errorMessage: 'The copy stopped.' })
-    xhr.send(file)
+    // Every ending clears 'copying' (finally), so a stopped copy never leaves Make Video saying 'still copying' (Merge
+    // Goat on ab8ebbc6), and every failure, a stall included, puts its line on the button (Anorak 8 Dec: never a stuck 100%).
+    copyInPieces(file, xhrPiece, onPercent)
+      .then((got) => {
+        if (got.ok) update({ value: got.path, description: `${name} · ${megabytes(got.size || file.size)}`, errorMessage: undefined })
+        else update({ description: got.line, errorMessage: got.line })
+      })
+      .finally(() => { if (copying === mine) copying = null })
   })
   input.click()
+}
+
+/** One piece's request: its answer, or an Error whose message is the line for the button. */
+export type PieceSend = (body: Blob, headers: Record<string, string>, onLoaded: (bytes: number) => void) => Promise<{ status: number; data: Record<string, unknown> }>
+
+/** A piece that gives no answer for this long has stalled (128 MB on this machine takes seconds; a slow disk, a minute). */
+export const STUDIO_PIECE_TIMEOUT_MS = 10 * 60 * 1000
+
+/** The browser's way: one XMLHttpRequest per piece, with its progress, its own timeout and a line for each way it can end. */
+const xhrPiece: PieceSend = (body, headers, onLoaded) => new Promise((resolve, reject) => {
+  const xhr = new XMLHttpRequest()
+  xhr.open('PUT', '/api/studio/clip')
+  for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v)
+  xhr.timeout = STUDIO_PIECE_TIMEOUT_MS
+  xhr.upload.onprogress = (event) => { if (event.lengthComputable) onLoaded(event.loaded) }
+  xhr.onload = () => {
+    let data: Record<string, unknown> = {}
+    try { data = JSON.parse(xhr.responseText || '{}') } catch { /* not JSON */ }
+    resolve({ status: xhr.status, data })
+  }
+  xhr.onerror = () => reject(new Error('The copy stopped: is the Oasis still running?'))
+  xhr.ontimeout = () => reject(new Error('The copy stalled (no answer for 10 minutes); pick the clip again.'))
+  xhr.onabort = () => reject(new Error('The copy was stopped; pick the clip again.'))
+  xhr.send(body)
+})
+
+/**
+ * The clip to the shrine IN PIECES (Hustler 8 Dec: one body through the page server's middleware arrives as one buffer,
+ * which cannot pass 2 GB; his 30-minute take, 4.8 GB, hung at 100%): STUDIO_PIECE_BYTES at a time, each appended by the
+ * route to the same .part, the last one keeping the clip. -> the kept clip, or a plain line; a stopped copy's .part is
+ * dropped (DELETE). `send` is the browser's XMLHttpRequest (xhrPiece) or a test's.
+ */
+export async function copyInPieces(
+  file: Blob & { name: string; type: string },
+  send: PieceSend,
+  onPercent: (percent: number) => void = () => {},
+  drop: (id: string) => Promise<unknown> = (id) => fetch('/api/studio/clip', { method: 'DELETE', headers: { 'x-upload-id': id } }),
+): Promise<{ ok: true; path: string; size: number; name: string } | { ok: false; line: string }> {
+  const total = file.size
+  let offset = 0
+  let id = ''
+  const failed = async (line: string) => {
+    if (id) await drop(id).catch(() => {})
+    return { ok: false as const, line }
+  }
+  for (;;) {
+    const end = Math.min(total, offset + STUDIO_PIECE_BYTES)
+    const headers: Record<string, string> = {
+      'x-file-name': encodeURIComponent(file.name),
+      'content-type': file.type || 'application/octet-stream',
+      'x-upload-total': String(total),
+      'x-upload-offset': String(offset),
+      ...(id ? { 'x-upload-id': id } : {}),
+    }
+    let answer: { status: number; data: Record<string, unknown> }
+    try {
+      answer = await send(file.slice(offset, end), headers, (bytes) => onPercent(total ? Math.floor(((offset + bytes) / total) * 100) : 100))
+    } catch (error) {
+      return failed((error as Error)?.message || 'The copy stopped.')
+    }
+    const { status, data } = answer
+    if (status < 200 || status >= 300 || !data.ok) return failed(typeof data.error === 'string' ? data.error : `The copy failed (HTTP ${status}).`)
+    if (data.more) {
+      const received = Number(data.received)
+      if (typeof data.id !== 'string' || !(received > offset) || received > total) return failed('The copy stopped before the end; pick the clip again.')
+      id = data.id
+      offset = received
+      continue
+    }
+    if (typeof data.path !== 'string') return failed('The copy stopped before the end; pick the clip again.')
+    return { ok: true, path: data.path, size: Number(data.size) || total, name: String(data.name || '') }
+  }
 }
 
 /** A kept clip's length in seconds, read from its first bytes (null when the page cannot tell in 5 s). */

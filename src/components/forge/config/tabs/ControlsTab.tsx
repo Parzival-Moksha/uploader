@@ -9,7 +9,7 @@
 
 import { useContext, useEffect, useState } from 'react'
 import { SettingsContext } from '@/components/scene-lib/contexts'
-import { KitButton, KitCard, KitChip, KitSlider, KitTabs } from '@/components/ui-kit'
+import { KitButton, KitCard, KitChip, KitSlider, KitTabs, KitToggle } from '@/components/ui-kit'
 import {
   CONTROL_GROUPS,
   FIXED_CONTROLS,
@@ -143,6 +143,13 @@ export function ControlsTab() {
       <KitCard title="Mouse and movement">
         <KitSlider label="Mouse sensitivity" value={Math.round(settings.mouseSensitivity * 10)} min={1} max={20} onChange={v => updateSetting('mouseSensitivity', v / 10)} format={v => `${(v / 10).toFixed(1)}x`} />
         <KitSlider label="Move speed" value={settings.moveSpeed} min={1} max={20} onChange={v => updateSetting('moveSpeed', v)} />
+        <KitToggle
+          data-setting-combat-lock-on=""
+          checked={settings.combatLockOn === true}
+          onChange={next => updateSetting('combatLockOn', next)}
+          label="Lock on to the aim in combat"
+          hint="Holding a combat spell, your body faces where you aim and walks sideways and backwards. Off: you move and turn the same as without a spell."
+        />
       </KitCard>
       <KitTabs tabs={[{ id: 'keyboard', label: 'Keyboard and mouse' }, { id: 'touch', label: 'Touch' }]} active={device} onChange={setDevice} />
       {device === 'keyboard' ? <KeyboardControls /> : <TouchControls />}

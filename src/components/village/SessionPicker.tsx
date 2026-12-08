@@ -257,6 +257,7 @@ function Missing({ name, state, onRecheck }: { name: string; state: KindState; o
     <div className="flex flex-col gap-3 px-1 py-1" data-summon-missing>
       <div className="text-[14px] font-black uppercase tracking-[0.12em]">{missingTitle(name, state)}</div>
       <div className="text-[14px] leading-relaxed">{renderTicks(state.missing)}</div>
+      {state.copy ? <CopyLine line={state.copy} /> : null}
       <div className="text-[12px] opacity-60">The circle notices by itself a few seconds after it is done.</div>
       <div><KitButton onClick={onRecheck}>Look again</KitButton></div>
     </div>
@@ -264,6 +265,20 @@ function Missing({ name, state, onRecheck }: { name: string; state: KindState; o
 }
 
 /** `code` spans in a one-line message, shown as code. */
+/** The one line to paste, and a Copy button that only copies it (nothing runs by itself; Anorak 4 Dec). */
+function CopyLine({ line }: { line: string }) {
+  const [copied, setCopied] = useState(false)
+  const copy = () => {
+    void navigator.clipboard?.writeText(line).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000) }, () => setCopied(false))
+  }
+  return (
+    <div className="flex items-center gap-2" data-summon-copy-line>
+      <code className="min-w-0 flex-1 select-all break-all rounded bg-black/30 px-2 py-1 font-mono text-[13px]">{line}</code>
+      <KitButton onClick={copy}>{copied ? 'Copied' : 'Copy'}</KitButton>
+    </div>
+  )
+}
+
 function renderTicks(text: string): ReactNode {
   return text.split('`').map((part, i) => (i % 2 ? <code key={i} className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[13px]">{part}</code> : <span key={i}>{part}</span>))
 }

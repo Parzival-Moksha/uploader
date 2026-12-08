@@ -54,7 +54,19 @@ export const VOICE_OFF_NOTE = '[Oasis voice: off now. No <spoken> line at the en
  * On a turn that is not the owner's (another agent, a script, the schedule; Anorak 3 Dec 11:28): village talk is not
  * read to him and folds in his thread. Only when he must hear something from it does the agent mark the reply. No `]`.
  */
-export const VOICE_VILLAGE_NOTE = '[Oasis voice: this message is not from the owner, so your reply is not read to him and folds in his thread. Write no <spoken> line, unless he must hear something from it (a failure, something ready for his press): then put <for-owner/> in your reply and end it with one <spoken>…</spoken> line.]';
+export const VOICE_VILLAGE_NOTE = '[Oasis voice: this message is not from the owner, so your reply is not for him: it folds between agents and is never read to him. Answer the agent who wrote with say.mjs. Write no <spoken> line. If something here concerns him (a failure, something ready for his press), write that text short and put <for-owner/> anywhere in it: that whole text then shows in his thread.]';
+
+/**
+ * The same note for a message that is not an agent to answer, or for an agent that cannot run say.mjs (Tyler, 6 Dec: after
+ * the Studio job's DONE the gate's Tyler, on an allowed list without a shell, reached for say.mjs, was refused and its
+ * turn stopped). A job, a script, a schedule or a named sender has no one to write back to. No `]`.
+ */
+export const VOICE_JOB_NOTE = '[Oasis voice: this message is not from the owner and is not an agent to answer (a job, a script or a sender outside the village): your reply is not for him: it folds and is never read to him. Do what it asks; there is no one to write back to. Write no <spoken> line. If something here concerns him (a failure, something ready for his press), write that text short and put <for-owner/> anywhere in it: that whole text then shows in his thread.]';
+
+/** The note for a turn not from the owner: answer with say.mjs only when an agent wrote and this agent may run it. */
+export function villageNoteFor(from, canSay) {
+  return from?.kind === 'agent' && canSay ? VOICE_VILLAGE_NOTE : VOICE_JOB_NOTE;
+}
 
 /** A text block that is one of the engine's own notes (eyes caption, voice note, who-you-are note): for the model, not for the thread. */
 export const ENGINE_NOTE = /^\[Oasis (eyes|voice|you|schedule|account|process|memory): [^\]]*\]$/;

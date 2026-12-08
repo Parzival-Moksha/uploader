@@ -6,7 +6,7 @@
 // up after a while. One instanced mesh per kind, capped, and no work at all while nothing is flying.
 
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
 import { getVillageCorpseCenter, onVillageHit, type VillageHitEvent } from '@/lib/village/village-combat'
@@ -53,11 +53,47 @@ const _up = new THREE.Vector3(0, 1, 0)
 const _dir = new THREE.Vector3()
 const _zero = new THREE.Matrix4().makeScale(0, 0, 0)
 
+const _down = new THREE.Raycaster()
+const _from = new THREE.Vector3()
+const DOWN = new THREE.Vector3(0, -1, 0)
+const _hits: THREE.Intersection[] = []
+const _stack: THREE.Object3D[] = []
+/** The highest upward-facing world surface at (x, z) a little above `ground` (not bodies, not the gore itself). */
+function surfaceUnder(scene: THREE.Object3D, x: number, z: number, ground: number, gore: ReadonlySet<THREE.Object3D>): number {
+  _from.set(x, ground + 0.6, z)
+  _down.set(_from, DOWN)
+  _down.far = 1.2
+  // Plain meshes only, walked by hand: instanced meshes (a forest, a crowd of rocks) would be tested instance by instance
+  // on every hit, a machine-gun burst paying it each round (Merge Goat, 69c5eac1); hidden branches are skipped whole.
+  _hits.length = 0
+  _stack.length = 0
+  _stack.push(...scene.children)
+  while (_stack.length) {
+    const o = _stack.pop()!
+    if (!o.visible || gore.has(o)) continue
+    const m = o as THREE.Mesh
+    if (m.isMesh && !(o as THREE.InstancedMesh).isInstancedMesh && !(o as THREE.SkinnedMesh).isSkinnedMesh) _down.intersectObject(o, false, _hits)
+    for (const child of o.children) _stack.push(child)
+  }
+  _hits.sort((a, b) => a.distance - b.distance)
+  for (const hit of _hits) {
+    const n = hit.face?.normal
+    if (n && hit.object.matrixWorld) {
+      const up = n.clone().transformDirection(hit.object.matrixWorld).y
+      if (up < 0.6) continue
+    }
+    if (hit.point.y > ground + 0.5) continue
+    return Math.max(ground, hit.point.y)
+  }
+  return ground
+}
+
 export function VillageGore() {
   const dropsRef = useRef<THREE.InstancedMesh>(null)
   const splatsRef = useRef<THREE.InstancedMesh>(null)
   const poolsRef = useRef<THREE.InstancedMesh>(null)
   const puffRefs = useRef<Array<THREE.Mesh | null>>([])
+  const scene = useThree(state => state.scene)
 
   const sim = useMemo(() => ({
     drops: Array.from({ length: MAX_DROPS }, (): Drop => ({ alive: false, p: new THREE.Vector3(), v: new THREE.Vector3(), size: 0, ground: 0 })),
@@ -111,7 +147,10 @@ export function VillageGore() {
       const anchor: [number, number, number] | undefined = getVillageAnchors()[event.agentId]
         ?? (event.at ? [event.at[0], event.ground ?? event.at[1] - 1.05, event.at[2]] : undefined)
       if (!anchor) return
-      const ground = anchor[1]
+      // The top surface under the wound, not the ground's own height: the plaza's disc lies ~5 cm above the ground, and
+      // blood laid under it showed or hid as the view turned (the owner, 5 Dec). Found once per hit.
+      const gore = new Set<THREE.Object3D>([dropsRef.current, splatsRef.current, poolsRef.current, ...puffRefs.current].filter((m): m is THREE.Mesh => Boolean(m)))
+      const ground = surfaceUnder(scene, anchor[0], anchor[2], anchor[1], gore)
       const at = event.at ? new THREE.Vector3(...event.at) : new THREE.Vector3(anchor[0], anchor[1] + 1.1, anchor[2])
       // The shot's direction: from the shooter to the wound; blood leaves through the back.
       const pose = getPlayerAvatarPose()
@@ -170,7 +209,7 @@ export function VillageGore() {
 
     ;(sim as unknown as { addSplat: typeof addSplat }).addSplat = addSplat
     return onVillageHit(spray)
-  }, [sim])
+  }, [sim, scene])
 
   useFrame((_, rawDelta) => {
     if (!sim.active) return

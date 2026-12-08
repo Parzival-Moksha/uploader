@@ -44,6 +44,19 @@ export const ACP_MODE_LABEL: Record<string, string> = {
   'agent-full-access': 'Full access',
 }
 
+/**
+ * What an ACP agent's Mode list shows (the runtime trial, 6 Dec: Academy on Codex showed 'settings (agent)', Animator on
+ * Grok 'settings (?)', because the stored mode was still Claude's 'bypassPermissions'). The line selected is the mode the
+ * runtime reports in effect when it is one of its own, else the stored one when it is; never a Claude name. The empty
+ * line says what is known in plain words.
+ */
+export function acpModeChoice(modes: readonly string[], stored: string | null | undefined, effective: string | null | undefined): { value: string; emptyLabel: string } {
+  if (effective && modes.includes(effective)) return { value: effective, emptyLabel: 'Pick a mode' }
+  if (stored && modes.includes(stored)) return { value: stored, emptyLabel: 'Pick a mode' }
+  if (effective) return { value: '', emptyLabel: `In effect: ${ACP_MODE_LABEL[effective] || effective}` }
+  return { value: '', emptyLabel: 'Not reported by this runtime: pick one' }
+}
+
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }

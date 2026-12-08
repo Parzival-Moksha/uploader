@@ -13,6 +13,8 @@ export type ShadowQuality = 'low' | 'medium' | 'high'
 export type ShadowRefresh = 'auto' | 'frame' | '60' | '30'
 /** Flop saver (src/lib/flop-saver.ts): auto, everything on, or saver. */
 export type FlopSaverMode = 'auto' | 'all' | 'saver'
+/** VR picture: 'sharper' (framebuffer scale 0.8) or 'faster' (0.6, about 44% fewer pixels); vr-perf.ts. */
+export type VrSharpness = 'sharper' | 'faster'
 
 export interface GraphicsPrefs {
   /** Ground texel density against the original look: 1 (as before), 2 or 4 times sharper. */
@@ -35,10 +37,12 @@ export interface GraphicsPrefs {
   viewDistance: ViewDistance
   /** Most frames drawn a second (0: as fast as the screen refreshes); lower while the window is not in front (frame-cap.ts). */
   frameCap: FrameCap
+  /** VR picture: sharper or faster (src/lib/vr-perf.ts vrFramebufferScale); takes effect at the next Enter VR. */
+  vrSharpness: VrSharpness
 }
 
 export const GRAPHICS_PREFS_DEFAULT: GraphicsPrefs = {
-  groundSharpness: 2, shadows: 'avatars', shadowQuality: 'high', shadowSoftness: 0.5, shadowStrength: 0.5, shadowRefresh: 'auto', flopSaver: 'auto', restAfter: 3, viewDistance: VIEW_DISTANCE_DEFAULT, frameCap: FRAME_CAP_DEFAULT,
+  groundSharpness: 2, shadows: 'avatars', shadowQuality: 'high', shadowSoftness: 0.5, shadowStrength: 0.5, shadowRefresh: 'auto', flopSaver: 'auto', restAfter: 3, viewDistance: VIEW_DISTANCE_DEFAULT, frameCap: FRAME_CAP_DEFAULT, vrSharpness: 'sharper',
 }
 
 function unit(value: unknown, fallback: number): number {
@@ -75,7 +79,9 @@ export function normalizeGraphicsPrefs(raw: unknown): GraphicsPrefs {
   const rest = value.restAfter
   const view = value.viewDistance
   const cap = value.frameCap
+  const vr = value.vrSharpness
   return {
+    vrSharpness: vr === 'sharper' || vr === 'faster' ? vr : GRAPHICS_PREFS_DEFAULT.vrSharpness,
     frameCap: (FRAME_CAPS as readonly unknown[]).includes(cap) ? cap as FrameCap : GRAPHICS_PREFS_DEFAULT.frameCap,
     viewDistance: (VIEW_DISTANCES as readonly unknown[]).includes(view) ? view as ViewDistance : GRAPHICS_PREFS_DEFAULT.viewDistance,
     restAfter: rest === 0 || rest === 1 || rest === 3 || rest === 5 || rest === 10 ? rest : GRAPHICS_PREFS_DEFAULT.restAfter,

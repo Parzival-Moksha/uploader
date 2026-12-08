@@ -197,6 +197,9 @@ export function quickNext(kind: PanelKind, current: unknown, lastOn: string | nu
 
 /** The one line under the mode row when there is nothing else to set (Architect: 'no shorts' / 'Tyler decides'). */
 export function panelLine(stationKey: string, s: PanelState): string {
+  // Filler words (Tyler, 268ea3e9): auto is the thorough hearing, a plain on the fast one.
+  if (stationKey === 'fillers' && s.mode === 'auto') return 'thorough: two hearings'
+  if (stationKey === 'fillers' && s.mode === 'on' && !s.choice) return 'fast'
   if (s.mode === 'auto') return 'Tyler decides'
   if (s.mode !== 'off') return ''
   if (stationKey === 'shorts') return 'no shorts'

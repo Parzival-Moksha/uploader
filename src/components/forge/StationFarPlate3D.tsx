@@ -6,13 +6,16 @@
 // the same panel, painted on a canvas in the panel's own colours, frame and rows (title, mode row, chips, bars, line):
 // near, in front and facing, the live panel fades in over it at the same place and size, and it reads as one object.
 // Its size follows the live panel's measured height. A click on it is the quick change (F), as the drum's was.
+// `lit`: E and F would act on this station right now (station-focus.ts): an edge in its colour around the plate, so
+// nobody presses into nothing (Anorak, 4 Dec; the live panel near shows the same with its .near glow).
 
 import { useEffect, useMemo, useRef } from 'react'
-import type { ThreeEvent } from '@react-three/fiber'
+import { useFrame, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import {
   PANEL_PX_PER_M, PANEL_WIDTH_PX, chipWord, chipsWord, levelSteps, modesFor, panelLine, soonWord, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
+import { hasPreview, previewPlan } from '@/lib/studio/station-preview'
 
 export interface FarPlateModel {
   stationKey: string
@@ -31,6 +34,8 @@ export interface FarPlateModel {
   tag: { label: string; color: string } | null
   /** A level in milliseconds (Pacing): the pause length and its line. */
   ms?: { value: string; line: string } | null
+  /** Its preview plays now (Music, Sound effects): the HEAR row reads STOP. */
+  playing?: boolean
 }
 
 const PX = 2 // canvas pixels per panel pixel
@@ -183,6 +188,12 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
       button(ctx, left, y + 8, inner, 60, 'AUTO · Tyler decides', s.mode === 'auto', m.accent, 22, true)
       y += 76
     }
+    // Music and Sound effects: the HEAR button, as the live panel has it (station-preview.ts).
+    if (hasPreview(m.stationKey)) {
+      const plan = previewPlan(m.stationKey, s)
+      button(ctx, left, y + 12, inner, 58, m.playing ? `■ STOP ${(plan?.label ?? '').toUpperCase()}` : plan ? `▶ HEAR ${plan.label.toUpperCase()}` : 'OFF · NOTHING TO HEAR', Boolean(m.playing), m.accent, 24)
+      y += 72
+    }
     const said = panelLine(m.stationKey, s) || (m.kind === 'choice' && s.mode === 'on' && !m.details.length ? 'on' : '')
     if (said && m.kind !== 'level') line(said)
   }
@@ -192,8 +203,45 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
   ctx.filter = 'none'
 }
 
-export function StationFarPlate3D({ model, heightPx, visible, onPress }: { model: FarPlateModel; heightPx: number; visible: boolean; onPress?: () => void }) {
+/** The lit edge's width outside the plate, and the plate's own corner (22 panel pixels), in metres. */
+const EDGE_M = 0.035
+const CORNER_M = 22 / PANEL_PX_PER_M
+
+function roundedRectPath(path: THREE.Path, w: number, h: number, r: number): void {
+  const x = -w / 2, y = -h / 2
+  path.moveTo(x + r, y)
+  path.lineTo(x + w - r, y)
+  path.quadraticCurveTo(x + w, y, x + w, y + r)
+  path.lineTo(x + w, y + h - r)
+  path.quadraticCurveTo(x + w, y + h, x + w - r, y + h)
+  path.lineTo(x + r, y + h)
+  path.quadraticCurveTo(x, y + h, x, y + h - r)
+  path.lineTo(x, y + r)
+  path.quadraticCurveTo(x, y, x + r, y)
+}
+
+/** A band around a plate of w by h metres: from its rounded edge to EDGE_M outside it. */
+function edgeBand(w: number, h: number): THREE.ShapeGeometry {
+  const outer = new THREE.Shape()
+  roundedRectPath(outer, w + 2 * EDGE_M, h + 2 * EDGE_M, CORNER_M + EDGE_M)
+  const hole = new THREE.Path()
+  roundedRectPath(hole, w, h, CORNER_M)
+  outer.holes.push(hole)
+  return new THREE.ShapeGeometry(outer, 6)
+}
+
+export function StationFarPlate3D({ model, heightPx, visible, lit = false, playing = false, onPress }: { model: FarPlateModel; heightPx: number; visible: boolean; lit?: boolean; playing?: boolean; onPress?: () => void }) {
   const H = Math.max(200, Math.round(heightPx))
+  // While its preview plays the edge shows and pulses (Architect, 5 Dec: so a playing station reads from across the room).
+  const edgeMaterial = useRef<THREE.MeshBasicMaterial>(null)
+  useFrame(({ clock }) => {
+    const m = edgeMaterial.current
+    if (!m) return
+    const opacity = playing ? 0.55 + 0.45 * (0.5 + 0.5 * Math.sin((clock.elapsedTime * Math.PI) / 1.2)) : 1
+    if (m.opacity !== opacity) m.opacity = opacity
+  })
+  const band = useMemo(() => edgeBand(PANEL_WIDTH_PX / PANEL_PX_PER_M, H / PANEL_PX_PER_M), [H])
+  useEffect(() => () => { band.dispose() }, [band])
   const canvas = useMemo(() => (typeof document === 'undefined' ? null : document.createElement('canvas')), [])
   const texture = useMemo(() => {
     if (!canvas) return null
@@ -223,9 +271,14 @@ export function StationFarPlate3D({ model, heightPx, visible, onPress }: { model
     onPress()
   }
   return (
-    <mesh visible={visible} onClick={press}>
-      <planeGeometry args={[PANEL_WIDTH_PX / PANEL_PX_PER_M, H / PANEL_PX_PER_M]} />
-      <meshBasicMaterial map={texture} transparent toneMapped={false} side={THREE.FrontSide} />
-    </mesh>
+    <group visible={visible}>
+      <mesh onClick={press}>
+        <planeGeometry args={[PANEL_WIDTH_PX / PANEL_PX_PER_M, H / PANEL_PX_PER_M]} />
+        <meshBasicMaterial map={texture} transparent toneMapped={false} side={THREE.FrontSide} />
+      </mesh>
+      <mesh visible={lit || playing} geometry={band} position={[0, 0, 0.002]}>
+        <meshBasicMaterial ref={edgeMaterial} color={model.accent} transparent toneMapped={false} side={THREE.FrontSide} />
+      </mesh>
+    </group>
   )
 }

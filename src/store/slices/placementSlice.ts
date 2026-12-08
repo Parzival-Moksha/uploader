@@ -1,5 +1,5 @@
 import type { CatalogPlacement, CraftedScene } from '../../lib/conjure/types'
-import { PLACEMENT_VFX_LIST, type PlacementPending, type PlacementVfxType } from '../../lib/forge/placement-types'
+import { PLACEMENT_VFX_LIST, normalizePlacementVfx, type PlacementPending, type PlacementVfxType } from '../../lib/forge/placement-types'
 import { worldMutationBus } from '../../lib/world-mutation-bus'
 import { applyCatalogPlacementUpdateCommand } from '../../lib/world-commands/catalog-placement'
 import { awardXp } from '../../hooks/useXp'
@@ -87,9 +87,8 @@ export function resolvePlacementVfxType(
   currentType: PlacementVfxType,
   random = Math.random,
 ): Exclude<PlacementVfxType, 'random'> {
-  const requested = requestedType === 'random' || (requestedType && PLACEMENT_VFX_LIST.includes(requestedType as Exclude<PlacementVfxType, 'random'>))
-    ? requestedType
-    : currentType
+  // A retired name (an old setting, a world's spawn_vfx) plays its stand-in; an unknown one falls back to the setting.
+  const requested = normalizePlacementVfx(requestedType) ?? normalizePlacementVfx(currentType) ?? 'random'
   if (requested !== 'random') return requested as Exclude<PlacementVfxType, 'random'>
   const index = Math.min(PLACEMENT_VFX_LIST.length - 1, Math.max(0, Math.floor(random() * PLACEMENT_VFX_LIST.length)))
   return PLACEMENT_VFX_LIST[index]

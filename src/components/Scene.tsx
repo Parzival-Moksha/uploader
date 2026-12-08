@@ -5,6 +5,7 @@
 // The canvas upon which worlds are built
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
 import { keyShort, matchesControl, type ControlId } from '@/lib/controls/keybindings'
 import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { OneModeActionBar } from './forge/one-mode/OneModeActionBar'
@@ -148,6 +149,7 @@ import { PhonePlacementBar } from './forge/PhonePlacementBar'
 import { DemoCreditsChip } from './forge/DemoCreditsChip'
 import { GameMenuCameraDrift } from './game-menu/GameMenuCameraDrift'
 import { OasisVR, VREntryButton } from './vr/OasisVR'
+import { DesktopHudCorner } from './forge/DesktopHudCorner'
 import { useOasisVR } from '@/lib/vr-state'
 import { FrameCapDriver, useFrameCapFps } from '@/components/forge/FrameCap'
 import { TravelReadyDriver } from '@/components/forge/TravelReadyDriver'
@@ -244,6 +246,37 @@ function PointerLockRaycaster() {
 
 // ─═̷─═̷─🌅─═̷─═̷─{ PLAYABLE SCENE SIGNAL }─═̷─═̷─🌅─═̷─═̷─
 // Signals the splash only after world state has painted into the canvas.
+/** 'The sky is on' for the deployed Oasis's intro (Perf, 4 Dec), when the full sky mounts. */
+function SkyShownSignal() {
+  useEffect(() => { window.dispatchEvent(new CustomEvent('oasis:sky-preview', { detail: { full: true } })) }, [])
+  return null
+}
+
+/** Settle angle: the camera turned less than this (radians) a frame... */
+const CAMERA_SETTLED_RAD = 0.0015
+/** ...for this many frames in a row after the world is walkable: 'oasis:camera-settled' (the intro waits for it). */
+const CAMERA_SETTLED_FRAMES = 10
+
+/** Tells the deployed Oasis's intro when the camera has stopped settling behind it (Perf, 4 Dec: the film walk showed
+ *  the camera still tilting into place in the first second after the intro). */
+function CameraSettledSignal() {
+  const state = useRef({ after: false, done: false, still: 0, last: new THREE.Quaternion(), has: false })
+  useEffect(() => {
+    const onPlayable = () => { state.current.after = true }
+    window.addEventListener('oasis:world-playable', onPlayable)
+    return () => window.removeEventListener('oasis:world-playable', onPlayable)
+  }, [])
+  useFrame(({ camera }) => {
+    const s = state.current
+    if (!s.after || s.done) return
+    if (s.has && s.last.angleTo(camera.quaternion) < CAMERA_SETTLED_RAD) s.still += 1
+    else s.still = 0
+    s.last.copy(camera.quaternion); s.has = true
+    if (s.still >= CAMERA_SETTLED_FRAMES) { s.done = true; window.dispatchEvent(new CustomEvent('oasis:camera-settled')) }
+  })
+  return null
+}
+
 function ScenePlayableSignal({ worldReady, worldId }: { worldReady: boolean; worldId: string }) {
   const dispatchedKeyRef = useRef<string | null>(null)
   const readyFrameCountRef = useRef(0)
@@ -677,7 +710,8 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
 
   return (
     <div
-      className="fixed right-2 top-2 z-[calc(var(--z-hud)_+_1)] pointer-events-none grid grid-cols-[auto_auto] items-center gap-x-1.5 gap-y-[5px] rounded-bl-2xl py-2 pl-5 pr-2 max-[700px]:hidden"
+      data-oasis-key-hints
+      className="pointer-events-none grid max-w-full grid-cols-[auto_auto] items-center gap-x-1.5 gap-y-[5px] rounded-bl-2xl py-2 pl-5 pr-2 max-[700px]:hidden"
       style={{ background: keys ? 'radial-gradient(120% 100% at 100% 0%, rgba(2,6,23,0.55), rgba(2,6,23,0.25) 55%, transparent 80%)' : undefined }}
     >
       {fpsFontSize !== null && (
@@ -1431,6 +1465,7 @@ export default function Scene() {
   const vrActive = useOasisVR(s => s.active)
   // Away mode's rest drives the Canvas's frameloop (see the Canvas below).
   const awayResting = useAwayState().resting
+  const skyAfterWalkable = useWorldWalkable()
   // The frame cap (FrameCap.tsx): with one, the Canvas waits ('never') and FrameCapDriver draws it when a frame is due.
   const capFps = useFrameCapFps()
   const hostedMode = useIsHostedOasis()
@@ -2272,11 +2307,15 @@ export default function Scene() {
         <color attach="background" args={['#07111a']} />
 
         {/* The sky has its own boundary: loading it must never suspend the whole scene (black for a minute, 24 Nov). */}
-        {worldSkyBackground ? (
-          <Suspense fallback={<SkyStandIn />}>
+        {/* The full sky (0.4 MB picture + 0.5 MB light) waits until the world is walkable; the tiny preview stands in
+            until then, so it doesn't share the first seconds with the ground (Perf, 6 Dec, the Innkeeper's cold load). */}
+        {worldSkyBackground && skyAfterWalkable ? (
+          <Suspense fallback={<SkyStandIn backgroundId={worldSkyBackground} />}>
             <SkyBackground backgroundId={worldSkyBackground} />
+            {/* Mounts only once the full sky is in: the same 'sky on' signal as the preview (a cached sky skips it). */}
+            <SkyShownSignal />
           </Suspense>
-        ) : <SkyStandIn />}
+        ) : <SkyStandIn backgroundId={worldSkyBackground || undefined} />}
         {/* A sky light and a sun until the world's own lights have arrived */}
         <FirstLight />
         {/* The sky and ground a world had last time, shown before its data arrives */}
@@ -2290,11 +2329,11 @@ export default function Scene() {
         <ReloadResume />
         {/* The docked Wizard console: the view centre moves into what the panel leaves (forge/wizard-dock.ts). */}
         {!vrActive && <WizardDockViewOffset />}
-        {/* No VR on the hosted Oasis (the owner, 28 Nov, on his phone at the event: Android Chrome says it can do VR, so every
-            phone got 'Headset detected... enter VR'). */}
-        {!hostedMode && <OasisVR />}
+        {/* Entry checks headset support. Hosted VR provides exploration without local agent controls. */}
+        <OasisVR />
         <PointerLockRaycaster />
         <ScenePlayableSignal worldReady={playableWorldReady} worldId={playableWorldId} />
+        <CameraSettledSignal />
         {!villageProfile && <OnboardingSpawnPrimer controlMode={settings.controlMode} />}
         {settings.controlMode === 'noclip' && <SprintParticles />}
 
@@ -2386,7 +2425,6 @@ export default function Scene() {
       <KeyboardControls map={fpsKeyboardMap}>
         {CanvasContent}
       </KeyboardControls>
-      {!hostedMode && <VREntryButton />}
       <MobileOasisControls
         enabled={mobileOasis && (settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person')}
         spellControlsEnabled={effectiveRp1Mode}
@@ -2445,7 +2483,10 @@ export default function Scene() {
       {/* ─═̷─═̷─🎮 MODE SWITCH LABEL ─═̷─═̷─🎮 */}
       <MouseLookDebugOverlay />
       <ModeSwitchLabel />
-      <DesktopKeyHints village={villageProfile} fpsFontSize={settings.fpsCounterEnabled ? settings.fpsCounterFontSize : null} />
+      <DesktopHudCorner>
+        <VREntryButton />
+        <DesktopKeyHints village={villageProfile} fpsFontSize={settings.fpsCounterEnabled ? settings.fpsCounterFontSize : null} />
+      </DesktopHudCorner>
       <PortalTransitionOverlay />
       {/* The loading panel is a debugger: off unless Settings > Misc > Loading debugger (the owner, 28 Nov: 'by default, definitely off') */}
       {settings.loadingDebugger && <WorldLoadingBar />}

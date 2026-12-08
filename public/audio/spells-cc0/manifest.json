@@ -1,7 +1,7 @@
 {
   "generatedAt": "2026-11-24",
   "purpose": "The sounds every Oasis may ship and plays, the owner's own included (one set everywhere). Each entry carries its own licence line; 'replaces' (optional) names the Mixkit sound it stands in for.",
-  "howToChange": "This file is the whole list (Hipster owns the picks). library: each sound (id, file, licence, source, optional 'replaces' = the Mixkit id it stands in for, optional 'volume' 0-1.5, default 1). picks: key -> library id; a pick plays in every Oasis, the owner's included. Keys the code plays: a spell id (its cast; the spellbook's sound), 'bolt-cast' (any bolt without its own pick), 'impact-fire' / 'impact-lightning' / 'impact-ice' then 'impact' (a bolt landing), 'conjure' (an agent conjuring, keep about 4.8 s), 'portal' (a form portal opening), 'summon', 'sky-change', 'ground-change' (3 s changes), 'ui-confirm' (a menu click), 'brush-start', 'brush-loop' (looped while drawing), 'brush-end', 'place-groundslam' (the Ground Slam conjuration). An entry may list 'variants' (more takes of the same sound): one plays at random each time. A key without a pick keeps its old sound or stays silent. The code (src/lib/spell-sounds.ts) bundles this file; change nothing else. Check: npx vitest run src/lib/__tests__/spell-sounds-shipped.test.ts",
+  "howToChange": "This file is the whole list (Hipster owns the picks). library: each sound (id, file, licence, source, optional 'replaces' = the Mixkit id it stands in for, optional 'volume' 0-1.5, default 1). picks: key -> library id; a pick plays in every Oasis, the owner's included. Keys the code plays: a spell id (its cast; the spellbook's sound), 'bolt-cast' (any bolt without its own pick), 'impact-fire' / 'impact-lightning' / 'impact-ice' then 'impact' (a bolt landing), 'conjure' (an agent conjuring, keep about 4.8 s), 'portal' (a form portal opening), 'summon', 'sky-change', 'ground-change' (3 s changes), 'ui-confirm' (a menu click), 'brush-start', 'brush-loop' (looped while drawing), 'brush-end', 'place-groundslam', 'place-stonespikes', 'place-tidalnova', 'place-tornado', 'place-waterimpact', 'place-skypillar', 'place-prismshatter', 'place-inkbloom', 'place-fireflies', 'place-confettipop' (the Ground Slam, Stone Spikes, Tidal Nova, Tornado, Water Impact, Sky Pillar, Prism Shatter, Ink Bloom, Fireflies and Confetti Pop conjurations). An entry may list 'variants' (more takes of the same sound): one plays at random each time. A key without a pick keeps its old sound or stays silent. The code (src/lib/spell-sounds.ts) bundles this file; change nothing else. Check: npx vitest run src/lib/__tests__/spell-sounds-shipped.test.ts",
   "format": "OGG Vorbis q3, mono, 44.1 kHz, levelled to the Mixkit sound it replaces (EBU R128). Made by Battlemage with ffmpeg: trimmed, layered, an echo tail on the short ones.",
   "license": "Per entry: each sound's 'licence' says what it is (CC0 from rubberduck on OpenGameArt, or made with ElevenLabs on the owner's paid plan). Files under /audio/spells-cc0/ ship (the folder's name is older than its contents). Files under /audio/spells-own/ do not ('ships': false: the owner's own voice until he says yes); a release plays the entry's 'fallback' for the picks that name them. A 'fallback' on a shipped entry is the CC0 sound to play if its file is missing.",
   "picks": {
@@ -20,6 +20,15 @@
     "summon": "el-summon-agent",
     "ui-confirm": "click-felt-tap",
     "place-groundslam": "hit-groundslam",
+    "place-stonespikes": "earth-stonespikes",
+    "place-tidalnova": "water-tidalnova",
+    "place-tornado": "wind-tornado",
+    "place-waterimpact": "water-impact",
+    "place-skypillar": "el-lightning-impact",
+    "place-prismshatter": "el-ice-impact",
+    "place-inkbloom": "water-impact",
+    "place-fireflies": "cc0-harp-chime",
+    "place-confettipop": "cc0-bubbles",
     "bolt-cast": "el-bolt-cast"
   },
   "library": [
@@ -308,6 +317,66 @@
       "vibe": "the Ground Slam conjuration (an object placed)",
       "licence": "CC0 1.0",
       "source": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): ground_slam_01-05.wav, mono ogg",
+      "volume": 1
+    },
+    {
+      "id": "earth-stonespikes",
+      "file": "/audio/spells-cc0/earth-stonespikes-01.ogg",
+      "variants": [
+        "/audio/spells-cc0/earth-stonespikes-02.ogg",
+        "/audio/spells-cc0/earth-stonespikes-03.ogg",
+        "/audio/spells-cc0/earth-stonespikes-04.ogg",
+        "/audio/spells-cc0/earth-stonespikes-05.ogg"
+      ],
+      "label": "Stone Spikes (CC0)",
+      "vibe": "the Stone Spikes conjuration (an object placed): ground splits, stone columns grind up and crumble",
+      "licence": "CC0 1.0",
+      "source": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): stone_spikes_01-05.wav, mono ogg",
+      "volume": 1
+    },
+    {
+      "id": "water-tidalnova",
+      "file": "/audio/spells-cc0/water-tidalnova-01.ogg",
+      "variants": [
+        "/audio/spells-cc0/water-tidalnova-02.ogg",
+        "/audio/spells-cc0/water-tidalnova-03.ogg",
+        "/audio/spells-cc0/water-tidalnova-04.ogg",
+        "/audio/spells-cc0/water-tidalnova-05.ogg"
+      ],
+      "label": "Tidal Nova (CC0)",
+      "vibe": "the Tidal Nova conjuration (an object placed): water slams down, a wave rolls out",
+      "licence": "CC0 1.0",
+      "source": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): tidal_nova_01-05.wav, mono ogg",
+      "volume": 1
+    },
+    {
+      "id": "wind-tornado",
+      "file": "/audio/spells-cc0/wind-tornado-01.ogg",
+      "variants": [
+        "/audio/spells-cc0/wind-tornado-02.ogg",
+        "/audio/spells-cc0/wind-tornado-03.ogg",
+        "/audio/spells-cc0/wind-tornado-04.ogg",
+        "/audio/spells-cc0/wind-tornado-05.ogg"
+      ],
+      "label": "Tornado (CC0)",
+      "vibe": "the Tornado conjuration (an object placed): a tornado touches down, spins up, blows apart",
+      "licence": "CC0 1.0",
+      "source": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): tornado_01-05.wav, mono ogg",
+      "volume": 1
+    },
+    {
+      "id": "water-impact",
+      "file": "/audio/spells-cc0/water-impact-01.ogg",
+      "variants": [
+        "/audio/spells-cc0/water-impact-02.ogg",
+        "/audio/spells-cc0/water-impact-03.ogg",
+        "/audio/spells-cc0/water-impact-04.ogg",
+        "/audio/spells-cc0/water-impact-05.ogg"
+      ],
+      "label": "Water Impact (CC0)",
+      "vibe": "the Water Impact conjuration (an object placed): a splash that flings drops and foam",
+      "licence": "CC0 1.0",
+      "source": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): water_impact_01-05.wav, mono ogg",
       "volume": 1
     },
     {

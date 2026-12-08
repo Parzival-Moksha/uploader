@@ -11,11 +11,28 @@ The Oasis is a local app, open source (MIT): a page server and an agent engine o
 
 ## 1. What you need
 
-- Node.js 20 or later (`node --version`) and git.
+- Node.js 20 or later (`node --version`) and git (`git --version`).
 - A coding agent for the village: Claude Code or Codex, installed and signed in on the user's own plan (Hermes Agent works too). Claude Code agents run as ordinary `claude` processes; Codex agents through the Oasis's Codex adapter, which the first Codex summon downloads once (about 540 MB).
 - Optional: a Python 3, for voice typing that stays on the machine. Without one, voice typing uses the browser's own speech recognition.
 
-If Node.js or git is missing, tell the user and stop.
+**If something is missing, give the user the line for it and offer to run it** (with their OK; it installs a program). Afterwards a new terminal is needed to find the new command.
+
+| | Windows (PowerShell) | Mac (Terminal) |
+|---|---|---|
+| Node.js and git | `winget install -e --id OpenJS.NodeJS.LTS; winget install -e --id Git.Git` | `xcode-select --install` for git, then the LTS installer from nodejs.org |
+| Claude Code | the one-paste line below | `curl -fsSL https://claude.ai/install.sh \| bash` |
+
+- **The Claude desktop app alone is not enough.** It has no `claude` command, so the Oasis can't start a Claude Code agent with it (Claude Code running inside the app is not one the Oasis can use). Check with `claude --version` in a terminal, not from inside the app.
+- **Don't print `npm install -g @anthropic-ai/claude-code` for Windows.** PowerShell's default script policy refuses `npm` there (`npm.ps1 cannot be loaded`); the line above needs no npm.
+- **Installing Node, Windows asks "Do you want to allow this app to make changes?":** tell the user to answer Yes before you run the line.
+- **Claude Code on Windows is one paste** (tell the user what it does before you offer to run it: It installs Claude Code with Anthropic's own installer, lets Windows find `claude` in new terminals (it adds the folder `$env:USERPROFILE\.local\bin` to your user PATH, once), and starts the sign-in: sign in when it asks.)
+
+  ```powershell
+  irm https://claude.ai/install.ps1 | iex; $b = "$env:USERPROFILE\.local\bin"; $u = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (("$u" -split ';') -contains $b)) { [Environment]::SetEnvironmentVariable('Path', ((@("$u" -split ';' | Where-Object { $_ }) + $b) -join ';'), 'User') }; $env:Path += ";$b"; & "$b\claude.exe"
+  ```
+- **Signing in is the user's own step:** that line starts Claude Code for the sign-in (on a Mac, the user runs `claude` once). The user signs in when it asks. Never sign in for them.
+
+The first start says, in its block for the user, whatever is still missing before a first agent can be summoned, in the same words as the village's Summon circle.
 
 ## 2. Install
 
@@ -32,7 +49,9 @@ Any folder works. The plugin and the skill use `~/.oasis/app` (on Windows `%USER
 node scripts/oasis.mjs start
 ```
 
-That is the only command. The first time it installs the packages (pnpm, from the lockfile), writes `.env`, creates the database and builds the app: several minutes. It prints `Step N of M` with the time left about every 25 seconds, so give the command ten minutes or run it in the background and read its output. Later starts take seconds.
+That is the only command. The first time it installs the packages (pnpm, from the lockfile), writes `.env`, creates the database and builds the app: several minutes. It prints `Step N of M` with the time left about every 25 seconds: give the command ten minutes and read its output. Later starts take seconds.
+
+**After the first start, the user opens the Oasis from its desktop icon** (`Oasis <version>`), not through you. If you ran the start inside your own session (a background task, a shell of yours), the servers can stop when your session ends or resets: on Windows that happened to a real install (4 Dec 2026), and the icon brought it back. The block for the user says so.
 
 It ends with a block headed `For the user (pass this on word for word)`: where the Oasis is open, how long the start took, the first thing to do, and how to open it again. **Pass that block on to the user word for word.** Do not open a browser yourself and do not guess the address or the ports: the start script opens the user's default browser with the Oasis's local key.
 

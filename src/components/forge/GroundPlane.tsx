@@ -222,6 +222,11 @@ function useGroundDetail(matRef: React.RefObject<THREE.MeshStandardMaterial>, sh
 // ░▒▓ Shows on unpainted tiles (skipped when preset = 'none') ▓▒░
 // ═══════════════════════════════════════════════════════════════════════════════
 
+/** Marks a ground mesh as part of VR's first frame (userData.oasisVrBootstrap; Perf, 5 Dec): VR visionary's staging keeps
+ *  the ground, sky and panel in the first XR frame and brings the rest in over the next seconds. A callback ref, so the
+ *  flag goes on the mesh's own userData once, never replacing it. */
+const markVrBootstrap = (mesh: THREE.Mesh | null) => { if (mesh) mesh.userData.oasisVrBootstrap = true }
+
 function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: number | null }) {
   const gl = useThree(s => s.gl)
   const matRef = useRef<THREE.MeshStandardMaterial>(null)
@@ -299,7 +304,7 @@ function BaseGround({ preset, scale = null }: { preset: GroundPreset; scale?: nu
     // 2026-11-17). Not exactly zero: tiles, rings and decals lie at +0.5 to +5 mm, and the polygon offset below
     // keeps the plane behind anything flat that is laid at zero itself.
     <>
-    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, GROUND_PLANE_Y, 0]} receiveShadow>
+    <mesh ref={markVrBootstrap} rotation={[-Math.PI / 2, 0, 0]} position={[0, GROUND_PLANE_Y, 0]} receiveShadow>
       <planeGeometry args={[GROUND_SIZE, GROUND_SIZE]} />
       <meshStandardMaterial
         ref={matRef}
@@ -394,7 +399,7 @@ function ReliefGround({ preset, heights, scale = null }: { preset: GroundPreset;
   }, [diffuse, preset.color])
 
   return (
-    <mesh geometry={geometry} receiveShadow>
+    <mesh ref={markVrBootstrap} geometry={geometry} receiveShadow>
       <meshStandardMaterial
         ref={matRef}
         color={preset.color}
@@ -460,7 +465,7 @@ function PaintedGroundRenderer({ preset, cells, pictureMetres, heights }: {
   }, [diffuse, preset.color])
 
   return (
-    <mesh geometry={geometry} receiveShadow>
+    <mesh ref={markVrBootstrap} geometry={geometry} receiveShadow>
       <meshStandardMaterial
         ref={matRef}
         color={preset.color}

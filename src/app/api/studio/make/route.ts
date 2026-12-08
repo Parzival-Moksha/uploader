@@ -5,6 +5,7 @@
 // the text (Anorak, 1 Dec). The job id is made here (Tyler names the result after it).
 // The agent is this machine's setting (studioAgent), never the world's. This machine only. Answers { ok, agent, job, text }.
 import fs from 'node:fs'
+import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
@@ -44,6 +45,15 @@ export async function POST(request: NextRequest) {
       const world = await loadWorld(worldId, await getLocalUserId())
       if (world) places = resultPlaces(world as unknown as WorldLike)
     } catch { /* the words without places */ }
+  }
+  // Which world this job lands in when it ends in the background (lib/studio/studio-job.ts): the Oasis places the results
+  // there itself, whatever the agent's turn did in between.
+  if (worldId) {
+    try {
+      const runs = path.join(studioDirs().root, 'runs')
+      await fs.promises.mkdir(runs, { recursive: true })
+      await fs.promises.writeFile(path.join(runs, `${job}.where.json`), JSON.stringify({ job, worldId, at: new Date().toISOString() }))
+    } catch { /* then the agent places them, as before */ }
   }
   const text = makeVideoMessage({
     job,

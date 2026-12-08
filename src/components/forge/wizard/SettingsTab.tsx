@@ -88,12 +88,9 @@ export function SettingsTab() {
               { id: 'realitystorm' as const, label: 'Reality Storm', desc: 'Smoke, lightning, shards, morphing core', icon: '\u{1F4A5}' },
               { id: 'riftstorm' as const, label: 'Riftstorm', desc: 'Space tear, haze, violet arcs', icon: '\u29C9' },
               { id: 'cataclysm' as const, label: 'Cataclysm', desc: 'Explosive forge smoke and shockwaves', icon: '\u2604' },
-              { id: 'textswirl' as const, label: 'Text Swirl', desc: 'Prompt tokens orbit and collapse', icon: '\u2728' },
               { id: 'arcane' as const, label: 'Arcane Circle', desc: 'Sacred geometry + light pillars', icon: '\u26E2' },
-              { id: 'vortex' as const, label: 'Particle Vortex', desc: 'Atom storm converges into form', icon: '\u{1F300}' },
               { id: 'quantumassembly' as const, label: 'Quantum Assembly', desc: 'Cube wireframe morphs to sphere', icon: '\u269B' },
               { id: 'primordialcauldron' as const, label: 'Primordial Cauldron', desc: 'Bubbling potion overflows', icon: '\u2697' },
-              { id: 'stellarnursery' as const, label: 'Stellar Nursery', desc: 'Nebula births a star', icon: '\u2B50' },
               { id: 'chronoforge' as const, label: 'Chrono-Forge', desc: 'Hourglass bends time itself', icon: '\u231B' },
               { id: 'abyssalemergence' as const, label: 'Abyssal Emergence', desc: 'Dark tentacles from the void', icon: '\u{1F419}' },
             ]).map(fx => (
@@ -160,7 +157,6 @@ export function SettingsTab() {
               options={[
                 { value: 'A', label: 'A — Plasma Filament', desc: 'Jagged forked plasma + recursive branches + grounding chains' },
                 { value: 'B', label: 'B — Tesla Coil',      desc: 'Stacked toroidal rings + leaping arcs + rolling discharge' },
-                { value: 'C', label: 'C — Storm Lance',     desc: 'Stormcloud sleeve around a gold lightning shaft' },
                 { value: 'D', label: 'D — Thunderbolt',     desc: 'Arming arrows + 15m top-down strike + recursive zigzag' },
               ]}
             />
@@ -190,18 +186,15 @@ export function SettingsTab() {
               { id: 'hexstorm' as PlacementVfxType, label: 'Hex Storm', desc: 'Impossible glyph rings and polyhedra', icon: '\u26A1' },
               { id: 'singularitydrop' as PlacementVfxType, label: 'Singularity Drop', desc: 'Black core impact with gravity smoke', icon: '\u25CF' },
               { id: 'groundslam' as PlacementVfxType, label: 'Ground Slam', desc: 'Shock ring, glowing cracks, rocks and dust', icon: '⛰' },
-              { id: 'runeflash' as PlacementVfxType, label: 'Rune Flash', desc: 'Arcane circle glows on ground', icon: '\u2726' },
-              { id: 'sparkburst' as PlacementVfxType, label: 'Spark Burst', desc: '200 particles shower outward', icon: '\u2604' },
-              { id: 'portalring' as PlacementVfxType, label: 'Portal Ring', desc: 'Glowing ring rises through object', icon: '\u25CE' },
-              { id: 'sigilpulse' as PlacementVfxType, label: 'Sigil Pulse', desc: '3 expanding ripple rings', icon: '\u25C9' },
-              { id: 'quantumcollapse' as PlacementVfxType, label: 'Quantum Collapse', desc: '500 particles collapse from uncertainty', icon: '\u269B' },
-              { id: 'phoenixascension' as PlacementVfxType, label: 'Phoenix Ascension', desc: 'Fire column + wings of light', icon: '\u2748' },
-              { id: 'dimensionalrift' as PlacementVfxType, label: 'Dimensional Rift', desc: 'Void slash tears open space', icon: '\u2301' },
-              { id: 'crystalgenesis' as PlacementVfxType, label: 'Crystal Genesis', desc: 'Crystals erupt and shatter', icon: '\u2B20' },
-              { id: 'meteorimpact' as PlacementVfxType, label: 'Meteor Impact', desc: 'Fireball descends + shockwave', icon: '\u2622' },
-              { id: 'arcanebloom' as PlacementVfxType, label: 'Arcane Bloom', desc: 'Magic flower unfolds with pollen', icon: '\u2740' },
-              { id: 'voidanchor' as PlacementVfxType, label: 'Void Anchor', desc: 'Dark sphere slams + chains lock', icon: '\u2693' },
-              { id: 'stellarforge' as PlacementVfxType, label: 'Stellar Forge', desc: 'Nebula spirals birth a star', icon: '\u2605' },
+              { id: 'stonespikes' as PlacementVfxType, label: 'Stone Spikes', desc: 'Split ground, stone columns that crumble', icon: '▲' },
+              { id: 'tidalnova' as PlacementVfxType, label: 'Tidal Nova', desc: 'Water slam, rolling wave, spray and foam', icon: '🌊' },
+              { id: 'tornado' as PlacementVfxType, label: 'Tornado', desc: 'Twister touches down, spins up, blows apart', icon: '🌪' },
+              { id: 'waterimpact' as PlacementVfxType, label: 'Water Impact', desc: 'Uneven splash, flung drops and foam', icon: '💧' },
+              { id: 'skypillar' as PlacementVfxType, label: 'Sky Pillar', desc: 'Light slams down, shock ring, rising embers', icon: '☄' },
+              { id: 'prismshatter' as PlacementVfxType, label: 'Prism Shatter', desc: 'Crystal pane cracks into rainbow shards', icon: '◈' },
+              { id: 'inkbloom' as PlacementVfxType, label: 'Ink Bloom', desc: 'Ink tendrils with a gold rim, drained away', icon: '✒' },
+              { id: 'fireflies' as PlacementVfxType, label: 'Fireflies', desc: 'Warm lights spiral in, gather and pop', icon: '✨' },
+              { id: 'confettipop' as PlacementVfxType, label: 'Confetti Pop', desc: 'Cartoon pop, paper confetti and streamers', icon: '🎉' },
             ]).map(fx => (
               <button
                 key={fx.id}

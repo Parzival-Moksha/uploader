@@ -60,6 +60,10 @@ export function BoltsTab() {
     <div className="space-y-3">
       <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-0.5 font-mono">⚔ Bolt Lab</div>
       <div className="text-[10px] text-gray-500 mb-2">Pick a visual design per combat spell. Change applies on next cast.</div>
+      <label className="flex cursor-pointer items-center gap-2 text-[11px] text-white/80">
+        <input type="checkbox" checked={settings.boltDesignRandom !== false} onChange={e => updateSetting('boltDesignRandom', e.target.checked)} />
+        Random design each cast (the ones below are used when this is off)
+      </label>
 
       <div className="space-y-2">
         <BoltDesignSelector
@@ -83,7 +87,6 @@ export function BoltsTab() {
           options={[
             { value: 'A', label: 'A — Plasma Filament', desc: 'Jagged forked plasma + recursive branches + grounding chains' },
             { value: 'B', label: 'B — Tesla Coil',      desc: 'Stacked toroidal rings + leaping arcs + rolling discharge' },
-            { value: 'C', label: 'C — Storm Lance',     desc: 'Stormcloud sleeve around a gold lightning shaft' },
             { value: 'D', label: 'D — Thunderbolt',     desc: 'Arming arrows + 15m top-down strike + recursive zigzag' },
           ]}
         />

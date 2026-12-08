@@ -55,6 +55,9 @@ export const defaultSettings: OasisSettings = {
   fireboltDesign: 'A',
   lightningBoltDesign: 'A',
   iceBoltDesign: 'A',
+  boltDesignRandom: true,
+  boltSmoke: true,
+  combatLockOn: false,
   // SOUND LAB — sensible defaults; sliders go 0-1.
   masterVolume: 0.8,
   sfxVolume: 0.85,

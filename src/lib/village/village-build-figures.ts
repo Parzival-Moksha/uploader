@@ -74,6 +74,6 @@ export function buildForView(
 }
 
 /** Is there a build to show in its Build tab (the list's or the single one's view)? */
-export function hasBuildView(agent: { build?: { observerId?: string | null } | null; builds?: EngineAgentBuildItem[] | null }): boolean {
-  return Boolean(agent.build?.observerId || (agent.builds || []).some(build => build.observerId))
+export function hasBuildView(agent: { build?: { observerId?: string | null } | null; builds?: EngineAgentBuildItem[] | null; pastBuilds?: unknown[] | null }): boolean {
+  return Boolean(agent.build?.observerId || (agent.builds || []).some(build => build.observerId) || (agent.pastBuilds || []).length)
 }

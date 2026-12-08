@@ -1934,7 +1934,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                 </div>
                 <div className="grid grid-cols-[64px_1fr] items-center gap-1.5">
                   <button
-                    onClick={() => vfxAction ? removeAction('spawn_vfx') : upsertAction('spawn_vfx', { type: 'spawn_vfx', vfxType: 'sparkburst' })}
+                    onClick={() => vfxAction ? removeAction('spawn_vfx') : upsertAction('spawn_vfx', { type: 'spawn_vfx', vfxType: 'groundslam' })}
                     className={`rounded border px-2 py-1 text-[9px] font-black uppercase tracking-[0.08em] ${vfxAction ? 'border-fuchsia-400/45 bg-fuchsia-500/18 text-fuchsia-200' : 'border-gray-700/40 bg-black/30 text-gray-500'}`}
                   >
                     VFX
@@ -1944,7 +1944,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                     disabled={!vfxAction}
                     value={vfxAction?.vfxType || ''}
                     onChange={e => upsertAction('spawn_vfx', { type: 'spawn_vfx', vfxType: e.target.value || undefined })}
-                    placeholder="sparkburst"
+                    placeholder="groundslam"
                     className="rounded border border-gray-700/30 bg-black/40 px-2 py-1 text-[10px] text-gray-200 outline-none disabled:opacity-40 focus:border-sky-400/40"
                   />
                 </div>

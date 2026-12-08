@@ -44,7 +44,8 @@ export function mapHook(h) {
     }
     case 'Stop': {
       const text = String(h.last_assistant_message || '');
-      const question = /\?\s*$/.test(text.trim());
+      // Before its <spoken> line (Summoner 5 Dec: every reply ends with one, so no question was ever seen).
+      const question = /\?\s*(\*\*)?\s*$/.test(text.replace(/<spoken>[\s\S]*?<\/spoken>\s*$/i, '').trim());
       ev.push(['turn.end', { subtype: 'hook', outcome: question ? 'needs-decision' : 'done-waiting', reason: question ? 'question-text' : 'end_turn', result: clip(text, 2000), viaHook: true }]);
       status = question ? [STATUS.DECISION, 'question-text'] : [STATUS.WAITING, 'end_turn'];
       break;

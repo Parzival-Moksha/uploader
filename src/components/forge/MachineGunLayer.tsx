@@ -19,7 +19,7 @@ import { canCastBolt, isTypingTarget } from './bolts/shared'
 import { castOrigin, collectActorTargets, worldImpactAlong } from './bolts/aim'
 import { segmentSphereEntry } from './bolts/flight'
 import { sendPvpShot } from '@/lib/pvp-bridge'
-import { getPlayerMuzzleWorld } from './combat-stance'
+import { getPlayerMuzzleWorld, noteGunShot } from './combat-stance'
 import { aimDirection, cursorAimNdc, freeMouseCasting, ndcFromEvent, setCursorAim } from '@/lib/cursor-aim'
 
 const ROUND_MS = 90
@@ -235,6 +235,8 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
 
   function shoot(): void {
     const shot = traceShot(camera, scene)
+    // The rifle in hand turns to where this round lands, before the tracer leaves its tip.
+    noteGunShot(shot.point)
     // The held rifle's barrel tip when the gun is in hand (combat-stance.ts), else the hand or the camera.
     const muzzle = getPlayerMuzzleWorld(new THREE.Vector3()) ?? castOrigin(camera, shot.point.distanceTo(camera.getWorldPosition(_muzzleCam))).origin
     const tracer = pool.tracers[pool.nextTracer]

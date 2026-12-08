@@ -25,6 +25,7 @@ import { currentVillageWorld } from './village-homes'
 import { GuideInvite, SummonMoreLine } from './GuideInvite'
 import { NoticeLogList, useUnreadNotices } from '../forge/GlobalNotice'
 import { FirstRunGreeting } from './FirstRunGreeting'
+import { OwnerLogList } from './OwnerLogList'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { questPointsAtAgentsList, selfOpenedPanelShouldClose } from '../../lib/village/self-opened-panel'
 import { getFirstQuests } from '../../lib/first-quests/state'
@@ -451,6 +452,11 @@ export function VillageAgentsMenu() {
             )
           })}
           {rows.length > 0 && <SummonMoreLine />}
+          {/* His log (mission agents-log, 5 Dec): what concerns him, from every agent, newest first: needs you / done / broke. */}
+          <div className="mt-2 border-t border-white/10 px-1.5 pt-2" data-agents-owner-log>
+            <div className="mb-1 text-[11px] font-black uppercase tracking-[0.16em] text-white/60">For you</div>
+            <div className="max-h-[320px] overflow-y-auto [scrollbar-width:thin]"><OwnerLogList onOpened={() => setCollapsed(true)} /></div>
+          </div>
           {/* Notices: what happened (a microphone fell back, an agent failed, a build is ready), newest first. */}
           <div className="mt-2 border-t border-white/10 px-1.5 pt-2" data-agents-notices>
             <div className="mb-1 text-[11px] font-black uppercase tracking-[0.16em] text-white/60">Notices</div>

@@ -264,6 +264,7 @@ function derivePortalArrivalPose(
       position: gate.spawnPose.position,
       yaw,
       forward: [Math.sin(yaw), 0, Math.cos(yaw)],
+      gateId: gate.id,
     }
   }
   const normal = portalFacingNormal(placedGate)
@@ -278,6 +279,7 @@ function derivePortalArrivalPose(
     position,
     yaw,
     forward: [normal.x, 0, normal.z],
+    gateId: gate.id,
   }
 }
 

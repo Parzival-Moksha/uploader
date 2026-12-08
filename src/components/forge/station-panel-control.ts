@@ -7,8 +7,10 @@
 import { useSyncExternalStore } from 'react'
 import { useOasisStore } from '@/store/oasisStore'
 import { useInputManager } from '@/lib/input-manager'
-import { stationById } from '@/lib/studio/studio-ids'
+import { stationById, stationStatus } from '@/lib/studio/studio-ids'
 import { panelKindFor, quickNext, readPanel } from '@/lib/studio/station-panel'
+import { matchesControl } from '@/lib/controls/keybindings'
+import { studioStationLocked } from '@/lib/studio/studio-locks'
 
 const UI_LAYER = 'studio-station-panel'
 /** His avatar's press (PlayerAvatar plays 'ual-interact' once on it). */
@@ -68,12 +70,36 @@ if (typeof window !== 'undefined') {
   })
 }
 
+// E closes the open panel before anything else hears it (Hustler's 0.7.7 gate, 4 Dec: after stepping a value with the
+// arrows, E no longer closed it at Captions, Filler words and Shorts, while Esc and a click still did). The panel's own
+// key handler is added when it opens, so it runs after every window listener added before it, and one of those took E
+// at that moment. This one is added when this module loads, before any component adds its own, so the open panel hears
+// E first. Typing in a field of the panel (the show switch's new-show name) keeps its E.
+export function stationPanelKey(event: KeyboardEvent): boolean {
+  if (!openId || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return false
+  if (!matchesControl(event.code, 'use')) return false
+  const target = event.target as HTMLElement | null
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return false
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  closeStationPanel()
+  return true
+}
+if (typeof window !== 'undefined') window.addEventListener('keydown', stationPanelKey, true)
+
 // The last 'on' each station had (its count, range, style or level), so F's off -> auto -> on brings it back.
 const lastOn = new Map<string, string>()
 
 /** Set a panel station's value (the store checks it against the station's own set) and remember its last 'on'. */
 export function setPanelValue(id: string, value: string): void {
+  // A station this machine lacks the skill for does not turn: the change opens its quest (the Academy's reader) instead.
+  // Its panel closes first, so one thing is open and E closes that (the 0.7.8 gate, 5 Dec, a fresh machine without the
+  // transcriber: the arrows opened the quest over the open panel, E closed the panel, and the quest left open took the
+  // next station's E).
+  // Only where the quest does open: a station Tyler's job does not do yet ('soon', 'always') answers with its line and
+  // never opens one (the store checks that first), so its panel stays.
   const station = stationById(id)
+  if (openId === id && station && stationStatus(station.key) === 'works' && studioStationLocked(id)) closeStationPanel()
   const kind = panelKindFor(station?.key)
   if (kind) {
     const mode = readPanel(kind, value, station?.details ?? []).mode

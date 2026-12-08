@@ -57,16 +57,33 @@ export function isOwnerTurn(entry: Parameters<typeof turnFrom>[0]): boolean {
 }
 
 /** The marker an agent puts in a reply to another agent that the owner must read (Citizens: kept in the text). */
-export const FOR_OWNER = /<for-owner\s*\/?>(?:\s*<\/for-owner>)?/gi
+export const FOR_OWNER = /<for-owner\s*\/>/gi
+/**
+ * What an agent wrote for him inside a reply: every '<for-owner>…</for-owner>' block, whole (the owner, 5 Dec 22:24: a
+ * line for him sat folded inside 'Tyler asked · Anorakdev answered'; read from the text itself, so it works on any
+ * engine). The note's own example ('one short line') is none.
+ */
+export function forOwnerBlocks(text: string | null | undefined): string[] {
+  const out: string[] = []
+  for (const m of String(text || '').slice(0, 20000).matchAll(/<for-owner>([\s\S]+?)<\/for-owner>/gi)) {
+    const block = m[1].trim()
+    if (block && !/^one short line\.?$/i.test(block)) out.push(block)
+  }
+  return out
+}
 
+/** The tags of a line for him (Citizens' 350cb8bc: '<for-owner>…</for-owner>', lifted from turn.end.forOwnerLine). */
+const FOR_OWNER_TAGS = /<\/?for-owner>/gi
+
+/** The bare marker: the whole reply is for him. */
 export function hasForOwner(text: string | null | undefined): boolean {
   FOR_OWNER.lastIndex = 0
   return Boolean(text) && FOR_OWNER.test(text as string)
 }
 
-/** The text as shown: without the marker. */
+/** The text as shown: without the marker or a line's tags (its words stay where they were). */
 export function withoutForOwner(text: string): string {
-  return text.replace(FOR_OWNER, '').replace(/\n{3,}/g, '\n\n')
+  return text.replace(FOR_OWNER, '').replace(FOR_OWNER_TAGS, '').replace(/\n{3,}/g, '\n\n')
 }
 
 /** A village message's own words: without the engine's '[Oasis …]' lines. */
@@ -85,55 +102,125 @@ export interface TalkTurn {
   from: TurnFrom
   /** The message's first line, without the engine's lines. */
   firstLine: string
-  /** The message and everything the agent did and said in reply, until the next message. */
+  /** The message and everything the turn it started did and said (its end included).  */
   entries: AgentLogEntry[]
 }
 
 /**
- * A thread cut into what he sees: `shown` (his own turns, entries before any message, and a village reply marked
- * for him) and `talk` groups (consecutive village turns), in order. mode 'open': nothing folds (as before); 'hidden':
- * the talk is left out, its marked replies stay.
+ * A thread cut into what he sees (Anorak, 5 Dec 18:28; the owner: "the agent's reply to that agent lands in my thread as
+ * if spoken to me"): `shown` (his lane: his words, the agent's words to him, the tool calls between, and a line an agent
+ * marked for him) and `talk` groups (the 'between agents' lane: one exchange per turn another agent, a script or a
+ * schedule started, with everything that turn did and said). By TURN, not by message: a message arrives in the log
+ * when it is sent, often in the middle of a turn he started; it starts its own turn later (state 'taken', sent while a
+ * turn ran) and moves to that turn, or the running turn took it in (state 'folded') and it stays a one-line exchange
+ * there. Who started a turn: its end's `from` (Citizens' c9b30e6e), else its first message. mode 'open': nothing folds;
+ * 'hidden': the lane is left out, marked lines stay.
  */
 export type TalkPiece = { kind: 'shown'; entry: AgentLogEntry } | { kind: 'talk'; key: string; turns: TalkTurn[] }
+
+type TurnEntry = Extract<AgentLogEntry, { type: 'turn' }>
+
+/** The log cut at each turn's end; a message sent while a turn ran and taken later moves to the turn it started. */
+function turnSegments(entries: readonly AgentLogEntry[]): Array<{ entries: AgentLogEntry[]; end: TurnEntry | null }> {
+  const segments: Array<{ entries: AgentLogEntry[]; end: TurnEntry | null }> = []
+  let current: AgentLogEntry[] = []
+  let carried: AgentLogEntry[] = []
+  for (const entry of entries) {
+    if (entry.type === 'turn') {
+      segments.push({ entries: current, end: entry })
+      current = carried
+      carried = []
+      continue
+    }
+    // Sent mid-turn and taken as its own turn later: it belongs at the start of the next turn.
+    if (entry.type === 'user' && entry.midTurn && entry.state === 'taken' && current.some(e => e.type !== 'user')) {
+      carried.push(entry)
+      continue
+    }
+    current.push(entry)
+  }
+  segments.push({ entries: [...current, ...carried], end: null })
+  return segments.filter(segment => segment.entries.length || segment.end)
+}
+
+const firstLineOf = (entry: Extract<AgentLogEntry, { type: 'user' }>) => talkBody(entry.text).split('\n')[0].slice(0, 140)
 
 export function splitVillageTalk(entries: readonly AgentLogEntry[], mode: TalkMode = 'folded'): TalkPiece[] {
   if (mode === 'open') return entries.map(entry => ({ kind: 'shown' as const, entry }))
   const pieces: TalkPiece[] = []
   let group: TalkTurn[] | null = null
-  let turn: TalkTurn | null = null
+  const added = new Set<TalkTurn>()
+  const addTurn = (turn: TalkTurn) => { if (added.has(turn)) return; added.add(turn); if (!group) group = []; group.push(turn) }
   const closeGroup = () => {
     if (group && group.length && mode === 'folded') pieces.push({ kind: 'talk', key: `talk:${group[0].key}`, turns: group })
     group = null
   }
-  for (const entry of entries) {
-    if (entry.type === 'user') {
-      const from = turnFrom(entry)
-      if (from.kind === 'owner') {
-        closeGroup()
-        turn = null
-        pieces.push({ kind: 'shown', entry })
+  const show = (entry: AgentLogEntry) => { closeGroup(); pieces.push({ kind: 'shown', entry }) }
+  for (const segment of turnSegments(entries)) {
+    const firstUser = segment.entries.find(e => e.type === 'user') as Extract<AgentLogEntry, { type: 'user' }> | undefined
+    const started = segment.end?.from ? turnFrom({ text: '', from: segment.end.from }) : firstUser ? turnFrom(firstUser) : { kind: 'owner' as const, name: null }
+    if (started.kind === 'owner') {
+      // His turn: all his. A message from someone else it took in is a one-line exchange in the lane.
+      for (const entry of segment.entries) {
+        if (entry.type === 'user' && !isOwnerTurn(entry)) {
+          addTurn({ key: entry.key, from: turnFrom(entry), firstLine: firstLineOf(entry), entries: [entry] })
+          continue
+        }
+        show(entry)
+      }
+      if (segment.end) show(segment.end)
+      continue
+    }
+    // Another agent's turn: one exchange in the lane with everything it did; his own words and a line marked for him
+    // are lifted into his lane.
+    const starter = firstUser && !isOwnerTurn(firstUser) ? firstUser : null
+    const turn: TalkTurn = { key: (starter || segment.entries[0] || segment.end)!.key, from: started, firstLine: starter ? firstLineOf(starter) : '', entries: [] }
+    // Once he joins the turn (his message taken in mid-turn), what follows answers him too: his lane from there. A turn
+    // whose end says the whole reply is his (forOwner) is his after its first message.
+    let joined = false
+    let afterStarter = false
+    // What it wrote for him in this turn ('<for-owner>…</for-owner>' in its text): his lane, after the exchange.
+    const lifted: AgentLogEntry[] = []
+    const wholeIsHis = segment.end?.forOwner === true
+    for (const entry of segment.entries) {
+      if (joined || (wholeIsHis && afterStarter)) {
+        // His from here; another agent's message taken in on the way is still a one-line exchange in the lane.
+        if (entry.type === 'user' && !isOwnerTurn(entry)) addTurn({ key: entry.key, from: turnFrom(entry), firstLine: firstLineOf(entry), entries: [entry] })
+        else show(entry)
         continue
       }
-      turn = { key: entry.key, from, firstLine: talkBody(entry.text).split('\n')[0].slice(0, 140), entries: [entry] }
-      if (!group) group = []
-      group.push(turn)
-      continue
+      if (entry === starter) afterStarter = true
+      if (entry.type === 'user' && isOwnerTurn(entry)) { addTurn(turn); show(entry); joined = true; continue }
+      if (entry.type === 'text' && !entry.parentToolUseId && hasForOwner(entry.text)) { addTurn(turn); show(entry); continue }
+      if (entry.type === 'text' && !entry.parentToolUseId) {
+        forOwnerBlocks(entry.text).forEach((block, i) => lifted.push({ ...entry, key: `${entry.key}:for-owner:${i}`, text: block } as AgentLogEntry))
+      }
+      turn.entries.push(entry)
     }
-    if (!turn) { pieces.push({ kind: 'shown', entry }); continue }
-    // A reply in a village turn that the agent marked for him: a full bubble, out of the fold.
-    if (entry.type === 'text' && !entry.parentToolUseId && hasForOwner(entry.text)) {
-      closeGroup()
-      pieces.push({ kind: 'shown', entry })
-      continue
-    }
-    turn.entries.push(entry)
+    if (segment.end) { if (joined || wholeIsHis) show(segment.end); else turn.entries.push(segment.end) }
+    if (turn.entries.length) addTurn(turn)
+    for (const entry of lifted) show(entry)
+    // The engine's line for him (turn.end forOwnerLine), when the text in the log had none: after the exchange.
+    const line = segment.end?.forOwnerLine
+    if (line && !lifted.length && !joined && !wholeIsHis) show({ type: 'text', key: `${segment.end!.key}:for-owner`, ts: segment.end!.ts, text: line, parentToolUseId: null } as AgentLogEntry)
   }
   closeGroup()
   return pieces
 }
 
-/** The folded row's words: one turn 'Citizens · <first line>', several 'N from the village'. */
-export function talkRowLabel(turns: readonly TalkTurn[]): string {
-  if (turns.length === 1) return `${fromLabel(turns[0].from)} · ${turns[0].firstLine || '(no words)'}`
-  return `${turns.length} from the village`
+/** Did the agent answer in this exchange (a text of its own, beyond the message)? */
+export function talkAnswered(turn: TalkTurn): boolean {
+  return turn.entries.some(entry => entry.type === 'text' && !entry.parentToolUseId)
+}
+
+/** One exchange's line: 'Hustler asked · Tyler answered', or 'Hustler wrote' with no answer (yet). */
+export function exchangeLabel(turn: TalkTurn, agentName?: string | null): string {
+  const who = fromLabel(turn.from)
+  return talkAnswered(turn) ? `${who} asked · ${agentName || 'it'} answered` : `${who} wrote`
+}
+
+/** The lane's line for a group: one exchange its own line, several 'N between agents'. */
+export function talkRowLabel(turns: readonly TalkTurn[], agentName?: string | null): string {
+  if (turns.length === 1) return exchangeLabel(turns[0], agentName)
+  return `${turns.length} between agents`
 }

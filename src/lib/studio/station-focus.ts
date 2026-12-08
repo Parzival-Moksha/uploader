@@ -3,7 +3,10 @@
 // face it: it lights and names its key; no floor discs. One choice for everything: the key above the plate, its glow,
 // F and E. Before, the floor ring took F and the nearest-object distance took the glow, so beside Shorts the prompt
 // came and went and F worked only on the disc (his 14:06). Pure numbers here plus a tiny store; BrowserWindowFocus
-// feeds it ten times a second. ▓▒░
+// feeds it ten times a second.
+// The ring (Anorak, 4 Dec, after Hustler's gate: standing at a station and facing away, F did nothing; in 0.7.4 it
+// worked from the ring): inside exactly one station's reach, that one is his whichever way he looks; facing decides
+// only when two or more are in reach. ▓▒░
 
 /** A station's face on the ground: where it is read from, and the way it faces (unit, local +z turned by its yaw). */
 export interface StationSpot { id: string; x: number; z: number; nx: number; nz: number; /** Its own reach (the show switch's gate), else STATION_REACH_M. */ reach?: number }
@@ -45,12 +48,25 @@ export function stationFit(actor: readonly number[], facing: readonly number[] |
 const score = (fit: { d: number; angle: number }) => fit.d + fit.angle / 45
 
 /**
- * The station that is his: within reach, in front of it and facing it; the nearest and most faced when several are.
+ * The station that is his. Inside exactly one station's reach (its ring: in front of its face, within reach): that one,
+ * whichever way he looks; out of every ring, the one he had stays his a little further (STATION_KEEP_EXTRA_M), so its
+ * edge does not flicker. Two or more in reach: the one he faces, the nearest and most faced when several are;
  * `current` keeps it while he stays a little further or turns a little more, unless another is clearly better, so it
  * does not flicker between two neighbours. `facing` null (no view): distance alone.
  */
 export function pickStation(actor: readonly number[] | null, facing: readonly number[] | null, spots: readonly StationSpot[], current: string | null): string | null {
   if (!actor) return null
+  const ringed: string[] = []
+  let currentInKeep = false
+  for (const spot of spots) {
+    const fit = stationFit(actor, facing, spot)
+    if (fit.front < STATION_FRONT_MIN_M) continue
+    const reach = spot.reach ?? STATION_REACH_M
+    if (fit.d <= reach) ringed.push(spot.id)
+    if (spot.id === current && fit.d <= reach + STATION_KEEP_EXTRA_M) currentInKeep = true
+  }
+  if (ringed.length === 1) return ringed[0]
+  if (ringed.length === 0) return currentInKeep ? current : null
   let best: { id: string; s: number } | null = null
   let kept: { id: string; s: number } | null = null
   for (const spot of spots) {

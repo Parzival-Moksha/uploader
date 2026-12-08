@@ -58,8 +58,12 @@ export function ageText(at: number, now = Date.now()): string {
   return `${Math.round(s / 3600)} h ago`
 }
 
-export function useServicesView(): { data: ServicesData | null; slow: boolean; error: string | null } {
-  const relayed = useOasisStore(s => s.agentEngine.connection.server?.services)
+export function useServicesView(): { data: ServicesData | null; slow: boolean; error: string | null; unreachable: boolean } {
+  // The engine's relay counts only while its socket is open: a dropped engine leaves its last report in the store, and
+  // that kept both lights green over two dead servers (the owner's install film, 4 Dec 22:06).
+  const open = useOasisStore(s => s.agentEngine.connection.status === 'open')
+  const relayedRaw = useOasisStore(s => s.agentEngine.connection.server?.services)
+  const relayed = open ? relayedRaw : null
   const [cached] = useState<ServicesData | null>(() => (typeof window === 'undefined' ? null : readCache()))
   const [fromRoute, setFromRoute] = useState<ServicesData | null>(null)
   const [slow, setSlow] = useState(false)
@@ -94,5 +98,7 @@ export function useServicesView(): { data: ServicesData | null; slow: boolean; e
   }, [needRoute])
 
   const data = live || fromRoute || cached
-  return { data, slow: slow && (!data || data.source === 'cache'), error }
+  // Neither the engine nor the page server answers: what it shows is only as last seen, and no button here can help.
+  const unreachable = !live && error !== null
+  return { data, slow: slow && (!data || data.source === 'cache'), error, unreachable }
 }

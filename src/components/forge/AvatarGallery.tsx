@@ -27,7 +27,8 @@ import {
   type AnimCategory,
 } from '@/lib/forge/animation-library'
 import { buildAuthoredClip, isAuthoredClip } from '@/lib/forge/authored-clips'
-import { currentGaitClip, GAIT_CHOICES, setGaitPick, type GaitState } from '@/lib/forge/locomotion-set'
+import { currentGaitClip, GAIT_CHOICES, mixamoGaitsAvailable, setGaitPick, type GaitState } from '@/lib/forge/locomotion-set'
+import { offeredClips } from '@/lib/forge/offered-clips'
 import {
   createLipSyncController,
   resumeLipSyncContext,
@@ -365,17 +366,28 @@ if (typeof window !== 'undefined' && process.env.NODE_ENV !== 'production') {
 
 const GAIT_ROWS: Array<[GaitState, string]> = [['walk', 'Walk'], ['run', 'Run'], ['sprint', 'Sprint']]
 
+/**
+ * Whether the Mixamo clips (.fbx) are on this Oasis: never in the package or on a hosted one (the licence cut leaves
+ * them out), and only where the files really are (one is asked for). False until known, so nothing that cannot play
+ * is offered meanwhile.
+ */
+function useMixamoHere(): boolean {
+  const [here, setHere] = useState(false)
+  useEffect(() => {
+    if (!mixamoGaitsAvailable()) return
+    let live = true
+    fetch(`${OASIS_BASE}/animations/${encodeURIComponent('Unarmed Walk Forward.fbx')}`, { method: 'HEAD' })
+      .then(r => { if (live) setHere(r.ok) })
+      .catch(() => { if (live) setHere(false) })
+    return () => { live = false }
+  }, [])
+  return here
+}
+
 function GaitPicker({ previewing, onPreview }: { previewing: string | null; onPreview: (id: string) => void }) {
   const [, setVersion] = useState(0)
   // Mixamo's files stay on this PC (not in the package): offered only where they are.
-  const [mixamoHere, setMixamoHere] = useState(false)
-  useEffect(() => {
-    let live = true
-    fetch(`${OASIS_BASE}/animations/${encodeURIComponent('Unarmed Walk Forward.fbx')}`, { method: 'HEAD' })
-      .then(r => { if (live) setMixamoHere(r.ok) })
-      .catch(() => { if (live) setMixamoHere(false) })
-    return () => { live = false }
-  }, [])
+  const mixamoHere = useMixamoHere()
   return (
     <div data-gait-picker style={{ marginTop: 18, padding: 12, borderRadius: 12, background: 'rgba(15,23,42,0.55)', border: '1px solid rgba(148,163,184,0.12)' }}>
       <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700, marginBottom: 4 }}>
@@ -467,6 +479,8 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
   // A phone (touch device): pictures, not live previews, in the preview pane.
   const [phonePreview] = useState(() => typeof window !== 'undefined' && isProbablyMobileDevice())
   useUILayer('avatar-gallery', true)
+  // Only clips that can play here are listed (offeredClips): no Mixamo .fbx where those files are not.
+  const mixamoHere = useMixamoHere()
   const mobileLayout = useAvatarGalleryMobileLayout()
   const [diskAvatars, setDiskAvatars] = useState<AvatarEntry[]>([])
   const [diskScanCompleted, setDiskScanCompleted] = useState(false)
@@ -693,7 +707,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
 
   if (typeof document === 'undefined') return null
 
-  const filteredAnims = ANIMATION_LIBRARY.filter(a => a.category === animCategory)
+  const filteredAnims = offeredClips(ANIMATION_LIBRARY, animCategory, mixamoHere)
   const reviewing = reviewClips.find(clip => clip.id === animationId) ?? null
   const ratedCount = reviewClips.filter(clip => clip.rating !== null).length
   const previewSizeBytes = allAvatars.find(avatar => avatar.file === previewAvatar?.file)?.sizeBytes ?? previewAvatar?.sizeBytes
@@ -722,7 +736,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
         style={{
-          width: mobileLayout ? 'calc(100vw - 12px)' : 1040,
+          width: mobileLayout ? 'calc(100vw - 12px)' : 1320,
           maxWidth: mobileLayout ? 'calc(100vw - 12px)' : '95vw',
           height: mobileLayout ? 'calc(100vh - 12px)' : undefined,
           maxHeight: mobileLayout ? 'calc(100vh - 12px)' : '92vh',
@@ -910,8 +924,10 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
 
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, overflow: 'hidden' }}>
             {previewAvatar ? (
-              <div style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
-                <div style={{ flex: mobileLayout ? '0 0 38vh' : '0 0 min(58vh, 540px)', position: 'relative', background: '#24262b' }}>
+              // Three columns on a desktop (the owner's install film, 4 Dec 13:19: thumbnails / the avatar / the details):
+              // the avatar fills the middle, the details stand on the right with Select at their top, never scrolled away.
+              <div style={{ display: 'flex', flexDirection: mobileLayout ? 'column' : 'row', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+                <div style={{ flex: mobileLayout ? '0 0 38vh' : '1 1 auto', minWidth: 0, position: 'relative', background: '#24262b' }}>
                   {/* A phone shows the avatar's picture, not a live 3D preview (Perf, 28 Nov: changing the avatar lagged on
                       phones: every tap loaded a whole body into a second WebGL context). The body loads once, when chosen. */}
                   {phonePreview ? (
@@ -1017,10 +1033,37 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                   </div>
                 </div>
 
-                <div style={{ padding: mobileLayout ? 8 : 18, borderTop: '1px solid rgba(255,255,255,0.08)', overflowY: 'auto' }}>
+                <div style={{ flex: mobileLayout ? '1 1 auto' : '0 0 340px', width: mobileLayout ? undefined : 340, minHeight: 0, display: 'flex', flexDirection: 'column', borderLeft: mobileLayout ? undefined : '1px solid rgba(255,255,255,0.08)', borderTop: mobileLayout ? '1px solid rgba(255,255,255,0.08)' : undefined }}>
+                  {/* The name and the big Select, always in view at the top of the details. */}
+                  <div style={{ flex: '0 0 auto', padding: mobileLayout ? 8 : 18, paddingBottom: mobileLayout ? 8 : 14, borderBottom: '1px solid rgba(255,255,255,0.08)', background: 'rgba(7,10,18,0.98)' }}>
+                    <p style={{ margin: 0, fontSize: mobileLayout ? 13 : 18, color: '#fff', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{previewAvatar.name}</p>
+                    <button
+                      data-avatar-select
+                      onClick={() => { void handleSelect(previewAvatar) }}
+                      disabled={saving || currentFile === previewAvatar.file}
+                      style={{
+                        width: '100%',
+                        marginTop: mobileLayout ? 6 : 10,
+                        padding: mobileLayout ? '10px 0' : '14px 0',
+                        borderRadius: 10,
+                        border: currentFile === previewAvatar.file ? '1px solid rgba(34,197,94,0.45)' : '1px solid rgba(94,234,212,0.6)',
+                        background: currentFile === previewAvatar.file
+                          ? 'rgba(34,197,94,0.16)'
+                          : 'linear-gradient(135deg, #14b8a6, #0e7490)',
+                        boxShadow: currentFile === previewAvatar.file ? 'none' : '0 0 24px rgba(45,212,191,0.35)',
+                        color: currentFile === previewAvatar.file ? '#4ade80' : '#fff',
+                        fontSize: mobileLayout ? 13 : 17,
+                        fontWeight: 800,
+                        letterSpacing: '0.04em',
+                        cursor: currentFile === previewAvatar.file ? 'default' : 'pointer',
+                      }}
+                    >
+                      {currentFile === previewAvatar.file ? '✓ This is your avatar' : saving ? 'Saving…' : `Choose ${previewAvatar.name}`}
+                    </button>
+                  </div>
+                <div style={{ flex: '1 1 auto', minHeight: 0, padding: mobileLayout ? 8 : 18, overflowY: 'auto' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: mobileLayout ? 8 : 18 }}>
                     <div>
-                      <p style={{ margin: 0, fontSize: mobileLayout ? 13 : 18, color: '#fff', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{previewAvatar.name}</p>
                       <p style={{ display: mobileLayout ? 'none' : undefined, margin: '4px 0 12px', fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
                         /avatars/gallery/{previewAvatar.file}
                       </p>
@@ -1043,25 +1086,6 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                         </tbody>
                       </table>
 
-                      <button
-                        onClick={() => { void handleSelect(previewAvatar) }}
-                        disabled={saving || currentFile === previewAvatar.file}
-                        style={{
-                          width: '100%',
-                          padding: mobileLayout ? '8px 0' : '10px 0',
-                          borderRadius: 6,
-                          border: 'none',
-                          background: currentFile === previewAvatar.file
-                            ? 'rgba(34,197,94,0.2)'
-                            : 'linear-gradient(135deg, #0f766e, #164e63)',
-                          color: currentFile === previewAvatar.file ? '#22C55E' : '#fff',
-                          fontSize: mobileLayout ? 11 : 13,
-                          fontWeight: 600,
-                          cursor: currentFile === previewAvatar.file ? 'default' : 'pointer',
-                        }}
-                      >
-                        {currentFile === previewAvatar.file ? '✓ Current Avatar' : saving ? 'Saving...' : 'Select Avatar'}
-                      </button>
                     </div>
 
                   </div>
@@ -1209,6 +1233,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                   </div>
                     </>
                   )}
+                </div>
                 </div>
               </div>
             ) : (

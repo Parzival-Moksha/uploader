@@ -30,7 +30,11 @@ import {
   type IntroChoice,
   type IntroPhase,
   type IntroVariantId,
+  BOOT_MS,
+  introEtaSeconds,
+  introWorldOnScreenAt,
 } from './intro-overlay'
+import { isProbablyMobileDevice } from '../../../lib/mobile-controls'
 
 const L = introLayout()
 
@@ -236,6 +240,11 @@ const INTRO_CSS = `
   transition: opacity ${INTRO_FADE_OUT_MS}ms ease-in;
 }
 .oasis-intro[data-phase="leaving"] { opacity: 0; }
+.oasis-intro-eta {
+  position: absolute; left: 0; right: 0; bottom: 9vh; text-align: center;
+  font: 600 15px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em;
+  color: rgba(226, 232, 240, 0.78); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+}
 @keyframes oasisIntroIn { from { opacity: 0; } to { opacity: 1; } }
 .oasis-intro-glyph { animation: oasisIntroGlyph 520ms cubic-bezier(0.2, 0.9, 0.25, 1.15) both; }
 @keyframes oasisIntroGlyph { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
@@ -266,6 +275,9 @@ function canvasOnScreen(): boolean {
 export function IntroOverlay() {
   const [run, setRun] = useState<Run | null>(null)
   const nextKeyRef = useRef(1)
+  const rootRef = useRef<HTMLDivElement>(null)
+  // "About N s" on the deployed Oasis (introEtaSeconds; Anorak, 4 Dec): what has arrived, from the browser's own timing.
+  const [eta, setEta] = useState<number | null>(null)
 
   // The first run, on page load, with the saved choice.
   useEffect(() => {
@@ -301,10 +313,40 @@ export function IntroOverlay() {
     let sceneAt: number | null = canvasOnScreen() ? mountedAt : null
     // On the deployed Oasis the intro ends when the world is walkable (introPhase; Perf, 4 Dec).
     let playableAt: number | null = null
-    const onPlayable = () => { if (playableAt === null) playableAt = performance.now() }
-    if (HOSTED) window.addEventListener('oasis:world-playable', onPlayable)
+    // The fade starts in the event itself, on the element (Perf, 4 Dec: on a phone the intro stayed 4.9 s past the
+    // walkable world, because right after it the main thread is busy with bodies, models and shaders, and the 100 ms
+    // clock and React's update came seconds late). The CSS transition then runs on the compositor; the clock catches up.
+    // It fades once the world is walkable, the sky's first picture is on and the camera has settled, or 1.5 s after
+    // walkable at the latest (introWorldOnScreenAt; Perf, 4 Dec: a stranger's first second should be the world).
+    let walkableAt: number | null = null, skyAt: number | null = null, settledAt: number | null = null
+    const check = () => {
+      if (playableAt !== null) return
+      const at = introWorldOnScreenAt({ nowMs: performance.now(), walkableAt, skyAt, settledAt })
+      if (at === null) return
+      playableAt = at
+      const el = rootRef.current
+      if (el && el.dataset.phase === 'showing') el.dataset.phase = 'leaving'
+    }
+    const onPlayable = () => { if (walkableAt === null) walkableAt = performance.now(); check() }
+    const onSky = () => { if (skyAt === null) skyAt = performance.now(); check() }
+    const onSettled = () => { if (settledAt === null) settledAt = performance.now(); check() }
+    if (HOSTED) {
+      window.addEventListener('oasis:world-playable', onPlayable)
+      window.addEventListener('oasis:sky-preview', onSky)
+      window.addEventListener('oasis:camera-settled', onSettled)
+    }
+    let ticks = 0
+    const bootMs = isProbablyMobileDevice() ? BOOT_MS.phone : BOOT_MS.laptop
     const timer = window.setInterval(() => {
       const now = performance.now()
+      if (HOSTED) check()
+      if (HOSTED && playableAt === null && ticks++ % 5 === 0) {
+        let received = 0
+        for (const entry of performance.getEntriesByType('navigation').concat(performance.getEntriesByType('resource'))) {
+          received += (entry as PerformanceResourceTiming).transferSize || 0
+        }
+        setEta(previous => introEtaSeconds({ elapsedMs: now, receivedBytes: received, bootMs, previous }))
+      }
       if (sceneAt === null && canvasOnScreen()) sceneAt = now
       const phase = introPhase(now, mountedAt, sceneAt, HOSTED ? playableAt : undefined)
       if (phase === 'gone') {
@@ -317,14 +359,17 @@ export function IntroOverlay() {
     return () => {
       window.clearInterval(timer)
       window.removeEventListener('oasis:world-playable', onPlayable)
+      window.removeEventListener('oasis:sky-preview', onSky)
+      window.removeEventListener('oasis:camera-settled', onSettled)
     }
   }, [runKey])
 
   if (!run) return null
   return (
-    <div className="oasis-intro" data-phase={run.phase} data-variant={run.variant} key={run.key} aria-hidden>
+    <div ref={rootRef} className="oasis-intro" data-phase={run.phase} data-variant={run.variant} key={run.key} aria-hidden>
       <style dangerouslySetInnerHTML={{ __html: INTRO_CSS }} />
       <IntroArt variant={run.variant} />
+      {HOSTED && eta !== null && <div className="oasis-intro-eta">Opening the world · about {eta} s</div>}
     </div>
   )
 }

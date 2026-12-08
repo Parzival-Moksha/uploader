@@ -67,20 +67,23 @@ export function VillageHpBar({ agentId }: { agentId: string }) {
       {vitals.hits.filter(hit => now - hit.at < 1200).map((hit, index) => (
         <span
           key={hit.id}
-          className="pointer-events-none absolute left-1/2 top-0 whitespace-nowrap text-[15px] font-black"
+          className="pointer-events-none absolute left-1/2 top-0 whitespace-nowrap text-[24px] font-black"
           style={{
             color: hit.lethal ? '#fde047' : '#fca5a5',
-            textShadow: '0 1px 0 #000, 0 0 6px #000, 0 0 12px rgba(239,68,68,0.8)',
+            // Bigger and outlined: at 15 px the numbers were hard to see (the owner, 5 Dec).
+            textShadow: '0 2px 0 #000, 1px 0 0 #000, -1px 0 0 #000, 0 -1px 0 #000, 0 0 8px #000, 0 0 16px rgba(239,68,68,0.9)',
             animation: 'villageDamageFloat 1.1s ease-out forwards',
-            marginLeft: (index % 3 - 1) * 14,
+            marginLeft: (index % 3 - 1) * 20,
           }}
         >
           {hit.lethal ? 'K.O.!' : `-${hit.amount}`}
         </span>
       ))}
       {down ? (
-        <div className="rounded-sm bg-black/70 px-1.5 py-0.5 text-[10px] uppercase tracking-[0.14em] text-rose-200" style={{ textShadow: '0 1px 0 #000' }}>
-          K.O. · up in {upIn}s
+        // Two lines, not one long one (the owner, 5 Dec: 'KO could be the first line, and up in 3 seconds the second').
+        <div className="flex flex-col items-center rounded-sm bg-black/70 px-2 py-1 leading-tight" style={{ textShadow: '0 1px 0 #000' }}>
+          <span className="text-[14px] font-black tracking-[0.12em] text-rose-200">K.O.</span>
+          <span className="text-[9px] uppercase tracking-[0.12em] text-rose-100/80">up in {upIn}s</span>
         </div>
       ) : (
         <div className="h-[7px] w-[84px] overflow-hidden rounded-sm border border-black/80 bg-black/70 shadow-[0_0_6px_rgba(0,0,0,0.6)]">

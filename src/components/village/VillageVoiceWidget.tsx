@@ -22,7 +22,7 @@ import {
   takeDraftForSend,
 } from '../../lib/voice/village-dictation'
 import { clearComposerPictures, getComposerPictures } from './ComposerPictures'
-import { discardUnsent, formatClip, listenRecording, listeningTo, resendRecording, stopRecording, subscribeVoiceMessages, voiceMessageList, voiceMessagesVersion } from './VoiceMessage'
+import { continueRecording, discardUnsent, formatClip, listenRecording, listeningTo, resendRecording, stopRecording, subscribeVoiceMessages, voiceMessageList, voiceMessagesVersion } from './VoiceMessage'
 import { showNotice } from '../forge/GlobalNotice'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
 import { withStudioTurns } from '../../lib/studio/studio-notes'
@@ -113,9 +113,9 @@ export function VillageVoiceWidget() {
             <div className="flex items-center gap-1.5">
               <span className={`h-2 w-2 shrink-0 rounded-full ${recording ? 'animate-pulse bg-rose-400' : unsent ? 'bg-amber-300' : 'bg-sky-300'}`} />
               <span data-part="title" className="kit-label !mb-0 min-w-0 flex-1">
-                {recording ? 'recording' : unsent ? (m.interrupted ? `interrupted ${new Date(m.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'not sent') : 'sending'}
+                {recording ? (m.takes > 1 ? 'recording on' : 'recording') : unsent ? (m.interrupted ? `interrupted ${new Date(m.firstStartedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'not sent') : 'sending'}
               </span>
-              <span data-part="timer" className="text-[22px] font-bold leading-none tabular-nums" style={{ color: '#fb7185' }}>{formatClip(recording ? now - m.startedAt : m.durationMs)}</span>
+              <span data-part="timer" className="text-[22px] font-bold leading-none tabular-nums" style={{ color: '#fb7185' }}>{formatClip(recording ? m.beforeMs + now - m.startedAt : m.durationMs)}</span>
             </div>
             <div data-part="name" className="mt-1 break-words text-center text-[15px] font-bold leading-tight">{name}</div>
             <div className="mt-2 flex flex-wrap justify-center gap-3">
@@ -129,6 +129,7 @@ export function VillageVoiceWidget() {
                 <>
                   <KitButton variant="primary" data-part="send" onClick={() => resendRecording(m.agentId)}>Send</KitButton>
                   <KitButton data-part="listen" onClick={() => listenRecording(m.agentId)} title="Listen to it before sending">{listeningTo() === m.agentId ? 'Stop' : 'Listen'}</KitButton>
+                  <KitButton data-part="continue" onClick={() => continueRecording(m.agentId)} title="Record on: both parts go together, in order, as one message">Continue</KitButton>
                   <KitButton data-part="discard" onClick={() => discardUnsent(m.agentId)} title="Throw this voice message away">Discard</KitButton>
                 </>
               )}

@@ -11,6 +11,7 @@ import type { VRM } from '@pixiv/three-vrm'
 export const AUTHORED_CLIPS = [
   { id: 'authored-sit-type', label: 'Sit and type (code)' },
   { id: 'authored-stand-type', label: 'Stand and type (code)' },
+  { id: 'authored-pray', label: 'Praying' },
 ] as const
 
 export function isAuthoredClip(id: string): boolean {
@@ -122,6 +123,52 @@ function standTypePose(t: number): Record<string, THREE.Quaternion> {
 }
 
 /**
+ * Kneeling in prayer (the owner, 4 Dec, installing 0.7.4: "Praying doesn't work? ... Praying should fucking work":
+ * the picker's Praying was a Mixamo file the package leaves out). Ours, so it ships: knees on the ground, shins back
+ * along it, back straight, hands pressed together in front of the chest, head bowed. A slow breath, and once in each
+ * 6-second loop a deeper bow of head and chest, back up as the loop closes.
+ */
+function prayPose(t: number): Record<string, THREE.Quaternion> {
+  const loop = 6
+  const bow = bump(t, 2.5) * 0.9 + bump(t, 3.5) * 0.9 // a deeper bow from 2.5 s to 4.5 s
+  const breathe = Math.sin(t * 2 * Math.PI * (2 / loop)) * 0.015
+  const X = new THREE.Vector3(1, 0, 0)
+  const dir = (bone: string, to: V) => new THREE.Quaternion().setFromUnitVectors(v(REST[bone]), v(to))
+  // A hand pointing up with its palm toward the other hand: the shortest turn up, then half a turn about its own
+  // length (the shortest turn alone leaves both palms facing outward).
+  const handUp = (bone: string, to: V) => {
+    const d = v(to)
+    return new THREE.Quaternion().setFromAxisAngle(d, Math.PI).multiply(new THREE.Quaternion().setFromUnitVectors(v(REST[bone]), d))
+  }
+  const upright = new THREE.Quaternion().setFromAxisAngle(X, 0.03 + breathe)
+  const chestBow = new THREE.Quaternion().setFromAxisAngle(X, 0.03 + breathe + 0.28 * bow)
+  // Feet: toes pointing back along the ground behind the knees (rest: toes forward, +Z).
+  const footBack = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), v([0, -0.35, -1]))
+  return {
+    hips: new THREE.Quaternion(),
+    spine: upright.clone(),
+    chest: upright.clone(),
+    upperChest: chestBow.clone(),
+    neck: chestBow.clone().multiply(new THREE.Quaternion().setFromAxisAngle(X, 0.08)),
+    head: new THREE.Quaternion().setFromAxisAngle(X, 0.42 + 0.3 * bow),
+    // Elbows down by the ribs, forearms in and a little up: the hands meet in front of the chest, not the face.
+    leftUpperArm: dir('leftUpperArm', [0.2, -0.95, 0.24]),
+    rightUpperArm: dir('rightUpperArm', [-0.2, -0.95, 0.24]),
+    leftLowerArm: dir('leftLowerArm', [-0.62, 0.36, 0.7]),
+    rightLowerArm: dir('rightLowerArm', [0.62, 0.36, 0.7]),
+    leftHand: handUp('leftHand', [-0.14, 0.88, 0.45]),
+    rightHand: handUp('rightHand', [0.14, 0.88, 0.45]),
+    // Thighs down to the knees, a little forward; shins back along the ground.
+    leftUpperLeg: dir('leftUpperLeg', [0.07, -1, 0.14]),
+    rightUpperLeg: dir('rightUpperLeg', [-0.07, -1, 0.14]),
+    leftLowerLeg: dir('leftLowerLeg', [0.02, -0.08, -1]),
+    rightLowerLeg: dir('rightLowerLeg', [-0.02, -0.08, -1]),
+    leftFoot: footBack.clone(),
+    rightFoot: footBack.clone(),
+  }
+}
+
+/**
  * Fingers resting on keys (the owner, 24 Nov: "your fingers look crooked": the clips left them in whatever rest pose
  * the body has): every finger curled down from the knuckle, index and middle tapping with the keys. Local rotations:
  * in the normalized rig a finger points along its hand (+X on the left, -X on the right), so curling it down towards
@@ -146,9 +193,11 @@ function typingFingers(t: number, period: number, taps: number): Record<string, 
   return out
 }
 
-const AUTHORED: Record<string, { pose: (t: number) => Record<string, THREE.Quaternion>; fingers?: (t: number) => Record<string, THREE.Quaternion>; duration: number; keys: number; seated: boolean }> = {
-  'authored-sit-type': { pose: sitTypePose, fingers: t => typingFingers(t, 2, 8), duration: 2, keys: 25, seated: true },
+// seated: the hips' height as a share of their rest height (a chair; knees on the ground), or false (standing).
+const AUTHORED: Record<string, { pose: (t: number) => Record<string, THREE.Quaternion>; fingers?: (t: number) => Record<string, THREE.Quaternion>; duration: number; keys: number; seated: number | false }> = {
+  'authored-sit-type': { pose: sitTypePose, fingers: t => typingFingers(t, 2, 8), duration: 2, keys: 25, seated: 0.56 },
   'authored-stand-type': { pose: standTypePose, fingers: t => typingFingers(t, 4, 14), duration: 4, keys: 61, seated: false },
+  'authored-pray': { pose: prayPose, duration: 6, keys: 61, seated: 0.54 },
 }
 
 /** Build the clip for one avatar (bone names differ between VRM files). */
@@ -190,13 +239,15 @@ export function buildAuthoredClip(id: string, vrm: VRM): THREE.AnimationClip | n
       tracks.push(new THREE.QuaternionKeyframeTrack(`${node.name}.quaternion`, times, values))
     }
   }
-  // Seated: hips down to chair height and a little back. Standing: the hips stay where the rest pose has them.
+  // Seated: hips down (to chair height, or to the knees when kneeling) and a little back. Standing: where the rest
+  // pose has them.
   const hips = vrm.humanoid.getNormalizedBoneNode('hips' as Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0])
   const rest = (vrm.humanoid as unknown as { normalizedRestPose?: { hips?: { position?: number[] } } }).normalizedRestPose?.hips?.position
-  if (spec.seated && hips && rest) {
+  if (spec.seated !== false && hips && rest) {
     const sign = vrm0 ? -1 : 1
     const values: number[] = []
-    for (let i = 0; i < keys; i++) values.push(rest[0], rest[1] * 0.56, rest[2] - sign * rest[1] * 0.12)
+    const back = spec.seated === 0.56 ? 0.12 : 0.02 // a chair is behind; a kneeling body stays over its knees
+    for (let i = 0; i < keys; i++) values.push(rest[0], rest[1] * spec.seated, rest[2] - sign * rest[1] * back)
     tracks.push(new THREE.VectorKeyframeTrack(`${hips.name}.position`, times, values))
   }
   return new THREE.AnimationClip(id, duration, tracks)

@@ -38,6 +38,7 @@ import { PlacementVFXRenderer } from './PlacementVFX'
 import { useMovement } from '../../hooks/useMovement'
 import { staticMatrixKeeper, wakeStaticMatrix } from '../../lib/static-matrix'
 import { useFrameWhen } from '../../lib/use-frame-when'
+import { useWorldWalkable } from '../../lib/ui-kit/image-pool'
 import { hideUndrawnSubtrees, skipMatrixPass } from '../../lib/forge/undrawn-subtrees'
 import { precompileObject } from '../../lib/forge/scene-warmup'
 import { AVATAR_FLAG, WORLD_SUN_FLAG } from './SunShadows'
@@ -1653,7 +1654,19 @@ const posedVrmScenes = new WeakSet<THREE.Object3D>()
 /** Longest a body waits for its shaders before it shows anyway. */
 const SHADER_GATE_MAX_MS = 8000
 
-export function VRMCatalogRenderer({ path, scale, objectId, displayName, activityAnimationId, activityOnce = false, activityFade, still = false, moving = false, lipSyncId }: { path: string; scale: number; objectId?: string; displayName?: string; activityAnimationId?: string | null; /** Play the activity clip once and hold its last frame (a death, a flinch). */ activityOnce?: boolean; /** Seconds to blend into the activity clip (a spell's quick steps); default 0.3, 0.6 between two standing clips. */ activityFade?: number; /** Hold the pose it has (the Academy's stone trainees): no mixer, blink or spring bones. */ still?: boolean; /** Its owner is moving it (a village agent following the player): play the walk clip. */ moving?: boolean; /** Lip-sync registry key for a body that is not a world object (village agents). */ lipSyncId?: string }) {
+/** Is this object hidden by itself or a parent (visible = false somewhere above it)? */
+function hiddenByAncestor(object: THREE.Object3D | null): boolean {
+  for (let o = object; o; o = o.parent) if (!o.visible) return true
+  return false
+}
+
+/** A VRM body starts downloading once the world is walkable (Perf, 6 Dec): bodies are megabytes each and the first
+ *  walkable frame needs none of them, so they don't share the first seconds with the ground (image-pool worldWalkable). */
+export function VRMCatalogRenderer(props: Parameters<typeof VRMCatalogRendererLoaded>[0]) {
+  return useWorldWalkable() ? <VRMCatalogRendererLoaded {...props} /> : null
+}
+
+function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activityAnimationId, activityOnce = false, activityFade, still = false, moving = false, lipSyncId }: { path: string; scale: number; objectId?: string; displayName?: string; activityAnimationId?: string | null; /** Play the activity clip once and hold its last frame (a death, a flinch). */ activityOnce?: boolean; /** Seconds to blend into the activity clip (a spell's quick steps); default 0.3, 0.6 between two standing clips. */ activityFade?: number; /** Hold the pose it has (the Academy's stone trainees): no mixer, blink or spring bones. */ still?: boolean; /** Its owner is moving it (a village agent following the player): play the walk clip. */ moving?: boolean; /** Lip-sync registry key for a body that is not a world object (village agents). */ lipSyncId?: string }) {
   const groupRef = useRef<THREE.Group>(null)
   const vrmRef = useRef<VRM | null>(null)
   // Feet on the ground (feet-on-ground.ts): how high its foot bones sit above its soles, and the shift it has now.
@@ -2106,7 +2119,9 @@ export function VRMCatalogRenderer({ path, scale, objectId, displayName, activit
       budget.center.set(world[12], world[13] + 0.85 * scale, world[14])
       const view = vrmViewOf(budget.center, 1.2 * Math.max(scale, 0.1))
       const speaking = lipKey ? !!getLipSync(lipKey)?.isActive : false
-      const mode = vrmUpdateMode({ inView: view.inView, distance: view.distance, speaking, onceClip: activityOnce && !!activityAnimationId })
+      // A body hidden by a group above it (VR hides village bodies further than 25 m: OasisVR, vr-perf.ts) runs like one
+      // out of view: its mixer ~10x a second, no spring bones (Perf, 5 Dec, for VR's first seconds in a full village).
+      const mode = hiddenByAncestor(groupRef.current) ? 'background' : vrmUpdateMode({ inView: view.inView, distance: view.distance, speaking, onceClip: activityOnce && !!activityAnimationId })
       noteVrmMode(mode, state.clock.elapsedTime)
       if (mode === 'background') {
         if (!budget.background) {
@@ -3188,7 +3203,7 @@ function ConjurePreviewEffect() {
   const startRef = useRef(0)
   // Resolve 'random' ONCE per preview start — same issue as CraftingInProgressVFX.
   // Inline Math.random() re-rolls on every RAF-driven re-render → cycling glitch.
-  const resolvedPreviewRef = useRef<Exclude<ConjureVfxType, 'random'>>('textswirl')
+  const resolvedPreviewRef = useRef<Exclude<ConjureVfxType, 'random'>>('realitystorm')
 
   useEffect(() => {
     if (!conjurePreview) { setProgress(0); return }
@@ -3241,7 +3256,7 @@ function CraftingInProgressVFX() {
   // ░▒▓ RANDOM — resolved ONCE per craft start, stored in ref.
   // Without this, re-renders (60fps from progress tick) would re-pick a new random
   // type every frame, causing the infamous 50ms VFX cycling glitch.
-  const resolvedVfxRef = useRef<Exclude<ConjureVfxType, 'random'>>('textswirl')
+  const resolvedVfxRef = useRef<Exclude<ConjureVfxType, 'random'>>('realitystorm')
 
   useEffect(() => {
     if (!craftingInProgress) { setProgress(0); return }

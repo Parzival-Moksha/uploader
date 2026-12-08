@@ -89,6 +89,10 @@ export interface EngineRuntimeState {
   /** The one line to tell the person when it is missing. */
   install?: string
   login?: string
+  /** Claude: the sentence around `install` (the line to paste, shown with a Copy button), and, when a summon would be
+   *  refused for want of a sign-in, that sentence (engine signin.js; the owner's first install, 4 Dec). */
+  installText?: string
+  signIn?: string | null
   /** Codex: the hint while its adapter is missing (the first summon downloads it). */
   setup?: string
   home?: string
@@ -131,6 +135,11 @@ export interface EngineAgentBuildItem {
   helpers?: string[]
 }
 
+/** A build agent's build: what it builds, when it started and ended, on which model. */
+export interface EngineBuildingInfo { title?: string | null; startedAt?: number | null; endedAt?: number | null; model?: string | null; state?: 'building' | 'built' | 'failed' | null; line?: string | null; by?: string | null }
+/** A dismissed build, kept on its show agent. */
+export interface EnginePastBuild { name: string; sessionId: string; endedAt?: number | null; state?: string | null }
+
 export interface EngineAgentSnapshot {
   id: string
   kind: EngineAgentKind
@@ -138,6 +147,11 @@ export interface EngineAgentSnapshot {
   build?: EngineAgentBuild | null
   /** All its builds (small figures behind it; the Build tab picks one). */
   builds?: EngineAgentBuildItem[] | null
+  /** A build agent (one agent per video, Citizens 5 Dec): the show agent it builds for, and its build. */
+  buildFor?: string | null
+  building?: EngineBuildingInfo | null
+  /** A show agent's builds that were dismissed, newest last (last 20): their threads open read-only (openBuild). */
+  pastBuilds?: EnginePastBuild[] | null
   /** A hidden observer of a foreman's build session: the foreman's id. Never on the ring, never in a menu. */
   buildOf?: string | null
   /** Locked by the owner (Citizens' a82d764e): only his page changes its mode, Chrome or allowed tools, or unlocks it. */
@@ -146,6 +160,8 @@ export interface EngineAgentSnapshot {
   allowedOnly?: boolean
   /** Its video waiting for the owner (Anorak, 2 Dec 08:44: 'a video to watch'; lib/village/watch-video.ts). */
   watch?: import('./village/watch-video').WatchRecord | null
+  /** It comes to the owner by its role (a video agent; Citizens 9318a381; absent = false on that engine): its 'come to me when done' is on while it is with him. */
+  comes?: boolean
   /** Missing on engines older than runtimes: Claude Code. */
   runtime?: EngineRuntime
   /** A Hermes on another machine (ssh). */
@@ -374,6 +390,9 @@ export type EngineModelEvent = EngineEventEnvelope<'model'> & { model?: string; 
 /** Thinking effort switched for an owned agent (setEffort): live, or `applied: 'on next start'` when its process is down. */
 /** Its video to watch changed (made, following, later, watched): the record, or null. */
 export type EngineWatchEvent = EngineEventEnvelope<'watch'> & { watch: unknown }
+/** One agent per video (Citizens a5ae46dc): a build agent's build changed; a show agent's past builds changed. */
+export type EngineBuildBodyEvent = EngineEventEnvelope<'build.body'> & { building: unknown }
+export type EngineBuildPastEvent = EngineEventEnvelope<'build.past'> & { pastBuilds: unknown }
 /** A foreman's build changed (started, a step, ended, its session moved): the whole build, or null. */
 export type EngineBuildEvent = EngineEventEnvelope<'build'> & { build: EngineAgentBuild | null }
 export type EngineEffortEvent = EngineEventEnvelope<'effort'> & { effort: string | null; resolvedEffort?: string | null; applied?: string }
@@ -412,6 +431,8 @@ export type KnownEngineEvent =
   | EngineEffortEvent
   | EngineBuildEvent
   | EngineWatchEvent
+  | EngineBuildBodyEvent
+  | EngineBuildPastEvent
   | EngineHookEvent
   | EngineRemovedEvent
 
@@ -605,6 +626,8 @@ export type EngineServerMessage =
   | { type: 'show'; agentId: string }
   | { type: 'agents'; agents: EngineAgentSnapshot[] }
   | { type: 'event'; event: EngineEvent }
+  /** A new line of his log (engine owner-log.js; the Agents menu's 'For you'). */
+  | { type: 'ownerlog'; entry: unknown }
   /** The Claude accounts changed: usage learnt, one ran out or came back, the village default moved. */
   | ({ type: 'accounts' } & EngineAccountsView)
   /** The internet line went down or came back (engine network.js). */
@@ -694,11 +717,22 @@ export interface EngineCommandMap {
   setPermissionMode: { args: { agentId: string; mode: string; restart?: boolean }; result: { ok: boolean; error?: string; needsRestart?: boolean; data?: { permissionMode: string; applied: string; restarted: boolean } } }
   /** effort: a level, or null / 'default' for the CLI default. Live, no restart and no turn. */
   /** A video to watch: 'later' (home for three hours) and 'watched' (it walks home); the owner's page only. */
+  /** One agent per video: a build agent leaves (its session goes to its show agent's pastBuilds); a past build reopens read-only. */
+  dismissBuild: { args: { agentId: string }; result: { ok: boolean; error?: string } }
+  /** His log, newest first (Citizens' owner-log.js, 51171984): entries {id, at, kind, agentId, agentName, text, ref}. */
+  ownerLog: { args: { limit?: number; since?: number }; result: unknown[] }
+  openBuild: { args: { agentId: string; sessionId: string }; result: { ok?: boolean; agentId?: string; id?: string; observerId?: string; error?: string } }
   /** The owner's page only: unlock (locked false), and allowed-only off (on false). */
   setLocked: { args: { agentId: string; locked: boolean }; result: { ok: boolean; error?: string } }
   setAllowedOnly: { args: { agentId: string; on: boolean }; result: { ok: boolean; error?: string } }
   watchLater: { args: { agentId: string; videoId: string; minutes?: number }; result: { ok: boolean; error?: string } }
   watchSeen: { args: { agentId: string; videoId: string }; result: { ok: boolean; error?: string } }
+  /** Send home (Citizens' 4cb93649): the record goes 'dismissed'; its file is never offered again. */
+  watchDismiss: { args: { agentId: string; videoId: string }; result: { ok: boolean; error?: string } }
+  /** He let a follower go (switch off, panel closed; Citizens 6 Dec): it goes home, its video closed, never back for it. */
+  watchRelease: { args: { agentId?: string; videoId?: string }; result: { released?: string[]; ok?: boolean; error?: string } }
+  /** Whether it comes to him by its role (null: back to the engine's default). */
+  setComes: { args: { agentId: string; on: boolean | null }; result: { ok?: boolean; error?: string } }
   setEffort: { args: { agentId: string; effort: string | null }; result: { ok: boolean; data?: { effort: string | null; resolvedEffort?: string | null }; error?: string } }
   /** Eyes on or off for an owned agent; kept in the roster. */
   setEyes: { args: { agentId: string; on: boolean }; result: { ok: boolean; data?: { eyes: boolean } } }
@@ -742,6 +776,8 @@ export interface EngineCommandMap {
   scheduleSettings: { args: { quiet?: EngineScheduleSettings['quiet']; dailyCap?: number }; result: { ok: boolean; data: { settings: EngineScheduleSettings; defaultPrompt: string } } }
   /** Strict permissions (engine index.js): off by default; on, widenings take the owner's YES. */
   strictPermissions: { args: { on?: boolean }; result: { ok: boolean; data: { on: boolean; pending?: boolean; via?: string } } }
+  /** "Claude may reach my Brave (the wallets' browser)" (engine brave-link.js): read by anyone, flipped only from his page. */
+  braveLink: { args: { on?: boolean; again?: boolean }; result: { ok: boolean; data: { on: boolean; restored?: boolean } } }
   /** The answer to an eyes.request: the picture, or no data when this page has no view of that agent. */
   eyesFrame: { args: { requestId: string; data?: string; mediaType?: string }; result: { ok: boolean } }
   respond: { args: RespondArgs; result: { ok: boolean } }

@@ -11,20 +11,43 @@ import { useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
 import { useOasisStore } from '../../store/oasisStore'
+import { skyPreviewPath } from '../../lib/sky-backgrounds'
 
 /** A dusk blue, so the ground and the avatars read against it while the real sky loads. */
 const STAND_IN_SKY = '#33405c'
 
 /** The background colour while the world's sky is loading (or not known yet). */
-export function SkyStandIn() {
+export function SkyStandIn({ backgroundId }: { backgroundId?: string | null }) {
   const scene = useThree(s => s.scene)
   // Layout effect: when the real sky mounts, this one's cleanup runs before the sky's own layout effect sets its background.
+  // With a generated sky, its tiny preview (~1 KB) is painted as soon as it is in (Perf, 4 Dec: a stranger's first second
+  // showed a dark sky with glowing blobs until the 0.4 MB picture and 0.5 MB light arrived); the intro waits for it on the
+  // deployed Oasis ('oasis:sky-preview').
   useLayoutEffect(() => {
     const before = scene.background
     const color = new THREE.Color(STAND_IN_SKY)
     scene.background = color
-    return () => { if (scene.background === color) scene.background = before }
-  }, [scene])
+    let preview: THREE.Texture | null = null
+    let gone = false
+    const url = skyPreviewPath(backgroundId)
+    if (url) {
+      new THREE.TextureLoader().load(url, texture => {
+        if (gone) { texture.dispose(); return }
+        texture.mapping = THREE.EquirectangularReflectionMapping
+        texture.colorSpace = THREE.SRGBColorSpace
+        preview = texture
+        if (scene.background === color) scene.background = texture
+        window.dispatchEvent(new CustomEvent('oasis:sky-preview', { detail: { backgroundId } }))
+      }, undefined, () => window.dispatchEvent(new CustomEvent('oasis:sky-preview', { detail: { backgroundId, failed: true } })))
+    } else {
+      window.dispatchEvent(new CustomEvent('oasis:sky-preview', { detail: { backgroundId, none: true } }))
+    }
+    return () => {
+      gone = true
+      if (scene.background === color || (preview && scene.background === preview)) scene.background = before
+      preview?.dispose()
+    }
+  }, [scene, backgroundId])
   return null
 }
 

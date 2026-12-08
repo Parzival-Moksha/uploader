@@ -63,6 +63,8 @@ import {
   type VillageStationPlacement,
 } from './village-actions'
 import { summonGuide } from './summon-guide'
+import { PlazaSign3D } from './PlazaSign3D'
+import { STUDIO_IDS } from '../../lib/studio/studio-ids'
 import { GUIDE_INVITE_LINE } from '../../lib/village/guide'
 import { showNotice } from '../forge/GlobalNotice'
 import { START_PACKAGED } from '../../lib/connection-watch'
@@ -94,7 +96,7 @@ import { getAgentAccent, getPanelLookVersion, subscribePanelLook } from '../../l
 import { getVillageCombatVersion, getVillageVitals, subscribeVillageCombat } from '../../lib/village/village-combat'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
-import { SPACE, VISIT, createFollowState, pickVisitSpot, stepApart, stepFollow, stepStage, stepVisit, type FollowState, type FollowTarget, type VisitSpot } from '../../lib/village/village-follow'
+import { SPACE, createFollowState, pickVisitSpot, stepApart, stepFollow, stepStage, stepVisit, type FollowState, type FollowTarget, type VisitSpot } from '../../lib/village/village-follow'
 import { COUNCIL } from '../../lib/village/village-council'
 import { getCouncilGoal, getCouncilVersion, getStageCast, isCouncilMember, isCouncilOn, reportCouncilSettled, subscribeCouncil } from './village-council'
 import { clickVillageAgent, getSentGoal, getSentGoalSeq, subscribeAgentSelection } from '@/lib/village/agent-selection'
@@ -122,7 +124,7 @@ import { freeUalClips } from '../../lib/forge/ual-catalog'
 import { CAST_CLIPS, castLoops } from '../../lib/village/agent-cast'
 import { claimCompanionExit, companionRollAt, getCompanionsVersion, isCompanionRolling, subscribeCompanions } from '../../lib/village/travel-companions'
 import { isVillageComing, subscribeVillageCome, villageComingTrip } from './village-come'
-import { blockedSince, blockedWalk, queueIndex, queueSpot } from '../../lib/village/blocked-walk'
+import { blockedSince, blockedWalk, pickQueueSpot, queueIndex } from '../../lib/village/blocked-walk'
 import { useOwnerPresent } from './owner-presence'
 import { useCastPhase, useVillageCastWatcher } from './village-cast'
 import { TypingHologram } from './TypingHologram'
@@ -539,17 +541,10 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
   behindRef.current = behind
   /** Where it stands (following) or is headed (visiting), for the others' choice of spot. One object, changed in place. */
   const spot = useRef<VisitSpot>({ x: home.x, z: home.z })
-  // Its place in the line beside him (blocked-walk.ts): oldest first, out of the middle of his view; a spot where
-  // someone already stands is skipped for the next one along the line.
-  const pick = useRef((distance: number) => {
-    const index = queueIndex(villageVisitLine(), agentId)
-    const others = otherAvatars(agentId, null)
-    for (let k = 0; k < 8; k += 1) {
-      const spot = queueSpot(target.current, index + k, distance)
-      if (others.every(other => Math.hypot(other.x - spot.x, other.z - spot.z) >= VISIT.clearance)) return spot
-    }
-    return queueSpot(target.current, index, distance)
-  })
+  // Its place in the line beside him (blocked-walk.ts): oldest first, out of the middle of his view. Never a crowded
+  // place (Animator, 6 Dec: one given a place between two others was pushed off it by personal space and walked again,
+  // on and on): clear means a little more than personal space to everyone; else further along, else round him.
+  const pick = useRef((distance: number) => pickQueueSpot(target.current, queueIndex(villageVisitLine(), agentId), distance, otherAvatars(agentId, null), SPACE.clear + 0.1))
   /** Stepping apart from an avatar it stands too close to (personal space, village-follow.ts stepApart). */
   const apart = useRef(false)
   const spaceTick = useRef(0)
@@ -821,6 +816,9 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   // The desk screen floats over the tag: its bottom edge stays above everything the tag can show (its keys,
   // status, name and marker), at the size chosen in Settings and for this body's height.
   const tagReach = useVillageTagReach(agentId)
+  // The HP bar (and a trainee's level) just above the name tag, wherever this body's height puts it: at a fixed 2.95 m
+  // it hung far above the name (the owner, 5 Dec: 'could you put the health bar right above the name?').
+  const extrasAt = useMemo<[number, number, number]>(() => [EXTRAS_AT[0], tagReach + 0.16, EXTRAS_AT[2]], [tagReach])
   const deskWindowAt = useMemo<[number, number, number]>(
     () => [STATION.window[0], deskScreenHeight(tagReach, STATION.window[1], (DESK_WINDOW_WORLD.height / 2) * Math.cos(DESK_WINDOW_TILT)), STATION.window[2]],
     [tagReach],
@@ -962,7 +960,8 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
           <boxGeometry args={STATION.hitSize} />
           <meshBasicMaterial transparent opacity={0} depthWrite={false} visible={false} />
         </mesh>
-        {!focused && windowVisible && (
+        {/* Not in VR (Perf, 5 Dec): a page element placed over the canvas every frame, and the headset never shows it. */}
+        {!focused && windowVisible && !vrActive && (
           <Html
             transform
             position={homed ? homeWindowAt(getTagSettings().size) : deskWindowAt}
@@ -1016,8 +1015,8 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
         {/* Its name, status and marker; and while the owner is near it (not in its panel), its T / E / F keys. Not on a
             stage (the Council): the circle is filmed, and the keys would float over whoever stands next to him. */}
         {!(focused && onScreen) && !leavingNow && <StationTag agentId={agentId} colorKey={followKey} avatarKey={avatarUrl} keys={nearby && !focused && !bare && !filmMode} />}
-        {!(focused && onScreen) && extras && (
-          <Html position={EXTRAS_AT} center distanceFactor={9} zIndexRange={overlayZ} style={{ pointerEvents: 'none' }}>
+        {!(focused && onScreen) && extras && !vrActive && (
+          <Html position={extrasAt} center distanceFactor={9} zIndexRange={overlayZ} style={{ pointerEvents: 'none' }}>
             <StationExtras agentId={agentId} />
           </Html>
         )}
@@ -1113,22 +1112,6 @@ function useVisibleDeskWindows(placements: Map<string, VillageStationPlacement>,
 
 // ─── plaza + empty state ────────────────────────────────────────────────────
 
-function PlazaSign({ position, children }: { position: Vec3; children: ReactNode }) {
-  const mobile = useIsMobileOasis()
-  return (
-    <Html position={position} center distanceFactor={10} zIndexRange={mobile ? OVERLAY_Z_MOBILE : OVERLAY_Z}>
-      <div
-        data-ui-panel="village-sign"
-        className="flex w-[280px] flex-col items-center gap-2 rounded-xl border border-emerald-300/30 bg-slate-950/85 px-4 py-3 text-center text-white shadow-[0_0_40px_rgba(16,185,129,0.18)]"
-        onPointerDown={stopDomEvent}
-        onClick={stopDomEvent}
-      >
-        {children}
-      </div>
-    </Html>
-  )
-}
-
 /**
  * Fixed per world, never where the camera happened to look at load, so desks stay put across reloads: the world's
  * own ring spot from the homes file (the Studio's is off its stage, 1 Dec), else the spawn.
@@ -1146,6 +1129,8 @@ function useVillageOrigin(): VillageOrigin {
 function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin }) {
   const connection = useOasisStore(s => s.agentEngine.connection.status)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
+  // The Studio's world (its shrine stands there): the empty-village sign means nothing there (the owner, 4 Dec).
+  const studioHere = useOasisStore(s => s.spatialWebObjects.some(o => o.id === STUDIO_IDS.shrine))
   const center = plazaCenter({ origin })
   const y = sampleTerrainHeightAt(terrainHeights, center.x, center.z)
   useEffect(() => {
@@ -1163,34 +1148,28 @@ function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin
         <circleGeometry args={[2.1, 72]} />
         <meshBasicMaterial color="#0f172a" transparent opacity={0.22} depthWrite={false} />
       </mesh>
-      {empty && (
-        // 3.4 m up, above the newcomer's line of sight: at 1.7 m this card (a page element, always drawn on top) stood
-        // between the Oasis Dusk landing and the first quest's ring of light 7 m ahead and hid most of it (Hustler's still,
-        // 3 Dec). From the landing camera it now spans about 2 to 15 degrees above the horizon, the ring 10 to 12 below.
-        <PlazaSign position={[0, 3.4, 0]}>
-          {connection === 'open' ? (
-            <>
-              <div className="text-[11px] font-black uppercase tracking-[0.2em] text-emerald-200">The village is empty</div>
-              {/* The same one invitation as the Agents list (GuideInvite.tsx): the guide. */}
-              <button
-                type="button"
-                className="rounded-md border border-emerald-300/40 bg-emerald-400/15 px-3 py-1.5 text-[12px] font-bold text-emerald-100 hover:bg-emerald-400/30"
-                onClick={(event) => { stopDomEvent(event); void summonGuide().catch(error => showNotice(`The guide could not start: ${error instanceof Error ? error.message : String(error)}`, 'error')) }}
-              >
-                Summon a guide
-              </button>
-              <div className="text-[12px] text-white/70">{GUIDE_INVITE_LINE}</div>
-              <div className="text-[11px] text-white/50">Your own sessions: stand in the circle and press <span className="rounded bg-white/20 px-1 font-mono font-bold text-white">E</span>.</div>
-            </>
-          ) : (
-            <>
-              <div className="text-[11px] font-black uppercase tracking-[0.2em] text-amber-200">Agent engine offline</div>
-              {process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim'
-                ? <div className="text-[12px] text-white/70">{START_PACKAGED}</div>
-                : <div className="text-[12px] text-white/70">Start it next to the Oasis: <code className="rounded bg-white/10 px-1">pnpm dev:engine</code></div>}
-            </>
-          )}
-        </PlazaSign>
+      {empty && !studioHere && (
+        // A sign standing in the world, not a page element over it (the owner's install film, 4 Dec 08:11: "an ugly HTML
+        // that draws over all the rest of the scene"; PlazaSign3D.tsx). Not in the Studio, where it means nothing. 3.4 m
+        // up, above the newcomer's line of sight to the first quest's ring of light (Hustler's still, 3 Dec).
+        connection === 'open' ? (
+          <PlazaSign3D
+            position={[0, 3.4, 0]}
+            title="The village is empty"
+            button={{ label: 'Summon a guide', onPress: () => { void summonGuide().catch(error => showNotice(`The guide could not start: ${error instanceof Error ? error.message : String(error)}`, 'error')) } }}
+            lines={[
+              { text: GUIDE_INVITE_LINE, size: 0.095 },
+              { text: 'Your own sessions: stand in the circle and press E.', size: 0.085, opacity: 0.6 },
+            ]}
+          />
+        ) : (
+          <PlazaSign3D
+            position={[0, 3.4, 0]}
+            title="Agent engine offline"
+            titleColor="#fde68a"
+            lines={[{ text: process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim' ? START_PACKAGED : 'Start it next to the Oasis: pnpm dev:engine', size: 0.095 }]}
+          />
+        )
       )}
     </group>
   )

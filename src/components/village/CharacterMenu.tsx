@@ -46,6 +46,7 @@ import { KeychainPanel } from './VillageAcademyKeychain'
 import { AcademySheet } from './VillageAcademyReader'
 import { isTypingTarget } from './village-actions'
 import { AvatarGallery } from '../forge/AvatarGallery'
+import { showNotice } from '../forge/GlobalNotice'
 import { ClaudeTokenScore } from '../forge/ClaudeTokenScore'
 import { paceText, shownAccounts, windowText } from '../../lib/village/village-accounts'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '../../lib/profile-defaults'
@@ -208,9 +209,18 @@ function WizardStats({ profile }: { profile: Profile }) {
   const spend = async (skill: PlayerSkillKey) => {
     if (spending || unspent <= 0 || (skills[skill] ?? 0) >= PLAYER_SKILL_CAP) return
     setSpending(skill)
+    // A spend that did not go through says why (the install film, 4 Dec: the page server had stopped, and +1 did
+    // nothing at all).
     try {
       const response = await fetch('/api/profile/skills', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ skill }) })
       if (response.ok) profileChanged()
+      else {
+        const answer = await response.json().catch(() => ({})) as { error?: string }
+        showNotice(`The point was not spent: ${answer.error || `the Oasis answered ${response.status}`}.`, 'error')
+        profileChanged()
+      }
+    } catch {
+      showNotice('The point was not spent: the Oasis is not answering (Settings > Misc shows if its page server stopped).', 'error')
     } finally { setSpending(null) }
   }
   return (

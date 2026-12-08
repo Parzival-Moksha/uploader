@@ -34,7 +34,7 @@ export const FLOP_EFFECTS = [
   { id: 'shadowsAll', tier: 2, name: 'Shadows from world objects (avatars keep theirs)', cost: 'main 1.2 ms over avatar-only shadows' },
   { id: 'shadowQuality', tier: 2, name: 'Shadow map at 4096 px (2048 instead)', cost: 'GPU memory 64 MB -> 16 MB' },
   { id: 'groundSharpness', tier: 3, name: 'Sharper ground (detail layer, extra repeats)', cost: 'main 0.3 ms; GPU under 0.1 ms' },
-  { id: 'particles', tier: 3, name: 'Decorative particles (portal sparks, swarms, motes)', cost: 'not measurable in ghi9 (two point clouds)' },
+  { id: 'particles', tier: 3, name: 'Particles: spell effects keep 40% of theirs (impact-fx); decorative ones (portal sparks, swarms, motes) go', cost: 'not measurable in ghi9 (two point clouds)' },
   { id: 'labels3d', tier: 3, name: '3D letters: name tags, signs and every crafted word, the Stones of reasons included (plain letters: no bevel, 2 curve points)', cost: 'main 0.6 ms for the 14 name-tag words in ghi9; the Stones of reasons were 1 ms a frame in view before their own plain letters' },
   { id: 'leaveEffects', tier: 3, name: 'Full leaving effects when an agent is dismissed (a short fade instead)', cost: 'only while one plays' },
   { id: 'shadows', tier: 4, name: 'All shadows', cost: 'tier 4 together: main 0.4 ms, GPU 0.6 ms' },
@@ -116,6 +116,15 @@ export function capGraphicsPrefs(prefs: GraphicsPrefs, caps: FlopCaps): Graphics
 }
 
 // ── The watcher ─────────────────────────────────────────────────────────────────────────────────
+
+/** With the particles tier off, spell effects keep this share of each layer's particles (layers of one stay one), so a
+ *  cast still reads as a spell (Perf, 5 Dec: the saver did not know the spell effects at all; nothing read 'particles'). */
+export const FLOP_PARTICLE_SHARE = 0.4
+
+/** A layer's particle count under the saver: all of them, or FLOP_PARTICLE_SHARE of them when particles are off. */
+export function flopParticleAmount(amount: number, particlesOn: boolean): number {
+  return particlesOn || amount <= 1 ? amount : Math.max(1, Math.round(amount * FLOP_PARTICLE_SHARE))
+}
 
 export const FLOP_LOW_FPS = 30
 /** Seconds under FLOP_LOW_FPS before stepping down a level. */

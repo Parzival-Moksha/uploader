@@ -203,6 +203,7 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
         )}
         <Toggle label="Vignette" active={settings.vignetteEnabled} onChange={() => updateSetting('vignetteEnabled', !settings.vignetteEnabled)} />
         <Toggle label="Chromatic Aberration" active={settings.chromaticEnabled} onChange={() => updateSetting('chromaticEnabled', !settings.chromaticEnabled)} />
+        <Toggle label="Firebolt smoke trail" active={settings.boltSmoke !== false} onChange={() => updateSetting('boltSmoke', settings.boltSmoke === false)} />
       </section>
 
       <section className="border-t border-white/10 pt-3">
@@ -234,7 +235,7 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
           name="flopSaver"
           value={graphics.flopSaver}
           options={FLOP_OPTIONS}
-          hint={`${FLOP_HINT[graphics.flopSaver]}${flop.level > 0 ? ` Now at tier ${flop.level} of 5: some effects below are held down.` : ''}`}
+          hint={`${FLOP_HINT[graphics.flopSaver]}${flop.level > 0 ? ` Now at tier ${flop.level} of 5: some effects below are held down.` : ''} In VR it stays at tier 2 whatever is chosen here (no glow; tiers 3 and 4 would freeze the headset while every surface recompiles).`}
           onChange={value => setGraphicsPref('flopSaver', value)}
         />
         <div className="flex items-end gap-2 py-1.5">

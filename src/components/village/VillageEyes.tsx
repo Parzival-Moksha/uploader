@@ -19,6 +19,7 @@ import { useInputManager } from '../../lib/input-manager'
 import { AROUND_PICTURE, EYES_PICTURE, LOOK_PICTURE, computeAroundPoses, computeEyesPose, computeLookPose, type EyesPose } from '../../lib/village/village-eyes'
 import type { Vec3 } from '../../lib/village/village-layout'
 import { getVillageStation, isFocusInputState } from './village-actions'
+import { vrAgentCaptureAllowed } from '../../lib/vr-frame-bridge'
 
 /** The owner's head: the avatar's in third person or orbit, the camera itself in noclip. */
 function ownerHead(): Vec3 | null {
@@ -49,6 +50,7 @@ export function VillageEyes() {
     const image = context ? context.createImageData(width, height) : null
 
     const capture = (agentId: string): EyesPicture | null => {
+      if (!vrAgentCaptureAllowed(gl.xr)) return null
       const station = getVillageStation(agentId)
       if (!station || !context || !image) return null
       const pose = computeEyesPose(station, ownerHead())
@@ -113,6 +115,7 @@ export function VillageEyes() {
     }
 
     const captureView = (agentId: string, view: 'look' | 'around'): ViewPicture[] => {
+      if (!vrAgentCaptureAllowed(gl.xr)) return []
       const station = getVillageStation(agentId) // where its body is right now, at its desk or beside the owner
       if (!station) return []
       const shots = view === 'look'

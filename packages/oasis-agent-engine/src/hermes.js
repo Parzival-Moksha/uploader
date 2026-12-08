@@ -31,7 +31,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onLines } from './claude.js';
 import { STATUS, clip, clipDeep } from './normalize.js';
-import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, VOICE_VILLAGE_NOTE, isVoiceKey, voicePickNote } from './voice.js';
+import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, villageNoteFor, voicePickNote } from './voice.js';
 import { outcomeForRoster, restoreOutcome, statusForOutcome } from './outcome.js';
 import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
@@ -237,9 +237,51 @@ export const ACP_RUNTIMES = {
   },
 };
 
+/**
+ * A Claude permission mode on another runtime (Anorak 6 Dec, the runtime trial: 'an agent keeps what the owner gave it,
+ * so Claude's bypass becomes the other runtime's full-access equivalent, and anything narrower stays narrower; a mode
+ * that has no equivalent is refused with a plain line instead of guessed'). -> { ok, mode?, args?, why? }
+ *   mode: the runtime's own ACP mode id to set at session start; args: extra start flags (Grok's --always-approve).
+ * Codex: read-only (asks before writes and commands), agent (works in its folder, its own reviewer may raise access),
+ * agent-full-access. Grok: asks the Oasis for each tool unless started with --always-approve. A runtime's own mode id
+ * passes as it is.
+ */
+/** Did this tool call ask its runtime for more access than its sandbox (Codex: sandbox_permissions require_escalated)? */
+export function raisesOwnAccess(input, depth = 0) {
+  if (!input || typeof input !== 'object' || depth > 4) return false;
+  if (input.sandbox_permissions === 'require_escalated' || input.sandboxPermissions === 'require_escalated') return true;
+  return Object.values(input).some((v) => v && typeof v === 'object' && raisesOwnAccess(v, depth + 1));
+}
+
+/** A tool error a runtime writes only to its stderr (Grok: "ERROR tool_error: tool_output_error ... tool_name=\"read_file\"") -> { tool, kind } or null. */
+export function toolErrorOf(line) {
+  if (!/\bERROR\b.*\btool_(?:output_)?error\b/.test(String(line))) return null;
+  return { tool: /tool_name="?([\w.-]+)/.exec(line)?.[1] || 'a tool', kind: /error_kind="?([\w.-]+)/.exec(line)?.[1] || 'an error' };
+}
+
+export function runtimeModeFor(runtime, mode) {
+  if (!mode) return { ok: true };
+  const say = (label) => `${mode} has no equivalent on ${label}: choose one of its own modes in the agent's settings`;
+  if (runtime === 'codex') {
+    if (['read-only', 'agent', 'agent-full-access'].includes(mode)) return { ok: true, mode };
+    if (mode === 'bypassPermissions') return { ok: true, mode: 'agent-full-access' };
+    if (['default', 'acceptEdits', 'plan'].includes(mode)) return { ok: true, mode: 'read-only' };
+    return { ok: false, why: say('Codex') };
+  }
+  if (runtime === 'grok') {
+    if (mode === 'bypassPermissions') return { ok: true, args: ['--always-approve'] };
+    if (['default', 'acceptEdits'].includes(mode)) return { ok: true };
+    return { ok: false, why: say('Grok') };
+  }
+  if (runtime === 'hermes') return MODES[mode] ? { ok: true, mode: MODES[mode] } : { ok: false, why: say('Hermes') };
+  return mode === 'default' ? { ok: true } : { ok: false, why: say(ACP_RUNTIMES[runtime]?.label || runtime) };
+}
+
 /** The argv for a non-Hermes ACP runtime: its env override, else where its installer puts it, else its name on PATH. */
-function presetCommand(runtime) {
-  const preset = ACP_RUNTIMES[runtime];
+function presetCommand(runtime, permissionMode = null) {
+  const base = ACP_RUNTIMES[runtime];
+  const extra = runtimeModeFor(runtime, permissionMode).args || [];
+  const preset = extra.length && base.args[0] === 'agent' ? { ...base, args: [base.args[0], ...extra, ...base.args.slice(1)] } : base;
   const v = process.env[preset.bin];
   if (v) { try { const a = JSON.parse(v); if (Array.isArray(a) && a.length) return [...a.map(String), ...preset.args]; } catch { return [v, ...preset.args]; } }
   const found = preset.find().find((p) => fs.existsSync(p));
@@ -249,7 +291,7 @@ function presetCommand(runtime) {
 
 /** The argv that starts the ACP agent (see the header). */
 export function hermesCommand(spec = {}) {
-  if (spec.runtime && spec.runtime !== 'hermes' && ACP_RUNTIMES[spec.runtime]) return presetCommand(spec.runtime);
+  if (spec.runtime && spec.runtime !== 'hermes' && ACP_RUNTIMES[spec.runtime]) return presetCommand(spec.runtime, spec.permissionMode || null);
   if (spec.remote) return sshCommand(spec.remote, { worldTools: spec.worldTools !== false });
   if (Array.isArray(spec.command) && spec.command.length && spec.command.every((s) => typeof s === 'string')) return spec.command;
   if (process.env.OASIS_HERMES_BIN) return [process.env.OASIS_HERMES_BIN, 'acp'];
@@ -293,6 +335,8 @@ export class HermesAgent {
     // Who it is across threads (1 Dec, Anorak: a villager keeps its hours and card when it starts a new thread): the
     // session it was first known by. null = its session is its identity (every agent before newThread).
     this.identity = typeof spec.identity === 'string' && spec.identity ? spec.identity : null;
+    // Its Claude settings while it runs here (index.js changeRuntime): kept, and given back when it returns to Claude.
+    this.keptClaude = spec.keptClaude && typeof spec.keptClaude === 'object' ? spec.keptClaude : null;
     // Summoned to continue a session the person chose (Summoner's "Continue a Codex session"): if it cannot be loaded,
     // say why and start nothing, rather than a fresh conversation that looks like the old one.
     this.mustLoad = Boolean(spec.continueSession && this.sessionId);
@@ -397,7 +441,7 @@ export class HermesAgent {
       ...(this.effort ? { effort: this.effort } : {}),
       eyes: this.eyes, speak: this.speak,
       ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}),
-      ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}),
+      ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}), ...(this.keptClaude ? { keptClaude: this.keptClaude } : {}),
       ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}),
       ...(this.proc?.pid ? { pid: this.proc.pid } : {}),
       ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}),
@@ -496,6 +540,10 @@ export class HermesAgent {
       const cwd = /^OASIS_CWD (\/\S*)\s*$/.exec(line);
       if (cwd) { this.remoteCwd = cwd[1]; cwdSeen(cwd[1]); return; }
       if (/remote port forwarding failed/i.test(line)) this.emit('notice', { subtype: 'world', text: `The world tools cannot reach this agent: port ${this.remote?.worldPort} is taken on ${this.remote?.host}.` });
+      // A tool error the runtime writes only to its own log goes into the thread too (Anorak 6 Dec: Grok's read_file
+      // failed at 01:31 and the thread said nothing).
+      const toolErr = toolErrorOf(line);
+      if (toolErr) this.emit('notice', { subtype: 'tool', text: `${this.label}'s ${toolErr.tool} failed (${toolErr.kind}); its own log has no more` });
       this.stderrTail.push(line);
       if (this.stderrTail.length > 20) this.stderrTail.shift();
       if (!/\[(INFO|DEBUG)\]/.test(line)) this.hub.log(`[${this.name}] stderr: ${line}`);
@@ -639,7 +687,8 @@ export class HermesAgent {
   /** A mode the page asks for, as this agent names it: Hermes's (and the Claude names for them), or one the agent listed. */
   modeIdFor(mode) {
     if (this.availableModes?.includes(mode)) return mode;
-    return this.runtime === 'hermes' ? MODES[mode] || null : null;
+    const t = runtimeModeFor(this.runtime, mode);
+    return t.mode && (!this.availableModes?.length || this.availableModes.includes(t.mode)) ? t.mode : null;
   }
 
   readSessionState(r) {
@@ -683,7 +732,7 @@ export class HermesAgent {
     this.turnRunning = false;
     this.scheduledPending = null;
     this.scheduledRun = false;
-    this.emit('exit', { code, signal, stderr: wasKilling ? undefined : this.stderrTail.slice(-5) });
+    this.emit('exit', { code, signal, stderr: wasKilling ? undefined : this.stderrTail.slice(-5), ...(this.switching ? { switching: true } : {}) });
     const failed = this.failReason;
     this.failReason = null;
     if (this.gate) { const g = this.gate; this.gate = null; this.gateClosing = g.close().catch(() => {}); }
@@ -810,6 +859,9 @@ export class HermesAgent {
         const name = toolName(u.title);
         this.tools.set(u.toolCallId, name);
         this.emit('tool.start', { toolUseId: u.toolCallId, name, input: clipDeep(u.rawInput ?? { title: u.title }), summary: clip(String(u.title || name), 200), parentToolUseId: null, ...history });
+        // Access the runtime raises for itself (Codex's sandbox_permissions 'require_escalated', approved by its own
+        // reviewer, no card): one line in the thread, never silence (Anorak 6 Dec, the runtime trial).
+        if (!history.history && raisesOwnAccess(u.rawInput)) this.emit('notice', { subtype: 'access', text: `${this.label} raised its own access for: ${clip(String(u.title || name), 160)}` });
         if (u.status === 'completed' || u.status === 'failed') this.endTool(u, history);
         return;
       }
@@ -1020,7 +1072,7 @@ export class HermesAgent {
     this.inFlight.add(uuid);
     if (scheduled) this.scheduledPending = uuid;
     else if (this.scheduledRun || this.scheduledPending) this.scheduledMixed = true;
-    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled }));
+    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from: given }));
     this.sendChain = run.then(() => { this.inFlight.delete(uuid); }, () => {
       this.inFlight.delete(uuid);
       if (!this.hub.stopping?.()) this.hub.journal?.done(this.id, uuid);
@@ -1062,7 +1114,7 @@ export class HermesAgent {
 
   /** Into the queue; it goes to Hermes when the session is open and no turn runs (pump). */
   /** priority "now" (the composer's Urgent): a running turn is cancelled and this goes out next, as Claude Code does. */
-  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null } = {}) {
+  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null } = {}) {
     if (!this.proc) throw new Error(this.statusReason || 'agent process not running');
     let picture = null;
     if (this.eyes && this.hub.eyes && !resume && !scheduled) {
@@ -1120,7 +1172,11 @@ export class HermesAgent {
     // unless the agent marks its reply <for-owner/>.
     const fromOwner = items.some((it) => !it.resume && !it.scheduled && !/^\s*\/[a-z]/i.test(it.text || '') && (it.from ? it.from.kind === 'owner' : (() => { const st = readOriginLine(it.text || ''); return !st || fromWords(st.words).kind === 'owner'; })()));
     if (owner) {
-      const voiceNote = !fromOwner ? (this.speak ? VOICE_VILLAGE_NOTE : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
+      // Say.mjs only when an agent wrote (not a job, a script or a schedule; Tyler, 6 Dec). Main reads this.turnFrom; this
+      // line has no such field, so the turn's sender is the first item's that is not the owner (a schedule: none, the job note).
+      const turnFrom = items.map((it) => (it.resume || it.scheduled ? null : it.from || (() => { const st = readOriginLine(it.text || ''); return st ? fromWords(st.words) : null; })()))
+        .find((f) => f && f.kind !== 'owner') || null;
+      const voiceNote = !fromOwner ? (this.speak ? villageNoteFor(turnFrom, true) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
       if (fromOwner) this.speakWentOff = false;
       if (voiceNote) blocks.push({ type: 'text', text: voiceNote });
       if (this.hub.character) {

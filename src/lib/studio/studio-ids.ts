@@ -42,9 +42,10 @@ export const STUDIO_STATIONS: readonly StudioStation[] = [
   { key: 'captions', id: 'studio-captions', label: 'Captions', details: ['plain', 'calm-box', 'karaoke', 'punch', 'full-schizo'], skill: 'captions' },
   { key: 'style', id: 'studio-style', label: 'Style', details: ['vanilla', 'machine-gun'], skill: 'cleancut' },
   // Tyler's two (4 Dec, the owner's walk via Anorak 10:13; his studio_job.py reads them, his stations.json lists them as
-  // working): the ums and uhs cut (off | on | auto = on), and how long a pause may last between two cuts: off (the old
-  // style-based pauses) | auto (= natural) | on:tight 100 ms | on:natural 200 | on:relaxed 500 | on:<ms> 50 to 2000.
-  { key: 'fillers', id: 'studio-fillers', label: 'Filler words', details: [], skill: null },
+  // working): the ums and uhs cut, enforced since 268ea3e9 (off | auto = thorough: a bigger hearing and a second hearing
+  // of the cut | on = fast: the small model | on:fast | on:thorough), and how long a pause may last between two cuts: off
+  // (the old style-based pauses) | auto (= natural) | on:tight 100 ms | on:natural 200 | on:relaxed 500 | on:<ms> 50 to 2000.
+  { key: 'fillers', id: 'studio-fillers', label: 'Filler words', details: ['fast', 'thorough'], skill: null },
   { key: 'pacing', id: 'studio-pacing', label: 'Pacing', details: ['tight', 'natural', 'relaxed'], skill: null,
     pattern: /^on:([5-9]\d|[1-9]\d{2}|1\d{3}|2000)$/, ms: { steps: { tight: 100, natural: 200, relaxed: 500 }, min: 50, max: 2000, step: 50 } },
   { key: 'hook', id: 'studio-hook', label: 'Hook', details: [], skill: 'hook' },
@@ -76,6 +77,17 @@ export const STUDIO_STATIONS: readonly StudioStation[] = [
 /** The station Make Video puts back to OFF after each send (Tyler, Anorak 22:02: an upload never carries over to a next job). */
 export const STUDIO_ONE_JOB_STATIONS: readonly string[] = ['studio-upload']
 export const STUDIO_ONE_JOB_REST = 'off'
+
+/** The Upload wall (Anorak 6 Dec, the 0.7.8 gate: Upload was found on 'on:unlisted' with nobody's hand on it): only the
+ *  person's own hand on the page turns Upload on. An agent's world tool that would leave Upload on anything but off gets
+ *  this one line back; turning it off stays open to anyone. null = not the wall's business. It stops a mistake, not a
+ *  determined agent: one with a shell can still save the world through the page's own route with Upload on (Merge
+ *  Goat on d1148dad); the gate asserts Upload off at the start and the end of Make Video. */
+export const UPLOAD_WALL_LINE = 'Upload is yours to switch on: press it at the Upload station'
+export function agentUploadRefusal(objectId: unknown, value: unknown): string | null {
+  if (String(objectId ?? '').trim().toLowerCase() !== 'studio-upload') return null
+  return String(value ?? '').trim().toLowerCase() === 'off' ? null : UPLOAD_WALL_LINE
+}
 
 /** After a sent job: the one-job stations not at OFF (their ids), to put back to OFF. */
 export function oneJobStationsToReset(objects: ReadonlyArray<{ id: string; value?: unknown }>): string[] {
@@ -168,7 +180,18 @@ export function resultShortId(n: number): string {
 export const STUDIO_DEFAULT_AGENT = 'Tyler'
 
 /** Make Video with no clip picked yet (the shrine's value empty). */
+/** The shrine sends a clip in pieces of this many bytes, one request each, appended to one .part (Hustler 8 Dec: a body
+ *  through the page server's middleware arrives as one buffer, which cannot pass 2 GB; his 30-minute take is 4.8 GB). */
+export const STUDIO_PIECE_BYTES = 128 * 1024 ** 2
+/** The most one piece may be (the route refuses more): well under the 2 GB a buffer can hold. */
+export const STUDIO_PIECE_MAX = 1024 ** 3
+
 export const STUDIO_NO_CLIP_LINE = 'Pick a clip first: press F at the small shrine, it opens your files.'
+/** Make Video pressed while the picked clip is still on its way to the shrine: a long take (1.3 GB, 9 minutes) copies
+ *  for a minute or more, and the press used to say 'Pick a clip first' (Hustler's 0.7.8 gate, 6 Dec). */
+export function studioCopyingLine(name: string, percent: number | null): string {
+  return `${name} is still copying to the shrine${typeof percent === 'number' ? ` (${percent}%)` : ''}: press Make Video again when it shows there.`
+}
 
 /** The villager the Studio is bound to, by name, among the village's agents: one match, or why not. */
 export function studioAgentFor(bound: string, agents: Array<{ id: string; name: string }>): { id: string; name: string } | { error: string } {
@@ -222,10 +245,11 @@ export const STATION_CUE_SECONDS = 0.45
 /** ONE sound for every turn (the owner, 1 Dec 15:13: "way deeper, way cooler, more impactful... three different effects
  *  is also weird"): Tyler's deep mechanical clunk, studio-pack/sfx/turn.mp3 (58fbcaae). The spells stay per state. */
 export const STATION_TURN_SOUND = '/studio-pack/sfx/turn.mp3'
-export const STATION_CUES: Record<StationMode, { sound: string; vfx: 'phoenixascension' | 'runeflash' | 'sigilpulse' }> = {
-  on: { sound: STATION_TURN_SOUND, vfx: 'phoenixascension' },
-  off: { sound: STATION_TURN_SOUND, vfx: 'runeflash' },
-  auto: { sound: STATION_TURN_SOUND, vfx: 'sigilpulse' },
+// The spells are kept placement effects (Phoenix Ascension, Rune Flash and Sigil Pulse were deleted on 4 Dec).
+export const STATION_CUES: Record<StationMode, { sound: string; vfx: 'hexstorm' | 'singularitydrop' | 'groundslam' }> = {
+  on: { sound: STATION_TURN_SOUND, vfx: 'hexstorm' },
+  off: { sound: STATION_TURN_SOUND, vfx: 'singularitydrop' },
+  auto: { sound: STATION_TURN_SOUND, vfx: 'groundslam' },
 }
 
 /** Each station's accent (Architect's sign system, 1 Dec: one per station, so the room is not monochrome). */

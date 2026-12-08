@@ -19,6 +19,23 @@ export interface KeptRecording {
   /** recording: it was still being recorded when the page went (interrupted); unsent: stopped, not sent yet. */
   state: KeptState
   durationMs: number
+  /** Recorded on from an unsent one (Continue, the owner's "paused or resumed", 5 Dec): the keep id of the take before.
+   *  The takes go together, in order, as one message; a reload brings the whole chain back as one. */
+  continues?: string
+}
+
+/** A take and every take it continues, oldest first (a missing link ends the chain there; a loop is cut). */
+export function chainOf<T extends Pick<KeptRecording, 'id' | 'continues'>>(list: readonly T[], head: T): T[] {
+  const byId = new Map(list.map(r => [r.id, r]))
+  const out: T[] = [head]
+  const seen = new Set([head.id])
+  let at = head
+  while (at.continues && byId.has(at.continues) && !seen.has(at.continues)) {
+    at = byId.get(at.continues)!
+    seen.add(at.id)
+    out.unshift(at)
+  }
+  return out
 }
 
 /** Its length: a stopped one knows; one cut off ends at its last piece. */

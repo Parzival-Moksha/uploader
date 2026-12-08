@@ -8,6 +8,9 @@ export interface PlayerAvatarPose {
   camera?: PlayerCameraOrbit
   /** A world's spawn (lib/world-spawn.ts): the camera behind at the landing height, not a portal's arrival look-down. */
   landing?: boolean
+  /** The portal this pose steps out of (a portal's arrival, PortalGateLayer): the arrival draws no gate of its own when
+   *  that one stands in the world (lib/world-travel-exit.ts). */
+  gateId?: string
 }
 
 /** The walking camera around the player: its angle round, its height angle, and the zoom (0..1). */
@@ -161,6 +164,27 @@ export function requestPlayerAvatarTeleport(pose: PlayerAvatarPose): void {
   latestPlayerAvatarPose = next
   for (const listener of teleportListeners) {
     listener(next)
+  }
+}
+
+type TurnToSeeListener = (target: [number, number, number], ms: number) => boolean
+const turnToSeeListeners = new Set<TurnToSeeListener>()
+
+/**
+ * E at a Studio station whose panel he cannot see (lib/studio/station-turn.ts): PlayerAvatar turns him and the view to
+ * `target` over `ms`, eased. True when it does: walking in third person, the point off his screen, the right button not
+ * held, no cinematic. A point already in view: false, nothing turns.
+ */
+export function requestPlayerTurnToSee(target: [number, number, number], ms: number): boolean {
+  let started = false
+  for (const listener of turnToSeeListeners) started = listener(target, ms) || started
+  return started
+}
+
+export function subscribePlayerTurnToSee(listener: TurnToSeeListener): () => void {
+  turnToSeeListeners.add(listener)
+  return () => {
+    turnToSeeListeners.delete(listener)
   }
 }
 

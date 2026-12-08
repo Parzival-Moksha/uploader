@@ -486,7 +486,10 @@ export function localToken(file = TOKEN_FILE) {
 const tokenEnv = () => (REQUIRE_TOKEN ? { OASIS_LOCAL_TOKEN: localToken(), OASIS_TOKEN_FILE: TOKEN_FILE } : {})
 
 function webEnv() {
-  const env = { OASIS_ENGINE_HTTP_URL: `http://127.0.0.1:${ENGINE_PORT}` }
+  // The page server's own address and its engine's, for what it starts (the Studio's job runner, agents' scripts): a
+  // copy on other ports must speak only to its own page and engine (0.7.8 gate, 6 Dec: a job on 5216/5230 landed on
+  // 4516 and told the owner's real Tyler on 4530, the code's defaults).
+  const env = { OASIS_ENGINE_HTTP_URL: `http://127.0.0.1:${ENGINE_PORT}`, OASIS_ENGINE_URL: `http://127.0.0.1:${ENGINE_PORT}`, OASIS_URL: `http://127.0.0.1:${WEB_PORT}` }
   if (ENGINE_PORT !== 4530) env.NEXT_PUBLIC_AGENT_ENGINE_URL = `ws://127.0.0.1:${ENGINE_PORT}/ws`
   if (oasisVersion()) env.NEXT_PUBLIC_OASIS_VERSION = oasisVersion()
   if (SLIM) {
@@ -522,9 +525,62 @@ function alive(pid) {
   try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' }
 }
 
+/** A PowerShell single-quoted string. */
+const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`
+
+/**
+ * Windows: the server started through WMI (scripts/oasis-launch.mjs), outside whatever started this script, so it
+ * outlives an installing agent's session (the owner's first install, 4 Dec: Claude Code's background shell started
+ * the Oasis, the session reset at 22:02, both servers died). Its window hidden. -> its pid; 'launched' when the
+ * launcher took the spec but its pid did not come in time (it is starting it: the caller must not start a second one,
+ * Merge Goat's LOW on 56d6d896); or null when the launcher never took it (then the caller starts it directly).
+ */
+export function startThroughWmi({ name, script, argv, env, run = spawnSync, waitMs = 10_000, lateMs = 20_000 }) {
+  fs.mkdirSync(LOGS, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oasis-launch-'))
+  const spec = path.join(dir, `${name}.json`)
+  const pidFile = path.join(dir, `${name}.pid`)
+  let keep = false
+  try {
+    fs.writeFileSync(spec, JSON.stringify({ node: process.execPath, script, argv, cwd: HOME, env: { ...process.env, ...env }, log: path.join(LOGS, `${name}.log`), pidFile }), { mode: 0o600 })
+    const commandLine = [process.execPath, path.join(HOME, 'scripts', 'oasis-launch.mjs'), spec].map((p) => `"${p}"`).join(' ')
+    const ps = `$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }; ` +
+      `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psQuote(commandLine)}; CurrentDirectory = ${psQuote(HOME)}; ProcessStartupInformation = $s }; ` +
+      `[Console]::Out.Write($r.ReturnValue)`
+    const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+    if (r.status !== 0 || String(r.stdout || '').trim() !== '0') return null
+    const readPid = (ms) => {
+      const until = Date.now() + ms
+      while (Date.now() < until) {
+        try { const pid = Number(fs.readFileSync(pidFile, 'utf8').trim()); if (pid > 0) return pid } catch { /* not yet */ }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200)
+      }
+      return null
+    }
+    const pid = readPid(waitMs)
+    if (pid) return pid
+    // Too slow: take the spec back. Got it: the launcher never will, start it directly. Gone: the launcher has it and
+    // is starting the server, so wait a little more and never start a second one.
+    try { fs.renameSync(spec, `${spec}.cancelled`); return null } catch { /* the launcher has it */ }
+    const late = readPid(lateMs)
+    keep = !late
+    return late || 'launched'
+  } catch {
+    return null
+  } finally {
+    // Kept while a slow launcher may still write its pid there (a few bytes in the user's temp folder).
+    if (!keep) try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* the launcher removes the spec itself */ }
+  }
+}
+
 /** Starts a server in the background, with its output in logs/<name>.log. Returns its pid. */
 function startServer(name, script, argv, env) {
   fs.mkdirSync(LOGS, { recursive: true })
+  if (WIN && process.env.OASIS_LAUNCH_DIRECT !== '1') {
+    const pid = startThroughWmi({ name, script, argv, env })
+    if (typeof pid === 'number') return pid
+    if (pid === 'launched') return null // starting through WMI, its pid not known: never a second one
+  }
   const log = fs.openSync(path.join(LOGS, `${name}.log`), 'a')
   const child = spawn(process.execPath, [script, ...argv], {
     cwd: HOME,
@@ -567,18 +623,89 @@ export function hasClaudeSessions(dir = process.env.CLAUDE_CONFIG_DIR || path.jo
   try { return fs.readdirSync(path.join(dir, 'projects'), { withFileTypes: true }).some((d) => d.isDirectory()) } catch { return false }
 }
 
-export function handoverLines({ url, opened, seconds, folder, first = false, updatedTo = '', claudeSessions = hasClaudeSessions() }) {
+/**
+ * What this machine still needs before a first agent can be summoned, said by the first start in the SAME sentences
+ * the Summon circle uses (the engine's signin.js), so he reads it before he presses Summon, not after (Anorak 5 Dec,
+ * 0.7.8 must-have 1; the owner's install film, 4 Dec: the Claude desktop app only, 'I could not even summon an agent').
+ * claude: { found, loggedIn } (loggedIn null = can't tell, as on a Mac); codex: Codex is here (a Codex-only machine
+ * summons on Codex, nothing missing). s: the engine's sentence functions. Returns lines ('' when nothing is missing).
+ */
+/**
+ * @param {{ claude: { found: boolean, loggedIn?: boolean|null } | null | undefined, codex?: boolean, accounts?: number, platform?: string, s: any }} o
+ * @returns {string[]}
+ */
+export function claudeNeedLines({ claude, codex = false, accounts = 0, platform = process.platform, s }) {
+  if (!s || codex) return []
+  if (!claude?.found) {
+    const sentence = s.claudeNotInstalledSentence(platform).replace(/\s*Then press Look again\.\s*$/, '')
+    return [`Before you summon an agent: ${sentence}`, `  ${s.claudeInstallLine(platform)}`]
+  }
+  // An Oasis running on accounts of its own signs each summon in with one of them: the engine never refuses it for its
+  // missing default login (Citizens' LOW on b73ed254; signin.js claudeSignInProblem), so neither does this line.
+  if (claude.loggedIn === false && !(accounts > 0)) return [`Before you summon an agent: ${s.SIGN_IN_SENTENCE.replace(/, then press Summon again\.\s*$/, '.')}`]
+  return []
+}
+
+/** A command among `dirs` (Windows: .exe, .cmd), never the Claude desktop app's own claude.exe (signin.js). */
+function findCommand(name, dirs, skip = () => false) {
+  const exts = WIN ? ['.exe', '.cmd', '.bat', ''] : ['']
+  for (const d of dirs) for (const e of exts) {
+    const p = path.join(d, name + e)
+    try { if (fs.statSync(p).isFile() && !skip(p)) return p } catch { /* next */ }
+  }
+  return null
+}
+
+/** How many accounts of the Oasis's own the engine will use (its claude-accounts.local.json beside the roster: a token
+ * or an absolute configDir each, as accounts.js parseAccounts counts them). No value is kept or printed. */
+function ownAccounts(env = process.env) {
+  const roster = env.OASIS_ROSTER || path.join(HOME, 'data', 'agent-engine.local.json')
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(path.dirname(roster), 'claude-accounts.local.json'), 'utf8'))
+    const list = Array.isArray(data?.accounts) ? data.accounts : []
+    return list.filter((a) => (typeof a?.token === 'string' && a.token.trim()) || (typeof a?.configDir === 'string' && path.isAbsolute(a.configDir.trim()))).length
+  } catch {
+    return 0
+  }
+}
+
+/** The first start's check of Claude Code (installed where its installers put it, signed in), or [] when it can't run. */
+export async function machineNeeds() {
+  try {
+    const s = await import(new URL('../packages/oasis-agent-engine/src/signin.js', import.meta.url).href)
+    const env = { ...process.env, ...engineEnvFromFile() }
+    // process.env.PATH, not env.PATH: Windows names it 'Path', and only process.env looks it up case-blind
+    const dirs = [...(process.env.PATH || '').split(path.delimiter).filter(Boolean), ...s.claudeKnownDirs(env)]
+    const bin = env.OASIS_CLAUDE_BIN || findCommand('claude', dirs, s.isDesktopAppClaude)
+    const codex = Boolean(env.OASIS_CODEX_BIN || findCommand('codex', dirs))
+    return claudeNeedLines({ claude: { found: Boolean(bin), loggedIn: bin ? s.claudeLoggedInNow(env) : false }, codex, accounts: ownAccounts(env), s })
+  } catch {
+    return [] // an older engine without signin.js: the circle says it
+  }
+}
+
+/**
+ * Typed here because a JS default `needs = []` reads as never[] to tsc (Merge Goat's TS2322 on Citizens' 4a6c11ed).
+ * @param {{ url: string, opened: boolean, seconds: number, folder: string, first?: boolean, updatedTo?: string, claudeSessions?: boolean, needs?: string[], icon?: boolean }} o
+ * @returns {string[]}
+ */
+export function handoverLines({ url, opened, seconds, folder, first = false, updatedTo = '', claudeSessions = hasClaudeSessions(), needs = [], icon = false }) {
   return [
     '',
     '---- For the user (pass this on word for word) ----',
     opened ? `The Oasis is open in your browser: ${url}` : `The Oasis is running: ${url} (to open it with its key: node scripts/oasis.mjs open)`,
     updatedTo ? `Updated to ${updatedTo} in ${minSec(seconds)}.` : first ? `The first start took ${minSec(seconds)}; later starts take seconds.` : `Started in ${minSec(seconds)}.`,
+    ...needs,
     // A machine with only Codex has no Claude Code sessions to walk up to (Hermes builder's Codex door run, 28 Nov:
     // Codex passed the Claude line on to a Codex-only person word for word).
     claudeSessions
       ? 'First thing to do: in the village, walk up to one of your own Claude Code sessions standing in front of you and press E to read it (Talk to it here carries it on); or click Agents (top left), then Summon a guide.'
       : 'First thing to do: in the village, click Agents (top left), then Summon a guide: it greets you and shows you around, on your own Codex or Claude Code. Agents, then Summon an agent, starts one in any folder.',
-    `To open it again: node scripts/oasis.mjs open (in ${folder}).`,
+    // The icon, not the installing agent: a start run inside an agent's session can end with that session (the owner's
+    // install film, 4 Dec 21:59; Anorak 5 Dec must-have 1).
+    icon
+      ? `To open it again: the Oasis icon on your desktop (or node scripts/oasis.mjs open in ${folder}).`
+      : `To open it again: node scripts/oasis.mjs open (in ${folder}).`,
     '----------------------------------------------------',
   ]
 }
@@ -630,7 +757,10 @@ async function start() {
   const url = villageUrl({ session: arg('--session'), firstRun })
   // The key goes to the browser, never to the output (a log or a chat window would keep it).
   openBrowser(REQUIRE_TOKEN ? villageUrl({ session: arg('--session'), firstRun, key: localToken() }) : url)
-  for (const line of handoverLines({ url: villageUrl(), opened: !process.env.OASIS_NO_OPEN, seconds: (Date.now() - STARTED_AT) / 1000, folder: HOME, first: firstStart, updatedTo: update && !rolledBack ? update.to : '' })) say(line)
+  let icon = false
+  try { const p = JSON.parse(fs.readFileSync(ICON_STATE(), 'utf8')).path; icon = !!p && fs.existsSync(p) } catch { /* no icon */ }
+  const needs = await machineNeeds()
+  for (const line of handoverLines({ url: villageUrl(), opened: !process.env.OASIS_NO_OPEN, seconds: (Date.now() - STARTED_AT) / 1000, folder: HOME, first: firstStart, updatedTo: update && !rolledBack ? update.to : '', needs, icon })) say(line)
   return 0
 }
 
@@ -827,7 +957,7 @@ function stop() {
 
 async function main() {
   if (Number(process.versions.node.split('.')[0]) < 20) {
-    say(`The Oasis needs Node.js 20 or later (this is ${process.versions.node}).`)
+    say(`The Oasis needs Node.js 20 or later (this is ${process.versions.node}). Get the current one: ${WIN ? 'in PowerShell, winget install -e --id OpenJS.NodeJS.LTS' : 'the LTS installer from nodejs.org'}; then open a new terminal and run this again.`)
     return 6
   }
   if (process.platform === 'darwin') {

@@ -21,6 +21,10 @@ const STATE_TEXT: Record<ServiceView['state'], string> = {
   unknown: '…',
 }
 
+/** Not known now: neither server answers. */
+const GREY = '#6b7280'
+export const UNREACHABLE_TEXT = 'The Oasis is not running on this computer right now (neither the engine nor the page server answers), so nothing here can restart it. Start it again from its desktop icon, or with node scripts/oasis.mjs start in its folder, then reload this page.'
+
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
 
 /** "08:54" today, "Fri 08:54" another day. */
@@ -41,7 +45,7 @@ export function Light({ color, title }: { color: string; title?: string }) {
 }
 
 export function ServicesSettings() {
-  const { data, slow, error: readError } = useServicesView()
+  const { data, slow, error: readError, unreachable } = useServicesView()
   const [restartError, setError] = useState<string | null>(null)
   const error = restartError || readError
   const [asked, setAsked] = useState<string | null>(null)
@@ -93,11 +97,14 @@ export function ServicesSettings() {
   return (
     <section data-services-settings>
       <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Oasis services</div>
-      {error && <div className="flex items-center gap-2 text-[11px] text-amber-300 mb-1"><Light color={lightColor('down')} />{error}</div>}
+      {error && !unreachable && <div className="flex items-center gap-2 text-[11px] text-amber-300 mb-1"><Light color={lightColor('down')} />{error}</div>}
+      {/* Nothing answers (the owner's install film, 4 Dec 22:06: both servers had died with the installing agent's
+          session, the lights stayed green and Restart could reach nobody). A page cannot start a program: say who can. */}
+      {unreachable && <div className="flex items-start gap-2 text-[11px] text-amber-300 mb-1" data-services-unreachable><Light color={GREY} /><span>{UNREACHABLE_TEXT}</span></div>}
       {data && data.services.map(service => (
         <div key={service.name} className="flex items-center justify-between gap-2 py-1" data-service={service.name} data-service-state={service.state}>
           <div className="flex min-w-0 items-center gap-2">
-            <Light color={lightColor(service.state)} />
+            <Light color={unreachable ? GREY : lightColor(service.state)} />
             <div className="min-w-0">
             <div className="text-sm text-gray-300">{service.label}</div>
             <div className={`text-[10px] ${service.state === 'running' ? 'text-gray-500' : 'text-amber-300'}`} title={service.log ? `Log: ${service.log}` : undefined}>
@@ -112,7 +119,7 @@ export function ServicesSettings() {
           </div>
           <button
             type="button"
-            disabled={!data.supervisor || asked === service.name || service.state === 'stopping'}
+            disabled={unreachable || !data.supervisor || asked === service.name || service.state === 'stopping'}
             onClick={() => restart(service)}
             data-service-restart={service.name}
             className="shrink-0 rounded border border-cyan-300/40 bg-cyan-500/15 px-2 py-1 text-xs font-bold text-cyan-50 transition hover:bg-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-40"

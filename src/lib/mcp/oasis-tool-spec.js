@@ -316,9 +316,9 @@ export const OASIS_MCP_TOOL_SPECS = [
   },
   {
     name: 'studio_run',
-    description: 'Run the Studio\'s video work for Tyler, with no shell: verb "setup" (the one-time setup; waits up to 20 min and says how far it got), "job" (makes the video of a Make Video job: job = its id, studio-<digits and dashes>) or "thumbs" (the five thumbnails of that job). It runs his pack\'s own programs in his studio folder and returns their output; the last line is the JSON his guide reads.',
+    description: 'Run the Studio\'s video work for Tyler, with no shell: verb "setup" (the one-time setup; waits up to 20 min and says how far it got), "job" (makes the video of a Make Video job: job = its id, studio-<digits and dashes>), "thumbs" (the five thumbnails of that job) or "status" (how far that job\'s run is). job and thumbs run in the background: the answer comes within about 40 s, either the end itself or STUDIO JOB STARTED; when a longer run ends, the Oasis places its results and sends you STUDIO JOB DONE <job> or STUDIO JOB FAILED <job>.',
     inputSchema: z.object({
-      verb: z.enum(['setup', 'job', 'thumbs']),
+      verb: z.enum(['setup', 'job', 'thumbs', 'status']),
       job: z.string().optional(),
     }).passthrough(),
   },

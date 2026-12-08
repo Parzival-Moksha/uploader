@@ -13,11 +13,15 @@
 // second of it goes into IndexedDB as it arrives (lib/voice-message-keep.ts), and after a reload it is back as an
 // unsent message ("interrupted"), with Send, Listen and Discard, here and in the voice widget. While one is being
 // recorded the browser asks before the page reloads. It is only forgotten when it was sent or he discards it.
+// Continue (the owner, 5 Dec: "if it were still there, paused or resumed, that would be amazing UX"): an unsent one
+// records on; the takes are kept as one chain (a reload brings them back together), listened to in order, and sent as
+// one message, joined into one recording (lib/voice/join-takes.ts).
 
 import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 
 import { agentEngineFileUrl, getAgentEngineClient } from '../../lib/agent-engine-client'
-import { keepBegin, keepBlob, keepChunk, keepForget, keptLine, keepList, keepUpdate, keptDuration, nextPerAgent } from '../../lib/voice-message-keep'
+import { chainOf, keepBegin, keepBlob, keepChunk, keepForget, keptLine, keepList, keepUpdate, keptDuration, nextPerAgent } from '../../lib/voice-message-keep'
+import { joinTakes } from '../../lib/voice/join-takes'
 import { useOasisStore } from '../../store/oasisStore'
 import { getVoiceMessageEngine } from '../../lib/voice/voice-message-engine'
 import { getLocalModel } from '../../lib/voice/local-voice-models'
@@ -80,6 +84,21 @@ interface Recording {
   interrupted?: boolean
   /** Lets go of the lock that tells another tab this recording is alive. */
   releaseLock?: () => void
+  /** The takes before this one (Continue), oldest first: sent with it, in order, as one message. */
+  parts?: Take[]
+  /** The unsent message this take records on from: it comes back if this take is cancelled or empty. */
+  previous?: Recording
+}
+
+interface Take { keepId: string; blob: Blob; durationMs: number; startedAt: number }
+
+/** The takes before this one. */
+function beforeMs(r: Recording): number {
+  return (r.parts || []).reduce((sum, p) => sum + p.durationMs, 0)
+}
+/** Its whole length: the takes before and this one (still recording: so far). */
+function totalMs(r: Recording, now = Date.now()): number {
+  return beforeMs(r) + (r.phase === 'recording' ? now - r.startedAt : r.durationMs)
 }
 
 interface VoiceStore {
@@ -116,7 +135,8 @@ const quiet = () => undefined
 /** Forget a recording (sent or discarded) and bring the next one kept for that agent, if any. */
 function forgetKept(agentId: string, r: Recording) {
   stopListening(agentId)
-  void keepForget(r.keepId).catch(quiet).then(() => restoreKept())
+  const ids = [...(r.parts || []).map(p => p.keepId), r.keepId]
+  void Promise.all(ids.map(id => keepForget(id).catch(quiet))).then(() => restoreKept())
 }
 
 export async function sendRecording(agentId: string, r: Recording) {
@@ -124,10 +144,12 @@ export async function sendRecording(agentId: string, r: Recording) {
   r.phase = 'sending'
   changed()
   try {
-    const audio = await blobToBase64(r.blob)
+    // Continued: the takes joined in order into one recording, one message (lib/voice/join-takes.ts).
+    const one = r.parts?.length ? await joinTakes([...r.parts.map(p => p.blob), r.blob]) : { blob: r.blob, durationMs: r.durationMs }
+    const audio = await blobToBase64(one.blob)
     // Settings > Sound > Voice messages: local keeps the recording on this computer (the model picked there: Moonshine,
     // Parakeet v3 or Whisper Turbo), cloud is ElevenLabs.
-    await getAgentEngineClient().voiceMessage(agentId, audio, r.blob.type, r.durationMs, r.priority, getVoiceMessageEngine(), getLocalModel('messages'))
+    await getAgentEngineClient().voiceMessage(agentId, audio, one.blob.type, one.durationMs, r.priority, getVoiceMessageEngine(), getLocalModel('messages'))
     if (voiceStore.recordings.get(agentId) === r) voiceStore.recordings.delete(agentId)
     forgetKept(agentId, r)
   } catch (error) {
@@ -143,21 +165,27 @@ export async function sendRecording(agentId: string, r: Recording) {
   changed()
 }
 
-export async function startRecording(agentId: string, priority?: 'now' | 'later'): Promise<void> {
+export async function startRecording(agentId: string, priority?: 'now' | 'later', carry?: { previous: Recording }): Promise<void> {
   if (voiceStore.recordings.has(agentId)) return
+  const previous = carry?.previous
+  const parts: Take[] | undefined = previous?.blob
+    ? [...(previous.parts || []), { keepId: previous.keepId, blob: previous.blob, durationMs: previous.durationMs, startedAt: previous.startedAt }]
+    : undefined
+  /** This take is gone (no mic, cancelled, empty): the unsent one it recorded on from comes back. */
+  const giveBack = () => { if (previous) voiceStore.recordings.set(agentId, previous); else voiceStore.recordings.delete(agentId) }
   if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     showNotice('This browser cannot record audio.', 'error')
     return
   }
   const keepId = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-  const r: Recording = { phase: 'recording', recorder: null, stream: null, chunks: [], mime: pickMime(), startedAt: Date.now(), durationMs: 0, cancelled: false, priority, blob: null, timer: 0, keep: false, keepId, seq: 0 }
+  const r: Recording = { phase: 'recording', recorder: null, stream: null, chunks: [], mime: pickMime(), startedAt: Date.now(), durationMs: 0, cancelled: false, priority, blob: null, timer: 0, keep: false, keepId, seq: 0, ...(parts ? { parts, previous } : {}) }
   voiceStore.recordings.set(agentId, r)
   changed()
   try {
     // The input chosen in Settings > Sound > Microphone (mic-device.ts), else the system default.
     r.stream = await openMicrophone({ echoCancellation: true, noiseSuppression: true })
   } catch {
-    voiceStore.recordings.delete(agentId)
+    giveBack()
     changed()
     showNotice('No microphone, or the browser is not allowed to use it.', 'error')
     return
@@ -166,7 +194,7 @@ export async function startRecording(agentId: string, priority?: 'now' | 'later'
   const recorder = new MediaRecorder(r.stream, { ...(r.mime ? { mimeType: r.mime } : {}), audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
   r.recorder = recorder
   // Kept from its first second on (a reload, a crash or a closed tab doesn't lose it); a lock says it is alive here.
-  void keepBegin({ id: keepId, agentId, startedAt: r.startedAt, lastChunkAt: r.startedAt, mime: recorder.mimeType || r.mime || 'audio/webm', priority, state: 'recording', durationMs: 0 })
+  void keepBegin({ id: keepId, agentId, startedAt: r.startedAt, lastChunkAt: r.startedAt, mime: recorder.mimeType || r.mime || 'audio/webm', priority, state: 'recording', durationMs: 0, ...(previous ? { continues: previous.keepId } : {}) })
     .catch(() => showNotice('This browser would not keep the recording on disk: a reload while you record would lose it.', 'warn'))
   void navigator.locks?.request(LOCK_PREFIX + keepId, () => new Promise<void>(resolve => { r.releaseLock = resolve })).catch(quiet)
   recorder.ondataavailable = event => {
@@ -178,7 +206,7 @@ export async function startRecording(agentId: string, priority?: 'now' | 'later'
     freeMic(r)
     r.durationMs = Date.now() - r.startedAt
     if (r.cancelled || !r.chunks.length || r.durationMs < 400) {
-      if (voiceStore.recordings.get(agentId) === r) voiceStore.recordings.delete(agentId)
+      if (voiceStore.recordings.get(agentId) === r) giveBack()
       void keepForget(keepId).catch(quiet)
       changed()
       return
@@ -208,7 +236,7 @@ export function stopRecording(agentId: string, { cancel = false, keep = false }:
   r.cancelled = cancel
   r.keep = keep
   if (r.recorder && r.recorder.state !== 'inactive') r.recorder.stop()
-  else if (!r.recorder) { voiceStore.recordings.delete(agentId); changed() } // still asking for the mic
+  else if (!r.recorder) { if (r.previous) voiceStore.recordings.set(agentId, r.previous); else voiceStore.recordings.delete(agentId); changed() } // still asking for the mic
 }
 
 export function discardUnsent(agentId: string) {
@@ -216,18 +244,34 @@ export function discardUnsent(agentId: string) {
   if (r?.phase === 'unsent') { voiceStore.recordings.delete(agentId); forgetKept(agentId, r); changed() }
 }
 
-/** Play an unsent message here (before sending or discarding it); again: stop. */
+/** Record on from an unsent message (Continue): the new take goes with it, in order, as one message. */
+export function continueRecording(agentId: string): void {
+  const r = voiceStore.recordings.get(agentId)
+  if (!r || r.phase !== 'unsent' || !r.blob) return
+  stopListening(agentId)
+  voiceStore.recordings.delete(agentId)
+  void startRecording(agentId, r.priority, { previous: r })
+}
+
+/** Play an unsent message here (before sending or discarding it), every take in order; again: stop. */
 export function listenRecording(agentId: string): void {
   if (voiceStore.listening?.agentId === agentId) { stopListening(agentId); return }
   const r = voiceStore.recordings.get(agentId)
   if (!r?.blob) return
   stopListening()
-  const url = URL.createObjectURL(r.blob)
-  const audio = new Audio(url)
-  voiceStore.listening = { agentId, audio, url }
-  audio.onended = () => stopListening(agentId)
-  void audio.play().catch(() => stopListening(agentId))
-  changed()
+  const queue = [...(r.parts || []).map(p => p.blob), r.blob]
+  const playAt = (i: number) => {
+    const was = voiceStore.listening
+    if (was?.agentId === agentId) { was.audio.pause(); URL.revokeObjectURL(was.url); voiceStore.listening = null }
+    if (i >= queue.length) { changed(); return }
+    const url = URL.createObjectURL(queue[i])
+    const audio = new Audio(url)
+    voiceStore.listening = { agentId, audio, url }
+    audio.onended = () => { if (voiceStore.listening?.audio === audio) playAt(i + 1) }
+    void audio.play().catch(() => stopListening(agentId))
+    changed()
+  }
+  playAt(0)
 }
 
 function stopListening(agentId?: string): void {
@@ -262,14 +306,23 @@ export function restoreKept(): Promise<void> {
       if (!blob) { void keepForget(k.id).catch(quiet); continue }
       const durationMs = keptDuration(k)
       const interrupted = k.state === 'recording'
+      // Recorded on (Continue): the takes before it come back with it, in order (one missing is left out).
+      const parts: Take[] = []
+      for (const p of chainOf(kept, k).slice(0, -1)) {
+        const b = await keepBlob(p).catch(() => null)
+        if (b) parts.push({ keepId: p.id, blob: b, durationMs: keptDuration(p), startedAt: p.startedAt })
+      }
       voiceStore.recordings.set(k.agentId, {
         phase: 'unsent', recorder: null, stream: null, chunks: [], mime: blob.type || k.mime, startedAt: k.startedAt, durationMs,
-        cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted,
+        cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted, ...(parts.length ? { parts } : {}),
       })
       if (interrupted) void keepUpdate(k.id, { state: 'unsent', durationMs }).catch(quiet)
       changed()
-      // A take cut off by a reload happened to him (a notice); one he stopped himself is his own (a hint).
-      sayKept(k.agentId, keptLine({ ...k, durationMs }, 'NAME_HERE'), !interrupted)
+      // A take cut off by a reload happened to him (a notice); one he stopped himself is his own (a hint). Its whole
+      // length and its first start, takes before included.
+      const before = parts.reduce((sum, p) => sum + p.durationMs, 0)
+      const first = parts[0]?.startedAt ?? k.startedAt
+      sayKept(k.agentId, keptLine({ ...k, startedAt: first, lastChunkAt: first + before + durationMs, durationMs: before + durationMs }, 'NAME_HERE'), !interrupted)
     }
   })().finally(() => { restoring = null })
   return restoring
@@ -307,8 +360,13 @@ if (typeof window !== 'undefined') {
 }
 
 /** Every voice message being recorded, sent or waiting to be sent again (for the voice widget). */
-export function voiceMessageList(): Array<{ agentId: string; phase: Phase; startedAt: number; durationMs: number; interrupted: boolean }> {
-  return [...voiceStore.recordings.entries()].map(([agentId, r]) => ({ agentId, phase: r.phase, startedAt: r.startedAt, durationMs: r.durationMs, interrupted: Boolean(r.interrupted) }))
+/** startedAt: this take's start (its clock); firstStartedAt: the first take's; beforeMs: the takes before it; durationMs:
+ *  the whole message once stopped. */
+export function voiceMessageList(): Array<{ agentId: string; phase: Phase; startedAt: number; firstStartedAt: number; beforeMs: number; durationMs: number; interrupted: boolean; takes: number }> {
+  return [...voiceStore.recordings.entries()].map(([agentId, r]) => ({
+    agentId, phase: r.phase, startedAt: r.startedAt, firstStartedAt: r.parts?.[0]?.startedAt ?? r.startedAt, beforeMs: beforeMs(r),
+    durationMs: beforeMs(r) + r.durationMs, interrupted: Boolean(r.interrupted || r.previous?.interrupted), takes: (r.parts?.length || 0) + 1,
+  }))
 }
 
 export function subscribeVoiceMessages(listener: () => void): () => void {
@@ -343,7 +401,7 @@ export function VoiceMessageButton({ agentId, priority, large = false }: { agent
 
   const recording = phase === 'recording'
   const unsent = phase === 'unsent'
-  const elapsed = r ? (recording ? Date.now() - r.startedAt : r.durationMs) : 0
+  const elapsed = r ? totalMs(r) : 0
   const title = recording
     ? 'Recording a voice message: click (or let go) to send'
     : phase === 'sending' ? 'Transcribing with ElevenLabs Scribe…'
@@ -387,6 +445,9 @@ export function VoiceMessageButton({ agentId, priority, large = false }: { agent
       </button>
       {unsent && (
         <button type="button" data-part="listen" onClick={() => listenRecording(agentId)} aria-label={listeningTo() === agentId ? 'Stop listening' : 'Listen to the unsent voice message'} title={listeningTo() === agentId ? 'Stop' : 'Listen'} className="rounded px-1 text-[11px] text-white/70 hover:text-white">{listeningTo() === agentId ? '■' : '▶'}</button>
+      )}
+      {unsent && (
+        <button type="button" data-part="continue" onClick={() => continueRecording(agentId)} aria-label="Record on: the new part goes with this one, in order" title="Continue: record on (both parts go together, in order)" className="rounded px-1 text-[11px] text-rose-200/80 hover:text-rose-100">●+</button>
       )}
       {unsent && (
         <button type="button" onClick={() => discardUnsent(agentId)} aria-label="Throw the unsent voice message away" title="Throw it away" className="rounded px-1 text-[11px] text-white/55 hover:text-white">x</button>

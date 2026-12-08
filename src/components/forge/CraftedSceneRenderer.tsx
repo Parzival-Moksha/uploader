@@ -16,6 +16,7 @@ import { extractModelStats } from './ModelPreview'
 import { useInputManager } from '../../lib/input-manager'
 import { FlameShader, FlagShader, CrystalShader, WaterShader, ParticleEmitterShader, GlowOrbShader, AuroraShader } from './ShaderPrimitives'
 import { getCraftTexturePreset, computeAutoTiling, canHaveTexture } from '../../lib/forge/craft-textures'
+import { loadCraftAfterWalkable } from '../../lib/forge/craft-texture-startup'
 import { clampText3DInput } from '../../lib/forge/text-3d-object'
 import { applyCraftAnimation } from '../../lib/forge/craft-animation'
 import { useFrameWhen } from '../../lib/use-frame-when'
@@ -105,14 +106,14 @@ function useCraftTexture(primitive: CraftedPrimitive): THREE.Texture | null {
 
   useEffect(() => {
     if (!preset || !wantsTexture) { setTexture(null); return }
-    let cancelled = false
 
     const cloneKey = `${preset.texturePath}:${repeat}`
     const existing = craftTextureClones.get(cloneKey)
     if (existing) { setTexture(existing); return }
 
-    loadCraftTextureSource(preset.texturePath).then(source => {
-      if (cancelled || !source) return
+    // Keep the existing coloured geometry on the first screen; its material picture streams after walking is ready.
+    return loadCraftAfterWalkable(() => loadCraftTextureSource(preset.texturePath), source => {
+      if (!source) return
       const clone = source.clone()
       clone.repeat.set(repeat, repeat)
       clone.needsUpdate = true
@@ -121,7 +122,6 @@ function useCraftTexture(primitive: CraftedPrimitive): THREE.Texture | null {
       setTexture(clone)
     })
 
-    return () => { cancelled = true }
   }, [preset, wantsTexture, repeat, gl])
 
   return texture

@@ -134,8 +134,17 @@ export function serializeCard({ fields = {}, who = '' }) {
  * The note an agent reads: who it is, in a few lines. No `]` inside (the thread hides `[Oasis you: …]` blocks,
  * normalize.js). `tools`: the path of scripts/me.mjs, so the agent can look at itself and around, and edit its card.
  */
-export function characterNote(card, { file = '', tools = '', showFiles = true, memory = '' } = {}) {
+export function characterNote(card, { file = '', tools = '', showFiles = true, memory = '', allows = null } = {}) {
   const f = card.fields || {};
+  // A KEPT agent (its allowed list only; the summoned Tyler) is offered only what its list allows (Anorak 8 Dec, after
+  // Hustler's ninth release test: the card said one thing, the list refused it, twice): `allows` is its list's judge,
+  // { command(cmd), write(file), tool(name) } -> boolean. No me.mjs verbs, no questions or mission file, no delete rule
+  // for an agent with no shell, no SendUserFile, unless the list itself allows them.
+  if (allows) {
+    if (tools && !(allows.command(`node "${tools}" look`) && allows.command(`node "${tools}" come "x"`))) tools = '';
+    if (showFiles && !allows.tool('SendUserFile')) showFiles = false;
+  }
+  const askLater = ASK_LATER && (!allows || allows.write(path.join(QUESTIONS_DIR, 'question.md')));
   const parts = [`You are ${f.name || 'an agent'}, an agent in the owner's Oasis, a 3D village on this machine where the owner walks around and talks to you.`];
   if (f.role) parts.push(`Role: ${f.role}`);
   if (card.who) parts.push(`Who you are: ${oneLine(card.who, WHO_MAX)}`);
@@ -151,11 +160,11 @@ export function characterNote(card, { file = '', tools = '', showFiles = true, m
   if (showFiles) parts.push(SHOW_FILES);
   // Its folder's memory, shared with every runtime working there (memory.js; the owner, 2 Dec: the exocortex).
   if (memory) parts.push(memory);
-  parts.push(DELETE_LINE);
-  if (ASK_LATER) parts.push(ASK_LATER);
+  if (!allows || allows.command('rm x')) parts.push(DELETE_LINE);
+  if (askLater) parts.push(ASK_LATER);
   // The village tells "needs you" from "finished" by this (2026-11-21): a mission file walks the agent up to the owner,
   // a reply ending with a question no longer does.
-  if (ASK_LATER) parts.push(DECISION_LINE);
+  if (askLater) parts.push(DECISION_LINE);
   if (file) parts.push(`Your card is the file ${file}.`);
   return `[Oasis you: ${parts.map((p) => (/[.!?]$/.test(p) ? p : `${p}.`)).join(' ').replace(/\]/g, ')')}]`;
 }

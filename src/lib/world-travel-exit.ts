@@ -79,21 +79,47 @@ function revealSoon(gateId: string) {
   }, 30))
 }
 
-/** A temporary portal: opens with the active placement effect (and the portal's own reveal burst). */
-export function openTravelPortal(gate: Parameters<ReturnType<typeof useOasisStore.getState>['addLocalPortalGate']>[0]): void {
+/** A temporary portal: opens with the active placement effect (and the portal's own reveal burst). `effect: false`: no
+ *  placement effect (an arrival: Anorak, 4 Dec, the owner: 'another thing that will lag us... at the most critical
+ *  time'; the roll-out and the gate are the arrival, until Perf measures one). */
+export function openTravelPortal(gate: Parameters<ReturnType<typeof useOasisStore.getState>['addLocalPortalGate']>[0], options: { effect?: boolean } = {}): void {
   const store = useOasisStore.getState()
   store.addLocalPortalGate(gate)
-  store.spawnPlacementVfx(gate.position)
+  if (options.effect !== false) store.spawnPlacementVfx(gate.position)
   revealSoon(gate.id)
 }
 
-/** It closes: the placement effect once more where it stood, and it is gone. */
-export function closeTravelPortal(gateId: string): void {
+/** It closes: the placement effect once more where it stood (unless `effect: false`, or it stands in a world he has
+ *  left: a World-menu trip closes its outbound portal after he arrived, and the effect played at that spot in the new
+ *  world, an effect on arrival), and it is gone. */
+export function closeTravelPortal(gateId: string, options: { effect?: boolean } = {}): void {
   const store = useOasisStore.getState()
   const gate = store.localPortalGates.find(candidate => candidate.id === gateId)
   if (!gate) return
-  store.spawnPlacementVfx(gate.position)
+  if (options.effect !== false && standsIn(gate, store.activeWorldId)) store.spawnPlacementVfx(gate.position)
   store.removeLocalPortalGate(gateId)
+}
+
+type GateLike = { id: string; position: [number, number, number]; sourceWorldId?: string }
+/** A gate stands in a world when it has no world of its own or is of that one (PortalGateLayer draws only these). */
+function standsIn(gate: GateLike, worldId: string | null | undefined): boolean {
+  return !gate.sourceWorldId || !worldId || gate.sourceWorldId === worldId
+}
+
+/**
+ * The portal he steps out of on arrival, if one stands in the world: the gate the arrival was made from (its id), else
+ * any within 2.5 m. The owner, 4 Dec: through a portal into Oasis Dusk, the real gate stood there and another was drawn
+ * on top ('there should not be two portal gates'): a gate's own spawn can be further than 2.5 m from it. With
+ * `worldId`, only gates that stand in that world: the trip's own outbound portal (of the world he left) is still in the
+ * list when he arrives, not drawn there, and would have counted as the gate standing at his back.
+ */
+export function standingExitGate<G extends GateLike>(arrival: { position: [number, number, number]; gateId?: string }, gates: readonly G[], worldId?: string | null): G | null {
+  const here = gates.filter(gate => standsIn(gate, worldId))
+  if (arrival.gateId) {
+    const own = here.find(gate => gate.id === arrival.gateId)
+    if (own) return own
+  }
+  return here.find(gate => Math.hypot(gate.position[0] - arrival.position[0], gate.position[2] - arrival.position[2]) < 2.5) ?? null
 }
 
 /**
@@ -109,14 +135,14 @@ export function openTravelExit(
   if (typeof window === 'undefined') return
   const store = useOasisStore.getState()
   if (arrival && worldId) {
-    const near = [...store.portalGates, ...store.localPortalGates].find(gate =>
-      Math.hypot(gate.position[0] - arrival.position[0], gate.position[2] - arrival.position[2]) < 2.5)
+    const near = standingExitGate(arrival, [...store.portalGates, ...store.localPortalGates], worldId)
     console.info(`[WorldTravel] exit at ${arrival.position.map(n => n.toFixed(1)).join(',')}: ${near ? `the portal ${near.id} already stands there` : 'a portal opens at his back'}`)
     if (!near) {
       const gate = exitPortal(arrival, worldId, `travel-exit-${Date.now().toString(36)}`)
-      openTravelPortal(gate)
+      // No placement effect on arrival (Anorak, 4 Dec): the gate and the roll-out are the arrival.
+      openTravelPortal(gate, { effect: false })
       // Open long enough for an agent that follows him to come out after him (travel-companions.ts).
-      window.setTimeout(() => closeTravelPortal(gate.id), Math.max(TRAVEL.exitCloseMs, COMPANION.delayMs + COMPANION.rollMs))
+      window.setTimeout(() => closeTravelPortal(gate.id, { effect: false }), Math.max(TRAVEL.exitCloseMs, COMPANION.delayMs + COMPANION.rollMs))
     }
     requestCompanionExit({ x: arrival.position[0], z: arrival.position[2], yaw: arrival.yaw }, performance.now())
   }

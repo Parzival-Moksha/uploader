@@ -17,7 +17,9 @@ import { useRef, useEffect, useState, useContext, useSyncExternalStore } from 'r
 import { geometryVersion, groundHeightAt, groundUnder, guardStep } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
 import { isDragLookOn } from '../../lib/drag-look'
-import { isFreeMouseTurning } from '../../lib/free-mouse-turn'
+import { isFreeMouseHeld, isFreeMouseTurning } from '../../lib/free-mouse-turn'
+import { angleDelta, easeTurn, offScreen, yawToward } from '../../lib/studio/station-turn'
+import { bodyFacesAim, legsStrafe } from '../../lib/forge/body-facing'
 import { firstPersonBlend, firstPersonBodyHidden, firstPersonCamera, zoomFloor } from '../../lib/camera-modes'
 import { useFrame, useLoader } from '@react-three/fiber'
 import { useKeyboardControls } from '@react-three/drei'
@@ -49,6 +51,7 @@ import {
   setPlayerCameraOrbit,
   setPlayerSpellCasting,
   subscribePlayerAvatarTeleport,
+  subscribePlayerTurnToSee,
   getPlayerCinematic,
   subscribePlayerManaRecharging,
   subscribePlayerSpellCasting,
@@ -60,8 +63,9 @@ import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID } from '../../lib/portal-ga
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { useOasisStore } from '../../store/oasisStore'
 import { getCachedJson, loadCachedJson, subscribeCachedJson } from '../../lib/cached-json'
-import { moveSideFor } from '../../lib/forge/move-side'
-import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, armedWeapon, castGestureFor, createHeldGun, getPlayerAvatarHeight, measureAvatarHeight, playerHeightScale, setPlayerAvatarHeight } from './combat-stance'
+import { clipSideForStick, moveSideFor, stickWorldMove } from '../../lib/forge/move-side'
+import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, armedWeapon, castGestureFor, createHeldGun, getPlayerAvatarHeight, gunAimPoint, measureAvatarHeight, playerHeightScale, setPlayerAvatarHeight } from './combat-stance'
+import { aimDirection, cursorAimNdc } from '@/lib/cursor-aim'
 import { getLocalSessionId } from '../../lib/pvp-bridge'
 import { getVillageCombatVersion, getVillageVitals, isFlinching, subscribeVillageCombat } from '../../lib/village/village-combat'
 import { VillageCorpseDrop } from '../village/VillageCombatHud'
@@ -178,6 +182,11 @@ function distanceToTpsZoom(distance: number): number {
 }
 
 const DEFAULT_TPS_CAMERA_ZOOM = distanceToTpsZoom(CAMERA_DISTANCE)
+
+// The held rifle's aim, each frame (no allocation).
+const _gunAimDir = new THREE.Vector3()
+const _gunAimAt = new THREE.Vector3()
+const _gunBodyFwd = new THREE.Vector3()
 
 // Random dance clips for X key: the Mixamo ones (on his machine only: they can't ship) and the shipped CC0 ones, so X
 // always does something (the owner, 26 Nov: "Backflip goes among the things my avatar does if I hit X", "I like
@@ -315,6 +324,24 @@ export function PlayerAvatar({
     lastArmedRef.current = null
     return () => { gun.dispose(); if (heldGunRef.current === gun) heldGunRef.current = null }
   }, [vrm])
+  // One throw per bolt, squeezed into the bolt's cast time and started from its beginning each cast (the owner, 5 Dec:
+  // firing fast, "the throwing animation starts from the beginning"). CombatBoltLayer sends oasis:cast-gesture.
+  useEffect(() => {
+    const onGesture = (event: Event) => {
+      const detail = (event as CustomEvent<{ spell?: string; ms?: number }>).detail
+      const controller = animControllerRef.current
+      if (!controller || !detail?.spell) return
+      const { clip } = castGestureFor(detail.spell)
+      void controller.preloadClip(clip).then(ok => {
+        if (!ok || animControllerRef.current !== controller) return
+        const seconds = controller.getClipDuration(clip) ?? 1
+        const timeScale = Math.max(1, (seconds * 1000) / Math.max(150, detail.ms ?? 600))
+        controller.transitionTo('custom', clip, { loop: false, timeScale, restart: true })
+      })
+    }
+    window.addEventListener('oasis:cast-gesture', onGesture)
+    return () => window.removeEventListener('oasis:cast-gesture', onGesture)
+  }, [])
   const combatClipRef = useRef<string | null>(null)
   const gestureSeenRef = useRef<{ clip: string; at: number } | null>(null)
   const manaRechargeAnimationActiveRef = useRef(false)
@@ -437,6 +464,8 @@ export function PlayerAvatar({
         camera: cam ? [cam.position.x, cam.position.y, cam.position.z] : null,
         forward: cam ? cam.getWorldDirection(new THREE.Vector3()).toArray() : null,
         feet: [positionRef.current.x, positionRef.current.y, positionRef.current.z],
+        // The way the body faces (radians; forward = sin, cos): whether it stays while the view turns (body-facing.ts).
+        yaw: facingAngle.current,
         height: getPlayerAvatarHeight(), bodyVisible: groupRef.current?.visible ?? null,
         inputState: im.inputState, freeMouse: im.freeMouse, pointerLocked: im.pointerLocked, turnLock: im._turnLock, layers: [...im._uiLayerStack],
       }
@@ -627,6 +656,29 @@ export function PlayerAvatar({
     return () => window.removeEventListener(PLAYER_PRESS_EVENT, onPress)
   }, [])
 
+  // E at a Studio station whose panel is off his screen (lib/studio/station-turn.ts; Anorak, 4 Dec): him and the view
+  // to it, eased over a third of a second; his right button held (now or during it) leaves it to his hand.
+  const stationTurnRef = useRef<{ fromFacing: number; dFacing: number; fromAz: number; dAz: number; start: number; ms: number } | null>(null)
+  useEffect(() => subscribePlayerTurnToSee((target, ms) => {
+    const camera = frameCameraRef.current as THREE.PerspectiveCamera | null
+    if (!camera || useInputManager.getState().inputState !== 'third-person') return false
+    if (isFreeMouseHeld() || isFreeMouseTurning() || getPlayerCinematic()) return false
+    camera.updateMatrixWorld()
+    const view = new THREE.Vector3(target[0], target[1], target[2]).applyMatrix4(camera.matrixWorldInverse)
+    if (!offScreen(view, camera.fov || 60, camera.aspect || 16 / 9)) return false
+    const at = positionRef.current
+    const toFacing = yawToward([at.x, at.z], [target[0], target[2]])
+    stationTurnRef.current = {
+      fromFacing: facingAngle.current,
+      dFacing: angleDelta(facingAngle.current, toFacing),
+      fromAz: cameraAzimuth.current,
+      dAz: angleDelta(cameraAzimuth.current, toFacing + Math.PI),
+      start: performance.now(),
+      ms: Math.max(1, ms),
+    }
+    return true
+  }), [])
+
   useEffect(() => {
     const applyTeleportPose = (pose: PlayerAvatarPose) => {
       const [x, , z] = pose.position
@@ -745,6 +797,13 @@ export function PlayerAvatar({
     cameraLagRef.current.z += ((aim ? aim.z : 0) - cameraLagRef.current.z) * ease
     if (!aim && cameraLagRef.current.lengthSq() < 1e-8) cameraLagRef.current.set(0, 0, 0)
     v.update(delta)
+    // The rifle in hand points where the shots go, on any body (combat-stance.ts; the owner, 5 Dec, on his VRM0).
+    if (heldGunRef.current) {
+      aimDirection(state.camera, cursorAimNdc(), _gunAimDir)
+      state.camera.getWorldPosition(_gunAimAt).addScaledVector(_gunAimDir, 30)
+      _gunBodyFwd.set(Math.sin(facingAngle.current), 0, Math.cos(facingAngle.current))
+      heldGunRef.current.aim(gunAimPoint(_gunAimAt), _gunBodyFwd)
+    }
     // Its soles on the ground that is really under it: the terrain, or a crafted floor (the plaza, a step) within a
     // step of the feet; the body eased up or down so its lowest sole stands there (feet-on-ground.ts).
     const soleRest = soleRestRef.current
@@ -819,6 +878,20 @@ export function PlayerAvatar({
           MIN_ELEVATION,
           Math.min(MAX_ELEVATION, cameraElevation.current + mouseDelta.y * sens)
         )
+      }
+    }
+
+    // E's turn to a station (above): eased; his right button or a cinematic ends it where it is.
+    const stationTurn = stationTurnRef.current
+    if (stationTurn) {
+      if (!isThirdPersonActive || isFreeMouseHeld() || isFreeMouseTurning() || getPlayerCinematic()) {
+        stationTurnRef.current = null
+      } else {
+        const k = Math.min(1, (performance.now() - stationTurn.start) / stationTurn.ms)
+        const e = easeTurn(k)
+        facingAngle.current = normalizeAngle(stationTurn.fromFacing + stationTurn.dFacing * e)
+        cameraAzimuth.current = normalizeAngle(stationTurn.fromAz + stationTurn.dAz * e)
+        if (k >= 1) stationTurnRef.current = null
       }
     }
 
@@ -917,17 +990,14 @@ export function PlayerAvatar({
       sprintRef.current.intensity += (targetIntensity - sprintRef.current.intensity) * (1 - Math.exp(-5 * delta))
       sprintRef.current.multiplier = speedMult
 
-      // Camera forward direction (projected to XZ plane)
+      // Camera forward, and the move, from the same basis the clip choice uses (move-side.ts).
       const az = cameraAzimuth.current
-      const camForward = _camFwd.current.set(-Math.sin(az), 0, -Math.cos(az))
-      const camRight = _camRt.current.set(-camForward.z, 0, camForward.x) // perpendicular right
-
-      // Movement direction relative to camera
-      const moveDir = _moveDir.current.set(0, 0, 0)
       const moveZ = (forward ? 1 : 0) - (backward ? 1 : 0) + mobileMoveZ
       const moveX = (right ? 1 : 0) - (left ? 1 : 0) + mobileMoveX
-      moveDir.addScaledVector(camForward, moveZ)
-      moveDir.addScaledVector(camRight, moveX)
+      const stick = stickWorldMove(moveX, moveZ, az)
+      const camForward = _camFwd.current.set(stick.fx, 0, stick.fz)
+      const camRight = _camRt.current.set(-camForward.z, 0, camForward.x) // perpendicular right
+      const moveDir = _moveDir.current.set(stick.x, 0, stick.z)
       if (cinematic?.target) {
         const toX = cinematic.target[0] - positionRef.current.x
         const toZ = cinematic.target[1] - positionRef.current.z
@@ -940,11 +1010,18 @@ export function PlayerAvatar({
       // move-side.ts). The owner, 30 Nov, Firebolt in hand: holding S the walk and the aim turned the body opposite
       // ways every frame and it settled sideways, "walking left... even though it's actually coming towards the
       // camera". Without the directional clips (not loaded yet) the body turns to where it walks instead; never both.
+      // Only with 'Lock on to the aim' (off by default): otherwise armed moves and turns like unarmed (body-facing.ts).
       const armedLegs = !!armedWeapon()
+      const lockOn = settings.combatLockOn === true
       const legsController = animControllerRef.current
-      if (armedLegs) legsController?.preloadMoveClips()
-      const faceAim = armedLegs && !!legsController?.moveClipsReady()
-      legsController?.setMoveSide(faceAim && wantsToMove ? moveSideFor(Math.atan2(moveDir.x, moveDir.z), Math.atan2(camForward.x, camForward.z)) : null)
+      if (armedLegs && lockOn) legsController?.preloadMoveClips()
+      const faceAim = legsStrafe({ armed: armedLegs, lockOn, directionalClips: !!legsController?.moveClipsReady() })
+      // The stick's own axes (a phone pull-back, or S). A cinematic has replaced moveDir with its target, so that
+      // direction wins; otherwise the tested chooser (clipSideForStick) so a small sideways bias stays the back jog.
+      const stickSide = cinematic?.target
+        ? moveSideFor(Math.atan2(moveDir.x, moveDir.z), Math.atan2(camForward.x, camForward.z))
+        : clipSideForStick(moveX, moveZ, az)
+      legsController?.setMoveSide(faceAim && wantsToMove ? stickSide : null)
       if (wantsToMove && getPlayerSpellCasting()) {
         setPlayerSpellCasting(false)
       }
@@ -967,9 +1044,11 @@ export function PlayerAvatar({
         if (velocityRef.current.lengthSq() < 0.001) velocityRef.current.set(0, 0, 0)
         isMovingRef.current = velocityRef.current.lengthSq() > 0.01
       }
-      // Armed: the body turns to where the camera looks (a shooter's stance): standing, or moving with its directional
-      // clips. Moving without them it faces where it walks (above), so the two turns never fight.
-      if (armedLegs && (faceAim || !wantsToMove)) {
+      // Armed: the body turns to where the camera looks (a shooter's stance) while it moves on its directional clips and
+      // while it casts; moving without them it faces where it walks (above), so the two turns never fight. Standing still
+      // it stays, and turning the view orbits around it (the owner, 5 Dec: 'I would see myself when I rotated around, and
+      // my avatar would stay'; lib/forge/body-facing.ts).
+      if (bodyFacesAim({ armed: armedLegs, lockOn, directionalClips: faceAim, moving: wantsToMove, casting: getPlayerSpellCasting() })) {
         const aimAngle = Math.atan2(camForward.x, camForward.z)
         let aimDiff = aimAngle - facingAngle.current
         while (aimDiff > Math.PI) aimDiff -= Math.PI * 2
@@ -1161,7 +1240,10 @@ export function PlayerAvatar({
           // Each spell its own gesture (combat-stance.ts): a hurled fireball, an ice punch, the gun's recoil.
           const gesture = castGestureFor(useOasisStore.getState().selectedSpellId)
           const gestureClip = gesture.clip || SPELL_CAST_ANIMATION_ID
-          animControllerRef.current.preloadClip(gestureClip).then(ok => {
+          // The machine gun plays no clip: the held aim pose stays (legs walking) and each round kicks the rifle
+          // itself (combat-stance.ts gunKick). Looping the pistol clip gave one slow 0.6 s arm swing per seven
+          // rounds (the owner, 5 Dec: "only the shot part", not the raise).
+          if (armedWeapon() !== 'gun') animControllerRef.current.preloadClip(gestureClip).then(ok => {
             if (ok && getPlayerSpellCasting()) {
               animControllerRef.current?.transitionTo('custom', gestureClip, { loop: gesture.loop })
             }

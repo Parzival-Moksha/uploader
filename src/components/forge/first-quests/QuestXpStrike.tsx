@@ -7,18 +7,23 @@
 // and "+60 XP" counts up in gold under the tracker, with "Level 2" when a level was reached. Under 1.5 s, one crack of
 // lightning (the shipped el-lightning-impact), nothing to click, never blocks input (pointer-events none). With reduced
 // motion: no bolt and no flicker, only the line.
+// 4 Dec (the owner's install film, 16:20: 'it should show which objective was achieved... I saw none of that'): the quest
+// finished while his Character window was open, and the strike was drawn under every window. It is on the notice layer
+// now, above them all, and names the quest over the number.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
 import { GAME_HUD_TEXT } from '@/components/forge/GameKeycap'
 import { useAudioManager } from '@/lib/audio-manager'
+import { questCopy } from '@/lib/first-quests/copy'
+import type { QuestId } from '@/lib/first-quests/state'
 
 const GOLD = '#f5c96a'
 const CYAN = '#3ef3e0'
 const STRIKE_MS = 1400
 const SOUND = '/audio/spells-cc0/el-lightning-impact.ogg'
 
-interface Strike { key: number; xp: number; level: number; leveledUp: boolean; seed: number }
+interface Strike { key: number; xp: number; level: number; leveledUp: boolean; seed: number; title: string | null }
 
 /** A jagged bolt from a to b: a few kinks off the straight line, the middle ones wildest. */
 function boltPath(ax: number, ay: number, bx: number, by: number, seed: number): string {
@@ -58,6 +63,12 @@ function useCountUp(target: number, run: number): number {
   return n
 }
 
+/** The finished quest's name, from its id (first quests only; an academy skill's id has none). */
+function questTitle(id: unknown): string | null {
+  if (typeof id !== 'string' || id.startsWith('academy-')) return null
+  try { return questCopy(id as QuestId).title || null } catch { return null }
+}
+
 export function QuestXpStrike() {
   const [strike, setStrike] = useState<Strike | null>(null)
   const mobile = useIsMobileOasis()
@@ -66,12 +77,12 @@ export function QuestXpStrike() {
   useEffect(() => {
     let timer: number | undefined
     const onXp = (event: Event) => {
-      const d = (event as CustomEvent<{ xp?: unknown; level?: unknown; leveledUp?: unknown; replay?: unknown }>).detail || {}
+      const d = (event as CustomEvent<{ id?: unknown; xp?: unknown; level?: unknown; leveledUp?: unknown; replay?: unknown }>).detail || {}
       const xp = typeof d.xp === 'number' && Number.isFinite(d.xp) ? Math.max(0, Math.round(d.xp)) : 0
       // A replay books no XP (Battlemage, e9eb40e2): the bolt still strikes, without a number.
       if (!xp && d.replay !== true) return
       counter.current += 1
-      setStrike({ key: counter.current, xp, level: typeof d.level === 'number' ? d.level : 0, leveledUp: d.leveledUp === true, seed: 1 + Math.floor(Math.random() * 2147483000) })
+      setStrike({ key: counter.current, xp, level: typeof d.level === 'number' ? d.level : 0, leveledUp: d.leveledUp === true, seed: 1 + Math.floor(Math.random() * 2147483000), title: questTitle(d.id) })
       try { useAudioManager.getState().playUrl(SOUND, 0.8) } catch { /* a sound never breaks the moment */ }
       window.clearTimeout(timer)
       // It ends with its own animation (below); this is only the fallback if no animation runs.
@@ -96,7 +107,7 @@ export function QuestXpStrike() {
 
   if (!strike) return null
   return (
-    <div className="pointer-events-none fixed inset-0 z-[calc(var(--z-hud)_+_15)]" data-quest-xp-strike={strike.xp} aria-hidden
+    <div className="pointer-events-none fixed inset-0" style={{ zIndex: 'calc(var(--z-notice) + 5)' }} data-quest-xp-strike={strike.xp} aria-hidden
       onAnimationEnd={event => { if (event.animationName === 'oasisXpLine' || (strike.xp === 0 && event.animationName === 'oasisXpFlash')) setStrike(null) }}>
       <style>{`@keyframes oasisXpBolt{0%{stroke-dashoffset:1;opacity:1}18%{stroke-dashoffset:0;opacity:1}40%{opacity:.25}48%{opacity:1}100%{stroke-dashoffset:0;opacity:0}}
 @keyframes oasisXpFlash{0%{opacity:0}10%{opacity:.16}22%{opacity:0}30%{opacity:.08}100%{opacity:0}}
@@ -125,6 +136,7 @@ export function QuestXpStrike() {
         className="absolute flex flex-col items-end gap-0.5 max-[700px]:items-center"
         style={{ ...(mobile ? { left: 116 + (typeof window === 'undefined' ? 0 : (window.innerWidth - 124) / 2), top: 178, transform: 'translateX(-50%)' } : { right: 178, top: 170 }), animation: `oasisXpLine ${STRIKE_MS}ms ease-out forwards` }}
       >
+        {strike.title && <span data-quest-done-title className="text-[12px] font-black uppercase tracking-[0.14em]" style={{ ...GAME_HUD_TEXT, color: CYAN, textShadow: `0 0 10px ${CYAN}88, 0 1px 0 #000, 0 0 3px #000` }}>Quest done · {strike.title}</span>}
         <span className="text-[22px] font-black" style={{ ...GAME_HUD_TEXT, color: GOLD, textShadow: `0 0 12px ${GOLD}aa, 0 1px 0 #000, 0 0 3px #000` }}>+{count} XP</span>
         {strike.leveledUp && strike.level > 0 && (
           <span className="text-[13px] font-black" style={{ ...GAME_HUD_TEXT, color: CYAN, letterSpacing: '0.2em', textShadow: `0 0 10px ${CYAN}, 0 1px 0 #000` }}>Level {strike.level}</span>

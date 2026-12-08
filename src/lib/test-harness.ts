@@ -5,6 +5,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { useOasisStore } from '../store/oasisStore'
+import type { PlacementVfxType } from './forge/placement-types'
 import { useInputManager } from './input-manager'
 import { dispatch } from './event-bus'
 import type { AgentWindowType } from './agent-window-types'
@@ -28,6 +29,8 @@ export interface OasisTestHarness {
   getCameraTarget: () => [number, number, number]
 
   // ── ACTIONS ────────────────────────────────────────────────
+  /** Plays a placement effect at a spot (e.g. 'groundslam'), for frame-time measurements of spell effects. */
+  spawnVfx: (position: [number, number, number], type?: PlacementVfxType) => void
   placeAgentWindow: (agentType: AgentWindowType, position?: [number, number, number]) => string
   selectObject: (id: string | null) => void
   focusWindow: (id: string) => void
@@ -61,6 +64,10 @@ export function installTestHarness() {
     getFocusedWindowId: () => useOasisStore.getState().focusedAgentWindowId,
 
     getSelectedObjectId: () => useOasisStore.getState().selectedObjectId,
+
+    /** Plays a placement effect at a spot (Perf, 4 Dec: frame-time budgets for spell effects; Ground Slam at arrival). */
+    spawnVfx: (position: [number, number, number], type?: PlacementVfxType) =>
+      useOasisStore.getState().spawnPlacementVfx(position, type),
 
     getPlacedAgentWindows: () =>
       useOasisStore.getState().placedAgentWindows.map(w => ({

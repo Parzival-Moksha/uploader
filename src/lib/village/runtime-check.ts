@@ -59,7 +59,11 @@ export function claudeState(e: Env = realEnv()): RuntimeState {
   const names = e.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude']
   const found = Boolean(e.env.OASIS_CLAUDE_BIN) || Boolean(onPath(e, names))
     || e.exists(path.join(e.home, '.local', 'bin', e.platform === 'win32' ? 'claude.exe' : 'claude'))
-  if (!found) return { ready: false, missing: 'Install Claude Code (`npm install -g @anthropic-ai/claude-code`), then run `claude` once to sign in.' }
+  // The engine's own words (signin.js; the owner's first install, 4 Dec: the npm line failed for him), for a page that
+  // has no answer from the engine: Anthropic's native installer, never npm.
+  if (!found) return { ready: false, missing: e.platform === 'win32'
+    ? 'Claude Code is not on this computer yet (the Claude app alone is not enough): open PowerShell, paste `irm https://claude.ai/install.ps1 | iex`, then run `claude` once and sign in when it asks. Then press Look again.'
+    : 'Claude Code is not on this computer yet (the Claude app alone is not enough): open a terminal, paste `curl -fsSL https://claude.ai/install.sh | bash`, then run `claude` once and sign in when it asks. Then press Look again.' }
   return { ready: true, missing: '' }
 }
 
@@ -87,7 +91,7 @@ export function codexState(e: Env = realEnv()): RuntimeState {
   const login = codexLogin(e)
   const cli = Boolean(onPath(e, e.platform === 'win32' ? ['codex.cmd', 'codex.exe', 'codex'] : ['codex']))
   if (!login) {
-    return { ready: false, missing: cli ? 'Sign in to Codex once: run `codex login` in a terminal.' : 'Install Codex (`npm install -g @openai/codex`), then run `codex login` once.' }
+    return { ready: false, missing: cli ? 'Sign in to Codex once: run `codex login` in a terminal.' : `Install Codex (\`${e.platform === 'win32' ? 'npm.cmd' : 'npm'} install -g @openai/codex\`), then run \`codex login\` once.` }
   }
   if (!codexAdapterFound(e)) {
     return { ready: false, missing: 'One step left: the Oasis installs its Codex bridge (about 540 MB, a few minutes).', setup: 'codex-adapter', detail: login }

@@ -10,20 +10,26 @@
 import { useSyncExternalStore } from 'react'
 import { KitChip, KitToggle } from '@/components/ui-kit'
 import { useOasisStore } from '../../store/oasisStore'
-import { askComeWhenDone, clearVillageComing, comeWhenDoneWhat, getVillageComeVersion, isComeWhenDoneAsked, subscribeVillageCome, villageComingList } from './village-come'
+import { clearVillageComing, comeWhenDoneWhat, getVillageComeVersion, isComeSwitchOn, isComeWhenDoneAsked, setComeSwitch, subscribeVillageCome, villageComingList } from './village-come'
 
 /** Under the composer, next to "urgent". */
 export function ComeWhenDoneToggle({ agentId }: { agentId: string }) {
-  const key = useOasisStore(s => s.agentEngine.agents[agentId]?.identity || s.agentEngine.agents[agentId]?.sessionId || agentId)
+  const agent = useOasisStore(s => s.agentEngine.agents[agentId])
   useSyncExternalStore(subscribeVillageCome, getVillageComeVersion, () => 0)
+  if (!agent) return null
+  const key = agent.identity || agent.sessionId || agentId
   const asked = isComeWhenDoneAsked(key)
+  // On for an agent that is with him by its role (a video it brought, something it came to tell him) until he unchecks it.
+  const on = isComeSwitchOn(agent)
   const what = comeWhenDoneWhat(key)
   return (
     <span title={asked
-      ? `When its turn ends with ${what ? `"${what}"` : 'this'} done, it walks to you wherever you are and says its line there. Once; then this is off again.`
-      : 'Come to me when this is done: its next finished turn walks it to you (also: say "come to me when you\'re done with ...")'}
+      ? `When its turn ends with ${what ? `"${what}"` : 'this'} done, it walks to you wherever you are and says its line there.`
+      : on
+        ? 'It stays with you. Uncheck this and close its panel, and it goes back (with a video: never back for that one).'
+        : 'Come to me when this is done: its next finished turn walks it to you (also: say "come to me when you\'re done with ...")'}
     >
-      <KitToggle checked={asked} onChange={on => askComeWhenDone(key, on)} label="come to me when done" data-come-when-done={asked ? 'on' : 'off'} />
+      <KitToggle checked={on} onChange={next => setComeSwitch(agent, next)} label="come to me when done" data-come-when-done={on ? 'on' : 'off'} />
     </span>
   )
 }

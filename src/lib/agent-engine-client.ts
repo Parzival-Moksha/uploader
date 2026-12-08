@@ -43,6 +43,8 @@ export const ENGINE_OLDER_THAN_PAGE = 'The agent engine is older than this page:
 export const ENGINE_OUTDATED_EVENT = 'oasis:engine-outdated'
 /** Widened permissions the engine tells the page about when there is no Telegram (confirm.js): { lines } (SecurityNotices). */
 export const ENGINE_SECURITY_EVENT = 'oasis:engine-security'
+/** A new line of his log (detail: { entry }); OwnerLogList.tsx keeps the list. */
+export const ENGINE_OWNERLOG_EVENT = 'oasis:engine-ownerlog'
 export interface EngineSecurityLine { id: string; at: number; text: string }
 
 /** An engine error that means "this engine doesn't have that command yet". */
@@ -641,6 +643,9 @@ export class AgentEngineClient {
         if (this.stageHandler) this.announceStage()
         if (typeof message.show === 'string') this.emitShow(message.show)
         if (Array.isArray(message.security)) this.emitSecurity(message.security)
+        return
+      case 'ownerlog':
+        if (typeof window !== 'undefined' && message.entry) window.dispatchEvent(new CustomEvent(ENGINE_OWNERLOG_EVENT, { detail: { entry: message.entry } }))
         return
       case 'security':
         if (Array.isArray(message.lines)) this.emitSecurity(message.lines)

@@ -19,7 +19,10 @@ export function fileFacts(text) {
   const rest = at >= 0 ? text.slice(at).split('\n').slice(1).join('\n') : '';
   const end = rest.search(/^## /m);
   const log = end >= 0 ? rest.slice(0, end) : rest;
-  return { state, logLines: log.split('\n').filter((l) => l.trim()).length };
+  // For his log (owner-log.js): the question's own heading, and who asks (a 'by:', 'from:' or 'who:' line).
+  const title = (/^#\s+(.+)$/m.exec(text)?.[1] || '').trim().slice(0, 160) || null;
+  const by = (/^(?:by|from|who):\s*(.+)$/im.exec(text)?.[1] || '').trim().slice(0, 60) || null;
+  return { state, logLines: log.split('\n').filter((l) => l.trim()).length, title, by };
 }
 
 /** The folder's .md files (README excluded) -> Map(name -> facts). */
@@ -42,7 +45,7 @@ export function changes(before, after, kind) {
   if (!before || !after) return out;
   for (const [file, f] of after) {
     const b = before.get(file);
-    if (!b) { if (kind === 'questions') out.push({ file, what: f.state === 'answered' ? 'new, answered' : 'new question' }); continue; }
+    if (!b) { if (kind === 'questions') out.push({ file, what: f.state === 'answered' ? 'new, answered' : 'new question', title: f.title || null, by: f.by || null }); continue; }
     if (f.state === 'answered' && b.state !== 'answered') out.push({ file, what: 'answered' });
     else if (kind === 'missions' && f.logLines > b.logLines) out.push({ file, what: 'log grew' });
   }
@@ -59,7 +62,7 @@ export function wakeText(items) {
  * The loop. send(agentName, text) -> Promise<boolean>. Returns stop(). Takes a first look silently (what is already
  * there is not news), then reports changes, coalesced to one message per COALESCE_MS.
  */
-export function startQuestionsWatch({ questionsDir, missionsDir, agent = 'Morrow', send, log = () => {}, pollMs = POLL_MS, coalesceMs = COALESCE_MS, now = Date.now }) {
+export function startQuestionsWatch({ questionsDir, missionsDir, agent = 'Morrow', send, log = () => {}, onChange = null, pollMs = POLL_MS, coalesceMs = COALESCE_MS, now = Date.now }) {
   const dirs = [['questions', questionsDir], ['missions', missionsDir]].filter(([, d]) => d && fs.existsSync(d));
   if (!dirs.length) { log('questions watch: no questions or missions folder set; off'); return () => {}; }
   const seen = new Map(dirs.map(([k, d]) => [k, readFolder(d)]));
@@ -68,7 +71,11 @@ export function startQuestionsWatch({ questionsDir, missionsDir, agent = 'Morrow
   const tick = async () => {
     for (const [kind, dir] of dirs) {
       const after = readFolder(dir);
-      for (const c of changes(seen.get(kind), after, kind)) if (!pending.some((p) => p.dir === kind && p.file === c.file)) pending.push({ dir: kind, ...c });
+      for (const c of changes(seen.get(kind), after, kind)) {
+        // Each change also to the engine at once (his log: a question filed for him), whatever the keeper is told.
+        try { onChange?.({ dir: kind, ...c }); } catch { /* the log never stops the watch */ }
+        if (!pending.some((p) => p.dir === kind && p.file === c.file)) pending.push({ dir: kind, ...c });
+      }
       if (after) seen.set(kind, after);
     }
     if (!pending.length || now() - lastSent < coalesceMs) return;

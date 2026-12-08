@@ -9,7 +9,7 @@ import { settingsTextCss } from '@/components/forge/config/settings-text'
 import { useEffect, useMemo, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { kitConfirm } from '../ui-kit'
-import { ACP_MODE_LABEL, HERMES_MODES, MODE_LABEL, MODE_MEANING, PERMISSION_MODES, switchAgentMode } from './agent-mode'
+import { ACP_MODE_LABEL, HERMES_MODES, MODE_LABEL, MODE_MEANING, PERMISSION_MODES, acpModeChoice, switchAgentMode } from './agent-mode'
 import { CUSTOM_MODEL_VALUE, cleanModelId, harnessModelOptions, type ModelOption } from '../../lib/village/village-models'
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
@@ -44,7 +44,7 @@ import { dismissVillageAgent } from './village-leave'
 import { AgentWhereBar } from './AgentWhereBar'
 import { AgentPanelHeaderTabs, ThreadFontScale, ThreadFontSlider, useAgentPanelTab, useSettingsZoom } from './AgentPanelTabs'
 import { AgentBuildView, hasBuildView } from './AgentBuildView'
-import { WatchBar } from './VillageWatch'
+import { dismissBuildAgent } from './build-agent-homes'
 import { AgentMissionsPage } from './AgentMissionsPage'
 import { KitSelectField, KitChip, kitPrompt } from '@/components/ui-kit'
 import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS, agentDisplayName, canTalkTo, cwdLabel, formatCost, modelLabel, statusColor, statusLabel } from './village-status'
@@ -254,8 +254,13 @@ export function AgentSessionPanel() {
         <>
       {/* Where it is when that is not here: Call here / Go there / Send home (village-worlds.ts). */}
       <AgentWhereBar agentId={agent.id} />
-      {/* Its video waiting for him: what, until when, and Later (VillageWatch.tsx). */}
-      <WatchBar agent={agent} />
+      {/* A build agent whose build ended (one agent per video): Dismiss, and it leaves. */}
+      {agent.buildFor && (agent.building?.endedAt || agent.building?.state === 'built' || agent.building?.state === 'failed') ? (
+        <div data-build-agent-done className="flex shrink-0 items-center gap-2 rounded-md border border-sky-300/30 bg-sky-950/40 px-2 py-1 text-[11.5px] text-sky-50">
+          <span className="min-w-0 flex-1 truncate" title={agent.building.line || undefined}>{agent.building.state === 'failed' ? 'Failed' : 'Built'}{agent.building.title ? `: ${agent.building.title}` : ''}{agent.building.line ? ` · ${agent.building.line}` : ''}. Its thread stays readable from its show agent's Build tab.</span>
+          <KitChip type="button" className="shrink-0 text-[11px]" onClick={() => { void dismissBuildAgent(agent).catch(error => showNotice(`Dismiss failed: ${describeError(error)}`, 'error')) }}>Dismiss</KitChip>
+        </div>
+      ) : null}
 
       <div className="min-h-0 flex-1">
         <ThreadFontScale><AgentSessionView agentId={agent.id} variant="2d" /></ThreadFontScale>
@@ -400,10 +405,13 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
               {/* A typed id is Claude Code's (its CLI takes any claude-… id); another harness offers only its own list. */}
               {!isAcpRuntime(agent.runtime) && <option value={CUSTOM_MODEL_VALUE}>Other model id…</option>}
           </KitSelectField>
-          {isAcpRuntime(agent.runtime) && (
+          {isAcpRuntime(agent.runtime) && (() => {
+            const modes = agent.modes?.length ? agent.modes : agent.runtime === 'hermes' ? HERMES_MODES : []
+            const choice = acpModeChoice(modes, agent.permissionMode, agent.effectivePermissionMode)
+            return (
             <KitSelectField
                 label="Mode"
-                value={agent.permissionMode || ''}
+                value={choice.value}
                 onChange={event => {
                   const mode = event.target.value
                   if (!mode) return
@@ -411,10 +419,11 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
                 }}
                 onKeyDown={event => event.stopPropagation()}
               >
-                <option value="">{`settings (${agent.effectivePermissionMode || '?'})`}</option>
-                {(agent.modes?.length ? agent.modes : agent.runtime === 'hermes' ? HERMES_MODES : []).map(mode => <option key={mode} value={mode}>{ACP_MODE_LABEL[mode] || mode}</option>)}
+                <option value="">{choice.emptyLabel}</option>
+                {modes.map(mode => <option key={mode} value={mode}>{ACP_MODE_LABEL[mode] || mode}</option>)}
             </KitSelectField>
-          )}
+            )
+          })()}
           <EffortSelect agent={agent} />
           </div>
           {/* Locked by the owner (Citizens' a82d764e): one word, and his own unlock (the engine takes it only from his page). */}

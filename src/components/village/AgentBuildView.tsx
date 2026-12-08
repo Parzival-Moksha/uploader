@@ -13,17 +13,45 @@ import { ThreadFontScale, setAgentBuildPick, useAgentBuildPick } from './AgentPa
 import { buildFigureWords, buildForView } from '../../lib/village/village-build-figures'
 export { hasBuildView } from '../../lib/village/village-build-figures'
 import { KitChip } from '@/components/ui-kit'
+import { useState } from 'react'
+import { getAgentEngineClient } from '../../lib/agent-engine-client'
+import { showNotice } from '../forge/GlobalNotice'
 
 const ENDED: Record<string, string> = { done: 'finished', failed: 'stopped', ended: 'gone (its process ended)' }
 
+/** A show agent's past builds (one agent per video): each opens read-only (openBuild), newest first. */
+function PastBuilds({ agent, onOpen }: { agent: EngineAgentState; onOpen: (observerId: string) => void }) {
+  const [busy, setBusy] = useState<string | null>(null)
+  if (!agent.pastBuilds.length) return null
+  return (
+    <div data-agent-past-builds className="flex shrink-0 flex-wrap items-center gap-1 text-[11px]">
+      <span className="kit-hint">Past builds:</span>
+      {[...agent.pastBuilds].reverse().map(past => (
+        <KitChip key={past.sessionId} type="button" disabled={busy !== null} onClick={() => {
+          setBusy(past.sessionId)
+          getAgentEngineClient().cmd('openBuild', { agentId: agent.id, sessionId: past.sessionId })
+            .then(result => { const id = result?.observerId || result?.agentId || result?.id; if (id) onOpen(id) })
+            .catch(error => showNotice(`That build could not be opened: ${error instanceof Error ? error.message : String(error)}`, 'error'))
+            .finally(() => setBusy(null))
+        }} className="text-[11px]">{busy === past.sessionId ? '…' : past.name}</KitChip>
+      ))}
+    </div>
+  )
+}
+
 export function AgentBuildView({ agent }: { agent: EngineAgentState }) {
   const picked = useAgentBuildPick(agent.id)
-  const build = buildForView(agent.builds, agent.build, picked)
-  if (!build) return <div className="kit-hint p-2">No build to show right now.</div>
+  const [pastObserver, setPastObserver] = useState<string | null>(null)
+  const live = buildForView(agent.builds, agent.build, picked)
+  // A past build he opened: its thread, read-only, in place of the live one.
+  const build = pastObserver ? { id: `past:${pastObserver}`, label: 'a past build', state: 'done', step: null, observerId: pastObserver } : live
+  if (!build) return <div className="flex flex-col gap-2 p-2"><PastBuilds agent={agent} onOpen={setPastObserver} /><div className="kit-hint">No build running now.</div></div>
   const where = build.state === 'building' ? (build.step ? `now: ${build.step}` : 'running') : ENDED[build.state] || build.state
   const others = (agent.builds || []).filter(item => item.observerId)
   return (
     <div data-agent-build-view className="flex min-h-0 flex-1 flex-col gap-1.5">
+      <PastBuilds agent={agent} onOpen={setPastObserver} />
+      {pastObserver && <KitChip type="button" className="self-start text-[11px]" onClick={() => setPastObserver(null)}>Back to the live build</KitChip>}
       {/* Several builds at once (a small figure each behind it): pick which one to read. */}
       {others.length > 1 && (
         <div data-agent-build-picker className="flex shrink-0 flex-wrap gap-1">

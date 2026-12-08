@@ -6,9 +6,10 @@
 //
 // Three parts, all from one process list taken every minute (one long-lived PowerShell, about a quarter second of CPU
 // per list):
-//   1  sweep (every SWEEP_EVERY_MS): a Git-Bash helper (Git's usr\bin or bin) older than ORPHAN_MIN_AGE_MS whose parent
-//      chain no longer reaches a live claude.exe, the Oasis's own node, or a human shell is stopped. The rule of
-//      C:/7m_sysadmin/scripts/orphan-sweep.ps1 -Execute -MinAgeMinutes 60.
+//   1  sweep (every SWEEP_EVERY_MS): a Git-Bash helper (Git's usr\bin or bin) that this engine once saw under one of
+//      its agents, older than ORPHAN_MIN_AGE_MS, whose parent chain no longer reaches a live claude.exe, the Oasis's own
+//      node, or a human shell, is stopped. Never one it did not see under an agent (7 Dec, Hustler's finding: the wide
+//      rule of 22 Nov stopped strangers' ssh-agent, gpg-agent, terminals and CI shells, and our own release test's).
 //   2  an agent's process exits (a restart, an account switch, a kill): the Git-Bash helpers recorded under it are
 //      stopped. Only those: a render or a server the agent started on purpose (python, node, ffmpeg …) keeps running.
 //   3  runaway: any process under an agent averaging at least RUNAWAY_CORES of a core over RUNAWAY_WINDOW_MS shows in
@@ -58,18 +59,41 @@ export function chainRoot(p, byPid) {
   return { why: 'chain too long' };
 }
 
-/** Part 1: Git-Bash helpers older than minAgeMs whose chain reaches nothing alive that owns them. `match`: tests only. */
-export function findOrphans(list, { now, minAgeMs = ORPHAN_MIN_AGE_MS, match = null } = {}) {
+/**
+ * Part 1: Git-Bash helpers older than minAgeMs whose chain reaches nothing alive that owns them, AND that this engine
+ * once saw under one of its agents (`known`: keys pid@created, from recordSeen). A process it never saw under an agent
+ * is never an orphan of ours, whatever its age or parent (Hustler, 7 Dec: the wide rule stopped Git's ssh-agent and
+ * gpg-agent, a bash under JetBrains or ConEmu, an ssh login, a scheduled task, a CI runner, and our own release test's
+ * shell). No `known`, no orphans. `match`: tests only.
+ */
+export function findOrphans(list, { now, minAgeMs = ORPHAN_MIN_AGE_MS, match = null, known = null } = {}) {
+  if (!known || !known.size) return [];
   const byPid = new Map(list.map((p) => [p.pid, p]));
   const out = [];
   for (const p of list) {
     if (!GIT_HELPER.test(p.path)) continue;
+    if (!known.has(keyOf(p))) continue;
     if (now - p.created < minAgeMs) continue;
     if (match && !match.test(p.cmd)) continue;
     const r = chainRoot(p, byPid);
     if (!r.root) out.push({ ...p, why: r.why });
   }
   return out;
+}
+
+/**
+ * The Git-Bash helpers this engine has seen under one of its agents, kept after the agent exits (that is when they
+ * become orphans) and dropped only when the process itself is gone (a pid@created never comes back). `seen`: Map(key ->
+ * proc), changed in place and returned. `agentPids`: the pids of the agents' claude (or ACP runtime) now.
+ */
+export function recordSeen(seen, list, agentPids) {
+  const live = new Set(list.map(keyOf));
+  for (const k of [...seen.keys()]) if (!live.has(k)) seen.delete(k);
+  for (const pid of agentPids) {
+    if (!pid) continue;
+    for (const p of descendantsOf(list, pid)) if (GIT_HELPER.test(p.path)) seen.set(keyOf(p), p);
+  }
+  return seen;
 }
 
 /** Every process under `rootPid` (children younger than their parent; a reused pid breaks the line). */
@@ -145,6 +169,16 @@ export function runawaysFrom(history, { now, windowMs = RUNAWAY_WINDOW_MS, cores
 
 const PS_LIST = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,@{n='Created';e={$_.CreationDate.ToUniversalTime().ToString('o')}},@{n='Cpu';e={[int64](($_.KernelModeTime+$_.UserModeTime)/10000)}},@{n='Cmd';e={ if ($_.CommandLine) { $_.CommandLine.Substring(0,[Math]::Min(160,$_.CommandLine.Length)) } }} | ConvertTo-Json -Compress";
 
+/**
+ * The note an agent gets about a process under it that held a core too long (index.js onRunaway). The taskkill line only
+ * for an agent that may run it (canStop): a kept agent has no shell (Anorak 8 Dec, the sweep), so it is told to say so.
+ */
+export function processNote({ name, pid, cmd = '', pct, span, canStop = true }) {
+  const how = canStop ? `stop it (taskkill /PID ${pid} /F)` : 'say so in one line in your reply (you cannot stop it yourself)';
+  // A kept agent is not shown the command line either: it cannot act on it, and a command in its note reads as one to run.
+  return `[Oasis process: your ${name} (pid ${pid}${cmd && canStop ? `, ${cmd}` : ''}) has held about ${pct}% of a core for ${span}. If it is not meant to run, ${how}.]`;
+}
+
 /** One list now (a short-lived PowerShell): for the checks right before stopping anything. */
 export function listOnce() {
   return new Promise((resolve) => {
@@ -191,6 +225,8 @@ export class ProcWatch {
     this.match = match;
     /** agentId -> Map(key -> proc): what was under its claude when last seen (part 2). */
     this.under = new Map();
+    /** key -> proc: every Git-Bash helper ever seen under an agent and still alive, kept across the agent's exit (part 1). */
+    this.seen = new Map();
     /** key -> [{ at, cpuMs }] for processes under agents (part 3). */
     this.cpu = new Map();
     /** key -> { agentId, agent, pid, name, cmd, cores, since } said already. */
@@ -256,6 +292,7 @@ export class ProcWatch {
       }
       this.under.set(a.id, under);
     }
+    recordSeen(this.seen, list, running.map((a) => a.pid));
     for (const k of [...this.cpu.keys()]) if (!watched.has(k)) this.cpu.delete(k);
     for (const k of [...this.runaways.keys()]) if (!live.has(k)) this.runaways.delete(k);
     for (const r of runawaysFrom(this.cpu, { now })) {
@@ -277,7 +314,7 @@ export class ProcWatch {
 
   /** Part 1. */
   async sweep(list, now = Date.now()) {
-    const orphans = findOrphans(list, { now, match: this.match });
+    const orphans = findOrphans(list, { now, match: this.match, known: new Set(this.seen.keys()) });
     const stopped = await stopExact(orphans, { log: this.log });
     this.lastSweep = { at: now, found: orphans.length, stopped: stopped.length, names: namesText(stopped) };
     if (stopped.length) this.log(`procs: sweep stopped ${stopped.length} orphaned Git-Bash process(es): ${namesText(stopped)}`);

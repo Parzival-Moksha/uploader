@@ -8,6 +8,8 @@
 import type {
   EngineAgentBuild,
   EngineAgentBuildItem,
+  EngineBuildingInfo,
+  EnginePastBuild,
   EngineAccountsView,
   EngineNetworkView,
   EngineServicesView,
@@ -125,6 +127,12 @@ export type AgentLogEntry =
       model: string | null
       /** The tokens it wrote in this turn (the engine's usage.output). */
       outputTokens?: number | null
+      /** Who started the turn, and whether it was for him (Citizens' c9b30e6e: turn.end from / forOwner / mixed). */
+      from?: { kind: string; name?: string | null; via?: string | null }
+      forOwner?: boolean
+      mixed?: boolean
+      /** The one line an agent wrote for him in a turn another agent started (Citizens' 350cb8bc). */
+      forOwnerLine?: string
       result?: string
       observed?: boolean
     })
@@ -164,6 +172,8 @@ export interface EngineTurnSummary {
   contextWindow: number | null
   model: string | null
   result?: string
+  /** The turn was his or its reply marked for him (turn.end from/forOwner); undefined when the engine does not say. */
+  forOwner?: boolean
 }
 
 export interface EngineAgentUsage {
@@ -230,8 +240,14 @@ export interface EngineAgentState {
   buildOf: string | null
   /** Every build it runs (and ended ones for a minute): small figures behind it, each with its own read-only view. */
   builds: EngineAgentBuildItem[]
+  /** One agent per video: the show agent this build agent builds for, its build, and a show agent's past builds. */
+  buildFor: string | null
+  building: EngineBuildingInfo | null
+  pastBuilds: EnginePastBuild[]
   /** Its video waiting for the owner (watch-video.ts): its sign says WATCH, and it follows him while chosen. */
   watch: WatchRecord | null
+  /** It comes to him by its role (engine snapshot 'comes'); null on an engine without the field (come-standing.ts). */
+  comes: boolean | null
   /** Locked by the owner: its settings say so in one word, and only his page changes them or unlocks it. */
   locked: boolean
   /** Only its allowed list: anything else refused with one line, no card. */
@@ -422,7 +438,11 @@ export function createAgentState(
     build: null,
     buildOf: null,
     builds: [],
+    buildFor: null,
+    building: null,
+    pastBuilds: [],
     watch: null,
+    comes: null,
     locked: false,
     allowedOnly: false,
     offline: null,
@@ -468,6 +488,41 @@ export function cleanBuild(build: unknown): EngineAgentBuild | null {
   if (b.state !== 'building' && b.state !== 'done' && b.state !== 'failed') return null
   const text = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null)
   return { state: b.state, title: text(b.title), step: text(b.step), since: typeof b.since === 'number' ? b.since : null, observerId: text(b.observerId) }
+}
+
+/** Who started a turn and whether it was for him, from its end (Citizens' c9b30e6e, 350cb8bc). */
+function turnEndFields(event: unknown): { from?: { kind: string; name?: string | null; via?: string | null }; forOwner?: boolean; mixed?: boolean; forOwnerLine?: string } {
+  const e = (event || {}) as { from?: unknown; forOwner?: unknown; mixed?: unknown; forOwnerLine?: unknown }
+  const from = cleanFrom(e.from)
+  const line = typeof e.forOwnerLine === 'string' ? e.forOwnerLine.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
+  return { ...(from ? { from } : {}), ...(typeof e.forOwner === 'boolean' ? { forOwner: e.forOwner } : {}), ...(e.mixed === true ? { mixed: true } : {}), ...(line ? { forOwnerLine: line } : {}) }
+}
+
+/** Was this turn his (he started it, or its reply was marked for him)? Nothing when the engine does not say. */
+function turnForOwner(event: unknown): { forOwner?: boolean } {
+  const f = turnEndFields(event)
+  if (f.forOwner === true || f.from?.kind === 'owner') return { forOwner: true }
+  if (f.forOwner === false || f.from) return { forOwner: false }
+  return {}
+}
+
+/** A build agent's build as the page keeps it, or null. */
+export function cleanBuilding(value: unknown): EngineBuildingInfo | null {
+  if (!value || typeof value !== 'object') return null
+  const v = value as Record<string, unknown>
+  const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : null)
+  const state = v.state === 'building' || v.state === 'built' || v.state === 'failed' ? v.state : null
+  const text = (x: unknown, n: number) => (typeof x === 'string' && x.trim() ? x.trim().slice(0, n) : null)
+  return { title: text(v.title, 120), startedAt: num(v.startedAt), endedAt: num(v.endedAt), model: text(v.model, 60), state, line: text(v.line, 200), by: text(v.by, 60) }
+}
+
+/** A show agent's past builds, newest last, at most 20. */
+export function cleanPastBuilds(value: unknown): EnginePastBuild[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((b): b is Record<string, unknown> => Boolean(b) && typeof b === 'object')
+    .filter(b => typeof b.sessionId === 'string' && b.sessionId && typeof b.name === 'string')
+    .map(b => ({ name: String(b.name).slice(0, 60), sessionId: String(b.sessionId).slice(0, 80), endedAt: typeof b.endedAt === 'number' ? b.endedAt : null, state: typeof b.state === 'string' ? b.state.slice(0, 20) : null }))
+    .slice(-20)
 }
 
 /** A turn's sender as the page keeps it, or null. */
@@ -536,7 +591,9 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     resolvedEffort: snap.resolvedEffort !== undefined ? snap.resolvedEffort : agent.resolvedEffort,
     eyes: typeof snap.eyes === 'boolean' ? snap.eyes : agent.eyes,
     chrome: typeof snap.chrome === 'boolean' ? snap.chrome : agent.chrome,
-    runtime: snap.runtime && ENGINE_RUNTIMES.includes(snap.runtime) ? snap.runtime : agent.runtime,
+    // What runs it now, as the engine reports it: a snapshot is the whole agent, and an engine that names no runtime runs
+    // Claude Code (the runtime trial, 6 Dec: a mark once seen must not stay after the engine stopped saying it).
+    runtime: snap.runtime && ENGINE_RUNTIMES.includes(snap.runtime) ? snap.runtime : 'claude',
     modes: Array.isArray(snap.modes) ? snap.modes : agent.modes,
     remoteHost: snap.remote !== undefined ? snap.remote?.host || null : agent.remoteHost,
     speak: typeof snap.speak === 'boolean' ? snap.speak : agent.speak,
@@ -551,7 +608,11 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     build: snap.build !== undefined ? cleanBuild(snap.build) : agent.build,
     buildOf: snap.buildOf !== undefined ? snap.buildOf || null : agent.buildOf,
     builds: snap.builds !== undefined ? cleanBuilds(snap.builds) : agent.builds,
+    buildFor: snap.buildFor !== undefined ? (typeof snap.buildFor === 'string' && snap.buildFor ? snap.buildFor : null) : agent.buildFor,
+    building: snap.building !== undefined ? cleanBuilding(snap.building) : agent.building,
+    pastBuilds: snap.pastBuilds !== undefined ? cleanPastBuilds(snap.pastBuilds) : agent.pastBuilds,
     watch: snap.watch !== undefined ? cleanWatch(snap.watch) : agent.watch,
+    comes: typeof snap.comes === 'boolean' ? snap.comes : null,
     // A snapshot leaves these out when false (agent.js snapshot): a missing field on a fresh snapshot is false.
     locked: snap.locked === true,
     allowedOnly: snap.allowedOnly === true,
@@ -721,7 +782,7 @@ interface FoldContext {
 const FOLDED_KINDS = new Set<string>([
   'init', 'meta', 'status', 'user.sent', 'user.consumed', 'user', 'text.delta', 'text', 'tool.start', 'tool.end',
   'todo', 'subagent.start', 'subagent.progress', 'subagent.end', 'permission.request', 'permission.resolved',
-  'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort', 'thread', 'build', 'watch',
+  'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort', 'thread', 'build', 'watch', 'build.body', 'build.past',
 ])
 
 /** Fold one engine event into one agent. Pure; returns the same object for kinds it ignores. */
@@ -978,6 +1039,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         contextWindow: num(e.contextWindow),
         model: e.model || null,
         result: e.result,
+        ...turnForOwner(e),
       }
       if (!history) {
         a = {
@@ -1017,6 +1079,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         contextWindow: summary.contextWindow,
         model: summary.model,
         outputTokens: typeof summary.usage?.output === 'number' ? summary.usage.output : null,
+        ...turnEndFields(e),
         result: summary.result,
         observed: Boolean(e.observed),
         history,
@@ -1096,6 +1159,15 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         level: 'info',
         text: `Permission mode -> ${e.permissionMode}${e.applied ? ` (${e.applied})` : ''}`,
       })
+    }
+
+    // One agent per video (Citizens a5ae46dc): a build agent's build changed; a show agent's past builds changed.
+    case 'build.body': {
+      const body = (e as { building?: unknown }).building
+      return body !== undefined ? { ...a, building: cleanBuilding(body) } : a
+    }
+    case 'build.past': {
+      return { ...a, pastBuilds: cleanPastBuilds((e as { pastBuilds?: unknown }).pastBuilds) }
     }
 
     case 'watch': {

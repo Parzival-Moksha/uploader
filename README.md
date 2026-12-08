@@ -4,21 +4,41 @@
 
 Your own Claude Code sessions, and the Codex or Claude Code agents you summon, as characters in a 3D village at sunset, on your own machine. Walk up to any of them and talk, by typing or by voice. What you say in the village arrives in that same session.
 
-**Codex users:** summon a Codex villager from the Summon circle, on your own Codex login (the first one downloads the Oasis's Codex adapter once, about 540 MB). It talks in the village and builds with the world tools. Codex sessions you run outside the Oasis don't appear as characters.
+**Codex users:** summon a Codex agent from the Summon circle, on your own Codex login (the first one downloads the Oasis's Codex adapter once, about 540 MB). It talks in the village and builds with the world tools. Codex sessions you run outside the Oasis don't appear as characters.
 
 **Watch it first (5 minutes):** [Claude Code, in 3D](https://youtu.be/X5pplG1zsFE)
 
 ## Install: one sentence
 
-Tell your coding agent (Claude Code, Codex, or any agent that can run commands):
+**Your computer needs three things first.** Already have them? Skip to the sentence.
+
+| | Windows (PowerShell) | Mac (Terminal) |
+|---|---|---|
+| **Node.js 20 or later, and git** | `winget install -e --id OpenJS.NodeJS.LTS; winget install -e --id Git.Git` | `xcode-select --install` for git, then the LTS installer from [nodejs.org](https://nodejs.org) |
+| **Claude Code** (or Codex) | the one line just below this table | `curl -fsSL https://claude.ai/install.sh \| bash` |
+| **Signed in** | that same line starts the sign-in | run `claude` once and sign in when it asks |
+
+**Claude Code on Windows, one paste in PowerShell.** It installs Claude Code with Anthropic's own installer, lets Windows find `claude` in new terminals (it adds the folder `$env:USERPROFILE\.local\bin` to your user PATH, once), and starts the sign-in: sign in when it asks.
+
+```powershell
+irm https://claude.ai/install.ps1 | iex; $b = "$env:USERPROFILE\.local\bin"; $u = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (("$u" -split ';') -contains $b)) { [Environment]::SetEnvironmentVariable('Path', ((@("$u" -split ';' | Where-Object { $_ }) + $b) -join ';'), 'User') }; $env:Path += ";$b"; & "$b\claude.exe"
+```
+
+Open PowerShell (Windows) or a terminal (Mac) to paste each line. Close it and open a new one after installing, so it finds the new commands. Windows asks "Do you want to allow this app to make changes?" while it installs Node: answer Yes.
+
+**The Claude app alone is not enough:** it doesn't give your computer the `claude` command the Oasis needs. Install Claude Code with the line above, then run it once and sign in when it asks (on Windows the one-paste line above does both).
+
+Then tell your coding agent (Claude Code, Codex, or any agent that can run commands):
 
 ```
 install the Oasis from github.com/Parzival-Moksha/uploader and open it
 ```
 
-**Install takes 5 minutes · download 600 MB · 2.5 GB on disk.**
+**Install takes about 5 to 10 minutes · download 600 MB · 3.5 GB on disk · about 1 to 2.5 GB more the first time you make a video.**
 
-That is all: no plugin, no slash command. It clones this repository (**about 600 MB**: every world and avatar), installs and builds it and opens the village in your browser: about 5 minutes in all on our Windows test machine and on a clean Mac, measured on 24 Nov (more on a slow line; the download alone took half a minute on a fast one). Every Claude Code session on this machine shows up there. You need Claude Code or Codex, Node.js 20 or later and git, on Windows, macOS or Linux.
+**No coding agent at all?** Install Node.js and git (first row), then run the two lines under "By hand" below in a terminal. The village opens, and you can walk and build. To summon an agent, install Claude Code or Codex and sign in, as above.
+
+That is all: no plugin, no slash command. It clones this repository (**about 600 MB**: every world and avatar), installs and builds it and opens the village in your browser: about 5 minutes in all on our Windows test machine and on a clean Mac, measured on 24 Nov (more on a slow line; the download alone took half a minute on a fast one). Every Claude Code session on this machine shows up there. It runs on Windows, macOS and Linux.
 
 By hand, the same thing, in any terminal (Windows PowerShell too):
 

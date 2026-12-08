@@ -213,7 +213,7 @@ try {
     need();
     await come(rest);
   } else {
-    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | video "<title>" <file> [--until YYYY-MM-DD] | compact ["<what to keep>"]   [--agent <name, agent id or session id>]');
+    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | video "<title>" <file> [--until YYYY-MM-DD] | compact ["<what to keep>"] | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
     process.exitCode = action ? 1 : 0;
   }
 } catch (error) {

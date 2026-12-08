@@ -7,7 +7,7 @@
 // 30 seconds, or to its end when shorter, wherever he plays it (the thread, the Build tab, a screen in the world).
 // Pure parts here: tested.
 
-export type WatchState = 'waiting' | 'following' | 'later' | 'watched'
+export type WatchState = 'waiting' | 'following' | 'later' | 'watched' | 'dismissed'
 
 export interface WatchRecord {
   id: string
@@ -19,9 +19,11 @@ export interface WatchRecord {
   state: WatchState
   /** More of its videos waiting behind this one. */
   queued: number
+  /** He watched it and the agent stays with him until he lets it go (Citizens 9318a381: state stays 'following'). */
+  watched?: boolean
 }
 
-const STATES: WatchState[] = ['waiting', 'following', 'later', 'watched']
+const STATES: WatchState[] = ['waiting', 'following', 'later', 'watched', 'dismissed']
 
 /** A record as the page keeps it, or null for anything else. */
 export function cleanWatch(value: unknown): WatchRecord | null {
@@ -30,7 +32,7 @@ export function cleanWatch(value: unknown): WatchRecord | null {
   if (typeof w.id !== 'string' || !w.id || typeof w.file !== 'string' || !w.file || !STATES.includes(w.state as WatchState)) return null
   const title = typeof w.title === 'string' && w.title.trim() ? w.title.trim().slice(0, 80) : 'a video'
   const expiresOn = typeof w.expiresOn === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(w.expiresOn) ? w.expiresOn : null
-  return { id: w.id, title, expiresOn, file: w.file, state: w.state as WatchState, queued: typeof w.queued === 'number' && w.queued > 0 ? Math.floor(w.queued) : 0 }
+  return { id: w.id, title, expiresOn, file: w.file, state: w.state as WatchState, queued: typeof w.queued === 'number' && w.queued > 0 ? Math.floor(w.queued) : 0, ...(w.watched === true ? { watched: true } : {}) }
 }
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
@@ -50,12 +52,13 @@ export function watchDay(expiresOn: string | null, now: Date = new Date()): stri
   return `${DAYS[day.getDay()]} ${d} ${MONTHS[m - 1]}`
 }
 
-/** The sign over its head: 'WATCH: <title> · until <day>' (a 'later' one says so); nothing once watched. */
+/** The sign over its head: 'WATCH: <title> · until <day>'; nothing once watched, sent home or put off till later. */
 export function watchSign(watch: WatchRecord | null | undefined, now: Date = new Date()): string | null {
-  if (!watch || watch.state === 'watched') return null
+  // 'Later' clears the sign at once (the owner, 5 Dec: the yellow bar never went away after Later).
+  if (!watch || watch.watched || watch.state === 'watched' || watch.state === 'dismissed' || watch.state === 'later') return null
   const day = watchDay(watch.expiresOn, now)
   const until = day === 'gone' ? ' · expired' : day ? ` · until ${day}` : ''
-  return `WATCH: ${watch.title}${until}${watch.state === 'later' ? ' · later' : ''}`
+  return `WATCH: ${watch.title}${until}`
 }
 
 /** It follows him now (the engine chose it). */

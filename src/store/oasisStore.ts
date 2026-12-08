@@ -41,6 +41,7 @@ import {
   type AgentWindow,
 } from '../lib/agent-window-types'
 import {
+  normalizePlacementVfx,
   type PlacementPending,
   type PlacementVfxType,
 } from '../lib/forge/placement-types'
@@ -114,14 +115,14 @@ import {
   type SpatialWebObject,
   type SpatialWebValue,
 } from '../lib/spatial-web'
-import { makeStudioVideo, pickStudioClip } from '../lib/studio/studio-client'
-import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine, stationValue } from '../lib/studio/studio-ids'
+import { clipCopying, makeStudioVideo, pickStudioClip } from '../lib/studio/studio-client'
+import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, studioCopyingLine, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine, stationValue } from '../lib/studio/studio-ids'
 import { studioSkillToLearn } from '../lib/studio/studio-locks'
 import { noteStationTurn } from '../lib/studio/studio-notes'
 import { applyShow, noteShowStation } from '../lib/studio/shows-client'
 import { readWorldSpawn, type WorldSpawn } from '../lib/world-spawn'
 import { SHOW_SWITCH_ID } from '../lib/studio/shows'
-import { followStudioJob, setStudioJobPhase, studioJobBusy } from '../lib/studio/studio-job-follow'
+import { RUN_STATUS_ID, followStudioJob, setStudioJobPhase, studioJobBusy } from '../lib/studio/studio-job-follow'
 import { BROWSER_ADDRESS_FOCUS_EVENT, BROWSER_FOCUS_DELAY_MS, markPlacedBrowserWindow } from '../lib/browser-window-arrival'
 import {
   PORTAL_ZERO_SPELLBOOK_PICKUP_ID,
@@ -438,13 +439,31 @@ const persist = (key: string, value: string): void => { if (isBrowser) localStor
 // ═══════════════════════════════════════════════════════════════════════════════
 
 // ─═̷─═̷─🪄 VFX TYPES — the language of materialization ─═̷─═̷─🪄
+// The owner, 4 Dec, judged them in Settings: Text Swirl and Particle Vortex go; of the ones built to show a percentage
+// he kept Primordial Cauldron and Quantum Assembly, and Stellar Nursery (not judged) goes too (Hipster's call: two of
+// that kind are enough).
 export type ConjureVfxType =
-  | 'textswirl' | 'arcane' | 'vortex'
-  | 'quantumassembly' | 'primordialcauldron' | 'stellarnursery' | 'chronoforge' | 'abyssalemergence'
+  | 'arcane'
+  | 'quantumassembly' | 'primordialcauldron' | 'chronoforge' | 'abyssalemergence'
   | 'realitystorm' | 'riftstorm' | 'cataclysm'
   | 'random'
 
-export const CONJURE_VFX_LIST: Exclude<ConjureVfxType, 'random'>[] = ['realitystorm', 'riftstorm', 'cataclysm', 'vortex', 'quantumassembly', 'stellarnursery', 'chronoforge', 'abyssalemergence']
+export const CONJURE_VFX_LIST: Exclude<ConjureVfxType, 'random'>[] = ['realitystorm', 'riftstorm', 'cataclysm', 'quantumassembly', 'chronoforge', 'abyssalemergence']
+
+/** Deleted conjuration effects and what plays instead when one is still somebody's saved choice. */
+export const RETIRED_CONJURE_VFX: Record<string, Exclude<ConjureVfxType, 'random'>> = {
+  textswirl: 'realitystorm',
+  vortex: 'realitystorm',
+  stellarnursery: 'primordialcauldron',
+}
+
+const CONJURE_VFX_KNOWN: string[] = ['random', 'arcane', 'primordialcauldron', ...CONJURE_VFX_LIST]
+
+/** A stored conjuration effect as one that exists: itself, its stand-in, or undefined. */
+export function normalizeConjureVfx(raw: unknown): ConjureVfxType | undefined {
+  if (typeof raw !== 'string') return undefined
+  return CONJURE_VFX_KNOWN.includes(raw) ? raw as ConjureVfxType : RETIRED_CONJURE_VFX[raw]
+}
 
 export interface ActivePlacementVfx {
   id: string
@@ -1458,7 +1477,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   conjuredAssets: [],
   worldConjuredAssetIds: [],
   craftedScenes: [],
-  conjureVfxType: (stored('oasis-vfx') as ConjureVfxType) || 'random',
+  conjureVfxType: normalizeConjureVfx(stored('oasis-vfx')) ?? 'random',
   placedCatalogAssets: [],
   portalGates: [],
   localPortalGates: [],
@@ -1492,7 +1511,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
   // ─═̷─═̷─🪄 PLACEMENT MODE + VFX ─═̷─═̷─🪄
   placementPending: null,
-  placementVfxType: (stored('oasis-placement-vfx') as PlacementVfxType) || 'random',
+  placementVfxType: normalizePlacementVfx(stored('oasis-placement-vfx')) ?? 'random',
   placementVfxDuration: parseFloat(stored('oasis-placement-duration') || '2.2'),
   activePlacementVfx: [],
   activeMarchOrderVfx: [],
@@ -2239,7 +2258,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         errorMessage: undefined,
       }, event)
       clearSpatialPromptSelection()
-      get().spawnPlacementVfx(effectPosition, 'arcanebloom')
+      get().spawnPlacementVfx(effectPosition, 'hexstorm')
       if (isBrowser) {
         window.dispatchEvent(new CustomEvent('oasis:spellbook-open', {
           detail: { spellId: 'catalog-place', source: 'portal-zero-spellbook-pickup' },
@@ -2439,6 +2458,16 @@ export const useOasisStore = create<OasisState>((set, get) => {
       const state = get()
       const valueOf = (objectId: string) => state.spatialWebObjects.find(entry => entry.id === objectId)?.value
       // No clip yet: no flash and no fanfare, one plain line (Anorak, 1 Dec: say exactly what he sees, plainly).
+      // A picked clip still on its way (a long take copies for a minute or more): say so, whether or not an older clip
+      // is on the shrine (Tyler: it would have sent the old one), and not 'Pick a clip first'.
+      const copy = clipCopying()
+      if (copy) {
+        const line = studioCopyingLine(copy.name, copy.percent)
+        playSpatialWebSound('buttonClick')
+        markInteraction({ description: line, errorMessage: undefined }, event)
+        scheduleSpatialInteractionSave()
+        return
+      }
       const pickedClip = valueOf(STUDIO_IDS.shrine)
       if (typeof pickedClip !== 'string' || !pickedClip) {
         playSpatialWebSound('error')
@@ -2474,7 +2503,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         followStudioJob({
           job: result.job,
           sentAt: Date.now(),
-          read: () => ({ placements: get().placedCatalogAssets, agent: get().agentEngine.agents[agentId] }),
+          read: () => ({ placements: get().placedCatalogAssets, agent: get().agentEngine.agents[agentId], run: get().spatialWebObjects.find(o => o.id === RUN_STATUS_ID)?.value }),
           onLine: line => patchSpatialObject(id, { description: line, errorMessage: undefined }),
           onEnd: outcome => {
             setStudioJobPhase('idle')

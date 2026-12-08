@@ -93,3 +93,47 @@ export function queueSpot(owner: { x: number; z: number; forwardX?: number; forw
   const n = Math.max(0, Math.floor(index))
   return { x: firstX + lx * QUEUE.spacing * n, z: firstZ + lz * QUEUE.spacing * n }
 }
+
+/**
+ * Its place beside him, and never a crowded one (Animator, 6 Dec: a body ran on and on because the place it was given
+ * stood between two others, closer than personal space; stepping apart pushed it off, and it walked again). Its own
+ * place in the line first, then the next ones out, then a ring round him at widening distances (never in the cone in
+ * front of him); a place is clear only with `clearance` to everyone. Nothing clear at all: the roomiest place found.
+ */
+export function pickQueueSpot(
+  owner: { x: number; z: number; forwardX?: number; forwardZ?: number },
+  index: number,
+  distance: number,
+  others: readonly { x: number; z: number }[],
+  clearance: number,
+): { x: number; z: number } {
+  const room = (s: { x: number; z: number }) => others.reduce((m, o) => Math.min(m, Math.hypot(o.x - s.x, o.z - s.z)), Infinity)
+  let best = queueSpot(owner, index, distance)
+  let bestRoom = room(best)
+  if (bestRoom >= clearance) return best
+  const consider = (s: { x: number; z: number }) => {
+    const r = room(s)
+    if (r >= clearance) return true
+    if (r > bestRoom) { best = s; bestRoom = r }
+    return false
+  }
+  for (let k = 1; k < 12; k += 1) {
+    const s = queueSpot(owner, index + k, distance)
+    if (consider(s)) return s
+  }
+  let fx = owner.forwardX ?? 0
+  let fz = owner.forwardZ ?? 0
+  const length = Math.hypot(fx, fz)
+  if (length < 1e-4) { fx = 0; fz = 1 } else { fx /= length; fz /= length }
+  const facing = Math.atan2(fx, fz)
+  for (const r of [distance, distance + 1.2, distance + 2.4, distance + 3.6]) {
+    for (let step = 0; step < 36; step += 1) {
+      // Round from his right side to his back and his left: 50 to 310 degrees off where he faces.
+      const off = ((50 + step * (260 / 35)) * Math.PI) / 180
+      const angle = facing + off
+      const s = { x: owner.x + Math.sin(angle) * r, z: owner.z + Math.cos(angle) * r }
+      if (consider(s)) return s
+    }
+  }
+  return best
+}

@@ -4,44 +4,65 @@ import type { PortalAction, PortalGateVariant } from '../portal-gates'
 import type { SpatialWebObject } from '../spatial-web'
 
 export type PlacementVfxType =
-  | 'runeflash'
-  | 'sparkburst'
-  | 'portalring'
-  | 'sigilpulse'
-  | 'quantumcollapse'
-  | 'phoenixascension'
-  | 'dimensionalrift'
-  | 'crystalgenesis'
-  | 'meteorimpact'
-  | 'arcanebloom'
-  | 'voidanchor'
-  | 'stellarforge'
   | 'realitydetonation'
   | 'dimensionalmaw'
   | 'hexstorm'
   | 'singularitydrop'
   | 'groundslam'
+  | 'stonespikes'
+  | 'tidalnova'
+  | 'tornado'
+  | 'waterimpact'
+  | 'skypillar'
+  | 'prismshatter'
+  | 'inkbloom'
+  | 'fireflies'
+  | 'confettipop'
   | 'random'
 
 export const PLACEMENT_VFX_LIST: Exclude<PlacementVfxType, 'random'>[] = [
-  'runeflash',
-  'sparkburst',
-  'portalring',
-  'sigilpulse',
   'realitydetonation',
   'dimensionalmaw',
   'hexstorm',
   'singularitydrop',
   'groundslam',
-  'quantumcollapse',
-  'phoenixascension',
-  'dimensionalrift',
-  'crystalgenesis',
-  'meteorimpact',
-  'arcanebloom',
-  'voidanchor',
-  'stellarforge',
+  'stonespikes',
+  'tidalnova',
+  'tornado',
+  'waterimpact',
+  'skypillar',
+  'prismshatter',
+  'inkbloom',
+  'fireflies',
+  'confettipop',
 ]
+
+/**
+ * The placement effects the owner deleted (4 Dec: he judged each in Settings) and what plays instead when one is still
+ * somebody's saved choice (his setting, a world's object action, a seed): Reality Detonation for the blasts, Ground
+ * Slam for the rest. Never nothing, never an error.
+ */
+export const RETIRED_PLACEMENT_VFX: Record<string, Exclude<PlacementVfxType, 'random'>> = {
+  sparkburst: 'realitydetonation',
+  meteorimpact: 'realitydetonation',
+  quantumcollapse: 'realitydetonation',
+  phoenixascension: 'realitydetonation',
+  stellarforge: 'realitydetonation',
+  runeflash: 'groundslam',
+  portalring: 'groundslam',
+  sigilpulse: 'groundslam',
+  dimensionalrift: 'groundslam',
+  crystalgenesis: 'groundslam',
+  arcanebloom: 'groundslam',
+  voidanchor: 'groundslam',
+}
+
+/** A stored or requested effect name as one that exists: itself, its stand-in, or undefined (unknown). */
+export function normalizePlacementVfx(raw: unknown): PlacementVfxType | undefined {
+  if (typeof raw !== 'string') return undefined
+  if (raw === 'random' || (PLACEMENT_VFX_LIST as string[]).includes(raw)) return raw as PlacementVfxType
+  return RETIRED_PLACEMENT_VFX[raw]
+}
 
 export interface PlacementPending {
   type: 'catalog' | 'conjured' | 'crafted' | 'library' | 'image' | 'video' | 'agent' | 'light' | 'portal' | 'spatialWeb'

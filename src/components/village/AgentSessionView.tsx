@@ -15,6 +15,7 @@ import { TOOL_ICONS_MAP } from '../../lib/anorak-engine'
 import {
   VILLAGE_STATUS_COLOR,
   cwdLabel,
+  agentDisplayName,
   formatCost,
   formatTokens,
   modelLabel,
@@ -29,7 +30,7 @@ import { hasBuildView } from '../../lib/village/village-build-figures'
 import { ParkedBanner } from './ParkedBanner'
 import { agentEngineFileUrl } from '../../lib/agent-engine-client'
 import { groupThread, threadImages, toolRunShape, type ThreadItem } from '../../lib/village/village-thread'
-import { fromLabel, talkBody, talkRowLabel } from '../../lib/village/village-talk'
+import { exchangeLabel, talkBody, type TalkTurn } from '../../lib/village/village-talk'
 import { useTalkMode } from '../../lib/village/village-talk-setting'
 import { hasInjectedText, parseInjectedUserText, type TaskNotice } from '../../lib/village/village-injected'
 import { getOlderHistoryState, loadOlderHistory, noteThreadScroll, retryOlderHistory, subscribeOlderHistory } from './village-history'
@@ -594,41 +595,39 @@ export interface AgentSessionViewProps {
 // every folded run in view drew again on each streamed piece of a reply. Same run = the same entry objects (a log
 // entry object changes only when that entry does, e.g. a call's result arriving).
 /**
- * Village talk (village-talk.ts; Anorak, 3 Dec 11:28): what other agents, scripts or a schedule said to this agent, and
- * its replies, as one grey row in the tool-run style ('Citizens · READY …', '7 from the village'); a click unfolds each
- * message with the agent's reply. Never his bubble, never voiced.
+ * The 'between agents' lane (village-talk.ts; Anorak, 3 Dec 11:28 and 5 Dec 18:28): each exchange another agent, a
+ * script or a schedule started is one grey line in the tool-run style, 'Hustler asked · Tyler answered' with its first
+ * words; a click opens that exchange: the message and everything the turn did and said. Never his bubble, never voiced.
  */
-const VillageTalkRow = memo(function VillageTalkRow({ item, compact }: { item: Extract<ThreadItem, { kind: 'talk' }>; compact: boolean }) {
+const TalkExchange = memo(function TalkExchange({ turn, agentName, compact }: { turn: TalkTurn; agentName: string; compact: boolean }) {
   const [open, setOpen] = useState(false)
-  const label = talkRowLabel(item.turns)
-  if (!open) {
-    return (
-      <button type="button" data-village-talk onClick={() => setOpen(true)} title="Talk between agents: click to read it" className="flex w-full items-start gap-2 rounded-lg border border-white/10 bg-slate-900/50 px-2.5 py-1 text-left text-[11.5px] text-slate-400 transition hover:border-white/25 hover:text-slate-200">
-        <span aria-hidden className="text-[9px] text-white/50">▶</span>
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-      </button>
-    )
-  }
+  const label = exchangeLabel(turn, agentName)
+  const message = turn.entries[0]
   return (
-    <div data-village-talk-open className="flex flex-col gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] p-1.5">
-      <button type="button" onClick={() => setOpen(false)} className="flex items-center gap-2 rounded px-1 text-left text-[11.5px] text-slate-300 hover:bg-white/5">
-        <span aria-hidden className="text-[9px] text-white/60">▼</span>
-        <span className="min-w-0 flex-1 truncate font-semibold">{label}</span>
+    <div className={open ? 'flex flex-col gap-1 rounded-lg border border-white/10 bg-white/[0.03] p-1.5' : ''}>
+      <button type="button" data-village-talk onClick={() => setOpen(!open)} title={open ? 'Fold it' : 'Talk between agents: click to read it'} className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-1 text-left text-[11.5px] transition ${open ? 'text-slate-300 hover:bg-white/5' : 'border border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/25 hover:text-slate-200'}`}>
+        <span aria-hidden className="text-[9px] text-white/50">{open ? '▼' : '▶'}</span>
+        <span className="min-w-0 flex-1 truncate"><span className="font-semibold">{label}</span>{turn.firstLine ? <span className="text-slate-500"> · {turn.firstLine}</span> : null}</span>
       </button>
-      {item.turns.map(turn => {
-        const message = turn.entries[0]
-        return (
-          <div key={turn.key} className="flex flex-col gap-1 border-l border-white/15 pl-2">
-            <div className="text-[10px] font-semibold uppercase tracking-[0.1em] text-slate-400">{fromLabel(turn.from)}</div>
-            {message?.type === 'user' && <div className="whitespace-pre-wrap break-words text-[12px] text-slate-300">{talkBody(message.text)}</div>}
-            {groupThread(turn.entries.slice(1)).map(sub => (
-              <div key={sub.key}>
-                {sub.kind === 'tools' ? <ToolRunRow item={sub} compact={compact} /> : sub.kind === 'entry' ? <LogEntryView entry={sub.entry} compact={compact} mute /> : null}
-              </div>
-            ))}
-          </div>
-        )
-      })}
+      {open && (
+        <div className="flex flex-col gap-1 border-l border-white/15 pl-2">
+          {message?.type === 'user' && <div className="whitespace-pre-wrap break-words text-[12px] text-slate-300">{talkBody(message.text)}</div>}
+          {groupThread(message?.type === 'user' ? turn.entries.slice(1) : turn.entries).map(sub => (
+            <div key={sub.key}>
+              {sub.kind === 'tools' ? <ToolRunRow item={sub} compact={compact} /> : sub.kind === 'entry' ? <LogEntryView entry={sub.entry} compact={compact} mute /> : null}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+})
+
+const VillageTalkRow = memo(function VillageTalkRow({ item, agentName, compact }: { item: Extract<ThreadItem, { kind: 'talk' }>; agentName: string; compact: boolean }) {
+  return (
+    <div data-between-agents className="flex flex-col gap-1">
+      <div className="text-[9.5px] font-semibold uppercase tracking-[0.12em] text-slate-500">Between agents</div>
+      {item.turns.map(turn => <TalkExchange key={turn.key} turn={turn} agentName={agentName} compact={compact} />)}
     </div>
   )
 })
@@ -939,7 +938,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
         )}
         {shownItems.map(item => (
           <div key={item.key} data-thread-key={item.key} data-thread-entries={item.kind !== 'entry' ? item.entries.map(entry => entry.key).join(' ') : item.key}>
-            {item.kind === 'tools' ? <ToolRunRow item={item} compact={compact} /> : item.kind === 'talk' ? <VillageTalkRow item={item} compact={compact} /> : <LogEntryView entry={item.entry} compact={compact} mute={Boolean(agent.buildOf)} />}
+            {item.kind === 'tools' ? <ToolRunRow item={item} compact={compact} /> : item.kind === 'talk' ? <VillageTalkRow item={item} agentName={agentDisplayName(agent)} compact={compact} /> : <LogEntryView entry={item.entry} compact={compact} mute={Boolean(agent.buildOf)} />}
           </div>
         ))}
         {!subagent && agent.live?.text && (

@@ -56,7 +56,7 @@ export function questSignalsFrom(agents: Record<string, AgentLike>, baseline: Se
 
 /** For quest 4: the runtime to offer, from the engine's runtimes report. */
 type CodexAdapter = { found?: boolean; installing?: boolean; bytes?: number | null; expected?: number | null; error?: string | null }
-export function questRuntimeFrom(report: { claude?: { found?: boolean; loggedIn?: boolean; install?: string; login?: string }; codex?: { found?: boolean; loggedIn?: boolean; install?: string; login?: string; adapter?: CodexAdapter | null } } | null): { runtime: 'claude' | 'codex' | null; install?: string; setup?: string } {
+export function questRuntimeFrom(report: { claude?: { found?: boolean; loggedIn?: boolean; install?: string; login?: string; signIn?: string | null }; codex?: { found?: boolean; loggedIn?: boolean; install?: string; login?: string; adapter?: CodexAdapter | null } } | null): { runtime: 'claude' | 'codex' | null; install?: string; setup?: string } {
   if (report?.claude?.found && report.claude.loggedIn) return { runtime: 'claude' }
   if (report?.codex?.found && report.codex.loggedIn) {
     // Codex's adapter (about 540 MB, once) may still be on its way: the hint says how far (Summoner, 30 Nov).
@@ -64,7 +64,11 @@ export function questRuntimeFrom(report: { claude?: { found?: boolean; loggedIn?
     return setup ? { runtime: 'codex', setup } : { runtime: 'codex' }
   }
   const c = report?.claude
-  const install = c ? (c.found ? c.login || 'claude (then /login)' : `${c.install || 'npm install -g @anthropic-ai/claude-code'}, then claude (and /login)`) : 'npm install -g @anthropic-ai/claude-code, then claude (and /login)'
+  // Anthropic's native installer, never npm (the owner's first install, 4 Dec: the npm line failed for him); a newer
+  // engine names its line for this computer (signin.js claudeInstallLine).
+  const NATIVE = 'irm https://claude.ai/install.ps1 | iex (Mac or Linux: curl -fsSL https://claude.ai/install.sh | bash)'
+  const SIGN_IN = 'then run claude once and sign in when it asks'
+  const install = c ? (c.found ? c.signIn || 'run claude once in a terminal and sign in when it asks' : `${c.install && !/^npm /.test(c.install) ? c.install : NATIVE}, ${SIGN_IN}`) : `${NATIVE}, ${SIGN_IN}`
   return { runtime: null, install }
 }
 

@@ -1,0 +1,122 @@
+// POST /api/studio/land — for the Studio's background runner only (scripts/studio-job-run.mjs; lib/studio/studio-job.ts).
+// Body { runFile, token, phase }: the run file's name in <studio>/runs and the token the run was started with.
+//   progress  the status line on the panel at the Make Video station (studio-run-status), only when it changed
+//   end       a finished run's results placed where the world gives (lib/studio/result-places.ts): after a job the video
+//             and the shorts (shorts this job did not make are removed), after thumbs the thumbnail -> { placed }
+//   message   the words the Studio's agent gets (STUDIO JOB DONE / FAILED) -> { message }
+// This machine only, and only with the run's own token.
+import fs from 'node:fs'
+import path from 'node:path'
+import { NextRequest, NextResponse } from 'next/server'
+
+import { guardAgentRoute } from '@/lib/local-request-guard'
+import { studioDirs } from '@/lib/studio/studio-server'
+import { endMessage, readRun, statusLine, studioRunsDir, type StudioRunState } from '@/lib/studio/studio-job'
+import { resultPlaces, RESULT_SHORTS_MAX, type ResultPose, type WorldLike } from '@/lib/studio/result-places'
+import { resultShortId, STUDIO_IDS, STUDIO_SHORTS_IN_WORLD } from '@/lib/studio/studio-ids'
+import { loadWorld } from '@/lib/forge/world-server'
+import { getLocalUserId } from '@/lib/local-auth'
+import { callTool } from '@/lib/mcp/oasis-tools'
+
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
+
+const RUN_STATUS_ID = 'studio-run-status'
+const fail = (status: number, error: string) => NextResponse.json({ ok: false, error }, { status })
+
+type Entry = { id?: string; value?: unknown; position?: unknown; rotation?: unknown }
+
+/** The status panel's pose: 1.3 m above the Make Video button, turned as it is. Null when the world has no button. */
+function statusPose(world: WorldLike): { position: [number, number, number]; rotation: [number, number, number] } | null {
+  const make = (world.spatialWebObjects || []).find((o) => o.id === STUDIO_IDS.make) as Entry | undefined
+  const t = world.transforms?.[STUDIO_IDS.make]
+  const p = (Array.isArray(t?.position) ? t?.position : make?.position) as number[] | undefined
+  if (!Array.isArray(p) || p.length !== 3 || !p.every((n) => Number.isFinite(n))) return null
+  const r = (Array.isArray(t?.rotation) ? t?.rotation : make?.rotation) as number[] | undefined
+  return { position: [p[0], p[1] + 1.3, p[2]], rotation: [0, Array.isArray(r) && Number.isFinite(r[1]) ? r[1] : 0, 0] }
+}
+
+async function place(worldId: string, id: string, url: string, kind: 'video' | 'image', name: string, pose: ResultPose): Promise<boolean> {
+  const r = await callTool('place_media', {
+    worldId, id, url, kind, name, frameStyle: 'gilt', ...(kind === 'video' ? { audioState: 'paused' } : {}),
+    position: pose.position, rotation: [0, pose.rotationY, 0], scale: pose.scale,
+  })
+  if (!r.ok) return false
+  await callTool('modify_object', { worldId, objectId: id, scale: pose.scale }) // the size, as the guide did (an older place_media took none)
+  return true
+}
+
+/** A run's results into the world -> the ids placed. */
+async function landResults(run: StudioRunState, worldId: string, world: WorldLike): Promise<string[]> {
+  const { results } = studioDirs()
+  const has = (name: string) => fs.existsSync(path.join(results, name))
+  const places = resultPlaces(world)
+  const url = (name: string) => `/api/studio/file/results/${name}`
+  const title = typeof run.result?.title === 'string' ? String(run.result.title).slice(0, 60) : run.job
+  const placed: string[] = []
+  if (run.verb === 'job') {
+    if (places.video && has(`${run.job}.mp4`) && await place(worldId, STUDIO_IDS.resultVideo, url(`${run.job}.mp4`), 'video', title, places.video)) placed.push(STUDIO_IDS.resultVideo)
+    const shortFiles = Array.from({ length: STUDIO_SHORTS_IN_WORLD }, (_, i) => `${run.job}-short${i === 0 ? '' : `-${i + 1}`}.mp4`)
+    const n = Math.min(RESULT_SHORTS_MAX, places.shorts.length)
+    for (let i = 0; i < n; i++) {
+      if (!has(shortFiles[i])) break
+      if (await place(worldId, resultShortId(i + 1), url(shortFiles[i]), 'video', `Short${i === 0 ? '' : ` ${i + 1}`}: ${title}`, places.shorts[i])) placed.push(resultShortId(i + 1))
+    }
+    // The last job's shorts this one did not replace go (a new job's wall shows only its own).
+    for (let i = 1; i <= STUDIO_SHORTS_IN_WORLD; i++) {
+      const id = resultShortId(i)
+      if (!placed.includes(id)) await callTool('remove_object', { worldId, objectId: id }).catch(() => null)
+    }
+    // Nothing of the LAST job stands beside this one, whatever the agent does after (Anorak 6 Dec: a newcomer's video
+    // whole on the screen with the agent saying nothing). Thumbnail off: the old thumbnail goes (on: the runner's own
+    // thumbs run places the new one). The upload text panel: the old title and chapters give way to a plain line until
+    // the agent writes this video's (guide 4b).
+    if (!run.result?.thumbnail_next) await callTool('remove_object', { worldId, objectId: STUDIO_IDS.thumbPick }).catch(() => null)
+    if (places.uploadText) {
+      await callTool('create_spatial_web_object', {
+        worldId, type: 'output', id: STUDIO_IDS.resultText, label: 'Upload text', formId: 'studio', visualStyle: 'terminal-panel',
+        value: `${title}\n\nThe title and chapters for YouTube:\nyour agent writes them from what you said.`,
+        position: places.uploadText.position, rotation: [0, places.uploadText.rotationY, 0], scale: places.uploadText.scale,
+      }).catch(() => null)                            // not in `placed`: the agent's DONE must still send it to write 4b
+    }
+  } else if (places.thumbnail && has(`${run.job}-thumb.jpg`) && await place(worldId, STUDIO_IDS.thumbPick, url(`${run.job}-thumb.jpg`), 'image', `Thumbnail: ${title}`, places.thumbnail)) {
+    placed.push(STUDIO_IDS.thumbPick)
+  }
+  return placed
+}
+
+export async function POST(request: NextRequest) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
+  let body: Record<string, unknown> = {}
+  try { body = JSON.parse((await request.text()).slice(0, 4096) || '{}') } catch { return fail(400, 'Not JSON.') }
+  const name = typeof body.runFile === 'string' ? body.runFile : ''
+  if (!/^studio-[0-9-]{6,40}\.(job|thumbs)\.json$/.test(name)) return fail(400, 'runFile: <job>.<verb>.json')
+  const run = readRun(path.join(studioRunsDir(studioDirs().root), name))
+  if (!run || typeof body.token !== 'string' || body.token !== run.token) return fail(403, 'Not this run.')
+  const phase = body.phase
+
+  if (phase === 'message') return NextResponse.json({ ok: true, message: endMessage(run) })
+
+  const worldId = run.worldId && /^world-[a-z0-9-]{4,60}$/i.test(run.worldId) ? run.worldId : null
+  const world = worldId ? (await loadWorld(worldId, await getLocalUserId()).catch(() => null)) as unknown as WorldLike | null : null
+  if (!worldId || !world) return NextResponse.json({ ok: true, placed: [], note: 'no world known for this run: nothing placed' })
+
+  let placed: string[] = []
+  if (phase === 'end' && run.state === 'landing') placed = await landResults(run, worldId, world)
+
+  // The station's line (only when it changed: each change is a world save).
+  const pose = statusPose(world)
+  if (pose) {
+    // Done but nothing went on the screen: say where the file is (Anorak 6 Dec: never 'being made' for ever).
+    const missed = phase === 'end' && run.state === 'landing' && run.verb === 'job' && placed.length === 0
+    const line = missed ? `done, but I could not put it on the screen: the file is ${run.result?.out || 'in the Studio folder, results/'}`
+      : run.state === 'landing' && phase === 'end' ? statusLine({ ...run, state: 'done' }) : statusLine(run)
+    const value = `${run.job.replace(/^studio-\d{8}-(\d{2})(\d{2})\d{2}$/, 'job $1:$2')}: ${line}`
+    const now = (world.spatialWebObjects || []).find((o) => o.id === RUN_STATUS_ID) as Entry | undefined
+    if (now?.value !== value) {
+      await callTool('create_spatial_web_object', { worldId, type: 'output', id: RUN_STATUS_ID, label: 'Make Video', formId: 'studio', value, position: pose.position, rotation: pose.rotation, scale: 1 })
+    }
+  }
+  return NextResponse.json({ ok: true, placed })
+}

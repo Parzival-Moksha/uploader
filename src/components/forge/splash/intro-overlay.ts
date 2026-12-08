@@ -93,6 +93,42 @@ export const INTRO_FADE_OUT_MS = 700
 /** If the canvas never shows up (a failed load), the overlay still leaves after this long. */
 export const INTRO_HARD_CAP_MS = 10000
 
+// ── "About N s" on the deployed Oasis's intro (Anorak, 4 Dec: strangers leave during the first load; give them something
+// that says how long). Measured on the live demo after compression (the Innkeeper, 4 Dec): about 2.8 MB arrive before
+// the world is walkable on a laptop and on a phone alike, then the app starts (about 1.5 s on a laptop, 3 s on a phone).
+/** Bytes a stranger downloads before the world is walkable (the Innkeeper, live 6458fcc after the code split, 4 Dec: 3.13 MB laptop, 3.11 MB phone, compressed). */
+export const FIRST_LOAD_BYTES = 3.1 * 1048576
+export const BOOT_MS = { laptop: 1500, phone: 3000 } as const
+
+/**
+ * Seconds left until the world is walkable, from what has arrived so far: the rest of FIRST_LOAD_BYTES at the rate seen,
+ * plus the app's start. At least 1; never more than `previous` + 1 (it counts down, it does not jump up).
+ */
+export function introEtaSeconds(i: { elapsedMs: number; receivedBytes: number; bootMs: number; previous?: number | null }): number {
+  const rate = i.elapsedMs > 300 && i.receivedBytes > 0 ? i.receivedBytes / i.elapsedMs : null // bytes per ms
+  const left = Math.max(0, FIRST_LOAD_BYTES - i.receivedBytes)
+  const downloadMs = rate ? left / rate : left / 1000 // unknown rate: assume 8 Mbit/s
+  const boot = i.receivedBytes >= FIRST_LOAD_BYTES * 0.9 ? i.bootMs / 2 : i.bootMs
+  let s = Math.max(1, Math.ceil((downloadMs + boot) / 1000))
+  if (i.previous != null) s = Math.min(s, i.previous + 1)
+  return s
+}
+
+/** After the walkable world, the intro waits at most this long for the sky and the settled camera. */
+export const WORLD_ON_SCREEN_CAP_MS = 1500
+
+/**
+ * When the deployed Oasis's intro may fade (Perf, 4 Dec: the film walk showed a dark sky with glowing blobs and the camera
+ * still tilting for about a second after the intro): the world walkable, the sky's first picture on, the camera settled;
+ * at the latest WORLD_ON_SCREEN_CAP_MS after walkable. Null while it should still show.
+ */
+export function introWorldOnScreenAt(i: { nowMs: number; walkableAt: number | null; skyAt: number | null; settledAt: number | null }): number | null {
+  if (i.walkableAt === null) return null
+  if (i.skyAt !== null && i.settledAt !== null) return Math.max(i.walkableAt, i.skyAt, i.settledAt)
+  const cap = i.walkableAt + WORLD_ON_SCREEN_CAP_MS
+  return i.nowMs >= cap ? cap : null
+}
+
 export type IntroPhase = 'showing' | 'leaving' | 'gone'
 
 /**

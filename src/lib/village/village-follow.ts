@@ -215,7 +215,9 @@ export function stepFollow(
     const dx = home.x - state.x
     const dz = home.z - state.z
     const distance = Math.hypot(dx, dz)
-    const reach = followSpeed(distance + FOLLOW.stopDistance) * step
+    // Home is a walk (the owner, 6 Dec: sent home they sprinted, fast then shedding speed). The catch-up
+    // curve stays for following him. 1.6 m/s, the same walk as a step beside him.
+    const reach = FOLLOW.walkSpeed * step
     if (distance <= Math.max(FOLLOW.arriveDistance, reach) || distance > FOLLOW.teleportDistance) {
       // At the desk: stand exactly where the station puts it, then face the plaza.
       if (state.x !== home.x || state.z !== home.z) {
@@ -410,8 +412,11 @@ export function stepFollow(
 
 // ─── the switch: who follows (remembered per session in this browser) ────────
 
-/** Only Anorak follows unless the owner says otherwise. */
-export const FOLLOW_DEFAULT = /anorak/i
+/**
+ * Nobody follows unless the owner switched it on (the owner, 5 Dec, the watch mission: "Anorak never follows; he walks
+ * over, says his line and goes home"). Was Anorak alone.
+ */
+export const FOLLOW_DEFAULT = /(?!)/
 
 export type FollowPrefs = Record<string, boolean>
 

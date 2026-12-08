@@ -1,9 +1,9 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-04T12:15:05+01:00",
+ "generatedAt": "2026-12-08T08:15:28+01:00",
  "summary": {
-  "totalEntries": 158,
-  "thirdPartyProjects": 133,
+  "totalEntries": 162,
+  "thirdPartyProjects": 137,
   "attributionStrictlyRequired": 5,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
  },
@@ -497,6 +497,24 @@
     "notes": "The owner's own incantation, his 2026-11-20 recording at 24:09, cut and levelled (was public/audio/spells/conjuration-incantation.mp3)"
    },
    {
+    "id": "sound-squigglyfish-godot-4-earth-water-wind-spells-vfx-sfx-f",
+    "title": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): stone_spikes_01-05.wav, mono ogg",
+    "author": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/earth-stonespikes-01.ogg",
+     "public/audio/spells-cc0/earth-stonespikes-02.ogg",
+     "public/audio/spells-cc0/earth-stonespikes-03.ogg",
+     "public/audio/spells-cc0/earth-stonespikes-04.ogg",
+     "public/audio/spells-cc0/earth-stonespikes-05.ogg"
+    ],
+    "notes": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): stone_spikes_01-05.wav, mono ogg"
+   },
+   {
     "id": "sound-elevenlabs-sound-effects-prompt-a-deep-forceful-magic-",
     "title": "ElevenLabs Sound Effects, prompt: a deep, forceful magic launch, a short low whoosh with a thump; take 3 of round 2, chosen by the owner by ear 2026-11-24; trimmed, faded and levelled to -16 LUFS by Hipster",
     "author": "ElevenLabs Sound Effects, prompt: a deep, forceful magic launch, a short low whoosh with a thump",
@@ -689,6 +707,60 @@
      "public/audio/spells-cc0/manifest.json"
     ],
     "notes": "the Oasis: the list of shipped sounds (manifest.json); each sound has its own row"
+   },
+   {
+    "id": "sound-squigglyfish-godot-4-earth-water-wind-spells-vfx-sfx-f",
+    "title": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): water_impact_01-05.wav, mono ogg",
+    "author": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/water-impact-01.ogg",
+     "public/audio/spells-cc0/water-impact-02.ogg",
+     "public/audio/spells-cc0/water-impact-03.ogg",
+     "public/audio/spells-cc0/water-impact-04.ogg",
+     "public/audio/spells-cc0/water-impact-05.ogg"
+    ],
+    "notes": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): water_impact_01-05.wav, mono ogg"
+   },
+   {
+    "id": "sound-squigglyfish-godot-4-earth-water-wind-spells-vfx-sfx-f",
+    "title": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): tidal_nova_01-05.wav, mono ogg",
+    "author": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/water-tidalnova-01.ogg",
+     "public/audio/spells-cc0/water-tidalnova-02.ogg",
+     "public/audio/spells-cc0/water-tidalnova-03.ogg",
+     "public/audio/spells-cc0/water-tidalnova-04.ogg",
+     "public/audio/spells-cc0/water-tidalnova-05.ogg"
+    ],
+    "notes": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): tidal_nova_01-05.wav, mono ogg"
+   },
+   {
+    "id": "sound-squigglyfish-godot-4-earth-water-wind-spells-vfx-sfx-f",
+    "title": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): tornado_01-05.wav, mono ogg",
+    "author": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/wind-tornado-01.ogg",
+     "public/audio/spells-cc0/wind-tornado-02.ogg",
+     "public/audio/spells-cc0/wind-tornado-03.ogg",
+     "public/audio/spells-cc0/wind-tornado-04.ogg",
+     "public/audio/spells-cc0/wind-tornado-05.ogg"
+    ],
+    "notes": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): tornado_01-05.wav, mono ogg"
    },
    {
     "id": "public-media-library-audio",
@@ -1188,18 +1260,25 @@
      "public/skies/README.md",
      "public/skies/aurora_night.jpg",
      "public/skies/aurora_night_env.hdr",
+     "public/skies/aurora_night_preview.jpg",
      "public/skies/aurora_night_sky.jpg",
      "public/skies/aurora_night_sky_env.hdr",
+     "public/skies/aurora_night_sky_preview.jpg",
      "public/skies/clear_day.jpg",
      "public/skies/clear_day_env.hdr",
+     "public/skies/clear_day_preview.jpg",
      "public/skies/clear_day_sky.jpg",
      "public/skies/clear_day_sky_env.hdr",
+     "public/skies/clear_day_sky_preview.jpg",
      "public/skies/cyber_dusk.jpg",
      "public/skies/cyber_dusk_env.hdr",
+     "public/skies/cyber_dusk_preview.jpg",
      "public/skies/oasis_dusk.jpg",
      "public/skies/oasis_dusk_env.hdr",
+     "public/skies/oasis_dusk_preview.jpg",
      "public/skies/pastel_dawn.jpg",
-     "public/skies/pastel_dawn_env.hdr"
+     "public/skies/pastel_dawn_env.hdr",
+     "public/skies/pastel_dawn_preview.jpg"
     ]
    }
   ],
@@ -2849,10 +2928,10 @@
    {
     "id": "lib-meshoptimizer",
     "title": "meshoptimizer",
-    "author": "its contributors",
+    "author": "Arseny Kapoulkine",
     "authorUrl": null,
     "sourceUrl": null,
-    "license": "see the package",
+    "license": "MIT",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []

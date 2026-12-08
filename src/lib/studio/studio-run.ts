@@ -8,6 +8,7 @@
 // and only when it really is inside his folder; the job file must be a real file in work/inbox. One run at a time. The
 // output comes back as the tool's result (its last lines). Server only.
 import { spawn as nodeSpawn } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -17,8 +18,8 @@ export const STUDIO_RUN_VERBS = ['setup', 'job', 'thumbs'] as const
 export type StudioRunVerb = (typeof STUDIO_RUN_VERBS)[number]
 /** A Make Video job's id, as the make route writes it (studio-20261202-021752). */
 export const STUDIO_JOB_ID = /^studio-[0-9-]{6,40}$/
-// Tyler's times (2 Dec): a 30-min clip on a CPU; thumbnails; the setup's downloads.
-const RUN_TIMEOUT_MS = { job: 30 * 60_000, thumbs: 5 * 60_000 } as const
+// Tyler's times (4 Dec): a clip may run 2 hours (studio_job MAX_S); on a CPU about 0.75 x its length plus the render, so 150 min.
+const RUN_TIMEOUT_MS = { job: 150 * 60_000, thumbs: 5 * 60_000 } as const
 export const SETUP_WAIT_MS = 20 * 60_000
 const OUTPUT_TAIL = 6000
 
@@ -50,7 +51,10 @@ export function studioRunCommand(ty: string, verb: 'job' | 'thumbs', job: unknow
   if (!pyReal || !venvReal || !inside(venvReal, pyReal)) return { error: 'the python in config.json is not inside his .venv' }
   const jobFile = path.join('work', 'inbox', `${job}.txt`)
   const jobReal = real(path.join(ty, jobFile))
-  if (!jobReal || !inside(path.join(tyReal, 'work', 'inbox'), jobReal) || !fs.statSync(jobReal).isFile()) return { error: `no job file ${jobFile.replace(/\\/g, '/')} in his folder: Make Video writes it first` }
+  // The agent writes the job file (his guide, step 2). The old answer 'Make Video writes it first' sent the seventh try's Tyler hunting
+  // for it with a shell, which his allowed list refuses (Hustler 7 Dec): so say who writes it and exactly where.
+  const rel = jobFile.replace(/\\/g, '/')
+  if (!jobReal || !inside(path.join(tyReal, 'work', 'inbox'), jobReal) || !fs.statSync(jobReal).isFile()) return { error: `no job file ${rel} yet. You write it: save the Make Video message VERBATIM, every line from STUDIO JOB on, with your file-writing tool (not a shell) to exactly ${rel} in your folder, then call studio_run job again. Do not look for it anywhere else` }
   return { cmd: pyReal, args: ['-I', 'studio_job.py', verb === 'job' ? '--job-file' : '--thumbs', jobFile.replace(/\\/g, '/')] }
 }
 
@@ -102,7 +106,116 @@ export async function runStudioSetup(ty: string, oasisRoot: string, deps: { star
     const p = progress(ty)
     if (p.done) return { ok: true, message: 'SETUP DONE: studio_run job and thumbs can run' }
     if (p.error) return { ok: false, message: `SETUP FAILED: ${p.error}` }
-    if (Date.now() >= until) return { ok: false, message: `the setup is still running (${Math.round(p.bytes / 1e6)} of about ${Math.round(p.expected / 1e6)} MB): call studio_run setup again` }
+    if (Date.now() >= until) return { ok: false, message: `the setup is still running (${Math.round(Math.min(p.bytes, p.expected) / 1e6)} of about ${Math.round(p.expected / 1e6)} MB): call studio_run setup again` }
     await new Promise((r) => setTimeout(r, deps.stepMs ?? 2000))
   }
+}
+
+// ─── in the background (Anorak 4 Dec 14:37; lib/studio/studio-job.ts) ────────────────────────────────────────────────
+
+export interface StartOptions {
+  studioRoot: string
+  /** This page server's own address and the engine's, for the runner. */
+  base: string
+  engine: string
+  /** The Studio's agent, by name (the setting studioAgent). */
+  agent: string
+  /** Its small figure beside that agent (studio-build-file.ts): the file and its body, or null. */
+  build?: { file: string; body: Record<string, unknown> } | null
+  runnerPath?: string
+  spawn?: typeof nodeSpawn
+  waitMs?: number
+  stepMs?: number
+  isAlive?: (pid: number | null | undefined) => boolean
+}
+
+/** The world a job's Make Video press was in (the make route writes <studio>/runs/<job>.where.json). */
+function whereOf(runsDir: string, job: string): string | null {
+  try {
+    const w = JSON.parse(fs.readFileSync(path.join(runsDir, `${job}.where.json`), 'utf8')) as { worldId?: unknown }
+    return typeof w.worldId === 'string' && /^world-[a-z0-9-]{4,60}$/i.test(w.worldId) ? w.worldId : null
+  } catch { return null }
+}
+
+/**
+ * Start a job or thumbs run in the background and answer within about 40 s: the end itself when the run ended by then
+ * (as runStudio did), else STUDIO JOB STARTED. The same run going: RUNNING; another one: refused with its line.
+ */
+export async function startStudioRun(ty: string, verb: 'job' | 'thumbs', job: unknown, o: StartOptions): Promise<StudioRunResult & { data?: Record<string, unknown> }> {
+  const { RUN_ANSWER_WAIT_MS, RUN_FILE, activeRun, readRun, statusLine, studioRunsDir, writeRun, alive } = await import('./studio-job')
+  const isAlive = o.isAlive ?? alive
+  const head = verb === 'thumbs' ? 'STUDIO THUMBS' : 'STUDIO JOB'
+  const c = studioRunCommand(ty, verb, job)
+  if ('error' in c) return { ok: false, message: c.error }
+  const id = job as string
+  const runsDir = studioRunsDir(o.studioRoot)
+  const callT0 = Date.now()
+  const until = callT0 + (o.waitMs ?? RUN_ANSWER_WAIT_MS)
+  const step = o.stepMs ?? 1000
+  let going = activeRun(runsDir, isAlive)
+  // The same job's thumbs going (the job's runner starts one when Thumbnail is on): the agent's call carries its upload
+  // text, so it waits for that run to end and then makes its own, inside the same answer time. Never two runners on one
+  // run file (0.7.8 release test, 7 Dec: studio-job.ts RUN_START_GRACE_MS).
+  while (verb === 'thumbs' && going && going.job === id && going.verb === verb && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, step))
+    going = activeRun(runsDir, isAlive)
+  }
+  if (going && going.job === id && going.verb === verb) return { ok: true, message: `${head} RUNNING ${id}: ${statusLine(going)}`, data: { job: id, state: going.state, line: statusLine(going) } }
+  if (going) return { ok: false, message: `another job (${going.job}) is running: ${statusLine(going)}; call again when it is done` }
+
+  const runFile = RUN_FILE(runsDir, verb, id)
+  const token = crypto.randomBytes(16).toString('hex')
+  writeRun(runFile, { job: id, verb, state: 'running', token, startedAt: Date.now(), worldId: whereOf(runsDir, id) })
+  const specFile = runFile.replace(/\.json$/, '.spec.json')
+  fs.writeFileSync(specFile, JSON.stringify({ runFile, cmd: c.cmd, args: c.args, cwd: ty, timeoutMs: RUN_TIMEOUT_MS[verb], base: o.base, engine: o.engine, agent: o.agent, buildFile: o.build?.file ?? null, buildBody: o.build?.body ?? null }))
+  const runner = o.runnerPath ?? path.join(process.cwd(), 'scripts', 'studio-job-run.mjs')
+  try {
+    const child = (o.spawn ?? nodeSpawn)(process.execPath, [runner, specFile], { detached: true, stdio: 'ignore', windowsHide: true, shell: false })
+    child.unref()
+  } catch (e) {
+    writeRun(runFile, { ...(readRun(runFile) as NonNullable<ReturnType<typeof readRun>>), state: 'failed', error: `could not start: ${(e as Error).message}`, endedAt: Date.now() })
+    return { ok: false, message: `${head} FAILED ${id}\nerror: could not start: ${(e as Error).message}` }
+  }
+
+  // Wait a little: a short clip ends inside the call, and then the answer is the end itself, as before.
+  const t0 = Date.now()
+  for (;;) {
+    await new Promise((r) => setTimeout(r, step))
+    const r = readRun(runFile)
+    if (r && (r.state === 'done' || r.state === 'failed')) {
+      writeRun(runFile, { ...(readRun(runFile) || r), answered: true })
+      const out = JSON.stringify(r.result ?? {})
+      return r.state === 'done'
+        ? { ok: true, message: `${head} DONE ${id}\nplaced: ${r.placed?.length ? r.placed.join(', ') : 'nothing by the Oasis: place them yourself as your step 3 says'}`, output: out, exit: 0, data: { job: id, state: 'done', placed: r.placed ?? [] } }
+        : { ok: false, message: `${head} FAILED ${id}\nerror: ${r.error || 'no answer'}`, output: (r.lastLines || []).join('\n'), exit: null, data: { job: id, state: 'failed' } }
+    }
+    // No runner 10 s on (node missing, the script missing), or one that died before writing its end.
+    if (r && Date.now() - t0 > 10_000 && (!r.runnerPid || !isAlive(r.runnerPid))) {
+      const again = readRun(runFile)
+      if (again && (again.state === 'done' || again.state === 'failed')) continue
+      writeRun(runFile, { ...(again || r), state: 'failed', error: r.runnerPid ? 'its process ended without an answer' : 'the background runner did not start', endedAt: Date.now() })
+      return { ok: false, message: `${head} FAILED ${id}\nerror: ${r.runnerPid ? 'its process ended without an answer' : 'the background runner did not start'}` }
+    }
+    if (Date.now() >= until) {
+      const line = r ? statusLine(r) : 'starting'
+      const left = r?.leftS != null ? `about ${Math.max(1, Math.round(r.leftS / 60))} min` : 'it says how long once it has heard the clip'
+      return {
+        ok: true,
+        message: `${head} STARTED ${id}: ${left}. It runs in the background; when it ends you get a message "${head} DONE ${id}" or "${head} FAILED ${id}", and by then ${verb === 'job' ? 'the video is already on the screen' : 'the thumbnail is already in its frame'}. studio_run {"verb":"status","job":"${id}"} says how far it is. Now: ${line}.`,
+        data: { job: id, state: 'running', line },
+      }
+    }
+  }
+}
+
+/** studio_run status <job>: how far its run is. */
+export async function studioRunStatus(studioRoot: string, job: unknown): Promise<StudioRunResult & { data?: Record<string, unknown> }> {
+  const { RUN_FILE, readRun, settled, statusLine, studioRunsDir } = await import('./studio-job')
+  if (typeof job !== 'string' || !STUDIO_JOB_ID.test(job)) return { ok: false, message: 'job: the job id (studio-<digits and dashes>)' }
+  const dir = studioRunsDir(studioRoot)
+  const runs = (['thumbs', 'job'] as const).map((v) => readRun(RUN_FILE(dir, v, job))).filter((r): r is NonNullable<typeof r> => Boolean(r))
+  if (!runs.length) return { ok: false, message: `no run of ${job} in the background (an older Oasis ran it inside the call)` }
+  const r = settled(runs.sort((a, b) => b.startedAt - a.startedAt)[0])
+  const data = { job, verb: r.verb, state: r.state, stage: r.stage ?? null, line: statusLine(r), elapsed_s: Math.round(((r.endedAt || Date.now()) - r.startedAt) / 1000), left_s: r.leftS ?? null, ...(r.error ? { error: r.error } : {}) }
+  return { ok: true, message: JSON.stringify(data), data }
 }

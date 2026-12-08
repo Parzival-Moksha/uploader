@@ -31,7 +31,7 @@ function buildsDir(): string {
 /** The Studio agent's key on the engine (its identity, else its session, else its id), or null. */
 export async function studioAgentKey(name = studioAgentName()): Promise<string | null> {
   try {
-    const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '')
+    const base = (process.env.OASIS_ENGINE_URL || process.env.OASIS_ENGINE_HTTP_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '')
     const tokenFile = process.env.OASIS_TOKEN_FILE || path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'token')
     const token = (() => { try { return fs.readFileSync(tokenFile, 'utf8').trim() } catch { return '' } })()
     const res = await fetch(`${base}/api/agents`, { headers: token ? { 'x-oasis-token': token } : {}, signal: AbortSignal.timeout(3000) })
@@ -42,6 +42,15 @@ export async function studioAgentKey(name = studioAgentName()): Promise<string |
   } catch {
     return null
   }
+}
+
+/** The run's build file and its body (no state), for the background runner that keeps it; null without a key or name. */
+export function studioBuildTarget(key: string | null, verb: StudioRunKind, job: unknown, startedAt: string): { file: string; body: Record<string, unknown> } | null {
+  const name = studioBuildName(verb, job)
+  if (!key || !name || !/^(agent-[A-Za-z0-9-]{1,40}|[0-9a-f-]{36})$/i.test(key)) return null
+  const dir = buildsDir()
+  try { fs.mkdirSync(dir, { recursive: true }) } catch { return null }
+  return { file: path.join(dir, `${key}~${name}.json`), body: { agentId: key, name: verb === 'setup' ? 'Studio setup' : `Studio ${verb === 'job' ? 'video' : 'thumbs'} ${String(job)}`, label: studioLabel(verb, job), startedAt } }
 }
 
 /** Write (whole, tmp + rename) the run's build file: running at the start, done or failed at the end. */

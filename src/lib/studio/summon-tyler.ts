@@ -20,9 +20,21 @@ export const TYLER_OFFER_LINE = `No ${STUDIO_DEFAULT_AGENT} here: press Make Vid
 /** A Codex Tyler: Codex has no list like Claude Code's, so he runs in its Auto review mode and may ask. */
 export const TYLER_CODEX_LINE = `${STUDIO_DEFAULT_AGENT} runs on Codex here: he may ask you once before his editor writes the finished video into your studio folder.`
 /** The page's own notice when his tools start downloading, and when they are ready (Anorak 03:40: never silent). */
-export const TYLER_SETUP_NOTICE = `${STUDIO_DEFAULT_AGENT} is here. Getting his tools ready, once (about 770 MB): the Make Video button shows how far.`
+/** The one-time setup's size, as the button says it (tyler-pack.ts TYLER_SETUP_BYTES: measured 4 Dec, 906 MB on disk). */
+export const TYLER_SETUP_MB = 910
+const THEN = `Then ${STUDIO_DEFAULT_AGENT} starts by himself.`
+export const TYLER_SETUP_NOTICE = `${STUDIO_DEFAULT_AGENT} is here. Getting his tools ready, once (about ${TYLER_SETUP_MB} MB, about 5 minutes on an ordinary connection): the Make Video button shows how far. ${THEN}`
 export const TYLER_READY_LINE = `${STUDIO_DEFAULT_AGENT}'s tools are ready: he is starting your video.`
-export const TYLER_NEEDS_CLAUDE = `${STUDIO_DEFAULT_AGENT} needs Claude Code or Codex on this computer: install one (npm install -g @anthropic-ai/claude-code, then run claude; or npm install -g @openai/codex, then codex login), then press Make Video again.`
+/** Tyler's 'needs Claude Code or Codex' for this computer's system: never a line that leans on npm.ps1 (0.7.8 must-have 1, Anorak 5 Dec:
+ * PowerShell's default policy refuses it, as on the owner's second laptop). Windows: Anthropic's native installer for Claude Code, and
+ * npm.cmd for Codex (a .cmd is not a script to the policy); elsewhere the shell installer and plain npm. */
+export function tylerNeedsClaude(windows: boolean): string {
+  const claude = windows ? 'in PowerShell: irm https://claude.ai/install.ps1 | iex' : 'in a terminal: curl -fsSL https://claude.ai/install.sh | bash'
+  const codex = windows ? 'npm.cmd install -g @openai/codex' : 'npm install -g @openai/codex'
+  return `${STUDIO_DEFAULT_AGENT} needs Claude Code or Codex on this computer: install one (Claude Code ${claude}, then run claude once and sign in; or Codex: ${codex}, then codex login), then press Make Video again.`
+}
+const onWindows = typeof navigator !== 'undefined' && /win/i.test(navigator.userAgent || '')
+export const TYLER_NEEDS_CLAUDE = tylerNeedsClaude(onWindows)
 
 let offeredAt = 0
 let inFlight = false
@@ -90,7 +102,7 @@ export async function summonTylerAndSend(text: string, job: string, deps: TylerD
       }
       if (!waited) deps.notice?.(TYLER_SETUP_NOTICE, 'info')
       waited = true
-      onLine(tylerSetupLine(setup) || `Getting ${STUDIO_DEFAULT_AGENT}'s tools ready, once: about ${Math.round(setup.expected / 1e6)} MB`)
+      onLine(tylerSetupLine(setup) || `Getting ${STUDIO_DEFAULT_AGENT}'s tools ready, once: about ${Math.round(setup.expected / 1e6)} MB, about 5 minutes. ${THEN}`)
       if (Date.now() > until) return { ok: false, line: "Tyler's tools took more than 30 minutes; the job was not sent. Press Make Video again.", agentId: agent.id }
       await deps.wait(3000)
     }
@@ -131,7 +143,9 @@ export interface TylerSetup { done: boolean; started: boolean; bytes: number; ex
 export function tylerSetupLine(setup: TylerSetup | null | undefined): string {
   if (setup?.error) return `Tyler's tools could not be set up: ${setup.error}`
   if (!setup || setup.done || !setup.started) return ''
-  return `Getting Tyler's tools ready, once: ${Math.round(setup.bytes / 1e6)} of about ${Math.round(setup.expected / 1e6)} MB`
+  // the count never passes its own total (Hustler's 0.7.7 gate read '825 of about 770 MB'): past it, the last unpacking
+  if (setup.bytes >= setup.expected) return `Getting Tyler's tools ready, once: almost done, unpacking. ${THEN}`
+  return `Getting Tyler's tools ready, once: ${Math.round(setup.bytes / 1e6)} of about ${Math.round(setup.expected / 1e6)} MB. ${THEN}`
 }
 
 async function readSetup(): Promise<TylerSetup | null> {

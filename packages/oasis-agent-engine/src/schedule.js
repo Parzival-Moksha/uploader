@@ -370,7 +370,9 @@ export class Scheduler {
     }
     // Busy, or its last scheduled message is not taken in yet: wait (the next check, or the idle poke, sends it).
     if (!agent.isIdle() || agent.scheduledPending || this.blocked()) return 'waiting';
-    const message = wakeMessage({ schedule: agent.schedule, recurring, appointments: due.appointments }, now, { tell: this.tell });
+    // The Telegram line only for an agent that may run tell.mjs (a kept agent has no shell; Anorak 8 Dec, the sweep).
+    const tell = this.tell && (typeof agent.mayRun !== 'function' || agent.mayRun(`node "${this.tell}" "x"`)) ? this.tell : '';
+    const message = wakeMessage({ schedule: agent.schedule, recurring, appointments: due.appointments }, now, { tell });
     // Book it before it goes out, so a second check (or a restart while it is on its way) never sends it twice.
     agent.wake = { lastAt: recurring !== null ? now : agent.wake?.lastAt ?? null, day: localDate(now), count: this.countToday(agent, now) + 1 };
     for (const a of due.appointments) {

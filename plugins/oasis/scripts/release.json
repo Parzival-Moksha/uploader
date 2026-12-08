@@ -1,10 +1,10 @@
 {
   "repo": "Parzival-Moksha/uploader",
-  "version": "0.7.7",
+  "version": "0.7.8",
   "editions": {
     "full": {
-      "asset": "oasis-0.7.7.tar.gz",
-      "sha256": "cf763a260bb8ec28e6d0bc27bada14ede1a93fcc1de5986ae281e4db55af69fe",
+      "asset": "oasis-0.7.8.tar.gz",
+      "sha256": "fd2e0b8a8bf0fc365f02ca1f425dd4d7a683645b214035597bed714f03dc38e7",
       "megabytes": 644
     }
   }

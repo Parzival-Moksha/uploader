@@ -107,9 +107,85 @@ export function getPlayerMuzzleWorld(out = _muzzle): THREE.Vector3 | null {
   return muzzle.getWorldPosition(out)
 }
 
+// ── where the rifle points ──
+// The owner, 5 Dec, on his own body (Vibedev, a VRM0): the rifle pointed back at him, across his body. The fix
+// above was measured on a VRM1 body; a VRM0's hand bone has other axes, so a rifle turned with the hand points
+// somewhere else on each body. Now it only sits in the hand: each frame its barrel is laid along where the shots
+// go (the last round's landing point while firing, else the crosshair's line), its top up, on any body.
+const SHOT_AIM_MS = 250
+/** Beyond this angle from the body's forward (on the ground) the barrel is not swung through the body: it points ahead. */
+const MAX_OFF_BODY_RAD = (75 * Math.PI) / 180
+let lastShotPoint: THREE.Vector3 | null = null
+let lastShotAt = 0
+/** The machine gun's round landed here (MachineGunLayer): the rifle points at it for a moment. */
+export function noteGunShot(point: THREE.Vector3): void {
+  lastShotPoint = (lastShotPoint ?? new THREE.Vector3()).copy(point)
+  lastShotAt = performance.now()
+}
+/** Where the rifle should point: the last round's landing point while firing, else `fallback` (the crosshair's line). */
+export function gunAimPoint(fallback: THREE.Vector3): THREE.Vector3 {
+  return lastShotPoint && performance.now() - lastShotAt < SHOT_AIM_MS ? lastShotPoint : fallback
+}
+
+/** A round's kick (the owner, 5 Dec: "only the shot part" per round, not the pistol clip's whole raise and settle). */
+const RECOIL_PITCH_RAD = (5 * Math.PI) / 180
+const RECOIL_BACK_M = 0.035
+const RECOIL_MS = 70
+/** How much of a round's kick is left at `now`: 1 at the shot, 0 after RECOIL_MS. */
+export function gunKick(now: number): number {
+  if (!lastShotPoint) return 0
+  const t = (now - lastShotAt) / RECOIL_MS
+  return t < 0 || t >= 1 ? 0 : (1 - t) * (1 - t)
+}
+/** When the last round was fired (performance.now()), 0 before any: for page checks. */
+export function lastGunShotAt(): number { return lastShotAt }
+const _kickQ = new THREE.Quaternion()
+const _sideAxis = new THREE.Vector3(0, 0, 1)
+const _grip = new THREE.Vector3()
+const _aim = new THREE.Vector3()
+const _bx = new THREE.Vector3()
+const _by = new THREE.Vector3()
+const _bz = new THREE.Vector3()
+const _up = new THREE.Vector3(0, 1, 0)
+const _basis = new THREE.Matrix4()
+const _worldQ = new THREE.Quaternion()
+const _parentQ = new THREE.Quaternion()
+const _parentP = new THREE.Vector3()
+const _parentS = new THREE.Vector3()
+
+/**
+ * The rifle's orientation in the world: its barrel (its own -X) along `aim`, its top (its own +Y) as near the world's
+ * up as the barrel allows. A pure function of the two directions, for tests.
+ */
+export function rifleWorldQuaternion(aim: THREE.Vector3, out = new THREE.Quaternion()): THREE.Quaternion {
+  _bx.copy(aim).normalize().negate()
+  _bz.crossVectors(_bx, _up)
+  if (_bz.lengthSq() < 1e-6) _bz.set(0, 0, 1) // straight up or down: any side will do
+  _bz.normalize()
+  _by.crossVectors(_bz, _bx).normalize()
+  _basis.makeBasis(_bx, _by, _bz)
+  return out.setFromRotationMatrix(_basis)
+}
+
+/** The barrel's direction from the grip to `target`, kept within MAX_OFF_BODY_RAD of the body's forward. */
+export function rifleAimDirection(grip: THREE.Vector3, target: THREE.Vector3, bodyForward: THREE.Vector3, out = new THREE.Vector3()): THREE.Vector3 {
+  out.subVectors(target, grip)
+  const flat = Math.hypot(out.x, out.z)
+  const fwd = Math.hypot(bodyForward.x, bodyForward.z)
+  if (out.lengthSq() < 1e-6 || flat < 1e-6 || fwd < 1e-6) return out.set(bodyForward.x, 0, bodyForward.z).normalize()
+  const cos = (out.x * bodyForward.x + out.z * bodyForward.z) / (flat * fwd)
+  if (cos < Math.cos(MAX_OFF_BODY_RAD)) return out.set(bodyForward.x, 0, bodyForward.z).normalize()
+  return out.normalize()
+}
+
 /** A gun on the avatar's right hand; `set(true|false)` shows or hides it (the model loads once, on first show). */
 /** Call while the VRM is still in its rest pose (before the first animation frame). */
-export function createHeldGun(vrm: VRM): { set: (held: boolean) => void; dispose: () => void } {
+export function createHeldGun(vrm: VRM): {
+  set: (held: boolean) => void
+  /** Each frame after the body's pose: lay the barrel towards `target` (world), never back through the body. */
+  aim: (target: THREE.Vector3, bodyForward: THREE.Vector3) => void
+  dispose: () => void
+} {
   const holder = new THREE.Group()
   holder.name = 'held-gun'
   holder.visible = false
@@ -150,6 +226,21 @@ export function createHeldGun(vrm: VRM): { set: (held: boolean) => void; dispose
         copy.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true } })
         model.add(copy)
       })
+    },
+    aim(target, bodyForward) {
+      if (!holder.visible || !holder.parent) return
+      holder.updateWorldMatrix(true, false)
+      holder.matrixWorld.decompose(_parentP, _parentQ, _parentS)
+      _grip.copy(_parentP)
+      rifleAimDirection(_grip, target, bodyForward, _aim)
+      rifleWorldQuaternion(_aim, _worldQ)
+      // Each round's kick: the muzzle jumps up and the rifle back into the hands, gone in about a round's time.
+      const kick = gunKick(performance.now())
+      if (kick > 0) _worldQ.multiply(_kickQ.setFromAxisAngle(_sideAxis, -RECOIL_PITCH_RAD * kick))
+      _parentQ.invert()
+      model.quaternion.copy(_parentQ).multiply(_worldQ)
+      if (kick > 0) model.position.copy(_aim).multiplyScalar(-RECOIL_BACK_M * kick).applyQuaternion(_parentQ).divide(_parentS)
+      else model.position.set(0, 0, 0)
     },
     dispose() {
       hand?.remove(holder)
