@@ -4,19 +4,23 @@
 
 import { GameMenuButton } from '@/components/forge/GameMenuButton'
 import { useGameMenu } from '@/lib/game-menu/menu-store'
+import { keyShort } from '@/lib/controls/keybindings'
+import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { playMenuSound } from '@/lib/game-menu/menu-sounds'
 
 export function GameMenuRailButton() {
   const open = useGameMenu(s => s.phase === 'open')
+  const menuCode = useControlCodes().menu
+  const shortcut = menuCode ? keyShort(menuCode) : 'Esc'
   return (
     <GameMenuButton
       label="Menu"
-      marker="Esc"
+      marker={shortcut}
       accent="#7DD3FC"
       active={open}
-      aria-label="Main menu (M)"
-      data-oasis-tooltip="Menu (M)"
-      title="Main menu (M, or Esc when nothing else is open)"
+      aria-label={`Main menu (${shortcut})`}
+      data-oasis-tooltip={`Menu (${shortcut})`}
+      title={menuCode ? `Main menu (${shortcut}, or Esc when nothing else is open)` : 'Main menu (Esc when nothing else is open)'}
       data-rail-button="menu"
       className="oasis-tooltip"
       onClick={() => {

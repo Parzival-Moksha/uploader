@@ -7,8 +7,9 @@
 // ConnectionWarning's; this is where to act on it. What it shows comes from useServicesView (services-view.ts): the
 // supervisor's status as the engine relays it, at once, not a probe of the busy dev server.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { kitChoose, kitConfirm } from '@/components/ui-kit'
+import { idleWaitText, pokeUpdatePolling, startUpdatePolling, useOasisUpdate } from '@/lib/oasis-update-client'
 import { ageText, useServicesView, type ServiceView } from './services-view'
 
 
@@ -49,6 +50,14 @@ export function ServicesSettings() {
   const [restartError, setError] = useState<string | null>(null)
   const error = restartError || readError
   const [asked, setAsked] = useState<string | null>(null)
+  // "Restart when everyone is idle" pressed here: what it still waits for, under this button (the owner, 6 Dec 14:27:
+  // it never fired and the only line saying why was in the Upgrade section, not where he pressed).
+  useEffect(() => startUpdatePolling(), [])
+  const idleRestart = useOasisUpdate(s => s.status?.engine?.idleRestart ?? null)
+  const engineWhenIdle = useOasisUpdate(s => s.engineWhenIdle)
+  const idleLine = idleWaitText(idleRestart)
+  // Why a restart would be refused right now (the update route runs the engine folder check), under the engine row.
+  const engineBlocked = useOasisUpdate(s => s.status?.engine?.blocked ?? null)
 
   const restart = async (service: ServiceView) => {
     // The Oasis's own dialog, not the browser's (the owner, 2026-11-24).
@@ -75,6 +84,7 @@ export function ServicesSettings() {
         const res = await fetch('/api/oasis/update', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'engine-when-idle' }) }).catch(() => null)
         const answer = res ? await res.json().catch(() => ({})) as { error?: string } : { error: 'the page server did not answer' }
         setError(res?.ok ? null : answer.error || 'The engine did not take "restart when idle"')
+        pokeUpdatePolling()
         return
       }
     }
@@ -114,6 +124,14 @@ export function ServicesSettings() {
               {data.supervisor ? (service.managed ? ' · no window' : ' · in its own window') : ''}
               {service.restarts ? ` · restarted ${service.restarts}×` : ''}
             </div>
+            {service.name === 'engine' && idleLine && (
+              <div className="text-[10px] text-amber-200" data-service-idle-wait>
+                Restarts by itself when everyone is idle: {idleLine}
+                {idleRestart?.helperGraceMin ? ` (helper programs hold it ${idleRestart.helperGraceMin} min at most)` : ''}.
+                <button type="button" className="ml-1 underline" data-service-idle-cancel onClick={() => { void engineWhenIdle(true).then(pokeUpdatePolling) }}>Cancel</button>
+              </div>
+            )}
+            {service.name === 'engine' && engineBlocked && <div className="text-[10px] text-red-200" data-service-engine-blocked>It can't restart yet: {engineBlocked}.</div>}
             {service.tired && <div className="text-[10px] text-amber-300" data-service-tired>restart me: {service.tired}. A restart takes about half a minute; a page open on it reloads by itself.</div>}
             </div>
           </div>

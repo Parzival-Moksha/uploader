@@ -175,7 +175,7 @@ export async function makeStudioVideo(press: StudioPress): Promise<{ ok: boolean
   if (!clipPath) return { ok: false, line: STUDIO_NO_CLIP_LINE }
   const clipName = clipPath.split(/[\\/]/).pop() || ''
   const clipSeconds = await clipLength(`/api/studio/file/clips/${encodeURIComponent(clipName)}`)
-  let data: { ok?: boolean; agent?: string; job?: string; text?: string; error?: string } = {}
+  let data: { ok?: boolean; agent?: string; job?: string; text?: string; title?: string; prompt?: string | null; buildJob?: string; profile?: Record<string, unknown> | null; error?: string } = {}
   let status = 0
   try {
     const response = await fetch('/api/studio/make', {
@@ -201,6 +201,24 @@ export async function makeStudioVideo(press: StudioPress): Promise<{ ok: boolean
     return { ...summoned, job: data.job }
   }
   if ('error' in agent) return { ok: false, line: agent.error }
+  // One agent per video (Anorak 6 Dec 12:23; the owner: "no script should do that. An agent should do that"): a build
+  // agent of its own, beside the Studio's agent, with his settings in its prompt. An engine without buildAgent: as before.
+  if (data.prompt && data.title && data.buildJob && data.profile) {
+    try {
+      const { getAgentEngineClient } = await import('@/lib/agent-engine-client')
+      // Tyler's build list first (from his page it applies at once), then the agent on it.
+      await getAgentEngineClient().cmd('setBuildProfile', { agentId: agent.id, profile: data.profile })
+      const made = await getAgentEngineClient().cmd('buildAgent', { agentId: agent.id, title: data.title, prompt: data.prompt, job: data.buildJob })
+      rememberStudioAgent(agent.name)
+      clearStudioTurns()
+      return { ok: true, line: `${data.title}: its own agent, beside ${agent.name}. Its thread shows each step, and the video lands there.`, job: data.buildJob, agentId: made?.agentId || agent.id }
+    } catch (error) {
+      const said = error instanceof Error ? error.message : String(error)
+      // The engine's refusals are one line for him, shown as they are; only an engine without the command falls back.
+      // A double press: 'X is already making this one' says it all. Another clip or other settings run beside it.
+      if (!/unknown command/i.test(said)) return { ok: false, line: said }
+    }
+  }
   try {
     const { getAgentEngineClient } = await import('@/lib/agent-engine-client')
     await getAgentEngineClient().send(agent.id, data.text)

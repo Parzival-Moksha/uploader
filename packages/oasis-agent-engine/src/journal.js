@@ -16,7 +16,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const EMPTY = () => ({ v: 1, run: null, stop: null, queued: {}, bridge: {}, telegram: { inbox: [], owed: [] } });
+const EMPTY = () => ({ v: 1, run: null, stop: null, lastOwnerAgentId: null, queued: {}, bridge: {}, telegram: { inbox: [], owed: [] } });
 /** A sign of life this often; an unplanned stop is dated by the last one. */
 export const ALIVE_MS = 15_000;
 
@@ -44,6 +44,7 @@ export class Journal {
     this.previous = prev;
     const data = EMPTY();
     if (prev) {
+      if (typeof prev.lastOwnerAgentId === 'string') data.lastOwnerAgentId = prev.lastOwnerAgentId;
       if (prev.queued && typeof prev.queued === 'object') {
         for (const [id, list] of Object.entries(prev.queued)) {
           const kept = (Array.isArray(list) ? list : []).filter((e) => e && typeof e.uuid === 'string' && typeof e.text === 'string');
@@ -66,6 +67,9 @@ export class Journal {
     this.save();
     return prev;
   }
+
+  /** One local agent id, kept by the next message save, heartbeat, or planned stop. */
+  noteOwnerAgent(id) { this.data.lastOwnerAgentId = id; }
 
   /** How the previous run ended: { at, planned, reason } or null when there was none. */
   previousStop() {

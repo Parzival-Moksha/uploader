@@ -6,6 +6,12 @@
 // whose secret runs this), and a wake for Anorak to walk to him. Once; again only at 100% without a reset; nothing before
 // 99. A reset (the reading falls under 90%) arms it again. State in data/fuel-alarm.local.json (survives a restart of it).
 //
+//
+// Outages too (Anorak 6 Dec 19:08 and 7 Dec 02:22: eight agents failed for an hour on an expired login and nothing told
+// him; every account out sat only in the log every ten minutes): the minute /health says every account is out
+// (accounts.allExhausted), one line with the time it ends; the minute an account says its sign-in expired
+// (accounts[].signedOut, from the engine), one line with the one thing to do. Once each; armed again when it clears.
+//
 //   node fuel-alarm.mjs [--account yahoo-fr] [--every 60] [--wake Anorakdev] [--once]
 //   (--once: one look and exit, for tests.) OASIS_ENGINE_URL, OASIS_FUEL_ALARM_STATE point it elsewhere.
 import fs from 'node:fs';
@@ -55,17 +61,50 @@ export function decide(state, used) {
   return { act: null, state };
 }
 
-async function alarm(label, used) {
-  const pct = Math.floor(used * 100);
-  const line = `${label} is at ${pct}%: press Reset for free (Claude Code settings, the ${label} account)`;
+/** Outages at this reading: [{ key, line }] to say now, and the state after (said ones kept, cleared ones armed again). Pure. */
+export function decideOutages(state, health, now = Date.now()) {
+  const acc = health?.accounts || {};
+  const said = { ...(state.outages || {}) };
+  const out = [];
+  const hhmm = (t) => new Date(t).toTimeString().slice(0, 5);
+  const current = {};
+  if (acc.allExhausted) current['all-out'] = `Every Claude account is out of usage until ${acc.firstReset ? hhmm(acc.firstReset) : 'later'}: agents wait and go on by themselves then. Nothing to press, unless you want to add an account or buy extra usage.`;
+  for (const a of acc.accounts || []) {
+    if (a?.signedOut) current[`signed-out:${a.id}`] = `${a.label || a.id}'s Claude sign-in has expired, and agents on it stop. To fix: ${a.signedOut.fix || `sign in again: claude /login${a.cli ? '' : ` with CLAUDE_CONFIG_DIR set to that account's folder`}`}.`;
+  }
+  // Telegram (Anorak 7 Dec 07:3x): every account out happens five times a day by plan until 8 Dec, so its Telegram line
+  // goes at most once in 24 hours and never 23:00-09:00 (the wake to Anorak and the page say it every time); an expired
+  // sign-in needs his hand: Telegram at once, any hour, once per sign-in.
+  let allOutTelegramAt = state.allOutTelegramAt || 0;
+  const hour = new Date(now).getHours();
+  for (const [key, line] of Object.entries(current)) {
+    if (said[key]) continue;
+    said[key] = now;
+    let telegram = true;
+    if (key === 'all-out') {
+      telegram = now - allOutTelegramAt >= 24 * 3_600_000 && hour >= 9 && hour < 23;
+      if (telegram) allOutTelegramAt = now;
+    }
+    out.push({ key, line, telegram });
+  }
+  for (const key of Object.keys(said)) if (!current[key]) delete said[key];
+  return { say: out, state: { ...state, outages: said, ...(allOutTelegramAt ? { allOutTelegramAt } : {}) } };
+}
+
+async function alarm(label, used, given = null, telegram = true) {
+  const pct = Math.floor((used || 0) * 100);
+  const line = given || `${label} is at ${pct}%: press Reset for free (Claude Code settings, the ${label} account)`;
   // (1) Telegram: kept as pending and tried at every look until it goes (the line allows one tell per agent per 30 min).
-  const s = readState(); writeState({ ...s, telegramPending: `⚠️ ${line}` });
+  const s = readState(); if (telegram) writeState({ ...s, telegramPending: [s.telegramPending, `⚠️ ${line}`].filter(Boolean).join(String.fromCharCode(10)) });
   await sendPending();
   // (2) Anorak walks to him (his turn, if he has one): a wake on his current thread, as the named sender 'Fuel alarm'.
   const prompt = path.join(os.tmpdir(), `fuel-alarm-${process.pid}.txt`);
-  fs.writeFileSync(prompt, `FUEL ALARM (no reply needed to anyone else): ${line}. Walk to the owner now with this, the exclamation-mark way: node C:/af_oasis/packages/oasis-agent-engine/scripts/me.mjs come "${line}". He asked for exactly this (3 Dec).`);
+  // A planned all-out outside its once-a-day Telegram slot: Anorak is told, and does not walk to him either (7 Dec).
+  fs.writeFileSync(prompt, telegram
+    ? `FUEL ALARM (no reply needed to anyone else): ${line}. Walk to the owner now with this, the exclamation-mark way: node C:/af_oasis/packages/oasis-agent-engine/scripts/me.mjs come "${line}". He asked for exactly this (3 Dec).`
+    : `FUEL ALARM, for you only (no walk to the owner, no Telegram: every account out is planned until 8 Dec and he gets it at most once a day, 09-23): ${line}`);
   const env = { ...process.env }; delete env.OASIS_AGENT_SECRET; delete env.OASIS_AGENT_ID; delete env.OASIS_SENDER;
-  const w = spawnSync(process.execPath, [path.join(HERE, 'wake.mjs'), WAKE, '--as', 'Fuel alarm', '--keep-thread', '--prompt-file', prompt, '--note', `fuel ${pct}%`], { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  const w = spawnSync(process.execPath, [path.join(HERE, 'wake.mjs'), WAKE, '--as', 'Fuel alarm', '--keep-thread', '--prompt-file', prompt, '--note', given ? 'outage' : `fuel ${pct}%`], { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
   try { fs.rmSync(prompt, { force: true }); } catch { /* gone */ }
   log(`wake ${WAKE}: exit ${w.status} ${(w.stdout || '').trim().slice(0, 160)}`);
 }
@@ -84,6 +123,9 @@ async function look() {
   await sendPending();
   let health;
   try { health = await (await fetch(`${base}/health`, { signal: AbortSignal.timeout(10_000) })).json(); } catch (e) { log(`engine not reached: ${e.message}`); return; }
+  const o = decideOutages(readState(), health);
+  writeState(o.state);
+  for (const x of o.say) { log(`outage: ${x.key}${x.telegram ? '' : ' (no Telegram: once a day, 09-23)'}`); await alarm(null, null, x.line, x.telegram); }
   const { label, used } = weekOf(health, ACCOUNT);
   const before = readState();
   const { act, state } = decide(before, used);

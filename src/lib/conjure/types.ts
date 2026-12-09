@@ -248,7 +248,7 @@ export interface CatalogPlacement {
   /** Frame thickness multiplier (default 1, range 0.5-5) */
   imageFrameThickness?: number
   /** A video an agent placed for him to review (place_media): framed (gilded unless named), its name above it, three
-   *  buttons under it (E back 5 s, F play / pause, G forward 5 s). The owner, 1 Dec. */
+   *  buttons under it (E back 5 s, F play / pause, G forward 15 s). The owner, 1 Dec. */
   reviewControls?: boolean
   /** Beam color for 3D picture-building edges */
   imageBuildingFrameColor?: string

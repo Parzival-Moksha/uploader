@@ -1,33 +1,104 @@
 import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
-// ░▒▓ VIDEO KEYS — F plays and pauses a video in the world, E steps it 5 s back, G 5 s forward, no build mode ▓▒░
-// The owner, 1 Dec (Anorak 15:13): "Keys when near one: F play and pause, E back five seconds, G forward five seconds",
-// with those three as small buttons under the frame (VideoReviewControls). The arrows still step too, as below.
-// The owner, 29 Nov: "I could just go literally to any video, and use E to play and pause... I need to switch to build
-// mode if I want to interact with a video, and I think that sucks." Walking (play mode, no switch): the video he has
-// selected, else the nearest within reach, holds the keys when it is nearer than any agent (the one rule for things in
-// reach, browser-window-focus.ts windowBeatsAgent): E plays or pauses it, and a small hint says so. ArrowLeft /
-// ArrowRight step it ten seconds only when it is selected or is the one he just used with E and still in reach (Hipster,
-// 29 Nov: the arrows also walk, so walking past a video must not seek it; walk up, E, then the arrows). Pure.
+// ░▒▓ MEDIA KEYS — F plays and pauses a video or eligible music in reach, E steps 5 s back, G 15 s forward ▓▒░
+// The same three keys hold a video, or a placed or behavior track that is inside its reach. A selected video holds
+// them wherever it is. Selected music does not. Talk, an interaction, and a functional object beat music
+// (BrowserWindowFocus). The arrows use the same steps once it is selected or was just used; they also walk. Pure.
 
 export const VIDEO_KEYS_RADIUS = 6
-export const VIDEO_STEP_S = 5
+/** Five seconds back (E, and ArrowLeft once the clip is selected or used). */
+export const VIDEO_BACK_S = 5
+/** Fifteen seconds forward (G, and ArrowRight once the clip is selected or used). */
+export const VIDEO_FORWARD_S = 15
+/** The back step. Forward is VIDEO_FORWARD_S. */
+export const VIDEO_STEP_S = VIDEO_BACK_S
+
+export function mediaStepDelta(action: 'back' | 'forward'): number {
+  return action === 'back' ? -VIDEO_BACK_S : VIDEO_FORWARD_S
+}
 
 export type Vec3 = [number, number, number]
-export interface VideoSpot { id: string; position: Vec3; scale: number }
+export interface VideoSpot { id: string; position: Vec3; scale: number; kind?: 'video' | 'music' }
 export type PlayState = 'playing' | 'paused' | 'stopped'
 export type VideoKeyAction = 'toggle' | 'back' | 'forward'
 
+/** One object that might hold the media keys. `player` means its track is actually mounted. */
+export interface MediaObject {
+  id: string
+  position?: Vec3 | null
+  scale?: number
+  videoUrl?: string | null
+  /** Catalog placement audio, the loudspeaker track. */
+  placedAudioUrl?: string | null
+  /** Behavior audio on that object. */
+  behaviorAudioUrl?: string | null
+  /** Catalog placement, or a ready conjured asset in this world. */
+  player?: boolean
+}
+
+function hasUrl(url: string | null | undefined): boolean {
+  return typeof url === 'string' && url.length > 0
+}
+
 /**
- * The video the keys act on: the selected one wherever it is, else the nearest whose reach (6 m, or one and a half
- * times its size for a big screen) holds him, by distance on the ground.
+ * Videos, placed music, and behavior music that may hold the keys. A video wins on its own id. Music needs a
+ * mounted player. Studio previews stay out (their station owns F). The nearest in reach is chosen later.
+ */
+export function mediaSpots(objects: readonly MediaObject[], previewPrefix = 'studio-preview-'): VideoSpot[] {
+  const spots: VideoSpot[] = []
+  const seen = new Set<string>()
+  for (const object of objects) {
+    if (!object.id || !object.position || seen.has(object.id) || object.id.startsWith(previewPrefix)) continue
+    const video = hasUrl(object.videoUrl)
+    const music = object.player === true && (hasUrl(object.placedAudioUrl) || hasUrl(object.behaviorAudioUrl))
+    if (!video && !music) continue
+    seen.add(object.id)
+    const scale = typeof object.scale === 'number' && Number.isFinite(object.scale) && object.scale > 0 ? object.scale : 1
+    spots.push({ id: object.id, position: object.position, scale, kind: video ? 'video' : 'music' })
+  }
+  return spots
+}
+
+/** Who is already using the keys. Music steps aside for any of them. A video does not use this. */
+export interface MusicRivals {
+  talk: boolean
+  interaction: boolean
+  functional: boolean
+  /** E opens the browser window he is aiming at. */
+  browser: boolean
+  /** F exports Portal Zero while he stands at that button. */
+  exportButton: boolean
+}
+
+/** Music holds F, E, and G only when none of these already wants them. */
+export function musicYieldsTo(rivals: MusicRivals): boolean {
+  return rivals.talk || rivals.interaction || rivals.functional || rivals.browser || rivals.exportButton
+}
+
+function groundDistance(spot: VideoSpot, actor: Vec3): number {
+  return Math.hypot(spot.position[0] - actor[0], spot.position[2] - actor[2])
+}
+
+function insideReach(spot: VideoSpot, distance: number, radius: number): boolean {
+  return distance <= Math.max(radius, spot.scale * 1.5)
+}
+
+/**
+ * The clip the keys act on. A selected video holds them wherever it is. Music never does that: a selected
+ * track holds them only inside its reach, otherwise the nearest in reach does. Distance is on the ground.
  */
 export function videoUnderKeys(videos: readonly VideoSpot[], actor: Vec3 | null, selectedId: string | null, radius = VIDEO_KEYS_RADIUS): { id: string; distance: number } | null {
-  if (selectedId && videos.some(v => v.id === selectedId)) return { id: selectedId, distance: 0 }
+  const selected = selectedId ? videos.find(v => v.id === selectedId) : undefined
+  if (selected && selected.kind !== 'music') return { id: selected.id, distance: 0 }
   if (!actor) return null
+  if (selected?.kind === 'music') {
+    const distance = groundDistance(selected, actor)
+    if (insideReach(selected, distance, radius)) return { id: selected.id, distance }
+  }
   let best: { id: string; distance: number } | null = null
   for (const v of videos) {
-    const distance = Math.hypot(v.position[0] - actor[0], v.position[2] - actor[2])
-    if (distance > Math.max(radius, v.scale * 1.5)) continue
+    if (selected?.kind === 'music' && v.id === selected.id) continue
+    const distance = groundDistance(v, actor)
+    if (!insideReach(v, distance, radius)) continue
     if (!best || distance < best.distance) best = { id: v.id, distance }
   }
   return best
@@ -62,25 +133,25 @@ export function nextPlayState(current: PlayState | undefined): PlayState {
   return (current ?? 'playing') === 'playing' ? 'paused' : 'playing'
 }
 
-/** Five seconds back or forward, never before the start or past the end. */
+/** A step back or forward, never before the start or past the end. */
 export function steppedTime(current: number, duration: number, delta: number): number {
   const end = Number.isFinite(duration) && duration > 0 ? duration : Infinity
   return Math.max(0, Math.min(end, current + delta))
 }
 
-/** The hint while a video holds the keys: F play or pause, E back, G forward (the arrows are not named: E and G are). */
+/** The hint while a video or a piece of music holds the keys: F play or pause, E back 5 s, G forward 15 s. */
 export function videoKeysHint(state: PlayState | undefined): string {
   // The keys as Settings > Controls has them now, so a rebinding never leaves the hint saying the old key.
   const play = `${keyShort(controlCode('video-play'))} ${(state ?? 'playing') === 'playing' ? 'pause' : 'play'}`
-  return `${play} · ${keyShort(controlCode('video-back'))} back ${VIDEO_STEP_S} s · ${keyShort(controlCode('video-forward'))} forward ${VIDEO_STEP_S} s`
+  return `${play} · ${keyShort(controlCode('video-back'))} back ${VIDEO_BACK_S} s · ${keyShort(controlCode('video-forward'))} forward ${VIDEO_FORWARD_S} s`
 }
 
 /** What the video's three buttons and keys say (the buttons under its frame; one source with the hint). */
 export function videoButtonWords(state: PlayState | undefined): { back: string; play: string; forward: string } {
   return {
-    back: `${keyShort(controlCode('video-back'))}  -${VIDEO_STEP_S} s`,
+    back: `${keyShort(controlCode('video-back'))}  -${VIDEO_BACK_S} s`,
     play: `${keyShort(controlCode('video-play'))}  ${(state ?? 'playing') === 'playing' ? 'pause' : 'play'}`,
-    forward: `${keyShort(controlCode('video-forward'))}  +${VIDEO_STEP_S} s`,
+    forward: `${keyShort(controlCode('video-forward'))}  +${VIDEO_FORWARD_S} s`,
   }
 }
 

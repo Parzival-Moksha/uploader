@@ -20,6 +20,7 @@ import { castOrigin, collectActorTargets, worldImpactAlong } from './bolts/aim'
 import { segmentSphereEntry } from './bolts/flight'
 import { sendPvpShot } from '@/lib/pvp-bridge'
 import { getPlayerMuzzleWorld, noteGunShot } from './combat-stance'
+import { getVrGunRay, type VrGunRay } from '@/lib/vr-gun-ray'
 import { aimDirection, cursorAimNdc, freeMouseCasting, ndcFromEvent, setCursorAim } from '@/lib/cursor-aim'
 
 const ROUND_MS = 90
@@ -85,10 +86,11 @@ const _muzzleCam = new THREE.Vector3()
 interface Shot { point: THREE.Vector3; targetId: string | null; ground: boolean }
 
 /** A round along the crosshair (with a little spread): the first real mesh, terrain or ground, or an actor before it. */
-function traceShot(camera: THREE.Camera, scene: THREE.Object3D): Shot {
+function traceShot(camera: THREE.Camera, scene: THREE.Object3D, ray: VrGunRay | null = null): Shot {
   camera.getWorldPosition(_origin)
-  // Third person, free mouse: along the cursor (lib/cursor-aim.ts); else the crosshair.
+  // Third person, free mouse: along the cursor (lib/cursor-aim.ts); else the crosshair. In VR: the right controller.
   aimDirection(camera, cursorAimNdc(), _dir)
+  if (ray) { _origin.copy(ray.origin); _dir.copy(ray.direction) }
   _dir.x += (Math.random() - 0.5) * SPREAD_RAD * 2
   _dir.y += (Math.random() - 0.5) * SPREAD_RAD * 2
   _dir.z += (Math.random() - 0.5) * SPREAD_RAD * 2
@@ -234,11 +236,14 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
   })
 
   function shoot(): void {
-    const shot = traceShot(camera, scene)
+    const ray = getVrGunRay()
+    const shot = traceShot(camera, scene, ray)
     // The rifle in hand turns to where this round lands, before the tracer leaves its tip.
     noteGunShot(shot.point)
-    // The held rifle's barrel tip when the gun is in hand (combat-stance.ts), else the hand or the camera.
-    const muzzle = getPlayerMuzzleWorld(new THREE.Vector3()) ?? castOrigin(camera, shot.point.distanceTo(camera.getWorldPosition(_muzzleCam))).origin
+    // The held rifle's barrel tip when the gun is in hand (combat-stance.ts), else the hand or the camera; in VR the
+    // tracer leaves 15 cm ahead of the controller.
+    const muzzle = ray ? ray.origin.clone().addScaledVector(ray.direction, 0.15)
+      : getPlayerMuzzleWorld(new THREE.Vector3()) ?? castOrigin(camera, shot.point.distanceTo(camera.getWorldPosition(_muzzleCam))).origin
     const tracer = pool.tracers[pool.nextTracer]
     pool.nextTracer = (pool.nextTracer + 1) % TRACERS
     tracer.from.copy(muzzle)

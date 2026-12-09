@@ -20,6 +20,11 @@ if (PORT === 4530) throw new Error('never on the real engine port');
 const args = process.argv.slice(2);
 const ai = args.indexOf('--answer');
 const answer = ai >= 0 ? args.splice(ai, 2)[1] : 'deny';
+// Any model (pi): --endpoint '{"baseUrl":...,"model":...}' and --set-key name=value (sent as the owner's page; needs OASIS_CHECK_AS_OWNER=1).
+const ei = args.indexOf('--endpoint');
+const endpoint = ei >= 0 ? JSON.parse(args.splice(ei, 2)[1]) : undefined;
+const ki = args.indexOf('--set-key');
+const setKey = ki >= 0 ? args.splice(ki, 2)[1] : undefined;
 const mi = args.indexOf('--mode');
 const mode = mi >= 0 ? args.splice(mi, 2)[1] : undefined;
 const ci = args.indexOf('--cwd');
@@ -46,7 +51,9 @@ const cmd = async (name, a = {}) => { const r = await new Promise((res) => { con
 let code = 0;
 try {
   const desk = path.join(tmp, 'desk'); fs.mkdirSync(desk);
-  const snap = await cmd('spawnAgent', { name: `${runtime} (check)`, cwd: cwdArg || desk, runtime, ...(mode ? { permissionMode: mode } : {}) });
+  if (setKey) { const [keyName, ...v] = setKey.split('='); const r = await cmd('setModelKey', { keyName, key: v.join('='), baseUrl: endpoint?.baseUrl }); console.log('key kept:', JSON.stringify((r?.data ?? r).keys)); }
+  if (endpoint) { const m0 = await cmd('listModels', { baseUrl: endpoint.baseUrl, keyName: endpoint.keyName }).catch((e) => ({ error: e.message })); const m = m0?.data ?? m0; console.log('models at the endpoint:', m.error || `${m.models.length} (${m.models.slice(0, 4).join(', ')}${m.models.length > 4 ? ', ...' : ''})`); }
+  const snap = await cmd('spawnAgent', { name: `${runtime} (check)`, cwd: cwdArg || desk, runtime, ...(mode ? { permissionMode: mode } : {}), ...(endpoint ? { endpoint } : {}) });
   const t0 = Date.now();
   // A Claude Code villager (runtime 'claude', for a side-by-side check) opens its session with its first message: no wait.
   for (; runtime !== 'claude';) { const e = events.find((x) => x.agentId === snap.id && (x.kind === 'init' || (x.kind === 'status' && x.status === 'error'))); if (e) { if (e.kind !== 'init') throw new Error(e.reason); console.log(`session ${e.sessionId} · ${e.runtime} ${e.agentVersion || ''} · model ${e.model} · world tools ${e.mcpServers.map((s) => s.name).join(',') || 'none'} · ${((Date.now() - t0) / 1000).toFixed(1)} s`); break; } if (Date.now() - t0 > 90000) throw new Error('no session in 90 s'); await sleep(100); }

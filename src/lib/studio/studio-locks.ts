@@ -6,12 +6,18 @@
 // line says what is missing, and F opens that skill's sheet instead of turning it. Unknown (the Academy's answer not
 // in yet): every station usable. This module imports nothing, so the world store can ask it; BrowserWindowFocus feeds it.
 
+import { FEATURE_KEY_RULES } from '../feature-keys'
 import { stationById } from './studio-ids'
 
 /** One skill's needs on this machine: met, else a plain line why not, and a one-time setup to offer if there is one. */
 export interface SkillNeeds { met: boolean; why?: string; setup?: string }
 
+/** One keyed station's key on this machine (GET /api/keys/status, Tyler's bb5b33b6): the feature id is the station's
+ *  object id (studio-voice, studio-illustration). */
+export interface StationKeyState { ready: boolean; keychainKey?: string }
+
 let needs: Readonly<Record<string, SkillNeeds>> | null = null
+let keys: Readonly<Record<string, StationKeyState>> | null = null
 const listeners = new Set<() => void>()
 
 function sameNeeds(a: Readonly<Record<string, SkillNeeds>> | null, b: Readonly<Record<string, SkillNeeds>> | null): boolean {
@@ -27,6 +33,34 @@ export function setStudioSkillNeeds(next: Readonly<Record<string, SkillNeeds>> |
   if (sameNeeds(needs, next)) return
   needs = next
   listeners.forEach(fn => fn())
+}
+
+/** The keyed stations' keys (Architect, 6 Dec, on Anorak's call: a station whose key this person lacks says NEEDS A KEY
+ *  with the key's name only, and F opens the keychain there). Fed by StationPanel3D from the page's copy of
+ *  /api/keys/status; null when unknown (then no station is locked for a key). */
+export function setStudioKeyStates(next: Readonly<Record<string, StationKeyState>> | null): void {
+  const same = keys === next || (!!keys && !!next && Object.keys(FEATURE_KEY_RULES).every(id =>
+    keys![id]?.ready === next[id]?.ready && keys![id]?.keychainKey === next[id]?.keychainKey))
+  if (same) return
+  keys = next
+  listeners.forEach(fn => fn())
+}
+
+function missingKey(objectId: string): StationKeyState | null {
+  const state = keys?.[objectId]
+  return state && !state.ready ? state : null
+}
+
+/** The keychain entry to open when this station's key is missing (F on it); else null. */
+export function studioStationKeychain(objectId: string): string | null {
+  return missingKey(objectId)?.keychainKey ?? null
+}
+
+/** The missing key's name for the plate, nothing more ('ElevenLabs key'; Hipster: never the route's whole sentence). */
+export function studioStationKeyName(objectId: string): string {
+  if (!missingKey(objectId)) return ''
+  const service = FEATURE_KEY_RULES[objectId]?.service
+  return service ? `${service} key` : 'a key'
 }
 
 export function subscribeStudioLocks(fn: () => void): () => void {
@@ -48,11 +82,14 @@ export function studioSkillToLearn(objectId: string): string | null {
 }
 
 export function studioStationLocked(objectId: string): boolean {
-  return studioSkillToLearn(objectId) !== null
+  return missingKey(objectId) !== null || studioSkillToLearn(objectId) !== null
 }
 
-/** What a locked station says it is missing, in plain words ('' when it is usable or nothing is known). */
+/** What a locked station says it is missing, in plain words ('' when it is usable or nothing is known). A missing key
+ *  is named first: it is the one thing the person can fix in a minute. */
 export function studioStationWhy(objectId: string): string {
+  const keyName = studioStationKeyName(objectId)
+  if (keyName) return keyName
   const found = needsOf(objectId)
   return found && !found.needs.met ? (found.needs.why || 'Not set up on this computer yet.') : ''
 }

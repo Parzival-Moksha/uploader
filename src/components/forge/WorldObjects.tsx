@@ -38,6 +38,7 @@ import { PlacementVFXRenderer } from './PlacementVFX'
 import { useMovement } from '../../hooks/useMovement'
 import { staticMatrixKeeper, wakeStaticMatrix } from '../../lib/static-matrix'
 import { useFrameWhen } from '../../lib/use-frame-when'
+import { useBodySolid } from '../../lib/forge/use-body-solid'
 import { useWorldWalkable } from '../../lib/ui-kit/image-pool'
 import { hideUndrawnSubtrees, skipMatrixPass } from '../../lib/forge/undrawn-subtrees'
 import { precompileObject } from '../../lib/forge/scene-warmup'
@@ -228,7 +229,8 @@ function PlaceholderBox() {
     if (meshRef.current) meshRef.current.rotation.y += delta * 2
   })
   return (
-    <mesh ref={meshRef}>
+    // Tagged: the solids (lib/forge/world-solids.ts) take a model still showing this as not loaded yet.
+    <mesh ref={meshRef} userData={{ oasisPlaceholder: true }}>
       <boxGeometry args={[0.5, 0.5, 0.5]} />
       <meshBasicMaterial color="#F97316" wireframe transparent opacity={0.5} />
     </mesh>
@@ -256,7 +258,7 @@ function findOasisObjectId(object: THREE.Object3D | null): string | null {
   return null
 }
 
-export function SelectableWrapper({ id, children, selected, onSelect, transformMode, onTransformChange, initialPosition, initialRotation, initialScale, allowTransform = true, liveTransformResolver, groundToTerrain = false }: {
+export function SelectableWrapper({ id, children, selected, onSelect, transformMode, onTransformChange, initialPosition, initialRotation, initialScale, allowTransform = true, liveTransformResolver, groundToTerrain = false, solidBody = false }: {
   id: string
   children: React.ReactNode
   selected: boolean
@@ -269,8 +271,10 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   allowTransform?: boolean
   liveTransformResolver?: (() => { position?: [number, number, number]; rotation?: [number, number, number] } | null) | undefined
   groundToTerrain?: boolean
+  solidBody?: boolean
 }) {
   const groupRef = useRef<THREE.Group>(null)
+  useBodySolid(groupRef, solidBody)
   const materializeRef = useRef<THREE.Group>(null)
   const transformDraggingRef = useRef(false)
   const transformUndoOpenRef = useRef(false)
@@ -4215,6 +4219,7 @@ function AgentAvatarsSection({ selectedObjectId, selectObject, transformMode, on
             initialRotation={avatarTransform?.rotation || derivedAnchor?.rotation || avatar.rotation}
             initialScale={avatarTransform?.scale}
             groundToTerrain
+            solidBody
           >
             <Suspense fallback={<PlaceholderBox />}>
               <VRMCatalogRenderer

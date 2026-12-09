@@ -10,6 +10,17 @@
 //     exit 3  not taken: {"taken":false,"why"}. Busy, unknown, refused, or it would only have waited (quiet hours, a
 //             queued message): a wake that would wait is taken back first, so it never fires later beside your fallback.
 //     exit 4  the engine does not answer: {"taken":false,"why"}.
+//   node wake.mjs <show agent> --as "<sender>" --build-agent "<title>" --prompt-file <file>
+//     ONE AGENT PER VIDEO (build.js; Anorak 5 Dec 18:51): a fresh agent named <title>, beside its show agent, whose
+//     only thread is the build, on the show agent's build profile ('While building'). exit 0
+//     {"taken":true,"agentId","name"}; exit 3 four build agents alive, no build list, or a name taken.
+//   node wake.mjs end-build <build agent id> --as "<sender>" [--file <path>] [--minutes <n>] [--gates "<passed>" | --failing "<line>"]
+//     the build is over: its status says built (or where it stopped), and it stays until he dismisses it. exit 0
+//     {"ended":true,"line"}; exit 3 not. Its video: node video.mjs <build agent id> --as ... (it walks to him).
+//   node wake.mjs build-profile <agent> --as "<sender>" --file <profile.json>
+//     its build list, 'While building' ({ model, allow: [Claude Code rules], cwd }, or { agent, profile } as Tyler's
+//     file has it): from a sender it waits for the owner's YES (Telegram or the engine's dialog). exit 0
+//     {"set":true} or {"pending":true}; exit 3 refused.
 //   node wake.mjs status <agent> <appointmentId> <since>
 //     {"state": queued | running | limit | done | needs-decision | crash, "reason"}; exit 4 when the engine is down.
 //
@@ -57,7 +68,76 @@ try {
     const s = await cmd({ cmd: 'wakeStatus', agent, appointmentId: appointmentId || null, since: Number(since) });
     out({ state: s.state, reason: s.reason ?? null, at: s.at ?? null, until: s.until ?? null, sessionId: s.sessionId ?? null }, 0);
   }
+  if (args[0] === 'build-profile') {
+    args.shift();
+    const as = flag('--as');
+    const file = flag('--file');
+    const who = args[0];
+    if (!who || !file) out({ error: 'usage: node wake.mjs build-profile <agent> --as "<sender>" --file <profile.json>' }, 2);
+    if (as && senderProblem(as)) out({ set: false, why: senderProblem(as) }, 3);
+    let json;
+    try { json = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { out({ set: false, why: `the file is not JSON: ${e.message}` }, 3); }
+    const profile = json && typeof json === 'object' && json.profile && typeof json.profile === 'object' ? json.profile : json;
+    try {
+      const r = await cmd({ cmd: 'setBuildProfile', agent: who, profile }, as);
+      out(r && r.pending ? { set: false, pending: true, via: r.via ?? null } : { set: true, profile: r?.buildProfile ?? null }, 0);
+    } catch (e) {
+      if (e instanceof Down) throw e;
+      out({ set: false, why: e.message }, 3);
+    }
+  }
+  if (args[0] === 'end-build') {
+    args.shift();
+    const as = flag('--as');
+    const file = flag('--file');
+    const minutes = flag('--minutes');
+    const gates = flag('--gates');
+    const failing = flag('--failing');
+    const who = args[0];
+    if (!who) out({ error: 'usage: node wake.mjs end-build <agent> --as "<sender>" [--file <path>] [--minutes <n>] [--gates "<passed>" | --failing "<line>"]' }, 2);
+    if (as && senderProblem(as)) out({ ended: false, why: senderProblem(as) }, 3);
+    try {
+      const r = await cmd({ cmd: 'buildEnd', agent: who, file, minutes: minutes == null ? null : Number(minutes), gates, failing }, as);
+      out({ ended: true, line: r.line ?? null }, 0);
+    } catch (e) {
+      if (e instanceof Down) throw e;
+      out({ ended: false, why: e.message }, 3);
+    }
+  }
+  // Warm compaction on or off for one agent (warm-compact.js; Anorak 8 Dec). Anorak runs it as himself (no --as).
+  if (args[0] === 'warm-compact') {
+    args.shift();
+    const as = flag('--as');
+    const [who, onOff] = args;
+    if (!who || !['on', 'off'].includes(onOff)) out({ error: 'usage: node wake.mjs warm-compact <agent> on|off [--as "<sender>"]' }, 2);
+    if (as && senderProblem(as)) out({ set: false, why: senderProblem(as) }, 3);
+    try {
+      const r = await cmd({ cmd: 'setWarmCompact', agent: who, on: onOff === 'on' }, as);
+      out({ set: true, agent: r.agent ?? who, warmCompact: r.warmCompact ?? onOff === 'on' }, 0);
+    } catch (e) {
+      if (e instanceof Down) throw e;
+      out({ set: false, why: e.message }, 3);
+    }
+  }
+  // Its time ran out (ASI Piller 7 Dec): the turn in progress is stopped and the build ends as failed (index.js buildStop).
+  if (args[0] === 'stop-build') {
+    args.shift();
+    const as = flag('--as');
+    const why = flag('--why');
+    const minutes = flag('--minutes');
+    const who = args[0];
+    if (!who) out({ error: 'usage: node wake.mjs stop-build <agent> --as "<sender>" [--why "<line>"] [--minutes <n>]' }, 2);
+    if (as && senderProblem(as)) out({ stopped: false, why: senderProblem(as) }, 3);
+    try {
+      const r = await cmd({ cmd: 'buildStop', agent: who, why, minutes: minutes == null ? null : Number(minutes) }, as);
+      out({ stopped: true, line: r.line ?? null }, 0);
+    } catch (e) {
+      if (e instanceof Down) throw e;
+      out({ stopped: false, why: e.message }, 3);
+    }
+  }
   const sender = flag('--as');
+  const buildTitle = flag('--build-agent');
   const promptFile = flag('--prompt-file');
   let prompt = flag('--prompt');
   const note = flag('--note');
@@ -75,6 +155,16 @@ try {
   try { holds = JSON.parse(fs.readFileSync(holdFile, 'utf8')).holds || []; } catch { /* no holds */ }
   const held = holds.find((h) => h && typeof h.agent === 'string' && h.agent.toLowerCase() === String(agent).toLowerCase());
   if (held) out({ taken: false, why: `held: ${held.why || 'its wakes are held'}${held.by ? ` (${held.by})` : ''}` }, 3);
+  if (buildTitle) {
+    if (!sender) out({ taken: false, why: 'a build is started as a named sender: --as "<sender>"' }, 3);
+    try {
+      const r = await cmd({ cmd: 'buildAgent', agent, title: buildTitle, prompt }, sender);
+      out({ taken: true, agentId: r.agentId ?? null, name: r.name ?? null }, 0);
+    } catch (e) {
+      if (e instanceof Down) throw e;
+      out({ taken: false, why: e.message }, 3);
+    }
+  }
   let r;
   try {
     r = await cmd({ cmd: 'wakeNow', agent, prompt, note: note || 'woken by a watcher', by: sender || null, fresh: !keep }, sender);

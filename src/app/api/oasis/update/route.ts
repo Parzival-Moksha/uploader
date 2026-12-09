@@ -47,26 +47,50 @@ function git(args: string[]): Promise<{ code: number; out: string }> {
 
 /**
  * The agent engine next to the copy he runs (Anorak, 29 Nov: after a Switch the page can be newer than the engine).
- * needsRestart: the engine reports no commit (older than this check), or the copy he runs holds engine changes the
- * engine has not loaded. idleRestart: a "restart when everyone is idle" waiting, with what it waits for.
+ * needsRestart: the engine reports no commit (older than this check), or the checkout's HEAD (what a restart loads:
+ * the engine runs from this folder) holds engine changes it has not loaded. Counted against HEAD, not the page copy
+ * he runs: that copy can be older than main (8 Dec 00:2x: copy fd79c598, engine fda5c018, main had Gina's bypass,
+ * and Settings said nothing to restart). HEAD is never older than the copy, so a Switch's case is still counted. idleRestart: a "restart when everyone is idle" waiting, with what it waits for.
  */
-async function engineView(runningCommit: string | null) {
-  let health: { commit?: string | null; idleRestart?: { askedAt: number; waitingFor: Record<string, string[]> } | null } | null = null
+async function engineView() {
+  let health: { commit?: string | null; idleRestart?: { askedAt: number; waitingFor: Record<string, string[]>; line?: string; helperGraceMin?: number } | null } | null = null
   try { health = await (await fetch(`${ENGINE}/health`, { signal: AbortSignal.timeout(3000), cache: 'no-store' })).json() } catch { return null }
-  const commit = health?.commit || null
+  // Only a hash goes into git's args, so a value starting with '-' can never be read as an option (Merge Goat, 8 Dec).
+  const commit = typeof health?.commit === 'string' && /^[0-9a-f]{7,40}$/.test(health.commit) ? health.commit : null
   let behind: number | null = null
-  if (commit && runningCommit) {
-    const r = await git(['rev-list', '--count', `${commit}..${runningCommit}`, '--', 'packages/oasis-agent-engine'])
+  if (commit) {
+    const r = await git(['rev-list', '--count', `${commit}..HEAD`, '--', 'packages/oasis-agent-engine'])
     behind = r.code === 0 ? Number(r.out.trim()) || 0 : null
   }
-  return { commit, behind, needsRestart: !commit || (behind ?? 0) > 0, idleRestart: health?.idleRestart || null }
+  const needsRestart = !commit || (behind ?? 0) > 0
+  // Why a restart would be refused, here on the page he runs, without waiting for a newer engine (the owner, 6 Dec:
+  // two 'Restart now' presses and a restart asked at 13:49 never fired, and the page said only that the engine was
+  // older; Summoner's unfinished engine files had held it since 13:50). Asked only while a restart is wanted.
+  const blocked = needsRestart || health?.idleRestart ? await engineBlocked() : null
+  return { commit, behind, needsRestart, idleRestart: health?.idleRestart || null, blocked }
+}
+
+/** engine-ready.mjs (the same belt the supervisor and the engine use), in a child process, at most once a minute. */
+let blockedCache: { at: number; why: string | null } | null = null
+async function engineBlocked(): Promise<string | null> {
+  if (blockedCache && Date.now() - blockedCache.at < 60_000) return blockedCache.why
+  const out = await new Promise<string>(resolve => {
+    execFile(process.execPath, [path.join(ROOT, 'packages', 'oasis-agent-engine', 'scripts', 'engine-ready.mjs'), '--root', ROOT], { cwd: ROOT, timeout: 60_000, windowsHide: true }, (_error, stdout) => resolve(String(stdout || '')))
+  })
+  let why: string | null = null
+  try {
+    const ready = JSON.parse(out.trim().split(String.fromCharCode(10)).pop() || '{}') as { ok?: boolean; why?: string }
+    why = ready.ok ? null : ready.why || 'the engine folder is not ready'
+  } catch { why = null } // the check did not run: say nothing rather than a wrong reason
+  blockedCache = { at: Date.now(), why }
+  return why
 }
 
 async function current() {
   const r = await script(['status'])
   if (r.code !== 0) throw new Error(r.err.trim() || 'the build script did not answer')
   const view = villageView(JSON.parse(r.out) as VillageStatus)
-  return { ...view, engine: await engineView(view.running?.commit || null) }
+  return { ...view, engine: await engineView() }
 }
 
 /** Ask the engine (with this machine's key) to restart when everyone is idle, or to stop waiting. */

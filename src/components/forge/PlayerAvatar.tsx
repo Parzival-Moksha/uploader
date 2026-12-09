@@ -13,9 +13,15 @@
 // NOT stored in world data — per-user, ephemeral, always present.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import { useRef, useEffect, useState, useContext, useSyncExternalStore } from 'react'
+import { useRef, useEffect, useState, useContext, useMemo, useSyncExternalStore } from 'react'
 import { geometryVersion, groundHeightAt, groundUnder, guardStep } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
+import { bodyStep, isAirborne, type Body } from '../../lib/forge/jump'
+import { floorAt, moveWithSolids, solidsOn } from '../../lib/forge/solids'
+import { worldSolidIndex } from '../../lib/forge/world-solids'
+import { bodySolids, withBodySolids } from '../../lib/forge/body-solids'
+import { getVillageAnchors, isTypingTarget } from '../village/village-actions'
+import { matchesControl } from '../../lib/controls/keybindings'
 import { isDragLookOn } from '../../lib/drag-look'
 import { isFreeMouseHeld, isFreeMouseTurning } from '../../lib/free-mouse-turn'
 import { angleDelta, easeTurn, offScreen, yawToward } from '../../lib/studio/station-turn'
@@ -29,6 +35,8 @@ import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { useInputManager, consumeMouseLookDelta } from '../../lib/input-manager'
 import { AnimationController } from '../../lib/animation-state-machine'
 import { playerBaseSpeed } from '../../lib/forge/locomotion-set'
+import { SLOW_WALK_MULT, SPRINT_MULT } from '../../lib/forge/move-speeds'
+import { speedStatFrom } from '../../lib/forge/player-speed'
 import { useAudioManager } from '../../lib/audio-manager'
 import { localToWorldXZ } from '../../lib/forge/hips-motion'
 import { startDanceMusic, stopDanceMusic, currentDanceMusic } from '../../lib/dance-music'
@@ -60,7 +68,7 @@ import {
 import { MANA_RECHARGE_ANIMATION_ID, SPELL_CAST_ANIMATION_ID } from '../../lib/spell-casting'
 import { PORTAL_REVEAL_ROLL_EVENT } from '../../lib/portal-transition-settings'
 import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID } from '../../lib/portal-gates'
-import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
+import { hasTerrainRelief, sampleTerrainHeightAt, terrainVertexIndex, TERRAIN_GRID_SEGMENTS, TERRAIN_WORLD_SIZE, worldToTerrainCoord } from '../../lib/forge/terrain-brush'
 import { useOasisStore } from '../../store/oasisStore'
 import { getCachedJson, loadCachedJson, subscribeCachedJson } from '../../lib/cached-json'
 import { clipSideForStick, moveSideFor, stickWorldMove } from '../../lib/forge/move-side'
@@ -94,6 +102,9 @@ interface PlayerAvatarProps {
 const MAX_DELTA = 0.05
 /** His press at a Studio station (UAL1 'Interact'). */
 const PRESS_CLIP = 'ual-interact'
+/** In the air (the guest's agent used the same clip; the guest liked it). */
+const JUMP_CLIP = 'ual-jump-loop'
+const GROUND_SIT_CLIP = 'ualpro-1-GroundSit_Idle_Loop'
 const CAMERA_DISTANCE = 4.2
 const PROFILE_JSON_URL = '/api/profile'
 const TPS_MIN_CAMERA_DISTANCE = 1.2
@@ -118,6 +129,7 @@ const CAMERA_HEIGHT_OFFSET = 1.85
 const CAMERA_SHOULDER_OFFSET = 0
 const CAMERA_LOOK_AHEAD = 0.5
 const CAMERA_LOOK_TARGET_HEIGHT = 1.75
+const ORBIT_GROUND_CLEARANCE = 0.15
 const MIN_ELEVATION = -1.2 // Near ground level
 const MAX_ELEVATION = 1.5  // Almost directly above
 const PORTAL_ARRIVAL_TPS_CAMERA_ELEVATION = Math.PI / 4
@@ -126,8 +138,61 @@ const PORTAL_ARRIVAL_TPS_CAMERA_ELEVATION = Math.PI / 4
 // Hardcoded — independent of noclip settings.moveSpeed
 // Plain WASD: playerBaseSpeed() (locomotion-set.ts), a walk (1.4 m/s) by default or the old jog (3.0).
 const TPS_BASE_SPEED = 3.0      // the old plain speed: only the clip thresholds' fallback below
-const TPS_SPRINT_MULT = 4       // Shift: 4x faster
-const TPS_WALK_MULT = 0.25      // Space: 4x slower
+// Shift 4x faster, Z 4x slower (Space jumps since 6 Dec): shared with VR, whose left stick click runs at this same Shift speed (move-speeds.ts).
+const TPS_SPRINT_MULT = SPRINT_MULT
+const TPS_WALK_MULT = SLOW_WALK_MULT
+
+/** The camera follows the rendered ground's two triangles in each heightmap cell. */
+function orbitGroundHeight(heights: number[], x: number, z: number): number {
+  const gx = worldToTerrainCoord(x)
+  const gz = worldToTerrainCoord(z)
+  const ix = Math.min(Math.floor(gx), TERRAIN_GRID_SEGMENTS - 1)
+  const iz = Math.min(Math.floor(gz), TERRAIN_GRID_SEGMENTS - 1)
+  const tx = gx - ix
+  const tz = gz - iz
+  const a = heights[terrainVertexIndex(ix, iz)] ?? 0
+  const c = heights[terrainVertexIndex(ix + 1, iz + 1)] ?? 0
+  if (tx >= tz) {
+    const b = heights[terrainVertexIndex(ix + 1, iz)] ?? 0
+    return a + (b - a) * tx + (c - b) * tz
+  }
+  const d = heights[terrainVertexIndex(ix, iz + 1)] ?? 0
+  return a + (c - d) * tx + (d - a) * tz
+}
+
+/** Move a clipped camera toward the orbit pivot along its current viewing line. */
+function pullOrbitCameraAboveGround(
+  camera: THREE.Vector3,
+  pivot: THREE.Vector3,
+  groundAt: (x: number, z: number) => number,
+): void {
+  const floor = groundAt(camera.x, camera.z) + ORBIT_GROUND_CLEARANCE
+  if (camera.y >= floor) return
+
+  const dx = pivot.x - camera.x
+  const dy = pivot.y - camera.y
+  const dz = pivot.z - camera.z
+  const clearAt = (t: number) => camera.y + dy * t >=
+    groundAt(camera.x + dx * t, camera.z + dz * t) + ORBIT_GROUND_CLEARANCE
+
+  // Find the first clear sample, then refine that crossing. A sculpted slope need not rise evenly.
+  const steps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.5))
+  for (let step = 1; step <= steps; step++) {
+    let clear = step / steps
+    if (!clearAt(clear)) continue
+    let blocked = (step - 1) / steps
+    for (let i = 0; i < 12; i++) {
+      const mid = (blocked + clear) / 2
+      if (clearAt(mid)) clear = mid
+      else blocked = mid
+    }
+    camera.set(camera.x + dx * clear, camera.y + dy * clear, camera.z + dz * clear)
+    return
+  }
+
+  // A sculpted surface can bury even the pivot. Clear the endpoint without changing the view angle.
+  camera.y = floor
+}
 
 function normalizeAngle(angle: number): number {
   while (angle > Math.PI) angle -= Math.PI * 2
@@ -188,13 +253,13 @@ const _gunAimDir = new THREE.Vector3()
 const _gunAimAt = new THREE.Vector3()
 const _gunBodyFwd = new THREE.Vector3()
 
-// Random dance clips for X key: the Mixamo ones (on his machine only: they can't ship) and the shipped CC0 ones, so X
+// Random dance clips: the Mixamo ones (on his machine only: they can't ship) and the shipped CC0 ones, so the dance key
 // always does something (the owner, 26 Nov: "Backflip goes among the things my avatar does if I hit X", "I like
 // Celebration"). A one-shot (the flip) plays once, without music, then back to standing.
 const ONE_SHOT_MOVES = new Set(['ualpro-1-BackFlip'])
 const DANCE_CLIPS = ['breakdance', 'hip-hop', 'capoeira', 'moonwalk', 'shuffling', 'thriller', 'twist', 'twirl', 'ual-dance', 'ualpro-1-Celebration', ...ONE_SHOT_MOVES]
 // Where only what ships is offered (the package, the deployed Oasis since 28 Nov), the Mixamo dances (.fbx) are not
-// there: X picks among the shipped ones only, instead of asking for a file that answers 404 first.
+// there: the dance key picks among the shipped ones only, instead of asking for a file that answers 404 first.
 const isMixamoClip = (id: string) => (ANIMATION_LIBRARY.find(a => a.id === id)?.filename ?? '').toLowerCase().endsWith('.fbx')
 const danceChoices = () => (packagedView() ? DANCE_CLIPS.filter(id => !isMixamoClip(id)) : DANCE_CLIPS)
 // The UAL packs' clips the library doesn't name (ualpro-1-BackFlip...), listed once so they load by id.
@@ -215,6 +280,7 @@ export function PlayerAvatar({
   const previousCameraState = useInputManager(s => s._previousCameraState)
   const pointerLocked = useInputManager(s => s.pointerLocked)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
+  const terrainHasRelief = useMemo(() => hasTerrainRelief(terrainHeights), [terrainHeights])
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const worldReady = useOasisStore(s => s._worldReady)
   // ─═̷─ Third-person camera logic also runs during transient placement / paint
@@ -229,6 +295,16 @@ export function PlayerAvatar({
   const groundShiftRef = useRef(0)
   /** The crafted floor's lift above the terrain under the feet, last frame (so stepping off a platform comes down). */
   const floorLiftRef = useRef(0)
+  // The jump (lib/forge/jump.ts): the key last frame, whether it was in the air, and which animation controller has
+  // the jump clip loaded.
+  // Since the solid things (lib/forge/solids.ts) also the feet's height over the ground under them (the terrain or a
+  // top they stand on), that ground, and where the step ended last frame (a jump in place = a teleport: re-seat).
+  const bodyRef = useRef<Body>({ y: 0, vy: 0 })
+  const groundRef = useRef(0)
+  const lastXZRef = useRef<[number, number] | null>(null)
+  const jumpKeyDownRef = useRef(false)
+  const wasAirborneRef = useRef(false)
+  const jumpClipLoadedForRef = useRef<object | null>(null)
   const [vrm, setVrm] = useState<VRM | null>(null)
   const [avatarPoseReady, setAvatarPoseReady] = useState(false)
 
@@ -275,9 +351,11 @@ export function PlayerAvatar({
   // The camera follows a dance's hand-over of position softly instead of in the same instant.
   const cameraLagRef = useRef(new THREE.Vector3())
   const danceKeyDownRef = useRef(false)
+  const sitKeyPressedRef = useRef(false)
+  const pendingSitRef = useRef<AnimationController | null>(null)
   // Leaning into a turn while jogging: how fast the body turns (rad/s, smoothed), and the side it leans to now.
   const turnRef = useRef({ last: null as number | null, rate: 0, side: null as 'left' | 'right' | null })
-  /** A dance started with X is playing (not the same clip used for the mana recharge or a spell). */
+  /** A dance started with the dance key is playing (not the same clip used for the mana recharge or a spell). */
   const danceByKeyRef = useRef(false)
   const rootFacingRef = useRef<number | null>(null)
   useEffect(() => () => stopDanceMusic(), [])
@@ -306,8 +384,8 @@ export function PlayerAvatar({
   const moveSpeedMulRef = useRef(1)
   useEffect(() => {
     const read = () => {
-      const m = getCachedJson<{ playerStats?: { moveSpeedMultiplier?: number } }>(PROFILE_JSON_URL)?.playerStats?.moveSpeedMultiplier
-      moveSpeedMulRef.current = typeof m === 'number' && Number.isFinite(m) && m > 0 ? Math.min(2, m) : 1
+      // The same reading VR's run uses (lib/forge/player-speed.ts).
+      moveSpeedMulRef.current = speedStatFrom(getCachedJson(PROFILE_JSON_URL))
     }
     read()
     void loadCachedJson(PROFILE_JSON_URL).then(read)
@@ -363,6 +441,19 @@ export function PlayerAvatar({
 
   // ── Keyboard input (from drei KeyboardControls wrapping Canvas) ────
   const [, getKeys] = useKeyboardControls()
+
+  useEffect(() => {
+    const onSit = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey
+        || isTypingTarget(event.target) || !matchesControl(event.code, 'sit')) return
+      const input = useInputManager.getState()
+      if (input.inputState === 'third-person' && input._uiLayerStack.length === 0) {
+        sitKeyPressedRef.current = !sitKeyPressedRef.current
+      }
+    }
+    window.addEventListener('keydown', onSit)
+    return () => window.removeEventListener('keydown', onSit)
+  }, [])
 
   useEffect(() => {
     terrainHeightsRef.current = terrainHeights
@@ -731,7 +822,11 @@ export function PlayerAvatar({
     frameCameraRef.current = state.camera
     const group = groupRef.current
     if (group) group.visible = !state.gl.xr.isPresenting && avatarPoseReady
-    if (state.gl.xr.isPresenting) return
+    if (state.gl.xr.isPresenting) {
+      sitKeyPressedRef.current = false
+      pendingSitRef.current = null
+      return
+    }
     const v = vrmRef.current
     if (!group || !v) return
 
@@ -810,12 +905,14 @@ export function PlayerAvatar({
     if (soleRest) {
       const worldState = useOasisStore.getState()
       const geometryKey = `${worldState.activeWorldId}|${geometryVersion(worldState.craftedScenes, worldState.transforms)}`
-      const floor = groundHeightAt(state.scene, geometryKey, positionRef.current.x, positionRef.current.z, positionRef.current.y)
+      // Mid-jump the floor is the one under the take-off height, not the body's: a jump is not a floor dropping away.
+      const baseY = Math.min(positionRef.current.y, groundRef.current)
+      const floor = groundHeightAt(state.scene, geometryKey, positionRef.current.x, positionRef.current.z, baseY)
       const sole = lowestSole(soleRest)
       if (sole !== null) {
         // Height from what is under the feet NOW: when that floor drops (stepped off a platform) the body comes down.
-        const groundNow = Math.max(positionRef.current.y, floor ?? -Infinity)
-        const lift = groundNow - positionRef.current.y
+        const groundNow = Math.max(baseY, floor ?? -Infinity)
+        const lift = groundNow - baseY
         groundShiftRef.current = groundingStep(groundShiftRef.current, groundNow - sole, delta, floorLiftRef.current - lift)
         floorLiftRef.current = lift
         v.scene.position.y = groundShiftRef.current
@@ -981,7 +1078,7 @@ export function PlayerAvatar({
         mobileSprint = false
       }
 
-      // Speed modifier: shift=sprint (4x), space=walk (0.25x), default=run
+      // Speed modifier: shift=sprint (4x), Z=walk (0.25x), default=run
       const speedMult = sprint || mobileSprint ? TPS_SPRINT_MULT : slow ? TPS_WALK_MULT : 1
       const currentSpeed = cinematic ? cinematic.speed : playerBaseSpeed() * speedMult * moveSpeedMulRef.current
 
@@ -1091,11 +1188,39 @@ export function PlayerAvatar({
         if (t >= 1) rollMotionRef.current = null
       }
 
-      positionRef.current.y = sampleTerrainHeightAt(
-        terrainHeightsRef.current,
-        positionRef.current.x,
-        positionRef.current.z,
-      )
+      // Moved more than any step since last frame (a teleport, a world switch, a portal): the feet start where it was put.
+      const last = lastXZRef.current
+      if (!last || Math.hypot(stepFromX - last[0], stepFromZ - last[1]) > 2) bodyRef.current = { y: positionRef.current.y, vy: 0 }
+      // Solid things (lib/forge/solids.ts; the owner 27 Nov and 6 Dec): the step slides along walls and steps up onto
+      // tops within a step; straight into a wall, the speed into it is dropped so the body stands instead of running.
+      const solids = solidsOn()
+        ? withBodySolids(worldSolidIndex({ world: String(worldState.activeWorldId), scene: state.scene, craftedScenes: worldState.craftedScenes,
+            placedCatalogAssets: worldState.placedCatalogAssets, worldConjuredAssetIds: worldState.worldConjuredAssetIds,
+            transforms: worldState.transforms, version: geometryVersion }),
+            bodySolids(String(worldState.activeWorldId), Object.values(getVillageAnchors())))
+        : null
+      if (solids) {
+        const moved = moveWithSolids(solids, stepFromX, stepFromZ, positionRef.current.x, positionRef.current.z, bodyRef.current.y)
+        if (moved.blocked && delta > 0) {
+          velocityRef.current.x = (moved.x - stepFromX) / delta
+          velocityRef.current.z = (moved.z - stepFromZ) / delta
+        }
+        positionRef.current.x = moved.x
+        positionRef.current.z = moved.z
+        if (moved.feetY > bodyRef.current.y && bodyRef.current.vy === 0) bodyRef.current = { y: moved.feetY, vy: 0 }
+      }
+      lastXZRef.current = [positionRef.current.x, positionRef.current.z]
+      const terrainY = sampleTerrainHeightAt(terrainHeightsRef.current, positionRef.current.x, positionRef.current.z)
+      const floorY = solids ? floorAt(solids, positionRef.current.x, positionRef.current.z, bodyRef.current.y) : null
+      groundRef.current = floorY !== null && floorY > terrainY ? floorY : terrainY
+
+      // The jump (Space by default): one press, off the ground only when standing on it; not in a cinematic, knocked
+      // down or mid-roll. The body keeps its run in the air and lands on whatever is under it (lib/forge/jump.ts).
+      const jumpHeld = Boolean(keys.jump)
+      const jumpPressed = jumpHeld && !jumpKeyDownRef.current && !cinematic && !localCombatPose()?.down && !rollMotionRef.current
+      jumpKeyDownRef.current = jumpHeld
+      bodyRef.current = bodyStep(bodyRef.current, groundRef.current, delta, jumpPressed).body
+      positionRef.current.y = bodyRef.current.y
 
       // ── Position camera behind avatar using spherical coords ───
       // Below 0 is the first-person end, only with a free mouse: leaving that mode brings the camera back out.
@@ -1163,9 +1288,21 @@ export function PlayerAvatar({
           cam.position.y += Math.sin(t * 19.7) * Math.cos(t * 13.1) * shakeAmt * 0.5
         }
       }
+
+      if (fp < 1) {
+        const continuousGround = terrainHasRelief || worldState.groundPresetId !== 'none'
+        const halfSize = TERRAIN_WORLD_SIZE / 2
+        pullOrbitCameraAboveGround(state.camera.position, lookTarget, (x, z) => {
+          if (Math.abs(x) > halfSize || Math.abs(z) > halfSize) return -Infinity
+          if (!continuousGround && !worldState.groundTiles[`${Math.floor(x)},${Math.floor(z)}`]) return -Infinity
+          return terrainHasRelief ? orbitGroundHeight(terrainHeightsRef.current, x, z) : 0
+        })
+      }
     }
 
     if (!isThirdPersonActive) {
+      jumpKeyDownRef.current = false
+      lastXZRef.current = null
       positionRef.current.y = sampleTerrainHeightAt(
         terrainHeightsRef.current,
         positionRef.current.x,
@@ -1199,7 +1336,21 @@ export function PlayerAvatar({
     // ── Animation state machine — auto-transitions based on velocity ──
     if (animControllerRef.current) {
       const speed = velocityRef.current.length()
-      animControllerRef.current.updateFromVelocity(speed)
+      // In the air: the jump clip (loaded ahead, once per body), and no gait (moving would cancel the clip); landed, back
+      // to standing and the next frame picks the walk or run. A cast, the mana dance or a hit keeps its own clip.
+      const jumpController = animControllerRef.current
+      if (jumpClipLoadedForRef.current !== jumpController) { jumpClipLoadedForRef.current = jumpController; void jumpController.preloadClip(JUMP_CLIP) }
+      const airborne = isAirborne(bodyRef.current, groundRef.current)
+      // A jump, or a real fall (not a short step down): the air clip.
+      const flying = airborne && (bodyRef.current.vy > 0 || bodyRef.current.y - groundRef.current > 0.4)
+      if (flying && !wasAirborneRef.current && !getPlayerSpellCasting() && !getPlayerManaRecharging() && !localCombatPose()) {
+        void jumpController.preloadClip(JUMP_CLIP).then(ok => {
+          if (ok && isAirborne(bodyRef.current, groundRef.current)) animControllerRef.current?.transitionTo('custom', JUMP_CLIP)
+        })
+      }
+      wasAirborneRef.current = flying
+      if (!airborne && jumpController.state === 'custom' && jumpController.customAnimationId === JUMP_CLIP) jumpController.transitionTo('idle')
+      if (!airborne) jumpController.updateFromVelocity(speed)
       // Jogging into a turn, it leans into it (the owner, 26 Nov: the jog's lean left and right). Its facing angle
       // growing turns it to its left (checked headless: the curve's middle is then on its left). A margin either way
       // so it doesn't flicker on a straight run.
@@ -1308,15 +1459,40 @@ export function PlayerAvatar({
         lastArmedRef.current = armedNow
       }
 
-      // ── X key = random dance ──
+      // A seated player keeps the pose while opening a conversation. Movement, a jump or another pose ends it.
+      const controller = animControllerRef.current
+      const current = controller.customAnimationId
+      const sitting = current === GROUND_SIT_CLIP
+      const dancing = current !== null && DANCE_CLIPS.includes(current)
+      const sitPressed = sitKeyPressedRef.current
+      sitKeyPressedRef.current = false
+      const canSit = !airborne && !isMovingRef.current && !getPlayerCinematic() && !rollMotionRef.current
+        && !combatPose && !playerSpellCasting && !playerManaRecharging
+      const readyToSit = inputState === 'third-person' && canSit && (current === null || dancing)
+      if (!readyToSit) pendingSitRef.current = null
+      if (sitting && (!canSit || sitPressed)) controller.transitionTo('idle')
+      if (sitPressed && readyToSit) {
+        if (pendingSitRef.current === controller) {
+          pendingSitRef.current = null
+        } else {
+          pendingSitRef.current = controller
+          void controller.preloadClip(GROUND_SIT_CLIP).then(ok => {
+            if (!ok && pendingSitRef.current === controller) pendingSitRef.current = null
+          })
+        }
+      }
+      if (pendingSitRef.current === controller && controller.getClipDuration(GROUND_SIT_CLIP) !== null) {
+        pendingSitRef.current = null
+        controller.transitionTo('custom', GROUND_SIT_CLIP)
+      }
+
+      // Random dance, one per press.
       if (isThirdPersonActive) {
         const { dance } = getKeys() as Record<string, boolean>
-        // One dance per press: X while dancing picks another one.
+        // Press again while dancing to pick another clip.
         const pressed = Boolean(dance) && !danceKeyDownRef.current
         danceKeyDownRef.current = Boolean(dance)
-        const current = animControllerRef.current.state === 'custom' ? animControllerRef.current.customAnimationId : null
-        const dancing = current !== null && DANCE_CLIPS.includes(current)
-        if (pressed && !playerSpellCasting && !playerManaRecharging && (current === null || dancing)) {
+        if (pressed && !sitPressed && !pendingSitRef.current && !playerSpellCasting && !playerManaRecharging && (current === null || dancing || sitting)) {
           // In a random order; one that cannot load (a Mixamo file not on this machine) gives its turn to the next.
           const choices = danceChoices().filter(id => id !== current).sort(() => Math.random() - 0.5)
           const tryDance = (index: number): void => {
@@ -1326,7 +1502,7 @@ export function PlayerAvatar({
             void controller.preloadClip(move).then(ok => {
               if (!ok) { tryDance(index + 1); return }
               const now = animControllerRef.current
-              if (!now) return
+              if (now !== controller || pendingSitRef.current || (now.customAnimationId === GROUND_SIT_CLIP && !sitting)) return
               // Enabled before the switch, so a dance already playing hands its place over.
               now.rootMotionEnabled = true
               const once = ONE_SHOT_MOVES.has(move)

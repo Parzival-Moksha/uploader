@@ -1,0 +1,138 @@
+// An ACP agent's own thread, kept by the engine (Gemini, Codex, Grok, Hermes, Pi): one event per line, with the time it
+// happened. Claude agents have their transcript for this (history.js); an ACP runtime has only session/load, which
+// replays the old conversation with no times and only as far back as the runtime keeps it. The owner, 8 Dec (Gina's
+// report): after the 18:45 engine restart Gina's earlier history was gone and dozens of replayed rows all said 18:45.
+// So: every thread event of an ACP agent is written here as it happens; after a restart the thread is read back from
+// here (real times, as deep as he scrolls) and the runtime's replay is not shown a second time.
+// What it holds is his conversation as the agent saw it, unredacted, like a Claude transcript in ~/.claude: it stays in
+// data/agent-engine.threads/ (gitignored, not copied by village-transfer). A removed agent's log is kept like its
+// transcript; a new thread keeps the last KEEP_OLD_THREADS old ones beside it (Merge Goat's LOWs on 31d50096).
+import fs from 'node:fs';
+import path from 'node:path';
+import { findLineBack, linesInRange, readOlderHistory } from './history.js';
+
+/** The kinds that make up a thread (what history.js gives for a Claude transcript). Process state and live-only signs are not kept. */
+export const THREAD_KINDS = new Set(['user', 'text', 'tool.start', 'tool.end', 'turn.end', 'notice', 'error', 'todo', 'subagent.start', 'subagent.progress', 'subagent.end', 'permission.denied']);
+
+/** The folder of thread logs, next to the roster (data/agent-engine.threads). */
+export function threadLogDirFor(rosterFile) {
+  return path.join(path.dirname(rosterFile), 'agent-engine.threads');
+}
+
+/** One agent's thread log. Ids are the engine's own ('agent-1a2b3c4d'); anything else is cut to a safe name. */
+export function threadLogFile(dir, agentId) {
+  return path.join(dir, `${String(agentId).replace(/[^\w-]/g, '_').slice(0, 80)}.jsonl`);
+}
+
+/**
+ * Whether an event goes in the log. A replayed one (history: true, from session/load) only when the log has nothing
+ * yet: the first restart after this shipped keeps what the runtime still had, with no time (replayedEvent).
+ */
+export function keepInLog(event, logHasEvents) {
+  if (!event || !THREAD_KINDS.has(event.kind)) return false;
+  if (event.history) return !logHasEvents;
+  return true;
+}
+
+/** A row the runtime replayed: its real time is not known, so it carries none (the page shows no time for ts 0). */
+export function replayedEvent(event) {
+  return { ...event, ts: 0 };
+}
+
+/**
+ * What hub.emit does with an ACP agent's event (index.js). seeded: its log already holds its past (read back at the
+ * engine's start, or a live event was written since). -> {drop} (a replayed row already in the log: not shown again), or
+ * {event (a replayed row with no time), write (into the log), seeded (after it)}.
+ */
+export function threadLogStep(event, seeded) {
+  let e = event;
+  if (e.history && THREAD_KINDS.has(e.kind)) {
+    if (seeded) return { drop: true };
+    e = replayedEvent(e);
+  }
+  const write = keepInLog(e, seeded);
+  // A live thread event: whatever the runtime replays from now on is already in the log.
+  return { drop: false, event: e, write, seeded: seeded || (write && !e.history) };
+}
+
+/** The line written for an event: without the fields a read gives back (`at`, `history`). */
+export function logLine(event) {
+  const { at: _at, history: _history, ...rest } = event;
+  return `${JSON.stringify(rest)}\n`;
+}
+
+export function appendToLog(file, event) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.appendFileSync(file, logLine(event));
+}
+
+/** Whether the log holds at least one event. */
+export function logHasEvents(file) {
+  try { return fs.statSync(file).size > 0; } catch { return false; }
+}
+
+/** Log lines as history events: each with its offset (`at`), `history: true` and the time it was written with. */
+export function logLinesToEvents(agentId, lines) {
+  const events = [];
+  for (const line of lines) {
+    let e;
+    try { e = JSON.parse(line.text); } catch { continue; }
+    if (!e || typeof e.kind !== 'string') continue;
+    events.push({ ...e, agentId, history: true, at: line.at });
+  }
+  return events;
+}
+
+/** The last `bytes` of the log as history events (what an agent's thread shows after a restart). */
+export function readLogTail(file, agentId, bytes = 512 * 1024) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    return logLinesToEvents(agentId, linesInRange(fd, Math.max(0, size - bytes), size).lines);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** The line of tool call `toolUseId` (its tool.start), for a page whose oldest entry has no offset. */
+export function findToolStartLine(fd, toolUseId) {
+  if (typeof toolUseId !== 'string' || !/^[\w-]{6,80}$/.test(toolUseId)) return null;
+  return findLineBack(fd, Buffer.from(`"toolUseId":"${toolUseId}"`), (rec) => rec?.kind === 'tool.start');
+}
+
+/** olderHistory for an ACP agent: the same pieces and cursor as a transcript (history.js readOlderHistory). */
+export function readOlderFromLog(file, agentId, opts = {}) {
+  return readOlderHistory(file, agentId, { ...opts, toEvents: logLinesToEvents, findAnchor: findToolStartLine });
+}
+
+/**
+ * A new thread (newThread): the old log is kept beside it under its end time and a new one starts. Returns the kept
+ * file's path, or null when there was nothing to keep.
+ */
+export function startNewLog(file, now = Date.now()) {
+  if (!logHasEvents(file)) return null;
+  const kept = file.replace(/\.jsonl$/, `.${now}.jsonl`);
+  fs.renameSync(file, kept);
+  dropOldThreads(file);
+  return kept;
+}
+
+/** How many old threads of one agent are kept beside its current log. */
+export const KEEP_OLD_THREADS = 3;
+
+/** The old threads of this log past the newest KEEP_OLD_THREADS, removed one named file at a time. -> removed names. */
+export function dropOldThreads(file, keep = KEEP_OLD_THREADS) {
+  const dir = path.dirname(file);
+  const base = path.basename(file, '.jsonl');
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const old = names
+    .map((n) => { const m = n.startsWith(`${base}.`) ? /^\.(\d+)\.jsonl$/.exec(n.slice(base.length)) : null; return m ? { n, at: Number(m[1]) } : null; })
+    .filter(Boolean)
+    .sort((a, b) => b.at - a.at);
+  const gone = [];
+  for (const { n } of old.slice(keep)) {
+    try { fs.rmSync(path.join(dir, n)); gone.push(n); } catch { /* the next new thread tries again */ }
+  }
+  return gone;
+}

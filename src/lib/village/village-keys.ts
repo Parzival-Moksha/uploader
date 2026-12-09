@@ -1,4 +1,4 @@
-import { matchesControl } from '@/lib/controls/keybindings'
+import { matchesControl, NEARBY_AGENT_CONTROLS } from '@/lib/controls/keybindings'
 // ░▒▓ VILLAGE KEYS — what a key press means in the village (pure, so it can be tested) ▓▒░
 //
 // An agent has two views: its side panel (E) and its full screen (F). Which one is open, and what E, F and Esc do,
@@ -59,6 +59,7 @@ export type VillageKeyAction =
   /** E or F with nobody near and nobody selected: nothing opens; the page says to walk up to someone. */
   | 'no-target'
   | 'next'
+  | (typeof NEARBY_AGENT_CONTROLS)[number]
 
 export interface VillageKeyContext {
   code: string
@@ -77,6 +78,8 @@ export interface VillageKeyContext {
   worldKeysFree: boolean
   inPlaza: boolean
   agentCount: number
+  /** A Studio station is under the crosshair: E and F are its, not a nearby agent's (the owner, 6 Dec 14:27). */
+  stationAimed?: boolean
 }
 
 export function villageKeyAction(c: VillageKeyContext): VillageKeyAction | null {
@@ -93,13 +96,15 @@ export function villageKeyAction(c: VillageKeyContext): VillageKeyAction | null 
   if (matchesControl(c.code, 'talk')) return c.nearbyAgentId && c.nearbyAgentId !== c.focusedAgentId ? 'talk' : null
   if (matchesControl(c.code, 'use') || matchesControl(c.code, 'focus')) {
     if (c.focusedAgentId) return null
+    if (c.stationAimed) return null
     if (c.nearbyAgentId) return 'view'
     if (matchesControl(c.code, 'use') && c.inPlaza) return 'picker'
     if (c.targetAgentId) return 'view'
     return 'no-target'
   }
-  if (matchesControl(c.code, 'next-agent') && !c.shift) return c.agentCount > 0 ? 'next' : null
-  return null
+  if (c.shift) return null
+  if (matchesControl(c.code, 'next-agent')) return c.agentCount > 0 ? 'next' : null
+  return NEARBY_AGENT_CONTROLS.find(control => matchesControl(c.code, control)) ?? null
 }
 
 // ─── the text box: grows with what you say, up to a cap, then scrolls ────────

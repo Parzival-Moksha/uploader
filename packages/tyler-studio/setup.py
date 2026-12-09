@@ -2,8 +2,8 @@
 
     python setup.py --oasis-root <the Oasis folder> [--model small]
 
-  <here>/.venv          a Python venv with faster-whisper 1.2.1, OpenCV 4 (the screen-recording check) and their dependencies, pinned with hashes (requirements.txt, ~430 MB)
-  <here>/.cache         the speech model from Hugging Face at a pinned commit (small: ~464 MB)
+  <here>/.venv          a Python venv with faster-whisper 1.2.1, OpenCV 4 (the screen-recording check), sherpa-onnx (Diarization) and their dependencies, pinned with hashes (requirements.txt, ~430 MB)
+  <here>/.cache         the speech model from Hugging Face at a pinned commit (small: ~464 MB); diarization/ the two speaker models (~33 MB, sha256-checked)
   <here>/config.json    the ffmpeg to use (the Oasis's own ffmpeg-static when it has libass), the venv's python, the model, the media folder
   <here>/.setup-done    empty, written last
 
@@ -25,6 +25,16 @@ VENV = HERE / ".venv"
 # the Hugging Face commit each model is fetched at, so a new machine can never pull a different build (Merge Goat, 1 Dec)
 MODEL_REVISIONS = {"small": "536b0662742c02347bc0e980a01041f333bce120"}
 CACHE = HERE / ".cache"
+# Diarization runs here with no key or token (the owner, 5 Dec: "Diarization, that's already included"): pyannote's segmentation
+# 3.0 (MIT) and WeSpeaker ResNet34 on VoxCeleb (CC BY 4.0) as ONNX, from sherpa-onnx's own releases, each checked by its sha256.
+DIAR = CACHE / "diarization"
+DIAR_MODELS = {
+    "segmentation.tar.bz2": ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2",
+                             "24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488"),
+    "embedding.onnx": ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx",
+                       "e9848563da86f263117134dfd7ad63c92355b37de492b55e325400c9d9c39012"),
+}
+SEGMENTATION_SHA = "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079"   # model.onnx inside the archive
 
 
 def say(n, what):
@@ -99,6 +109,47 @@ def venv_version():
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
+def _sha(path):
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def fetch_diarization():
+    """The two speaker models into .cache/diarization; returns the folder, or None with a note (Diarization then says so and the
+    video is made without it: never a failed setup over it)."""
+    import tarfile
+    import urllib.request
+    seg, emb = DIAR / "segmentation.onnx", DIAR / "embedding.onnx"
+    if seg.exists() and emb.exists() and _sha(seg) == SEGMENTATION_SHA and _sha(emb) == DIAR_MODELS["embedding.onnx"][1]:
+        return DIAR
+    DIAR.mkdir(parents=True, exist_ok=True)
+    try:
+        for name, (url, sha) in DIAR_MODELS.items():
+            part = DIAR / (name + ".part")
+            with urllib.request.urlopen(url, timeout=120) as r, open(part, "wb") as f:
+                shutil.copyfileobj(r, f)
+            if _sha(part) != sha:
+                part.unlink()
+                raise RuntimeError(f"{name} did not match its checksum")
+            part.replace(DIAR / name)
+        with tarfile.open(DIAR / "segmentation.tar.bz2") as t:
+            member = next(m for m in t.getmembers() if m.name.endswith("/model.onnx") and m.isfile())
+            with t.extractfile(member) as src, open(DIAR / "segmentation.onnx.part", "wb") as dst:
+                shutil.copyfileobj(src, dst)
+        if _sha(DIAR / "segmentation.onnx.part") != SEGMENTATION_SHA:
+            raise RuntimeError("the segmentation model did not match its checksum")
+        (DIAR / "segmentation.onnx.part").replace(seg)
+        (DIAR / "segmentation.tar.bz2").unlink()
+        return DIAR
+    except Exception as e:
+        print(f"  note: the speaker models did not download ({e}); Diarization stays off until setup runs again online.", flush=True)
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--oasis-root", default=os.environ.get("OASIS_ROOT") or str(HERE.parent.parent))
@@ -137,7 +188,7 @@ def main():
     cfg["python"] = str(vpy())
 
     say(4, "installing faster-whisper and OpenCV into it (about 420 MB on disk, once)")
-    ok = subprocess.run([str(vpy()), "-I", "-c", "import faster_whisper, cv2"], capture_output=True).returncode == 0
+    ok = subprocess.run([str(vpy()), "-I", "-c", "import faster_whisper, cv2, sherpa_onnx"], capture_output=True).returncode == 0
     if not ok:
         # pinned with hashes (Merge Goat, 1 Dec); a slow line gets a long timeout and retries (the 4 Dec laptop: "my internet is super slow")
         r = subprocess.run([str(vpy()), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", "--require-hashes",
@@ -154,7 +205,7 @@ def main():
     # what the stations can count on, for the Oasis's needs check (Academy reads config.json): OpenCV = Thumbnail + screen check
     cfg["opencv"] = subprocess.run([str(vpy()), "-I", "-c", "import cv2"], capture_output=True).returncode == 0
 
-    say(5, f"fetching the speech model '{a.model}' (about 490 MB for small, once)")
+    say(5, f"fetching the speech model '{a.model}' (about 490 MB for small, once) and the speaker models (33 MB)")
     env = {**os.environ, "HF_HOME": str(CACHE), "HF_HUB_DISABLE_XET": "1"}   # plain HTTP: 24 s for the model here, against 8 min through
     # Xet, which also writes outside .cache until the end, so the button's count stood still (measured 4 Dec, Hustler's 0.7.7 gate)
     rev = MODEL_REVISIONS.get(a.model)
@@ -165,6 +216,9 @@ def main():
     if r.returncode:
         fail(f"the speech model did not download: {(r.stderr or r.stdout).strip()[-200:]}")
     cfg["model_path"] = r.stdout.strip().splitlines()[-1]
+    print("  and the two speaker models for Diarization (about 33 MB, no key)", flush=True)
+    diar = fetch_diarization()
+    cfg["diarization"] = str(diar) if diar else ""
 
     media = Path(a.oasis_root) / "public" / "studio-pack"
     cfg["media"] = str(media if media.exists() else HERE / "media")

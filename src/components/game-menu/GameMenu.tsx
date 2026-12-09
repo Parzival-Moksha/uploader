@@ -46,15 +46,11 @@ const tilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id === 'feedback' ? '
 import { ServicesLights } from '@/components/village/ServicesLights'
 import { requestConfigTab } from '@/components/forge/config/config-tab-request'
 import { useLayer } from '@/lib/ui-kit/layers'
+import { INVITE_TEXT } from '@/lib/game-menu/invite-text'
 
 export const OPEN_PROFILE_EVENT = 'oasis:open-profile'
 export const OPEN_CONFIG_EVENT = 'oasis:open-config'
 export const OPEN_HELP_EVENT = 'oasis:open-help'
-
-const INVITE_TEXT = [
-  'The Oasis is a 3D world on your own computer where your Claude Code agents live: each has a body, you walk up to one, tell it by voice what you need, and watch it work.',
-  'To get in, tell your Claude Code: "install the Oasis from github.com/Parzival-Moksha/uploader and open it". It takes about five minutes.',
-].join('\n\n')
 
 // ── Escape, and Escape out of mouse-look ──────────────────────────────────────────────────────
 
@@ -73,9 +69,6 @@ export function isWritingTarget(target: EventTarget | null): boolean {
   if (el.tagName === 'INPUT') return !NOT_TEXT.has(((el as HTMLInputElement).type || 'text').toLowerCase())
   return false
 }
-
-/** M: the main menu, open or closed, from anywhere except a text box (the owner, 2026-11-19). */
-export const MENU_KEY = 'KeyM'
 
 function useMenuTriggers() {
   useEffect(() => {
@@ -113,7 +106,7 @@ function useMenuTriggers() {
       if (matchesControl(event.code, 'menu') && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
         if (isWritingTarget(event.target) || isWritingTarget(document.activeElement)) return
         const wasLocked = useInputManager.getState().pointerLocked
-        // After everyone else: a key someone used (holding M recharges mana in combat worlds) is theirs.
+        // Honor shortcuts that another panel already handled.
         window.setTimeout(() => {
           if (event.defaultPrevented) return
           const menu = useGameMenu.getState()

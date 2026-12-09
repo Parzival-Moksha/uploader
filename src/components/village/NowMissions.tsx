@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { CarbonMission } from '../../lib/village/carbon-missions'
 import { startOwnRun } from './work-vow-client'
+import { CarbonHeader, CarbonRow } from './CarbonRow'
 
 export const NOW_CHANGED = 'oasis:now-changed'
 
@@ -66,29 +67,33 @@ export function NowCards({ missions, onOpen }: { missions: CarbonMission[]; onOp
     <div data-mindcraft="now" className="mc-card shrink-0 px-3 py-2">
       <div className="flex items-baseline justify-between gap-2">
         <span className="mc-strong text-[15px]">Now</span>
-        <span className="text-[12px] text-white/45">chosen for you by Anorak{missions.length ? ', in this order' : ''}</span>
+        <span className="text-[12px] text-white/45">{missions.length ? 'first in line is green, the others follow in brown' : ''}</span>
       </div>
+      {missions.length > 0 && <div className="text-[12.5px] text-white/60">Anorak picks these three each morning: what unblocks the most work comes first. Same facts as the list below.</div>}
       {missions.length === 0 && <div className="py-1 text-white/70">Nothing is marked for now: you are done with what was urgent. Everything below can wait.</div>}
-      <div className="mt-1 flex flex-col gap-1.5">
+      {missions.length > 0 && <div className="mt-1"><CarbonHeader lead={31} spacer={146} /></div>}
+      <div className="flex flex-col">
         {missions.map((m, index) => (
-          <div key={m.file} data-mindcraft="now-card" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded border px-2.5 py-2" style={{ borderColor: index === 0 ? 'rgba(52,211,153,0.55)' : 'rgba(255,255,255,0.12)', background: index === 0 ? 'rgba(52,211,153,0.07)' : 'transparent' }}>
-            <span className="w-5 shrink-0 text-center text-[18px] font-bold" style={{ color: index === 0 ? '#34d399' : 'rgba(255,255,255,0.5)' }}>{index + 1}</span>
-            <button type="button" onClick={() => onOpen(m.file)} className="min-w-0 flex-1 text-left hover:underline">
-              <span className="block break-words text-[15px] font-bold leading-snug text-white">{m.title}</span>
-              <span className="block text-[12px] text-white/55">{m.kind === 'task' ? 'a task' : 'a question'}{m.minutes ? ` · about ${m.minutes} min` : ''} · asked by {m.by || 'someone'}</span>
-            </button>
-            <button
-              type="button"
-              data-mindcraft="now-start"
-              disabled={busy === m.file}
-              onClick={() => { setBusy(m.file); setError(''); void startNowMission(m).then(problem => { setBusy(''); if (problem) setError(problem) }) }}
-              className="mc-btn shrink-0"
-              data-tone={index === 0 ? 'go' : undefined}
-              style={{ display: 'inline-block', width: 'auto', minWidth: 120, padding: '10px 16px 9px' }}
-            >
-              {m.kind === 'task' ? `▶ Start · ${m.minutes ?? 60} min` : 'Answer'}
-            </button>
-          </div>
+          <CarbonRow
+            key={m.file}
+            m={m}
+            onOpen={() => onOpen(m.file)}
+            border={index === 0 ? '#34d399' : '#a16207'}
+            lead={<span className="w-5 shrink-0 pl-1 text-center text-[18px] font-bold" data-mindcraft="now-card" style={{ color: index === 0 ? '#34d399' : 'rgba(217,119,6,0.9)' }}>{index + 1}</span>}
+            action={(
+              <button
+                type="button"
+                data-mindcraft="now-start"
+                disabled={busy === m.file}
+                onClick={() => { setBusy(m.file); setError(''); void startNowMission(m).then(problem => { setBusy(''); if (problem) setError(problem) }) }}
+                className="mc-btn mr-2 shrink-0"
+                data-tone={index === 0 ? 'go' : undefined}
+                style={{ display: 'inline-block', width: 130, minWidth: 130, padding: '10px 8px 9px' }}
+              >
+                {m.kind === 'task' ? `▶ Start · ${m.minutes ?? 60} min` : 'Answer'}
+              </button>
+            )}
+          />
         ))}
       </div>
       {error && <div className="mt-1 text-[12px] text-rose-300">{error}</div>}

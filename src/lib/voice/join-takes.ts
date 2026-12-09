@@ -4,11 +4,12 @@
 // on, and Send joins the takes in order into one recording, so the agent gets one message with one transcript. The
 // browser's recordings are separate files (each with its own header), so they are decoded, laid end to end and written
 // as one WAV (mono, 16-bit), which the agent engine takes (scribe.js: audio/wav). WAV is larger than the recorder's Opus:
-// 16 kHz speech is 32 KB a second, so a long message drops the rate (down to 8 kHz) to stay under the engine's limit.
+// 48 kHz (the recorder's own rate since the owner's 'more lavish' of 6 Dec) is 96 KB a second, so a long message drops
+// the rate (down to 8 kHz) to stay under the engine's limit: about 10 minutes keep 48 kHz, 30 minutes about 17 kHz.
 
 /** The engine takes 70 MB (scribe.js VOICE_MAX_BYTES); a joined message stays under this. */
 export const JOIN_MAX_BYTES = 60 * 1024 * 1024
-export const JOIN_RATE = 16_000
+export const JOIN_RATE = 48_000
 export const JOIN_MIN_RATE = 8_000
 
 /** The sample rate a join of this many seconds is written at, or null when even 8 kHz would be too large. */
@@ -17,6 +18,18 @@ export function joinRate(totalSeconds: number): number | null {
   const fit = Math.floor(JOIN_MAX_BYTES / (2 * totalSeconds))
   if (fit >= JOIN_RATE) return JOIN_RATE
   return fit >= JOIN_MIN_RATE ? fit : null
+}
+
+/** The lowest rate a join is made at: below it the takes go as separate messages instead, each at the recorder's own
+ *  quality (the owner wants his real voice kept: 'a little more lavish with the bits per second', 6 Dec). */
+export const JOIN_KEEP_RATE = 16_000
+
+/** How the takes of a continued message go: joined into one recording while that keeps 16 kHz or better (about 32 minutes
+ *  in all), else each as its own message, in order, at full quality (Merge Goat on 6574b889: past about 65 minutes in
+ *  all a join was refused at send, and well before that it would have sounded like a phone). */
+export function joinOrSplit(totalSeconds: number): 'join' | 'split' {
+  const rate = joinRate(totalSeconds)
+  return rate !== null && rate >= JOIN_KEEP_RATE ? 'join' : 'split'
 }
 
 /** Mono samples (-1..1) as a WAV file: 16-bit PCM at `rate`. */

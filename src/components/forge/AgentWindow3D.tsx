@@ -15,6 +15,7 @@ import {
 import * as THREE from 'three'
 import { useFrame, useThree } from '@react-three/fiber'
 import { Html } from '@react-three/drei'
+import { HtmlInScene } from './HtmlInScene'
 import { useOasisStore } from '../../store/oasisStore'
 import type { AgentWindow } from '../../lib/agent-window-types'
 import {
@@ -34,6 +35,10 @@ const MOBILE_WINDOW_Z_RANGE: [number, number] = [layerZ('hud', 16), layerZ('hud'
 import { PictureFrame } from './PictureFrame'
 
 const DISTANCE_FACTOR = 8
+/** The live window drawn in the scene (HtmlInScene) where the browser can; false keeps drei's overlay everywhere.
+ *  A browser window always stays the overlay: its page is a sandboxed (opaque-origin) iframe, and HTML-in-canvas never
+ *  paints cross-origin frame content (WICG html-in-canvas, read-back-allowed rendering): it would show blank. */
+export const AGENT_WINDOW_IN_SCENE = true
 const PX_TO_WORLD = DISTANCE_FACTOR / 400
 const LIVE_HTML_RESIZE_HANDLE_PX = 14
 const MIN_WINDOW_WIDTH = 320
@@ -387,12 +392,11 @@ export const AgentWindow3D = memo(function AgentWindow3D({ window: win }: { wind
     <group ref={groupRef}>
       <group scale={[winScale, winScale, winScale]}>
         {shouldRenderLiveHtmlSurface ? (
-          <Html
-            transform
-            /* Occlusion parked — see carbondir/occlusionspec.md for the full
-             * deep dive + two implementation paths. HTML is drawn on top of
-             * the canvas always; no depth interaction. Ship-critical fix is
-             * out of scope for today's Hermes-skill push. */
+          <HtmlInScene
+            /* Drawn in the scene where the browser can (HTML-in-canvas, Chrome/Brave 157+): hidden by what stands in
+             * front, clicks only where it is seen (Anorak 6 Dec, the owner: the agent window in the scene). Elsewhere
+             * drei's overlay as before (always on top; carbondir/occlusionspec.md). */
+            inScene={AGENT_WINDOW_IN_SCENE && win.agentType !== 'browser'}
             distanceFactor={DISTANCE_FACTOR}
             zIndexRange={isProbablyMobileDevice() ? MOBILE_WINDOW_Z_RANGE : WORLD_Z_RANGE}
             style={{ pointerEvents: 'auto' }}
@@ -484,7 +488,7 @@ export const AgentWindow3D = memo(function AgentWindow3D({ window: win }: { wind
                 />
               )}
             </div>
-          </Html>
+          </HtmlInScene>
         ) : !isFocused && (
           <mesh>
             <planeGeometry args={[worldWidth, worldHeight]} />

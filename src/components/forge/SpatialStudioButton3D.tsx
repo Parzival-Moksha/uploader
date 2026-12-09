@@ -14,6 +14,8 @@ import type { SpatialWebObject } from '@/lib/spatial-web'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { insideButtonReach } from '@/lib/studio/drum'
 import { StudioPlate } from './StudioPlate'
+import { StudioRecordingShrine3D } from './StudioRecordingShrine3D'
+import { StudioRulesPanel3D } from './StudioRulesPanel3D'
 
 const FONT = '/fonts/inter-latin-700.woff'
 const ONE_SIDED = { side: THREE.FrontSide } as unknown as Record<string, never>
@@ -38,6 +40,7 @@ export function SpatialStudioButton3D({ object, canClickInteract, runInteraction
   interactionHint: boolean
   keyLabel: string
 }) {
+  const shrine = object.action?.type === 'pick_clip'
   const kind = BUTTONS[object.action?.type || ''] || BUTTONS.studio_make_video
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
   const s = scale > 0 ? 1 / scale : 1
@@ -97,7 +100,7 @@ export function SpatialStudioButton3D({ object, canClickInteract, runInteraction
           <meshStandardMaterial ref={domeMat} color={color} emissive={color} emissiveIntensity={0.35} roughness={0.18} metalness={0.1} />
         </mesh>
         {/* the key that presses it, floating above its plate while he is within reach (Anorak 22:02, as a station's) */}
-        <group ref={keyHint} visible={false} position={[0, 0.34 + 0.16 + 0.13, -DOME_R - 0.1]}>
+        <group ref={keyHint} visible={false} position={[0, shrine ? 1.48 : 0.34 + 0.16 + 0.13, -DOME_R - 0.1]}>
           <mesh>
             <circleGeometry args={[0.075, 32]} />
             <meshStandardMaterial color="#0b1a1d" emissive={color} emissiveIntensity={0.5} side={THREE.FrontSide} />
@@ -105,7 +108,10 @@ export function SpatialStudioButton3D({ object, canClickInteract, runInteraction
           <Text font={FONT} {...ONE_SIDED} position={[0, 0, 0.003]} fontSize={0.09} color={CREAM} anchorX="center" anchorY="middle">{keyLabel}</Text>
         </group>
         {/* its name on a small plate just behind it, the button's line under the name */}
-        <group position={[0, 0.34, -DOME_R - 0.12]}>
+        {shrine ? <>
+          <group position={[0, 0.82, -DOME_R - 0.12]}><StudioRecordingShrine3D object={object} /></group>
+          <group position={[2.1, 0.90, -DOME_R - 0.12]}><StudioRulesPanel3D /></group>
+        </> : <group position={[0, 0.34, -DOME_R - 0.12]}>
           <StudioPlate width={0.9} height={0.32} accent={kind.color} title={object.label || ''} hot={interactionHint} pressedAt={object.lastInteractionAt ?? null}>
             {line ? (
               <Text font={FONT} {...ONE_SIDED} position={[0, 0, 0.002]} fontSize={0.03} maxWidth={0.72} textAlign="center" color={object.errorMessage ? '#fca5a5' : DETAIL} anchorX="center" anchorY="middle">
@@ -117,7 +123,7 @@ export function SpatialStudioButton3D({ object, canClickInteract, runInteraction
               </Text>
             ) : null}
           </StudioPlate>
-        </group>
+        </group>}
       </group>
     </group>
   )

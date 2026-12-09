@@ -34,7 +34,7 @@ def _load_own(name):
     sys.modules[name] = mod                             # the later `import <name>` lines get this one
 
 
-for _own in ("caption_styles", "thumbs", "notes"):               # the pack's own modules, by explicit path only
+for _own in ("caption_styles", "thumbs", "notes", "diarize", "voice"):             # the pack's own modules, by explicit path only
     _load_own(_own)
 CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8")) if (HERE / "config.json").exists() else {}
 FF = CFG.get("ffmpeg") or "ffmpeg"
@@ -118,6 +118,7 @@ def whisper_model(name=None):
     if name in _MODELS:
         return _MODELS[name]
     from faster_whisper import WhisperModel
+    seed_hearing()                                                        # before the model's threads first sample (seed_hearing)
     try:
         import ctranslate2
         gpu = ctranslate2.get_cuda_device_count() > 0 and gpu_libs_ready()
@@ -150,6 +151,24 @@ def progress(stage, done=0.0, left_s=None, every=10.0, force=False):
     STAGE[0], STAGE[1] = stage, done
     print("@@studio " + json.dumps({"stage": stage, "done": round(max(0.0, min(1.0, done)), 3),
                                      "left_s": None if left_s is None else int(max(0, left_s))}), file=sys.stderr, flush=True)
+
+
+HEAR_SEED = 5150   # any fixed number: the same file is heard the same way every run
+
+
+def seed_hearing():
+    """The same take is heard the same way every run (Anorak 8 Dec). When a stretch fails its checks, faster-whisper's temperature
+    fallback decodes it again by SAMPLING, and unseeded that gave 4 different results in 4 runs of one 12-s clip on the small model
+    ('Thank you' once, 'Ooooo' the next). Temperature 0 alone was measured and rejected: 1895 -> 2116 words on the 12-min take and a 4x
+    phrase loop on the 9-min one. So the fallback stays, and its sampling starts from one fixed seed.
+    ctranslate2 takes the seed ONCE per worker thread, at its first sampling, so this is set before any model is built: every job (one
+    process) hears the same take the same way; hearings later in the same process carry on the same sequence (measured 8 Dec: the 12-s
+    clip heard 4 times in a row gave Ding! / Ooooo / Ooooo / eeee, the same four in a second process; unseeded, 4 runs gave 4 results)."""
+    try:
+        import ctranslate2
+        ctranslate2.set_random_seed(HEAR_SEED)
+    except Exception:                                                     # noqa: BLE001  (an older ctranslate2: unseeded, as before)
+        pass
 
 
 def hear(audio, name=None, stage="hearing"):
@@ -220,9 +239,10 @@ def real_words(words):
     return out
 
 
-def drop_words(words, fillers_on):
+def drop_words(words, fillers_on, spk=None):
     """FILLER-WORD REMOVAL (the owner, 4 Dec): ums and uhs, and the stumble he named on 2 Dec (a word or two said twice:
-    'the the', 'if they, if they') -> the indexes to cut. Off = none."""
+    'the the', 'if they, if they') -> the indexes to cut. Off = none. spk: each word's speaker (diarize.py), when known: a word said
+    again by ANOTHER person is an answer, not a stumble (6 Dec, his take: her "karaoke." and his "Karaoke, you got it")."""
     if not fillers_on:
         return set()
     out = {i for i, (w, _, _) in enumerate(words) if _plain(w) in FILLERS}
@@ -231,6 +251,8 @@ def drop_words(words, fillers_on):
         for k in range(len(keep) - 2 * n + 1):
             a, b = keep[k:k + n], keep[k + n:k + 2 * n]
             if any(i in out for i in a + b) or not all(_plain(words[i][0]) for i in a + b):
+                continue
+            if spk and spk[a[-1]] != spk[b[0]]:
                 continue
             if [_plain(words[i][0]) for i in a] == [_plain(words[i][0]) for i in b] and words[b[0]][1] - words[a[-1]][2] < 0.8:
                 out.update(a)
@@ -249,6 +271,59 @@ def quiet_spans(clip, dur, db=-38.0, min_s=0.3):
 ZOOM_EVERY = 25.0                       # seconds of edit between two punch-ins (5 Dec)
 TICK_EVERY = 45.0                       # seconds of edit between two cut sounds (5 Dec)
 EDGE_END, EDGE_START = 0.12, 0.08       # the least sound kept after a word and before one, whatever the pacing (5 Dec)
+OBS_START = re.compile(r"(20\d\d)-(\d\d)-(\d\d)[ _-](\d\d)-(\d\d)-(\d\d)")   # OBS names a recording by its local start time
+
+
+def setup_labels(job, clip, body, offset, total):
+    """THE TEACHING FILM'S LABELS (the owner's take, 9:21: "we are setting up the shorts effect, we're setting up the AI voice effect,
+    like bam on the screen"; Anorak 6 Dec, item 4): every station turned DURING the recording, named on the edit's clock.
+    The log: work/inbox/<job>.stations.jsonl, the lines the Make Video press copied from the show files' history
+    ({at (UTC), station, label, value, show}). The recording's start: OBS's local date and time in the clip's name (the Studio's copy
+    keeps it after its own prefix; the file's own time is the copy's, so it is never used). No log or no time in the name: no labels.
+    A turn inside a cut shows where the edit goes on; one station turned again within 4 s shows only its last value.
+    Returns corner rows (start, end, row, text)."""
+    import datetime as dt
+    log = HERE / "work" / "inbox" / f"{job}.stations.jsonl"
+    found = OBS_START.findall(Path(clip).stem)
+    if not log.is_file() or not found or not body:
+        return []
+    try:
+        start = dt.datetime(*map(int, found[-1])).astimezone()          # local time, as OBS wrote it
+    except ValueError:
+        return []
+    turns = []
+    for line in log.read_text(encoding="utf-8").splitlines()[-5000:]:
+        try:
+            d = json.loads(line)
+            at = dt.datetime.fromisoformat(str(d["at"]).replace("Z", "+00:00"))
+            label, value = str(d["label"])[:40], str(d["value"])[:40]
+        except (ValueError, KeyError, TypeError):
+            continue
+        src = (at - start).total_seconds()
+        if src < 0 or src > body[-1][1]:
+            continue
+        acc, t = 0.0, None
+        for a, b in body:                                               # the source second -> the edit's second
+            if src <= b:
+                t = acc + max(0.0, src - a)
+                break
+            acc += b - a
+        if t is None:
+            continue
+        state, _, detail = value.partition(":")
+        shown = (detail.replace(":", " ").replace("-", " ") if state == "on" and detail else state).upper()
+        if turns and turns[-1][2] == label and t - turns[-1][0] < 4:
+            turns[-1] = (turns[-1][0], t, label, shown)                  # flicked through: the last value stands
+        else:
+            turns.append((t, t, label, shown))
+    rows = []
+    for i, (t0, t1, label, shown) in enumerate(turns):
+        nxt = turns[i + 1][0] if i + 1 < len(turns) else total - offset
+        end = min(max(t1 + 2.5, t0 + 1.2), nxt)
+        clean = lambda x: re.sub(r"[{}\\]", "", x)                       # noqa: E731 (never an ASS tag from a log line)
+        text = "SETTING UP · " + clean(label).upper() + ": " + clean(shown)
+        rows.append((offset + t0, offset + max(end, t0 + 0.5), 5, text))
+    return rows
 
 
 def tick_times(ranges, sfx):
@@ -264,10 +339,36 @@ def tick_times(ranges, sfx):
     return out
 
 
-def keep_ranges_paced(words, dur, gap, fillers_on, quiet=(), extra_cut=()):
+def minus_voiced(spans, voiced, min_s=0.0):
+    """quiet spans with every stretch a voice was found in taken out (diarize.turns: the segmentation hears voices whatever their
+    loudness). 6 Dec, his take: his sister at about -50 dB on his microphone counted as silence at -38 dB, and the pacing cut took
+    her "third" and her "karaoke." out of the film. Pieces of min_s or less are dropped."""
+    if not voiced:
+        return list(spans)
+    out = []
+    for a, b in spans:
+        cur = [(a, b)]
+        for s, e, _ in voiced:
+            if e <= a or s >= b:
+                continue
+            nxt = []
+            for x, y in cur:
+                if e <= x or s >= y:
+                    nxt.append((x, y))
+                    continue
+                if s > x:
+                    nxt.append((x, s))
+                if e < y:
+                    nxt.append((e, y))
+            cur = nxt
+        out += [(x, y) for x, y in cur if y - x > min_s]
+    return out
+
+
+def keep_ranges_paced(words, dur, gap, fillers_on, quiet=(), extra_cut=(), spk=None):
     """the cut by the two stations: every pause longer than `gap` becomes exactly `gap` (half each side), fillers and stumbles go,
     and quiet the words don't show (quiet_spans) is cut the same way. Returns (ranges, dropped word indexes)."""
-    drop = drop_words(words, fillers_on)
+    drop = drop_words(words, fillers_on, spk)
     ws = [w for i, w in enumerate(words) if i not in drop]
     if not ws:
         return [(0.0, dur)], drop
@@ -377,13 +478,17 @@ def join_voice(clip, ranges, work, wav):
            check=True)
 
 
-def voice_silences(clip, ranges, work, gap, db=-38.0):
+def voice_silences(clip, ranges, work, gap, db=-38.0, voiced=None):
     """THE GATE, by measure: the CUT's own voice (the ranges' source sound joined, no music, no effects: those would fill a pause)
     -> every silence longer than gap + PACE_MARGIN, in seconds of the cut"""
     wav = work / "gate_voice.wav"
     join_voice(clip, ranges, work, wav)
     total = sum(b - a for a, b in ranges)
-    return [(round(a, 2), round(b, 2)) for a, b in quiet_spans(wav, total, db, gap + PACE_MARGIN)]
+    quiet = quiet_spans(wav, total, db, gap + PACE_MARGIN)
+    if voiced:                                       # a quiet voice is not a silence (minus_voiced)
+        import diarize
+        quiet = minus_voiced(quiet, diarize.on_edit_clock(voiced, ranges), gap + PACE_MARGIN)
+    return [(round(a, 2), round(b, 2)) for a, b in quiet]
 
 
 def unmap(a, b, ranges):
@@ -465,10 +570,11 @@ def pick_hook(words, ranges, lo=5.0, hi=10.0):
     return src, f"hook: {int(h0 // 60)}:{int(h0 % 60):02d}-{int(h1 // 60)}:{int(h1 % 60):02d} of the edit plays first ({h1 - h0:.1f} s)"
 
 
-def captions_ass(words, ranges, style, W, H, path):
-    """the words moved onto the edit's clock, then one of the five named styles (caption_styles.py)"""
+def captions_ass(words, ranges, style, W, H, path, who=None):
+    """the words moved onto the edit's clock, then one of the five named styles (caption_styles.py); who: the speaker turns (diarize.py)"""
     import caption_styles
-    caption_styles.write_ass(on_edit_clock(words, ranges), W, H, style, path)
+    import diarize
+    caption_styles.write_ass(on_edit_clock(words, ranges), W, H, style, path, who=diarize.on_edit_clock(who, ranges) if who else None)
 
 
 def write_words(words, ranges, path):
@@ -518,7 +624,7 @@ def pick_shorts(words, ranges, want=(1, 1), lo=25.0, hi=60.0):
     return [(a, b) for _, a, b in picked]
 
 
-def render_short(clip, words, ranges, window, screen, style, dst, enc, work):
+def render_short(clip, words, ranges, window, screen, style, dst, enc, work, who=None):
     """the Shorts station: the window cut again from the SOURCE (not the finished edit, so the captions are made for the tall frame),
     1080x1920: a camera clip cropped to its centre, a screen recording fitted whole over a blurred copy of itself; karaoke captions
     in the lower part (punch or full-schizo when that was the pick; none when captions are off); the voice at -14 LUFS, no music or sounds (the platforms add their own)"""
@@ -542,8 +648,10 @@ def render_short(clip, words, ranges, window, screen, style, dst, enc, work):
     last = "[vt]"
     if style != "off":
         import caption_styles
+        import diarize
         ass = work / "short.ass"
-        caption_styles.write_ass(on_edit_clock(words, src), 1080, 1920, style if style in ("punch", "full-schizo") else "karaoke", ass)   # karaoke sits low, off the face
+        caption_styles.write_ass(on_edit_clock(words, src), 1080, 1920, style if style in ("punch", "full-schizo") else "karaoke", ass,   # karaoke sits low, off the face
+                                 who=diarize.on_edit_clock(who, src) if who else None)
         fc.append(f"[vt]subtitles='{ass.as_posix().replace(':', chr(92) + ':')}'[vsub]")
         last = "[vsub]"
     fc.append("[ac]loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000[aout]")
@@ -609,7 +717,7 @@ def make_thumbs(job_file):
     import shutil
     import thumbs
     kv = {}
-    for line in Path(job_file).read_text(encoding="utf-8").splitlines()[1:]:
+    for line in settings_lines(Path(job_file).read_text(encoding="utf-8").splitlines()[1:]):
         if ":" in line:
             k, v = line.split(":", 1)
             kv[k.strip().lower()] = v.strip()
@@ -627,29 +735,192 @@ def make_thumbs(job_file):
     if inbox.is_file():                                  # the agent's upload text goes beside the video, by this script only
         shutil.copyfile(inbox, up)
         filed = str(up)
-    title = ""
+    titles, thumb_words = [], []                        # five combos (Anorak 6 Dec): line i of TITLE goes with line i of THUMBNAIL
     if up.is_file():
         for line in up.read_text(encoding="utf-8").splitlines():
-            if line.strip().upper() in ("TITLE", "DESCRIPTION", "CHAPTERS", "THUMBNAIL"):
-                sect = line.strip().upper()
+            if line.strip().upper() in ("TITLE", "TITLES", "DESCRIPTION", "CHAPTERS", "THUMBNAIL", "THUMBNAILS"):
+                sect = line.strip().upper().rstrip("S")
                 continue
-            if line.strip() and sect == "THUMBNAIL" and not words:
-                words = line.strip()
-            if line.strip() and sect == "TITLE" and not title:
-                title = line.strip()
-    words = words or " ".join(title.split()[:3]) or "WATCH THIS"
+            text = re.sub(r"^\s*\d[.)]\s+", "", line).strip()  # "1. ..." numbering is allowed ("3.5 Sonnet" stays)
+            if text and sect == "THUMBNAIL" and len(thumb_words) < 5:
+                thumb_words.append(text)
+            if text and sect == "TITLE" and len(titles) < 5:
+                titles.append(text)
+    title = titles[0] if titles else ""
+    words = (thumb_words[0] if thumb_words else "") or " ".join(title.split()[:3]) or "WATCH THIS"
     if not (work / "thumb_frame.png").is_file():           # Thumbnail off for this job: only the upload text was filed
         return {"job": job, "upload_text": filed, "thumbnail": None}
     state, _, detail = kv.get("thumbnail", "auto").lower().replace(" ", "").partition(":")
     face = json.loads((work / "thumb_face.json").read_text(encoding="utf-8"))
     pick = detail if detail in thumbs.STYLES else ("screenshot" if (work / "screen").exists() else "default")
-    made = []
-    for st in thumbs.STYLES:
+    made, combos = [], []
+    for i, st in enumerate(thumbs.STYLES):
+        # combo i: its own words on style i, beside title i; fewer lines than five: the last ones repeat
+        w_i = thumb_words[i] if i < len(thumb_words) else words
+        t_i = titles[i] if i < len(titles) else title
         dst = out_dir / f"{job}-thumb-{st}.jpg"
-        thumbs.compose(work / "thumb_frame.png", face, words, st, dst, FF, MEDIA / "fonts", work / "thumbs")
+        thumbs.compose(work / "thumb_frame.png", face, w_i, st, dst, FF, MEDIA / "fonts", work / "thumbs")
         made.append(str(dst))
+        combos.append({"title": t_i, "words": w_i, "thumb": str(dst), "style": st})
     shutil.copyfile(out_dir / f"{job}-thumb-{pick}.jpg", out_dir / f"{job}-thumb.jpg")
-    return {"job": job, "upload_text": filed, "thumbnail": str(out_dir / f"{job}-thumb.jpg"), "style": pick, "words": words, "all": made}
+    sheet = None
+    if len(titles) > 1:                                  # the combos side by side, one picture for the thread
+        sheet = str(thumbs.sheet([(c["thumb"], c["title"]) for c in combos], out_dir / f"{job}-combos.jpg", FF, MEDIA / "fonts",
+                                 work / "thumbs"))
+    return {"job": job, "upload_text": filed, "thumbnail": str(out_dir / f"{job}-thumb.jpg"), "style": pick, "words": words, "all": made,
+            "combos": combos, "sheet": sheet}
+
+
+def _env_key(name):
+    """one of the person's keys (the keychain writes them into the Oasis's environment and .env): from the environment the Oasis gives
+    the job, else that one line of the Oasis's own .env (an agent running a verb from its shell). Never printed, never written."""
+    key = (os.environ.get(name) or "").strip()
+    if key:
+        return key
+    try:
+        for line in (MEDIA.parents[1] / ".env").read_text(encoding="utf-8").splitlines():
+            m = re.match(r"\s*(?:export\s+)?" + re.escape(name) + r"\s*=\s*(.*)$", line)
+            if m:
+                return m.group(1).strip().strip("'\"")
+    except (OSError, IndexError):
+        pass
+    return ""
+
+
+def _voice_key():
+    return _env_key("ELEVENLABS_API_KEY")
+
+
+def picture_keys():
+    """the Illustration station's keys, OpenRouter first: {} when the person has neither (the station then skips itself)"""
+    keys = {k: v for k, v in (("openrouter", _env_key("OPENROUTER_API_KEY")), ("fal", _env_key("FAL_KEY"))) if v}
+    return keys
+
+
+def face_at(film, t, W, H):
+    """the largest face in the film's frame at t s, (x, y, w, h) on WxH, or None (no OpenCV, no face)"""
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return None
+    raw = ff_run([FF, "-v", "error", "-ss", f"{t:.2f}", "-i", str(film), "-frames:v", "1", "-vf", f"scale={W}:{H}", "-f", "rawvideo",
+                  "-pix_fmt", "gray", "-"], capture_output=True, timeout=30).stdout
+    if len(raw) != W * H:
+        return None
+    g = np.frombuffer(raw, np.uint8).reshape(H, W)
+    found = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml").detectMultiScale(
+        g, 1.1, 6, minSize=(int(H * 0.06), int(H * 0.06)))
+    return tuple(int(v) for v in max(found, key=lambda f: f[2] * f[3])) if len(found) else None
+
+
+def make_pictures(pictures_file):
+    """THE ILLUSTRATION STATION (pictures.py): work/inbox/<job>.pictures.json -> the film with its pictures at results/<job>.mp4, the
+    film without them kept as results/<job>-nopictures.mp4. No OpenRouter or fal key: skipped, nothing bought. Everything that can
+    refuse is checked BEFORE the first picture is bought (Merge Goat's lesson on the voice press)."""
+    import pictures
+    path = Path(pictures_file).resolve()
+    m = re.fullmatch(r"(studio-[0-9-]{6,40})\.pictures\.json", path.name)
+    if path.parent != (HERE / "work" / "inbox").resolve() or not m or not path.is_file():
+        raise ValueError("the pictures file must be work/inbox/<job>.pictures.json")
+    job = m.group(1)
+    out_dir = (STUDIO / "results").resolve()
+    film = out_dir / f"{job}.mp4"
+    keep = out_dir / f"{job}-nopictures.mp4"
+    if not film.is_file():
+        raise ValueError("run the job first (no video for it yet)")
+    if keep.exists():
+        raise ValueError(f"{keep.name} already exists: this film has its pictures; nothing changed")
+    W, H, total = probe(film)[:3]
+    items = pictures.read_pictures(path, job, total)
+    keys = picture_keys()
+    if not keys:
+        return {"job": job, "illustration": "skipped: no OpenRouter or fal key (add one in the keychain: Character menu, Keys)", "pictures": 0}
+    work = HERE / "work" / job / "pictures"
+    work.mkdir(parents=True, exist_ok=True)
+    cards, route = [], None
+    for i, p in enumerate(items):
+        progress("drawing the pictures", i / len(items), None, force=True)
+        pic = work / f"picture_{i:02d}.img"
+        route = pictures.make_picture(p["prompt"], keys, pic)
+        cards.append((pic, p["at"], p["hold"], pictures.card_place(face_at(film, p["at"] + p["hold"] / 2, W, H), W, H)))
+    progress("placing the pictures", 0.0, None, force=True)
+    enc = (["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "21", "-b:v", "0"] if nvenc_ok() else CPU_ENC)
+    tmp = out_dir / f"{job}.picturing.mp4"
+    try:
+        ff_run(pictures.overlay_args(FF, film, cards, W, H, enc, tmp), check=True, timeout=7200)
+        if keep.exists():                                # appeared while this ran
+            raise ValueError(f"{keep.name} already exists: this film has its pictures; nothing changed")
+        film.replace(keep)
+        tmp.replace(film)
+    finally:
+        tmp.unlink(missing_ok=True)                      # never a half-made film left in results
+    return {"job": job, "out": str(film), "nopictures": str(keep), "pictures": len(cards),
+            "illustration": f"{len(cards)} pictures drawn with {route}, shown beside the speaker",
+            "at": [{"at": round(c[1], 1), "hold": round(c[2], 1), "prompt": p["prompt"][:120]} for c, p in zip(cards, items)]}
+
+
+def make_voice(voice_file):
+    """THE AI VOICE STATION (voice.py): work/inbox/<job>.voice.json -> the voiced film at results/<job>.mp4.
+    With a take there: its 'before' pieces play before it and its 'after' pieces after it, each over a still of the film; the take
+    itself is never touched (the unvoiced film is kept as results/<job>-novoice.mp4). Without a take: the 'scene' pieces in order
+    are the whole film (narration from scratch)."""
+    import voice
+    path = Path(voice_file).resolve()
+    m = re.fullmatch(r"(studio-[0-9-]{6,40})\.voice\.json", path.name)
+    if path.parent != (HERE / "work" / "inbox").resolve() or not m or not path.is_file():
+        raise ValueError("the voice file must be work/inbox/<job>.voice.json")
+    job = m.group(1)
+    vid, pieces = voice.read_pieces(path, job, [STUDIO / "results", STUDIO / "clips", MEDIA])
+    key = _voice_key()
+    if not key:
+        raise ValueError("AI voice needs your own ElevenLabs key: add it in the keychain (Character menu, Keys)")
+    out_dir = (STUDIO / "results").resolve()
+    take = out_dir / f"{job}.mp4"
+    work = HERE / "work" / job / "voice"
+    work.mkdir(parents=True, exist_ok=True)
+    has_take = take.is_file()
+    if has_take and any(p["place"] == "scene" for p in pieces):
+        raise ValueError("a scene over a picture inside a take is not built yet (or this job's film is already narrated): on a take, use 'before' and 'after'")
+    if not has_take and any(not p["picture"] for p in pieces):
+        raise ValueError("no take for this job: every piece is a scene with its picture (narration from scratch)")
+    keep = out_dir / f"{job}-novoice.mp4"
+    # Refused BEFORE the first voice is bought (Merge Goat, LOW on 3b2b42a0): a second press must not spend the person's credits.
+    if has_take and keep.exists():
+        raise ValueError(f"{keep.name} already exists: this take was voiced before; nothing changed")
+    W, H = (probe(take)[:2] if has_take else (1920, 1080))
+    enc = (["-c:v", "h264_nvenc", "-preset", "p6", "-tune", "hq", "-rc", "vbr", "-cq", "21", "-b:v", "0"] if nvenc_ok() else CPU_ENC)
+    stills = {}
+    if has_take:
+        ff_run([FF, "-v", "error", "-y", "-i", str(take), "-frames:v", "1", str(work / "first.png")], check=True, timeout=60)
+        ff_run([FF, "-v", "error", "-y", "-sseof", "-0.3", "-i", str(take), "-frames:v", "1", str(work / "last.png")], check=True, timeout=60)
+        stills = {"before": work / "first.png", "after": work / "last.png"}
+    made = {"before": [], "after": [], "scene": []}
+    for i, p in enumerate(pieces):
+        progress("voicing", i / len(pieces), None, force=True)
+        mp3 = voice.tts(p["text"], vid, key, work / f"line_{i:02d}.mp3")       # the voice tags are voiced
+        dur = audio_seconds(mp3) + 0.45
+        ass = voice.caption_ass(voice.spoken(p["text"]), W, H, dur, work / f"line_{i:02d}.ass")   # and never shown
+        clip = work / f"part_{i:02d}.mp4"
+        ff_run(voice.scene_args(FF, p["picture"] or stills[p["place"]], mp3, dur, W, H, ass, enc, clip, dim=not p["picture"]), check=True, timeout=600)
+        made[p["place"]].append(clip)
+    progress("joining", 0.0, None, force=True)
+    parts = made["before"] + ([take] if has_take else []) + made["after"] + made["scene"]
+    tmp = out_dir / f"{job}.voicing.mp4"
+    try:
+        ff_run(voice.join_args(FF, parts, enc, tmp), check=True, timeout=7200)
+        if has_take:
+            if keep.exists():                            # appeared while this ran
+                raise ValueError(f"{keep.name} already exists: this take was voiced before; nothing changed")
+            take.replace(keep)
+        elif take.exists():
+            raise ValueError(f"{take.name} already exists: never overwritten")
+        tmp.replace(take)
+    finally:
+        tmp.unlink(missing_ok=True)                      # never a half-made film left in results
+    return {"job": job, "out": str(take), "seconds": round(probe(take)[2], 1), "voiced": len(pieces),
+            "voice": "your own" if vid != voice.STOCK_VOICE else "a stock voice (George)",
+            **({"novoice": str(out_dir / f"{job}-novoice.mp4")} if has_take else {})}
 
 
 def beats_of(path, sr=22050):
@@ -1307,7 +1578,7 @@ def clip_kind(clip, samples=24):
 
 
 def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, corner=False, upload=False, hook=False, shorts=False, thumbnail=False,
-        gap=None, fillers_on=None, quiet_db=-38.0, prompt=False):
+        gap=None, fillers_on=None, quiet_db=-38.0, prompt=False, diar=False):
     t0 = time.time()
     clip, out = Path(clip), Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1327,6 +1598,25 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
         note_spans = [(n["start"], n["end"]) for n in spoken if n["cut"]]
         words = [w for w in words if not any(a <= w[1] < b for a, b in note_spans)]
         (work / "spoken_notes.json").write_text(json.dumps(spoken, indent=1, ensure_ascii=False), encoding="utf-8")
+    who, voiced, spk, diar_note = None, None, None, None
+    setup = []
+    if diar:                                        # DIARIZATION (6 Dec): who speaks when, here, no key (diarize.py)
+        import diarize
+        models = diarize.models_dir(CFG)
+        if not models:
+            diar_note = "diarization: the speaker models are not installed here (run the Studio's setup again, online); made without it"
+        else:
+            progress("telling the voices apart", 0.0, None, force=True)
+            d0 = time.time()
+            who = voiced = diarize.turns(load_audio(clip, dur), models)
+            n = len({k for _, _, k in who})
+            spk = [diarize.speaker_at(who, s0, e0) for _, s0, e0 in words]
+            (work / "speakers.json").write_text(json.dumps({"speakers": n, "turns": who, "words": [[w0, s0, e0, k]
+                                                           for (w0, s0, e0), k in zip(words, spk)]}, ensure_ascii=False), encoding="utf-8")
+            diar_note = (f"diarization: {n} voice{'s' if n != 1 else ''} in {time.time() - d0:.0f} s"
+                         + ("; captions coloured per speaker" if n > 1 and captions != "off" else ""))
+            if n < 2:
+                who = None                           # one voice: nothing to tell apart
     heard = time.time() - t0
     progress("cutting", 0.0, None, force=True)
     # NO REAL SPEECH, NO CUT (Anorak 8 Dec, Hustler's 12-s clip cut to 1.6 s from a misheard 'Ooooo'): with fewer than FEW_WORDS real
@@ -1342,9 +1632,10 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
         gate, extra = None, list(note_spans)          # the spoken notes are cut like the fillers the gate finds
         for attempt in range(4):
             for db in (quiet_db, quiet_db + 6, quiet_db + 10):  # a cut that fails the pacing gate is re-cut, stricter, never shown as it is
-                ranges, dropped = keep_ranges_paced(words, dur, gap, bool(mode), quiet_spans(clip, dur, db, gap + 0.05), extra)
+                quiet = minus_voiced(quiet_spans(clip, dur, db, gap + 0.05), voiced, gap + 0.05)   # a quiet voice is not a silence
+                ranges, dropped = keep_ranges_paced(words, dur, gap, bool(mode), quiet, extra, spk)
                 ranges = on_grid(ranges)              # the gate hears the cuts the render will make (whole frames)
-                left = voice_silences(clip, ranges, work, gap)
+                left = voice_silences(clip, ranges, work, gap, voiced=voiced)
                 gate = {"pacing_s": gap, "fillers_cut": len(dropped) + len(extra), "silences_over": left, "quiet_db": db, "fillers_mode": mode}
                 if not left:
                     break
@@ -1461,7 +1752,7 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
     vlast = "[vc]"
     if captions != "off":
         ass = work / "captions.ass"
-        captions_ass(words, ranges, captions, W, H, ass)
+        captions_ass(words, ranges, captions, W, H, ass, who)
         fc.append(f"{vlast}subtitles='{ass.as_posix().replace(':', chr(92) + ':')}'[vs]")
         vlast = "[vs]"
     if corner:
@@ -1483,6 +1774,8 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
         rows += [(s, e, 2, "PUNCH-IN ZOOM") for s, e in zoomed]
         if hook_len:
             rows.append((0, hook_len, 4, "HOOK · THE BEST SECONDS FIRST"))
+        setup = setup_labels(job, clip, body, hook_len, total)         # a teaching film: each station named as it is set up
+        rows += setup
         if sfx:
             rows.append((0, 0.9, 3, "SOUND · WHOOSH"))
             rows += [(t1, t1 + 0.6, 3, "SOUND · TICK") for t1 in tick_times(ranges, sfx)]    # only where a tick really plays (5 Dec)
@@ -1582,7 +1875,7 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
             sdst = out / (f"{job}-short.mp4" if n == 0 else f"{job}-short-{n + 1}.mp4")
             if sdst.exists():
                 continue
-            got = render_short(clip, words, body, window, pacing == "screen", captions, sdst, enc, work)
+            got = render_short(clip, words, body, window, pacing == "screen", captions, sdst, enc, work, who)
             if got and n == 0:
                 short = got
             elif got:
@@ -1591,7 +1884,8 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
             **({"pace_gate": {k: v for k, v in gate.items() if not k.startswith("_")}} if gap is not None and gate else {}),
             **({"spoken_notes": [{"kind": n["kind"], "at": spoken_notes.at(n["start"]), "cut": n["cut"], "text": n["text"][:300]}
                                  for n in spoken]} if spoken else {}),
-            "heard_s": round(heard, 1), "total_s": round(time.time() - t0, 1), "peak_ffmpeg_gb": round(PEAK_MEM[0] / 1e9, 2), "peak_mem_gb": round(PEAK_TREE[0] / 1e9, 2), "mem_limit_gb": round(MEM_LIMIT / 1e9, 1), "cleaned_gb": round(CLEANED[0] / 1e9, 2), "gates": gates,
+            **({"diarization": diar_note} if diar_note else {}),
+            **({"setup_labels": [{"at": round(a, 1), "text": t} for a, _, _, t in setup]} if setup else {}), "heard_s": round(heard, 1), "total_s": round(time.time() - t0, 1), "peak_ffmpeg_gb": round(PEAK_MEM[0] / 1e9, 2), "peak_mem_gb": round(PEAK_TREE[0] / 1e9, 2), "mem_limit_gb": round(MEM_LIMIT / 1e9, 1), "cleaned_gb": round(CLEANED[0] / 1e9, 2), "gates": gates,
             "music": "on" if bed_used else ("off" if music == "off" else "off: no music bed in this install"),
             **({"kept_whole": kept_whole} if kept_whole else {}),
             **({"upload_words": str(words_txt)} if words_txt else {}), **({"hook": hook_note + (f"; its music fitted: {hook_cut}" if hook_cut else "")} if hook_note else {}),
@@ -1603,6 +1897,67 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
 STUDIO = Path(os.environ.get("STUDIO_DIR") or HERE.parent).resolve()     # the pack lives in <studio>/tyler (Summoner's contract)
 CLIP_NAME = re.compile(r"^[\w-]{1,120}\.(mp4|mov|m4v|webm|mkv)$", re.I)
 JOB_NAME = re.compile(r"^studio-[0-9-]{6,40}$")
+NOTES_MARKER = "HIS NOTES"           # the job message's last block (studio.ts notesBlock): his words, never a setting; reading stops here
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".webm", ".mkv"}
+RECORDING_LINE = re.compile(r"^\s*(recording|clip|video|file|path|take)\s*[:=]\s*(.*)$", re.I)
+NOTES_LINE = re.compile(r"^\s*notes?\s*[:=]", re.I)
+
+
+def settings_lines(lines):
+    """a job message's lines up to its notes block (the owner's notes may say "clip: ..." and must never set the clip)"""
+    out = []
+    for l in lines:
+        if l.strip().startswith(NOTES_MARKER):
+            break
+        out.append(l)
+    return out
+
+
+def rules_recording():
+    """the recording the owner pointed the shrine at: <studio>/RULES.md's recording line (studio-rules.ts; the owner, 8 Dec: never
+    copied), resolved, or None. Only the owner's routes write that file; this agent's tools cannot."""
+    try:
+        text = (STUDIO / "RULES.md").read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if NOTES_LINE.match(line):
+            return None
+        if line.strip().startswith("#"):
+            continue
+        m = RECORDING_LINE.match(line)
+        if m:
+            p = m.group(2).strip().strip("\"'`").strip()
+            if not local_video_path(p):
+                return None
+            rec = Path(p).resolve()
+            return rec if local_video_path(str(rec)) else None      # a link that leads to a share is refused too
+    return None
+
+
+def local_video_path(p):
+    """studio-rules.ts localVideoPath, at the door (Merge Goat on 6053f17b): a video on THIS PC only. On Windows a drive letter then a
+    slash, no ':' after the drive (an NTFS stream C:\\v\\a.txt:s.mp4), so never \\\\server\\share (Windows would hand that server the
+    user's NTLM credentials on the open) nor \\\\?\\C:\\...; elsewhere a path from /. No control characters; a video's suffix."""
+    if not isinstance(p, str) or not p or len(p) > 1024 or re.search(r"[\x00-\x1f]", p):
+        return False
+    if os.name == "nt":
+        if not re.match(r"^[A-Za-z]:[\\/]", p) or ":" in p[2:]:
+            return False
+    elif not p.startswith("/") or p.startswith("//"):
+        return False
+    return os.path.splitext(p)[1].lower() in VIDEO_EXTS
+
+
+def clip_allowed(clip):
+    """the clip a job may cut: a plain-named video in <studio>/clips (the old shrine), or exactly the recording RULES.md names"""
+    if clip.parent == (STUDIO / "clips").resolve() and CLIP_NAME.match(clip.name) and clip.is_file():
+        return True
+    rec = rules_recording()
+    same = rec is not None and os.path.normcase(str(rec)) == os.path.normcase(str(clip))
+    return same and local_video_path(str(clip)) and clip.is_file()
+
+
 DIALS = {"captions": ("off", "clean", "bold", "plain", "calm", "karaoke", "punch", "full-schizo"), "pacing": ("slow", "medium", "fast"), "music": ("off", "on")}
 def _library():
     try:
@@ -1698,9 +2053,10 @@ def v2(kv):
 
 
 def parse_job(text):
-    """the STUDIO JOB message as Tyler saved it, checked (Merge Goat, 1 Dec): a clip only from <studio>/clips with a plain name, a
+    """the STUDIO JOB message as Tyler saved it, checked (Merge Goat, 1 Dec): a clip only from <studio>/clips with a plain name (or,
+    since 8 Dec, exactly the recording <studio>/RULES.md names), read only above the HIS NOTES block, a
     studio-<digits> job name, the output only <studio>/results/<job>.mp4 and never over an existing file, dials only from their lists"""
-    lines = [l.strip() for l in text.strip().splitlines() if l.strip() and not l.strip().startswith("```")]
+    lines = [l.strip() for l in settings_lines(text.strip().splitlines()) if l.strip() and not l.strip().startswith("```")]
     if "STUDIO JOB" in lines:                        # a line or a code fence the agent saved above it (0.7.8 gate, 5th try) is not the job
         lines = lines[lines.index("STUDIO JOB"):]
     if not lines or lines[0] != "STUDIO JOB":
@@ -1713,9 +2069,11 @@ def parse_job(text):
     job = kv.get("job", "")
     if not JOB_NAME.match(job):
         raise ValueError(f"bad job name: {job[:60]!r}")
+    if not local_video_path(kv.get("clip", "")):                # before resolve(): on Windows it opens the path, a share included
+        raise ValueError("the clip must be a video on this PC (a drive path, never a \\\\server\\share or a stream)")
     clip = Path(kv.get("clip", "")).resolve()
-    if clip.parent != (STUDIO / "clips").resolve() or not CLIP_NAME.match(clip.name) or not clip.is_file():
-        raise ValueError(f"the clip must be a plain-named video file in {STUDIO / 'clips'}")
+    if not clip_allowed(clip):
+        raise ValueError(f"the clip must be the recording the Studio's rules file names ({STUDIO / 'RULES.md'}) or a plain-named video file in {STUDIO / 'clips'}")
     out_dir = (STUDIO / "results").resolve()
     want = kv.get("output", "")
     if want and Path(want).resolve() != out_dir / f"{job}.mp4":
@@ -1726,7 +2084,10 @@ def parse_job(text):
         captions, pacing, music, sfx, vfx, bed, corner, notes, auto, upload, hook, shorts, send, thumbnail = v2(kv)
         gap, fillers_on = paced(kv)
         prompt_on = kv.get("prompt", "on").lower().replace(" ", "") != "off"        # Prompt inside the video: on unless off (5 Dec)
-        return clip, job, out_dir, {"prompt": prompt_on, "gap": gap, "fillers_on": fillers_on, "captions": captions, "pacing": pacing, "music": music, "sfx": sfx, "vfx": vfx, "bed": bed,
+        diar = kv.get("diarization", "auto").lower().replace(" ", "")                # Diarization: auto = on (6 Dec); off skips it
+        if diar not in ("auto", "on", "off"):
+            raise ValueError(f"diarization: {diar!r} (auto, off, on)")
+        return clip, job, out_dir, {"diar": diar != "off", "prompt": prompt_on,"gap": gap, "fillers_on": fillers_on, "captions": captions, "pacing": pacing, "music": music, "sfx": sfx, "vfx": vfx, "bed": bed,
                                     "corner": corner, "notes": notes, "auto": auto, "upload": upload, "hook": hook, "shorts": shorts, "send": send, "thumbnail": thumbnail}
     dials = {}
     for k, ok in DIALS.items():
@@ -1741,8 +2102,24 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="run one STUDIO JOB saved as a text file (never pass its values on a command line)")
     ap.add_argument("--job-file")
     ap.add_argument("--thumbs", metavar="JOB_FILE", help="after the job and the upload text: the five thumbnails")
+    ap.add_argument("--voice", metavar="VOICE_FILE", help="AI voice: work/inbox/<job>.voice.json (voice.py): the voiced film")
+    ap.add_argument("--pictures", metavar="PICTURES_FILE", help="Illustration: work/inbox/<job>.pictures.json (pictures.py): the film with its pictures")
     a = ap.parse_args()
     job = "?"
+    if a.voice:
+        try:
+            print(json.dumps(make_voice(a.voice)), flush=True)
+            os._exit(0)
+        except (ValueError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            print(json.dumps({"error": f"voice: {e}"}), flush=True)
+            os._exit(2)
+    if a.pictures:
+        try:
+            print(json.dumps(make_pictures(a.pictures)), flush=True)
+            os._exit(0)
+        except (ValueError, OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            print(json.dumps({"error": f"illustration: {e}"}), flush=True)
+            os._exit(2)
     if a.thumbs:
         try:
             print(json.dumps(make_thumbs(a.thumbs)), flush=True)
@@ -1751,7 +2128,7 @@ if __name__ == "__main__":
             print(json.dumps({"error": f"thumbnails: {e}"}), flush=True)
             os._exit(2)
     if not a.job_file:
-        ap.error("--job-file (or --thumbs)")
+        ap.error("--job-file (or --thumbs, --voice, --pictures)")
     try:
         clip, job, out_dir, d = parse_job(Path(a.job_file).read_text(encoding="utf-8"))
         start_mem_guard(job)                         # the whole job's memory, its own python included (Anorak 7 Dec)
@@ -1773,7 +2150,7 @@ if __name__ == "__main__":
                 chose.append(f"auto: camera defaults ({why})")
         res = run(clip, d["captions"], d["pacing"], d["music"], job, out_dir, sfx=d.get("sfx", True), vfx=d.get("vfx", True),
                   bed=d.get("bed"), corner=d.get("corner", False), upload=d.get("upload", False), hook=d.get("hook", False), shorts=d.get("shorts", False), thumbnail=d.get("thumbnail", False),
-                  gap=d.get("gap"), fillers_on=d.get("fillers_on"), prompt=d.get("prompt", False))
+                  gap=d.get("gap"), fillers_on=d.get("fillers_on"), prompt=d.get("prompt", False), diar=d.get("diar", False))
         if d.get("notes"):
             res["notes"] = d["notes"]
         if chose:

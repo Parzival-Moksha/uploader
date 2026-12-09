@@ -4,10 +4,22 @@
 // ─═̷─═̷─🔥─═̷─═̷─ Standalone mode — no longer nested in Parzival monorepo ─═̷─═̷─🔥─═̷─═̷─
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { createHash } from 'node:crypto'
+
+const villageWebpackCache = process.env.OASIS_VILLAGE_WEBPACK_CACHE
+const disableHmr = process.env.DISABLE_HMR === '1'
+const checkVillageTypesAfterCompile = villageWebpackCache && process.env.OASIS_VILLAGE_CHECK_TYPES_AFTER_COMPILE === '1'
+const publicBuildInputs = Object.entries(process.env)
+  .filter(([key]) => key.startsWith('NEXT_PUBLIC_') || key === 'OASIS_MODE')
+  .sort()
+const publicBuildVersion = createHash('sha256').update(JSON.stringify(publicBuildInputs)).digest('hex')
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Blue-green builds: NEXT_DIST_DIR=.next-staging for dev:agent mode
   ...(process.env.NEXT_DIST_DIR && { distDir: process.env.NEXT_DIST_DIR }),
+  // The pinned village builder checks the generated types before it can move this slot into place.
+  ...(checkVillageTypesAfterCompile && { typescript: { ignoreBuildErrors: true } }),
 
   // ─═̷─═̷─🌐─═̷─═̷─ Run instrumentation.ts on Node startup. ─═̷─═̷─🌐─═̷─═̷─
   // Required on Next 14.x (becomes default in Next 15). Without this flag
@@ -15,6 +27,8 @@ const nextConfig = {
   // that fixes ENOTFOUND on half-IPv6 Windows networks would not run.
   experimental: {
     instrumentationHook: true,
+    // A quiet build of his copy (scripts/oasis-village-build.mjs --quiet): 4 build workers on its 4 cores.
+    ...(Number(process.env.OASIS_NEXT_CPUS) > 0 ? { cpus: Number(process.env.OASIS_NEXT_CPUS) } : {}),
   },
 
   // Transpile Three.js packages
@@ -33,11 +47,17 @@ const nextConfig = {
     NEXT_PUBLIC_OASIS_MODE: process.env.OASIS_MODE || '',
   },
 
-  // Disable HMR in dev mode (use DISABLE_HMR=1 pnpm dev)
-  ...(process.env.DISABLE_HMR === '1' && {
+  // Pinned village builds can keep their webpack cache outside the slot they replace.
+  ...((villageWebpackCache || disableHmr) && {
     webpack: (config, { dev }) => {
-      if (dev) {
+      if (dev && disableHmr) {
         config.watchOptions = { ignored: /.*/ }
+      }
+      if (!dev && villageWebpackCache && config.cache?.type === 'filesystem') {
+        config.cache.cacheDirectory = villageWebpackCache
+        config.cache.version += `|village:${process.env.OASIS_VILLAGE_WEBPACK_CACHE_VERSION || ''}:${publicBuildVersion}`
+        // Expire old pinned-commit entries on subsequent stores in this shared directory.
+        config.cache.maxAge = 24 * 60 * 60 * 1000
       }
       return config
     },

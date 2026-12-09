@@ -1,0 +1,272 @@
+// ░▒▓ SOLID THINGS: bumping, sliding, standing on them ▓▒░
+// The owner, 27 Nov: "I can walk through the ASI pill podium... and walk through everything... could we do physics?...
+// take the component of the vector that's pointing left or right and have the character drift"; and 6 Dec, with his
+// first guest: "these dunes off on the horizon... I kinda wanna climb them... Give all of the objects rigid bodies."
+// The plan he agreed (7c docs/missions/physics.md, Perf's note of 27 Nov): no physics engine. The player is an upright
+// cylinder; every solid thing has a shape on the ground plan with a top. Each step is tried against the shapes near it:
+//   - a top within STEP of the feet is a floor: the feet step up onto it (a step, a crate after a jump, a dune's slope);
+//   - a top higher than that whose bottom is below the head is a wall: the part of the step into it is dropped and the
+//     part along it kept (collide and slide), so a palm trunk is slid round and a straight run into a wall stops;
+//   - anything whose bottom is above the head is walked under (a crown, an arch's top, a roof's eaves).
+// Moving bodies use blockingOnly cylinders: their sides block but their heads are never floors.
+// A mover that starts inside a wall can walk out or along it, never deeper (a spawn or an agent's desk placed in one).
+// Shapes come from the world's data (crafted primitives: box, sphere, cylinder, cone, capsule; tilted ones as their
+// upright box), never from triangles. A dune is a flattened sphere: its top rises steeply at the rim (a jump gets you
+// onto it) and gently after that, so you walk up it.
+
+import * as THREE from 'three'
+
+/** The highest a top can be above the feet and still be stepped onto, metres. */
+export const STEP = 0.35
+/** A bottom this far above the feet or more is walked under. */
+export const HEAD = 1.7
+/** The player's radius, metres. */
+export const RADIUS = 0.25
+/** The longest piece a step is tried in: a fast run can't pass through a thin wall. */
+export const SUBSTEP = 0.1
+/** Grid cell, metres (Perf's note: each mover checks its own and the neighbouring cells, usually 0-20 shapes). */
+export const CELL = 4
+
+export type SolidShape = 'box' | 'ellipsoid' | 'cylinder' | 'cone'
+
+/** An upright shape: centre, half sizes along its own axes, its turn about the vertical (cos, sin). */
+export interface Solid {
+  shape: SolidShape
+  cx: number; cy: number; cz: number
+  hx: number; hy: number; hz: number
+  cos: number; sin: number
+  /** Moving bodies block at their sides but never support feet or allow a step onto their head. */
+  blockingOnly?: boolean
+}
+
+/** Static grid and the small per-frame body list share the same collision query. */
+export interface SolidQuery { at(x: number, z: number): readonly Solid[] }
+
+const bottomOf = (s: Solid) => s.cy - s.hy
+
+function local(s: Solid, x: number, z: number): [number, number] {
+  const dx = x - s.cx, dz = z - s.cz
+  return [dx * s.cos - dz * s.sin, dx * s.sin + dz * s.cos]
+}
+
+/** The shape's top over (x, z), or null when (x, z) is not over it. `r` widens boxes and cylinders by a mover's radius. */
+export function topAt(s: Solid, x: number, z: number, r = 0): number | null {
+  let [lx, lz] = local(s, x, z)
+  // A round shape (a rock, a dune, a cone) approached from outside: the body's edge meets it a radius sooner, so it
+  // stops at its face instead of sinking in (Merge Goat). Over it, the top under the centre counts, so slopes climb as before.
+  if (r > 0 && (s.shape === 'ellipsoid' || s.shape === 'cone') && (lx / s.hx) ** 2 + (lz / s.hz) ** 2 >= 1) {
+    const l = Math.hypot(lx, lz)
+    const k = Math.max(0, l - r) / l
+    lx *= k; lz *= k
+  }
+  switch (s.shape) {
+    case 'box':
+      return Math.abs(lx) <= s.hx + r && Math.abs(lz) <= s.hz + r ? s.cy + s.hy : null
+    case 'cylinder': {
+      const q = (lx / (s.hx + r)) ** 2 + (lz / (s.hz + r)) ** 2
+      return q <= 1 ? s.cy + s.hy : null
+    }
+    case 'cone': {
+      const q = (lx / s.hx) ** 2 + (lz / s.hz) ** 2
+      return q <= 1 ? s.cy - s.hy + 2 * s.hy * (1 - Math.sqrt(q)) : null
+    }
+    case 'ellipsoid': {
+      const q = (lx / s.hx) ** 2 + (lz / s.hz) ** 2
+      return q < 1 ? s.cy + s.hy * Math.sqrt(1 - q) : null
+    }
+  }
+}
+
+/** Which way out of the shape is from (x, z), flat (unit). */
+function normalAt(s: Solid, x: number, z: number): [number, number] {
+  const [lx, lz] = local(s, x, z)
+  let nx: number, nz: number
+  if (s.shape === 'box') {
+    if (Math.abs(lx) / s.hx >= Math.abs(lz) / s.hz) { nx = Math.sign(lx) || 1; nz = 0 } else { nx = 0; nz = Math.sign(lz) || 1 }
+  } else {
+    nx = lx / (s.hx * s.hx); nz = lz / (s.hz * s.hz)
+    const l = Math.hypot(nx, nz)
+    if (l < 1e-9) { nx = 1; nz = 0 } else { nx /= l; nz /= l }
+  }
+  // local -> world: the inverse turn
+  return [nx * s.cos + nz * s.sin, -nx * s.sin + nz * s.cos]
+}
+
+/** The unit shape each crafted primitive is drawn with (CraftedSceneRenderer's PrimitiveGeometry): half sizes. */
+const UNIT: Record<string, { shape: SolidShape; h: [number, number, number] }> = {
+  box: { shape: 'box', h: [0.5, 0.5, 0.5] },
+  sphere: { shape: 'ellipsoid', h: [0.5, 0.5, 0.5] },
+  cylinder: { shape: 'cylinder', h: [0.5, 0.5, 0.5] },
+  cone: { shape: 'cone', h: [0.5, 0.5, 0.5] },
+  capsule: { shape: 'cylinder', h: [0.3, 0.55, 0.3] },
+  torus: { shape: 'box', h: [0.55, 0.55, 0.15] },
+  plane: { shape: 'box', h: [0.5, 0.5, 0.005] },
+}
+
+const _e = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
+const _c = new THREE.Vector3()
+
+/** The solid a primitive of `type` makes under world matrix `m`; null for things that are never solid. */
+export function solidFromMatrix(type: string, m: THREE.Matrix4): Solid | null {
+  const unit = UNIT[type]
+  if (!unit) return null
+  const el = m.elements
+  _c.set(el[12], el[13], el[14])
+  for (let i = 0; i < 3; i++) _e[i].set(el[i * 4], el[i * 4 + 1], el[i * 4 + 2]).multiplyScalar(unit.h[i])
+  const [ex, ey, ez] = _e
+  const hx = ex.length(), hy = ey.length(), hz = ez.length()
+  if (!(hx > 1e-4 && hz > 1e-4)) return null
+  const upright = hy > 1e-4 && ey.y / hy > 0.98 && Math.abs(ex.y) / hx < 0.05 && Math.abs(ez.y) / hz < 0.05
+  if (upright) return { shape: unit.shape, cx: _c.x, cy: _c.y, cz: _c.z, hx, hy, hz, cos: ex.x / hx, sin: -ex.z / hx }
+  // Tilted (a plane laid flat, a leaning beam): the upright box around it.
+  return {
+    shape: 'box', cx: _c.x, cy: _c.y, cz: _c.z,
+    hx: Math.abs(ex.x) + Math.abs(ey.x) + Math.abs(ez.x),
+    hy: Math.max(0.005, Math.abs(ex.y) + Math.abs(ey.y) + Math.abs(ez.y)),
+    hz: Math.abs(ex.z) + Math.abs(ey.z) + Math.abs(ez.z),
+    cos: 1, sin: 0,
+  }
+}
+
+interface SceneLike { id: string; position: [number, number, number]; objects: Array<{ type: string; position: [number, number, number]; rotation?: [number, number, number]; scale: [number, number, number]; opacity?: number }> }
+type TransformLike = { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number }
+
+const _sm = new THREE.Matrix4(), _pm = new THREE.Matrix4(), _wm = new THREE.Matrix4()
+const _q = new THREE.Quaternion(), _eu = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3()
+
+function compose(out: THREE.Matrix4, position: [number, number, number], rotation: [number, number, number] | undefined, scale: [number, number, number] | number | undefined) {
+  _p.set(position[0], position[1], position[2])
+  _q.setFromEuler(_eu.set(rotation?.[0] ?? 0, rotation?.[1] ?? 0, rotation?.[2] ?? 0))
+  if (typeof scale === 'number') _s.setScalar(scale)
+  else if (scale) _s.set(scale[0], scale[1], scale[2])
+  else _s.setScalar(1)
+  return out.compose(_p, _q, _s)
+}
+
+/** Every crafted primitive's solid, placed as WorldObjects draws it (the scene's transform override, then the piece's). */
+export function craftedSolids(scenes: readonly SceneLike[], transforms: Readonly<Record<string, TransformLike | undefined>>): Solid[] {
+  const out: Solid[] = []
+  for (const scene of scenes) {
+    const t = transforms[scene.id]
+    compose(_sm, t?.position || scene.position, t?.rotation, t?.scale)
+    for (const o of scene.objects || []) {
+      if (!UNIT[o.type] || (typeof o.opacity === 'number' && o.opacity < 0.05)) continue
+      if (!Array.isArray(o.position) || !Array.isArray(o.scale)) continue
+      compose(_pm, o.position, o.rotation, o.scale)
+      const s = solidFromMatrix(o.type, _wm.multiplyMatrices(_sm, _pm))
+      if (s) out.push(s)
+    }
+  }
+  return out
+}
+
+/** The shapes, filed by grid cell. */
+export class SolidIndex {
+  readonly solids: Solid[]
+  private cells = new Map<string, number[]>()
+  private seen: Uint32Array
+  private stamp = 0
+  constructor(solids: Solid[]) {
+    this.solids = solids
+    this.seen = new Uint32Array(solids.length)
+    solids.forEach((s, i) => {
+      const ex = Math.abs(s.cos) * s.hx + Math.abs(s.sin) * s.hz + RADIUS
+      const ez = Math.abs(s.sin) * s.hx + Math.abs(s.cos) * s.hz + RADIUS
+      for (let gx = Math.floor((s.cx - ex) / CELL); gx <= Math.floor((s.cx + ex) / CELL); gx++) {
+        for (let gz = Math.floor((s.cz - ez) / CELL); gz <= Math.floor((s.cz + ez) / CELL); gz++) {
+          const key = `${gx},${gz}`
+          const list = this.cells.get(key)
+          if (list) list.push(i); else this.cells.set(key, [i])
+        }
+      }
+    })
+  }
+  /** The shapes filed in the cell of (x, z) (each filed in every cell it reaches, widened by RADIUS). */
+  at(x: number, z: number): Solid[] {
+    const list = this.cells.get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`)
+    if (!list) return []
+    this.stamp = (this.stamp + 1) >>> 0 || 1
+    const out: Solid[] = []
+    for (const i of list) { if (this.seen[i] !== this.stamp) { this.seen[i] = this.stamp; out.push(this.solids[i]) } }
+    return out
+  }
+}
+
+/** The highest top under (x, z) that can be stood on from feet at `feetY` (within STEP above them), or null. */
+export function floorAt(index: SolidQuery, x: number, z: number, feetY: number): number | null {
+  let best: number | null = null
+  for (const s of index.at(x, z)) {
+    if (s.blockingOnly) continue
+    const top = topAt(s, x, z)
+    if (top === null || top > feetY + STEP) continue
+    if (best === null || top > best) best = top
+  }
+  return best
+}
+
+/** A shape in the way at (x, z) for feet at `feetY`, or null. */
+export function wallAt(index: SolidQuery, x: number, z: number, feetY: number, r = RADIUS, ignore?: ReadonlySet<Solid>): Solid | null {
+  for (const s of index.at(x, z)) {
+    if (ignore?.has(s) || bottomOf(s) >= feetY + HEAD) continue
+    const top = topAt(s, x, z, r)
+    if (top !== null && top > feetY + (s.blockingOnly ? 0 : STEP)) return s
+  }
+  return null
+}
+
+export interface SolidMove { x: number; z: number; feetY: number; blocked: boolean }
+
+/**
+ * A step from (fromX, fromZ) toward (toX, toZ) for feet at `feetY`, in pieces of at most SUBSTEP: free pieces are
+ * taken (stepping up onto any top within STEP), a piece into a wall keeps only its part along the wall. `feetY` comes
+ * back raised by what was stepped onto; coming down (off a ledge, down a slope) is the caller's gravity.
+ */
+export function moveWithSolids(index: SolidQuery, fromX: number, fromZ: number, toX: number, toZ: number, feetY: number, r = RADIUS): SolidMove {
+  const dx = toX - fromX, dz = toZ - fromZ
+  const dist = Math.hypot(dx, dz)
+  if (dist < 1e-6) return { x: fromX, z: fromZ, feetY, blocked: false }
+  // Walls it already overlaps (a spawn or a desk placed in one, a landing within its radius of a face) block only a
+  // piece that goes deeper into them: it can always walk out, never further in (Merge Goat).
+  let inside: Set<Solid> | undefined
+  for (let s = wallAt(index, fromX, fromZ, feetY, r); s; s = wallAt(index, fromX, fromZ, feetY, r, inside)) (inside ??= new Set()).add(s)
+  const n = Math.ceil(dist / SUBSTEP)
+  const sx = dx / n, sz = dz / n
+  let x = fromX, z = fromZ, f = feetY, blocked = false
+  /** What stops a piece to (nx, nz): a wall there, or an overlapped wall it would go deeper into. */
+  const blocker = (nx: number, nz: number): Solid | null => {
+    const wall = wallAt(index, nx, nz, f, r, inside)
+    if (wall || !inside) return wall
+    for (const w of inside) {
+      if (topAt(w, nx, nz, r) === null) continue
+      const [ox, oz] = normalAt(w, x, z)
+      if ((nx - x) * ox + (nz - z) * oz < -1e-9) return w
+    }
+    return null
+  }
+  const stepTo = (nx: number, nz: number): boolean => {
+    if (blocker(nx, nz)) return false
+    x = nx; z = nz
+    const floor = floorAt(index, x, z, f)
+    if (floor !== null && floor > f) f = floor
+    return true
+  }
+  for (let i = 0; i < n; i++) {
+    if (stepTo(x + sx, z + sz)) continue
+    blocked = true
+    const wall = blocker(x + sx, z + sz)!
+    // The way out at where it stands now (on a curve, the blocked point's normal would aim the slide back in).
+    const [nx, nz] = normalAt(wall, x, z)
+    const into = sx * nx + sz * nz
+    const tx = sx - into * nx, tz = sz - into * nz
+    if (Math.hypot(tx, tz) > 1e-5 && stepTo(x + tx, z + tz)) continue
+    // A corner: try each axis alone, the larger one first.
+    const axes: Array<[number, number]> = Math.abs(sx) >= Math.abs(sz) ? [[sx, 0], [0, sz]] : [[0, sz], [sx, 0]]
+    if (!axes.some(([ax, az]) => Math.hypot(ax, az) > 1e-5 && stepTo(x + ax, z + az))) break
+  }
+  return { x, z, feetY: f, blocked }
+}
+
+/** Off by hand (localStorage 'oasis-solids' = 'off'): walking through everything again, as before 6 Dec. */
+export function solidsOn(): boolean {
+  try { return typeof window === 'undefined' || window.localStorage?.getItem('oasis-solids') !== 'off' } catch { return true }
+}

@@ -121,6 +121,7 @@ export function MicrophoneSetting() {
       )}
       {!missing && meterLine && <div role="alert" className="mt-1 text-[10.5px] leading-snug text-amber-200">{meterLine}</div>}
       <div className="mt-1 text-[10px] leading-snug text-white/40">For voice typing and voice messages. Talk: the bar moves with the one that hears you.</div>
+      <div className="mt-1 text-[10px] leading-snug text-white/40">Voice messages: Opus 128 kbit/s, mono, 48 kHz. A microphone picked here records them as it is (no echo cancelling, noise suppression or automatic gain); the system default keeps the cleaning for a laptop's own mic. Each sent one is kept in your oasis-voice folder.</div>
     </section>
   )
 }

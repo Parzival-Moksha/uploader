@@ -43,7 +43,7 @@ import {
 } from '../portal-gates'
 import { createPortalZeroReturnGate } from '../portal-zero-return-gate'
 import { getAllAssets, getAssetById, updateAsset } from '../conjure/registry'
-import { emitWorldEvent } from './world-events'
+import { emitWorldEvent, forgetToolSave, noteToolSave } from './world-events'
 import { readWorldPlayerContext } from '../world-runtime-context'
 import { DEFAULT_AGENT_AVATAR_URL, getDefaultAgentAvatarUrl, resolveAgentAvatarUrl } from '../agent-avatar-catalog'
 import {
@@ -1122,6 +1122,8 @@ async function saveWorldState(worldId: string, state: WorldState): Promise<void>
 
   const loadedAt = toolWorldLoadedAt.get(state)
   const updatedAt = new Date()
+  // The saved world's own time is the row's (a page that loads it takes the row's time; one save, one time).
+  state.savedAt = updatedAt.toISOString()
   try {
     await prisma.world.update({
       // Only if nobody saved the world since this tool loaded it (atomic: the row must still carry that time).
@@ -1135,6 +1137,9 @@ async function saveWorldState(worldId: string, state: WorldState): Promise<void>
     throw error
   }
   toolWorldLoadedAt.set(state, updatedAt)
+  // Its events carry this save (world-events.ts): a page that held the world as this tool loaded it catches up.
+  if (loadedAt) noteToolSave(worldId, loadedAt.toISOString(), updatedAt.toISOString())
+  else forgetToolSave(worldId)
   if ((context.mode === 'local' || context.system || context.admin) && (target.visibility === 'core' || target.visibility === 'template')) {
     await mirrorDefaultWorldSeed({
       ...target,
@@ -2438,6 +2443,8 @@ const SELF_CRAFT_GUIDE = {
     'text', 'fontSize', 'texturePresetId', 'textureRepeat', 'animation',
   ],
   animationFields: ['type', 'speed', 'axis', 'amplitude'],
+  // A guest asked (6 Dec, first-guest Mac report): can a world browser window run a webcam game? Not today.
+  browserWindows: 'A browser window runs its page sandboxed, with no origin of its own: the page cannot use the webcam or microphone (getUserMedia fails with SecurityError, whatever the site), nor its own cookies or storage. For a camera game (hand tracking, face filters) or anything that needs a login, open the page in its own browser tab instead.',
   rules: [
     'Do not add terrain, floor planes, sky domes, or background walls; Oasis already provides the world ground and sky.',
     'Use shader primitives for fire, cloth, crystals, water, particles, glow, and aurora effects, but keep glow_orb as a subtle accent.',

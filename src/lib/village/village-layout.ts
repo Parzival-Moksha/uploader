@@ -306,6 +306,23 @@ export function findNearestStation(
   return best
 }
 
+/** Pick a station by distance rank using the same reach and tie-breaking as the nearest-agent prompt. */
+export function findNearbyStationAtIndex(
+  actor: Vec3 | null,
+  anchors: Record<string, Vec3>,
+  radius: number,
+  maxHeightDelta: number,
+  index: number,
+): string | null {
+  const remaining = { ...anchors }
+  for (let rank = 0; rank <= index; rank++) {
+    const id = findNearestStation(actor, remaining, radius, maxHeightDelta)
+    if (id === null || rank === index) return id
+    delete remaining[id]
+  }
+  return null
+}
+
 // ─── bodies ─────────────────────────────────────────────────────────────────
 
 export const ANORAK_PRO_AVATAR = '/avatars/gallery/UnicornPerson.vrm'

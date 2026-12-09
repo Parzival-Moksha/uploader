@@ -108,7 +108,7 @@ export function remember({ dir, title, hook, body, type = 'project', by = null }
  */
 export function memoryNote(dir, meScript, { kept = false } = {}) {
   if (kept) return `Your memory: ${dir}. Read its MEMORY.md (the index) at your start with your Read tool, never a shell command; you keep no facts there yourself.`;
-  return `Your memory: ${dir} (this folder's, shared by every agent working here, whatever its runtime). Read its MEMORY.md (the index) at your start. To keep a fact, prefer: node "${meScript}" remember "<title>" "<one-line hook>" --fact "<the fact, a few sentences>"; it adds the index line safely (the same quoted form works in bash and PowerShell). Writing a fact file yourself (Write or Edit) asks the owner in default mode, so use me.mjs remember; if you do write one, add only its own line to MEMORY.md after reading it again; never rewrite the index. Never put a key or a token in memory (where to find it is fine).`;
+  return `Your memory: ${dir} (this folder's, shared by every agent working here, whatever its runtime). Read its MEMORY.md (the index) at your start, if it is there: a folder where no agent has kept a fact yet has none (the first remember below makes it). To keep a fact, prefer: node "${meScript}" remember "<title>" "<one-line hook>" --fact "<the fact, a few sentences>"; it adds the index line safely (the same quoted form works in bash and PowerShell). Writing a fact file yourself (Write or Edit) asks the owner in default mode, so use me.mjs remember; if you do write one, add only its own line to MEMORY.md after reading it again; never rewrite the index. Never put a key or a token in memory (where to find it is fine).`;
 }
 
 /**

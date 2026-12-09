@@ -26,6 +26,7 @@ export const SPELL_IDS = [
   'summon-claude-code',
   'summon-codex',
   'summon-hermes',
+  'summon-any-model',
   'browser',
   'summon-djinn',
   'summon-custom-npc',
@@ -43,6 +44,7 @@ export const HOSTED_USER_LOCKED_SPELL_IDS = [
   // Claude Code and Codex run on the owner's machine (the agent engine, the Codex CLI).
   'summon-claude-code',
   'summon-codex',
+  'summon-any-model',
 ] as const satisfies readonly SpellId[]
 
 /**
@@ -69,6 +71,7 @@ export const HOSTED_NOT_IN_BUILD: Partial<Record<SpellId, string>> = {
   'summon-claude-code': NO_AGENTS_HERE,
   'summon-codex': NO_AGENTS_HERE,
   'summon-hermes': NO_AGENTS_HERE,
+  'summon-any-model': NO_AGENTS_HERE,
   'summon-djinn': NO_AGENTS_HERE,
   'summon-custom-npc': NO_AGENTS_HERE,
   'summon-openclaw': NO_AGENTS_HERE,
@@ -405,6 +408,18 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     stats: ['Agent', 'Codex', 'Village desk'],
     actionId: 'place-codex',
     lockedSummary: 'Codex runs on your own machine (local Oasis only).',
+  },
+  // Any model (the owner, 6 Dec ~18:05; Hipster's name and words): the summon menu on its 'Any model' tile.
+  'summon-any-model': {
+    id: 'summon-any-model',
+    name: 'Summon any model',
+    tier: 3,
+    category: 'agent',
+    achievementId: 'learn-summon-any-model',
+    summary: 'An agent on any model you point it at: Ollama or LM Studio on this computer, OpenRouter, or an address of your own. Runs on your machine or your key.',
+    stats: ['Agent', 'Any model', 'Village desk'],
+    actionId: 'open-village-picker',
+    lockedSummary: 'Agents on your own models run on your own machine (local Oasis only).',
   },
   'summon-djinn': {
     id: 'summon-djinn',

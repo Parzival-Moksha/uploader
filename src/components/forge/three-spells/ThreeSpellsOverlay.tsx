@@ -4,7 +4,7 @@
 // - The cue: the 3D view shakes and flashes once (CSS on the canvas: nothing for the GPU to redraw).
 // - Three cards, big enough for a thumb; a small "Free play" under them. A tap casts through the spell book's own path
 //   (oasis:cast-spell -> Scene's handleSpellbookCast, so the deployed Oasis's locks hold); "a random object" starts a
-//   placement of a catalog thing, "a random sky" sets one.
+//   placement of a catalog thing, "a new sky" shows a row of skies to pick from.
 // - A timed spell shows its seconds and is taken away at the end ("we should force them"); an untimed one (typing, a
 //   file) ends when it has made something, or after UNTIMED_CAP_MS. Then three new cards.
 // - The spell book opened, or "Free play": the round ends for this visit.
@@ -33,7 +33,7 @@ import {
 } from '@/lib/three-spells'
 import { trackOasisEvent } from '@/lib/oasis-telemetry-client'
 import { subscribePlayerSpellCasting } from '@/lib/player-avatar-runtime'
-import { SKY_BACKGROUNDS } from '@/lib/sky-backgrounds'
+import { SKY_BACKGROUNDS, skyPreviewPath } from '@/lib/sky-backgrounds'
 import { ASSET_CATALOG } from '@/components/scene-lib/constants'
 import { useOasisStore } from '@/store/oasisStore'
 import { useInputManager } from '@/lib/input-manager'
@@ -47,6 +47,10 @@ const UNTIMED_CAP_MS = 240_000
 const SAVOR_MS = 8000
 /** An untimed spell whose window never opened (refused, failed): the next cards after this long. */
 const NEVER_BUSY_MS = 10_000
+/** The row of skies with none picked: the next cards after this long. */
+const SKY_PICK_MS = 45_000
+/** The skies offered: the ones with a small picture to show (the generated five). */
+const SKY_CHOICES = SKY_BACKGROUNDS.filter(s => !s.id.endsWith('_sky') && s.path?.startsWith('/skies/'))
 
 /** The spell book id each card opens a window for (spelltab-<id> on the UI layer stack while it is open). */
 const WINDOW_LAYER: Partial<Record<PoolSpellId, string>> = {
@@ -56,18 +60,33 @@ const WINDOW_LAYER: Partial<Record<PoolSpellId, string>> = {
   'browser': 'spelltab-browser',
 }
 let craftsActive = 0
-if (typeof window !== 'undefined') window.addEventListener('oasis:crafts-active', event => { craftsActive = Number((event as CustomEvent<{ count?: number }>).detail?.count) || 0 })
+/** When a craft last ended with something standing (ms). */
+let craftMadeAt = 0
+if (typeof window !== 'undefined') window.addEventListener('oasis:crafts-active', event => {
+  const detail = (event as CustomEvent<{ count?: number; made?: boolean }>).detail
+  craftsActive = Number(detail?.count) || 0
+  if (detail?.made) craftMadeAt = Date.now()
+})
+/** Typing the next prompt: words in the focused box. */
+function typingSomething(): boolean {
+  const el = document.activeElement
+  return (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && el.value.trim().length > 0
+}
 
 /**
  * Is the visitor still at it? Their own signals only (things other visitors make in a shared world are not theirs): the
  * spell's window or panel open, a placement waiting for its tap, a craft still building (the owner, 3 Dec: the cards
  * came back while he was still picking a portal, typing, and while the crocodile was being built).
  */
-function stillBusy(id: PoolSpellId): boolean {
+function stillBusy(id: PoolSpellId, chosenAt: number): boolean {
   const store = useOasisStore.getState()
   if (store.placementPending) return true
   if (id === 'text-3d' && store.text3dPanelOpen) return true
-  if (id === 'text-to-3d' && craftsActive > 0) return true
+  if (id === 'text-to-3d') {
+    if (craftsActive > 0) return true
+    // The thing is built (the owner, 8 Dec: 'the next spell never came'): its window left open no longer holds the cards.
+    if (craftMadeAt >= chosenAt) return typingSomething()
+  }
   const layer = WINDOW_LAYER[id]
   return Boolean(layer && useInputManager.getState()._uiLayerStack.includes(layer))
 }
@@ -80,7 +99,7 @@ const CARDS: Record<PoolSpellId, { title: string; line: string; tile: string }> 
   'machine-gun': { title: 'Machine gun', line: 'Hold to fire. 10 seconds.', tile: 'machine-gun' },
   'brush-wand': { title: 'Brush wand', line: 'Paint in the air. 60 seconds.', tile: 'brush-wand' },
   'random-object': { title: 'Something unexpected', line: 'A surprise thing: tap where it goes.', tile: 'catalog-place' },
-  'random-sky': { title: 'A new sky', line: 'Change the sky over everyone.', tile: 'sky-background' },
+  'random-sky': { title: 'A new sky', line: 'Pick the sky over everyone.', tile: 'sky-background' },
   'portal-create': { title: 'A portal', line: 'Open a door to another world.', tile: 'portal-create' },
   'text-to-3d': { title: 'Say it, see it built', line: 'Type a thing; watch it come together.', tile: 'text-to-3d' },
   'text-3d': { title: 'Words in 3D', line: 'Write something huge.', tile: 'text-3d' },
@@ -116,12 +135,7 @@ function castPoolSpell(id: PoolSpellId): void {
     if (pick) store.enterPlacementMode({ type: 'catalog', catalogId: pick.id, name: pick.name, path: pick.path, defaultScale: pick.defaultScale })
     return
   }
-  if (id === 'random-sky') {
-    const choices = SKY_BACKGROUNDS.filter(s => s.id !== store.worldSkyBackground && !s.id.endsWith('_sky'))
-    const pick = choices[Math.floor(Math.random() * choices.length)]
-    if (pick) store.setWorldSkyBackground(pick.id)
-    return
-  }
+  if (id === 'random-sky') return // the row of skies does it
   window.dispatchEvent(new CustomEvent('oasis:cast-spell', { detail: { spellId: SPELLBOOK_ID[id] ?? id } }))
 }
 
@@ -130,6 +144,7 @@ function endPoolSpell(id: PoolSpellId | null): void {
   const store = useOasisStore.getState()
   store.cancelPlacement()
   if (id === 'brush-wand') store.setPaintBrushPanelOpen(false)
+  if (id === 'text-to-3d') window.dispatchEvent(new Event('oasis:close-spelltabs'))
   if (id === 'text-3d') store.setText3dPanelOpen(false)
   if (store.selectedSpellId) store.setSelectedSpellId(null)
 }
@@ -149,6 +164,8 @@ export function ThreeSpellsOverlay() {
   const castSent = useRef(false)
   const madeAtChoice = useRef(0)
   const chosenAt = useRef(0)
+  const skyPickedAt = useRef(0)
+  const worldSky = useOasisStore(s => s.worldSkyBackground)
 
   useEffect(() => {
     if (!threeSpellsEnabled()) return
@@ -194,10 +211,12 @@ export function ThreeSpellsOverlay() {
     const tick = window.setInterval(() => {
       const t = Date.now()
       setNow(t)
-      if (!castSent.current && chosen === 'random-sky') { castSent.current = true; track(THREE_SPELLS_EVENTS.cast, { spellId: chosen }) }
       let untimedDone = false
-      if (spellDone()) {
-        const busy = stillBusy(chosen)
+      if (chosen === 'random-sky') {
+        // Time to look at the picked sky (another pick starts it again) before the next cards.
+        untimedDone = skyPickedAt.current ? t - skyPickedAt.current >= SAVOR_MS : t - chosenAt.current >= SKY_PICK_MS
+      } else if (spellDone()) {
+        const busy = stillBusy(chosen, chosenAt.current)
         if (busy) { wasBusy = true; doneAt = null }
         else if (wasBusy && doneAt === null) {
           doneAt = t
@@ -255,8 +274,14 @@ export function ThreeSpellsOverlay() {
     castSent.current = false
     madeAtChoice.current = madeCount()
     chosenAt.current = Date.now()
+    skyPickedAt.current = 0
     track(THREE_SPELLS_EVENTS.choose, { spellId: id })
     castPoolSpell(id)
+  }
+  const pickSky = (skyId: string) => {
+    useOasisStore.getState().setWorldSkyBackground(skyId)
+    skyPickedAt.current = Date.now()
+    if (!castSent.current) { castSent.current = true; track(THREE_SPELLS_EVENTS.cast, { spellId: 'random-sky' }) }
   }
   const freePlayNow = () => {
     endPoolSpell(getThreeSpells().chosen)
@@ -302,12 +327,23 @@ export function ThreeSpellsOverlay() {
   if (state.phase === 'casting' && state.chosen) {
     const left = state.endsAt === null ? null : Math.max(0, Math.ceil((state.endsAt - now) / 1000))
     return (
-      <div data-three-spells-casting={state.chosen} className="pointer-events-none fixed inset-x-0 top-14 z-[calc(var(--z-hud)_+_6)] flex justify-center">
+      <div data-three-spells-casting={state.chosen} className="pointer-events-none fixed inset-x-0 top-14 z-[calc(var(--z-hud)_+_6)] flex flex-col items-center gap-2 max-[560px]:top-[256px]">
         <div className="pointer-events-auto flex items-center gap-3 rounded-full bg-black/60 px-4 py-1.5 backdrop-blur-sm">
           <span className="text-[13px] font-black text-amber-100">{CARDS[state.chosen].title}</span>
           {left !== null ? <span className="font-mono text-[13px] font-bold text-white">{left}s</span> : null}
           <button type="button" onClick={freePlayNow} className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/60 hover:text-white">Free play</button>
         </div>
+        {state.chosen === 'random-sky' ? (
+          <div data-three-spells-skies="" className="pointer-events-auto flex max-w-[94vw] flex-wrap justify-center gap-2 rounded-xl bg-black/60 p-2 backdrop-blur-sm">
+            {SKY_CHOICES.map(sky => (
+              <button key={sky.id} type="button" data-three-spells-sky={sky.id} onClick={() => pickSky(sky.id)}
+                className={`overflow-hidden rounded-lg border-2 transition hover:scale-[1.06] active:scale-95 ${worldSky === sky.id ? 'border-amber-300' : 'border-white/20'}`}>
+                <img src={skyPreviewPath(sky.id) ?? ''} alt="" draggable={false} className="h-14 w-28 object-cover max-[560px]:h-12 max-[560px]:w-[88px]" />
+                <div className="px-1 py-0.5 text-[10px] font-bold text-amber-50">{sky.name}</div>
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
     )
   }

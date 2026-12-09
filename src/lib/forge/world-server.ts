@@ -19,6 +19,7 @@ import { isAdminUserId } from '../admin-auth'
 import { levelFromXp } from '../xp'
 import { mirrorDefaultWorldSeed, type DefaultWorldSeedWriteResult } from '../default-world-seed-writer'
 import { generateWorldShortCode, isWorldShortCodeCollision } from '../world-short-codes'
+import { forgetToolSave } from '../mcp/world-events'
 import { DEFAULT_WORLD_LIGHTS, type WorldLight } from '../conjure/types'
 import {
   DISCOVERABLE_VISIBILITIES,
@@ -540,6 +541,9 @@ export async function saveWorld(
       data: updateData,
     })
   }
+
+  // Saved by a page or a route: later events no longer belong to the last tool save (mcp/world-events.ts).
+  forgetToolSave(id)
 
   const defaultWorldSeed = await mirrorDefaultWorldSeedForSource(ctx, {
     ...target,

@@ -67,9 +67,30 @@ export function publish(event: WorldEvent): void {
   }
 }
 
+// ░▒▓ The last tool save of each world ▓▒░ (Debugger, 6 Dec: the Studio's run of save CONFLICTs). A tool saves the whole
+// world on the server and sends an event; the page applied the event but kept its own loaded time, so every later save
+// of the page (a hand move, the Make Video line) was refused until a reload. Each event now says which save it belongs
+// to: from (the world's time before the tool saved) and to (after). A page that held exactly `from` has, with the event
+// applied, exactly the server's world at `to`, and takes `to` as its loaded time (hooks/useWorldEvents.ts).
+export interface ServerSave { from: string; to: string }
+const savesState = globalThis as typeof globalThis & { __oasisToolSaves?: Map<string, ServerSave> }
+if (!savesState.__oasisToolSaves) savesState.__oasisToolSaves = new Map()
+const toolSaves = savesState.__oasisToolSaves
+
+/** A tool saved this world from `from` to `to` (ISO times, the row's updatedAt before and after). */
+export function noteToolSave(worldId: string, from: string, to: string): void {
+  toolSaves.set(worldId, { from, to })
+}
+
+/** Saved another way (a page, a route): events no longer belong to the last tool save. */
+export function forgetToolSave(worldId: string): void {
+  toolSaves.delete(worldId)
+}
+
 /** Convenience: publish from an MCP tool result. */
 export function emitWorldEvent(type: WorldEventType, worldId: string, data?: Record<string, unknown>): void {
-  publish({ type, worldId, timestamp: Date.now(), data })
+  const serverSave = toolSaves.get(worldId)
+  publish({ type, worldId, timestamp: Date.now(), data: serverSave && !(data && 'serverSave' in data) ? { ...(data || {}), serverSave } : data })
 }
 
 /** Current subscriber count (for diagnostics). */

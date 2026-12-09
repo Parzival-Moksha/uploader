@@ -16,21 +16,23 @@
 //   ExitPlanMode to us as control_request {subtype:"can_use_tool"}.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnClaude, onLines } from './claude.js';
+import { cleanEnv, spawnClaude, onLines } from './claude.js';
 import { Normalizer, STATUS, clipDeep, summarizeTool } from './normalize.js';
 import { meAllowRules, memoryAllowRules, memoryDirFor, projectKey } from './memory.js';
 /** me.mjs, as the who-you-are note names it (index.js ME_SCRIPT): forward slashes. */
 const ME_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'me.mjs').split(path.sep).join('/');
 import { modelFitsHarness } from './models.js';
-import { allowedByRules, askByRules, cleanAllowRules, idAsk, rulesText } from './allow-rules.js';
+import { allowedByRules, askByRules, cleanAllowRules, idAsk, objectIdsOf, rulesText, sendFilesAllowed } from './allow-rules.js';
 import { fromWords, newSecret, readOriginLine, stampText } from './origin.js';
+import { sayWaiting, WAIT_WHY } from './waiting.js';
 import { permissionHeadline } from './permission-reason.js';
 import { findSessionFile } from './sessions.js';
 import { readHistoryTail } from './history.js';
 import { droppedAfterInterrupt, expiredAtResult, interruptApplies, matchReplay } from './pending.js';
-import { engineSettingsArgs, worldToolsArgs } from './worldtools.js';
+import { engineSettingsArgs, worldToolsArgs, worldToolsConfigFile } from './worldtools.js';
 import { chromeArgs } from './chrome.js';
 import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, villageNoteFor, voicePickNote } from './voice.js';
 import { outcomeForRoster, restoreOutcome, statusForOutcome } from './outcome.js';
@@ -38,7 +40,9 @@ import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
 import { CLI, limitFrom } from './accounts.js';
 import { networkFailureFrom } from './network.js';
+import { buildEndLine, buildRefusedLine, buildWorldCallProblem, cleanBuilding, cleanBuildProfile } from './build.js';
 import { authFailureFrom, SIGN_IN_SENTENCE } from './signin.js';
+import { authSentence, EXPIRED_WITH_KEY_SENTENCE, hasApiKey } from './api-key.js';
 
 /** Said when a turn was refused for usage and the agent goes on on another account (accounts.js). */
 /** 'auto', or a whole number of tokens 100000..1000000 (the CLI refuses less than 100k), else null. */
@@ -134,6 +138,8 @@ export class Agent {
     this.kind = 'owned';
     this.id = spec.id;
     this.name = spec.name;
+    // A move to this runtime (runtime-note.js): said once, with the next message.
+    this.moveNote = typeof spec.moveNote === 'string' ? spec.moveNote : null;
     // Its schedule (schedule.js): recurring wake-ups and appointments, kept in the roster. Off by default.
     this.schedule = normalizeSchedule(spec.schedule);
     this.appointments = Array.isArray(spec.appointments) ? spec.appointments.filter((a) => a && typeof a.id === 'string' && typeof a.at === 'number') : [];
@@ -170,6 +176,11 @@ export class Agent {
     // Its own auto-compact window (the CLI's --autocompact; Anorak 3 Dec: a thread re-read at 800K on every turn is what
     // burns the week): 'auto' or 100k..1M tokens; none = the CLI's default (compact near the end of the window).
     this.autocompact = autocompactValue(spec.autocompact);
+    // Warm compaction (warm-compact.js; Anorak 8 Dec): off unless switched on for this agent. turnEndedAt: when its last
+    // turn ended; warmCompactFor: the pause a warm compaction was already asked for.
+    this.warmCompact = spec.warmCompact === true;
+    this.turnEndedAt = null;
+    this.warmCompactFor = null;
     /** A compaction asked for (compact): { keep, by }, sent as '/compact' at its next pause. */
     this.compactPending = null;
     // Locked (Anorak 2 Dec 10:23; the foremen, the stranger's Tyler): its mode, Chrome switch and allowed tools change
@@ -189,6 +200,13 @@ export class Agent {
     this.worldTools = spec.worldTools !== false; // the Oasis MCP server (worldtools.js); on unless the roster says false
     // Claude in Chrome (chrome.js): the owner's real browser, every call asking first. Off unless the roster says true.
     this.chrome = spec.chrome === true;
+    // Its build profile and the build running in its body (build.js; Anorak 5 Dec): one body, two threads.
+    this.buildProfile = cleanBuildProfile(spec.buildProfile);
+    this.building = cleanBuilding(spec.building);
+    // A build agent (one agent per video, Anorak 5 Dec 18:51): the show agent it builds for; and on a show agent, the
+    // build agents he dismissed, their threads kept for reading (openBuild).
+    this.buildFor = typeof spec.buildFor === 'string' && /^agent-[A-Za-z0-9-]{1,40}$/.test(spec.buildFor) ? spec.buildFor : null;
+    this.pastBuilds = Array.isArray(spec.pastBuilds) ? spec.pastBuilds.filter((p) => p && typeof p.sessionId === 'string').slice(-20) : [];
     this.restartPending = false;
     // Eyes: each message from the owner carries a picture from this agent's avatar (send()). Kept in the roster.
     this.eyes = typeof spec.eyes === 'boolean' ? spec.eyes : EYES_DEFAULT.test(this.name || '');
@@ -246,6 +264,8 @@ export class Agent {
     return {
       id: this.id, kind: this.kind, name: this.name, cwd: this.cwd, sessionId: this.sessionId, identity: this.identity || this.sessionId,
       model: this.model, resolvedModel: this.norm.model, permissionMode: this.permissionMode,
+      // 'While building: these tools' (his settings line) and the build in its body now (build.js).
+      buildProfile: this.buildProfile, building: this.building ? { title: this.building.title, startedAt: this.building.startedAt, by: this.building.by, model: this.building.model, endedAt: this.building.endedAt || null, state: this.building.state || 'building', line: this.building.line || null } : null, buildFor: this.buildFor, pastBuilds: this.pastBuilds,
       effectivePermissionMode: this.effectivePermissionMode || null, effort: this.effort,
       resolvedEffort: this.resolvedEffort, eyes: this.eyes, chrome: this.chrome, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, alive: !!this.proc,
       pid: this.proc?.pid || null, pendingUser: this.pendingUser.size,
@@ -263,6 +283,7 @@ export class Agent {
       allowedTools: this.allowedTools,
       allowedOnly: this.allowedOnly,
       autocompact: this.autocompact,
+      warmCompact: this.warmCompact,
       compactPending: Boolean(this.compactPending),
       locked: this.locked,
       allowRules: this.allowRules,
@@ -272,7 +293,7 @@ export class Agent {
   }
 
   rosterEntry() {
-    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}) };
+    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}) };
   }
 
   /** Nothing running, nothing queued, no decision open: a scheduled wake-up may go out now. */
@@ -295,7 +316,13 @@ export class Agent {
       '--include-partial-messages', '--replay-user-messages', '--forward-subagent-text',
       '--permission-prompt-tool', 'stdio',
     ];
-    if (this.model) args.push('--model', this.model);
+    // A build in its body (Anorak 5 Dec): its own thread runs on the build profile, whatever the agent's own switches
+    // say (they stay as they are and come back when the build ends): the profile's model, its list and nothing else,
+    // no browser, no world tools, no say, wake or tell, no memory; me.mjs only to file its video and walk to him.
+    // A full build (the owner, 6 Dec: the Studio's video agent is a full agent) runs as any agent does; only a kept one is held.
+    const b = this.building && !this.building.full ? this.building : null;
+    const model = this.building ? (this.building.model || this.model) : this.model;
+    if (model) args.push('--model', model);
     // An agent kept to its allowed list runs in default mode, whatever it was given or inherits (Merge Goat on
     // 52004e04: in acceptEdits it could edit its own allowed script before any call reached the engine), and without
     // the person's own user settings, whose allow rules would pass unjudged. And without the folder's project and local
@@ -303,27 +330,36 @@ export class Agent {
     // (C:/cb_video/claude's local settings allow bare Bash: checked live 5 Dec, claude -p in the default mode, an
     // off-list 'node -e' ran with 'project,local' and was refused with no sources). So its own list is the WHOLE limit.
     // The engine's own --settings (the plugin off) is a flag, not a source: it still applies.
-    if (this.allowedOnly) args.push('--permission-mode', 'default', '--setting-sources', '');
+    // A build in its body: the same, its build list is the whole limit.
+    if (this.allowedOnly || b) args.push('--permission-mode', 'default', '--setting-sources', '');
     else if (this.permissionMode) args.push('--permission-mode', this.permissionMode);
     // One --settings for the session: with no mode of its own, on an account with a Claude folder of its own, the
     // owner's main permission settings (accounts.js inheritedPermissions: his written default mode and rules, never
     // bypassPermissions); and always the installed Oasis plugin off (worldtools.js engineSettingsArgs: its world server
     // is his real Oasis on 4516, so in a second copy an agent could build in his village; 30 Nov). His desktop
     // sessions keep the plugin.
-    const inherited = !this.permissionMode && !this.allowedOnly && configDir ? (this.hub.inheritedSettings?.() || null) : null;
+    const inherited = !this.permissionMode && !this.allowedOnly && !b && configDir ? (this.hub.inheritedSettings?.() || null) : null;
     args.push(...engineSettingsArgs({ base: inherited, configDir }));
     if (this.effort) args.push('--effort', this.effort);
     if (this.autocompact) args.push('--autocompact', String(this.autocompact));
     // Its own engine's world server, always (the plugin is off for this session).
-    if (this.worldTools) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false }));
+    if (this.worldTools && !b) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false }));
+    // A build whose rules name world tools (the Studio's video agent: read the stations, place its result): the engine's
+    // world server, but none of its tools pre-allowed; each call comes to the engine and is judged by the build's rules
+    // (onControlRequest), so a tool limited to some ids is held to them.
+    if (b && b.rules?.tools?.length) args.push('--mcp-config', worldToolsConfigFile());
     // Its own allowed tools go into the same --allowedTools list (one flag, so neither list replaces the other).
-    withAllowedTools(args, this.allowedTools);
+    // A build: its build list instead (no me.mjs: no secret in its environment, see start).
+    withAllowedTools(args, b ? b.allow : this.allowedTools);
+    // Its deny list (build.js: ASI Piller 7 Dec, .env files, ~/.ssh, ~/.claude, AppData): the CLI's own --disallowedTools,
+    // which wins over every allow rule, so a broad "Read" cannot reach them.
+    if (this.building?.deny?.length) args.push('--disallowedTools', this.building.deny.join(','));
     // Its folder's memory, read and written without a question (memory.js; Anorak 2 Dec 06:46-06:47: the engine's own
     // spawn arguments, never the owner's settings files), for every villager, Strict or not, allowed-only or not.
     // Both spellings of that folder: the main Claude folder's, and the account folder's the CLI itself names to the
     // agent (its projects folder is a link to the main one, accounts.js linkProjects; 2 Dec 10:29 a memory write under
     // .claude-yahoo stopped on a card for 8 hours because only the main spelling was allowed).
-    if (this.cwd) {
+    if (this.cwd && !b) {
       withAllowedTools(args, memoryAllowRules(memoryDirFor(this.cwd)));
       // With no account folder of its own, the CLI's is the one the engine was started with (CLAUDE_CONFIG_DIR, as a
       // copy started from such a shell: the start smoke of 6 Dec read MEMORY.md under .claude-yahoo and was asked).
@@ -332,7 +368,7 @@ export class Agent {
       // The rules above don't pass in default mode (a .claude* folder is 'sensitive' to the CLI); this one does.
       withAllowedTools(args, meAllowRules(ME_SCRIPT_PATH));
     }
-    if (this.chrome) args.push(...chromeArgs());
+    if (this.chrome && !b) args.push(...chromeArgs());
     if (this.sessionId) {
       // --resume finds a session by id even from another cwd (verified), so look in every project dir.
       const exists = !!findSessionFile(this.sessionId, this.cwd);
@@ -350,13 +386,14 @@ export class Agent {
     // And everything else its start note tells it to do: its own card (named by its session, so after the id above),
     // the Oasis-today page, the questions folder, say.mjs, SendUserFile (start-rules.js; the 0.7.8 gate, 6 Dec: a fresh
     // agent's first act, reading its own card, waited on a card).
-    // Not for an agent kept to its allowed list: its list is the owner's, nothing is added to it (Merge Goat's LOW).
-    if (this.cwd && !this.allowedOnly) { try { withAllowedTools(args, this.hub.startRules?.(this) || []); } catch { /* no rules: it asks, as before */ } }
+    // Not for an agent kept to its allowed list (its list is the owner's, Merge Goat's LOW), nor for a build agent (a build runs
+    // its list and nothing else: Merge Goat's MEDIUM of 5 Dec, kept when the build body met the start rules on 6 Dec).
+    if (this.cwd && !this.allowedOnly && !this.building && !this.buildFor) { try { withAllowedTools(args, this.hub.startRules?.(this) || []); } catch { /* no rules: it asks, as before */ } }
     return args;
   }
 
   start() {
-    if (this.proc) return;
+    if (this.proc || this.hub.stopping?.() || this.hub.restoreSessionHeld?.(this.id)) return;
     if (!fs.existsSync(this.cwd)) {
       this.setStatus(STATUS.ERROR, `cwd does not exist: ${this.cwd}`);
       this.emit('error', { message: `cwd does not exist: ${this.cwd}` });
@@ -379,11 +416,23 @@ export class Agent {
     this.noteChrome(account);
     // Its own secret for this process (origin.js): say.mjs and me.mjs send it, so the engine knows who writes.
     this.secret = newSecret();
-    const env = { CLAUDE_CODE_ATTACHMENTS_BY_PATH: '1', OASIS_AGENT_ID: this.id, OASIS_AGENT_NAME: this.name, OASIS_AGENT_SECRET: this.secret, ...(this.hub.url ? { OASIS_ENGINE_URL: this.hub.url } : {}), ...(account && this.hub.accountEnv ? this.hub.accountEnv(account.id) : {}) };
+    // A build's thread gets no secret (Tyler 5 Dec: its list is a tripwire, it may run scripts it writes; without the
+    // secret a script's say, wake or tell arrives as an unverified sender and moves nobody). Its video and the walk to
+    // him come from its watcher (video.mjs as a named sender).
+    const env = this.childEnv(account);
+    // A build's fixed variables (build.js cleanBuildEnv: never PATH, the agent's identity or its account).
+    if (this.building?.env) for (const [k, v] of Object.entries(this.building.env)) if (!(k in env)) env[k] = v;
     // Scratch agents live inside a git repository: keep them off the owner's auto-memory.
     if (path.resolve(this.cwd).toLowerCase().startsWith(SANDBOX_ROOT.toLowerCase())) env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
     this.hub.log(`[${this.name}] spawn claude ${args.join(' ')} (cwd ${this.cwd})`);
-    const proc = spawnClaude(args, { cwd: this.cwd, env });
+    // A build runs in its profile's folder when it names one (the video desk: its rules are relative to it).
+    // Who pays for this process (api-key.js; cleanEnv decides the same way): its sign-in failure names the way out.
+    { const child = cleanEnv(env); this.payer = child.ANTHROPIC_API_KEY || child.ANTHROPIC_AUTH_TOKEN ? 'key' : 'subscription'; }
+    if (this.payer === 'key') this.hub.log(`[${this.name}] runs on the API key in the engine's environment`);
+    const proc = spawnClaude(args, { cwd: (this.building && this.building.cwd) || this.cwd, env });
+    // Below normal (the hidden Daily Pill builder's BELOW_NORMAL_PRIORITY_CLASS): set before its first message, so every
+    // process it starts inherits it.
+    if (this.building?.lowPriority && proc.pid) { try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (e) { this.hub.log(`[${this.name}] build: below-normal priority not set (${e.message})`); } }
     this.proc = proc;
     this.procStartedAt = Date.now();
     this.killing = false;
@@ -578,11 +627,28 @@ export class Agent {
     if (req.subtype === 'can_use_tool') {
       // An agent kept to its allowed list asks nobody: whatever reaches here is outside the list. Refused at once, the
       // agent told why, and one plain line in its thread (never a card a newcomer can't read, never a silent stall).
-      if (this.allowedOnly && req.tool_name !== 'AskUserQuestion' && req.tool_name !== 'ExitPlanMode') {
+      if ((this.allowedOnly || this.keptBuild) && req.tool_name !== 'AskUserQuestion' && req.tool_name !== 'ExitPlanMode') {
+        // A build's thread: only its build list (passed as --allowedTools); nothing else, no card, and the build stops.
+        // Its own rules, if the profile has any (folders, world tools on its ids): allowed at once; the rest is refused.
+        if (this.keptBuild) {
+          const b = this.building;
+          // ... and nothing it places may act when pressed or reach outside (build.js buildWorldCallProblem).
+          const problem = b.rules ? buildWorldCallProblem(b.rules, req.tool_name, req.input, objectIdsOf) : null;
+          if (problem) this.hub.log(`[${this.name}] build "${b.title}": ${problem}`);
+          // A file into its own thread from a folder it may read (sendFilesAllowed), as for any agent kept to a list.
+          const sends = req.tool_name === 'SendUserFile' && sendFilesAllowed(b.rules, b.allow, req.input, b.cwd || this.cwd);
+          if (!problem && (sends || (b.rules && allowedByRules(b.rules, req.tool_name, req.input, b.cwd || this.cwd)))) {
+            try { this.write({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'allow', updatedInput: req.input || {} } } }); } catch { /* the process is gone */ }
+            return;
+          }
+          return this.refuseInBuild(msg, req);
+        }
         // Inside its rules: allowed at once, no card (the person's summon was the yes).
         // Inside its rules, or an ask-class tool the person already said yes to in this turn: allowed at once.
         const asks = askByRules(this.allowRules, req.tool_name);
-        if (allowedByRules(this.judgedRules(), req.tool_name, req.input, this.cwd) || (asks && this.askCovers(req.input))) {
+        // SendUserFile: every file inside a folder its Read rules or its engine rules let it read (allow-rules.js).
+        const sends = req.tool_name === 'SendUserFile' && sendFilesAllowed(this.allowRules, this.allowedTools, req.input, this.cwd);
+        if (sends || allowedByRules(this.judgedRules(), req.tool_name, req.input, this.cwd) || (asks && this.askCovers(req.input))) {
           try { this.write({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'allow', updatedInput: req.input || {} } } }); } catch { /* the process is gone */ }
           return;
         }
@@ -707,11 +773,22 @@ export class Agent {
     // CLI's own words name a command of a program he never ran). Nothing is retried: the next message tries again.
     if (this.authHit) {
       this.hub.log(`[${this.name}] not signed in (${this.authHit.text || 'authentication_failed'})`);
-      this.lastOutcome = { outcome: 'error', reason: SIGN_IN_SENTENCE, at: Date.now() };
-      this.emit('notice', { subtype: 'signin', text: SIGN_IN_SENTENCE });
+      // The login it ran on is marked, so the next agents are not sent there one by one (Anorak 6 Dec 19:08). Not when
+      // the key paid: a refused key is the key, not the login.
+      if (this.accountId && this.payer !== 'key') this.hub.accountSignedOut?.(this.accountId, this.authHit.text || 'authentication_failed');
+      const sentence = authSentence({ payer: this.payer, key: hasApiKey(process.env) }) || SIGN_IN_SENTENCE;
+      this.lastOutcome = { outcome: 'error', reason: sentence, at: Date.now() };
+      // An expired login beside an unused key: the thread offers his one press (Anorak 6 Dec: a newcomer should not
+      // have to find Settings to get his first agent). The press sets the choice and retries this message.
+      const offerKey = sentence === EXPIRED_WITH_KEY_SENTENCE;
+      this.authRetry = offerKey ? this.lastAsked || null : null;
+      this.emit('notice', { subtype: 'signin', text: sentence, ...(offerKey ? { action: 'use-api-key' } : {}) });
       this.authHit = null;
       this.netHit = null; // an auth failure is not the network
       this.persist();
+    } else if (this.accountId && this.payer !== 'key' && !this.netHit) {
+      // A turn that ended without a sign-in failure: its login works (clears a mark from an earlier failure).
+      this.hub.accountSignedIn?.(this.accountId);
     }
     // Zero-cost context meter after each turn.
     this.refreshContext();
@@ -746,6 +823,7 @@ export class Agent {
       this.turnFrom = null; this.turnMixed = false; this.turnOwner = false;
     }
     this.emit(kind, payload);
+    if (kind === 'turn.end') this.turnEndedAt = Date.now();
     // A compaction waits for the end of the turn it was asked in (or the warning's turn): then '/compact'.
     if (kind === 'turn.end' && this.compactPending) setTimeout(() => this.fireCompact(), 300);
   }
@@ -770,6 +848,13 @@ export class Agent {
     if (!c || !this.isIdle()) return;
     this.compactPending = null;
     this.send(`/compact${c.keep ? ` ${c.keep}` : ''}`).catch((e) => this.emit('notice', { subtype: 'compact', text: `The compaction could not go out: ${e.message}` }));
+  }
+
+  /** Warm compaction on or off for this agent (warm-compact.js). Kept in the roster. */
+  setWarmCompact(on) {
+    this.warmCompact = on === true;
+    this.persist();
+    return { warmCompact: this.warmCompact };
   }
 
   /** Its auto-compact window: 'auto', 100000..1000000 tokens, or null (the CLI's default). Applied by a restart of its process. */
@@ -832,15 +917,21 @@ export class Agent {
   send(text, { priority, voice, images, source, scheduled, origin, from } = {}) {
     const pictures = Array.isArray(images) ? images : [];
     if ((!text || !text.trim()) && !pictures.length) return Promise.reject(new Error('empty message'));
+    // Kept for one retry after a failed sign-in ('Use my API key', retryWithKey); text only, before its origin stamp.
+    if (!scheduled) this.lastAsked = { text: text || '', opts: { priority, voice, source, origin, from } };
     // Who it comes from, said by the engine (origin.js): the first line it reads, kept in the journal and the transcript.
     if (origin) text = stampText(text || '', origin);
     const uuid = randomUUID();
     const kept = pictures.filter((p) => p.path).map((p) => ({ path: p.path, mediaType: p.mediaType, name: p.name }));
-    this.hub.journal?.queue(this.id, { uuid, text: text || '', ...(priority ? { priority } : {}), ...(source ? { source } : {}), ...(kept.length ? { images: kept } : {}), ...(scheduled ? { scheduled } : {}), ...(from ? { from } : {}) });
-    this.inFlight.add(uuid);
+    this.hub.journal?.queue(this.id, { uuid, text: text || '', ...(priority ? { priority } : {}), ...(source ? { source } : {}), ...(kept.length ? { images: kept } : {}), ...(scheduled ? { scheduled } : {}), ...(from ? { from } : {}), ...(voice ? { voice } : {}) });
     if (scheduled) this.scheduledPending = uuid;
     // The owner (or Telegram, or another agent) joins a scheduled turn: from then on it is not the schedule's alone.
     else if (this.scheduledRun || this.scheduledPending) this.scheduledMixed = true;
+    if (!this.proc && this.hub.restoreSessionHeld?.(this.id)) {
+      sayWaiting(this, text, { uuid, priority, voice, images: pictures, scheduled, from }, WAIT_WHY.restore);
+      return Promise.resolve({ uuid, parked: true });
+    }
+    this.inFlight.add(uuid);
     const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from }));
     this.sendChain = run.then(() => { this.inFlight.delete(uuid); }, () => {
       this.inFlight.delete(uuid);
@@ -852,17 +943,34 @@ export class Agent {
   }
 
   async sendNow(text, opts = {}) {
+    const stopping = this.hub.stopping?.();
+    if (stopping || (!this.proc && this.hub.restoreSessionHeld?.(this.id))) {
+      sayWaiting(this, text, opts, stopping ? WAIT_WHY.restart : WAIT_WHY.restore);
+      return { uuid: opts.uuid, parked: true };
+    }
     // Every account out (accounts.js): the message waits in the journal; the engine delivers it when one comes back.
     if (this.hub.allAccountsOut?.()) {
       this.park(this.hub.firstAccountReset?.() || null, false);
+      // In his thread at once, marked as waiting for fuel (waiting.js), not gone until it goes out.
+      sayWaiting(this, text, opts, WAIT_WHY.fuel, this.parked?.until ?? null);
       // Its reset time is only a forecast: someone wants this agent now, so ask the accounts (it goes on if one is back).
       this.hub.checkAccountsNow?.();
       return { uuid: opts.uuid, parked: true };
     }
     // The internet is down (network.js): nothing goes into the dead line; the message waits in the journal and goes
     // out when the line is back. Someone wants this agent now, so the line is checked again (at most every 15 s).
+    // A restart he asked for 'when everyone is idle' (index.js restartWhenIdle; the owner 6 Dec 14:27: it never fired, a
+    // busy village is never idle all at once): a message that would start a NEW turn for this idle agent, from anyone but
+    // him, waits in the journal and goes out after the restart (or at once when the wait ends some other way).
+    if (!this.turnRunning && this.hub.drainHolds?.(this, opts)) {
+      if (!this.drainHeld) this.hub.log(`[${this.name}] a message waits for the engine restart he asked for`);
+      this.drainHeld = true;
+      sayWaiting(this, text, opts, WAIT_WHY.restart, null);
+      return { uuid: opts.uuid, parked: true };
+    }
     if (this.hub.isOffline?.()) {
       this.goOffline(this.hub.offlineSince?.() || Date.now(), false);
+      sayWaiting(this, text, opts, WAIT_WHY.offline, null);
       this.hub.checkNetworkNow?.();
       return { uuid: opts.uuid, parked: true };
     }
@@ -977,6 +1085,64 @@ export class Agent {
    * A fresh thread for the same villager (index.js newThread): between turns only. Its identity stays the session it
    * was first known by, so its card and hours carry on; the page clears the thread on the 'thread' event.
    */
+  /** Its CLI's environment: who it is in the village, its secret (never in a build's thread), its account. */
+  childEnv(account = null) {
+    return { CLAUDE_CODE_ATTACHMENTS_BY_PATH: '1', OASIS_AGENT_ID: this.id, OASIS_AGENT_NAME: this.name, ...(this.keptBuild ? {} : { OASIS_AGENT_SECRET: this.secret }), ...(this.hub.url ? { OASIS_ENGINE_URL: this.hub.url } : {}), ...(account && this.hub.accountEnv ? this.hub.accountEnv(account.id) : {}) };
+  }
+
+  /** A build held to its list (not a full one, build.js cleanBuildProfile full). */
+  get keptBuild() { return !!this.building && !this.building.full; }
+
+  /** A tool off a build's list: refused with no card, one plain line, and the build's turn ends (build.js). */
+  refuseInBuild(msg, req) {
+    const what = summarizeTool(req.tool_name, req.input);
+    const line = buildRefusedLine(this.building.title, what);
+    try {
+      this.write({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'deny', message: `${line} Stop here and end your turn with that line.` } } });
+    } catch { /* the process is gone */ }
+    if (req.tool_use_id) this.hostDenied.add(req.tool_use_id);
+    this.emit('notice', { subtype: 'build', text: line });
+    this.hub.log(`[${this.name}] build "${this.building.title}": refused ${what}; the turn is stopped`);
+    this.interrupt().catch(() => {});
+  }
+
+  /** Its build profile ('While building: these tools'); index.js decides who may widen it. */
+  setBuildProfile(profile) {
+    this.buildProfile = cleanBuildProfile(profile);
+    this.persist();
+    this.emit('build.profile', { buildProfile: this.buildProfile });
+    return { buildProfile: this.buildProfile };
+  }
+
+  /**
+   * A build agent's build is over (Anorak 5 Dec 18:51: one agent per video; index.js buildEnd): its status says so with
+   * one fixed-form line, its process stops (a message from him starts it again, still on the build profile), and it
+   * stays, with its thread, until he dismisses it. Between turns only.
+   */
+  async endBuild(fields = {}, { stop = false, waitMs = 15_000 } = {}) {
+    if (!this.building) throw new Error(`${this.name} is not building`);
+    if (this.building.endedAt) throw new Error(`${this.name}'s build has ended already`);
+    // stop (buildStop: its time ran out, ASI Piller 7 Dec): a turn in progress is ended first, its process stopped.
+    if (stop && !this.isIdle()) {
+      if (this.proc) this.kill();
+      const until = Date.now() + waitMs;
+      while (this.proc && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
+      if (this.proc) { this.kill({ now: true }); const last = Date.now() + 3000; while (this.proc && Date.now() < last) await new Promise((r) => setTimeout(r, 100)); }
+      if (this.proc) throw new Error(`${this.name}'s build process did not stop`);
+      this.killing = false; // start() would reset it; a stopped build does not start again until he writes to it
+    }
+    if (!stop && !this.isIdle()) throw new Error(`${this.name} is still in a build turn: end it after the turn`);
+    const line = buildEndLine({ title: this.building.title, ...fields });
+    this.building = { ...this.building, endedAt: Date.now(), state: fields.failing ? 'failed' : 'built', line };
+    this.lastOutcome = { outcome: 'done-waiting', reason: line, at: Date.now() };
+    if (this.proc) this.kill();
+    this.emit('build.body', { building: this.snapshot().building });
+    this.emit('notice', { subtype: 'build', text: line });
+    this.recomputeStatus();
+    this.persist();
+    return { line, building: this.snapshot().building };
+  }
+
   async newThread(why = '') {
     if (!this.isIdle()) throw new Error(`${this.name} is busy (a turn, a queued message or an open decision): a new thread starts between turns`);
     if (!this.sessionId) throw new Error(`${this.name} has no thread yet`);
@@ -1106,13 +1272,14 @@ export class Agent {
     let resumed = false;
     let delivered = 0;
     let wrote = 0;
+    const turnBeforeReplay = this.turnIndex;
     for (const e of left) {
       try {
         // The second one waits until the first has started its turn: written to an idle CLI together, the later
         // ones would count as "sent before this turn" and be given up on when that turn ends (pending.js).
-        if (wrote === 1) await this.untilTurnRuns();
+        if (wrote === 1) await this.untilTurnRuns(turnBeforeReplay);
         if (e.scheduled) this.scheduledPending = e.uuid;
-        await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null });
+        await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, voice: e.voice, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null });
         wrote += 1;
         if (e.resume) resumed = true; else delivered += 1;
       } catch (err) {
@@ -1123,11 +1290,11 @@ export class Agent {
     return { resumed, delivered };
   }
 
-  /** Resolves when a turn runs (the CLI's init), or after `ms` whatever happened. */
-  untilTurnRuns(ms = 20000) {
+  /** Resolves when a turn starts, already finished between polls, or the wait expires. */
+  untilTurnRuns(turnBeforeReplay, ms = 20000) {
     return new Promise((resolve) => {
       const until = Date.now() + ms;
-      const tick = () => (this.turnRunning || !this.proc || Date.now() > until ? resolve() : setTimeout(tick, 100));
+      const tick = () => (this.turnRunning || this.turnIndex !== turnBeforeReplay || !this.proc || Date.now() > until ? resolve() : setTimeout(tick, 100));
       tick();
     });
   }
@@ -1180,7 +1347,7 @@ export class Agent {
     const from = resume ? { kind: 'resume' } : scheduled ? { kind: 'schedule', name: scheduled.label || 'scheduled' } : given || (stampedFrom ? fromWords(stampedFrom.words) : { kind: 'owner', via: 'page' });
     const forOwner = from.kind === 'owner';
     // Say.mjs only for an agent that may run it: not one kept to its list without it, not a build agent (Tyler, 6 Dec).
-    const canSay = !this.building && !this.buildFor && (!this.allowedOnly || (this.allowedTools || []).some((r) => String(r).includes('say.mjs')));
+    const canSay = !this.keptBuild && (!this.buildFor || !!this.building?.full) && (!this.allowedOnly || (this.allowedTools || []).some((r) => String(r).includes('say.mjs')));
     const voiceNote = command || resume ? null : !forOwner ? (this.speak ? villageNoteFor(from, canSay) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
     if (!command && !resume && forOwner) this.speakWentOff = false;
     if (voiceNote) content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: voiceNote }];
@@ -1188,7 +1355,7 @@ export class Agent {
     if (!command && !resume && this.hub.character) {
       let you = null;
       try { you = this.hub.character(this); } catch { you = null; }
-      if (you?.note && (this.youDue || you.stamp !== this.youStamp)) {
+      if (you?.note && !this.keptBuild && (this.youDue || you.stamp !== this.youStamp)) {
         content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: you.note }];
         this.youDue = false;
         this.youStamp = you.stamp;
@@ -1203,6 +1370,12 @@ export class Agent {
     if (!command && !resume && this.processNote) {
       content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: this.processNote }];
       this.processNote = null;
+    }
+    // It moved here from another runtime (runtime-note.js): who it talks to, his last words, what was in work. Once.
+    if (!command && !resume && this.moveNote) {
+      content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: this.moveNote }];
+      this.moveNote = null;
+      this.persist();
     }
     // Once: a voiced agent that has no voice of its own yet learns how to pick one. Not a kept agent whose list refuses
     // voice.mjs (Hustler on d183c573, the ninth's test: the summoned Tyler, who has no shell, was told to run it; the
@@ -1417,6 +1590,18 @@ export class Agent {
   forkPending() { return !!this.forkedFrom && this.forkedFrom === this.sessionId; }
 
   /** now: stop at once (letting go of a session someone else opened), instead of closing stdin and waiting 3 s. */
+  /**
+   * After 'Use my API key' (index.js claudePays): the process restarts so its environment carries the key, and the
+   * message the failed sign-in ate goes again. Between turns only (a failed sign-in ends the turn).
+   */
+  async retryWithKey() {
+    const again = this.authRetry; this.authRetry = null;
+    if (this.proc) { const gone = new Promise((done) => this.exitWaiters.push(done)); this.kill(); await gone; }
+    if (!again?.text) { this.start(); return { retried: false }; }
+    this.send(again.text, again.opts).catch(() => {});
+    return { retried: true };
+  }
+
   kill({ now = false } = {}) {
     if (!this.proc) { this.setStatus(STATUS.IDLE, 'stopped'); return; }
     this.killing = true;

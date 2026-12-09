@@ -41,6 +41,12 @@ function resolveInteractionOrigin(): [number, number, number] | null {
   return camera?.position || avatarPose?.position || null
 }
 
+/** True while he stands where F exports Portal Zero (this button's own reach). */
+export function portalZeroExportInRange(origin: [number, number, number] | null): boolean {
+  if (!origin) return false
+  return distanceToButton(origin) <= INTERACTION_RADIUS
+}
+
 function distanceToButton(origin: [number, number, number]): number {
   return Math.hypot(
     origin[0] - BUTTON_POSITION[0],

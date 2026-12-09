@@ -107,3 +107,36 @@ export function facesSpot(at: [number, number], forward: [number, number], spot:
   if (d < 1e-3 || f < 1e-3) return false
   return (dx * forward[0] + dz * forward[1]) / (d * f) >= Math.cos(maxAngle)
 }
+
+/** A video he has not watched yet, as Mindcraft lists it (mission watch-in-the-thread, Morrow's part). */
+export interface VideoToWatch {
+  agentId: string
+  /** Its maker, the agent whose thread holds it. */
+  name: string
+  title: string
+  /** Its last day in words ('today', 'Thu 10 Dec'), or null without one. */
+  day: string | null
+  expiresOn: string | null
+  /** More of its videos waiting behind this one. */
+  queued: number
+}
+
+/**
+ * The videos he has not watched yet, one per maker (the engine puts each maker's first one on its snapshot), soonest
+ * last day first, then by maker: the Watch rows of his Carbon tab. Not his to watch: watched, sent home, dismissed or
+ * past its last day. Opening a row opens the maker's thread, where the video plays: no player of its own.
+ */
+export function videosToWatch(agents: Array<{ id: string; name: string; watch?: WatchRecord | null }>, now: Date = new Date()): VideoToWatch[] {
+  const out: VideoToWatch[] = []
+  for (const a of agents) {
+    const w = a.watch
+    if (!w || w.watched || !(['following', 'waiting', 'later'] as WatchState[]).includes(w.state)) continue
+    const day = watchDay(w.expiresOn, now)
+    if (day === 'gone') continue
+    out.push({ agentId: a.id, name: a.name, title: w.title, day, expiresOn: w.expiresOn, queued: w.queued })
+  }
+  return out.sort((a, b) => {
+    if (a.expiresOn !== b.expiresOn) return !a.expiresOn ? 1 : !b.expiresOn ? -1 : a.expiresOn < b.expiresOn ? -1 : 1
+    return a.name.localeCompare(b.name)
+  })
+}

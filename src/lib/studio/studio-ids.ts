@@ -179,14 +179,14 @@ export function resultShortId(n: number): string {
 
 export const STUDIO_DEFAULT_AGENT = 'Tyler'
 
-/** Make Video with no clip picked yet (the shrine's value empty). */
 /** The shrine sends a clip in pieces of this many bytes, one request each, appended to one .part (Hustler 8 Dec: a body
  *  through the page server's middleware arrives as one buffer, which cannot pass 2 GB; his 30-minute take is 4.8 GB). */
 export const STUDIO_PIECE_BYTES = 128 * 1024 ** 2
 /** The most one piece may be (the route refuses more): well under the 2 GB a buffer can hold. */
 export const STUDIO_PIECE_MAX = 1024 ** 3
 
-export const STUDIO_NO_CLIP_LINE = 'Pick a clip first: press F at the small shrine, it opens your files.'
+/** Make Video with no clip picked yet (the shrine's value empty). */
+export const STUDIO_NO_CLIP_LINE = 'Point at a recording first: type or paste its path at the shrine.'
 /** Make Video pressed while the picked clip is still on its way to the shrine: a long take (1.3 GB, 9 minutes) copies
  *  for a minute or more, and the press used to say 'Pick a clip first' (Hustler's 0.7.8 gate, 6 Dec). */
 export function studioCopyingLine(name: string, percent: number | null): string {

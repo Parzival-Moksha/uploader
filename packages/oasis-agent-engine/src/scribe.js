@@ -137,7 +137,14 @@ function note(file, data) {
  * Keep a recorded voice message (playable at GET /file/<id>) and transcribe it, in the cloud or (local: true) on this
  * computer. Returns { fileId, mime, transcript, local }.
  */
-export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local = false, localModel = null, agent = null, durationMs = null }) {
+/** The microphone the page says it recorded on (its name and settings), clipped to what a note needs. */
+export function micNote(mic) {
+  if (!mic || typeof mic !== 'object') return null;
+  const n = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null);
+  return { label: String(mic.label || '').slice(0, 120), sampleRate: n(mic.sampleRate), channelCount: n(mic.channelCount), processed: mic.processed === true };
+}
+
+export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local = false, localModel = null, agent = null, durationMs = null, mic = null }) {
   const key = local ? null : readScribeKey();
   if (!local && !key) throw new Error('Voice messages need an ElevenLabs key (ELEVENLABS_API_KEY), or set voice messages to local (Settings > Sound).');
   const audio = Buffer.from(String(audioBase64 || ''), 'base64');
@@ -156,7 +163,8 @@ export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local
     const timeoutMs = 120_000 + Math.ceil(audio.length / (1024 * 1024)) * 30_000;
     transcript = await scribeTranscribe({ audio, name: path.basename(file), mime: type, key, keyterms: ['Anorak', 'Oasis', ...keyterms], timeoutMs });
   }
-  note(file, { kind: 'voice message', agent, at: new Date().toISOString(), ...(durationMs ? { durationMs: Math.round(durationMs) } : {}), transcriber: local ? 'local (Moonshine Medium)' : 'cloud (ElevenLabs scribe_v2)', text: transcript });
+  const micKept = micNote(mic);
+  note(file, { kind: 'voice message', agent, at: new Date().toISOString(), ...(micKept ? { mic: micKept } : {}), ...(durationMs ? { durationMs: Math.round(durationMs) } : {}), transcriber: local ? 'local (Moonshine Medium)' : 'cloud (ElevenLabs scribe_v2)', text: transcript });
   return { fileId, mime: type, transcript, local };
 }
 

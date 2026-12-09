@@ -599,7 +599,8 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
       }
       // Space: note the press; any other key during it makes it a chord (Space + W walks slowly), not a tap.
       if (matchesControl(e.code, 'walk-slow')) {
-        if (!e.repeat) { spaceDownAt = getMouseLookNow(); spaceChord = false }
+        // Pressed with Ctrl, Meta or Alt held (Ctrl+Z, undo, since walk-slow moved to Z): a chord even if they are let go first.
+        if (!e.repeat) { spaceDownAt = getMouseLookNow(); spaceChord = e.ctrlKey || e.metaKey || e.altKey }
       } else if (spaceDownAt > -Infinity) {
         spaceChord = true
       }

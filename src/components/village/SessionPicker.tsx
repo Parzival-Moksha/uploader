@@ -25,6 +25,7 @@ import { START_PACKAGED } from '../../lib/connection-watch'
 import { SummonAvatarPicker, randomSummonAvatar } from './SummonAvatarPicker'
 import { CODEX_BODY, GROK_BODY, hermesProfileLabel, hermesProfileState, kindStates, pickHermesProfile, useEngineRuntimes, type KindState, type SummonRuntime } from './summon-runtimes'
 import { ACP_MODE_LABEL, CODEX_MODES } from './agent-mode'
+import { ENDPOINT_PICKS, endpointKeyName, endpointLine, endpointPick, endpointReach } from '../../lib/village/any-model'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 import { cwdLabel, formatAgo, formatBytes } from './village-status'
 import { FolderBrowser } from './FolderBrowser'
@@ -162,7 +163,8 @@ interface SpawnChoices {
 function spawnWith(args: SpawnAgentArgs, choices: SpawnChoices): Promise<EngineAgentSnapshot> {
   const client = getAgentEngineClient()
   // Codex's first summon may fetch its adapter first (engine): give it time.
-  const spawned = args.runtime === 'codex' ? client.cmd('spawnAgent', args, { timeoutMs: 10 * 60_000 }) : client.spawnAgent(args)
+  // Codex's and Any model's (Pi, about 150 MB) first summons set them up once in the engine: give them time.
+  const spawned = args.runtime === 'codex' || args.runtime === 'pi' ? client.cmd('spawnAgent', args, { timeoutMs: 10 * 60_000 }) : client.spawnAgent(args)
   return spawned.then(agent => {
     if ((!args.runtime || args.runtime === 'claude') && choices.account && choices.account !== 'auto') {
       client.setAccount(agent.id, choices.account).catch(error => showNotice(`It started, but the account could not be set: ${describeError(error)}`, 'error'))
@@ -205,6 +207,10 @@ const KINDS: Array<{ id: SummonKind; name: string; icon: string; picture: string
   { id: 'hermes', name: 'Hermes', icon: '☿', picture: `${TILE}/summon-hermes.gpt2.webp` },
   // Grok Build (xAI). No picture of its own yet: the custom-NPC tile's art stands in.
   { id: 'grok', name: 'Grok', icon: '𝕏', picture: `${TILE}/summon-custom-npc.gpt2.webp` },
+  // Gemini through Google's own Antigravity CLI (agy). No picture of its own yet: the custom-NPC tile's art stands in.
+  { id: 'gemini', name: 'Gemini', icon: '✧', picture: `${TILE}/summon-custom-npc.gpt2.webp` },
+  // Any model (Hipster's name, glyph and tile, 55e3c834): an agent on the model he points it at.
+  { id: 'pi', name: 'Any model', icon: '◎', picture: `${TILE}/summon-any-model.gpt2.webp` },
   { id: 'phone', name: 'Phone call', icon: '☏', picture: `${TILE}/summon-djinn.gpt2.webp` },
 ]
 const PHONE: KindState = { ready: false, line: 'Live voice: not in the engine yet', missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] }
@@ -534,7 +540,7 @@ const CODEX_MODE_CHOICES: Array<[string, string]> = CODEX_MODES.map(mode => [mod
 
 /** A new Codex or Grok agent (both driven over ACP): name, model, its own modes, the avatar and who it is, the folder. */
 function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode, model, onMode, onModel, onDone, onError, extras }: {
-  runtime?: 'codex' | 'grok'
+  runtime?: 'codex' | 'grok' | 'gemini'
   extras?: ReactNode
   folder: { path: string; create: boolean }
   folderNote: string
@@ -553,7 +559,7 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
   const submit = (createCwd = folder.create) => {
     if (!ready) return
     const cwd = folder.path.trim()
-    const label = runtime === 'grok' ? 'Grok' : 'Codex'
+    const label = runtime === 'grok' ? 'Grok' : runtime === 'gemini' ? 'Gemini' : 'Codex'
     const permissionMode = mode || state.defaultMode || (runtime === 'codex' ? 'agent' : '')
     const args: SpawnAgentArgs = { runtime, name: name.trim() || label, cwd, ...(permissionMode ? { permissionMode } : {}) }
     if (model) args.model = model
@@ -576,17 +582,142 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
     <form className="flex flex-col gap-4" data-summon-new={runtime} onSubmit={event => { event.preventDefault(); submit() }}>
       <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
       <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
-        <KitSelectField size="large" label="Model" value={model} onChange={event => onModel(event.target.value)} onKeyDown={stopKeys} title={`${runtime === 'grok' ? 'Grok' : 'Codex'}'s own models, as it named them.`}>
-          <option value="">{runtime === 'grok' ? "Grok's default" : "Codex's default"}</option>
+        <KitSelectField size="large" label="Model" value={model} onChange={event => onModel(event.target.value)} onKeyDown={stopKeys} title={`${runtime === 'grok' ? 'Grok' : runtime === 'gemini' ? 'Gemini' : 'Codex'}'s own models, as it named them.`}>
+          <option value="">{runtime === 'grok' ? "Grok's default" : runtime === 'gemini' ? "Gemini's default" : "Codex's default"}</option>
           {state.models.map(option => <option key={option.value} value={option.value}>{option.displayName || option.value}</option>)}
         </KitSelectField>
         {(runtime === 'codex' || state.modes.length > 0) && <ModeSelect value={mode || state.defaultMode || (runtime === 'codex' ? 'agent' : '')} modes={state.modes.length ? state.modes : CODEX_MODE_CHOICES} onChange={onMode} />}
       </div>
       {extras}
       <div className="text-[12px] opacity-55">
-        {runtime === 'grok' ? 'Grok runs here on your own Grok sign-in (xAI).' : 'Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key).'} It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.
+        {runtime === 'grok' ? 'Grok runs here on your own Grok sign-in (xAI).' : runtime === 'gemini' ? "Gemini runs here through Google's own Antigravity program, on your own Google sign-in." : 'Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key).'} It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.
       </div>
       {state.hint && <div className={`rounded-lg px-3 py-2 text-[12.5px] ${/^(Getting Codex ready|Setting Codex up failed)/.test(state.hint) ? 'border border-amber-300/40 bg-amber-400/10 text-amber-100' : 'opacity-60'}`} data-summon-codex-setup>{state.hint}</div>}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <FolderLine folder={folder.path} note={folderNote} onChange={onBrowse} />
+        <KitButton type="submit" variant="primary" disabled={busy || !ready} className="min-w-[160px] !py-3 !text-[14px]">{busy ? 'Summoning…' : 'Summon'}</KitButton>
+      </div>
+    </form>
+  )
+}
+
+/**
+ * Any model (the owner, 6 Dec ~18:05; Anorak 19:12; Hipster's words; Hermes builder's engine, runtime 'pi'): an agent on
+ * the model he points it at. The address, the model as that address names it, and a key only if it asks for one; the key
+ * goes once to the engine (setModelKey, kept on this machine, never read back: only 'key kept' / 'no key'), the agent
+ * holds only its name. The model list is asked through the engine, so this page never calls a foreign address.
+ */
+function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, extras }: {
+  folder: { path: string; create: boolean }
+  folderNote: string
+  onBrowse: () => void
+  state: KindState
+  onDone: (agentId: string, cwd: string) => void
+  onError: ErrorSink
+  extras?: ReactNode
+}) {
+  const [name, setName] = useState('')
+  const [address, setAddress] = useState(ENDPOINT_PICKS[0].baseUrl)
+  const [model, setModel] = useState('')
+  const [api, setApi] = useState<'openai' | 'anthropic'>('openai')
+  const [key, setKey] = useState('')
+  const [kept, setKept] = useState<string[]>([])
+  const [models, setModels] = useState<string[] | null>(null)
+  const [listLine, setListLine] = useState('')
+  const [busy, setBusy] = useState(false)
+  const keyName = endpointKeyName(address)
+  const keyKept = Boolean(keyName && kept.includes(keyName))
+  const reach = endpointReach(address)
+  const ready = Boolean(folder.path.trim()) && reach !== 'bad' && Boolean(model.trim())
+  useEffect(() => {
+    let live = true
+    getAgentEngineClient().cmd('modelKeys', {}).then(r => { if (live) setKept((r?.keys || []).filter(k => k.set).map(k => k.name)) }).catch(() => { /* an older engine: no keys yet */ })
+    return () => { live = false }
+  }, [])
+  useEffect(() => { setModels(null); setListLine('') }, [address])
+  /** A key he typed goes to the engine first; then the agent (or the list) names it. */
+  const keepKey = async (): Promise<string | undefined> => {
+    if (!keyName) return undefined
+    if (key.trim()) {
+      const r = await getAgentEngineClient().cmd('setModelKey', { keyName, key: key.trim(), baseUrl: address.trim() })
+      setKept((r?.keys || []).filter(k => k.set).map(k => k.name))
+      setKey('')
+      return keyName
+    }
+    return keyKept ? keyName : undefined
+  }
+  const listModels = async () => {
+    setListLine('Asking that address…')
+    try {
+      const usedKey = await keepKey()
+      const r = await getAgentEngineClient().cmd('listModels', { baseUrl: address.trim(), ...(usedKey ? { keyName: usedKey } : {}) })
+      const ids = r?.models || []
+      setModels(ids)
+      setListLine(ids.length ? `${ids.length} model${ids.length === 1 ? '' : 's'} there.` : 'It answered, but lists no models: type the name.')
+      if (ids.length && !ids.includes(model)) setModel(ids[0])
+    } catch (error) {
+      setModels(null)
+      setListLine(describeError(error))
+    }
+  }
+  const submit = async (createCwd = folder.create) => {
+    if (!ready) return
+    const cwd = folder.path.trim()
+    setBusy(true)
+    onError(null)
+    try {
+      const usedKey = await keepKey()
+      const args: SpawnAgentArgs = { runtime: 'pi', name: name.trim() || model.trim().split('/').pop() || 'Any model', cwd, endpoint: { baseUrl: address.trim(), model: model.trim(), api, ...(usedKey ? { keyName: usedKey } : {}) } }
+      if (createCwd) args.createCwd = true
+      const agent = await spawnWith(args, { model: '', permissionMode: '', account: 'auto' })
+      onDone(agent.id, cwd)
+    } catch (error) {
+      const message = describeError(error)
+      if (!createCwd && message.startsWith('cwd does not exist')) onError({ message: `The folder ${cwd} does not exist yet.`, action: { label: 'Create it and summon', run: () => { void submit(true) } } })
+      else onError({ message: `Summoning failed: ${message}` })
+    } finally {
+      setBusy(false)
+    }
+  }
+  const pick = endpointPick(address)
+  return (
+    <form className="flex flex-col gap-4" data-summon-new="pi" onSubmit={event => { event.preventDefault(); void submit() }}>
+      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
+      <div className="flex flex-col gap-1.5">
+        <KitTextField size="large" label="Address" value={address} onChange={event => setAddress(event.target.value)} onKeyDown={stopKeys} placeholder="http://localhost:11434/v1" hint="http://localhost:11434/v1 for Ollama · http://localhost:1234/v1 for LM Studio · https://openrouter.ai/api/v1" />
+        <div className="flex flex-wrap gap-1.5">
+          {ENDPOINT_PICKS.map(p => (
+            <KitButton key={p.id} type="button" variant={pick?.id === p.id ? 'primary' : 'plain'} onClick={() => { setAddress(p.baseUrl); setApi(p.api) }} className="!px-2.5 !py-1 !text-[12px]">{p.label}</KitButton>
+          ))}
+        </div>
+        {address.trim() && <div className={`text-[12.5px] ${reach === 'internet' ? 'text-amber-100/90' : reach === 'bad' ? 'text-rose-200/90' : 'opacity-70'}`} data-any-model-reach={reach}>{endpointLine(address)}</div>}
+      </div>
+      <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
+        <div className="flex flex-col gap-1.5">
+          {models && models.length > 0 ? (
+            <KitSelectField size="large" label="Model" value={model} onChange={event => setModel(event.target.value)} onKeyDown={stopKeys}>
+              {models.map(id => <option key={id} value={id}>{id}</option>)}
+            </KitSelectField>
+          ) : (
+            <KitTextField size="large" label="Model" value={model} onChange={event => setModel(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. qwen3:32b" hint="its name as that address knows it" />
+          )}
+          <div className="flex items-center gap-2 text-[12px]">
+            <KitButton type="button" variant="plain" disabled={reach === 'bad'} onClick={() => { void listModels() }} className="!px-2.5 !py-1 !text-[12px]">List its models</KitButton>
+            {listLine && <span className="opacity-70">{listLine}</span>}
+          </div>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <KitTextField size="large" type="password" autoComplete="off" label="Key (optional)" value={key} onChange={event => setKey(event.target.value)} onKeyDown={stopKeys} placeholder={keyKept ? 'kept: type to replace' : pick && !pick.needsKey ? 'not needed here' : ''} hint="only if the address asks for one; kept in the keychain on this computer" />
+          <div className="text-[12px] opacity-70" data-any-model-key={keyKept ? 'kept' : 'none'}>{keyKept ? 'A key is kept for this address.' : 'No key kept for this address.'}</div>
+        </div>
+      </div>
+      <KitSelectField size="large" label="It speaks" value={api} onChange={event => setApi(event.target.value === 'anthropic' ? 'anthropic' : 'openai')} onKeyDown={stopKeys} title="Almost every address speaks the OpenAI style (Ollama, LM Studio, llama.cpp, OpenRouter).">
+        <option value="openai">OpenAI style (most addresses)</option>
+        <option value="anthropic">Anthropic style</option>
+      </KitSelectField>
+      {extras}
+      <div className="text-[12px] opacity-55">Pick a model that can use tools, or it can talk but not build. It runs here, on your machine or your key, with every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.</div>
+      {state.hint && <div className={`rounded-lg px-3 py-2 text-[12.5px] ${/failed/.test(state.hint) ? 'border border-amber-300/40 bg-amber-400/10 text-amber-100' : 'opacity-60'}`}>{state.hint}</div>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <FolderLine folder={folder.path} note={folderNote} onChange={onBrowse} />
         <KitButton type="submit" variant="primary" disabled={busy || !ready} className="min-w-[160px] !py-3 !text-[14px]">{busy ? 'Summoning…' : 'Summon'}</KitButton>
@@ -873,6 +1004,7 @@ export function SessionPicker() {
   const [codexModel, setCodexModel] = useState('')
   const [grokModel, setGrokModel] = useState('')
   const [grokMode, setGrokMode] = useState('')
+  const [geminiModel, setGeminiModel] = useState('')
   const [lastCwd, setLastCwd] = useState('')
   const [pickedCwd, setPickedCwd] = useState('')
   const [browsing, setBrowsing] = useState(false)
@@ -895,7 +1027,7 @@ export function SessionPicker() {
     setCodexMode(saved.codexMode || 'agent')
     setCodexModel(saved.codexModel || '')
     const request = takeSummonRequest()
-    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' ? saved.kind : 'claude')
+    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' || saved.kind === 'gemini' || saved.kind === 'pi' ? saved.kind : 'claude')
     setKind(startKind)
     setHere(Boolean(request?.here))
     setAvatar(startKind === 'codex' ? CODEX_BODY : startKind === 'grok' ? GROK_BODY : randomSummonAvatar())
@@ -925,7 +1057,7 @@ export function SessionPicker() {
   const pickKind = (next: SummonKind) => {
     setKind(next)
     setError(null)
-    if (next === 'claude' || next === 'hermes' || next === 'codex' || next === 'grok') remember({ kind: next })
+    if (next === 'claude' || next === 'hermes' || next === 'codex' || next === 'grok' || next === 'gemini' || next === 'pi') remember({ kind: next })
     // A Codex villager has its own look, so it reads apart from a Claude one at a glance (still changeable below).
     if (next === 'codex') setAvatar(CODEX_BODY)
     else if (next === 'grok') setAvatar(GROK_BODY)
@@ -1001,6 +1133,33 @@ export function SessionPicker() {
                   model={grokModel}
                   onMode={setGrokMode}
                   onModel={setGrokModel}
+                  onDone={onDone}
+                  onError={setError}
+                  extras={extras}
+                />
+              </div>
+            </>
+          ) : kind === 'pi' ? (
+            <>
+              <ErrorBox error={error} onClear={() => setError(null)} />
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
+                <NewAnyModel folder={folder} folderNote={folderNote} onBrowse={() => setBrowsing(true)} state={states.pi} onDone={onDone} onError={setError} extras={extras} />
+              </div>
+            </>
+          ) : kind === 'gemini' ? (
+            <>
+              <ErrorBox error={error} onClear={() => setError(null)} />
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
+                <NewCodex
+                  runtime="gemini"
+                  folder={folder}
+                  folderNote={folderNote}
+                  onBrowse={() => setBrowsing(true)}
+                  state={states.gemini}
+                  mode=""
+                  model={geminiModel}
+                  onMode={() => {}}
+                  onModel={setGeminiModel}
                   onDone={onDone}
                   onError={setError}
                   extras={extras}

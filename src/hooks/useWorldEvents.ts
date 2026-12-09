@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import type { CatalogPlacement, ConjuredAsset, CraftedScene, ObjectBehavior, WorldLight } from '@/lib/conjure/types'
-import { cancelPendingSave, getActiveWorldId, getWorldRegistry } from '@/lib/forge/world-persistence'
+import { cancelPendingSave, getActiveWorldId, getWorldRegistry, saveWasRefused } from '@/lib/forge/world-persistence'
 import type { WorldEvent } from '@/lib/mcp/world-events'
 import { useOasisStore } from '@/store/oasisStore'
 import type { AgentAvatar, AgentWindow, AgentWindowType } from '@/lib/agent-window-types'
@@ -365,6 +365,8 @@ export function useWorldEvents() {
   const processingQueueRef = useRef(false)
   const actorPositionRef = useRef(new Map<string, [number, number, number]>())
   const needsRemoteReloadRef = useRef(false)
+  /** These events carried a server save the page caught up with (its loaded time moved to it). */
+  const caughtUpRef = useRef(false)
   const disposedRef = useRef(false)
 
   useEffect(() => {
@@ -1049,6 +1051,19 @@ export function useWorldEvents() {
       }
 
       const applied = applyRemoteWorldEvent(event)
+      // The server's save this event belongs to (lib/mcp/world-events.ts): held exactly its 'from', the page now holds
+      // the server's world at its 'to' (Debugger, 6 Dec: else every later save of the page was refused until a reload).
+      // A tool that sends several events for one save sends them together (emitWorldEvent is synchronous, one after
+      // the other), so they land in this same queue batch, before the page saves again below. Keep it that way: an
+      // event sent later than the page's next save would be missing from what that save writes.
+      if (applied) {
+        const serverSave = event.data?.serverSave as { from?: unknown; to?: unknown } | undefined
+        const loadedAt = useOasisStore.getState()._worldLoadedAt
+        if (serverSave && typeof serverSave.from === 'string' && typeof serverSave.to === 'string' && loadedAt === serverSave.from) {
+          useOasisStore.setState({ _worldLoadedAt: serverSave.to })
+          caughtUpRef.current = true
+        }
+      }
       if (shouldManifest && manifestPosition && applied) {
         // Keep actor choreography from blocking remote world updates and input for seconds.
         void playManifestSequence(event, manifestPosition, agentSettings, materializedObjectId).catch(error => {
@@ -1070,7 +1085,9 @@ export function useWorldEvents() {
       if (processingQueueRef.current) return
       processingQueueRef.current = true
       needsRemoteReloadRef.current = false
-      cancelPendingSave()
+      caughtUpRef.current = false
+      // A save still waiting holds the state from before these events: dropped, and sent again after them (below).
+      const droppedSave = cancelPendingSave()
       useOasisStore.setState({ _isReceivingRemoteUpdate: true })
 
       try {
@@ -1084,6 +1101,9 @@ export function useWorldEvents() {
         useOasisStore.setState({ _isReceivingRemoteUpdate: false })
         if (!disposedRef.current && needsRemoteReloadRef.current) {
           scheduleRemoteReload()
+        } else if (!disposedRef.current && (droppedSave || (caughtUpRef.current && saveWasRefused()))) {
+          // The page's own change (dropped above, or refused before it caught up) goes out again, with the events in it.
+          useOasisStore.getState().saveWorldState()
         }
       }
     }

@@ -37,6 +37,7 @@
     "pic-to-3d": { "gpt2": "/ui/spellbook/tiles/pic-to-3d.gpt2.webp" },
     "summon-claude-code": { "gpt2": "/ui/spellbook/tiles/summon-claude-code.gpt2.webp" },
     "summon-codex": { "gpt2": "/ui/spellbook/tiles/summon-codex.gpt2.webp" },
+    "summon-any-model": { "gpt2": "/ui/spellbook/tiles/summon-any-model.gpt2.webp" },
     "summon-djinn": { "gpt2": "/ui/spellbook/tiles/summon-djinn.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-djinn.nano2.webp" },
     "summon-custom-npc": { "gpt2": "/ui/spellbook/tiles/summon-custom-npc.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-custom-npc.nano2.webp" },
     "summon-fighter-npc": { "gpt2": "/ui/spellbook/tiles/summon-fighter-npc.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-fighter-npc.nano2.webp" },

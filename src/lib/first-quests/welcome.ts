@@ -1,0 +1,57 @@
+// The welcome a newcomer answers on first arrival (the owner, 7 Dec: "do you want to build, shoot, or do something random?").
+// On a fresh install and on the deployed Oasis. It does not take the keyboard: W still walks. The chain after the
+// answer is the path below. Shoot is the fire spell and the dummy. Build is making something, and on an install it
+// goes on to an agent. Random is the whole chain on an install, and a short mix on the deployed Oasis (no local agent
+// there). Words for the tracker; the chain state lives in state.ts.
+
+import type { QuestId } from './state'
+
+export type WelcomeChoice = 'build' | 'shoot' | 'random'
+
+export const WELCOME = {
+  header: 'A first question',
+  title: 'What do you want to do?',
+  line: 'Build, shoot, or try something random. Skip does a bit of everything.',
+  choices: [
+    { id: 'build' as const, label: 'Build', note: 'Make something and put it in the world.' },
+    { id: 'shoot' as const, label: 'Shoot', note: 'A fire spell, and something to hit.' },
+    { id: 'random' as const, label: 'Something random', note: 'A little of each. Skip any you do not want.' },
+  ],
+}
+
+const FULL: readonly QuestId[] = [
+  'walk-to-light', 'place-thing', 'cast-dummy', 'change-body', 'see-keys',
+  'summon-agent', 'talk-agent', 'agent-builds', 'pick-agent', 'bring-session',
+]
+
+/**
+ * The quests that follow this answer, in order. `hosted`: the deployed Oasis, where a local agent is not there to summon.
+ * `writable`: the visitor can place an object in this world. A read-only hosted world drops place-thing, or that quest
+ * sits until they skip it (Merge Goat, on 5c08eb4e).
+ */
+export function pathFor(choice: WelcomeChoice, hosted: boolean, writable = false): readonly QuestId[] {
+  const place = !hosted || writable
+  if (choice === 'shoot') return ['walk-to-light', 'cast-dummy']
+  if (choice === 'build') {
+    if (!hosted) return ['walk-to-light', 'place-thing', 'summon-agent', 'talk-agent', 'agent-builds', 'pick-agent', 'bring-session']
+    return place ? ['walk-to-light', 'place-thing'] : ['walk-to-light']
+  }
+  if (!hosted) return FULL
+  return place ? ['walk-to-light', 'place-thing', 'cast-dummy'] : ['walk-to-light', 'cast-dummy']
+}
+
+/** Whether this visitor can place an object. Same rule as the store's write check: view mode uses its own flag; a known world uses canWrite; before the list loads, only a local empty list may write. */
+export function worldCanBeWritten(input: { viewMode: boolean; viewEditable: boolean; canWrite: boolean | null; hosted: boolean; registryEmpty: boolean }): boolean {
+  if (input.viewMode) return input.viewEditable
+  if (input.canWrite !== null) return input.canWrite
+  return !input.hosted && input.registryEmpty
+}
+
+/** The install's random path is the original chain, in its original order. */
+export function fullChain(): readonly QuestId[] { return FULL }
+
+/** What a saved browser already answered. A chain that started before the question existed keeps the old order. */
+export function choiceFromSave(raw: unknown, started: boolean): WelcomeChoice | null {
+  if (raw === 'build' || raw === 'shoot' || raw === 'random') return raw
+  return started ? 'random' : null
+}

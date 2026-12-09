@@ -17,6 +17,19 @@
 // Reports go in small batches; one that fails is kept and sent with the next (bounded). The work book books
 // each (agent, kind, time) once, so a report that also arrives from an older page is not counted twice.
 
+import { splitSpan } from './mission-credit.js';
+
+/**
+ * A helper's tokens: Claude's task notice gives { total_tokens, tool_uses, duration_ms } (no input/output split), ACP
+ * runtimes may give input/output. Null when neither (Citizens' note on 9513c0c2).
+ */
+export function helperTokens(usage) {
+  if (!usage || typeof usage !== 'object') return null;
+  if (typeof usage.input === 'number' || typeof usage.output === 'number') return { in: usage.input ?? null, out: usage.output ?? null, cacheRead: usage.cacheRead ?? null, cacheWrite: usage.cacheCreation ?? null };
+  const total = usage.total_tokens ?? usage.totalTokens;
+  return typeof total === 'number' ? { total } : null;
+}
+
 /** Own time in a turn: its length minus the union of the spans (helpers, waits on the owner) inside it. */
 export function ownTurnMs(durationMs, endTs, helpers) {
   const from = endTs - durationMs;
@@ -39,7 +52,8 @@ const MAX_QUEUE = 2000;
 export class AgentHours {
   /**
    * @param {{ webUrl?: string, headers?: () => Record<string,string>, fetch?: typeof fetch, flushMs?: number,
-   *           heartbeatMs?: number, log?: (...a: any[]) => void, enabled?: boolean }} o
+   *           heartbeatMs?: number, log?: (...a: any[]) => void, enabled?: boolean,
+   *           ledger?: { credit: (line: any) => any } | null, missions?: { get: (agentId: string) => ({ mission: string, how: string } | null) } | null }} o
    */
   constructor(o = {}) {
     this.webUrl = (o.webUrl || process.env.OASIS_WEB_URL || 'http://127.0.0.1:4516').replace(/\/+$/, '');
@@ -49,12 +63,17 @@ export class AgentHours {
     this.heartbeatMs = o.heartbeatMs ?? 5 * 60_000;
     this.log = o.log || (() => {});
     this.enabled = o.enabled !== false;
+    /** The mission credit (mission-credit.js): `ledger` writes the lines, `missions.get(agentId)` says what an agent is on. Both optional. */
+    this.ledger = o.ledger || null;
+    this.missions = o.missions || null;
     /** agentId -> Map(helper id -> { start, end }) */
     this.spans = new Map();
     /** agentId -> Map(permission request id -> { start, end, helper }): waits on the owner's answer; helper = whose */
     this.waits = new Map();
     /** agentId -> Map(tool use id -> the helper's tool use id), for tools a helper calls */
     this.helperTools = new Map();
+    /** agentId -> { open: Map(tool use id -> start), done: [[start, end]] }: the agent's own tool calls, for the inference estimate */
+    this.tools = new Map();
     this.queue = [];
     this.timer = null;
     this.beat = null;
@@ -81,6 +100,15 @@ export class AgentHours {
     if (!this.enabled || !event || !agent) return;
     const { kind, agentId, ts } = event;
     if (typeof ts !== 'number') return;
+    if (kind === 'tool.start' || kind === 'tool.end') {
+      // Tool time of the agent itself (a helper's tools are its helper's), for the net inference estimate.
+      if (typeof event.toolUseId === 'string' && event.toolUseId && !event.parentToolUseId) {
+        let t = this.tools.get(agentId);
+        if (!t) this.tools.set(agentId, (t = { open: new Map(), done: [] }));
+        if (kind === 'tool.start') { t.open.set(event.toolUseId, ts); if (t.open.size > 500) t.open.delete(t.open.keys().next().value); }
+        else if (t.open.has(event.toolUseId)) { t.done.push([t.open.get(event.toolUseId), ts]); t.open.delete(event.toolUseId); if (t.done.length > 500) t.done.shift(); }
+      }
+    }
     if (kind === 'tool.start') {
       if (typeof event.parentToolUseId !== 'string' || !event.parentToolUseId || typeof event.toolUseId !== 'string') return;
       let tools = this.helperTools.get(agentId);
@@ -124,17 +152,52 @@ export class AgentHours {
       span.end = ts;
       // A helper counts in full, less any time it stood still on the owner's answer to its own tool.
       const own = [...waits.values()].filter((w) => w.helper && (w.helper === spanId || w.helper === span.other || ids.includes(w.helper)));
-      this.push({ ...who, ts, kind: 'helper', ms: ownTurnMs(ts - span.start, ts, own) });
+      const helperMs = ownTurnMs(ts - span.start, ts, own);
+      this.push({ ...who, ts, kind: 'helper', ms: helperMs });
+      this.creditSpan(agent, agentId, { start: span.start, end: ts, kind: 'helper', ms: helperMs, tokens: helperTokens(event.usage) });
       for (const [id, w] of waits) if (own.includes(w) && w.end !== null) waits.delete(id);
       const tools = this.helperTools.get(agentId);
       if (tools) for (const [tool, parent] of tools) if (parent === spanId || ids.includes(parent)) tools.delete(tool);
       return;
     }
     if (!(event.durationMs > 0)) return;
-    this.push({ ...who, ts, kind: 'turn', ms: ownTurnMs(event.durationMs, ts, [...[...spans.values()].filter((s) => !s.background), ...[...waits.values()].filter((w) => !w.helper)]) });
+    const turnReport = { ...who, ts, kind: 'turn', ms: ownTurnMs(event.durationMs, ts, [...[...spans.values()].filter((s) => !s.background), ...[...waits.values()].filter((w) => !w.helper)]) };
+    this.push(turnReport);
+    // Net inference time (the owner, 7 Dec: model time apart from total work time, every runtime). Claude's result
+    // carries the CLI's duration_api_ms: exact. The others send none (ACP has no such figure), so it is estimated as the
+    // agent's own turn time less its own tool calls, and marked estimated.
+    const own = this.queue[this.queue.length - 1].ms;
+    const t = this.tools.get(agentId);
+    let ms; let estimated = false;
+    if (event.durationApiMs > 0) ms = Math.min(event.durationApiMs, own);
+    else { estimated = true; ms = ownTurnMs(own, ts, t ? t.done.map(([start, end]) => ({ start, end })) : []); }
+    this.push({ ...who, ts, kind: 'inference', ms, ...(estimated ? { estimated: true } : {}) });
+    this.creditSpan(agent, agentId, { start: ts - event.durationMs, end: ts, kind: 'turn', ms: turnReport.ms, inferMs: ms, inferEstimated: estimated, tokens: event.usage ? { in: event.usage.input ?? null, out: event.usage.output ?? null, cacheRead: event.usage.cacheRead ?? null, cacheWrite: event.usage.cacheCreation ?? null } : null, calls: Array.isArray(event.calls) && !event.callsCut ? event.calls : null });
+    if (t) t.done = t.done.filter(([, end]) => end > ts);
     // Helpers and waits that finished before this turn ended are done with.
     for (const [id, span] of spans) if (span.end !== null && span.end <= ts) spans.delete(id);
     for (const [id, wait] of waits) if (!wait.helper && wait.end !== null && wait.end <= ts) waits.delete(id);
+  }
+
+  /**
+   * Credit lines in the mission ledger, by agent id, with its runtime and tokens. Never throws. A turn whose mission
+   * changed partway is one line per piece (splitSpan: time and inference shared by wall time, tokens by the turn's own
+   * API calls when known, else by wall time and marked estimated); a helper books whole under the mission it started on; otherwise the mission now (Morrow, 8 Dec).
+   */
+  creditSpan(agent, agentId, span) {
+    if (!this.ledger) return;
+    try {
+      // `calls`: the turn's own API calls with exact tokens (Claude's stream), for the split only; never in a line.
+      const { start, calls, ...line } = span;
+      const me = { who: agentId, name: agent?.name || agentId, runtime: agent?.runtime || 'claude' };
+      const m = this.missions;
+      if (line.kind === 'turn' && typeof start === 'number' && start < line.end && typeof m?.between === 'function') {
+        const pieces = m.between(agentId, start, line.end);
+        if (pieces.length > 1) { for (const p of splitSpan(line, pieces, calls)) this.ledger.credit({ ...p, ...me }); return; }
+      }
+      const on = (line.kind === 'helper' && typeof start === 'number' && typeof m?.at === 'function' ? m.at(agentId, start) : m?.get(agentId)) || null;
+      this.ledger.credit({ ...line, ...me, mission: on?.mission || null, how: on?.how || 'none' });
+    } catch { /* the books never break a turn */ }
   }
 
   /**

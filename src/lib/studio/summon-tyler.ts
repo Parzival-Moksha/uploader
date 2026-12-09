@@ -20,8 +20,8 @@ export const TYLER_OFFER_LINE = `No ${STUDIO_DEFAULT_AGENT} here: press Make Vid
 /** A Codex Tyler: Codex has no list like Claude Code's, so he runs in its Auto review mode and may ask. */
 export const TYLER_CODEX_LINE = `${STUDIO_DEFAULT_AGENT} runs on Codex here: he may ask you once before his editor writes the finished video into your studio folder.`
 /** The page's own notice when his tools start downloading, and when they are ready (Anorak 03:40: never silent). */
-/** The one-time setup's size, as the button says it (tyler-pack.ts TYLER_SETUP_BYTES: measured 4 Dec, 906 MB on disk). */
-export const TYLER_SETUP_MB = 910
+/** The one-time setup's size, as the button says it (tyler-pack.ts TYLER_SETUP_BYTES: measured 4 Dec, 906 MB on disk, + 84 MB for Diarization 6 Dec). */
+export const TYLER_SETUP_MB = 990
 const THEN = `Then ${STUDIO_DEFAULT_AGENT} starts by himself.`
 export const TYLER_SETUP_NOTICE = `${STUDIO_DEFAULT_AGENT} is here. Getting his tools ready, once (about ${TYLER_SETUP_MB} MB, about 5 minutes on an ordinary connection): the Make Video button shows how far. ${THEN}`
 export const TYLER_READY_LINE = `${STUDIO_DEFAULT_AGENT}'s tools are ready: he is starting your video.`

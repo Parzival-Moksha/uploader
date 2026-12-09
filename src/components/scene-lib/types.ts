@@ -62,6 +62,10 @@ export interface OasisSettings {
   boltDesignRandom: boolean
   /** Firebolts leave a grey-black smoke trail (one draw call; off for weak machines: the owner, 5 Dec). */
   boltSmoke: boolean
+  /** Studio stations, the agent windows and the desk windows drawn inside the 3D world (HtmlInScene, Chrome/Brave 157+): hidden
+   *  behind what stands in front of them. Off: they float on top as before (Anorak 6 Dec: one press back if text is soft
+   *  or a click misses on his card). On by default. */
+  panelsInScene: boolean
   /** Holding a combat spell, the body faces the aim while it moves and walks sideways/backwards (off: it moves and turns
    *  as unarmed; Anorak, 5 Dec: one way of moving everywhere, lock-on a named toggle). */
   combatLockOn: boolean

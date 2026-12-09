@@ -15,6 +15,7 @@ import { restNow } from '@/lib/away-mode'
 import type { ViewDistance } from '@/lib/forge/camera-range'
 import { KitButton, KitSelectField, KitToggle } from '@/components/ui-kit'
 import type { FrameCap } from '@/lib/frame-cap'
+import { htmlInCanvasSupported } from '@/components/forge/HtmlInScene'
 
 function Choice<T extends string | number>({ label, hint, value, options, name, onChange }: {
   label: string
@@ -140,6 +141,9 @@ function Slider({
 
 export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps) {
   const { settings, updateSetting } = useContext(SettingsContext)
+  // After mount only (the page's first render runs on the server, which has no canvas to ask).
+  const [panelsDrawable, setPanelsDrawable] = useState(false)
+  useEffect(() => { setPanelsDrawable(htmlInCanvasSupported()) }, [])
   const graphics = useSavedGraphicsPrefs()
   const flop = useFlopCaps()
   const [fullscreenActive, setFullscreenActive] = useState(false)
@@ -226,6 +230,12 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
         />
         <Toggle label="Helper Grid" active={settings.showGrid} onChange={() => updateSetting('showGrid', !settings.showGrid)} />
         <Toggle label="Show Orbit Pivot" active={settings.showOrbitTarget} onChange={() => updateSetting('showOrbitTarget', !settings.showOrbitTarget)} />
+        <Toggle label="Panels inside the 3D world" active={settings.panelsInScene !== false} onChange={() => updateSetting('panelsInScene', settings.panelsInScene === false)} />
+        <div className="text-[10px] text-gray-500 leading-snug mb-1.5">
+          {panelsDrawable
+            ? 'On: Studio stations and the agent and desk windows sit in the world, hidden behind whatever stands in front. Off: they float on top, always sharp. Browser windows always float.'
+            : 'This browser cannot draw panels into the world (Chrome or Brave 157 and up can), so they float on top.'}
+        </div>
       </section>
 
       <section className="border-t border-white/10 pt-3">

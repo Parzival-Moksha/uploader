@@ -7,8 +7,9 @@
 
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { CRAFT_MAX_PIECES, craftShouldStop, craftStopLine, type CraftStop } from '../../../../lib/craft-limits'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { CRAFT_MAX_MS, CRAFT_MAX_PIECES, craftShouldStop, craftStopLine, type CraftStop } from '../../../../lib/craft-limits'
+import { beginCraft, craftsRunning, stopCrafts, subscribeCrafts } from '../../../../lib/craft-activity'
 import { useOasisStore } from '../../../../store/oasisStore'
 import { dispatch } from '../../../../lib/event-bus'
 import { extractPartialCraftData } from '../../../../lib/craft-stream'
@@ -37,7 +38,6 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
   const updateCraftedScene = useOasisStore(s => s.updateCraftedScene)
   const craftModel = useOasisStore(s => s.craftModel)
   const setCraftModel = useOasisStore(s => s.setCraftModel)
-  const setCraftingState = useOasisStore(s => s.setCraftingState)
 
   const [prompt, setPrompt] = useState('')
   // Which models this machine can run (GET /api/craft/models: Claude Code signed in, an OpenRouter key). The owner,
@@ -66,14 +66,15 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
   const abortRef = useRef<AbortController | null>(null)
   const [craftPieces, setCraftPieces] = useState(0)
   const [stopNote, setStopNote] = useState('')
-  // Told to the page (oasis:crafts-active { count }): three spells waits for a craft to finish before its next cards.
-  useEffect(() => { window.dispatchEvent(new CustomEvent('oasis:crafts-active', { detail: { count: activeCrafts } })) }, [activeCrafts])
+  // A craft goes on when this window is closed (lib/craft-activity.ts): a reopened one still says it is busy.
+  const running = useSyncExternalStore(subscribeCrafts, craftsRunning, craftsRunning)
+  const busy = activeCrafts > 0 || running > 0
   const [expandNew, setExpandNew] = useState(defaultExpandNew)
   const [expandGallery, setExpandGallery] = useState(defaultExpandGallery)
 
   const handleCraft = useCallback(async () => {
     const text = prompt.trim()
-    if (!text || busyRef.current) return
+    if (!text || busyRef.current || craftsRunning() > 0) return
     busyRef.current = true
     const controller = new AbortController()
     abortRef.current = controller
@@ -86,7 +87,9 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
     const spawn = derivePlayerCastSpawn(4)
-    setCraftingState(true, text, spawn.position)
+    const endCraft = beginCraft(text, spawn.position, () => controller.abort())
+    // A stream that goes silent never reaches the checks below (they run on each chunk): the clock ends it too.
+    const watchdog = window.setTimeout(() => controller.abort(), CRAFT_MAX_MS + 10_000)
     const originWorldId = useOasisStore.getState().activeWorldId
 
     const sceneId = `craft_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
@@ -174,13 +177,11 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
       busyRef.current = false
       abortRef.current = null
       void refreshDemoCredits()
-      setActiveCrafts(n => {
-        const next = n - 1
-        if (next <= 0) setCraftingState(false)
-        return Math.max(0, next)
-      })
+      window.clearTimeout(watchdog)
+      endCraft(useOasisStore.getState().craftedScenes.some(s => s.id === sceneId && s.objects.length > 0))
+      setActiveCrafts(n => Math.max(0, n - 1))
     }
-  }, [prompt, craftModel, addCraftedScene, updateCraftedScene, setCraftingState])
+  }, [prompt, craftModel, addCraftedScene, updateCraftedScene])
 
   // The deployed Oasis crafts with one pinned model at a fixed price (the doorman); its button shows that price, and
   // what a craft costs and what is left shows before crafting (the owner at the event, 28 Nov).
@@ -237,9 +238,9 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
               : 'Streaming LLM scene composer'}
           </span>
           <div className="flex items-center gap-1.5">
-            {activeCrafts > 0 && (
+            {busy && (
               <button
-                onClick={() => abortRef.current?.abort()}
+                onClick={stopCrafts}
                 data-craft-stop
                 title="Stop: the craft keeps the pieces it has made"
                 className="px-2 py-1.5 rounded-lg text-xs font-bold"
@@ -250,8 +251,8 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
             )}
             <button
               onClick={handleCraft}
-              data-craft-busy={activeCrafts > 0 ? '1' : '0'}
-              disabled={!prompt.trim() || (!credits && noneAvailable) || cannotAfford || activeCrafts > 0}
+              data-craft-busy={busy ? '1' : '0'}
+              disabled={!prompt.trim() || (!credits && noneAvailable) || cannotAfford || busy}
               className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed"
               style={{
                 background: 'rgba(59, 130, 246, 0.3)',
@@ -259,7 +260,7 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
                 border: '1px solid rgba(59, 130, 246, 0.5)',
               }}
             >
-              {activeCrafts > 0 ? `Crafting… ${craftPieces} piece${craftPieces === 1 ? '' : 's'}` : 'Craft ⚙'}
+              {activeCrafts > 0 ? `Crafting… ${craftPieces} piece${craftPieces === 1 ? '' : 's'}` : busy ? 'Crafting…' : 'Craft ⚙'}
             </button>
           </div>
         </div>

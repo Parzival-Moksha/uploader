@@ -31,14 +31,18 @@ import {
 } from '../../lib/browser-window-focus'
 import { addVillageProximityRival, isInVillagePlaza } from '../village/village-actions'
 import { getAudioElement } from './WorldObjects'
-import { VIDEO_BUTTON_EVENT, VIDEO_STEP_S, arrowsStepVideo, isWalkingKey, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys, type PlayState, type VideoSpot } from '../../lib/video-keys'
+import { VIDEO_BUTTON_EVENT, arrowsStepVideo, isWalkingKey, mediaSpots, mediaStepDelta, musicYieldsTo, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys, type MediaObject, type PlayState, type VideoSpot } from '../../lib/video-keys'
+import { findNearestObjectInteraction } from '../../lib/object-interactions'
+import { getSelectedVillageAgent } from '../../lib/village/agent-selection'
+import { WELCOME_HUB_WORLD_ID } from '../../lib/portal-gates'
+import { portalZeroExportInRange } from './PortalZeroCanonicalButton'
 import { pickKeysTarget, type Thing } from '../../lib/one-mode/keys-target'
 import { getOneMode, getSelection, setKeysTarget, subscribeOneMode } from '../../lib/one-mode/one-mode'
 import { useOneMode } from '../../lib/one-mode/use-one-mode'
 import { skillNeeds, subscribeSkillNeeds } from '../village/academy-store'
 import { STUDIO_PREVIEW_NEAR_M, STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, previewPlays, previewStation, stationById } from '../../lib/studio/studio-ids'
 import { insideButtonReach } from '../../lib/studio/drum'
-import { pickStation, setStationInFocus, stationInFocus, stationSpot, type StationSpot } from '../../lib/studio/station-focus'
+import { aimedStation, pickStation, setStationAimed, setStationInFocus, stationFit, stationInFocus, stationSpot, STATION_FRONT_MIN_M, type StationSpot } from '../../lib/studio/station-focus'
 import { PANEL_LOCAL, panelKindFor } from '../../lib/studio/station-panel'
 import { SHOW_SWITCH_ID } from '../../lib/studio/shows'
 import { openStationPanel, playerPress, quickChangePanel, stationPanelOpen, toggleStationPanel } from './station-panel-control'
@@ -128,21 +132,86 @@ export function nearestFunctionalObject(actor: Vec3 | null = actorNow()): { id: 
   return { id: nearest.id, distance: Math.hypot(at[0] - actor[0], at[2] - actor[2]) }
 }
 
-// ── videos in the world: F plays and pauses, E steps 5 s back and G forward, the arrows once used (lib/video-keys.ts) ──
+// ── video and music in reach: F plays and pauses, E steps 5 s back, G 15 s forward (lib/video-keys.ts) ──
 
-function videoSpotsNow(): VideoSpot[] {
+function mediaSpotsNow(): VideoSpot[] {
   const s = useOasisStore.getState()
-  // Not a Studio preview: those play by themselves near their station (below), and F there is the station's.
-  return s.placedCatalogAssets.filter(p => p.videoUrl && !p.id.startsWith(STUDIO_PREVIEW_PREFIX)).map(p => ({
-    id: p.id,
-    position: (s.transforms[p.id]?.position ?? p.position) as Vec3,
-    scale: typeof p.scale === 'number' ? p.scale : 1,
-  }))
+  const inWorld = new Set(s.worldConjuredAssetIds)
+  const objects: MediaObject[] = []
+  for (const placed of s.placedCatalogAssets) {
+    objects.push({
+      id: placed.id,
+      position: (s.transforms[placed.id]?.position ?? placed.position) as Vec3,
+      scale: placed.scale,
+      videoUrl: placed.videoUrl,
+      placedAudioUrl: placed.audioUrl,
+      behaviorAudioUrl: s.behaviors[placed.id]?.audioUrl,
+      player: true,
+    })
+  }
+  for (const asset of s.conjuredAssets) {
+    if (!inWorld.has(asset.id) || asset.status !== 'ready' || !asset.glbPath) continue
+    objects.push({
+      id: asset.id,
+      position: (s.transforms[asset.id]?.position ?? asset.position) as Vec3,
+      scale: asset.scale,
+      behaviorAudioUrl: s.behaviors[asset.id]?.audioUrl,
+      player: true,
+    })
+  }
+  return mediaSpots(objects, STUDIO_PREVIEW_PREFIX)
 }
 
-/** The video the keys act on now (selected, else the nearest in reach), or null. */
+/** Where he stands for an interaction or the Portal Zero export, matching those handlers. */
+function bodyNow(): Vec3 | null {
+  const pose = getPlayerAvatarPose()
+  const camera = getCameraSnapshot()
+  if (useInputManager.getState().inputState === 'third-person') return pose?.position ?? camera?.position ?? null
+  return camera?.position ?? pose?.position ?? null
+}
+
+function interactionHere(): boolean {
+  const actorPosition = getPlayerAvatarPose()?.position ?? getCameraSnapshot()?.position ?? null
+  if (!actorPosition) return false
+  const state = useOasisStore.getState()
+  return findNearestObjectInteraction({
+    actorPosition,
+    behaviors: state.behaviors,
+    transforms: state.transforms,
+    catalogPlacements: state.placedCatalogAssets,
+    craftedScenes: state.craftedScenes,
+    conjuredAssets: state.conjuredAssets,
+    worldConjuredAssetIds: state.worldConjuredAssetIds,
+    portalGates: state.portalGates,
+    spatialWebObjects: state.spatialWebObjects,
+    text3dObjects: state.text3dObjects,
+    agentWindows: state.placedAgentWindows,
+    agentAvatars: state.placedAgentAvatars,
+    worldLights: state.worldLights,
+  }) !== null
+}
+
+/** F at the Portal Zero export button. Hosted mode has no button. */
+function exportButtonHere(): boolean {
+  const state = useOasisStore.getState()
+  if (!state._worldReady || state.activeWorldId !== WELCOME_HUB_WORLD_ID) return false
+  if (typeof window !== 'undefined' && window.__oasisModeFallback === 'hosted') return false
+  return portalZeroExportInRange(bodyNow())
+}
+
+/** A click on an agent, or N: E and F open it when nobody is standing near. */
+function selectedAgentHere(): boolean {
+  const id = getSelectedVillageAgent()
+  return Boolean(id && useOasisStore.getState().agentEngine.agents[id])
+}
+
+/** The video or piece of music the keys act on now, or null. Music stays inside its reach. */
 export function videoUnderKeysNow(actor: Vec3 | null = actorNow()): { id: string; distance: number } | null {
-  return videoUnderKeys(videoSpotsNow(), actor, useOasisStore.getState().selectedObjectId)
+  const spots = mediaSpotsNow()
+  const selected = useOasisStore.getState().selectedObjectId
+  const video = videoUnderKeys(spots.filter(spot => spot.kind !== 'music'), actor, selected)
+  if (video) return video
+  return videoUnderKeys(spots.filter(spot => spot.kind === 'music'), actor, selected)
 }
 
 /** Its play state as the screen shows it (this viewer's own when he took local control, as VideoPlaneRenderer reads). */
@@ -152,18 +221,27 @@ function videoPlayState(id: string): PlayState | undefined {
   return (s.audioPlaybackScopes[id] || 'shared') === 'local' ? (s.localAudioBehaviors[id]?.audioState as PlayState | undefined) ?? shared : shared
 }
 
-/** The video holding the keys for the keys to act on: in reach, no agent nearer, no functional object nearer. */
+/** The video or music holding the keys. Talk, a station, and a functional object go first for both.
+ *  Music also steps aside for an interaction, the Portal Zero export, an aimed browser window, and a selected agent.
+ */
 function videoForKeys(): { id: string; distance: number } | null {
   const store = useOasisStore.getState()
   if (store.agentEngine.nearbyAgentId || store.agentEngine.focusedAgentId) return null
-  const video = videoUnderKeysNow()
-  if (!video) return null
-  // A video takes the keys only when nothing else is in reach (Anorak, 2 Dec 00:15, from Hustler's 0.7.4 gate: F at
-  // the shrine opened nothing while E did): a Studio station or button where he stands, or any functional object in
-  // reach, goes first, even when the video is the selected one (which counted as 'at 0 m' wherever it was).
-  if (studioStationHere(actorNow()) !== null) return null
-  if (nearestFunctionalObject()) return null
-  return video
+  const actor = actorNow()
+  if (studioStationHere(actor) !== null) return null
+  if (nearestFunctionalObject(actor)) return null
+  const spots = mediaSpotsNow()
+  const selected = store.selectedObjectId
+  const video = videoUnderKeys(spots.filter(spot => spot.kind !== 'music'), actor, selected)
+  if (video) return video
+  if (musicYieldsTo({
+    talk: selectedAgentHere(),
+    interaction: interactionHere(),
+    functional: false,
+    browser: browserWindowUnderE() !== null,
+    exportButton: exportButtonHere(),
+  })) return null
+  return videoUnderKeys(spots.filter(spot => spot.kind === 'music'), actor, selected)
 }
 
 /** The video he last used with E: the arrows step it while it is the one in reach (lib/video-keys.ts arrowsStepVideo). */
@@ -187,7 +265,7 @@ function applyVideoKey(id: string, action: 'toggle' | 'back' | 'forward'): void 
     return
   }
   const el = getAudioElement(id)
-  if (el) el.currentTime = steppedTime(el.currentTime, el.duration, action === 'back' ? -VIDEO_STEP_S : VIDEO_STEP_S)
+  if (el) el.currentTime = steppedTime(el.currentTime, el.duration, mediaStepDelta(action))
 }
 
 // ── one mode: what the keys act on, for the action bar (lib/one-mode/keys-target.ts; only with the switch on) ──
@@ -196,16 +274,21 @@ function agentThing(id: string): Thing {
   return { kind: 'agent', id, name: useOasisStore.getState().agentEngine.agents[id]?.name || 'Agent' }
 }
 
-function videoThing(id: string): Thing {
-  const p = useOasisStore.getState().placedCatalogAssets.find(a => a.id === id)
-  return { kind: 'video', id, name: p?.name || 'Video', state: videoPlayState(id), arrows: arrowsOn(id) }
+function mediaThing(id: string): Thing {
+  const s = useOasisStore.getState()
+  const placed = s.placedCatalogAssets.find(a => a.id === id)
+  const conjured = s.conjuredAssets.find(a => a.id === id)
+  const name = placed?.name || conjured?.displayName || (placed?.videoUrl ? 'Video' : 'Music')
+  return { kind: 'video', id, name, state: videoPlayState(id), arrows: arrowsOn(id) }
 }
 
-/** The selected object as the keys see it: a video, a functional object, or any other object. */
+/** The selected object as the keys see it: a video, a functional object, or any other object.
+ *  A selected piece of music stays an object, so Delete stays on the bar. Its keys apply only while it is in reach.
+ */
 function selectedObjectThing(id: string): Thing {
   const s = useOasisStore.getState()
   const placed = s.placedCatalogAssets.find(a => a.id === id)
-  if (placed?.videoUrl) return videoThing(id)
+  if (placed?.videoUrl) return mediaThing(id)
   const functional = s.spatialWebObjects.find(o => o.id === id)
   if (functional) return { kind: 'functional', id, name: functional.label || 'Control' }
   const name = placed?.name || s.craftedScenes.find(c => c.id === id)?.name || 'Object'
@@ -226,7 +309,7 @@ function keysTargetNow() {
   return pickKeysTarget({
     agentViewOpen: Boolean(store.agentEngine.focusedAgentId),
     selected: selection ? (selection.kind === 'agent' ? agentThing(selection.id) : selectedObjectThing(selection.id)) : null,
-    video: video ? videoThing(video.id) : null,
+    video: video ? mediaThing(video.id) : null,
     functional: functional ? { kind: 'functional', id: functional.id, name: store.spatialWebObjects.find(o => o.id === functional.id)?.label || 'Control' } : null,
     window: windowId ? { kind: 'window', id: windowId, name: win?.label || 'Browser window' } : null,
     nearbyAgent: nearbyAgentId ? agentThing(nearbyAgentId) : null,
@@ -382,9 +465,10 @@ function onKeyDown(event: KeyboardEvent): void {
       }
     }
   }
-  // A video in reach (or selected) holds F, E, G and the arrows while no agent or functional object is nearer (the
-  // owner, 1 Dec: F play and pause, E back five seconds, G forward five seconds). The arrows step it instead of walking
-  // only once it is selected or used; flying, E stays 'down'.
+  // A video in reach (or selected, wherever it is) holds F, E, G and the arrows while no agent, station, or
+  // functional object takes them first. Music holds them only inside its reach, and steps aside for talk, an
+  // interaction, the Portal Zero export, and the browser window he aims at. F plays and pauses, E steps five
+  // seconds back, G fifteen seconds forward. The arrows step instead of walking only once it is selected or used.
   const videoAction = videoKeyAction({ code: event.code, repeat: event.repeat, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey, shift: event.shiftKey, typing: isTypingTarget(event.target) })
   if (videoAction) {
     const free = useInputManager.getState()
@@ -483,11 +567,17 @@ export function BrowserWindowFocus() {
       // In the summoning circle no station is his: E summons, as the circle says (the owner's install film, 4 Dec 08:50:
       // standing in it, E opened a station's quest, 'it doesn't do what it says on E'; a fresh Studio's circle overlaps
       // Video effects' and Hook's reach). No plate lights there, so no second E prompt.
-      setStationInFocus(isInVillagePlaza() ? null : pickStation(actorNow(), camera ? camera.forward : null, stationSpotsNow(), stationInFocus()))
+      // The one under the crosshair first (it beats any agent near: village-keys stands back for it), in front of its face.
+      const actor = actorNow()
+      const spots = stationSpotsNow()
+      const aim = isInVillagePlaza() || !camera || !actor ? null : aimedStation(camera.position, camera.forward,
+        spots.filter(spot => stationFit(actor, null, spot).front >= STATION_FRONT_MIN_M).map(spot => ({ id: spot.id, point: stationPanelPoint(spot.id) })))
+      setStationAimed(aim)
+      setStationInFocus(isInVillagePlaza() ? null : aim ?? pickStation(actor, camera ? camera.forward : null, spots, stationInFocus()))
     }
     tick()
     const timer = setInterval(tick, 100)
-    return () => { clearInterval(timer); setStationInFocus(null) }
+    return () => { clearInterval(timer); setStationInFocus(null); setStationAimed(null) }
   }, [])
 
   // The prompt: four times a second, which window E would open (none while something holds focus).
@@ -564,11 +654,11 @@ export function BrowserWindowFocus() {
     studioStationHere(actor as Vec3) !== null ||
     windowBeatsAgent(aimedBrowserWindowNow()?.distance ?? null, agentDistance)
     || windowBeatsAgent(nearestFunctionalObject(actor as Vec3)?.distance ?? null, agentDistance)
-    // A video nearer than the agent takes E too (its hint shows instead of the agent's keys).
-    || windowBeatsAgent(videoUnderKeysNow(actor as Vec3)?.distance ?? null, agentDistance)
+    // A video nearer than the agent takes E too. Music does not: talk stays his while he stands by an agent.
+    || windowBeatsAgent(videoUnderKeys(mediaSpotsNow().filter(spot => spot.kind !== 'music'), actor as Vec3, useOasisStore.getState().selectedObjectId)?.distance ?? null, agentDistance)
   )), [])
 
-  // The hint while a video holds the keys: four times a second, like the browser window's prompt.
+  // The hint while a video or a piece of music holds the keys: four times a second, like the browser window's prompt.
   const [videoHint, setVideoHint] = useState('')
   const oneMode = useOneMode()
   useEffect(() => {

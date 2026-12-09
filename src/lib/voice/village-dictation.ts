@@ -20,6 +20,7 @@ import { isLiveDictationSupported, type DictationLine, type LiveDictation, type 
 import { isBrowserDictationSupported } from './browser-dictation'
 import { startVillageDictation } from './dictation-route'
 import { keepTypingRecordings, recordTypingStream, type TypingRecorderFactory, type TypingRecording } from './voice-typing-recorder'
+import { keepLabelOf } from '../village/mission-voice'
 
 export type DictationPhase = 'idle' | 'starting' | 'listening' | 'stopping'
 
@@ -212,7 +213,8 @@ export function takeDraftForSend(agentId: string): { text: string; sent: () => v
       const list = store.recordings.get(agentId) || []
       const recordings = list.splice(0, taken)
       if (!list.length) store.recordings.delete(agentId)
-      if (recordings.length && text.trim()) void store.typingKeeper(agentId, text.trim(), recordings).catch(() => {})
+      // A mission's box (mission:<file>) files its sound under 'Carbon missions', as before (mission-voice.ts).
+      if (recordings.length && text.trim()) void store.typingKeeper(keepLabelOf(agentId), text.trim(), recordings).catch(() => {})
       notify()
     },
   }

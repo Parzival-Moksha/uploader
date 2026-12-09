@@ -9,7 +9,7 @@ import { settingsTextCss } from '@/components/forge/config/settings-text'
 import { useEffect, useMemo, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { kitConfirm } from '../ui-kit'
-import { ACP_MODE_LABEL, HERMES_MODES, MODE_LABEL, MODE_MEANING, PERMISSION_MODES, acpModeChoice, switchAgentMode } from './agent-mode'
+import { ACP_MODE_LABEL, HERMES_MODES, MODE_LABEL, MODE_MEANING, PERMISSION_MODES, acpModeChoice, acpModesFor, switchAgentMode } from './agent-mode'
 import { CUSTOM_MODEL_VALUE, cleanModelId, harnessModelOptions, type ModelOption } from '../../lib/village/village-models'
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
@@ -46,11 +46,12 @@ import { AgentPanelHeaderTabs, ThreadFontScale, ThreadFontSlider, useAgentPanelT
 import { AgentBuildView, hasBuildView } from './AgentBuildView'
 import { dismissBuildAgent } from './build-agent-homes'
 import { AgentMissionsPage } from './AgentMissionsPage'
-import { KitSelectField, KitChip, kitPrompt } from '@/components/ui-kit'
+import { KitButton, KitSelectField, KitChip, KitTextField, kitPrompt } from '@/components/ui-kit'
+import { ENDPOINT_PICKS, endpointKeyName, endpointLine, endpointReach } from '../../lib/village/any-model'
 import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS, agentDisplayName, canTalkTo, cwdLabel, formatCost, modelLabel, statusColor, statusLabel } from './village-status'
 import { useKitStyle } from '@/components/ui-kit'
 import { raiseLayer, useLayer } from '@/lib/ui-kit/layers'
-import { isAcpRuntime, RUNTIME_LABEL } from '../../lib/agent-engine-types'
+import { isAcpRuntime, RUNTIME_LABEL, type EngineRuntime } from '../../lib/agent-engine-types'
 
 
 function useViewport() {
@@ -371,6 +372,145 @@ function LockedRow({ agent }: { agent: EngineAgentState }) {
   )
 }
 
+/**
+ * 'While building: these tools' (Anorak 5 Dec: one body, two threads; engine build.js): what a build in this body may
+ * use, read-only here (only his own Oasis widens it, setBuildProfile); and while a build runs, that this thread is the
+ * build's and his words here go into it. Nothing when it has no build profile.
+ */
+export function BuildRow({ agent }: { agent: EngineAgentState }) {
+  const p = agent.buildProfile
+  const b = agent.buildBody
+  if (!p && !b) return null
+  return (
+    <div data-agent-build-row className="flex flex-col gap-1 text-[11.5px]">
+      {b && <div data-agent-building className="text-amber-100">Building <b>{b.title}</b> now: this thread is the build. What you type here goes into it.</div>}
+      {p && (
+        <div data-agent-build-profile className="text-white/70" title={p.allow.join(String.fromCharCode(10))}>
+          While building: {p.model || 'its own model'} · {p.allow.length} tool{p.allow.length === 1 ? '' : 's'} ({p.allow.slice(0, 3).join(', ')}{p.allow.length > 3 ? ', …' : ''}); no browser, no messages to other agents.
+        </div>
+      )}
+    </div>
+  )
+}
+
+const PANEL_RUNTIMES: Array<[EngineRuntime, string]> = [
+  ['claude', 'Claude'],
+  ['codex', 'Codex'],
+  ['grok', 'Grok'],
+  ['gemini', 'Gemini'],
+  ['hermes', 'Hermes'],
+  ['pi', 'Any model (Pi)'],
+]
+
+/** Address, model and key for a move onto Any model. The command waits until Move. The key, if typed, is kept on this page first. */
+function PiMove({ agent, pending, setPending, onCancel }: { agent: EngineAgentState; pending: boolean; setPending: (v: boolean) => void; onCancel: () => void }) {
+  const [address, setAddress] = useState(ENDPOINT_PICKS[0].baseUrl)
+  const [model, setModel] = useState('')
+  const [api, setApi] = useState<'openai' | 'anthropic'>('openai')
+  const [key, setKey] = useState('')
+  const [kept, setKept] = useState<string[]>([])
+  const keyName = endpointKeyName(address)
+  const keyKept = Boolean(keyName && kept.includes(keyName))
+  const reach = endpointReach(address)
+  const mode = agent.permissionMode || ''
+  const modeOk = mode === '' || mode === 'default'
+  const ready = reach !== 'bad' && Boolean(model.trim()) && modeOk
+  useEffect(() => {
+    let live = true
+    getAgentEngineClient().cmd('modelKeys', {}).then(r => { if (live) setKept((r.keys || []).filter(k => k.set).map(k => k.name)) }).catch(() => { /* an older engine: no keys yet */ })
+    return () => { live = false }
+  }, [])
+  const stopKeys = (event: { stopPropagation: () => void }) => event.stopPropagation()
+  const move = async () => {
+    if (!ready || pending) return
+    setPending(true)
+    try {
+      let used: string | undefined
+      if (keyName && key.trim()) {
+        const r = await getAgentEngineClient().cmd('setModelKey', { keyName, key: key.trim(), baseUrl: address.trim() })
+        setKept((r.keys || []).filter(k => k.set).map(k => k.name))
+        setKey('')
+        used = keyName
+      } else if (keyKept) used = keyName
+      await getAgentEngineClient().cmd('changeRuntime', {
+        agentId: agent.id,
+        runtime: 'pi',
+        endpoint: { baseUrl: address.trim(), model: model.trim(), api, ...(used ? { keyName: used } : {}) },
+      })
+      showNotice(`${agent.name} is moving to Any model (Pi). Same avatar and home, a fresh session.`, 'info', { hint: true })
+    } catch (error) {
+      showNotice(`Runtime switch failed: ${describeError(error)}`, 'error')
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <div data-agent-runtime-pi className="flex flex-col gap-2">
+      <KitTextField label="Address" value={address} onChange={event => setAddress(event.target.value)} onKeyDown={stopKeys} placeholder="http://localhost:11434/v1" hint="Replace this with the address of the model." />
+      {address.trim() && <div className={`text-[12px] ${reach === 'internet' ? 'text-amber-100/90' : reach === 'bad' ? 'text-rose-200/90' : 'opacity-70'}`} data-any-model-reach={reach}>{endpointLine(address)}</div>}
+      <KitTextField label="Model" value={model} onChange={event => setModel(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. qwen3:32b" hint="its name as that address knows it" />
+      <KitTextField type="password" autoComplete="off" label="Key (optional)" value={key} onChange={event => setKey(event.target.value)} onKeyDown={stopKeys} hint="only if the address asks for one; kept in the keychain on this computer" />
+      <div className="text-[12px] opacity-70" data-any-model-key={keyKept ? 'kept' : 'none'}>{keyKept ? 'A key is kept for this address.' : 'No key kept for this address.'}</div>
+      {!modeOk && <div className="text-[12px] text-amber-100/90">Pi has no modes. This agent is on {MODE_LABEL[mode] || mode}, so the move waits until its mode is Ask first.</div>}
+      <KitSelectField label="It speaks" value={api} onChange={event => setApi(event.target.value === 'anthropic' ? 'anthropic' : 'openai')} onKeyDown={stopKeys} title="Almost every address speaks the OpenAI style.">
+        <option value="openai">OpenAI style (most addresses)</option>
+        <option value="anthropic">Anthropic style</option>
+      </KitSelectField>
+      <div className="flex flex-wrap gap-2">
+        <KitButton type="button" variant="primary" disabled={pending || !ready} onClick={() => { void move() }}>Move</KitButton>
+        <KitButton type="button" variant="plain" disabled={pending} onClick={onCancel}>Cancel</KitButton>
+      </div>
+    </div>
+  )
+}
+
+/** Runtime, from his click, between turns: same avatar, home, memory and mission, a fresh session. Any model waits for an address and a model. */
+function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
+  const [pending, setPending] = useState(false)
+  const [picked, setPicked] = useState<EngineRuntime | null>(null)
+  const current = (agent.runtime || 'claude') as EngineRuntime
+  const shown = picked || current
+  const midTurn = agent.status === 'working' || agent.status === 'waiting' || agent.status === 'needs-decision' || agent.pendingUser > 0 || agent.decisions.length > 0
+  const can = !pending && !midTurn && !agent.remoteHost
+  const hint = agent.remoteHost
+    ? 'This agent runs on another machine. Its runtime stays there.'
+    : midTurn
+      ? 'Between turns only. This agent is mid-turn.'
+      : 'Same avatar, home, memory and mission. A fresh session on the runtime you pick.'
+  useEffect(() => { setPicked(null) }, [agent.id, current])
+  const moveTo = (runtime: string) => {
+    const label = PANEL_RUNTIMES.find(([id]) => id === runtime)?.[1] || RUNTIME_LABEL[runtime as EngineRuntime] || runtime
+    setPending(true)
+    getAgentEngineClient().cmd('changeRuntime', { agentId: agent.id, runtime })
+      .then(() => showNotice(`${agent.name} is moving to ${label}. Same avatar and home, a fresh session.`, 'info', { hint: true }))
+      .catch(error => showNotice(`Runtime switch failed: ${describeError(error)}`, 'error'))
+      .finally(() => setPending(false))
+  }
+  return (
+    <div className="flex flex-col gap-2">
+      <KitSelectField
+        label="Runtime"
+        data-agent-runtime={shown}
+        value={shown}
+        disabled={!can}
+        hint={hint}
+        onChange={event => {
+          const runtime = event.target.value as EngineRuntime
+          if (!runtime || runtime === current) { setPicked(null); return }
+          if (runtime === 'pi') { setPicked('pi'); return }
+          setPicked(null)
+          moveTo(runtime)
+        }}
+        onKeyDown={event => event.stopPropagation()}
+      >
+        {!PANEL_RUNTIMES.some(([id]) => id === current) && <option value={current}>{RUNTIME_LABEL[current]}</option>}
+        {PANEL_RUNTIMES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </KitSelectField>
+      {picked === 'pi' && current !== 'pi' && <PiMove agent={agent} pending={pending} setPending={setPending} onCancel={() => setPicked(null)} />}
+    </div>
+  )
+}
+
 export function AgentControls({ agent }: { agent: EngineAgentState }) {
   // Its own harness's models only (village-models.ts harnessModelOptions; the owner, 2 Dec: no Grok model on a Claude agent).
   const harnessModelsKey = useOasisStore(s => JSON.stringify(harnessModelOptions(agent, Object.values(s.agentEngine.agents))))
@@ -382,6 +522,7 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
       <style>{settingsTextCss('[data-agent-settings-tab]', settingsZoom)}</style>
       {agent.owned ? (
         <>
+          <RuntimeChoice agent={agent} />
           {/* Model, mode and thinking: one row (the owner, 2026-11-20: "they should fit in one line"). */}
           <div data-agent-model-row className="grid grid-cols-3 items-end gap-2 [&>*]:min-w-0 [&_select]:w-full">
           <KitSelectField
@@ -406,28 +547,32 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
               {!isAcpRuntime(agent.runtime) && <option value={CUSTOM_MODEL_VALUE}>Other model id…</option>}
           </KitSelectField>
           {isAcpRuntime(agent.runtime) && (() => {
-            const modes = agent.modes?.length ? agent.modes : agent.runtime === 'hermes' ? HERMES_MODES : []
+            const modes = acpModesFor(agent.runtime, agent.modes?.length ? agent.modes : agent.runtime === 'hermes' ? HERMES_MODES : [])
             const choice = acpModeChoice(modes, agent.permissionMode, agent.effectivePermissionMode)
             return (
+            <div className="flex flex-col gap-1">
             <KitSelectField
                 label="Mode"
                 value={choice.value}
                 onChange={event => {
                   const mode = event.target.value
                   if (!mode) return
-                  void switchAgentMode(agent.id, agent.name, mode)
+                  void switchAgentMode(agent.id, agent.name, mode, agent.runtime)
                 }}
                 onKeyDown={event => event.stopPropagation()}
               >
                 <option value="">{choice.emptyLabel}</option>
                 {modes.map(mode => <option key={mode} value={mode}>{ACP_MODE_LABEL[mode] || mode}</option>)}
             </KitSelectField>
+            {agent.runtime === 'gemini' && <div className="kit-hint" data-gemini-mode-state>In effect: {agent.effectivePermissionMode ? ACP_MODE_LABEL[agent.effectivePermissionMode] || agent.effectivePermissionMode : 'not yet reported'}. Bypass is a launch mode; entering or leaving it restarts this agent with the same session.</div>}
+            </div>
             )
           })()}
           <EffortSelect agent={agent} />
           </div>
           {/* Locked by the owner (Citizens' a82d764e): one word, and his own unlock (the engine takes it only from his page). */}
           <LockedRow agent={agent} />
+          <BuildRow agent={agent} />
           {!isAcpRuntime(agent.runtime) && <ModeChooser agent={agent} />}
           <FollowPair agent={agent} />
           <div className="flex flex-wrap items-center gap-2">

@@ -4,6 +4,7 @@
 // spells to choose from ("three would be the best balance"), drawn from about twelve, always at least one combat and
 // one non-combat. A timed spell ("machine gun, you get it for 10 seconds") ends and three new cards come ("we should
 // force them"); opening the spell book or "free play" ends the guided round. Replaces the bolt-in-hand prototype.
+// 'A new sky' (the pool id stays random-sky) shows a row of skies to pick from (the owner, 8 Dec: 'where I get to choose').
 // Pure state here (no React, no three): the page side draws the cue and the cards and casts the chosen spell.
 
 export const THREE_SPELLS_POOL = [
@@ -34,7 +35,7 @@ export const SPELL_SECONDS: Record<PoolSpellId, number | null> = {
   'machine-gun': 10,
   'brush-wand': 60,
   'random-object': 20,
-  'random-sky': 5,
+  'random-sky': null,
   'portal-create': null,
   'text-to-3d': null,
   'text-3d': null,

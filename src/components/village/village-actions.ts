@@ -4,9 +4,10 @@
 // that agent next to the 2D session panel. Leaving focus (Esc, a canvas click, the close button)
 // restores the exact camera pose from before, so third-person / orbit / noclip resume seamlessly.
 
-import { controlCode, keyLabel, matchesControl } from '@/lib/controls/keybindings'
+import { controlCode, keyLabel, matchesControl, NEARBY_AGENT_CONTROLS } from '@/lib/controls/keybindings'
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
+import { stationAimed } from '../../lib/studio/station-focus'
 import { useInputManager, type InputState } from '../../lib/input-manager'
 import { isDecisionInFlight, selectNextAgentForN, type EngineDecisionState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
@@ -20,7 +21,7 @@ import { facesSpot, isWatchFollowing } from '../../lib/village/watch-video'
 import { buildIdOfFigure } from '../../lib/village/village-build-figures'
 import { setAgentBuildPick, setAgentPanelTab } from './AgentPanelTabs'
 import { showNotice } from '../forge/GlobalNotice'
-import { findNearestStation, stationLocalToWorld, type Vec3 } from '../../lib/village/village-layout'
+import { findNearbyStationAtIndex, findNearestStation, stationLocalToWorld, type Vec3 } from '../../lib/village/village-layout'
 import { villageKeyAction, VILLAGE_VIEW_NONE, nextVillageView, villageViewKey, type VillageView, type VillageViewKey, villageViewTargetOf } from '../../lib/village/village-keys'
 import { awayAgentWinsPrompt } from '../../lib/village/village-follow'
 import { getVillageSoundDebug } from './village-sound'
@@ -834,10 +835,11 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
     worldKeysFree: input.can().enterFocuses || input.inputState === 'agent-focus' || inSessionView,
     inPlaza: places.inPlaza,
     agentCount: village.order.length,
+    stationAimed: stationAimed() !== null,
   })
   // E next to a helper (a subagent mini) opens its work in the parent's panel; it wins over the parent.
   const mini = places.nearbyMini
-  if (mini && matchesControl(event.code, 'use') && !village.focusedAgentId && (action === 'view' || action === 'no-target' || (action === null && !event.ctrlKey && !event.metaKey && !event.altKey
+  if (mini && matchesControl(event.code, 'use') && !village.focusedAgentId && stationAimed() === null && (action === 'view' || action === 'no-target' || (action === null && !event.ctrlKey && !event.metaKey && !event.altKey
     && !event.repeat && !isTypingTarget(event.target) && (input.can().enterFocuses || input.inputState === 'agent-focus' || inSessionView)))) {
     focusVillageSubagent(mini.agentId, mini.key)
     return true
@@ -868,6 +870,14 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
         showNotice('No agent is near you. Walk up to one first.', 'info', { hint: true })
       }
       return false
+    case 'nearby-agent-1':
+    case 'nearby-agent-2':
+    case 'nearby-agent-3': {
+      const actor = getVillageActorPosition()
+      const anchors = watchFollowersFaced(getVillageAnchors(), actor, useOasisStore.getState())
+      const agentId = findNearbyStationAtIndex(actor, anchors, VILLAGE_TALK_RADIUS, VILLAGE_TALK_HEIGHT, NEARBY_AGENT_CONTROLS.indexOf(action))
+      return agentId !== null && applyVillageView({ kind: 'panel', agentId })
+    }
     case 'next': {
       // On a stage (the Council's world) only the agents who are there have a place: N goes round them alone.
       const stage = isStageWorldName(worldNameNow())

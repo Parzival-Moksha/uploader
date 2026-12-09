@@ -430,8 +430,7 @@ export function CommittedList({ snapshot, title = 'Committed' }: { snapshot: Wor
 }
 
 /**
- * The commitments he has been through. Today's are the card on the Carbon page ("kept 1 of 1" is about today); earlier days
- * fold into a closed "Earlier" list, so a commitment from 25 Nov is not read as today's (the owner, 2 Dec 2026: "definitely not today").
+ * Today's commitments only (the owner, 2 and 6 Dec: "Today is about today"); earlier days do not show on Today.
  */
 export function CommitHistory({ snapshot }: { snapshot: WorkSnapshot }) {
   const all = snapshot.commitsDone || []
@@ -440,7 +439,8 @@ export function CommitHistory({ snapshot }: { snapshot: WorkSnapshot }) {
   const today = localDay(now)
   const isToday = (c: Commitment) => localDay(c.at, localOffsetMinutes(c.at)) === today
   const todays = all.filter(isToday)
-  const earlier = all.filter(c => !isToday(c))
+  // The earlier days are gone from Today (the owner, 6 Dec: "Today is about today").
+  if (!todays.length) return null
   const row = (c: Commitment) => (
     <div key={c.id} className="flex flex-wrap items-baseline gap-x-2 border-b border-white/5 py-1 text-[12.5px]">
       <span className="shrink-0" style={{ color: c.state === 'kept' ? GREEN : RED }}>{c.state === 'kept' ? '✓ kept' : '× missed'}</span>
@@ -458,12 +458,6 @@ export function CommitHistory({ snapshot }: { snapshot: WorkSnapshot }) {
           <div className="mc-label">Commitments kept today: {keptToday.length} of {todays.length}{bonusToday ? ` · +${Math.round(bonusToday)} XP of bonus` : ''}</div>
           {todays.map(row)}
         </>
-      )}
-      {earlier.length > 0 && (
-        <details data-own-mission="commit-history-earlier">
-          <summary className="mc-label cursor-pointer">Earlier days: {earlier.filter(c => c.state === 'kept').length} kept of {earlier.length}</summary>
-          {earlier.map(row)}
-        </details>
       )}
     </div>
   )

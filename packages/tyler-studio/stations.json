@@ -14,15 +14,15 @@
     "thumbnail",
     "fillers",
     "pacing",
-    "prompt"
+    "prompt",
+    "diarization"
   ],
   "always": {
     "transcription": "Turns speech into the words every other station uses."
   },
   "soon": {
     "illustration": "Not in Make Video yet.",
-    "voice": "Soon: an AI voice for narration (needs an ElevenLabs key).",
-    "diarization": "Soon: tells the speakers apart (needs a free Hugging Face token)."
+    "voice": "Soon: an AI voice for narration (needs an ElevenLabs key)."
   },
   "explain": {
     "captions": "The words under the video, so people follow with the sound off.",
@@ -37,9 +37,9 @@
     "upload-text": "Title, description and chapters, written from what you said.",
     "shorts": "Your best minute, cut tall for phones: Shorts and TikTok.",
     "transcription": "Turns your speech into text; every other station builds on it.",
-    "diarization": "Tells who is speaking when, so each voice is handled right.",
+    "diarization": "Tells who is speaking when, on this computer, no key: each voice gets its own caption colour.",
     "prompt": "Say 'note to the editor' or 'cut this' while recording: those lines leave the film and Tyler acts on them.",
-    "fx-corner": "Names each effect on screen as it happens, so viewers learn.",
+    "fx-corner": "Names each effect on screen as it happens, and in a film of the Studio each station as you set it up, so viewers learn.",
     "upload": "Puts your video on YouTube, only when you switch it on.",
     "fillers": "Cuts ums and stumbles. Thorough (auto) downloads 1.6 GB once.",
     "pacing": "How long a pause may last between two cuts."

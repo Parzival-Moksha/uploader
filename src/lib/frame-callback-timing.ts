@@ -35,6 +35,12 @@ interface TimedSlot {
 
 type TimedRef = { current: (...args: unknown[]) => unknown; __perfSlot?: TimedSlot }
 
+/** Read the component's callback beneath our accessor, so another profiler never wraps our timed getter's result. */
+export function frameCallbackValue<Fn extends (...args: never[]) => unknown>(ref: { current: Fn }): Fn {
+  const slot = (ref as { current: Fn; __perfSlot?: { fn: Fn } }).__perfSlot
+  return slot ? slot.fn : ref.current
+}
+
 /** A short, stable name for a callback: its function name, or the first line of its source. */
 export function callbackLabel(fn: (...args: unknown[]) => unknown): string {
   const known = LABELS.get(fn)

@@ -12,7 +12,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { questionsDir, rewriteBoard, tellAgent, tellAnswer } from '@/lib/village/carbon-server'
-import { ANSWER_MAX, nowMissions, answerCarbonMission, askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, formatUnclearNote, formatAttachmentFailedNote, noteAttachmentFailed, isCarbonFile, markUnclear, parseCarbonMission, sortCarbon } from '@/lib/village/carbon-missions'
+import { ANSWER_MAX, setCarbonScore, nowMissions, answerCarbonMission, askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, formatUnclearNote, formatAttachmentFailedNote, noteAttachmentFailed, isCarbonFile, markUnclear, parseCarbonMission, sortCarbon } from '@/lib/village/carbon-missions'
 import { isAutomationRequest } from '@/lib/village/work-vow'
 import { withMissionMedia } from '@/lib/village/mission-media'
 
@@ -58,9 +58,27 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
-  const body = await request.json().catch(() => null) as { file?: unknown; answer?: unknown; state?: unknown; took?: unknown; expected?: unknown; unclear?: unknown; attachmentFailed?: unknown } | null
+  const body = await request.json().catch(() => null) as { file?: unknown; answer?: unknown; state?: unknown; took?: unknown; expected?: unknown; unclear?: unknown; score?: unknown; attachmentFailed?: unknown } | null
   if (isAutomationRequest(request.headers.get('user-agent'), body)) return NextResponse.json({ error: 'automated pages cannot answer missions' }, { status: 403 })
   const file = questionPath(body?.file)
+  // He changes urgency, impact or ease in the expanded mission (7 Dec): only the score line is rewritten.
+  if (body?.score && typeof body.score === 'object') {
+    if (!file || typeof body.expected !== 'string') return NextResponse.json({ error: 'file and expected are required' }, { status: 400 })
+    let text: string
+    try {
+      text = normalize(await fs.readFile(file, 'utf8'))
+    } catch {
+      return NextResponse.json({ error: 'mission not found' }, { status: 404 })
+    }
+    if (text !== normalize(body.expected)) return NextResponse.json({ error: 'the mission changed while you had it open: look at it again' }, { status: 409 })
+    const edit = body.score as { ease?: unknown; impact?: unknown; urgency?: unknown }
+    const next = setCarbonScore(text, { ease: edit.ease as number | undefined, impact: edit.impact as number | undefined, urgency: edit.urgency as number | undefined })
+    if (next === null) return NextResponse.json({ error: 'the score must be whole numbers 1 to 5 and the mission needs a full score' }, { status: 400 })
+    await fs.writeFile(file, next, 'utf8')
+    const mission = parseCarbonMission(path.basename(file), next)
+    const board = await rewriteBoard()
+    return NextResponse.json({ ok: true, mission, board })
+  }
   // "Not enough to decide": mark the file (it sinks until its body changes) and tell whoever asked.
   if (body?.unclear === true) {
     if (!file || typeof body.expected !== 'string') return NextResponse.json({ error: 'file and expected are required' }, { status: 400 })

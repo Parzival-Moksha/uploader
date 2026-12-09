@@ -246,7 +246,7 @@ export const OASIS_MCP_TOOL_SPECS = [
   },
   {
     name: 'place_browser_window',
-    description: 'Place a live 3D web browser surface in the world with a predefined URL. Defaults: live-browser mode, baroque frame, frameThickness 7, 1280x820.',
+    description: 'Place a live 3D web browser surface in the world with a predefined URL. Defaults: live-browser mode, baroque frame, frameThickness 7, 1280x820. A browser window runs its page sandboxed, with no origin of its own: the page cannot use the webcam or microphone (getUserMedia fails with SecurityError, whatever the site), nor its own cookies or storage. For a camera game (hand tracking, face filters) or anything that needs a login, open the page in its own browser tab instead.',
     inputSchema: z.object({
       worldId: z.string().optional(),
       url: z.string().optional(),

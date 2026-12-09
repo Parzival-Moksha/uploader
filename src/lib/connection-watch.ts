@@ -23,6 +23,8 @@ export interface WatchInput {
   relay: { running: boolean | null; seen: boolean } | null
   /** The engine answered "unknown command" since it last connected: it runs older code than this page. */
   engineOutdated?: boolean
+  /** Why a restart would be refused now (the update route's engine folder check), said under the notice. */
+  engineBlocked?: string | null
   /**
    * The Oasis server answered 401 (local-token.ts: "This Oasis asks for its local key"): it runs, this browser just
    * has not got its key (another browser, or 127.0.0.1 instead of localhost). The engine refuses it for the same reason.
@@ -79,7 +81,9 @@ export function connectionWarnings(input: WatchInput): ConnectionWarningLine[] {
   }
   if (input.engineOutdated && engine?.status === 'open') {
     // There is no ENGINE window since the supervisor (29 Nov): the Restart is in Settings > Misc, next to Agent engine.
-    out.push({ id: 'engine-old', title: 'Agent engine is older than this page', detail: 'Restart it in Menu > Settings > Misc (Restart next to Agent engine), now or when everyone is idle.', action: 'engine-settings' })
+    // The reason first when a restart would be refused (the owner, 6 Dec: two presses, nothing restarted, nothing said why).
+    const blocked = input.engineBlocked ? `It can't restart yet: ${input.engineBlocked}. ` : ''
+    out.push({ id: 'engine-old', title: 'Agent engine is older than this page', detail: `${blocked}Restart it in Menu > Settings > Misc (Restart next to Agent engine), now or when everyone is idle.`, action: 'engine-settings' })
   }
   if (!serverDown && input.relay?.seen && input.relay.running === false) {
     out.push({ id: 'relay', title: 'Relay offline', detail: 'Hermes and OpenClaw bridges are cut off. Run pnpm dev:relay.', action: 'start-relay' })

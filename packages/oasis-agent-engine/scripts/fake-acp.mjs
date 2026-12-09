@@ -24,6 +24,8 @@ const mcpHttp = process.argv.includes('--mcp-http');
 let authed = false;
 const SESSIONS = path.join(dir, 'sessions.json');
 const PROMPTS = path.join(dir, 'prompts.jsonl');
+// What model settings this agent was started with (the any-model runtime hands them to one process only).
+fs.writeFileSync(path.join(dir, 'env.json'), JSON.stringify({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('OASIS_MODEL_'))), _marker: Boolean(process.env.OASIS_TEST_SECRET_MARKER), _count: Object.keys(process.env).length }));
 const load = () => { try { return JSON.parse(fs.readFileSync(SESSIONS, 'utf8')); } catch { return {}; } };
 const save = (s) => fs.writeFileSync(SESSIONS, JSON.stringify(s, null, 2));
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
@@ -64,6 +66,12 @@ async function prompt(id, { sessionId, prompt: blocks }) {
   let reply = '';
   const say = (t) => { reply += t; update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: t } }); };
   update(sessionId, { sessionUpdate: 'usage_update', size: 65536, used: 1000 });
+  // Grok 1.0.104: a turn whose model wrote only reasoning ends 'Internal error', the reason on stderr only.
+  if (/REASONING_ONLY/.test(first)) {
+    process.stderr.write('2026-12-06T10:16:37.273325Z ERROR error=Internal error: "empty response from model (reasoning_only)"' + String.fromCharCode(10));
+    await sleep(100);
+    return send({ id, error: { code: -32603, message: 'Internal error' } });
+  }
   if (/SLOW/.test(text)) {
     for (let i = 1; i <= 20; i++) {
       if (cancelled.has(sessionId)) return send({ id, result: { stopReason: 'cancelled' } }); // nothing saved, like Hermes

@@ -29,6 +29,8 @@ export interface FarPlateModel {
   statusLine: string
   locked: boolean
   why: string
+  /** The key this person lacks, by name ('ElevenLabs key'): the plate says NEEDS A KEY instead of its controls. */
+  needsKey?: string
   /** The plaque's words (hidden from afar, as the live panel's is: only its room is kept). */
   explain: string
   tag: { label: string; color: string } | null
@@ -128,9 +130,15 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
   }
   // The plaque's room (its words show only near, as on the live panel).
   if (m.explain) y += 10 + 16 + 16 + wrap(ctx, m.explain, 19, inner - 24).length * 24
-  if (m.locked) { text(ctx, `${m.why || 'Needs setup'} · click to learn`, W / 2, y + 4, 20, '#fca5a5'); y += 30 }
+  if (m.locked && !m.needsKey) { text(ctx, `${m.why || 'Needs setup'} · click to learn`, W / 2, y + 4, 20, '#fca5a5'); y += 30 }
   const line = (s: string) => { for (const l of wrap(ctx, s, 26, inner)) { text(ctx, l, W / 2, y + 17, 26, C.muted, 0.04); y += 34 } }
-  if (m.status === 'soon' && !soonWord(m.statusLine)) {
+  if (m.needsKey && m.status === 'works') {
+    // A key this person lacks (Architect, 6 Dec; Hipster's rule): NEEDS / A KEY large, the key's name, F opens the keychain.
+    text(ctx, 'NEEDS', W / 2, y + 40, 72, C.cream, 0.04); y += 76
+    text(ctx, 'A KEY', W / 2, y + 40, 72, C.cream, 0.04); y += 86
+    text(ctx, m.needsKey, W / 2, y + 14, 26, C.brassHi, 0.04); y += 36
+    text(ctx, 'press F', W / 2, y + 10, 18, C.muted, 0.06); y += 28
+  } else if (m.status === 'soon' && !soonWord(m.statusLine)) {
     // Its own line big, as the live panel shows it (not the word SOON).
     for (const l of wrap(ctx, m.statusLine, 40, inner)) { text(ctx, l, W / 2, y + 30, 40, C.cream); y += 46 }
     y += 14

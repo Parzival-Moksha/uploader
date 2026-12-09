@@ -24,6 +24,8 @@ const DESK = path.join(tmp, 'desk');
 const GROK = path.join(tmp, 'grok');
 const GEMINI = path.join(tmp, 'gemini');
 const CODEX = path.join(tmp, 'codex');
+const PI = path.join(tmp, 'pi');
+fs.mkdirSync(PI, { recursive: true });
 for (const d of [DESK, GROK, GEMINI, CODEX]) fs.mkdirSync(d, { recursive: true });
 
 // A fake Oasis MCP route: three tools, one free (get_world_info), two that need the owner's yes.
@@ -58,6 +60,7 @@ async function startEngine() {
       OASIS_GROK_BIN: JSON.stringify([process.execPath, FAKE, GROK, '--needs-auth', '--kinds-only']),
       OASIS_GEMINI_BIN: JSON.stringify([process.execPath, FAKE, GEMINI]),
       OASIS_CODEX_BIN: JSON.stringify([process.execPath, FAKE, CODEX, '--mcp-http']),
+      OASIS_PI_BIN: JSON.stringify([process.execPath, FAKE, PI, '--mcp-http']), OASIS_MODEL_KEYS_FILE: path.join(tmp, 'model-keys.local.json'), OASIS_TEST_SECRET_MARKER: 'a-secret-of-another-service',
       OASIS_WEB_URL: `http://127.0.0.1:${oasis.address().port}`, OASIS_ASK_TOOL_MS: '8000',
     },
   });
@@ -70,8 +73,8 @@ async function stopEngine() {
   if (engine.exitCode === null) await new Promise((r) => engine.once('exit', r));
   await sleep(800);
 }
-async function connect() {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+async function connect(headers) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, headers ? { headers } : undefined);
   const events = []; const replies = new Map(); let n = 0;
   await new Promise((res, rej) => { ws.on('error', rej); ws.on('message', (raw) => { const m = JSON.parse(String(raw)); if (m.type === 'hello') { for (const l of Object.values(m.backlog || {})) events.push(...l); res(); } if (m.type === 'reply') replies.get(m.id)?.(m); if (m.type === 'event') events.push(m.event); }); });
   const cmd = async (name, a = {}) => { const r = await new Promise((res) => { const id = ++n; replies.set(id, res); ws.send(JSON.stringify({ id, cmd: name, ...a })); }); return r.ok ? r.data : Promise.reject(new Error(r.error)); };
@@ -96,6 +99,12 @@ try {
   await c.cmd('send', { agentId: g.id, text: 'hello grok' });
   await c.until(m, of(g.id, 'turn.end'), 15000, 'grok reply');
   check('it answers', /echo: hello grok/.test(said(m, g.id)), said(m, g.id));
+  // Whose turn (the runtime trial, 6 Dec): a message not from the owner is village talk the page folds; a marked reply is his.
+  { const end = c.events.slice(m).find(of(g.id, 'turn.end')); check("an ACP turn says whose it was: not the owner's, folded", end?.from && end.from.kind !== 'owner' && end.forOwner === false, JSON.stringify({ from: end?.from, forOwner: end?.forOwner })); }
+  { const m2 = c.mark(); await c.cmd('send', { agentId: g.id, text: 'for him <for-owner/>' }); await c.until(m2, of(g.id, 'turn.end'), 15000, 'marked turn'); const end = c.events.slice(m2).find(of(g.id, 'turn.end')); check('a reply marked <for-owner/> is his', end?.forOwner === true, JSON.stringify({ forOwner: end?.forOwner })); }
+  // Grok's 'Internal error' on a reasoning-only end (the owner, 6 Dec: red while other agents prompted it): an agent's
+  // turn ends quietly; his own stays an error (he would see nothing).
+  { const m3 = c.mark(); await c.cmd('send', { agentId: g.id, text: 'REASONING_ONLY from an agent' }); await c.until(m3, of(g.id, 'turn.end'), 15000, 'reasoning-only turn'); const end = c.events.slice(m3).find(of(g.id, 'turn.end')); check("a reasoning-only end of an agent's turn is not an error", end && !end.isError && end.outcome !== 'error', JSON.stringify({ isError: end?.isError, outcome: end?.outcome })); }
   // This test posts like an old script (no agent or sender secret, no page): the engine says so, on the first line.
   const heard = lines(path.join(GROK, 'prompts.jsonl')).find((p) => /hello grok/.test(p.text))?.text || '';
   check('the engine says who it came from, first ([Oasis from: an unverified sender])', /^\[Oasis from: an unverified sender\]/.test(heard), heard.slice(0, 80));
@@ -174,6 +183,42 @@ try {
   // nobody answers: the card expires (OASIS_ASK_TOOL_MS 8 s here); "always" covered clear_world, so ask for another tool next time
   await c.until(m, of(cx.id, 'turn.end'), 20000, 'turn without an answer');
   check('a remembered tool needs no card on later turns either', !c.events.slice(m).some(of(cx.id, 'permission.request')));
+
+  // ---------------------------------------------------------------- Pi (any model): an endpoint per agent, a key only to its saved address
+  const SAVED = 'http://127.0.0.1:9/v1';
+  const notOwner = await c.cmd('setModelKey', { keyName: 'lab', key: 'k-123-test', baseUrl: SAVED }).then(() => 'kept', (e) => e.message);
+  check("a model key is kept only from the owner's page", /only the owner/.test(notOwner), notOwner);
+  const owner = await connect({ origin: 'http://localhost:4516' });
+  const kept0 = await owner.cmd('setModelKey', { keyName: 'lab', key: 'k-123-test', baseUrl: SAVED + '/' });
+  const kept = kept0?.data ?? kept0;
+  check("the owner's page keeps a key with its address; only the name and address come back", JSON.stringify(kept.keys) === JSON.stringify([{ name: 'lab', set: true, baseUrl: SAVED }]) && !JSON.stringify(kept).includes('k-123-test'), JSON.stringify(kept));
+  owner.ws.close();
+  const noEndpoint = await c.cmd('spawnAgent', { name: 'Pi', cwd: DESK, runtime: 'pi' }).then(() => 'spawned', (e) => e.message);
+  const badEndpoint = await c.cmd('spawnAgent', { name: 'Pi', cwd: DESK, runtime: 'pi', endpoint: { baseUrl: 'ftp://x/v1', model: 'm' } }).then(() => 'spawned', (e) => e.message);
+  check('an Any model summon without an endpoint, or with a bad address, is refused before any agent', /needs an endpoint/.test(noEndpoint) && /http/.test(badEndpoint), `${noEndpoint} | ${badEndpoint}`);
+  // Merge Goat's MEDIUM: a saved key paired with another address, by a summon or a model-list call, gets nothing.
+  const stealSpawn = await c.cmd('spawnAgent', { name: 'Pi', cwd: DESK, runtime: 'pi', endpoint: { baseUrl: 'http://evil.example/v1', model: 'm-1', keyName: 'lab' } }).then(() => 'spawned', (e) => e.message);
+  const stealList = await c.cmd('listModels', { baseUrl: 'http://evil.example/v1', keyName: 'lab' }).then(() => 'listed', (e) => e.message);
+  check('a saved key never goes to another address (summon or model list): refused', /saved for http:\/\/127\.0\.0\.1:9\/v1/.test(stealSpawn) && /saved for/.test(stealList) && !fs.existsSync(path.join(PI, 'env.json')), `${stealSpawn} | ${stealList}`);
+  // A new address without a key (a local Ollama) stays free, and gets no key.
+  const free = await c.cmd('spawnAgent', { name: 'Pi free', cwd: DESK, runtime: 'pi', endpoint: { baseUrl: 'http://127.0.0.1:11/v1', model: 'local-1' } });
+  await c.until(0, of(free.id, 'init'), 15000, 'pi free init');
+  const envFree = JSON.parse(fs.readFileSync(path.join(PI, 'env.json'), 'utf8'));
+  check('a keyless summon to any address is free and carries no key', envFree.OASIS_MODEL_BASE_URL === 'http://127.0.0.1:11/v1' && !envFree.OASIS_MODEL_KEY, JSON.stringify(Object.keys(envFree)));
+  // Hacker, 7 Dec: Pi starts from an allowlist: no other service's secret, no key store path.
+  check("Pi gets none of the engine's other secrets and not the key store's path", envFree._marker === false && !('OASIS_MODEL_KEYS_FILE' in envFree) && envFree._count < 60, JSON.stringify({ marker: envFree._marker, keysFile: 'OASIS_MODEL_KEYS_FILE' in envFree, count: envFree._count }));
+  await c.cmd('kill', { agentId: free.id }).catch(() => {});
+  // By name only: the saved address, with its key.
+  const pi = await c.cmd('spawnAgent', { name: 'Pi', cwd: DESK, runtime: 'pi', endpoint: { model: 'm-1', api: 'openai', keyName: 'lab' } });
+  await c.until(0, of(pi.id, 'init'), 15000, 'pi init');
+  const envPi = JSON.parse(fs.readFileSync(path.join(PI, 'env.json'), 'utf8'));
+  const envCodex = JSON.parse(fs.readFileSync(path.join(CODEX, 'env.json'), 'utf8'));
+  check('a summon by key name gets the saved address and its key, that agent alone', envPi.OASIS_MODEL_BASE_URL === SAVED && envPi.OASIS_MODEL_ID === 'm-1' && envPi.OASIS_MODEL_API === 'openai-completions' && envPi.OASIS_MODEL_KEY === 'k-123-test' && !envCodex.OASIS_MODEL_KEY, JSON.stringify({ pi: Object.keys(envPi), base: envPi.OASIS_MODEL_BASE_URL }));
+  await sleep(300);
+  const rosterText = fs.readFileSync(ROSTER, 'utf8');
+  const piEntry = JSON.parse(rosterText).agents.find((a) => a.id === pi.id);
+  check('the roster keeps the endpoint with the key name, never the key', piEntry?.endpoint?.keyName === 'lab' && piEntry?.endpoint?.baseUrl === SAVED && !rosterText.includes('k-123-test'), JSON.stringify(piEntry?.endpoint));
+  await c.cmd('kill', { agentId: pi.id }).catch(() => {});
 
   // ---------------------------------------------------------------- restart: both come back, same sessions
   c.ws.close();

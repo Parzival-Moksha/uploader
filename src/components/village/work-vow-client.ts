@@ -25,6 +25,8 @@ export interface WorkVowState {
   automated: boolean
   /** Mindcraft is open: its time counts at valor 1. */
   inMindcraft?: boolean
+  /** He pressed pause on the mission he is looking at: nothing counts until he goes on (7 Dec). */
+  paused?: boolean
   /** When another tab counts: its browser and since when (for the HUD). */
   other?: { client?: string; since: number }
 }
@@ -64,7 +66,7 @@ const listeners = G.listeners
 function set(patch: Partial<WorkVowState>): void {
   state = G.state
   const next = { ...state, ...patch }
-  if (next.snapshot === state.snapshot && next.pendingSeconds === state.pendingSeconds && next.running === state.running && next.otherTab === state.otherTab && next.unsaved === state.unsaved && next.automated === state.automated && next.other === state.other && next.inMindcraft === state.inMindcraft) return
+  if (next.snapshot === state.snapshot && next.pendingSeconds === state.pendingSeconds && next.running === state.running && next.otherTab === state.otherTab && next.unsaved === state.unsaved && next.automated === state.automated && next.other === state.other && next.inMindcraft === state.inMindcraft && next.paused === state.paused) return
   state = next
   G.state = next
   listeners.forEach(listener => listener())
@@ -102,11 +104,25 @@ export interface WorkFocusNow {
 
 let focus: WorkFocusNow = { agent: null, mission: null }
 
+/** What his seconds land on now (read only). */
+export function workFocusNow(): WorkFocusNow {
+  return focus
+}
+
 /** The owner opened or left an agent or a mission card: book the seconds so far under what was open, then switch. */
 export function setWorkFocus(next: WorkFocusNow): void {
   if ((next.agent?.key || '') === (focus.agent?.key || '') && next.mission === focus.mission) return
   if (pendingMs >= 1000) void beat()
   focus = { ...next, mindcraft: focus.mindcraft }
+}
+
+/** Pause or go on with the mission he is looking at (the big pause button). Nothing is counted while paused. */
+let paused = false
+export function setWorkPaused(next: boolean): void {
+  if (paused === next) return
+  if (pendingMs >= 1000) void beat()
+  paused = next
+  set({ paused: next })
 }
 
 /** Mindcraft is open (or closed): its time is full work, valor 1 (the owner, 2026-11-20). */
@@ -263,7 +279,7 @@ function tick(): void {
   const now = Date.now()
   const visible = document.visibilityState === 'visible'
   // A test browser's input is not the owner's work: it gains nothing (unless a counter playtest asks).
-  const gained = state.otherTab || !maySend() ? 0 : activeMsBetween(lastTickAt, now, lastInputAt, visible)
+  const gained = state.otherTab || paused || !maySend() ? 0 : activeMsBetween(lastTickAt, now, lastInputAt, visible)
   // A tick that arrives late (a sleeping laptop, a throttled tab) is not three hours of work.
   pendingMs += Math.min(gained, 5000)
   lastTickAt = now

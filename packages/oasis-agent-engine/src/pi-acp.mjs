@@ -1,0 +1,181 @@
+// Pi (the small coding agent, @earendil-works/pi-coding-agent) behind the Agent Client Protocol, so the Oasis engine
+// runs it like Codex or Hermes (hermes.js ACP runtime): any model behind an OpenAI-style (or Anthropic-style) endpoint
+// (Anorak, 6 Dec: "all I have is an OpenRouter key or an Ollama endpoint"). ACP outward on stdio; Pi's RPC mode inward.
+//
+// The endpoint comes from the engine's environment, set from the person's own Settings (never a file of ours):
+//   OASIS_MODEL_BASE_URL  e.g. http://127.0.0.1:11434/v1 (Ollama), https://openrouter.ai/api/v1
+//   OASIS_MODEL_ID        the model's id at that endpoint
+//   OASIS_MODEL_API       openai-completions (default) | anthropic-messages
+//   OASIS_MODEL_KEY       the key, if the endpoint needs one. models.json names $OASIS_MODEL_KEY (Pi 1.8 expands
+//                         $NAME; a bare name is sent as the key itself). The value is never written.
+// Each session gets its own Pi folder (PI_CODING_AGENT_DIR) with models.json and mcp.json (the Oasis world gate the
+// engine hands over in session/new as an HTTP MCP server). Pi asks before nothing (the owner's rule: the Oasis is
+// permissive); the gate still asks before Oasis tools that spend money or change worlds.
+import { spawn } from 'node:child_process';
+import { addPiUsage } from './pi-usage.js';
+import { piProvider } from './pi-model.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+// Pi itself is installed once into ~/.oasis/runtimes/pi (runtimes.js setupRuntime('pi'), pinned by version and integrity).
+const PI_CLI = process.env.OASIS_PI_CLI || path.join(os.homedir(), '.oasis', 'runtimes', 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+// Each session's Pi folder (models.json, mcp.json); removed when the session's Pi ends.
+const PI_HOME = process.env.OASIS_PI_HOME || path.join(os.tmpdir(), 'oasis-pi');
+const VERSION = (() => { try { return JSON.parse(fs.readFileSync(path.join(path.dirname(PI_CLI), '..', '..', 'package.json'), 'utf8')).version; } catch { return null; } })();
+
+const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+const reply = (id, result) => out({ id, result });
+const fail = (id, message, code = -32000) => out({ id, error: { code, message } });
+const update = (sessionId, u) => out({ method: 'session/update', params: { sessionId, update: u } });
+const log = (s) => process.stderr.write(`[pi-acp] ${s}\n`);
+
+const sessions = new Map(); // sessionId -> { proc, prompt: {id, resolve}, tools: Map }
+
+function modelConfig() {
+  const base = process.env.OASIS_MODEL_BASE_URL;
+  const id = process.env.OASIS_MODEL_ID;
+  if (!base || !id) throw new Error('no model is set: OASIS_MODEL_BASE_URL and OASIS_MODEL_ID (Settings > Agents in the Oasis)');
+  const api = process.env.OASIS_MODEL_API || 'openai-completions';
+  const keyed = Boolean(process.env.OASIS_MODEL_KEY);
+  return { base, id, api, keyed };
+}
+
+function piFolder(sessionId, mcpServers) {
+  const dir = path.join(PI_HOME, sessionId);
+  fs.mkdirSync(dir, { recursive: true });
+  const m = modelConfig();
+  fs.writeFileSync(path.join(dir, 'models.json'), JSON.stringify({
+    providers: { oasis: piProvider(m) },
+  }, null, 1));
+  const servers = {};
+  for (const s of mcpServers || []) {
+    if (s.type === 'http' && s.url && /^[A-Za-z0-9_-]+$/.test(s.name || '')) servers[s.name] = { url: s.url, ...(s.headers?.length ? { headers: Object.fromEntries(s.headers.map((h) => [h.name, h.value])) } : {}), timeout: 120, ...exposure(s.name) };
+  }
+  fs.writeFileSync(path.join(dir, 'mcp.json'), JSON.stringify({ mcpServers: servers }, null, 1));
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ quietStartup: true }, null, 1));
+  return { dir, model: m };
+}
+
+// How the Oasis tools reach the model (Pi's default, codemode, has the model write scripts: fine for strong models, too
+// much for small local ones). Default: the core world tools declared directly, the rest found with Pi's tool_search.
+// OASIS_PI_EXPOSURE=direct (all declared), deferred (all searched) or codemode (Pi's default).
+const CORE = ['get_world_state', 'get_world_info', 'search_assets', 'place_object', 'query_objects', 'remove_object', 'modify_object', 'set_sky', 'screenshot_viewport', 'self_craft_scene', 'get_craft_guide'];
+function exposure(name) {
+  const mode = process.env.OASIS_PI_EXPOSURE || 'core';
+  if (name !== 'oasis' || mode === 'core') return name === 'oasis' ? { exposure: 'deferred', toolExposure: Object.fromEntries(CORE.map((t) => [t, 'direct'])) } : {};
+  return { exposure: mode };
+}
+
+const kindOf = (name) => (name === 'bash' ? 'execute' : name === 'read' ? 'read' : name === 'edit' || name === 'write' ? 'edit' : /^(grep|find|ls|glob)$/.test(name) ? 'search' : 'other');
+const textOf = (r) => (r?.content || []).map((c) => (c.type === 'text' ? c.text : `[${c.type}]`)).join('\n');
+
+function startPi(sessionId, cwd, mcpServers) {
+  const { dir, model } = piFolder(sessionId, mcpServers);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(npm_|pnpm_|INIT_CWD$|PNPM_SCRIPT)/i.test(k)));
+  env.PI_CODING_AGENT_DIR = dir;
+  // Pi with built-in MCP (0.99+) needs Node 22.19+; OASIS_PI_NODE names a newer node when the engine's is older.
+  const proc = spawn(process.env.OASIS_PI_NODE || process.execPath, [PI_CLI, '--mode', 'rpc', '--no-session', '--provider', 'oasis', '--model', model.id], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const s = { proc, prompt: null, tools: new Map(), model: model.id, dir, buf: '' };
+  proc.stderr.on('data', (d) => log(String(d).trim().slice(0, 400)));
+  proc.on('exit', (code) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* left for the OS */ } if (s.prompt) { reply(s.prompt.id, { stopReason: 'end_turn' }); update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, code ${code})` } }); s.prompt = null; } sessions.delete(sessionId); });
+  proc.stdout.on('data', (d) => {
+    s.buf += d; let i;
+    while ((i = s.buf.indexOf('\n')) >= 0) {
+      const line = s.buf.slice(0, i).replace(/\r$/, ''); s.buf = s.buf.slice(i + 1);
+      if (!line.trim()) continue;
+      let e; try { e = JSON.parse(line); } catch { continue; }
+      if (process.env.OASIS_PI_TRACE) log('pi> ' + line.slice(0, 300));
+      onPiEvent(sessionId, s, e);
+    }
+  });
+  return s;
+}
+
+function onPiEvent(sessionId, s, e) {
+  if (e.type === 'message_update') {
+    const a = e.assistantMessageEvent || {};
+    if (a.type === 'text_delta') update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: a.delta } });
+    else if (a.type === 'thinking_delta') update(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: a.delta } });
+    else if (a.type === 'error') update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(model error: ${a.error?.errorMessage || a.reason || 'unknown'})` } });
+    if (e.usage && typeof e.usage.totalTokens === 'number') s.used = e.usage.totalTokens;
+    return;
+  }
+  // Each finished message carries its own token counts (Pi 1.8: message_end, message.usage {input, output, cacheRead,
+  // cacheWrite}; its own session totals add the assistant's and tool results' the same way). Summed per prompt and
+  // handed back with the turn's end as ACP usage (Morrow's credit ledger, 7 Dec: tokens per turn for every runtime).
+  if (e.type === 'message_end') {
+    const u = e.message?.usage;
+    if (u && (e.message.role === 'assistant' || e.message.role === 'toolResult')) s.usage = addPiUsage(s.usage, u);
+    return;
+  }
+  if (e.type === 'tool_execution_start') {
+    const args = e.args || {};
+    const p = args.path || args.file_path;
+    s.tools.set(e.toolCallId, e.toolName);
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: e.toolCallId, title: e.toolName, kind: kindOf(e.toolName), status: 'in_progress', rawInput: args, ...(p ? { locations: [{ path: path.resolve(s.cwd || '.', p) }] } : {}) });
+    return;
+  }
+  if (e.type === 'tool_execution_end') {
+    update(sessionId, { sessionUpdate: 'tool_call_update', toolCallId: e.toolCallId, status: e.isError ? 'failed' : 'completed', content: [{ type: 'content', content: { type: 'text', text: textOf(e.result).slice(0, 8000) } }] });
+    return;
+  }
+  if (e.type === 'agent_settled' || (e.type === 'agent_end' && e.willRetry === false && !s.awaitSettled)) {
+    if (s.prompt) { reply(s.prompt.id, { stopReason: s.cancelled || e.aborted ? 'cancelled' : 'end_turn', ...(s.usage ? { usage: s.usage } : {}) }); s.prompt = null; s.cancelled = false; s.usage = null; }
+    return;
+  }
+  if (e.type === 'response' && e.success === false && s.prompt && e.command === 'prompt') {
+    fail(s.prompt.id, e.error || 'Pi refused the prompt'); s.prompt = null;
+  }
+}
+
+const send = (s, m) => s.proc.stdin.write(JSON.stringify(m) + '\n');
+
+function onRequest(m) {
+  const { id, method, params = {} } = m;
+  try {
+    if (method === 'initialize') {
+      return reply(id, { protocolVersion: 1, agentCapabilities: { loadSession: false, promptCapabilities: { image: false, audio: false, embeddedContext: false }, mcpCapabilities: { http: true, sse: false } }, authMethods: [], agentInfo: { name: 'pi', title: 'Pi', version: VERSION } });
+    }
+    if (method === 'session/new') {
+      const sessionId = randomUUID();
+      const s = startPi(sessionId, params.cwd || process.cwd(), params.mcpServers);
+      s.cwd = params.cwd;
+      s.awaitSettled = true;
+      sessions.set(sessionId, s);
+      return reply(id, { sessionId, models: { currentModelId: s.model, availableModels: [{ modelId: s.model, name: s.model }] } });
+    }
+    if (method === 'session/prompt') {
+      const s = sessions.get(params.sessionId);
+      if (!s) return fail(id, 'no such session');
+      const text = (params.prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n\n');
+      s.prompt = { id }; s.usage = null;
+      send(s, { id: `p-${id}`, type: 'prompt', message: text });
+      return undefined;
+    }
+    if (method === 'session/set_model') return reply(id, {});
+    if (method === 'session/set_mode') return fail(id, 'Pi has no modes');
+    return fail(id, `${method} is not offered`, -32601);
+  } catch (e) { return fail(id, e.message); }
+}
+
+function onNotification(m) {
+  if (m.method === 'session/cancel') {
+    const s = sessions.get(m.params?.sessionId);
+    if (s?.prompt) { s.cancelled = true; send(s, { type: 'abort' }); }
+  }
+}
+
+let buf = '';
+process.stdin.on('data', (d) => {
+  buf += d; let i;
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+    if (!line) continue;
+    let m; try { m = JSON.parse(line); } catch { continue; }
+    if (m.method && m.id != null) onRequest(m);
+    else if (m.method) onNotification(m);
+  }
+});
+process.stdin.on('end', () => { for (const s of sessions.values()) s.proc.kill(); process.exit(0); });

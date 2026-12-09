@@ -6,13 +6,17 @@
 // left-over of a dead engine is an orphan: walking up from it through the wrappers that start claude (claude, node,
 // cmd), the chain ends at a parent that no longer exists. Any live parent that is something else (another engine, a
 // terminal, the supervisor, a test runner) means the process belongs to someone alive, and it is never touched.
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
 
 const WRAPPERS = /^(claude|node|cmd|conhost|bash|sh|pwsh|powershell)(\.exe)?$/i;
 const ENGINE = /oasis-agent-engine[\\/]src[\\/]index\.js|dev:engine/i;
 
 /**
- * chain: the process and its ancestors, nearest first, each { pid, name, cmd, created } (created as ms or null);
+ * chain: the process and its ancestors, nearest first, each { pid, name, cmd, created } (created is a start stamp or null);
  * the walk stops at the first missing parent (a null entry), or at the root. selfPid: this engine.
  * -> { orphan: boolean, why }
  */
@@ -34,11 +38,11 @@ export function orphanVerdict(chain, selfPid = process.pid) {
 }
 
 /** The process and up to `depth` ancestors from the OS; a dead parent ends the chain with null. */
-export function processChain(pid, depth = 6) {
+export async function processChain(pid, depth = 6) {
   const chain = [];
   let cur = Number(pid);
   for (let i = 0; i <= depth && cur > 0; i++) {
-    const p = readProcess(cur);
+    const p = await readProcess(cur);
     if (!p) { chain.push(i === 0 ? undefined : null); break; }
     chain.push(p);
     if (!p.ppid || p.ppid === p.pid || (process.platform !== 'win32' && p.ppid === 1)) { if (process.platform !== 'win32' && p.ppid === 1) chain.push(null); break; }
@@ -47,18 +51,23 @@ export function processChain(pid, depth = 6) {
   return chain[0] ? chain : [];
 }
 
-function readProcess(pid) {
+export async function readProcess(pid) {
   try {
     if (process.platform === 'win32') {
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}"; if ($p) { [pscustomobject]@{ pid = $p.ProcessId; ppid = $p.ParentProcessId; name = $p.Name; cmd = $p.CommandLine; created = $p.CreationDate.ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress }`],
-      { encoding: 'utf8', windowsHide: true, timeout: 15000 }).trim();
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+      const out = stdout.trim();
       if (!out) return null;
       const p = JSON.parse(out);
       return { pid: p.pid, ppid: p.ppid, name: p.name, cmd: p.cmd || '', created: Date.parse(p.created) || null };
     }
-    const out = execFileSync('ps', ['-o', 'pid=,ppid=,comm=,args=', '-p', String(Number(pid))], { encoding: 'utf8' }).trim();
+    const { stdout } = await exec('ps', ['-o', 'pid=,ppid=,comm=,args=', '-p', String(Number(pid))], { encoding: 'utf8', timeout: 15000 });
+    const out = stdout.trim();
     const m = out.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/);
-    return m ? { pid: Number(m[1]), ppid: Number(m[2]), name: m[3].split('/').pop(), cmd: m[4], created: null } : null;
+    if (!m) return null;
+    const stat = process.platform === 'linux' ? await readFile(`/proc/${Number(pid)}/stat`, 'utf8').catch(() => '') : '';
+    const created = Number(stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[19]) || null;
+    return { pid: Number(m[1]), ppid: Number(m[2]), name: m[3].split('/').pop(), cmd: m[4], created };
   } catch { return null; }
 }

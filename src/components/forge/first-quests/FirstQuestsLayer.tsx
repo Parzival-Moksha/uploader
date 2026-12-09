@@ -1,8 +1,9 @@
 'use client'
 // ░▒▓ FIRST QUESTS — deciding on landing, and seeing quests 1 to 3 happen (inside the Canvas) ▓▒░
-// The chain's state is src/lib/first-quests/state.ts. This layer: decides once whether this browser gets the chain (a
-// fresh install: no agents and no worlds of one's own, Citizens' freshInstallInputs; never on the deployed Oasis), takes Citizens' signals for
-// quests 4 to 7 (window oasis:quest-signal), and ticks off the first three itself:
+// The chain's state is src/lib/first-quests/state.ts. This layer: decides once whether this browser gets the welcome
+// (a fresh install: no agents and no worlds of one's own, Citizens' freshInstallInputs; on the deployed Oasis, every
+// browser that has not answered), takes Citizens' signals for quests 4 to 7 (window oasis:quest-signal), and ticks off
+// the first three itself:
 //   walk-to-light: within the light's radius (Wizard's setQuestLight), or 6 m walked if no light stands;
 //   cast-dummy:    Firebolt in hand, the dummy ahead (Wizard's, or placed here if none after 2 s), three hits;
 //   place-thing:   one more object in the world than when the quest came up.
@@ -16,6 +17,7 @@ import {
   DUMMY_HITS_FOR_QUEST,
   applyFirstQuestsParam,
   setQuestWorld,
+  setQuestWorldWritable,
   firstQuestsPayXp,
   completeQuest,
   decideFirstQuests,
@@ -29,6 +31,7 @@ import { finishFirstMinute, getFirstMinuteState, resetFirstMinute, startFirstMin
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { freshInstallInputs } from '@/lib/village/quest-signals'
 import { refreshCachedJson } from '@/lib/cached-json'
+import { worldCanBeWritten } from '@/lib/first-quests/welcome'
 import { useOasisStore } from '@/store/oasisStore'
 
 const WALK_FALLBACK_M = 6
@@ -52,14 +55,31 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
   const worldName = useOasisStore(s => s.worldRegistry.find(w => w.id === s.activeWorldId)?.name ?? null)
   useEffect(() => { setQuestWorld(activeWorldId ? { id: activeWorldId, name: worldName || 'the first world' } : null) }, [activeWorldId, worldName])
 
+  // A read-only hosted world cannot finish place-thing, so that quest leaves the path until the world can be written.
+  const writable = useOasisStore(s => {
+    const meta = s.worldRegistry.find(w => w.id === s.activeWorldId)
+    return worldCanBeWritten({
+      viewMode: s.isViewMode,
+      viewEditable: s.isViewModeEditable,
+      canWrite: meta ? meta.canWrite === true : null,
+      hosted,
+      registryEmpty: s.worldRegistry.length === 0,
+    })
+  })
+  useEffect(() => { setQuestWorldWritable(writable) }, [writable])
+
   // ── ?quests=1 / 0, noted before the address was cleaned: applied here, where hosted is known (never there) ──
   useEffect(() => { applyFirstQuestsParam(hosted) }, [hosted])
 
   // ── decide once, when both are known (Citizens' freshInstallInputs: the engine's hello for agents, the loaded world
   // list for worlds). Never on a guess: decideFirstQuests remembers its answer, so an early call would show the quests
-  // to someone who has agents, or switch them off for good on a fresh install (Merge Goat, 30 Nov). ──
+  // to someone who has agents, or switch them off for good on a fresh install (Merge Goat, 30 Nov). On the deployed
+  // Oasis there is no install to wait for: the welcome shows on the first arrival. ──
   useEffect(() => {
-    if (hosted) return
+    if (hosted) {
+      decideFirstQuests({ hosted: true, freshInstall: true })
+      return
+    }
     let decided = false
     const check = () => {
       if (decided) return

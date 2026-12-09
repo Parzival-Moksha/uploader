@@ -14,6 +14,7 @@ import { isBrowserDictationSupported } from '@/lib/voice/browser-dictation'
 import { startVillageDictation } from '@/lib/voice/dictation-route'
 import { micErrorLine, micStatusLine } from '@/lib/voice/mic-wait'
 import { keepTypingRecordings, recordTypingStream, type TypingRecording } from '@/lib/voice/voice-typing-recorder'
+import { completeCapturedVoiceInput, type CapturedVoiceCompletion } from '@/lib/voice/voice-input-completion'
 
 // ░▒▓ The mic on every agent text box: live dictation (Moonshine Medium Streaming in the agent engine). ▓▒░
 // Words arrive while you talk (onLiveText); the whole dictation goes to onTranscript once it has settled.
@@ -28,6 +29,8 @@ export interface UseAgentVoiceInputOptions {
   transcribeEndpoint?: string
   statusEndpoint?: string
   onTranscript: (transcript: string) => void
+  /** Opt in to transcript and delayed-focus callbacks bound to the same recording eligibility. */
+  captureCompletion?: () => CapturedVoiceCompletion
   /** The dictation so far, every time a line grows or settles (empty string when it starts). */
   onLiveText?: (text: string) => void
   focusTargetRef?: RefObject<{ focus: () => void } | null>
@@ -59,6 +62,7 @@ export interface AgentVoiceInputController {
 export function useAgentVoiceInput({
   enabled = true,
   onTranscript,
+  captureCompletion,
   onLiveText,
   focusTargetRef,
   enablePlayerLipSync = false,
@@ -74,6 +78,8 @@ export function useAgentVoiceInput({
   const startingRef = useRef(false)
   const linesRef = useRef(new Map<number, DictationLine>())
   const lipSyncRef = useRef<LipSyncController | null>(null)
+  const captureCompletionRef = useRef(captureCompletion)
+  captureCompletionRef.current = captureCompletion
   const onTranscriptRef = useRef(onTranscript)
   const onLiveTextRef = useRef(onLiveText)
   onTranscriptRef.current = onTranscript
@@ -142,6 +148,7 @@ export function useAgentVoiceInput({
     onLiveTextRef.current?.('')
     let finished = false
     try {
+      const recordingCompletion = captureCompletionRef.current?.()
       const dictation = await startVillageDictation({
         lang,
         onStream: stream => {
@@ -176,8 +183,12 @@ export function useAgentVoiceInput({
             void keepTypingRecordings(where || 'a text field', transcript.trim(), [recording])
           }
           if (transcript) {
-            onTranscriptRef.current(transcript)
-            window.setTimeout(() => focusTargetRef?.current?.focus(), 80)
+            if (recordingCompletion) {
+              completeCapturedVoiceInput(recordingCompletion, transcript, focus => { window.setTimeout(focus, 80) })
+            } else {
+              onTranscriptRef.current(transcript)
+              window.setTimeout(() => focusTargetRef?.current?.focus(), 80)
+            }
           }
         },
       })

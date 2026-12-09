@@ -2,7 +2,7 @@
 // ░▒▓ A REVIEW VIDEO'S TITLE AND BUTTONS — the owner, 1 Dec (Anorak 15:13): "they should be framed, and they should come
 // with buttons to pause it and forward it and rewind it, and they should come out paused... the title above them as 3D
 // text." Drawn by VideoPlaneRenderer for a video an agent placed (placement.reviewControls): its name above the frame,
-// three small buttons under it, E back 5 s, F play / pause, G forward 5 s, each naming its key (lib/video-keys.ts). A
+// three small buttons under it, E back 5 s, F play / pause, G forward 15 s, each naming its key (lib/video-keys.ts). A
 // click does what the key does (VIDEO_BUTTON_EVENT, BrowserWindowFocus applyVideoKey). Sizes follow the video's height.
 
 import { Text } from '@react-three/drei'

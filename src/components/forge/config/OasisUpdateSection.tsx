@@ -6,7 +6,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { agoText, pokeUpdatePolling, startUpdatePolling, upgradeReady, useOasisUpdate } from '@/lib/oasis-update-client'
+import { agoText, idleWaitText, pokeUpdatePolling, startUpdatePolling, upgradeReady, useOasisUpdate } from '@/lib/oasis-update-client'
 
 const PHASE_TEXT: Record<string, string> = {
   building: 'Building the new version beside the one you run. Keep playing: a button flashes on your screen when it is ready.',
@@ -91,19 +91,21 @@ export function OasisUpdateSection({ fallback = null }: { fallback?: ReactNode }
           <div className="rounded-md border border-amber-300/30 bg-amber-300/10 px-2 py-1.5 text-[10px] text-amber-100" data-update-engine>
             {status.engine.idleRestart ? (
               <>
-                The agent engine restarts by itself at the first moment no agent is working
-                {Object.keys(status.engine.idleRestart.waitingFor || {}).length
-                  ? <> (waiting for: {Object.entries(status.engine.idleRestart.waitingFor).map(([agent, list]) => `${agent}: ${list.join(', ')}`).join('; ')})</>
-                  : ' (about now)'}.
+                The agent engine restarts by itself at the first moment no agent is working ({idleWaitText(status.engine.idleRestart)}).
                 <button type="button" className="ml-1 underline" data-update-engine-cancel onClick={() => { void engineWhenIdle(true) }}>Cancel</button>
               </>
             ) : (
               <div className="flex items-center justify-between gap-2">
-                <span>This copy needs a newer agent engine{status.engine.behind ? ` (${status.engine.behind} engine change${status.engine.behind === 1 ? '' : 's'})` : ''}: restart it.</span>
+                <span>The agent engine has newer changes to load{status.engine.behind ? ` (${status.engine.behind} engine change${status.engine.behind === 1 ? '' : 's'})` : ''}: restart it.</span>
                 <button type="button" className="shrink-0 rounded border border-amber-200/50 bg-amber-300/20 px-2 py-0.5 font-bold text-amber-50 hover:bg-amber-300/35" data-update-engine-idle onClick={() => { void engineWhenIdle(false) }}>Restart when everyone is idle</button>
               </div>
             )}
           </div>
+        )}
+        {/* Why the restart would be refused right now, under the button (the owner, 6 Dec: 'Restart now' twice and a
+            restart asked at 13:49, nothing restarted and nothing said why: unfinished engine files held it). */}
+        {status.engine?.blocked && (status.engine.needsRestart || status.engine.idleRestart) && (
+          <div className="text-[10px] text-red-200" data-update-engine-blocked>It can't restart yet: {status.engine.blocked}.</div>
         )}
         {note && <div className="text-[10px] text-sky-200" data-update-note>{note}</div>}
         {error && <div className="text-[10px] text-red-300" data-update-error>{error}</div>}

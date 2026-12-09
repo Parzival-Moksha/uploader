@@ -21,6 +21,7 @@ import {
   getServerActiveWorld,
   createWorld, deleteWorld, exportWorld, importWorld,
   cancelPendingSave,
+  saveWasRefused,
   loadPublicWorld,
   type SaveWorldResponse,
   type WorldMeta,
@@ -115,9 +116,10 @@ import {
   type SpatialWebObject,
   type SpatialWebValue,
 } from '../lib/spatial-web'
-import { clipCopying, makeStudioVideo, pickStudioClip } from '../lib/studio/studio-client'
+import { clipCopying, makeStudioVideo } from '../lib/studio/studio-client'
+import { openStudioRecording } from '../lib/studio/studio-rules-client'
 import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, studioCopyingLine, STUDIO_STATIONS, oneJobStationsToReset, stationById, stationStatus, stationStatusLine, stationValue } from '../lib/studio/studio-ids'
-import { studioSkillToLearn } from '../lib/studio/studio-locks'
+import { studioSkillToLearn, studioStationKeychain } from '../lib/studio/studio-locks'
 import { noteStationTurn } from '../lib/studio/studio-notes'
 import { applyShow, noteShowStation } from '../lib/studio/shows-client'
 import { readWorldSpawn, type WorldSpawn } from '../lib/world-spawn'
@@ -1178,10 +1180,31 @@ export const useOasisStore = create<OasisState>((set, get) => {
     return hasPending || guard.suppressFullSaveUntil > now
   }
 
+  // A refused save that no tool event caught up with: the world loaded again after this long (see handleWorldSaveResult).
+  const CONFLICT_RELOAD_MS = 2500
+  let conflictReloadTimer: ReturnType<typeof setTimeout> | null = null
   const handleWorldSaveResult = (result: SaveWorldResponse | null) => {
     if (!result) return
     if (result.conflict) {
       console.warn('[World] Full snapshot save rejected by server version guard:', result.serverUpdatedAt || 'newer server state')
+      // Never stuck refused (Debugger, 6 Dec: the Studio's run of 97, and every hand edit after an agent's tool change
+      // lost until a reload): a tool's own save is caught up by its event (hooks/useWorldEvents.ts); anything else that
+      // saved meanwhile, the page loads the world again once, so its next change saves.
+      const loadedAt = get()._worldLoadedAt
+      const worldId = currentLoadedWorldId()
+      if (!conflictReloadTimer) {
+        conflictReloadTimer = setTimeout(() => {
+          conflictReloadTimer = null
+          const now = get()
+          if (now._worldLoadedAt !== loadedAt || currentLoadedWorldId() !== worldId || !saveWasRefused() || now._isReceivingRemoteUpdate) return
+          console.warn('[World] The server holds a newer world: loading it again (the change that was refused is not saved)')
+          // Never silent (Merge Goat on 82168318): the person sees that his last change did not stay (GlobalNotice's event).
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message: 'Someone else changed this world at the same moment, so your last change was not saved. Do it again.', tone: 'warn' } }))
+          }
+          now.loadWorldState({ silent: true, remote: true })
+        }, CONFLICT_RELOAD_MS)
+      }
       return
     }
     if (result.saved && result.savedAt) {
@@ -2391,6 +2414,15 @@ export const useOasisStore = create<OasisState>((set, get) => {
       return
     }
 
+    // A Studio station whose key this person lacks (AI voice, Illustration): F or a click opens the keychain at that key
+    // (Architect, 6 Dec, Anorak's call; the panel says NEEDS A KEY with the key's name).
+    const keychainEntry = studioStationKeychain(id)
+    if (keychainEntry) {
+      playSpatialWebSound('modeSwitch')
+      if (typeof window !== 'undefined') void import('@/components/village/keychain-store').then(m => m.openKeychain(keychainEntry)).catch(() => {})
+      return
+    }
+
     // A Studio station whose skill this machine lacks is one to learn: F or a click opens that skill's sheet (the
     // Academy's pop-up, oasis:open-skill-sheet) instead of turning it (lib/studio/studio-locks.ts).
     const skillToLearn = studioSkillToLearn(id)
@@ -2441,15 +2473,12 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }
 
     const action = object.action
-    // The Studio (lib/studio/studio-client.ts): the shrine keeps a picked clip, Make Video sends the bound villager the
-    // one message the page server builds. The picker opens in this same press (it needs the click or the key).
+    // The shrine opens its in-scene path field; the recording stays at its original path.
+    // Make Video still sends the one message the server builds.
     if (action?.type === 'pick_clip') {
       playSpatialWebSound('buttonClick')
       markInteraction({}, event)
-      pickStudioClip(update => {
-        patchSpatialObject(id, update)
-        if (update.value !== undefined) scheduleSpatialInteractionSave()
-      })
+      openStudioRecording(id)
       return
     }
     if (action?.type === 'studio_make_video') {

@@ -46,7 +46,7 @@ import {
   recordQuestTargetHit,
 } from './bolts/shared'
 import type { CombatSpellId, SpellCastResponse } from './bolts/types'
-import { collectActorTargets, resolveCombatAim, strikePointFor, worldImpactAlong, type CombatAim } from './bolts/aim'
+import { castRayFromDetail, collectActorTargets, resolveCombatAim, strikePointFor, worldImpactAlong, type CastRay, type CombatAim } from './bolts/aim'
 import { BOLT_MAX_RANGE_M, createBolt, segmentSphereEntry, stepBolt, type ActorTarget, type FlyingBolt, type Vec3 } from './bolts/flight'
 import { ImpactFx, type ImpactFxKind } from './impact-fx/ImpactFx'
 import { noteRemoteCast } from '@/lib/remote-cast'
@@ -67,6 +67,8 @@ import {
   type PhoenixEmber, type PhoenixExplosion,
 } from './bolts/firebolt/phoenix-feather'
 import { BoltSmoke, emitBoltSmoke, endBoltSmoke } from './bolts/firebolt/bolt-smoke'
+import { FLOP_PARTICLE_SHARE } from '@/lib/flop-saver'
+import { useFlopCaps } from '@/lib/use-flop-caps'
 // Lightning designs
 import {
   PlasmaFilamentImpactMesh, PlasmaFilamentMesh, buildPlasmaBolt,
@@ -265,6 +267,11 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   const bump = useCallback(() => setFrame(n => (n + 1) & 0xffff), [])
   const settingsRef = useRef(settings)
   settingsRef.current = settings
+  // The flop saver's particles tier off: every bolt's trail puffs come further apart (a share of them stay), the same way
+  // bolt-smoke.tsx and the impact effects thin (flop-saver.ts FLOP_PARTICLE_SHARE; flop-saver mission, Perf 5 Dec).
+  const { particles: particlesOn } = useFlopCaps()
+  const trailThinRef = useRef(1)
+  trailThinRef.current = particlesOn ? 1 : 1 / FLOP_PARTICLE_SHARE
   const enabledRef = useRef(enabled)
   enabledRef.current = enabled
 
@@ -408,8 +415,9 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   const queuedCastRef = useRef<number | null>(null)
   const castingTimerRef = useRef<number | null>(null)
   const releaseTimerRef = useRef<number | null>(null)
-  const castBoltRef = useRef<(forcedSpell?: CombatSpellId) => void>(() => {})
-  const castBolt = useCallback((forcedSpell?: CombatSpellId) => {
+  const castBoltRef = useRef<(forcedSpell?: CombatSpellId, ray?: CastRay | null) => void>(() => {})
+  // ray: a VR controller's (oasis:cast-* detail { origin, direction }); else the camera's crosshair or the cursor.
+  const castBolt = useCallback((forcedSpell?: CombatSpellId, ray: CastRay | null = null) => {
     if (!enabledRef.current || !canCastBolt()) return
     const spell = forcedSpell ?? resolveActiveSpell()
     if (!spell) return
@@ -419,7 +427,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     const wait = lastCastAtRef.current + interval - now
     if (wait > 0) {
       if (queuedCastRef.current === null) {
-        queuedCastRef.current = window.setTimeout(() => { queuedCastRef.current = null; castBoltRef.current(forcedSpell) }, wait)
+        queuedCastRef.current = window.setTimeout(() => { queuedCastRef.current = null; castBoltRef.current(forcedSpell, ray) }, wait)
       }
       return
     }
@@ -436,7 +444,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     const s = settingsRef.current
     const design = designFor(spell, s)
     // Third person, free mouse: through the cursor the click came from (lib/cursor-aim.ts), used once.
-    const aim = resolveCombatAim(camera, scene, undefined, cursorAimNdc())
+    const aim = resolveCombatAim(camera, scene, undefined, ray ? null : cursorAimNdc(), ray)
     setCursorAim(null)
     const id = randomId()
 
@@ -546,9 +554,9 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
 
   // ─═̷─ Input ─═̷─
   useEffect(() => {
-    const onArmed = () => castBolt(undefined)
-    const onLightning = () => castBolt('lightning-bolt')
-    const onIce = () => castBolt('ice-bolt')
+    const onArmed = (e: Event) => castBolt(undefined, castRayFromDetail((e as CustomEvent).detail))
+    const onLightning = (e: Event) => castBolt('lightning-bolt', castRayFromDetail((e as CustomEvent).detail))
+    const onIce = (e: Event) => castBolt('ice-bolt', castRayFromDetail((e as CustomEvent).detail))
     window.addEventListener('oasis:cast-firebolt', onArmed)
     window.addEventListener('oasis:cast-lightning-bolt', onLightning)
     window.addEventListener('oasis:cast-ice-bolt', onIce)
@@ -640,7 +648,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
         const kind = flightKindFor(bolt.spell, bolt.design) ?? 'comet'
         const look = FLIGHT[kind]
         const actors = bolt.local ? actorsLocal : (actorsRemote ??= collectActorTargets(false))
-        const step = stepBolt(bolt, delta, actors, look.spacing)
+        const step = stepBolt(bolt, delta, actors, look.spacing * trailThinRef.current)
         // Every firebolt leaves the smoke trail (bolt-smoke.tsx; the owner, 5 Dec); the comet's own old puffs are gone.
         if (bolt.spell === 'firebolt') {
           emitBoltSmoke(bolt.id, bolt.position, step.bolt?.position ?? step.impact?.position ?? bolt.position)

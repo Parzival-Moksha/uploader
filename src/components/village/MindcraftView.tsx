@@ -13,11 +13,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useMindcraftLook } from './mindcraft-look'
 import { ManualTimeForm } from './ManualTimeForm'
 import { CarbonMissions } from './CarbonMissions'
-import { HisWordsMissions } from './HisWordsMissions'
-import { HoursChart, type HourBar, type RebuiltDays } from './MindcraftChart'
 import { CommitHistory, CommittedList, runningClock } from './OwnMissionPanel'
 import { useLiveWork } from './useLiveWork'
+import { useShippedToday } from './shipped-today'
 import { carbonRows, HowItCounts, siliconRows, useSecond, WorkRowList } from './WorkRows'
+import { SiliconTodos } from './SiliconTodos'
 import { useOasisStore as useStoreForWork } from '../../store/oasisStore'
 import { useKitStyle, kitConfirm } from '@/components/ui-kit'
 import { layerZ, raiseLayer, useLayer } from '@/lib/ui-kit/layers'
@@ -188,9 +188,24 @@ function AgentMissionBoard({ today }: { today: string }) {
  * other days"): the mission running now, today's hours by what they went to, his own missions that ended today, and
  * adding (or taking back) time by hand. Earlier days are in the chart; their entries fold out at the bottom.
  */
+/**
+ * Past (the owner, 7 Dec 2026): the hour chart moved to the timer click; earlier days stay here, closed.
+ */
+function PastBlock({ book, snapshot, who, onRemoveManual }: { book: MindcraftBook; snapshot: WorkSnapshot; who: 'you' | 'agents'; onRemoveManual?: (date: string, index: number) => void }) {
+  const [open, setOpen] = useState(false)
+  const days = (who === 'you' ? book.owner : book.oasis).filter(day => day.date !== snapshot.date)
+  return (
+    <details data-mindcraft="past" open={open} onToggle={event => setOpen((event.currentTarget as HTMLDetailsElement).open)} className="mc-card shrink-0 px-3 py-2">
+      <summary className="mc-strong cursor-pointer text-[14px]">Past <span className="text-[12.5px] font-normal text-white/55">· the earlier days{open ? '' : ' (closed)'}</span></summary>
+      <div className="mt-2 flex flex-col gap-3">
+        <DayList days={days} today={snapshot.date} target={who === 'you' ? snapshot.targetSeconds : null} onRemoveManual={onRemoveManual} empty="No earlier days." />
+      </div>
+    </details>
+  )
+}
+
 function TodayCard({ book, snapshot, onRemoveManual, onSaved }: { book: MindcraftBook; snapshot: WorkSnapshot; onRemoveManual: (date: string, index: number) => void; onSaved: () => void }) {
   const [manual, setManual] = useState(false)
-  const [earlier, setEarlier] = useState(false)
   const [, tick] = useState(0)
   useEffect(() => {
     const timer = window.setInterval(() => tick(n => n + 1), 1000)
@@ -218,10 +233,8 @@ function TodayCard({ book, snapshot, onRemoveManual, onSaved }: { book: Mindcraf
       <WorkRowList rows={carbonRows(snapshot.summary)} tone="carbon" empty="Nothing counted yet today." />
       <div className="flex flex-wrap gap-3 text-[13px]">
         <button type="button" className="text-amber-200/85 underline decoration-dotted" onClick={() => setManual(v => !v)}>{manual ? 'close' : 'add time by hand'}</button>
-        <button type="button" className="text-amber-200/85 underline decoration-dotted" onClick={() => setEarlier(v => !v)}>{earlier ? 'hide earlier days' : 'earlier days'}</button>
       </div>
       {manual && <ManualTimeForm today={snapshot.date} targetSeconds={snapshot.targetSeconds ?? undefined} daySeconds={date => book.owner.find(day => day.date === date)?.seconds || 0} onSaved={onSaved} />}
-      {earlier && <DayList days={book.owner.filter(day => day.date !== snapshot.date)} today={snapshot.date} target={snapshot.targetSeconds} onRemoveManual={onRemoveManual} empty="No earlier days." />}
     </div>
   )
 }
@@ -268,51 +281,25 @@ function TodayBox({ tab, snapshot, mine, theirs, working }: { tab: 'carbon' | 's
   )
 }
 
-/** Today's agents as rows: the ones working now on top, bigger, glowing, their timers ticking each second. */
-/**
- * A day picked in the chart (the owner, 2 Dec: 'when I click on a particular day... that date's score to show... for
- * each day, how many hours with what'): its hours and XP, then what the hours went to, most first.
- */
-function PickedDay({ date, day, who, onClose }: { date: string; day: MindcraftDay | undefined; who: 'you' | 'agents'; onClose: () => void }) {
-  const units = [...(day?.units ?? [])].sort((a, b) => b.seconds - a.seconds)
-  return (
-    <div className="mc-card flex flex-col gap-2 px-4 py-3" data-mindcraft="picked-day">
-      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-        <span className="mc-strong text-[16px]">{dayLabel(date)}</span>
-        <span className="text-[22px] font-bold tabular-nums">{hms(day?.seconds ?? 0)}</span>
-        <span className="text-[17px] font-bold tabular-nums text-white/75">{Math.round((day?.xp ?? 0) * 10) / 10} XP</span>
-        {day?.bonusXp ? <span className="text-[14px] text-emerald-300">kept the vow · +{Math.round(day.bonusXp)} XP</span> : null}
-        {day?.penaltyXp ? <span className="text-[14px] text-rose-300">fell short of the vow · −{Math.round(day.penaltyXp)} XP</span> : null}
-        <span className="text-[13px] text-white/50">{who === 'you' ? 'your time' : "the agents' time"}</span>
-        <button type="button" onClick={onClose} className="ml-auto text-[13px] text-white/60 underline decoration-dotted hover:text-white">close</button>
-      </div>
-      {units.length === 0
-        ? <div className="text-[14px] text-white/55">Nothing counted that day.</div>
-        : <div className="flex flex-col gap-1">{units.map((unit, index) => <UnitRow key={index} unit={unit} date={date} />)}</div>}
-    </div>
-  )
-}
-
 function SiliconToday({ snapshot }: { snapshot: WorkSnapshot }) {
   const live = useLiveWork()
   const now = useSecond()
+  const shipped = useShippedToday()
   const agents = (snapshot.summary?.agentHours.agents || []).map(a => ({ key: a.key, name: a.name, seconds: a.totalSeconds, xp: a.xp, ...(a.mission ? { mission: a.mission } : {}) }))
-  return <WorkRowList rows={siliconRows(agents, live.working, now)} tone="silicon" empty="No agent has worked yet today." />
+  return <WorkRowList rows={siliconRows(agents, live.working, now, shipped)} tone="silicon" empty="No agent has worked yet today." />
 }
 
 export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {}) {
-  // A day clicked in the chart: its score and its hours by what (PickedDay).
-  const [pickedDay, setPickedDay] = useState<string | null>(null)
   useMindcraftLook() // the look (textures, typefaces) lives in mindcraft-look.tsx; this file carries its class names
   // Time in Mindcraft is work at valor 1 (the owner, 2026-11-20), wherever this view is shown.
   useEffect(() => {
     setWorkInMindcraft(true)
     return () => setWorkInMindcraft(false)
   }, [])
-  const [book, setBook] = useState<(MindcraftBook & { rebuilt?: RebuiltDays; hours?: HourBar[] }) | null>(null)
+  const [book, setBook] = useState<MindcraftBook | null>(null)
   const [snapshot, setSnapshot] = useState<WorkSnapshot | null>(null)
   // Carbon: what the Oasis needs from him. Silicon: what the agents did. Today: his own time (the owner, 2026-11-20).
-  const [tab, setTab] = useState<'carbon' | 'silicon'>('carbon')
+  const [tab, setTab] = useState<'carbon' | 'silicon' | 'today'>('carbon')
   const live = useLiveWork()
   const [error, setError] = useState('')
 
@@ -357,6 +344,9 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
   const tabs = [
     { id: 'carbon' as const, label: 'Carbon' },
     { id: 'silicon' as const, label: 'Silicon' },
+    // Today and the earlier days have their own tab (the owner, 8 Dec: "Today and Past move somewhere else"), so Carbon
+    // is only his missions: the list on the left, the open mission on the right.
+    { id: 'today' as const, label: 'Today' },
   ]
   const vow = snapshot.commitments[0]
   return (
@@ -365,7 +355,7 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
       {/* One short header (the owner, 2026-11-26: "the whole header less than 50% as tall"): today's time top left,
           Mindcraft and its two tabs in the middle, the valor selector top right beside the X. */}
       <div className="grid shrink-0 grid-cols-[1fr_auto_1fr] items-start gap-3 pr-12 pt-3">
-        <TodayBox tab={tab} snapshot={snapshot} mine={mine} theirs={theirs} working={live.working} />
+        <TodayBox tab={tab === 'silicon' ? 'silicon' : 'carbon'} snapshot={snapshot} mine={mine} theirs={theirs} working={live.working} />
         <div className="flex flex-col items-center gap-1.5">
           <div className="mc-title text-center text-[38px] leading-none tracking-[0.08em]">Mindcraft</div>
           {vow && <div className="mc-note text-center" style={{ fontSize: 17 }}>{vow.label}.</div>}
@@ -392,48 +382,34 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
       {/* Carbon fills the space and scrolls inside its own list; the other tabs scroll here. */}
       {/* Carbon scrolls too (the owner, 2026-11-24: in a narrow window the chart and Today stack and the list got no height). */}
       {/* A readable width in the middle (the owner, 2 Dec: 'everything looks a little too wide'). */}
-      <div className={`mx-auto min-h-0 w-full max-w-[1180px] flex-1 overflow-y-auto pr-1 ${tab === 'carbon' ? 'flex flex-col gap-3' : ''}`}>
+      {/* The full-width box scrolls, so the wheel works anywhere (Hipster's note, 6 Dec); the content keeps a readable, wider middle. */}
+      <div className="min-h-0 w-full flex-1 overflow-y-auto pr-1">
+      <div className={`mx-auto w-full max-w-[min(1560px,94vw)] ${tab === 'carbon' ? 'flex min-h-full flex-col gap-3' : ''}`}>
         {tab === 'carbon' && (
-          <>
-            {/* Top left the chart, beside it today (the owner, 2026-11-23). */}
-            <div className="flex shrink-0 flex-wrap items-start gap-3">
-              <div style={{ flex: '0 1 640px', minWidth: 320 }}><HoursChart owner={book.owner} oasis={book.oasis} today={snapshot.date} liveToday={{ carbon: mine, silicon: theirs }} rebuilt={book.rebuilt ?? null} hours={book.hours ?? []} onPickDay={setPickedDay} picked={pickedDay} /></div>
-              <TodayCard book={book} snapshot={snapshot} onRemoveManual={removeManual} onSaved={() => { void load() }} />
-            </div>
-            {pickedDay && <PickedDay date={pickedDay} day={book.owner.find(d => d.date === pickedDay)} who="you" onClose={() => setPickedDay(null)} />}
-            {/* The list keeps room for itself and scrolls inside it, whatever stands above it. */}
-            {/* Beside it, the silicon side (the owner, 3 Dec 2026): what each agent does today without him, so his list is seen next to theirs. */}
-            <div className="flex min-h-[560px] flex-1 flex-wrap items-stretch gap-3">
-              <div className="flex min-w-[420px] flex-[2_1_520px] flex-col">
-                <CarbonMissions key={carbonFile || ''} initialFile={carbonFile || null} />
-              </div>
-              <div data-mindcraft="agents-meanwhile" className="mc-card flex min-w-[260px] flex-[1_1_300px] flex-col gap-1 self-start overflow-y-auto px-3 py-2" style={{ maxHeight: 560 }}>
-                <HisWordsMissions />
-                <div className="mc-strong text-[14px]">The agents, meanwhile</div>
-                <div className="text-[12.5px] text-white/55">What each one does today without you: its time, and the mission it counted on. Live ones on top.</div>
-                <SiliconToday snapshot={snapshot} />
-              </div>
-            </div>
-          </>
+          // The list on the left, the open mission on the right, nothing else (the owner, 8 Dec: "click on the left side,
+          // the mission list; the right side, that mission's details"). The agents' day is on Silicon; his day on Today.
+          <div className="flex min-h-[560px] flex-1 flex-col" data-mindcraft="carbon-board">
+            <CarbonMissions key={carbonFile || ''} initialFile={carbonFile || null} />
+          </div>
+        )}
+        {tab === 'today' && (
+          // Today is about today (the owner, 6 Dec); earlier days wait in Past, closed (chart lives on the timer click).
+          <div className="flex flex-col gap-2" data-mindcraft="today-tab">
+            <TodayCard book={book} snapshot={snapshot} onRemoveManual={removeManual} onSaved={() => { void load() }} />
+            <PastBlock book={book} snapshot={snapshot} who="you" onRemoveManual={removeManual} />
+          </div>
         )}
         {tab === 'silicon' && (
           <div className="flex flex-col gap-3">
-            <HisWordsMissions />
-            {/* Top left the chart; beside it the last two days, today open, each agent and its time. */}
-            <div className="flex flex-wrap items-start gap-3">
-              <div style={{ flex: '0 1 640px', minWidth: 320 }}><HoursChart owner={book.owner} oasis={book.oasis} today={snapshot.date} liveToday={{ carbon: mine, silicon: theirs }} rebuilt={book.rebuilt ?? null} hours={book.hours ?? []} onPickDay={setPickedDay} picked={pickedDay} /></div>
-              <div className="mc-card min-w-[280px] flex-1 overflow-y-auto px-3 py-2" style={{ maxHeight: 372 }}>
-                <div className="mb-1 flex items-baseline justify-between gap-2">
-                  <span className="mc-strong text-[14px]">Today, by agent</span>
-                  <HowItCounts label="agent hours" text={`An agent-hour is time inside an agent's turns (minus time it only waited on its helpers) plus its helpers' time; time between turns doesn't count, helpers working at once each count. 24 h of agent work in a day: alive · 72 h: superalive · 168 h: uploaded. Yesterday ${hms(snapshot.agentHours?.yesterday || 0)}.`} />
-                </div>
-                <SiliconToday snapshot={snapshot} />
-                <div className="mt-2">
-                  <DayList days={book.oasis.filter(day => day.date !== snapshot.date).slice(0, 1)} today={snapshot.date} target={null} empty="" />
-                </div>
+            {/* Today by agent is the main thing of Silicon (the owner, 6 Dec); the chart and earlier days wait in Past, closed. */}
+            <div className="mc-card overflow-y-auto px-4 py-3 text-[15.5px]" data-mindcraft="today-by-agent">
+              <div className="mb-1 flex items-baseline justify-between gap-2">
+                <span className="mc-strong text-[17px]">Today, by agent</span>
+                <HowItCounts label="agent hours" text={`An agent-hour is time inside an agent's turns (minus time it only waited on its helpers) plus its helpers' time; time between turns doesn't count, helpers working at once each count. 24 h of agent work in a day: alive · 72 h: superalive · 168 h: uploaded. Yesterday ${hms(snapshot.agentHours?.yesterday || 0)}.`} />
               </div>
+              <SiliconToday snapshot={snapshot} />
             </div>
-            {pickedDay && <PickedDay date={pickedDay} day={book.oasis.find(d => d.date === pickedDay)} who="agents" onClose={() => setPickedDay(null)} />}
+            <PastBlock book={book} snapshot={snapshot} who="agents" />
             {book.agents.length > 0 && (
               <div className="mc-card flex flex-col gap-1 px-3 py-2">
                 <div className="mc-strong text-[14px]">All days: who worked longest</div>
@@ -442,10 +418,12 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
                 ))}
               </div>
             )}
-            {book.oasis.length > 2 && <DayList days={book.oasis.filter(day => day.date !== snapshot.date).slice(1)} today={snapshot.date} target={null} empty="" />}
+            {/* Each agent's own missions (the owner, 7 Dec: "Silicon tab: each agent's assigned missions"). */}
+            <SiliconTodos />
             <AgentMissionBoard today={snapshot.date} />
           </div>
         )}
+      </div>
       </div>
       <div className="shrink-0 pt-1.5 text-right">
         <HowItCounts text={`Hours are what counts here. Behind them, in your Profile level, XP is time: 1 XP a minute of work, for you and for every agent; ${snapshot.settings.freeValor} for time in the world with nothing in focus. A mission's priority decides what comes next, not what it pays. A day runs from ${snapshot.settings.dayStartsAt} to ${snapshot.settings.dayStartsAt}.`} />

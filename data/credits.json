@@ -1,6 +1,6 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-08T08:15:28+01:00",
+ "generatedAt": "2026-12-09T05:05:23+01:00",
  "summary": {
   "totalEntries": 162,
   "thirdPartyProjects": 137,
@@ -2498,6 +2498,23 @@
   ],
   "fonts": [
    {
+    "id": "public-fonts",
+    "title": "fonts",
+    "author": "Rasmus Andersson, Inter",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "SIL Open Font License 1.1 (the licence text of Inter, beside its font)",
+    "licenseUrl": null,
+    "attributionRequired": true,
+    "usedIn": [
+     "public/fonts/Inter-OFL.txt",
+     "public/fonts/gentilis_bold.typeface.json",
+     "public/fonts/helvetiker_bold.typeface.json",
+     "public/fonts/helvetiker_regular.typeface.json",
+     "public/fonts/inter-latin-700.woff"
+    ]
+   },
+   {
     "id": "public-fonts-emoji",
     "title": "fonts/emoji",
     "author": "Google, Noto Emoji",
@@ -2520,22 +2537,6 @@
      "public/fonts/emoji/noto-emoji-8.woff2",
      "public/fonts/emoji/noto-emoji-9.woff2",
      "public/fonts/emoji/oasis-emoji.css"
-    ]
-   },
-   {
-    "id": "public-fonts",
-    "title": "fonts",
-    "author": "SIL International, Gentilis (as a three.js typeface file)",
-    "authorUrl": null,
-    "sourceUrl": null,
-    "license": "SIL Open Font License 1.1",
-    "licenseUrl": null,
-    "attributionRequired": true,
-    "usedIn": [
-     "public/fonts/gentilis_bold.typeface.json",
-     "public/fonts/helvetiker_bold.typeface.json",
-     "public/fonts/helvetiker_regular.typeface.json",
-     "public/fonts/inter-latin-700.woff"
     ]
    },
    {
@@ -2565,7 +2566,12 @@
      "public/fonts/ui/oasis-ui-fonts.css",
      "public/fonts/ui/space-grotesk-latin-ext.woff2",
      "public/fonts/ui/space-grotesk-latin.woff2",
-     "public/fonts/ui/space-grotesk-vietnamese.woff2"
+     "public/fonts/ui/space-grotesk-vietnamese.woff2",
+     "public/fonts/ui/static/cinzel-400.ttf",
+     "public/fonts/ui/static/cinzel-700.ttf",
+     "public/fonts/ui/static/cormorant-garamond-500.ttf",
+     "public/fonts/ui/static/cormorant-garamond-600.ttf",
+     "public/fonts/ui/static/cormorant-garamond-700.ttf"
     ],
     "notes": "Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono (their project authors)"
    },
@@ -2757,7 +2763,7 @@
      "public/ui/cursors/glass/grab.png",
      "public/ui/cursors/glass/grab@2x.png"
     ],
-    "notes": "234 files"
+    "notes": "235 files"
    }
   ],
   "user-generated": [

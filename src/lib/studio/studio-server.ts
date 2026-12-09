@@ -8,6 +8,7 @@ import path from 'node:path'
 import { oasisSetting } from '@/lib/oasis-settings'
 import { isStudioFileName, isStudioResultName } from './studio'
 import { STUDIO_DEFAULT_AGENT } from './studio-ids'
+import { STUDIO_RULES_FILE, localVideoPath, parseStudioRules, rulesTemplate, withRecording, type StudioRules } from './studio-rules'
 
 export interface StudioDirs { root: string; clips: string; results: string }
 
@@ -54,4 +55,44 @@ export function studioFile(kind: string, rawName: string): string | null {
   const target = path.resolve(base, name)
   if (path.dirname(target) !== base) return null
   return realFileInside(base, target)
+}
+
+// ░▒▓ THE RULES FILE (lib/studio/studio-rules.ts has the format) ▓▒░ <studio>/RULES.md: written by the owner's own hand (the
+// Rules panel, the shrine's path), read at every Make Video. Tyler cannot write it (his writeUnder is his own inbox).
+export const STUDIO_RULES_MAX_BYTES = 64 * 1024
+
+export function studioRulesFile(): string {
+  return path.join(studioDirs().root, STUDIO_RULES_FILE)
+}
+
+/** The file's text ('' when there is none yet) and what it says. */
+export function readStudioRules(): { file: string; text: string; rules: StudioRules } {
+  const file = studioRulesFile()
+  let text = ''
+  try { text = fs.readFileSync(file, 'utf8').slice(0, STUDIO_RULES_MAX_BYTES) } catch { /* none yet */ }
+  return { file, text, rules: parseStudioRules(text) }
+}
+
+export function writeStudioRules(text: string): void {
+  const file = studioRulesFile()
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.tmp`
+  fs.writeFileSync(tmp, text, 'utf8')
+  fs.renameSync(tmp, file)
+}
+
+/** A written path -> the recording it names: a local video file that exists (a link to one is fine: he pointed at it), else null. */
+export function recordingAt(written: unknown): string | null {
+  const p = localVideoPath(written)
+  if (!p) return null
+  try { return fs.statSync(p).isFile() && localVideoPath(fs.realpathSync(p)) ? p : null } catch { return null }   // a link to a share: no
+}
+
+/** The shrine: point the Studio at a recording on this PC (never copied). The path written into RULES.md, else why not. */
+export function pointAtRecording(written: unknown): { ok: true; recording: string } | { ok: false; error: string } {
+  if (!localVideoPath(written)) return { ok: false, error: 'Give the full path of a video on this PC (mp4, mov, m4v, webm or mkv), e.g. C:\\Users\\you\\Videos\\take.mkv.' }
+  const recording = recordingAt(written)
+  if (!recording) return { ok: false, error: 'No video file at that path on this PC.' }
+  writeStudioRules(withRecording(readStudioRules().text || rulesTemplate(), recording))
+  return { ok: true, recording }
 }

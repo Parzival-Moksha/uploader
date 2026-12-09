@@ -1,0 +1,8 @@
+{
+  "name": "oasis-pi-runtime",
+  "private": true,
+  "description": "Pi for the Oasis any-model runtime, installed once by the engine with npm ci --ignore-scripts from this lockfile (every package pinned with its integrity).",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0"
+  }
+}

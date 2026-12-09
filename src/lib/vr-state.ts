@@ -32,15 +32,36 @@ export function vrHeadsetHere({ supported, userAgent, mobile }: { supported: boo
 
 export const VR_LINK_CHECK = 'Launch Link inside the headset and make Meta Horizon Link the active OpenXR runtime on the PC. Restart Chrome after installing Link. If Chrome was open before Link launched, fully quit and reopen Chrome. In chrome://gpu, check that GL_RENDERER uses NVIDIA. If it shows Intel, select High performance for Chrome in Windows Graphics settings and restart Chrome.'
 
-export async function checkVRSupport({ secure, xr, userAgent, mobile, hosted = false }: {
+/**
+ * A browser driven by a test (Playwright and every WebDriver set navigator.webdriver) asks no headset question unless its
+ * address carries vr=1 (the one VR flag the page keeps when it cleans its address, OasisClient). On Windows the question
+ * alone connects the browser to the Oculus runtime, and Link then encodes frames for a page nobody wears: on 7 Dec 07:28
+ * that read as the owner in VR, raised a false VR hold, and stopped the release test (Hacker + Perf; 53 such connections
+ * from our headless tests 5-7 Dec). Never for a person's browser: navigator.webdriver is false there.
+ */
+export function vrCheckSkipped({ webdriver, search }: { webdriver?: boolean; search: string }): boolean {
+  return webdriver === true && new URLSearchParams(search).get('vr') !== '1'
+}
+
+function automatedPage(): boolean {
+  if (typeof navigator === 'undefined' || typeof location === 'undefined') return false
+  return vrCheckSkipped({ webdriver: navigator.webdriver, search: location.search })
+}
+
+export const VR_TEST_BROWSER = 'A test browser: no headset check here (add vr=1 to the address to check).'
+
+export async function checkVRSupport({ secure, xr, userAgent, mobile, hosted = false, automated = automatedPage() }: {
   secure: boolean
   xr?: Pick<XRSystem, 'isSessionSupported'>
   userAgent: string
   mobile: boolean
   hosted?: boolean
+  /** Driven by a test without vr=1 (vrCheckSkipped): read from the page unless given. */
+  automated?: boolean
 }): Promise<Pick<VRState, 'available' | 'message'>> {
   if (!secure) return { available: false, message: 'VR needs HTTPS or localhost. Open your local Oasis at localhost.' }
   if (!xr) return { available: false, message: 'This browser does not expose WebXR. ' + VR_LINK_CHECK }
+  if (automated) return { available: false, message: VR_TEST_BROWSER }
   try {
     const supported = await xr.isSessionSupported('immersive-vr')
     const available = vrHeadsetHere({ supported, userAgent, mobile })

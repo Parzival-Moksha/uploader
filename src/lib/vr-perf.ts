@@ -1,3 +1,6 @@
+import * as THREE from 'three'
+import { frameCallbackValue } from './frame-callback-timing'
+
 // VR defaults for a first headset try on a PC over Link / Air Link (Perf, 29 Nov, for the owner's Quest 3 on this
 // laptop's GPU with ~30 agents working): two eyes at 72-90 frames a second, so the VR view draws less than the desktop.
 // The numbers live here; OasisVR, FlopSaverDriver and VillageWorld apply them.
@@ -195,5 +198,177 @@ export function createVrGpuTimer(context: WebGL2RenderingContext | WebGLRenderin
     dispose() {
       fail()
     },
+  }
+}
+
+// ── What a VR frame draws, by part of the scene (Perf, 6 Dec: Oasis Dusk sits at 30 fps in VR, Blank Slate at ~55;
+// Anorak: "measure each part's cost in his real session"). One traversal, called now and then (not every frame):
+// every visible mesh / points / line / sprite whose layers the camera sees, counted as drawn when its bounds meet the
+// camera's frustum (or it is never culled). A draw is one material group; the totals are per view (two eyes in VR
+// draw each twice). Parts are named by the first two named ancestors below the scene. Lights: what every lit pixel
+// pays for (point / spot / directional counts, shadow-casting ones).
+
+/** The minimal object shape the breakdown reads (three's Object3D satisfies it; tests pass plain objects). */
+export interface DrawNode {
+  name?: string
+  type?: string
+  visible?: boolean
+  children?: DrawNode[]
+  frustumCulled?: boolean
+  castShadow?: boolean
+  isMesh?: boolean; isPoints?: boolean; isLine?: boolean; isSprite?: boolean; isLight?: boolean
+  isSkinnedMesh?: boolean; isInstancedMesh?: boolean
+  isPointLight?: boolean; isSpotLight?: boolean; isDirectionalLight?: boolean
+  count?: number
+  material?: { transparent?: boolean } | Array<{ transparent?: boolean }>
+  geometry?: { groups?: unknown[]; index?: { count: number } | null; attributes?: { position?: { count: number } } }
+}
+
+export interface DrawPart { part: string; draws: number; meshes: number; triangles: number; skinned: number; transparent: number }
+export interface DrawBreakdown {
+  draws: number; drawsCulled: number; meshes: number; triangles: number; transparent: number
+  pointLights: number; spotLights: number; directionalLights: number; shadowLights: number
+  parts: DrawPart[]
+}
+
+function drawsOf(node: DrawNode): number {
+  if (Array.isArray(node.material)) return Math.max(1, node.geometry?.groups?.length || node.material.length)
+  return 1
+}
+
+function trianglesOf(node: DrawNode): number {
+  const g = node.geometry
+  if (!g || !node.isMesh) return 0
+  const n = g.index ? g.index.count : (g.attributes?.position?.count ?? 0)
+  return Math.floor(n / 3) * (node.isInstancedMesh ? Math.max(1, node.count ?? 1) : 1)
+}
+
+/**
+ * Walks `root` (the scene) and counts what one view draws, by part. `inView(node)` says whether a cullable node's
+ * bounds meet the camera's frustum (three: frustum.intersectsObject / intersectsSprite); `seen(node)` whether the
+ * camera's layers include it. Pure apart from those two.
+ */
+export function vrDrawBreakdown(root: DrawNode, inView: (node: DrawNode) => boolean, seen: (node: DrawNode) => boolean = () => true, top = 15): DrawBreakdown {
+  const out: DrawBreakdown = { draws: 0, drawsCulled: 0, meshes: 0, triangles: 0, transparent: 0, pointLights: 0, spotLights: 0, directionalLights: 0, shadowLights: 0, parts: [] }
+  const parts = new Map<string, DrawPart>()
+  const walk = (node: DrawNode, names: string[]) => {
+    if (node.visible === false) return
+    if (node.isLight) {
+      if (node.isPointLight) out.pointLights++
+      else if (node.isSpotLight) out.spotLights++
+      else if (node.isDirectionalLight) out.directionalLights++
+      if (node.castShadow && (node.isPointLight || node.isSpotLight || node.isDirectionalLight)) out.shadowLights++
+    }
+    const renderable = node.isMesh || node.isPoints || node.isLine || node.isSprite
+    if (renderable && seen(node)) {
+      const draws = drawsOf(node)
+      if (node.frustumCulled !== false && !inView(node)) out.drawsCulled += draws
+      else {
+        const key = names.length ? names.slice(0, 2).join(' > ') : '(unnamed)'
+        let part = parts.get(key)
+        if (!part) { part = { part: key, draws: 0, meshes: 0, triangles: 0, skinned: 0, transparent: 0 }; parts.set(key, part) }
+        const tris = trianglesOf(node)
+        const transparent = Array.isArray(node.material) ? node.material.some(m => m?.transparent) : !!node.material?.transparent
+        part.draws += draws; part.meshes++; part.triangles += tris
+        if (node.isSkinnedMesh) part.skinned++
+        if (transparent) { part.transparent++; out.transparent++ }
+        out.draws += draws; out.meshes++; out.triangles += tris
+      }
+    }
+    const below = node.name && names.length < 2 ? [...names, node.name.slice(0, 40)] : names
+    for (const child of node.children ?? []) walk(child, below)
+  }
+  // An unnamed top-level group is named by its place and type, so the biggest parts still have a handle.
+  ;(root.children ?? []).forEach((child, i) => walk(child, child.name ? [] : [`#${i} ${child.type ?? '?'}`]))
+  out.parts = [...parts.values()].sort((a, b) => b.draws - a.draws || b.triangles - a.triangles).slice(0, top)
+  return out
+}
+
+/** The same for a three scene seen by `camera` (in VR: renderer.xr.getCamera(), whose matrices cover both eyes). */
+export function vrDrawBreakdownOf(scene: THREE.Object3D, camera: THREE.Camera, top = 15): DrawBreakdown {
+  camera.updateMatrixWorld()
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse))
+  return vrDrawBreakdown(scene as unknown as DrawNode, node => {
+    const o = node as unknown as THREE.Object3D
+    return (o as THREE.Sprite).isSprite ? frustum.intersectsSprite(o as THREE.Sprite) : frustum.intersectsObject(o)
+  }, node => camera.layers.test((node as unknown as THREE.Object3D).layers), top)
+}
+
+// ── Which per-frame hooks cost the processor's time outside three's render (Perf, 6 Dec: of ~11 ms per VR frame, ~7 are
+// three's render and ~4 run in useFrame hooks). Times every R3F frame subscriber by wrapping its callback IN PLACE
+// (ref.current; never the ref, which R3F compares to unsubscribe). A component that re-renders puts its fresh callback
+// back, so wrap() runs again each second; unwrap() at the session's end restores the originals. A hook is named by
+// the start of its source with whitespace collapsed (a production build's names are short, but its property names and
+// strings survive). `now` is injectable for tests.
+
+// never[] parameters: any callback (R3F's (state, delta, frame) => void) fits; the wrapper passes its arguments on untouched.
+type FrameCallback = (...args: never[]) => unknown
+export interface FrameSubscriber { ref: { current: FrameCallback } }
+export interface VrHookReport { hooks: number; frames: number; hookMsPerFrame: number | null; top: Array<{ hook: string; msPerFrame: number; share: number }> }
+
+export class VrHookTimer {
+  private readonly originals = new WeakMap<FrameCallback, FrameCallback>()
+  private readonly wrappers = new WeakMap<FrameCallback, FrameCallback>()
+  private readonly names = new WeakMap<FrameCallback, string>()
+  private readonly ms = new Map<string, number>()
+  private subs: FrameSubscriber[] = []
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  private nameOf(fn: FrameCallback): string {
+    let name = this.names.get(fn)
+    if (!name) {
+      let source = ''
+      try { source = Function.prototype.toString.call(fn) } catch { /* native */ }
+      name = (fn.name ? fn.name + ': ' : '') + source.replace(/\s+/g, ' ').slice(0, 90)
+      this.names.set(fn, name)
+    }
+    return name
+  }
+
+  /** Wraps every subscriber's current callback that isn't wrapped yet. */
+  wrap(subscribers: FrameSubscriber[]): void {
+    this.subs = subscribers
+    for (const sub of subscribers) {
+      // The desktop profiler's getter returns a new outer wrapper after every write. Read its stored callback instead:
+      // wrapping the getter result once a second nests both profilers forever (and double-counts the same work).
+      const fn = sub?.ref && frameCallbackValue(sub.ref)
+      if (typeof fn !== 'function' || this.originals.has(fn)) continue
+      let wrapper = this.wrappers.get(fn)
+      if (!wrapper) {
+        const name = this.nameOf(fn)
+        const timer = this
+        wrapper = function (this: unknown, ...args: never[]) {
+          const t = timer.now()
+          try { return fn.apply(this, args) } finally { timer.ms.set(name, (timer.ms.get(name) ?? 0) + timer.now() - t) }
+        }
+        this.wrappers.set(fn, wrapper)
+        this.originals.set(wrapper, fn)
+      }
+      sub.ref.current = wrapper
+    }
+  }
+
+  /** The costliest hooks since the last report, per frame drawn (`frames` from the caller), then starts again. */
+  report(frames: number, top = 10): VrHookReport {
+    const entries = [...this.ms.entries()]
+    const total = entries.reduce((n, [, v]) => n + v, 0)
+    this.ms.clear()
+    const per = (v: number) => Math.round((v / Math.max(1, frames)) * 100) / 100
+    return {
+      hooks: this.subs.length, frames,
+      hookMsPerFrame: frames > 0 ? per(total) : null,
+      top: entries.sort((a, b) => b[1] - a[1]).slice(0, top).map(([hook, v]) => ({ hook, msPerFrame: per(v), share: total > 0 ? Math.round((v / total) * 100) / 100 : 0 })),
+    }
+  }
+
+  /** Puts every original callback back. */
+  unwrap(): void {
+    for (const sub of this.subs) {
+      const current = sub?.ref && frameCallbackValue(sub.ref)
+      const original = current && this.originals.get(current)
+      if (original) sub.ref.current = original
+    }
+    this.subs = []
+    this.ms.clear()
   }
 }

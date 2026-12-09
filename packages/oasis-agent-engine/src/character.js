@@ -157,7 +157,8 @@ export function characterNote(card, { file = '', tools = '', showFiles = true, m
     parts.push(`With it: asked to come to the owner when something is done, your next turn end walks you to him (not done yet? run come later first); come "<why>" walks you there yourself: only with what he asked for or what blocks him.`);
   }
   // Not for a session in another window: it may not have the tool, so the mod says it there only when it does.
-  if (showFiles) parts.push(SHOW_FILES);
+  if (showFiles === true) parts.push(SHOW_FILES);
+  if (showFiles === 'shell' && tools) parts.push(`To attach a Markdown document, picture, audio file or video to your Oasis thread, run node "${tools}" send "<file path>" in your shell. Use a file in your working folder or your own Oasis scratch folder. It opens or plays in the thread.`);
   // Its folder's memory, shared with every runtime working there (memory.js; the owner, 2 Dec: the exocortex).
   if (memory) parts.push(memory);
   if (!allows || allows.command('rm x')) parts.push(DELETE_LINE);

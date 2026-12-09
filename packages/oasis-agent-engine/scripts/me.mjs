@@ -16,10 +16,19 @@
 //   node me.mjs come "<why>"         walk to the owner, wherever he is, with something he is waiting for: your
 //                                    <spoken> line is said when you get there. Only for what he asked to be told
 //                                    about or what blocks him, never a routine "finished" (at most once in 15 min)
+//   node me.mjs send <file>          attach a document, image, audio file or video to your own Oasis thread
 //   node me.mjs video "<title>" <file> [--until YYYY-MM-DD]
 //                                    a finished video for the owner (a file by its full path, or an http(s) URL):
 //                                    it shows in your thread, and the engine walks you to him and you follow him
 //                                    until he has watched it (three at most at once; its last useful day first)
+//   node me.mjs shipped "<line>" [--area Studio]
+//                                    something you made is there for him now: one line in a player's words (what he
+//                                    can see or do, at most 200 characters; no hashes, test counts or review steps).
+//                                    Mindcraft shows today's lines under your name. --area: one word (Studio, VR)
+//   node me.mjs valor <0..3> [--mission <file or stem>] [--why "<what went wrong>"]
+//                                    lower your own valor on a mission when you messed up (it multiplies your XP on
+//                                    it from now on; only lower, steps of 0.1). Without --mission: the one your work
+//                                    counts on now. The owner sets any valor on his Mindcraft page
 //   node me.mjs compact ["<what to keep>"]
 //                                    compact your own conversation (it is re-read at every step): FIRST write down what
 //                                    you must keep (remember, your notes, the decision log); it happens when this turn ends
@@ -37,6 +46,7 @@
 // OASIS_ENGINE_URL (default http://127.0.0.1:4530), and its secret OASIS_AGENT_SECRET, so the engine knows who asks.
 import { agentHeaders } from '../src/token.js';
 import fs from 'node:fs';
+import path from 'node:path';
 import { memoryDirFor, remember } from '../src/memory.js';
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value || null; };
@@ -197,6 +207,15 @@ try {
   } else if (action === 'home') {
     need();
     await home(rest);
+  } else if (action === 'send') {
+    if (rest.length !== 1 || !rest[0].trim()) throw new Error('usage: node me.mjs send "<file>"');
+    const file = path.resolve(rest[0]);
+    try {
+      if (!fs.statSync(file).isFile()) throw new Error('not a regular file');
+      fs.closeSync(fs.openSync(file, 'r'));
+    } catch { throw new Error('the file is not readable here'); }
+    const attachment = await cmd({ cmd: 'attachThreadFile', file });
+    console.log(`Attached ${attachment.name} to your Oasis thread.`);
   } else if (action === 'video') {
     need();
     const until = flag('--until');
@@ -204,6 +223,27 @@ try {
     if (!title || !file) throw new Error('node me.mjs video "<title>" <file or URL> [--until YYYY-MM-DD]');
     const r = await cmd({ cmd: 'videoToWatch', agent, title, file, ...(until ? { until } : {}) });
     console.log(r.already ? `Already waiting for him: ${title} (${r.state}).` : `A video to watch: ${title} (${r.state}). It is in your thread; you walk to him and follow him until he has watched it.`);
+  } else if (action === 'mission') {
+    need();
+    const which = args[1];
+    if (!which) throw new Error('node me.mjs mission <file or stem> | none  (the mission your work counts on from now)');
+    const r = await cmd({ cmd: 'mission', agent, mission: which });
+    console.log(r.mission ? `Your work now counts on ${r.mission}.` : 'Your work counts on no mission now.');
+  } else if (action === 'valor') {
+    need();
+    const mission = flag('--mission');
+    const why = flag('--why');
+    const value = Number(args[1]);
+    if (args[1] === undefined || !Number.isFinite(value)) throw new Error('node me.mjs valor <0..3> [--mission <file or stem>] [--why "<what went wrong>"]  (only lower than it is now)');
+    const r = await cmd({ cmd: 'valor', agent, valor: value, ...(mission ? { mission } : {}), ...(why ? { why } : {}) });
+    console.log(`Your valor on ${r.mission} is now ${r.valor} (was ${r.was}): your XP on it counts ${r.valor}x from now on.`);
+  } else if (action === 'shipped') {
+    need();
+    const area = flag('--area');
+    const line = args.slice(1).join(' ').trim();
+    if (!line) throw new Error('node me.mjs shipped "<one line in a player\'s words>" [--area Studio]');
+    await cmd({ cmd: 'shipped', agent, line, ...(area ? { area } : {}) });
+    console.log(`Kept for today: ${line}`);
   } else if (action === 'compact') {
     need();
     const keep = args.slice(1).join(' ').trim();
@@ -213,7 +253,7 @@ try {
     need();
     await come(rest);
   } else {
-    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | video "<title>" <file> [--until YYYY-MM-DD] | compact ["<what to keep>"] | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
+    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | send "<file>" | video "<title>" <file> [--until YYYY-MM-DD] | shipped "<line>" [--area X] | compact ["<what to keep>"] | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
     process.exitCode = action ? 1 : 0;
   }
 } catch (error) {

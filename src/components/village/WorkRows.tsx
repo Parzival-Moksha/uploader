@@ -16,6 +16,8 @@ export interface WorkRow {
   xp?: number
   /** What it was on (an agent's mission), shown small after the name. */
   note?: string
+  /** What it did today in a player's words, newest first: the first shows under its name, a click opens up to five. */
+  lines?: string[]
   children?: WorkRow[]
   /** Working right now: highlighted, its time ticking. */
   live?: boolean
@@ -34,10 +36,12 @@ export function carbonRows(summary: WorkDaySummary | undefined): WorkRow[] {
 }
 
 /** The agents' day as rows, the working ones on top of their own time, ticking (re-rendered each second by the caller). */
-export function siliconRows(agents: Array<{ key: string; name: string; seconds: number; xp?: number; mission?: string }>, working: WorkingAgent[], now: number): WorkRow[] {
+export function siliconRows(agents: Array<{ key: string; name: string; seconds: number; xp?: number; mission?: string }>, working: WorkingAgent[], now: number, shipped?: Map<string, Array<{ line: string }>>): WorkRow[] {
   const dayStart = localMidnight(now)
   const byName = new Map(agents.map(a => [a.name.toLowerCase(), a]))
-  const rows: WorkRow[] = agents.map(a => ({ key: `s:${a.key}`, label: a.name, seconds: a.seconds, xp: a.xp, note: a.mission }))
+  // Under a name: what it did today in a player's words, not its job title (the owner, 6 Dec: "Morrow on Morrow the mission keeper").
+  const linesOf = (name: string, id?: string) => { const l = (id ? shipped?.get(`id:${id}`) : undefined) || shipped?.get(name.toLowerCase()); return l && l.length ? l.map(e => e.line) : undefined }
+  const rows: WorkRow[] = agents.map(a => ({ key: `s:${a.key}`, label: a.name, seconds: a.seconds, xp: a.xp, lines: linesOf(a.name) }))
   for (const w of working) {
     const running = runningAgentSeconds(w, now, dayStart)
     const known = byName.get(w.name.toLowerCase())
@@ -45,8 +49,9 @@ export function siliconRows(agents: Array<{ key: string; name: string; seconds: 
     if (row) {
       row.seconds += running
       row.live = true
+      row.lines = linesOf(w.name, w.id) || row.lines
     } else {
-      rows.push({ key: `w:${w.id}`, label: w.name, seconds: running, live: true })
+      rows.push({ key: `w:${w.id}`, label: w.name, seconds: running, live: true, lines: linesOf(w.name, w.id) })
     }
   }
   return rows.filter(r => r.seconds >= 1 || r.live).sort((a, b) => Number(Boolean(b.live)) - Number(Boolean(a.live)) || b.seconds - a.seconds)
@@ -65,7 +70,7 @@ export function useSecond(): number {
 function Row({ row, tone, depth = 0, shade = false }: { row: WorkRow; tone: 'carbon' | 'silicon'; depth?: number; shade?: boolean }) {
   const [open, setOpen] = useState(false)
   const color = tone === 'carbon' ? CARBON : SILICON
-  const canOpen = Boolean(row.children?.length)
+  const canOpen = Boolean(row.children?.length) || Boolean(row.lines && row.lines.length > 1)
   return (
     <>
       <div
@@ -79,6 +84,8 @@ function Row({ row, tone, depth = 0, shade = false }: { row: WorkRow; tone: 'car
           {row.live && <span className="mr-1.5 inline-block h-2 w-2 animate-pulse rounded-full align-middle" style={{ background: color, boxShadow: `0 0 8px ${color}` }} />}
           {row.label}
           {row.note && <span className="text-[11px] font-normal text-white/45"> · {row.note}</span>}
+          {row.lines?.length ? <span className="block text-[13px] font-normal leading-snug text-white/70">{row.lines[0]}</span> : null}
+          {open && row.lines && row.lines.length > 1 ? row.lines.slice(1, 5).map((line, i) => <span key={i} className="block text-[13px] font-normal leading-snug text-white/55">{line}</span>) : null}
         </span>
         <span className={`shrink-0 tabular-nums ${row.live ? 'text-[17px] font-bold' : 'text-white/80'}`} style={row.live ? { color } : undefined}>
           {formatClock(row.seconds)}{typeof row.xp === 'number' ? <span className="text-white/45"> · {Math.round(row.xp * 10) / 10} XP</span> : null}

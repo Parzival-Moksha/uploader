@@ -1,4 +1,4 @@
-// THE RULE (see village/academy-prof.ts): a Prof pass only ever means XP, a lit skill and a solid station.
+// THE RULE (see village/academy-prof.ts): a Prof pass only ever means XP and a lit skill; station needs are separate.
 // Prof's runner: one read-only Claude Code check per learner and skill, its steps kept for the page to show, the
 // verdict written to the Academy's progress (a pass: verified by Prof, its XP counts). See village/academy-prof.ts.
 // Read-only by the CLI's own tool list (Read, Glob, Grep), no MCP, no settings, no session kept.
@@ -9,10 +9,10 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { updateAcademy, academySnapshot } from './academy-server'
-import { machineTools } from './academy-needs-server'
+import { findProfAgent, prepareProfEvidence, type ProfAgent } from './academy-prof-evidence-server'
 import { resolveClaudeCli } from './claude-bin'
 import { buildClaudeCliEnv } from './claude-cli-env'
-import { PROF_SYSTEM_PROMPT, claudeTranscriptPath, isProfTraineeKey, profProgressUpdate, profPrompt, profStepFromLine, profVerdict, type ProfVerdict } from './village/academy-prof'
+import { PROF_SYSTEM_PROMPT, isProfTraineeKey, profProgressUpdate, profPrompt, profStepFromLine, profVerdict, redactProfText, type ProfVerdict } from './village/academy-prof'
 
 export interface ProfJob {
   trainee: string
@@ -42,11 +42,10 @@ function forgetOld(now: number) {
 }
 
 /** The learner agent's folder, from the engine's own roster (never from the page): by session id, or agent id. */
-function rosterFolder(trainee: string): string | null {
+function rosterAgent(trainee: string): ProfAgent | null {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'agent-engine.local.json'), 'utf8')) as { agents?: Array<{ id?: unknown; sessionId?: unknown; cwd?: unknown }> }
-    const agent = (raw.agents || []).find(item => item.sessionId === trainee || item.id === trainee)
-    return agent && typeof agent.cwd === 'string' && path.isAbsolute(agent.cwd) ? agent.cwd : null
+    const raw = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'data', 'agent-engine.local.json'), 'utf8')) as { agents?: ProfAgent[] }
+    return findProfAgent(raw.agents || [], trainee)
   } catch {
     return null
   }
@@ -62,30 +61,22 @@ export async function startProfCheck(input: { trainee: string; skill: string; ag
   const skill = sets.flatMap(set => set.skills || []).find(item => item?.id === input.skill)
   if (!skill) return { ok: false, status: 404, error: `no skill ${input.skill}` }
 
-  // A machine check: a script, no conversation read (the owner, 1 Dec: "Prof checks that this computer can do it").
-  if (skill.check === 'transcription') {
-    const job: ProfJob = { trainee: input.trainee, skill: input.skill, state: 'checking', steps: ['looking for ffmpeg and a transcriber on this computer'], verdict: null, error: null, startedAt: Date.now(), endedAt: null }
-    jobs.set(keyOf(input.trainee, input.skill), job)
-    void (async () => {
-      const verdict = await transcriptionCheck()
-      job.steps = [...job.steps, verdict.pass ? 'found them' : 'something is missing']
-      job.verdict = verdict
-      job.state = verdict.pass ? 'passed' : 'not-yet'
-      job.endedAt = Date.now()
-      await updateAcademy(profProgressUpdate(input.trainee, input.skill, verdict)).catch(() => {})
-    })()
-    return { ok: true, job }
-  }
-
   let cli: ReturnType<typeof resolveClaudeCli>
   try { cli = resolveClaudeCli() } catch { return { ok: false, status: 503, error: 'Prof needs Claude Code on this machine' } }
 
-  const known = rosterFolder(input.trainee)
+  const agent = rosterAgent(input.trainee)
+  if (!agent) return { ok: false, status: 409, error: 'Prof cannot find this agent\'s conversation. Select an agent in the Oasis first.' }
+  const known = typeof agent.cwd === 'string' && path.isAbsolute(agent.cwd) ? agent.cwd : null
   const folder = known && fs.existsSync(known) ? known : null
-  const transcriptFile = folder ? claudeTranscriptPath(os.homedir(), folder, input.trainee) : null
-  const transcript = transcriptFile && fs.existsSync(transcriptFile) ? transcriptFile : null
   const cwd = folder || path.join(os.tmpdir(), 'oasis-prof')
-  fs.mkdirSync(cwd, { recursive: true })
+  try { fs.mkdirSync(cwd, { recursive: true }) } catch {
+    return { ok: false, status: 503, error: 'Prof could not open a working folder. Nothing was marked.' }
+  }
+  let evidence: Awaited<ReturnType<typeof prepareProfEvidence>>
+  try { evidence = await prepareProfEvidence(agent, folder) } catch (error) {
+    return { ok: false, status: 409, error: error instanceof Error ? error.message : 'Prof could not read the conversation. Try again.' }
+  }
+  const transcript = evidence.transcript
 
   const job: ProfJob = { trainee: input.trainee, skill: input.skill, state: 'checking', steps: ['looking at the proof'], verdict: null, error: null, startedAt: Date.now(), endedAt: null }
   jobs.set(keyOf(input.trainee, input.skill), job)
@@ -103,16 +94,25 @@ export async function startProfCheck(input: { trainee: string; skill: string; ag
     // long conversation, eight searches and no answer).
     '--max-turns', '30',
   ]
-  const child = spawn(cli.command, [...cli.prefixArgs, ...args], { cwd, shell: cli.shell, env: buildClaudeCliEnv(), windowsHide: true })
+  const child = (() => {
+    try { return spawn(cli.command, [...cli.prefixArgs, ...args], { cwd, shell: cli.shell, env: buildClaudeCliEnv(), windowsHide: true }) } catch { return null }
+  })()
+  if (!child) {
+    evidence.cleanup()
+    jobs.delete(keyOf(input.trainee, input.skill))
+    return { ok: false, status: 503, error: 'Prof could not start. Nothing was marked: try again.' }
+  }
   child.stdin.end(profPrompt({ agentName: input.agentName, skill, transcript, folder }))
 
   let buffer = ''
   let finalText = ''
+  let finalError = ''
   let endedWhy = ''
   let stderr = ''
   const finish = async (fn: () => void) => {
     if (job.state !== 'checking') return
     fn()
+    evidence.cleanup()
     job.endedAt = Date.now()
     const ended = job.state as ProfJob['state']
     // The only write (THE RULE in village/academy-prof.ts): the skill's state and proof, nothing an agent can act with.
@@ -135,6 +135,7 @@ export async function startProfCheck(input: { trainee: string; skill: string; ag
         const raw = JSON.parse(line) as { type?: string; result?: unknown; is_error?: boolean; subtype?: unknown }
         if (raw.type === 'result') {
           finalText = raw.is_error ? '' : String(raw.result || '')
+          finalError = raw.is_error ? redactProfText(String(raw.result || ''), 240) : ''
           endedWhy = typeof raw.subtype === 'string' ? raw.subtype : ''
         }
       } catch { /* not JSON */ }
@@ -151,7 +152,7 @@ export async function startProfCheck(input: { trainee: string; skill: string; ag
       // No answer is never a verdict: the page says so and offers to try again; nothing is written (4 Dec).
       if (!finalText) {
         job.state = 'error'
-        job.error = endedWhy === 'error_max_turns'
+        job.error = finalError ? `Prof could not check: ${finalError}` : endedWhy === 'error_max_turns'
           ? 'Prof kept looking and ran out of steps before answering.'
           : `Prof stopped before answering${stderr.trim() ? `: ${stderr.trim().split('\n').pop()}` : ` (code ${code})`}.`.slice(0, 300)
         return
@@ -161,12 +162,4 @@ export async function startProfCheck(input: { trainee: string; skill: string; ag
     })
   })
   return { ok: true, job }
-}
-
-/** Can this computer transcribe? The same probe the Studio's stations read (academy-needs-server.ts), looked at afresh. */
-async function transcriptionCheck(): Promise<ProfVerdict> {
-  const { tools, transcriberBy } = await machineTools(true)
-  if (tools.has('ffmpeg') && transcriberBy) return { pass: true, line: `This computer can transcribe: ffmpeg is here, and ${transcriberBy === 'a key' ? 'a transcription key is set' : 'faster-whisper runs locally'}.`, missing: '' }
-  const missing = !tools.has('ffmpeg') ? 'Install ffmpeg (your agent can do it for you).' : 'Add an ElevenLabs or OpenAI key in Keys, or let your agent install faster-whisper.'
-  return { pass: false, line: 'Not ready to transcribe yet.', missing }
 }

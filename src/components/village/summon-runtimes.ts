@@ -7,7 +7,7 @@ import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import type { EngineHermesProfileState, EngineRuntimeReport, EngineRuntimeState } from '../../lib/agent-engine-types'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 
-export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok'
+export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok' | 'gemini' | 'pi'
 
 /** A Codex villager's own look (CC0, its VRM says so), so it reads apart from a Claude one at a glance. */
 export const CODEX_BODY = '/avatars/gallery/CosmicBot.vrm'
@@ -40,6 +40,8 @@ const LINES: Record<SummonRuntime, string> = {
   codex: 'Codes in a folder, on your ChatGPT plan',
   hermes: 'Its own model, soul and memory',
   grok: 'Codes in a folder, on your Grok plan',
+  gemini: "Runs on Google's Antigravity, on your Google plan",
+  pi: 'Your own model: Ollama, LM Studio, OpenRouter or any address',
 }
 /**
  * An engine without `runtimes` is older than 155648f0: it also lacks the fixed world gate (e1b91dab) and Codex's
@@ -74,18 +76,19 @@ const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES
  * says "checking" (a new engine's first read takes a few seconds). Pure: tested.
  */
 export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused = true): Record<SummonRuntime, KindState> {
-  const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok') }
-  if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok)) {
+  const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok'), gemini: checking('gemini'), pi: checking('pi') }
+  if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok || engine.gemini || engine.pi)) {
     const c = engine.claude
     // The owner's first install (4 Dec): the Claude app only, and the circle's npm line failed for him. A newer engine
     // says it in its own sentence (installText) with the native installer line to copy, and says a missing sign-in
-    // before he presses (signIn); an older engine's words stay as they were.
+    // before he presses (signIn); an older engine's words stay as they were. Ready: who pays, in one line, when the
+    // engine says it (pays.line, Anorak's yes via Citizens: 'Claude agents run on your API key.' or '... subscription.').
     if (c) {
       out.claude = !c.found
         ? (c.installText
           ? { ...out.claude, ready: false, line: 'Not installed', missing: c.installText, copy: c.install || undefined }
           : { ...out.claude, ready: false, line: 'Not installed', missing: c.install || 'Install Claude Code, then run `claude` once to sign in.' })
-        : c.signIn ? { ...out.claude, ready: false, line: 'Sign in first', missing: c.signIn } : { ...out.claude, ready: true }
+        : c.signIn ? { ...out.claude, ready: false, line: 'Sign in first', missing: c.signIn } : { ...out.claude, ready: true, ...(c.pays?.line ? { line: c.pays.line } : {}) }
     }
     const x = engine.codex
     if (x) {
@@ -110,6 +113,17 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
       else if (k.loggedIn === false) out.grok = { ...out.grok, ready: false, line: 'Sign in first', missing: `Sign in to Grok once: run \`${k.login || GROK_LOGIN}\` in a terminal (it needs a Grok plan that includes Grok Build).` }
       else out.grok = { ...out.grok, ready: true, hint: k.loggedIn == null ? `If it says it is not signed in: run \`${GROK_LOGIN}\` in a terminal once.` : '', models: modelOptions(k.models), modes: (k.modes || []).map(mode => [mode.id, mode.name || mode.id] as [string, string]), defaultMode: k.modes?.find(mode => mode.default)?.id || '' }
     }
+    // Gemini = Google's own Antigravity CLI (agy) over ACP, on his own Google sign-in. The engine cannot tell whether he
+    // signed in (agy keeps it in its keyring), so once installed it is live, with the sign-in steps as a hint; a summon
+    // before signing in answers with those same steps (hermes.js GEMINI_SIGN_IN), never a browser opened for him.
+    const gm = engine.gemini
+    if (gm) out.gemini = gm.found ? { ...out.gemini, ready: true, hint: gm.login ? `Signed in to Gemini yet? If not: ${gm.login}.` : '', models: modelOptions(gm.models) } : { ...out.gemini, ready: false, line: 'Not installed', missing: "Install Google's Antigravity CLI (agy): paste this line in PowerShell, then run agy once and sign in with Google.", copy: gm.install || undefined }
+    // Any model (Pi, Hermes builder): the engine sets Pi up once at the first summon, so it is live wherever this Node runs
+    // it; an engine that answers runtimes without pi is older than it (restart).
+    const pi = engine.pi
+    if (!pi) out.pi = { ...out.pi, ready: false, line: OLD_ENGINE_CODEX.line, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Any model').replace('Codex support', 'Any model') }
+    else if (pi.nodeOk === false) out.pi = { ...out.pi, ready: false, line: 'Needs a newer Node.js', missing: pi.nodeLine || `Any model needs Node.js ${pi.nodeNeeds || '22.19'} or newer: install the current LTS from nodejs.org, then restart the Oasis.` }
+    else out.pi = { ...out.pi, ready: true, hint: pi.installing || pi.error ? (pi.error ? `Getting Pi ready failed: ${pi.error}` : piProgressLine(pi.bytes, pi.expected, pi.download)) : pi.found ? '' : pi.setup || 'The first summon gets Pi ready for the Oasis, once (about 150 MB).' }
     const h = engine.hermes
     if (h) out.hermes = h.found ? { ...out.hermes, ready: true, profiles: h.profiles || [] } : { ...out.hermes, ready: false, line: 'Not installed', missing: h.install || 'Install Hermes Agent, then run `hermes setup` once.' }
     return out
@@ -125,6 +139,8 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
       : { ...out.codex, ready: false, line: /sign in/i.test(x.missing) ? 'Sign in first' : 'Not installed', missing: x.missing }
     out.hermes = page.hermes.ready ? { ...out.hermes, ready: true } : { ...out.hermes, ready: false, line: 'Not installed', missing: page.hermes.missing }
     if (engineRefused) out.grok = { ...out.grok, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Grok').replace('Codex support', 'Grok support') }
+    if (engineRefused) out.pi = { ...out.pi, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Any model').replace('Codex support', 'Any model') }
+    if (engineRefused) out.gemini = { ...out.gemini, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Gemini').replace('Codex support', 'Gemini support') }
   }
   return out
 }
@@ -134,6 +150,14 @@ export interface EngineRuntimesView {
   report: EngineRuntimeReport | null
   /** The engine said it has no `runtimes` command: an engine older than Codex support. */
   refused: boolean
+}
+
+/** Any model's one-time download while it runs (Pi and, on an older Node, its own Node.js; Hermes builder 9ede3a02).
+ * bytes and expected are the unpacked size on disk, download the size off the internet: a share, never "120 of 249 MB"
+ * beside a setup line that said about 64 MB. */
+export function piProgressLine(bytes: number | null | undefined, expected: number | null | undefined, download?: number | null): string {
+  if (expected && bytes != null) return `Getting Pi ready for the Oasis, once: ${Math.min(99, Math.floor((bytes / expected) * 100))}%…`
+  return `Getting Pi ready for the Oasis, once${download ? ` (about ${Math.max(1, Math.round(download / 1e6))} MB)` : ''}…`
 }
 
 /** An engine's answer to a command it does not have (index.js: `unknown command <name>`). */

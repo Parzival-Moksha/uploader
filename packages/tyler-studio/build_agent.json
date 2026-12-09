@@ -1,0 +1,103 @@
+{
+  "_": "THE STUDIO'S VIDEO AGENT (the owner, 6 Dec: 'no script should do that. An agent should do that'; and by voice ~13:34 on its card: 'I want this video agent to be full YOLO ... just as full citizen as all the other agents'). A Make Video press wakes a FRESH agent named after the video. profile.full = true: the engine spawns it in bypass with every tool (the world, its memory, say/wake/tell, the web, shell); the rest of the profile is ignored. Its prompt is build_agent_prompt.md. Tyler owns both files; Citizens wires the engine (e0c11ef7), Summoner its body and name. Placeholders: {TY} = <studio>/tyler, {STUDIO} = <studio>, {OASIS} = the Oasis folder, {JOB}, {TITLE}, {CLIP}, {SETTINGS}.",
+  "agent": "Studio build",
+  "profile": {
+    "full": true,
+    "model": "claude-opus-5-5",
+    "cwd": "{TY}",
+    "_ignored_when_full": {
+      "allow": [
+        "Read({TY}/**)",
+        "Read({STUDIO}/results/**)",
+        "Read({STUDIO}/clips/**)",
+        "Read({OASIS}/public/studio-pack/**)",
+        "Glob",
+        "Grep",
+        "TodoWrite",
+        "Write({TY}/work/inbox/**)",
+        "Edit({TY}/work/inbox/**)",
+        "Write({TY}/work/{JOB}/**)",
+        "Edit({TY}/work/{JOB}/**)"
+      ],
+      "studio_run": {
+        "_": "the same engine tool as allow.json, no shell. NEW step verbs so the AGENT makes every editorial call and the code only does the mechanics; Tyler builds hear/render/look in studio_job.py (all three reuse the job's own functions: words_of, layout_of, render_pieces, the gates, the leveler). Until they land, 'job' stays the whole run.",
+        "hear": [
+          "<config.json python>",
+          "-I",
+          "studio_job.py",
+          "--hear",
+          "work/inbox/{JOB}.txt"
+        ],
+        "render": [
+          "<config.json python>",
+          "-I",
+          "studio_job.py",
+          "--render",
+          "work/inbox/{JOB}.txt",
+          "--plan",
+          "work/{JOB}/plan.json"
+        ],
+        "look": [
+          "<config.json python>",
+          "-I",
+          "studio_job.py",
+          "--look",
+          "work/inbox/{JOB}.txt"
+        ],
+        "thumbs": [
+          "<config.json python>",
+          "-I",
+          "studio_job.py",
+          "--thumbs",
+          "work/inbox/{JOB}.txt"
+        ],
+        "job": [
+          "<config.json python>",
+          "-I",
+          "studio_job.py",
+          "--job-file",
+          "work/inbox/{JOB}.txt"
+        ],
+        "verbs_say": {
+          "hear": "writes work/{JOB}/words.json (every word with its time, the fillers marked), layout.json (where the face and the screen are), spoken_notes.json (what he SAID to the editor), stills/ (one frame per 20 s) and silences.json. Changes nothing.",
+          "render": "renders exactly the agent's plan.json: keep ranges (the agent's cuts), captions on/off and style, music bed and level, punch-ins (times), sound effects (times), shorts windows, the hook. The gates run on the result: cut-in-word, fillers, pacing, music under the voice, sync, frame order. A gate that fails says which and where; nothing is placed.",
+          "look": "for the agent's own eyes and ears: review.jpg (12 stills over the film), samples/ (five 5-s WAVs: the start, every join it picks as the riskiest, the end), gates.json, and the first and last words heard in the final. Changes nothing."
+        }
+      },
+      "oasis_tools": [
+        "studio_run",
+        "get_world_state",
+        "query_objects",
+        {
+          "tool": "place_media",
+          "ids": "^studio-result-(video|short(-[2-6])?|thumb|text)$"
+        },
+        {
+          "tool": "modify_object",
+          "ids": "^studio-result-(video|short(-[2-6])?|thumb|text)$"
+        },
+        {
+          "tool": "remove_object",
+          "ids": "^studio-result-(video|short(-[2-6])?|thumb|text)$"
+        },
+        {
+          "tool": "create_spatial_web_object",
+          "ids": "^studio-result-(video|short(-[2-6])?|thumb|text)$"
+        }
+      ],
+      "never": [
+        "any shell (Bash, PowerShell)",
+        "set_studio_station (his stations are his; the Upload wall stands)",
+        "a browser, WebFetch, WebSearch",
+        "say, wake, tell or any message to another agent",
+        "writing outside work/inbox and work/{JOB}"
+      ],
+      "skills": [
+        "{TY}/CLAUDE.md (the Studio guide: stations, the gates, the file rule)",
+        "{TY}/AGENTS.md"
+      ],
+      "at_most_alive": 1
+    }
+  },
+  "prompt_file": "build_agent_prompt.md"
+}

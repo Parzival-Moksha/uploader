@@ -22,6 +22,10 @@ export interface KeptRecording {
   /** Recorded on from an unsent one (Continue, the owner's "paused or resumed", 5 Dec): the keep id of the take before.
    *  The takes go together, in order, as one message; a reload brings the whole chain back as one. */
   continues?: string
+  /** Whose take it is ('desktop', 'xr-grip', 'xr-panel'): a VR take comes back in its own slot (quest-vr.md). */
+  owner?: string
+  /** The microphone it was really recorded on (its name and settings; lib/voice/message-audio.ts). */
+  mic?: { label: string; sampleRate: number | null; channelCount: number | null; processed: boolean }
 }
 
 /** A take and every take it continues, oldest first (a missing link ends the chain there; a loop is cut). */

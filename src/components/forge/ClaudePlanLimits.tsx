@@ -11,7 +11,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { paceText } from '@/lib/village/village-accounts'
 import type { EngineAccount } from '@/lib/agent-engine-types'
 
-interface PlanWindow { key: string; label: string; percent: number; resetsText: string | null; timeZone: string | null; resetsAt: number | null }
+export interface PlanWindow { key: string; label: string; percent: number; resetsText: string | null; timeZone: string | null; resetsAt: number | null }
 interface PlanUsage {
   ok: boolean
   account: { email: string | null; name: string | null; plan: string | null; organization: string | null; configDir: string } | null
@@ -61,7 +61,7 @@ function untilText(at: number | null, now: number): string | null {
   return h ? `in ${h}h ${m}m` : `in ${m}m`
 }
 
-function Meter({ window: w, now }: { window: PlanWindow; now: number }) {
+export function Meter({ window: w, now }: { window: PlanWindow; now: number }) {
   const level = w.percent >= 90 ? 'critical' : w.percent >= 75 ? 'warning' : 'ok'
   const fill = level === 'critical' ? FILL_CRITICAL : level === 'warning' ? FILL_WARN : FILL_OK
   const until = untilText(w.resetsAt, now)

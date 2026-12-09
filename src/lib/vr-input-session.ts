@@ -1,12 +1,20 @@
+import { vrRightStickLook, vrRunStep, type VrRunState, type VrTurnMode } from './vr-controls'
+
 type Button = { pressed: boolean; touched?: boolean }
 type Log = (event: string, data: Record<string, unknown>) => void
 
 /** XR owns its input focus; window blur and desktop recording state do not own locomotion. */
 export class VrInputSession {
   walking = true
+  /** Smooth is the standing turn. Snap is the comfort option. It survives a new entry. */
+  turnMode: VrTurnMode = 'smooth'
+  /** Absolute stick pitch, radians. 0 is level. The headset's own neck pitch is separate. */
+  pitch = 0
   snapLatched = false
   visibility = 'hidden'
   tracked = false
+  /** The left stick's run (vr-controls vrRunStep); cleared with every input reset. */
+  private run: VrRunState = { running: false, moved: false }
   private recovered = false
   private selects = new Set<string>()
   private previous = new Map<string, Array<{ pressed: boolean; touched: boolean }>>()
@@ -15,6 +23,7 @@ export class VrInputSession {
 
   start(visibility: string) {
     this.walking = true
+    this.pitch = 0
     this.visibility = visibility
     this.tracked = false
     this.recovered = false
@@ -24,6 +33,7 @@ export class VrInputSession {
 
   reset(reason: string) {
     this.snapLatched = false
+    this.run = { running: false, moved: false }
     this.selects.clear()
     this.previous.clear()
     this.log('input-reset', { reason })
@@ -49,14 +59,54 @@ export class VrInputSession {
 
   setWalking(walking: boolean) {
     this.walking = walking
+    // Walking off ends a run, so switching it back on cannot bring back an earlier one (VR visionary, 6 Dec).
+    if (!walking) this.run = { running: false, moved: false }
     this.log('walking-toggle', this.snapshot())
+  }
+
+  setTurnMode(mode: VrTurnMode) {
+    this.turnMode = mode === 'snap' ? 'snap' : 'smooth'
+    this.snapLatched = false
+    this.log('turn-mode', { mode: this.turnMode })
+  }
+
+  /**
+   * One frame of the right stick. No look while the input is not ours (Meta menu up, tracking lost).
+   * `yaw` is a delta to add the way a snap turn already moves the rig. `pitch` is absolute:
+   * set the rig's pitch offset to it, do not add it again.
+   */
+  lookStep(x: number, y: number, delta: number, stickScrolls = false): { yaw: number; pitch: number } {
+    if (!this.canInteract) return { yaw: 0, pitch: this.pitch }
+    const look = vrRightStickLook({
+      x, y, delta, mode: this.turnMode, snapLatched: this.snapLatched, pitch: this.pitch, stickScrolls,
+    })
+    this.snapLatched = look.snapLatched
+    this.pitch = look.pitch
+    return { yaw: look.yaw, pitch: look.pitch }
   }
 
   sourceChanged(hand: string) {
     this.previous.delete(hand)
     this.selects.delete(hand)
     this.snapLatched = false
+    this.run = { running: false, moved: false }
     this.log('controller-source-reset', { hand })
+  }
+
+  /** Running now (the left stick was clicked and has not come back to centre). */
+  get running() { return this.run.running }
+
+  /**
+   * One frame of the run: `clickRising` is the left stick's press this frame (button 3 of the xr-standard mapping, a
+   * rising edge from buttons()), `stickActive` the left stick out of its dead zone. No run while the input is not ours
+   * (Meta menu up, tracking lost). Returns whether to run this frame (then move at vrRunSpeed).
+   */
+  runStep(clickRising: boolean, stickActive: boolean): boolean {
+    if (!this.canWalk) { this.run = { running: false, moved: false }; return false }
+    const before = this.run.running
+    this.run = vrRunStep(this.run, clickRising, stickActive)
+    if (this.run.running !== before) this.log('running', { running: this.run.running })
+    return this.run.running
   }
 
   get canInteract() { return this.visibility === 'visible' && this.tracked }

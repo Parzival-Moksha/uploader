@@ -10,6 +10,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { smokeHome } from './smoke-home.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.resolve(HERE, '..');
@@ -32,7 +33,7 @@ async function engine(port, { supervisor }) {
   fs.writeFileSync(supFile, JSON.stringify({ port: supPort, key: 'test-key' }));
   const note = path.join(tmp, 'idle-restart.json');
   const env = {
-    ...process.env, OASIS_PORT: String(port), OASIS_ROSTER: path.join(tmp, 'roster.local.json'), OASIS_CHARACTERS: path.join(tmp, 'characters'),
+    ...process.env, ...smokeHome(tmp), OASIS_PORT: String(port), OASIS_ROSTER: path.join(tmp, 'roster.local.json'), OASIS_CHARACTERS: path.join(tmp, 'characters'),
     OASIS_ACCOUNTS: path.join(tmp, 'accounts.json'), OASIS_ACCOUNTS_STATE: path.join(tmp, 'accounts-state.json'), OASIS_TELEGRAM: '0', OASIS_LOOKS: '0',
     OASIS_PROC_WATCH: '0', OASIS_SCRATCH_SWEEP: '0', CLAUDE_CONFIG_DIR: path.join(tmp, 'claude'), OASIS_VOICE_DIR: path.join(tmp, 'voice'),
     OASIS_SENDERS_DIR: path.join(tmp, 'senders'), OASIS_LOCAL_TOKEN: '', OASIS_TOKEN_FILE: path.join(tmp, 'no-token'), OASIS_IDENTITY_URL: '',

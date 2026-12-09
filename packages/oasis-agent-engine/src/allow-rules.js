@@ -81,6 +81,36 @@ function safeSearchPattern(pattern, toolName) {
   return !p.includes('..') && !p.startsWith('/') && !/^[a-z]:/i.test(p);
 }
 
+/**
+ * The folders a Claude Code Read rule names: 'Read(//c/x/y/**)' or 'Read(C:/x/y/**)' -> 'C:/x/y'; anything else
+ * (a bare Read, a pattern inside a folder name, one file) names no folder here. -> [folder].
+ */
+export function readRuleFolders(allowedTools = []) {
+  const out = [];
+  for (const r of Array.isArray(allowedTools) ? allowedTools : []) {
+    const m = /^Read\((.+)\/\*\*\)$/.exec(String(r).trim());
+    if (!m) continue;
+    let p = m[1];
+    const drive = /^\/\/([a-z])\/(.*)$/i.exec(p);
+    if (drive) p = `${drive[1].toUpperCase()}:/${drive[2]}`;
+    if (!/^([A-Za-z]:\/|\/)/.test(p) || /[*?{}[\]]/.test(p) || p.split('/').includes('..')) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * SendUserFile for an agent kept to its list (the Daily Pill agent, Anorak 6 Dec: 'that's your job, to put the video in
+ * this thread', the owner at 13:46): every file it sends must really lie inside a folder it may read, by its Read(...)
+ * rules or its engine rules (readUnder, and read globs). The file goes to his thread only. -> true / false.
+ */
+export function sendFilesAllowed(rules, allowedTools, input, cwd) {
+  const files = Array.isArray(input?.files) ? input.files : typeof input?.file_path === 'string' ? [input.file_path] : [];
+  if (!files.length || files.some((f) => typeof f !== 'string' || !f.trim())) return false;
+  const folders = [...readRuleFolders(allowedTools), ...(rules?.readUnder || []), ...(rules?.writeUnder || [])];
+  return files.every((f) => folders.some((root) => insideReal(root, f, cwd)) || (rules?.read || []).some((g) => globRegex(g).test(absPath(f, cwd))));
+}
+
 const FILE_READ = new Set(['Read', 'Glob', 'Grep', 'NotebookRead']);
 const FILE_WRITE = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 
@@ -143,7 +173,7 @@ const ID_FIELDS = ['id', 'objectId', 'object_id', 'objectID'];
  * one let { id: 'studio-result-text', objectId: 'studio-make' } remove studio-make with no card). All must match.
  * Anything that isn't a string counts as an id that matches nothing.
  */
-const objectIdsOf = (input) => ID_FIELDS.filter((f) => input?.[f] !== undefined && input?.[f] !== null && input?.[f] !== '').map((f) => (typeof input[f] === 'string' ? input[f] : `\u0000${typeof input[f]}`));
+export const objectIdsOf = (input) => ID_FIELDS.filter((f) => input?.[f] !== undefined && input?.[f] !== null && input?.[f] !== '').map((f) => (typeof input[f] === 'string' ? input[f] : `\u0000${typeof input[f]}`));
 /** A tool rule: a name, or { tool, ids: anchored regex } (Debugger, 2 Dec: fixed ids replace whatever has them). */
 function toolRule(t) {
   if (typeof t === 'string') return { tool: t, ids: null };

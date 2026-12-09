@@ -33,6 +33,7 @@ import {
   startLiveStroke,
 } from '@/lib/forge/live-strokes'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
+import { useBodySolid } from '@/lib/forge/use-body-solid'
 
 // 15 a second, the room's patch rate (28 Nov: 30 a second from each of 100 visitors saturated the deployed box).
 const INPUT_SEND_INTERVAL_MS = 66
@@ -250,6 +251,8 @@ const TALK_RADIUS_M = 4
 
 function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomPlayer; chatBubble?: string }) {
   const groupRef = useRef<THREE.Group>(null)
+  const hosted = useIsHostedOasis()
+  useBodySolid(groupRef, !hosted)
   const bufferRef = useRef<RemoteSnapshot[]>([])
   // Server↔local time anchor. We compute serverNow as
   //   serverNow = performance.now() - firstLocalTime + firstServerTime

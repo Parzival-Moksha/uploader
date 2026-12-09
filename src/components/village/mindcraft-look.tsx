@@ -50,6 +50,57 @@ const CSS = `
 /* The kit's styles (Settings: Glass, Forged, Parchment, Rune) dress Mindcraft's frame and background; its inside keeps its own
    look. On Parchment's light page that inside sits on a dark sheet, so its light text stays readable (2026-11-25). */
 .kit-panel[data-kit-style="parchment"] > div.mc-scope { background: linear-gradient(180deg, rgba(34,24,12,0.92) 0%, rgba(24,17,9,0.94) 100%); border-radius: 6px; padding: 0 10px 6px; box-shadow: inset 0 0 0 1px rgba(110,74,34,0.6); }
+
+/* The mission counter: bigger than the work plate, one plate per kit style, one icon on that plate. The XP is the number that stands out. */
+.mc-counter { position: fixed; left: 314px; bottom: 12px; z-index: calc(var(--z-hud) + 10); display: flex; flex-direction: row; align-items: center; gap: 14px; min-width: 260px; min-height: 96px; padding: 14px 20px 12px; border: 0; cursor: pointer; text-align: left; transform-origin: 0% 100%; transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 150ms ease-out; }
+.mc-counter:hover { transform: scale(1.06); }
+.mc-counter:active { transform: scale(0.98); }
+.mc-counter-copy { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-width: 0; }
+.mc-counter-icon { width: 52px; height: 52px; flex: none; }
+.mc-counter-icon .mc-icon { display: none; width: 52px; height: 52px; }
+.mc-counter[data-kit-style="glass"] .mc-icon-glass,
+.mc-counter[data-kit-style="forged"] .mc-icon-forged,
+.mc-counter[data-kit-style="parchment"] .mc-icon-parchment,
+.mc-counter[data-kit-style="rune"] .mc-icon-rune { display: block; }
+.mc-counter-open { font-family: ${MC_DISPLAY}; font-size: 15px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; }
+.mc-counter-xp { font-family: ${MC_DISPLAY}; font-size: 40px; font-weight: 700; line-height: 0.95; letter-spacing: 0.02em; }
+.mc-counter[data-kit-style="glass"] { color: #f4fbff; background: rgba(18, 28, 40, 0.42); border: 1px solid rgba(143, 211, 255, 0.55); border-radius: 16px; box-shadow: 0 16px 40px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.28); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+.mc-counter[data-kit-style="glass"] .mc-counter-xp { color: #d7f3ff; text-shadow: 0 0 18px rgba(143,211,255,0.45); }
+.mc-counter[data-kit-style="forged"] { color: #e9cf8f; background: linear-gradient(180deg, #3a342c 0%, #17161a 58%, #0e0d10 100%); border-radius: 4px; box-shadow: inset 0 1px 0 rgba(255,236,190,0.2), inset 0 0 0 1px #6b4a1e, 0 10px 24px rgba(0,0,0,0.55); text-shadow: 0 1px 0 #000; }
+.mc-counter[data-kit-style="forged"] .mc-counter-xp { color: #fff3cf; }
+.mc-counter[data-kit-style="parchment"] { color: #3f270c; background: linear-gradient(180deg, #f3e4c2 0%, #d8bc86 100%); border: 1px solid #6e4a22; border-radius: 4px; box-shadow: inset 0 1px 0 rgba(255,248,224,0.8), 0 8px 18px rgba(60,35,10,0.35); text-shadow: none; }
+.mc-counter[data-kit-style="parchment"] .mc-counter-xp { color: #6b3a08; }
+.mc-counter[data-kit-style="rune"] { color: #f0d199; background: #1b130b; border: 1px solid #b89358; border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(214,178,116,0.22), 0 10px 24px rgba(0,0,0,0.55); font-variant: small-caps; }
+.mc-counter[data-kit-style="rune"] .mc-counter-xp { color: #fff0cc; letter-spacing: 0.04em; }
+@media (max-width: 700px) {
+  .mc-counter { left: 8px; top: 168px; bottom: auto; min-width: 200px; min-height: 84px; }
+  .mc-counter-xp { font-size: 32px; }
+  .mc-counter-icon, .mc-counter-icon .mc-icon { width: 40px; height: 40px; }
+}
+
+/* Where he clicks a mission open: a ring at that spot, then it is gone. */
+.mc-click { position: fixed; width: 22px; height: 22px; margin-left: -11px; margin-top: -11px; border-radius: 999px; border: 2px solid #f6e7b2; box-shadow: 0 0 0 6px rgba(241,220,168,0.35), 0 0 18px rgba(241,220,168,0.9); background: transparent; pointer-events: none; z-index: 8900; animation: mc-click 420ms ease-out forwards; }
+@keyframes mc-click { 0% { transform: scale(0.35); opacity: 1; } 100% { transform: scale(2.6); opacity: 0; } }
+
+/* Expanded mission: expected XP is the headline. */
+.mc-xp { display: flex; align-items: baseline; gap: 10px; }
+.mc-xp-num { font-family: ${MC_DISPLAY}; font-size: 48px; font-weight: 700; line-height: 0.9; letter-spacing: 0.02em; color: #fff3cf; text-shadow: 0 2px 0 rgba(0,0,0,0.65); }
+.mc-xp-unit { font-family: ${MC_DISPLAY}; font-size: 18px; font-weight: 700; letter-spacing: 0.14em; color: #e3c27a; }
+
+/* Morrow's score editor, placed under the headline. His markup keeps the word, the big number, and the small arrows. */
+.mc-score { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 22px; margin: 2px 0 6px; }
+.mc-stats { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px; }
+.mc-stat { font-family: ${MC_DISPLAY}; font-size: 22px; font-weight: 700; letter-spacing: 0.04em; color: #efe6d2; }
+.mc-timer { display: flex; align-items: center; gap: 16px; padding: 10px 14px; border-radius: 8px; background: linear-gradient(180deg, rgba(42,32,18,0.72), rgba(12,10,8,0.82)); box-shadow: inset 0 0 0 1px rgba(227,194,122,0.45), 0 8px 18px rgba(0,0,0,0.35); }
+.mc-valor { display: flex; align-items: center; gap: 12px; }
+.mc-done { font-family: ${MC_DISPLAY}; font-size: 28px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; padding: 14px 28px 12px; min-width: 148px; }
+.mc-quick { font-family: ${MC_BODY}; font-size: 14px; letter-spacing: 0; text-transform: none; padding: 2px 8px; min-width: 0; opacity: 0.9; }
+
+/* Timer button colours. Morrow's MissionTimerBar adds the class. Purple pulse is thinking. Copper is waiting on a tool, a helper, or a job. */
+.mc-phase-thinking { background: #6d28d9; color: #f5f3ff; animation: mc-phase-pulse 1.2s ease-in-out infinite; }
+.mc-phase-waiting { background: #9a3412; color: #ffedd5; }
+.mc-phase-idle { background: rgba(255,255,255,0.08); color: rgba(239,230,210,0.7); }
+@keyframes mc-phase-pulse { 0%, 100% { filter: brightness(1); box-shadow: 0 0 0 rgba(167,139,250,0); } 50% { filter: brightness(1.35); box-shadow: 0 0 16px rgba(167,139,250,0.85); } }
 .mc-hud[data-done="1"] { border-image-source: url(/ui/rail/plate-green.png) !important; }
 .mc-hud .mc-clock { font-family: ${MC_DISPLAY} !important; font-weight: 700; letter-spacing: 0.04em; }
 .mc-hud .mc-status { font-family: ${MC_DISPLAY} !important; font-size: 8.5px !important; letter-spacing: 0.12em; }
@@ -65,6 +116,37 @@ const CSS = `
 /* The counter's detail: the same frame, smaller. It scrolls, so it carries no jewels on its long sides. */
 .mc-popup.oasis-frame { --frame-k: 0.27; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; padding: 0 2px 2px !important; width: 400px !important; border-radius: 8px !important; }
 `
+
+/** Class Morrow's timer button adds. Purple pulse is thinking. Copper is waiting. */
+export const PHASE_LOOK = {
+  thinking: 'mc-phase-thinking',
+  waiting: 'mc-phase-waiting',
+  idle: 'mc-phase-idle',
+} as const
+
+/** Words on the mission counter. The numbers come from mission-xp; this only writes them. */
+export function counterCopy(count: number, xp: number): { openLabel: string; xpLabel: string } {
+  const n = Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 0
+  const shown = Number.isFinite(xp) ? xp : 0
+  return {
+    openLabel: n === 1 ? '1 open' : `${n} open`,
+    xpLabel: `${shown} XP`,
+  }
+}
+
+/** A ring at the pointer, for the click that opens a mission. Quiet when the stylesheet is missing: the timeout still clears it. */
+export function showMissionClick(x: number, y: number): void {
+  if (typeof document === 'undefined') return
+  const mark = document.createElement('span')
+  mark.className = 'mc-click'
+  mark.dataset.mindcraft = 'click'
+  mark.style.left = `${x}px`
+  mark.style.top = `${y}px`
+  const done = () => { mark.remove() }
+  mark.addEventListener('animationend', done)
+  window.setTimeout(done, 500)
+  document.body.appendChild(mark)
+}
 
 let injected = false
 /** Call from a component that uses the classes: the stylesheet goes into the page once. */

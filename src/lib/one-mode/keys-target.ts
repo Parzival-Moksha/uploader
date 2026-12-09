@@ -2,8 +2,8 @@
 // The input side decides, the page draws: Hipster's action bar names `KeysTarget.name` and draws `keys` as keycaps,
 // never re-deriving the rules. Order, as E acts today (components/forge/BrowserWindowFocus.tsx onKeyDown, then the
 // village's keys): an open agent view keeps every key (no target); the one selection (an agent or an object); a video
-// in reach; a functional object in reach; the browser window E means; the agent in reach. The caller resolves each
-// candidate as today's rules have it (a video or a functional object only when no agent is nearer: the village's
+// or a piece of music in reach; a functional object in reach; the browser window E means; the agent in reach. The caller
+// resolves each candidate as today's rules have it (media or a functional object only when no agent is nearer: the village's
 // proximity rivals); this file only picks and lists. Pure: no React, no store.
 
 import type { ControlId } from '@/lib/controls/keybindings'
@@ -43,7 +43,8 @@ export function keysFor(thing: Thing): KeyAction[] {
     ]
     case 'video': return [
       { controls: ['video-play'], word: (thing.state ?? 'playing') === 'playing' ? 'pause' : 'play' },
-      { controls: ['video-back', 'video-forward'] as ControlId[], word: '5 s' },
+      { controls: ['video-back'], word: '5 s' },
+      { controls: ['video-forward'], word: '15 s' },
     ]
     case 'functional': return [{ controls: ['use'], word: 'use' }]
     case 'window': return [{ controls: ['use'], word: 'open' }]

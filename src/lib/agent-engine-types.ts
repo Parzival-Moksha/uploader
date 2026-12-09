@@ -69,13 +69,13 @@ export interface EnginePermissionRequest {
  * What runs an owned agent: a Claude Code session (agent.js), or an agent the engine drives over ACP (hermes.js
  * ACP_RUNTIMES): Hermes, Codex (through the codex-acp adapter), Grok, Gemini.
  */
-export type EngineRuntime = 'claude' | 'hermes' | 'codex' | 'grok' | 'gemini'
-export const ENGINE_RUNTIMES: readonly EngineRuntime[] = ['claude', 'hermes', 'codex', 'grok', 'gemini']
+export type EngineRuntime = 'claude' | 'hermes' | 'codex' | 'grok' | 'gemini' | 'pi'
+export const ENGINE_RUNTIMES: readonly EngineRuntime[] = ['claude', 'hermes', 'codex', 'grok', 'gemini', 'pi']
 /** Driven over ACP, not a Claude Code session: no effort, no Chrome, no Claude account, its own modes. */
 export function isAcpRuntime(runtime: EngineRuntime | null | undefined): boolean {
   return Boolean(runtime) && runtime !== 'claude'
 }
-export const RUNTIME_LABEL: Record<EngineRuntime, string> = { claude: 'Claude Code', hermes: 'Hermes', codex: 'Codex', grok: 'Grok', gemini: 'Gemini' }
+export const RUNTIME_LABEL: Record<EngineRuntime, string> = { claude: 'Claude Code', hermes: 'Hermes', codex: 'Codex', grok: 'Grok', gemini: 'Gemini', pi: 'Any model' }
 /** One runtime as the engine's `runtimes` command reports it (Hermes builder, 28 Nov). */
 export interface EngineRuntimeState {
   found: boolean
@@ -93,6 +93,22 @@ export interface EngineRuntimeState {
    *  refused for want of a sign-in, that sentence (engine signin.js; the owner's first install, 4 Dec). */
   installText?: string
   signIn?: string | null
+  /** Any model (Pi, Hermes builder): its pinned version, whether this Node runs it, and the line when not. */
+  pinned?: string
+  nodeOk?: boolean
+  nodeVersion?: string | null
+  nodeNeeds?: string
+  nodeLine?: string
+  /** Any model: Pi being set up now (the first summon), or why that failed. */
+  installing?: boolean
+  error?: string | null
+  bytes?: number | null
+  expected?: number | null
+  /** Any model: the true one-time download in bytes (Pi, plus its own Node.js where the machine's is older than 22.19). */
+  download?: number | null
+  ownNode?: { needed: boolean; found: boolean; version: string }
+  /** Claude: who pays for an agent started now (engine api-key.js, Citizens); older engines send none. */
+  pays?: ClaudePaysView
   /** Codex: the hint while its adapter is missing (the first summon downloads it). */
   setup?: string
   home?: string
@@ -158,6 +174,8 @@ export interface EngineAgentSnapshot {
   locked?: boolean
   /** Only its allowed list, nothing asked: anything else is refused with one line (no card). */
   allowedOnly?: boolean
+  /** 'While building: these tools' (engine build.js): its build profile, and the build in its body now. */
+  buildProfile?: { model: string | null; allow: string[] } | null
   /** Its video waiting for the owner (Anorak, 2 Dec 08:44: 'a video to watch'; lib/village/watch-video.ts). */
   watch?: import('./village/watch-video').WatchRecord | null
   /** It comes to the owner by its role (a video agent; Citizens 9318a381; absent = false on that engine): its 'come to me when done' is on while it is with him. */
@@ -287,6 +305,9 @@ export interface EngineSendPicture { data: string; mediaType: string; name?: str
 /** A picture the owner sent, as the thread shows it (GET /file/<fileId>). */
 export interface EngineUserPicture { fileId: string; name?: string; mediaType?: string }
 export type EngineUserSentEvent = EngineEventEnvelope<'user.sent'> & { uuid: string; text: string; midTurn?: boolean; priority?: string; voice?: EngineVoiceClip; images?: EngineUserPicture[]; auto?: 'resume' | 'schedule'; scheduled?: string; origin?: string }
+/** A message the engine holds back (engine waiting.js): every account out ('fuel'), no internet, or the restart he
+ *  asked for. Shown at once; the `user.sent` with the same uuid follows when it goes out. */
+export type EngineUserWaitingEvent = EngineEventEnvelope<'user.waiting'> & { uuid: string; text: string; why: 'fuel' | 'offline' | 'restart' | string; until?: number | null; priority?: string; voice?: EngineVoiceClip; images?: EngineUserPicture[]; auto?: 'schedule'; scheduled?: string; origin?: string; from?: unknown }
 export type EngineUserConsumedEvent = EngineEventEnvelope<'user.consumed'> & { uuid: string; folded?: boolean; waitedMs?: number }
 export type EngineUserEvent = EngineEventEnvelope<'user'> & { text: string; uuid?: string | null; replay?: boolean; scheduled?: string; origin?: string }
 export type EngineTextDeltaEvent = EngineEventEnvelope<'text.delta'> & {
@@ -383,7 +404,10 @@ export type EngineContextEvent = EngineEventEnvelope<'context'> & EngineContextU
 export type EngineRateLimitEvent = EngineEventEnvelope<'rate_limit'> & EngineRateLimit
 /** The same villager on a fresh thread (engine newThread): the page clears the old thread. */
 export type EngineThreadEvent = EngineEventEnvelope<'thread'> & { from?: string | null; why?: string | null }
-export type EngineNoticeEvent = EngineEventEnvelope<'notice'> & { subtype?: string; text?: string; model?: string }
+export type ClaudePaysChoice = 'auto' | 'key' | 'subscription'
+/** Who pays for a Claude agent started now: line is the one sentence the circle and Settings show. */
+export type ClaudePaysView = { choice: ClaudePaysChoice; key: boolean; payer: 'key' | 'subscription'; line: string; forged?: boolean }
+export type EngineNoticeEvent = EngineEventEnvelope<'notice'> & { subtype?: string; text?: string; model?: string; action?: string }
 export type EngineErrorEvent = EngineEventEnvelope<'error'> & { message?: string; retrying?: boolean }
 export type EngineExitEvent = EngineEventEnvelope<'exit'> & { code?: number | null; signal?: string | null; stderr?: string[]; /** A planned stop to move to another Claude account: the session starts again at once. */ switching?: boolean }
 export type EngineModelEvent = EngineEventEnvelope<'model'> & { model?: string; resolved?: string; applied?: string; resolvedEffort?: string | null }
@@ -406,6 +430,7 @@ export type KnownEngineEvent =
   | EngineMetaEvent
   | EngineStatusEvent
   | EngineUserSentEvent
+  | EngineUserWaitingEvent
   | EngineUserConsumedEvent
   | EngineUserEvent
   | EngineTextDeltaEvent
@@ -628,6 +653,8 @@ export type EngineServerMessage =
   | { type: 'event'; event: EngineEvent }
   /** A new line of his log (engine owner-log.js; the Agents menu's 'For you'). */
   | { type: 'ownerlog'; entry: unknown }
+  /** A line was booked in the mission ledger (engine mission-credit.js): the stats re-read (delta push, ledger-push.ts). */
+  | { type: 'ledger'; line: { end: number; who: string; name: string; kind: string; mission: string | null; ms: number; xp: number } }
   /** The Claude accounts changed: usage learnt, one ran out or came back, the village default moved. */
   | ({ type: 'accounts' } & EngineAccountsView)
   /** The internet line went down or came back (engine network.js). */
@@ -654,6 +681,8 @@ export interface EarsSetupState {
   auto?: boolean
 }
 
+/** Any model: an OpenAI-style (or Anthropic-style) address, the model as it names it, and the key's name if it needs one. */
+export interface AnyModelEndpoint { baseUrl: string; model: string; api: 'openai' | 'anthropic'; keyName?: string }
 export interface SpawnAgentArgs {
   name?: string
   cwd: string
@@ -672,6 +701,8 @@ export interface SpawnAgentArgs {
   chrome?: boolean
   /** 'hermes': a Hermes agent (engine hermes.js) instead of a Claude Code session. */
   runtime?: EngineRuntime
+  /** Any model (runtime pi): where its model answers; the key itself is kept by setModelKey, the agent holds only its name. */
+  endpoint?: AnyModelEndpoint
   /** Hermes here: its home folder (a profile), HERMES_HOME. Without it, Hermes's own default profile. */
   hermesHome?: string
   /** Hermes on another machine over ssh: host (an ssh alias like `og`), and optionally its hermes binary, HERMES_HOME and folder there. */
@@ -711,14 +742,27 @@ export interface EngineCommandMap {
   earsSetup: { args: Record<string, never>; result: EarsSetupState }
   listLive: { args: Record<string, never>; result: Array<EngineLiveRegistryEntry & { sessionId: string }> }
   spawnAgent: { args: SpawnAgentArgs; result: EngineAgentSnapshot }
+  /** Any model (Hermes builder): a key kept on this machine, set from his page only, never read back (an empty key removes it). */
+  setModelKey: { args: { keyName: string; key: string; baseUrl: string }; result: { name: string; set: boolean; keys: Array<{ name: string; set: boolean; baseUrl?: string }> } }
+  modelKeys: { args: Record<string, never>; result: { keys: Array<{ name: string; set: boolean; baseUrl?: string }> } }
+  /** The models an address offers (the engine asks it: the page never calls a foreign address), or a plain error. */
+  listModels: { args: { baseUrl: string; keyName?: string }; result: { models: string[] } }
   send: { args: { agentId: string; text: string; priority?: 'now' | 'later'; images?: EngineSendPicture[] }; result: { uuid: string; midTurn: boolean } }
   interrupt: { args: { agentId: string; cancelQueued?: boolean }; result: { ok: boolean; data?: unknown; error?: string } }
   setModel: { args: { agentId: string; model: string }; result: { ok: boolean; data?: { model?: string }; error?: string } }
   setPermissionMode: { args: { agentId: string; mode: string; restart?: boolean }; result: { ok: boolean; error?: string; needsRestart?: boolean; data?: { permissionMode: string; applied: string; restarted: boolean } } }
+  /** Same agent, fresh session on another runtime (runtime.mjs / index.js changeRuntime). Between turns, from his page. A move to pi carries the endpoint a summon would. */
+  changeRuntime: { args: { agentId: string; runtime: string; endpoint?: AnyModelEndpoint }; result: { ok: boolean; from?: string; to?: string; oldSession?: string | null; error?: string } }
   /** effort: a level, or null / 'default' for the CLI default. Live, no restart and no turn. */
   /** A video to watch: 'later' (home for three hours) and 'watched' (it walks home); the owner's page only. */
   /** One agent per video: a build agent leaves (its session goes to its show agent's pastBuilds); a past build reopens read-only. */
   dismissBuild: { args: { agentId: string }; result: { ok: boolean; error?: string } }
+  /** One agent per video (Citizens): a build agent of its own beside its show agent (id or name), named title, with this prompt. */
+  buildAgent: { args: { agentId: string; title: string; prompt: string; job: string }; result: { agentId: string; name: string; buildFor: string } }
+  /** Its 'While building' list (build.js): from his page it applies at once; from anyone else it waits for his YES ({pending: true}). */
+  setBuildProfile: { args: { agentId: string; profile: Record<string, unknown> | null }; result: unknown }
+  /** A sent .html opens in his default browser from where it is (files.js sentPageOpener); his page only. */
+  openSentPage: { args: { fileId: string }; result: { ok: boolean; path?: string } }
   /** His log, newest first (Citizens' owner-log.js, 51171984): entries {id, at, kind, agentId, agentName, text, ref}. */
   ownerLog: { args: { limit?: number; since?: number }; result: unknown[] }
   openBuild: { args: { agentId: string; sessionId: string }; result: { ok?: boolean; agentId?: string; id?: string; observerId?: string; error?: string } }
@@ -749,6 +793,8 @@ export interface EngineCommandMap {
   readFile: { args: { fileId: string }; result: { name: string; text: string; mtimeMs: number; size: number } }
   writeFile: { args: { fileId: string; text: string; expectedMtimeMs: number | null; force?: boolean }; result: { name: string; mtimeMs: number; size: number } }
   voiceMessage: { args: { agentId: string; audio: string; mime: string; durationMs?: number; priority?: 'now' | 'later'; transcriber?: 'elevenlabs' | 'local' }; result: { ok: boolean; data?: { transcript: string; fileId: string; uuid?: string }; error?: string } }
+  /** A voice note for a mission's answer box: kept and transcribed, the words given back (no agent gets it). */
+  voiceNote: { args: { audio: string; mime: string; durationMs?: number; transcriber?: 'elevenlabs' | 'local'; localModel?: string; label?: string; mic?: { label: string; sampleRate: number | null; channelCount: number | null; processed: boolean } }; result: { ok: boolean; data?: { transcript: string; fileId: string }; error?: string } }
   keepVoiceTyping: { args: { agentId: string; audio: string; mime: string; text: string; durationMs?: number }; result: { file: string } }
   /** What is kept of his voice (scribe.js voiceKeptStats): recordings, bytes and length per kind and in all. */
   voiceKeptStats: { args: Record<string, never>; result: VoiceKeptStats }
@@ -778,6 +824,8 @@ export interface EngineCommandMap {
   strictPermissions: { args: { on?: boolean }; result: { ok: boolean; data: { on: boolean; pending?: boolean; via?: string } } }
   /** "Claude may reach my Brave (the wallets' browser)" (engine brave-link.js): read by anyone, flipped only from his page. */
   braveLink: { args: { on?: boolean; again?: boolean }; result: { ok: boolean; data: { on: boolean; restored?: boolean } } }
+  /** What pays for Claude agents (engine api-key.js): read by anyone (whether a key is there, never the key); chosen only on his page. */
+  claudePays: { args: { choice?: ClaudePaysChoice; retryAgentId?: string }; result: { ok: boolean; data: ClaudePaysView & { retried?: boolean } } }
   /** The answer to an eyes.request: the picture, or no data when this page has no view of that agent. */
   eyesFrame: { args: { requestId: string; data?: string; mediaType?: string }; result: { ok: boolean } }
   respond: { args: RespondArgs; result: { ok: boolean } }

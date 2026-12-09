@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 
 const MAX_FILES = 2000;
 const byId = new Map(); // id -> { path, mediaType, isImage }
-const byPath = new Map(); // path -> id (replayed history reuses ids)
+const byPath = new Map(); // path (plus file identity for shell attachments) -> id
 
 /** Voice messages recorded in the Oasis (scribe.js): played inline by the page's <audio>. */
 const AUDIO_TYPES = {
@@ -37,18 +37,73 @@ const IMAGE_TYPES = {
 };
 
 export function registerAttachment(filePath, mediaType, isImage) {
-  const p = path.resolve(String(filePath));
-  const known = byPath.get(p);
+  return keepAttachment(path.resolve(String(filePath)), mediaType, isImage);
+}
+
+function keepAttachment(p, mediaType, isImage, identity = null) {
+  const key = identity ? `${p}\0${identity}` : p;
+  const known = byPath.get(key);
   if (known) return known;
   const id = randomUUID();
-  byId.set(id, { path: p, mediaType: mediaType || null, isImage: !!isImage });
-  byPath.set(p, id);
+  byId.set(id, { key, path: p, mediaType: mediaType || null, isImage: !!isImage, identity });
+  byPath.set(key, id);
   if (byId.size > MAX_FILES) {
     const [oldest] = byId.keys();
-    byPath.delete(byId.get(oldest).path);
+    byPath.delete(byId.get(oldest).key);
     byId.delete(oldest);
   }
   return id;
+}
+
+function fileIdentity(stat) {
+  return stat.isFile() && stat.nlink === 1n ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
+}
+
+/** Serving a shell attachment is limited to the exact regular file inside one of the agent's roots. */
+export function registerThreadAttachment(file, roots) {
+  if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('an absolute file path is required');
+  const requested = path.resolve(file);
+  const ext = path.extname(requested).toLowerCase();
+  const isImage = Object.hasOwn(IMAGE_TYPES, ext);
+  const mediaType = isImage ? IMAGE_TYPES[ext] : playableType(ext);
+  const allowed = Boolean(mediaType) || isReadableText(requested);
+  for (const root of roots.filter(Boolean)) {
+    const relative = path.relative(root, requested);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ||
+        (process.platform === 'win32' && relative.includes(':'))) continue;
+    if (relative.split(/[\\/]/).some((part) => part.startsWith('.'))) throw new Error('a name that starts with a dot stays out of the thread');
+    if (!allowed) throw new Error('attach a Markdown or text document, picture, audio file or video');
+    try {
+      const realRoot = fs.realpathSync.native(root);
+      if (path.relative(root, realRoot)) continue;
+      const expected = path.join(realRoot, relative);
+      const real = fs.realpathSync.native(requested);
+      if (path.relative(expected, real)) continue;
+      const stat = fs.lstatSync(real, { bigint: true });
+      const identity = fileIdentity(stat);
+      if (!identity) continue;
+      return { id: keepAttachment(real, mediaType, isImage, identity), name: path.basename(requested), size: Number(stat.size), isImage, mediaType };
+    } catch { /* unreadable or gone */ }
+  }
+  throw new Error('choose a regular file in your working folder or your own Oasis scratch folder');
+}
+
+async function openAttachment(file, flags = 'r') {
+  if (file.identity) {
+    const real = await fs.promises.realpath(file.path);
+    if (path.relative(file.path, real)) throw new Error('the attached file changed; send it again');
+  }
+  const handle = await fs.promises.open(file.path, flags);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || (file.identity && fileIdentity(await handle.stat({ bigint: true })) !== file.identity)) {
+      throw new Error('the attached file changed; send it again');
+    }
+    return { handle, stat };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
 }
 
 /** SendUserFile's tool_use_result -> what the page shows: name, size, kind and the id for /file/<id>. */
@@ -84,7 +139,7 @@ export function attachmentForReadImage(filePath) {
 /** Where a registered file lives (telegram.js uploads what an agent sent). Only ids handed out above resolve. */
 export function attachmentFile(id) {
   const f = byId.get(id);
-  return f ? { path: f.path, isImage: f.isImage, mediaType: f.mediaType } : null;
+  return f && !f.identity ? { path: f.path, isImage: f.isImage, mediaType: f.mediaType } : null;
 }
 
 /** "bytes=a-b" against a file of `size` bytes: {start, end} (inclusive), 'bad' when it can't be served, null for none. */
@@ -103,42 +158,59 @@ export function parseRange(header, size) {
   return start > end || start >= size ? 'bad' : { start, end };
 }
 
-export function serveAttachment(id, res, req = null) {
-  const f = byId.get(id);
-  if (!f) {
-    res.writeHead(404, { 'content-type': 'text/plain' });
-    return res.end('unknown file');
+/** @param {string} id @param {import('node:http').ServerResponse} res @param {import('node:http').IncomingMessage | null} [req] */
+export async function serveAttachment(id, res, req = null) {
+  try {
+    await sendAttachment(id, res, req);
+  } catch (error) {
+    // The HTTP handler used to return this promise, so a rejection skipped its try/catch.
+    try {
+      if (!res || res.headersSent || res.writableEnded || res.destroyed) {
+        res?.destroy?.();
+        return;
+      }
+      res.writeHead(400, { 'content-type': 'text/plain' });
+      res.end(error?.message || 'file failed');
+    } catch {
+      try { res?.destroy?.(); } catch { /* already gone */ }
+    }
   }
-  fs.stat(f.path, (err, st) => {
-    if (err || !st.isFile()) {
-      res.writeHead(404, { 'content-type': 'text/plain' });
-      return res.end('file is gone');
-    }
-    const ext = path.extname(f.path).toLowerCase();
-    const name = path.basename(f.path).replace(/["\r\n]/g, '_');
-    // Pictures, sound and video show inline (the thread plays them; the page never navigates to them);
-    // anything else downloads.
-    const audio = f.isImage ? null : playableType(ext, f.mediaType);
-    const headers = {
-      'content-type': f.isImage ? IMAGE_TYPES[ext] : audio || 'application/octet-stream',
-      'content-disposition': `${f.isImage || audio ? 'inline' : 'attachment'}; filename="${name}"`,
-      'content-security-policy': "default-src 'none'; img-src 'self'; sandbox",
-      'x-content-type-options': 'nosniff',
-      'cache-control': 'private, max-age=3600',
-    };
-    // Sound and video answer byte ranges, so the players can jump around.
-    const range = audio ? parseRange(req?.headers?.range, st.size) : null;
-    if (range === 'bad') {
-      res.writeHead(416, { 'content-range': `bytes */${st.size}` });
-      return res.end();
-    }
-    if (range) {
-      res.writeHead(206, { ...headers, 'accept-ranges': 'bytes', 'content-range': `bytes ${range.start}-${range.end}/${st.size}`, 'content-length': range.end - range.start + 1 });
-      return fs.createReadStream(f.path, { start: range.start, end: range.end }).on('error', () => res.destroy()).pipe(res);
-    }
-    res.writeHead(200, { ...headers, ...(audio ? { 'accept-ranges': 'bytes' } : {}), 'content-length': st.size });
-    fs.createReadStream(f.path).on('error', () => res.destroy()).pipe(res);
-  });
+}
+
+/** @param {string} id @param {import('node:http').ServerResponse} res @param {import('node:http').IncomingMessage | null} [req] */
+async function sendAttachment(id, res, req = null) {
+  const file = byId.get(id);
+  const opened = file && await openAttachment(file).catch(() => null);
+  if (!opened) {
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    return res.end(file ? 'file is gone' : 'unknown file');
+  }
+  const { handle, stat } = opened;
+  if (res.destroyed) return handle.close();
+  const ext = path.extname(file.path).toLowerCase();
+  const name = path.basename(file.path).replace(/["\\\r\n]|[^ -~]/g, '_');
+  // Sound and video answer byte ranges, so the players can jump around.
+  const audio = file.isImage ? null : playableType(ext, file.mediaType);
+  const range = audio ? parseRange(req?.headers?.range, stat.size) : null;
+  if (range === 'bad') {
+    await handle.close();
+    res.writeHead(416, { 'content-range': `bytes */${stat.size}` });
+    return res.end();
+  }
+  const headers = {
+    'content-type': file.isImage ? IMAGE_TYPES[ext] : audio || 'application/octet-stream',
+    'content-disposition': `${file.isImage || audio ? 'inline' : 'attachment'}; filename="${name}"`,
+    'content-security-policy': "default-src 'none'; img-src 'self'; sandbox",
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'private, max-age=3600',
+    ...(audio ? { 'accept-ranges': 'bytes' } : {}),
+    'content-length': range ? range.end - range.start + 1 : stat.size,
+    ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${stat.size}` } : {}),
+  };
+  res.writeHead(range ? 206 : 200, headers);
+  const stream = handle.createReadStream(range || undefined);
+  res.on('close', () => stream.destroy());
+  stream.on('error', () => res.destroy()).pipe(res);
 }
 
 // ─── the md reader: read and save back a text file an agent sent ───────────────────────────────────────────
@@ -159,30 +231,62 @@ function textFileOf(id) {
   return f;
 }
 
-/** { name, text, mtimeMs, size } of a sent text file. */
-export async function readTextFile(id) {
+/** { name, text, mtimeMs, size } of a sent text file. A shell attachment (it has a file identity) is read only from the owner's page, like its save. A Claude SendUserFile has no identity and stays readable as before. */
+export async function readTextFile(id, { ownerPage = false } = {}) {
   const f = textFileOf(id);
-  const st = await fs.promises.stat(f.path).catch(() => null);
-  if (!st || !st.isFile()) throw new Error('file is gone');
-  if (st.size > MAX_TEXT_BYTES) throw new Error(`too big to read here (${Math.round(st.size / 1024)} KB, limit ${MAX_TEXT_BYTES / 1024} KB)`);
-  const text = await fs.promises.readFile(f.path, 'utf8');
-  return { name: path.basename(f.path), text, mtimeMs: st.mtimeMs, size: st.size };
+  if (f.identity && !ownerPage) throw new Error("only the owner's Oasis page can read this attachment");
+  const { handle, stat } = await openAttachment(f);
+  try {
+    if (stat.size > MAX_TEXT_BYTES) throw new Error(`too big to read here (${Math.round(stat.size / 1024)} KB, limit ${MAX_TEXT_BYTES / 1024} KB)`);
+    const text = await handle.readFile('utf8');
+    return { name: path.basename(f.path), text, mtimeMs: stat.mtimeMs, size: stat.size };
+  } finally { await handle.close(); }
 }
 
 /** Save back to the file's own path. expectedMtimeMs: what the reader saw; a different file on disk is refused unless force. */
-/** @param {string} id @param {string} text @param {{ expectedMtimeMs?: number | null, force?: boolean }} [options] */
-export async function writeTextFile(id, text, { expectedMtimeMs = null, force = false } = {}) {
+/** @param {string} id @param {string} text @param {{ expectedMtimeMs?: number | null, force?: boolean, ownerPage?: boolean }} [options] */
+export async function writeTextFile(id, text, { expectedMtimeMs = null, force = false, ownerPage = false } = {}) {
   const f = textFileOf(id);
   if (typeof text !== 'string') throw new Error('nothing to save');
   if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) throw new Error(`too big to save here (limit ${MAX_TEXT_BYTES / 1024} KB)`);
-  const st = await fs.promises.stat(f.path).catch(() => null);
-  if (!st || !st.isFile()) throw new Error('file is gone');
-  if (!force && expectedMtimeMs !== null && Math.abs(st.mtimeMs - expectedMtimeMs) > 1) {
-    const e = new Error('the file changed on disk since you opened it (the agent may have rewritten it)');
-    e.code = 'changed';
-    throw e;
+  if (f.identity && !ownerPage) throw new Error("only the owner's Oasis page can edit this attachment");
+  const { handle, stat } = await openAttachment(f, 'r+');
+  try {
+    if (!force && expectedMtimeMs !== null && Math.abs(stat.mtimeMs - expectedMtimeMs) > 1) {
+      const e = new Error('the file changed on disk since you opened it (the agent may have rewritten it)');
+      e.code = 'changed';
+      throw e;
+    }
+    await handle.truncate();
+    await handle.writeFile(text, 'utf8');
+    const after = await handle.stat();
+    return { name: path.basename(f.path), mtimeMs: after.mtimeMs, size: after.size };
+  } finally { await handle.close(); }
+}
+
+/**
+ * A sent page opens in his own default browser, from where it already is (the owner, 6 Dec 13:46: "the HTML already
+ * exists, so instead of a download prompt, it should open the already existing HTML in my default browser"; Anorak).
+ * Only an .html/.htm an agent sent (a handed-out id), still there, at an absolute path: never served from this origin
+ * (it takes agent commands), so the browser reads it from the disk. The command that opens it, for this platform.
+ */
+export function sentPageOpener(id, platform = process.platform) {
+  const f = byId.get(id);
+  if (!f) throw new Error('unknown file');
+  const named = path.resolve(f.path);
+  if (!/^\.html?$/i.test(path.extname(named))) throw new Error(`${path.basename(named)} is not a web page`);
+  // The real file, links followed (Citizens): a page.html that is a link to something else opens nothing.
+  let p = null;
+  let st = null;
+  try { p = fs.realpathSync.native(named); st = fs.statSync(p); } catch { /* gone */ }
+  if (!p || !st || !st.isFile()) throw new Error(`${path.basename(named)} is gone`);
+  if (!/^\.html?$/i.test(path.extname(p))) throw new Error(`${path.basename(named)} leads to ${path.basename(p)}, not a web page`);
+  // explorer.exe opens a file with its default program and shows no console; a path starting with '/' would be a switch.
+  if (platform === 'win32') {
+    if (!path.win32.isAbsolute(p) || p.startsWith('/')) throw new Error('not a full path');
+    // explorer.exe splits its command line on commas (its /select,<path> form): such a page is not opened (Merge Goat).
+    if (p.includes(',')) throw new Error(`${path.basename(p)} has a comma in its path: it cannot be opened this way`);
+    return { command: 'explorer.exe', args: [p], path: p };
   }
-  await fs.promises.writeFile(f.path, text, 'utf8');
-  const after = await fs.promises.stat(f.path);
-  return { name: path.basename(f.path), mtimeMs: after.mtimeMs, size: after.size };
+  return { command: platform === 'darwin' ? 'open' : 'xdg-open', args: [p], path: p };
 }

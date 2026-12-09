@@ -13,6 +13,9 @@ import { SettingsContext } from '@/components/scene-lib/contexts'
 import { resolveFontFamily } from '@/lib/fonts'
 import { readProfile } from '@/lib/profile-client'
 import { manaDanceTakesM } from '@/lib/mana-dance-key'
+import { matchesControl } from '@/lib/controls/keybindings'
+
+const MAP_TAP_MS = 220
 
 type VitalsSource = {
   hp?: unknown
@@ -235,7 +238,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
     }
   }, [stopRecharge])
 
-  /** True when M is the mana dance's (a refill started or going: lib/mana-dance-key.ts); false leaves M to the menu. */
+  /** A refill can claim the held M when there is mana to restore. */
   const startRecharge = useCallback((): boolean => {
     if (typeof window === 'undefined') return false
     const current = vitalsRef.current
@@ -259,30 +262,43 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
   useEffect(() => {
     if (!visible || typeof window === 'undefined') return
 
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
-      if (event.code !== 'KeyM') return
-      if (isTypingTarget(event.target)) return
-      // Taken only when a refill starts: mana full or a panel open, M opens or closes the main menu as unarmed.
-      if (startRecharge()) event.preventDefault()
-    }
-    const onKeyUp = (event: KeyboardEvent) => {
-      if (event.code !== 'KeyM') return
+    let holdTimer: number | undefined
+    const onStop = () => {
+      window.clearTimeout(holdTimer)
+      holdTimer = undefined
       stopRecharge()
     }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.code !== 'KeyM' || isTypingTarget(event.target)) return
+      if (!event.shiftKey && matchesControl(event.code, 'map')) {
+        // Only a hold claims the map's key. The map opens on release if the refill never claimed the press.
+        window.clearTimeout(holdTimer)
+        holdTimer = window.setTimeout(() => {
+          holdTimer = undefined
+          if (!event.defaultPrevented && startRecharge()) event.preventDefault()
+        }, MAP_TAP_MS)
+      } else if (startRecharge()) {
+        event.preventDefault()
+      }
+    }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'KeyM') onStop()
+    }
     const onStart = () => { startRecharge() }
-    const onStop = () => stopRecharge()
 
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onStop)
     window.addEventListener('oasis:mana-recharge-start', onStart)
     window.addEventListener('oasis:mana-recharge-stop', onStop)
     return () => {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onStop)
       window.removeEventListener('oasis:mana-recharge-start', onStart)
       window.removeEventListener('oasis:mana-recharge-stop', onStop)
-      stopRecharge()
+      onStop()
     }
   }, [startRecharge, stopRecharge, visible])
 

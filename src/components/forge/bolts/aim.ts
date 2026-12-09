@@ -211,13 +211,28 @@ export function castOrigin(camera: THREE.Camera, aimDistance: number): { origin:
 /** How far off (seen from above) the crosshair may be and still send the bolt to the tutorial dummy. */
 const DUMMY_AIM_HELP_RAD = (18 * Math.PI) / 180
 
-export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, maxDistance = BOLT_MAX_RANGE_M, aimNdc: { x: number; y: number } | null = null): CombatAim {
+/** A ray a cast is aimed along instead of the camera's: a VR controller's (it leaves from the controller's tip). */
+export interface CastRay { origin: THREE.Vector3; direction: THREE.Vector3 }
+
+/** The ray in a cast event's detail ({ origin: [x,y,z], direction: [x,y,z] }, sent by the VR controllers), or null. */
+export function castRayFromDetail(detail: unknown): CastRay | null {
+  const d = detail as { origin?: unknown; direction?: unknown } | null | undefined
+  const ok = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n))
+  if (!d || !ok(d.origin) || !ok(d.direction)) return null
+  const direction = new THREE.Vector3(...d.direction)
+  if (direction.lengthSq() < 1e-8) return null
+  return { origin: new THREE.Vector3(...d.origin), direction: direction.normalize() }
+}
+
+export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, maxDistance = BOLT_MAX_RANGE_M, aimNdc: { x: number; y: number } | null = null, ray: CastRay | null = null): CombatAim {
   camera.updateMatrixWorld()
   const camPos = new THREE.Vector3()
   const camDir = new THREE.Vector3()
   camera.getWorldPosition(camPos)
   // Through the cursor in third person, free mouse (lib/cursor-aim.ts); else the camera's centre (the crosshair).
   aimDirection(camera, aimNdc, camDir)
+  // A VR controller: its own ray, from its tip.
+  if (ray) { camPos.copy(ray.origin); camDir.copy(ray.direction) }
 
   // 1. What the crosshair is on.
   const actors = collectActorTargets(true)
@@ -241,8 +256,8 @@ export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, ma
   const aimDistance = actorHit ? actorHit.distance : worldHit ? worldHit.distance : maxDistance
   const aimPoint = helpedPoint ?? camPos.clone().addScaledVector(camDir, aimDistance)
 
-  // 2. Where it leaves from.
-  const { origin, fromHand } = castOrigin(camera, aimDistance)
+  // 2. Where it leaves from (a controller: 15 cm ahead of its tip).
+  const { origin, fromHand } = ray ? { origin: ray.origin.clone().addScaledVector(ray.direction, 0.15), fromHand: true } : castOrigin(camera, aimDistance)
   const toAim = aimPoint.clone().sub(origin)
   const reach = toAim.length()
   const direction = reach > 1e-4 ? toAim.divideScalar(reach) : camDir.clone()

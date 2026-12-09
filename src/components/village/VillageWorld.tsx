@@ -8,6 +8,7 @@ import { Component, Suspense, useContext, useEffect, useLayoutEffect, useMemo, u
 import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import { Html } from '@react-three/drei'
+import { HtmlInScene } from '../forge/HtmlInScene'
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager } from '../../lib/input-manager'
@@ -36,7 +37,7 @@ import {
 import { getVillageMemory, getVillageMemoryVersion, saveVillageMemory, subscribeVillageMemory } from '../../lib/village/village-memory'
 import { VRMCatalogRenderer } from '../forge/WorldObjects'
 import { useIsMobileOasis } from '../forge/MobileOasisControls'
-import { attentionRank, effectiveStatus, finishedQuietly, hasOpenDecision } from '../../store/slices/agentEngineSlice'
+import { attentionRank, comesToOwner, effectiveStatus, finishedQuietly, hasOpenDecision } from '../../store/slices/agentEngineSlice'
 import { AgentSessionView, SessionWindowHeader } from './AgentSessionView'
 import { VillageComposer } from './VillageComposer'
 import { GAME_HUD_TEXT, GameKeycap } from '../forge/GameKeycap'
@@ -96,6 +97,7 @@ import { getAgentAccent, getPanelLookVersion, subscribePanelLook } from '../../l
 import { getVillageCombatVersion, getVillageVitals, subscribeVillageCombat } from '../../lib/village/village-combat'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { getTrackedOwnerStand, ownerStand } from '../../lib/village/owner-stand'
 import { SPACE, createFollowState, pickVisitSpot, stepApart, stepFollow, stepStage, stepVisit, type FollowState, type FollowTarget, type VisitSpot } from '../../lib/village/village-follow'
 import { COUNCIL } from '../../lib/village/village-council'
 import { getCouncilGoal, getCouncilVersion, getStageCast, isCouncilMember, isCouncilOn, reportCouncilSettled, subscribeCouncil } from './village-council'
@@ -133,6 +135,9 @@ import { useKitStyle } from '@/components/ui-kit'
 import { WORLD_Z_RANGE, layerZ, useLayer } from '@/lib/ui-kit/layers'
 import { isAcpRuntime, RUNTIME_LABEL } from '../../lib/agent-engine-types'
 import { useOasisVR } from '../../lib/vr-state'
+
+/** An agent's desk window and its F-view screen drawn in the scene (HtmlInScene) where the browser can; false keeps drei's overlay. */
+export const DESK_WINDOW_IN_SCENE = true
 
 /** Helper labels show for the agents near the camera (the rule desk screens had before the setting). */
 const NEAR_AGENTS_MAX = 6
@@ -686,12 +691,14 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       }
     }
     const pose = getPlayerAvatarPose()
+    // Headset: his feet and the rig's facing. Desktop: the avatar. A camera behind him is not a place to arrive.
+    const stand = ownerStand(getTrackedOwnerStand(), pose ? { x: pose.position[0], z: pose.position[2], forwardX: pose.forward[0], forwardZ: pose.forward[2] } : null)
     const to = target.current
-    if (pose) {
-      to.x = pose.position[0]
-      to.z = pose.position[2]
-      to.forwardX = pose.forward[0]
-      to.forwardZ = pose.forward[2]
+    if (stand) {
+      to.x = stand.x
+      to.z = stand.z
+      to.forwardX = stand.forwardX
+      to.forwardZ = stand.forwardZ
     }
     let result
     if (follow.mode === 'stage') {
@@ -711,7 +718,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       }
       result = stage
     } else if (follow.mode === 'visit') {
-      const visit = stepVisit(follow, pose ? to : null, delta, frozenRef.current, holdRef.current, pick.current)
+      const visit = stepVisit(follow, stand ? to : null, delta, frozenRef.current, holdRef.current, pick.current)
       if (visit.picked) {
         spot.current.x = follow.goalX
         spot.current.z = follow.goalZ
@@ -722,7 +729,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       if (visit.arrived) setVillageArrived(agentId, true)
       result = visit
     } else {
-      result = stepFollow(follow, pose ? to : null, home, delta, frozenRef.current, behindRef.current)
+      result = stepFollow(follow, stand ? to : null, home, delta, frozenRef.current, behindRef.current)
       if (result.moved && follow.mode === 'follow') {
         spot.current.x = follow.x
         spot.current.z = follow.z
@@ -735,7 +742,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       spaceTick.current += delta
       if (apart.current || spaceTick.current >= 0.25) {
         spaceTick.current = 0
-        const away = stepApart(follow, standingAvatars(agentId, pose ? to : null), apart.current, agentSeed(agentId))
+        const away = stepApart(follow, standingAvatars(agentId, stand ? to : null), apart.current, agentSeed(agentId))
         apart.current = away !== null
         if (away) {
           const reach = SPACE.speed * Math.min(delta, 0.1)
@@ -831,11 +838,12 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   // It stays put while you talk to it (the camera frames it) and while it is hit or knocked out.
   // A trainee that is still stone (the Academy) stands at its desk whatever the switch says.
   const stone = useAcademyStone(agentId)
-  // "Come to me when you need me" (its settings menu, on for every agent): it walks up when it needs the owner
-  // (a decision, finished work, stuck) and goes home once they answered, or opened its panel and closed it again.
+  // "Come to me when you need me" (its settings menu, on for every agent): it walks up when the owner must do something
+  // (an open card) and goes home once they answered, or opened its panel and closed it again. A stopped agent stays at
+  // its place with its error (comesToOwner).
   const needsSince = useOasisStore(s => {
     const agent = s.agentEngine.agents[agentId]
-    return agent && attentionRank(agent) !== null ? agent.attentionSince ?? 0 : null
+    return agent && comesToOwner(agent) ? agent.attentionSince ?? 0 : null
   })
   // Its body waits only for a real question to him (an open card: permission, plan, question); an error is a dead
   // process, not a question (the owner, 27 Nov: "everybody is in zombie mode" after the night's stop turned every
@@ -961,17 +969,19 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
           <meshBasicMaterial transparent opacity={0} depthWrite={false} visible={false} />
         </mesh>
         {/* Not in VR (Perf, 5 Dec): a page element placed over the canvas every frame, and the headset never shows it. */}
+        {/* Drawn in the scene where the browser can (HtmlInScene, Chrome/Brave 157+: hidden by what stands in front,
+            clicks only where it is seen; Anorak 6 Dec); drei's overlay elsewhere. */}
         {!focused && windowVisible && !vrActive && (
-          <Html
-            transform
-            position={homed ? homeWindowAt(getTagSettings().size) : deskWindowAt}
-            rotation-x={DESK_WINDOW_TILT}
-            distanceFactor={deskWindowDistanceFactor('desk')}
-            zIndexRange={overlayZ}
-            style={{ pointerEvents: 'auto' }}
-          >
-            <DeskWindow agentId={agentId} nearby={nearby && !focused} mode="desk" />
-          </Html>
+          <group position={homed ? homeWindowAt(getTagSettings().size) : deskWindowAt} rotation-x={DESK_WINDOW_TILT}>
+            <HtmlInScene
+              inScene={DESK_WINDOW_IN_SCENE}
+              distanceFactor={deskWindowDistanceFactor('desk')}
+              zIndexRange={overlayZ}
+              style={{ pointerEvents: 'auto' }}
+            >
+              <DeskWindow agentId={agentId} nearby={nearby && !focused} mode="desk" />
+            </HtmlInScene>
+          </group>
         )}
       </group>}
       {/* The agent: on its station at home, beside you when it follows (useVillageFollower moves this group). */}
@@ -1022,15 +1032,16 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
         )}
         {/* F: its face on the left, its screen with the thread in the rest, where the agent is. (E: the side panel.) */}
         {focused && onScreen && (
-          <Html
-            transform
-            position={screenLayout ? screenLayout.window : STATION.window}
-            distanceFactor={deskWindowDistanceFactor('screen')}
-            zIndexRange={overlayZ}
-            style={{ pointerEvents: 'auto' }}
-          >
-            <DeskWindow agentId={agentId} nearby={false} mode="screen" size={screenLayout?.windowPx} />
-          </Html>
+          <group position={screenLayout ? screenLayout.window : STATION.window}>
+            <HtmlInScene
+              inScene={DESK_WINDOW_IN_SCENE}
+              distanceFactor={deskWindowDistanceFactor('screen')}
+              zIndexRange={overlayZ}
+              style={{ pointerEvents: 'auto' }}
+            >
+              <DeskWindow agentId={agentId} nearby={false} mode="screen" size={screenLayout?.windowPx} />
+            </HtmlInScene>
+          </group>
         )}
       </group>
     </>

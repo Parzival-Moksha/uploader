@@ -6,17 +6,53 @@
 //   runtimesView({ fresh })  the answer (cached 30 s; /health shows the last one without waiting)
 //   setupRuntime('codex')    the Oasis's Codex adapter (@agentclientprotocol/codex-acp, Apache-2.0, bringing its own
 //                            Codex), installed once into ~/.oasis/runtimes/codex-acp with npm. hermes.js runs it.
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { claudeInstallLine, claudeKnownDirs, claudeLoggedInNow, claudeNotInstalledSentence, isDesktopAppClaude, SIGN_IN_SENTENCE } from './signin.js';
+import { hasApiKey, PAYER_LINE, paysState } from './api-key.js';
+import { payerFor } from './claude.js';
 
 const WIN = process.platform === 'win32';
 const HOME = os.homedir();
 export const CODEX_ACP_VERSION = '2.12.1'; // the adapter tested with the Oasis (26-28 Nov); its Codex is ^0.172.0
 export const CODEX_ACP_DIR = path.join(HOME, '.oasis', 'runtimes', 'codex-acp');
 export const CODEX_ACP_MAIN = path.join(CODEX_ACP_DIR, 'node_modules', '@agentclientprotocol', 'codex-acp', 'dist', 'index.js');
+// Pi, the harness of the any-model runtime (Anorak, 6 Dec): installed once into ~/.oasis/runtimes/pi at the first
+// summon, pinned by version and by integrity (checked in npm's package-lock after the install; a mismatch is removed).
+// @earendil-works is the author's own successor of @mariozechner/pi-coding-agent (the old package's deprecation
+// notice names it, github.com/badlogic/pi-mono redirects to github.com/earendil-works/pi, same maintainers).
+export const PI_VERSION = '1.8.0';
+export const PI_INTEGRITY = 'sha512-0ZsEDc+/Gl/ag6TNpPGecIWfC0DGsaVJonAT/8erGfBbSBwd8y/MQHZ+27uKT6SdWRsNjORQgcOz+dBILLep5g==';
+export const PI_DIR = path.join(HOME, '.oasis', 'runtimes', 'pi');
+export const PI_CLI = path.join(PI_DIR, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
+export const PI_NODE_NEEDS = '22.19.0'; // every Pi with MCP (0.99+) says engines.node >=22.19.0
+// Pi brings its own Node when this machine's is older (Anorak, 7 Dec: Any model is the lowest door; nobody is told to
+// update Node). The official build from nodejs.org, pinned, its SHA-256 checked against these (nodejs.org's own
+// SHASUMS256.txt for v24.23.0); only the node program is unpacked, into ~/.oasis/runtimes/pi/node. The machine's own
+// Node is never touched and nothing goes on the PATH: only Pi's process runs on it.
+export const PI_NODE_VERSION = '24.23.0';
+const PI_NODE_BUILDS = {
+  'win32-x64': ['node-v24.23.0-win-x64.zip', '7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772', 37e6],
+  'win32-arm64': ['node-v24.23.0-win-arm64.zip', 'aae1d7736df4a9ba8d29aa4e15690b067f3444d19c1988ffddc9edfa7e9fc348', 33e6],
+  'darwin-x64': ['node-v24.23.0-darwin-x64.tar.gz', 'fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666', 54e6],
+  'darwin-arm64': ['node-v24.23.0-darwin-arm64.tar.gz', 'fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6', 53e6],
+  'linux-x64': ['node-v24.23.0-linux-x64.tar.gz', '87245483164e626bcc267117435d5642609c53df37a26cc51d9545cc9956b49a', 58e6],
+  'linux-arm64': ['node-v24.23.0-linux-arm64.tar.gz', 'bf65da170e4379961830989f2ae8e56cc537797ff836568da955ea66a267a7fd', 58e6],
+};
+export const PI_NODE_BIN = path.join(PI_DIR, 'node', WIN ? 'node.exe' : 'node');
+/** Whether Pi needs a Node of its own here: this engine's Node is older than Pi's floor and none was named. */
+export function piNeedsOwnNode() { return !process.env.OASIS_PI_NODE && compareVersions(process.versions.node, PI_NODE_NEEDS) < 0; }
+/** The official build for this platform: { file, sha256, size, member } (member: the node program inside), or null. */
+export function piNodeBuild(platform = process.platform, arch = process.arch) {
+  const b = PI_NODE_BUILDS[`${platform}-${arch}`];
+  if (!b) return null;
+  const top = b[0].replace(/\.(zip|tar\.gz)$/, '');
+  return { file: b[0], sha256: b[1], size: b[2], member: platform === 'win32' ? `${top}/node.exe` : `${top}/bin/node` };
+}
 
 /** The models an ACP agent offered at its last start, by runtime (hermes.js fills it): the circle's model list. */
 export const seenModels = new Map();
@@ -56,6 +92,13 @@ const guard = (p, fallback) => Promise.resolve().then(() => p).catch(() => fallb
 const firstVersion = (s) => (s && /(\d+\.\d+\.\d+)/.exec(s)?.[1]) || null;
 const exists = (p) => { try { return fs.existsSync(p); } catch { return false; } };
 
+/** What pays for a Claude agent started now (api-key.js): the summon circle and Settings say it in one line. */
+export function claudePaysView() {
+  const payer = payerFor(process.env);
+  const { choice, forged } = paysState();
+  return { choice, key: hasApiKey(process.env), payer, line: PAYER_LINE[payer], ...(forged ? { forged: true } : {}) };
+}
+
 async function claude() {
   // The Claude desktop app's own claude.exe is not Claude Code (signin.js isDesktopAppClaude; the owner's install, 4 Dec).
   const bin = process.env.OASIS_CLAUDE_BIN || onPath('claude', isDesktopAppClaude, process.env, claudeKnownDirs());
@@ -67,6 +110,7 @@ async function claude() {
     found, version: firstVersion(out), loggedIn: found ? loggedIn : false,
     // The one line to paste (the page shows it with a Copy button) and the sentence around it (signin.js).
     install: claudeInstallLine(), installText: claudeNotInstalledSentence(), login: 'claude', signInText: SIGN_IN_SENTENCE,
+    pays: claudePaysView(),
     ...(!bin && onPath('claude') ? { desktopAppOnly: true } : {}),
   };
 }
@@ -193,6 +237,19 @@ export function compareVersions(a, b) {
   for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d < 0 ? -1 : 1; }
   return 0;
 }
+/**
+ * Gemini = Google's Antigravity CLI, agy (hermes.js ACP_RUNTIMES.gemini). Its own installer line (antigravity.google/cli).
+ * Sign-in is the person's own, in agy itself: run agy once, choose 'Google OAuth', finish in the browser page it opens
+ * (its keyring keeps it). The Oasis never reads that: loggedIn stays unknown until a session answers (ACP
+ * 'Authentication required', -32000, when nobody is signed in).
+ */
+const AGY_INSTALL = WIN ? 'irm https://antigravity.google/cli/install.ps1 | iex' : 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+async function gemini() {
+  const LOCAL = process.env.LOCALAPPDATA || path.join(HOME, 'AppData', 'Local');
+  const { bin, ...r } = await preset('agy', [path.join(LOCAL, 'agy', 'bin', WIN ? 'agy.exe' : 'agy'), path.join(HOME, '.local', 'bin', 'agy')], AGY_INSTALL);
+  return { ...r, loggedIn: null, login: "run agy once in a terminal, choose 'Google OAuth' and sign in on the page it opens" };
+}
+
 async function grok() {
   const base = await preset('grok', [path.join(HOME, '.grok', 'bin', WIN ? 'grok.exe' : 'grok')], GROK_INSTALL);
   const { bin, ...rest } = base;
@@ -260,10 +317,10 @@ function read() {
   const unknown = { found: false, version: null, error: 'could not be checked' };
   pending = Promise.all([
     guard(claude(), unknown), guard(codex(), unknown), guard(hermes(), unknown),
-    guard(grok(), unknown),
-    guard(preset('gemini', [path.join(APPDATA, 'npm', 'node_modules', '@google', 'gemini-cli', 'dist', 'index.js')], 'npm install -g @google/gemini-cli').then(({ bin, ...r }) => r), unknown),
-  ]).then(([c, x, h, g, gm]) => {
-    cache = { claude: c, codex: x, hermes: h, grok: g, gemini: gm, at: new Date().toISOString() };
+    guard(grok(), unknown), guard(Promise.resolve().then(pi), unknown),
+    guard(gemini(), unknown),
+  ]).then(([c, x, h, g, p, gm]) => {
+    cache = { claude: c, codex: x, hermes: h, grok: g, pi: p, gemini: gm, at: new Date().toISOString() };
     cachedAt = Date.now();
     return cache;
   }).finally(() => { pending = null; });
@@ -275,42 +332,156 @@ export function runtimesCached() {
   return cache ? withLiveAdapter(cache) : cache;
 }
 
+/**
+ * Pi for the 'Any model' tile: installed or not, and whether this Node can run it. Pi runs on the engine's Node
+ * (or OASIS_PI_NODE, a newer one, when set).
+ */
+let piSetupError = null;
+// How far Pi's one-time download is: the folder's size while npm installs (npm streams each package in), at most every 2 s.
+export const PI_EXPECTED = 153e6;
+let piSizeMemo = { at: 0, bytes: 0 };
+export function piProgress() {
+  const installing = setups.has('pi');
+  if (installing && Date.now() - piSizeMemo.at > 2000) piSizeMemo = { at: Date.now(), bytes: dirBytes(PI_DIR) };
+  // With its own Node: the archive, then the unpacked node program, land in the same folder (about 2.6x the download).
+  const expected = PI_EXPECTED + (piNeedsOwnNode() && piNodeBuild() ? Math.round(piNodeBuild().size * 2.6) : 0);
+  return { installing, bytes: installing ? Math.min(piSizeMemo.bytes, expected * 1.2) : null, expected };
+}
+// What the first summon downloads (not what it takes on disk): Pi's packages, 27 MB (measured 7 Dec, all 121 tarballs).
+export const PI_DOWNLOAD = 27e6;
+function pi() {
+  const found = exists(PI_CLI);
+  let version = null;
+  if (found) { try { version = JSON.parse(fs.readFileSync(path.join(PI_DIR, 'node_modules', '@earendil-works', 'pi-coding-agent', 'package.json'), 'utf8')).version; } catch { /* unknown */ } }
+  const nodeVersion = process.versions.node;
+  // Pi runs on this machine's Node when it is new enough, else on its own (fetched with Pi at the first summon).
+  const needsOwn = piNeedsOwnNode();
+  const build = needsOwn ? piNodeBuild() : null;
+  const ownFound = exists(PI_NODE_BIN);
+  const nodeOk = !needsOwn || ownFound || Boolean(build);
+  const ready = found && (!needsOwn || ownFound);
+  const mb = (n) => Math.round(n / 1e6);
+  const download = PI_DOWNLOAD + (needsOwn && !ownFound && build ? build.size : 0);
+  return {
+    found, version, pinned: PI_VERSION, nodeOk, nodeVersion, nodeNeeds: PI_NODE_NEEDS,
+    ownNode: { needed: needsOwn, found: ownFound, version: PI_NODE_VERSION },
+    ...piProgress(), error: setups.has('pi') ? null : piSetupError,
+    ...(nodeOk ? {} : { nodeLine: `Any model needs Node.js ${PI_NODE_NEEDS} or newer (this computer has ${nodeVersion}, and the Oasis has no Node of its own for ${process.platform} ${process.arch}): install it from nodejs.org, then restart the Oasis.` }),
+    ...(ready ? {} : { download, setup: `The first Any model summon downloads ${found ? '' : 'Pi'}${!found && download > PI_DOWNLOAD ? ' and ' : ''}${download > PI_DOWNLOAD || found ? `its own Node.js ${PI_NODE_VERSION}` : ''} once (about ${mb(download)} MB): it needs the internet for that, even with a model on this computer.` }),
+  };
+}
+
+/**
+ * Pi's own Node, when this machine's is too old: the pinned official build from nodejs.org, checked against the SHA-256
+ * we commit, only the node program unpacked into ~/.oasis/runtimes/pi/node, then asked its version. { ok } or { ok:false, error }.
+ */
+async function ensurePiNode(log = () => {}) {
+  if (!piNeedsOwnNode() || exists(PI_NODE_BIN)) return { ok: true };
+  const b = piNodeBuild();
+  if (!b) return { ok: false, error: `Pi needs Node.js ${PI_NODE_NEEDS} or newer, and the Oasis has no Node of its own for ${process.platform} ${process.arch}: install Node.js ${PI_NODE_NEEDS} or newer from nodejs.org, then restart the Oasis.` };
+  const dir = path.dirname(PI_NODE_BIN);
+  fs.mkdirSync(dir, { recursive: true });
+  const archive = path.join(dir, b.file);
+  const url = `https://nodejs.org/dist/v${PI_NODE_VERSION}/${b.file}`;
+  log(`getting Node.js ${PI_NODE_VERSION} for Pi (this computer has ${process.versions.node}): ${url}`);
+  try {
+    const r = await fetch(url, { signal: AbortSignal.timeout(15 * 60 * 1000) });
+    if (!r.ok || !r.body) throw new Error(`nodejs.org answered ${r.status}`);
+    const hash = crypto.createHash('sha256');
+    const out = fs.createWriteStream(archive);
+    for await (const chunk of r.body) {
+      hash.update(chunk);
+      if (!out.write(chunk)) await new Promise((res) => out.once('drain', res));
+    }
+    await new Promise((res, rej) => out.end((e) => (e ? rej(e) : res())));
+    const got = hash.digest('hex');
+    if (got !== b.sha256) throw new Error(`the download did not match the checksum the Oasis pins (${got.slice(0, 12)}... instead of ${b.sha256.slice(0, 12)}...)`);
+    // Only the node program. Windows' own tar (bsdtar, since Windows 10 1803) reads zip; a Git tar on the PATH would not.
+    const tar = WIN ? path.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+    const x = spawnSync(tar, [b.file.endsWith('.zip') ? '-xf' : '-xzf', archive, '-C', dir, b.member], { windowsHide: true, encoding: 'utf8', timeout: 5 * 60 * 1000 });
+    if (x.status !== 0) throw new Error(`could not unpack it (${String(x.stderr || x.error?.message || 'tar failed').trim().slice(0, 200)})`);
+    fs.renameSync(path.join(dir, b.member), PI_NODE_BIN);
+    fs.rmSync(path.join(dir, b.member.split('/')[0]), { recursive: true, force: true });
+    if (!WIN) fs.chmodSync(PI_NODE_BIN, 0o755);
+    const v = spawnSync(PI_NODE_BIN, ['--version'], { windowsHide: true, encoding: 'utf8', timeout: 30000 });
+    if (String(v.stdout || '').trim() !== `v${PI_NODE_VERSION}`) throw new Error(`it does not run here (${String(v.stderr || v.error?.message || v.stdout || '').trim().slice(0, 160)})`);
+    log(`Node.js ${PI_NODE_VERSION} for Pi is ready`);
+    return { ok: true };
+  } catch (e) {
+    try { fs.rmSync(PI_NODE_BIN, { force: true }); } catch { /* none */ }
+    // and the unpacked folder, if the rename or the version check failed (Merge Goat's NIT on 9ede3a02)
+    try { fs.rmSync(path.join(dir, b.member.split('/')[0]), { recursive: true, force: true }); } catch { /* none */ }
+    return { ok: false, error: `could not get Node.js ${PI_NODE_VERSION} for Pi: ${e.message}` };
+  } finally {
+    try { fs.rmSync(archive, { force: true }); } catch { /* none */ }
+  }
+}
+
 const setups = new Map();
+// What each runtime's one-time setup installs.
+const SETUPS = {
+  codex: () => ({ label: 'Codex', dir: CODEX_ACP_DIR, main: CODEX_ACP_MAIN, spec: `@agentclientprotocol/codex-acp@${CODEX_ACP_VERSION}` }),
+  // Pi from the lockfile the engine ships (runtimes/pi): every package pinned with its integrity, no install scripts
+  // (Merge Goat's LOW on 14fa0e1a: a plain install floated Pi's own dependencies and ran their scripts before any check).
+  pi: () => ({ label: 'Pi', dir: PI_DIR, main: PI_CLI, spec: `@earendil-works/pi-coding-agent@${PI_VERSION}`, lockfrom: fileURLToPath(new URL('../runtimes/pi/', import.meta.url)), integrity: { 'node_modules/@earendil-works/pi-coding-agent': PI_INTEGRITY } }),
+};
 /**
  * Install a runtime's adapter once. Only Codex has one: npm, into ~/.oasis/runtimes/codex-acp, the version pinned.
  * Calls while it runs share it. Resolves {ok, data:{path}} or {ok:false, error}.
  */
 export function setupRuntime(runtime, log = () => {}) {
-  if (runtime !== 'codex') return Promise.resolve({ ok: false, error: `${runtime} has nothing to set up here: install it with its own installer` });
-  if (exists(CODEX_ACP_MAIN)) return Promise.resolve({ ok: true, data: { path: CODEX_ACP_MAIN, already: true } });
+  const spec = SETUPS[runtime]?.();
+  if (!spec) return Promise.resolve({ ok: false, error: `${runtime} has nothing to set up here: install it with its own installer` });
+  const nodeToo = runtime === 'pi' && piNeedsOwnNode() && !exists(PI_NODE_BIN);
+  if (exists(spec.main) && !nodeToo) return Promise.resolve({ ok: true, data: { path: spec.main, already: true } });
   if (setups.has(runtime)) return setups.get(runtime);
-  setupError = null;
-  sizeMemo = { at: 0, bytes: 0 };
-  const p = new Promise((resolve) => {
-    fs.mkdirSync(CODEX_ACP_DIR, { recursive: true });
+  if (runtime === 'codex') { setupError = null; sizeMemo = { at: 0, bytes: 0 }; } else { piSetupError = null; piSizeMemo = { at: 0, bytes: 0 }; }
+  // Pi: its packages (when missing), then its own Node (when this machine's is too old).
+  const packages = exists(spec.main) ? Promise.resolve({ ok: true, data: { path: spec.main } }) : installPackages(runtime, spec, log);
+  const p = packages
+    .then((r) => (r.ok && runtime === 'pi' ? ensurePiNode(log).then((n) => (n.ok ? r : n)) : r))
+    .then((r) => { if (!r.ok && runtime === 'pi') piSetupError = r.error; cachedAt = 0; return r; })
+    .finally(() => setups.delete(runtime));
+  setups.set(runtime, p);
+  return p;
+}
+
+/** npm into the runtime's folder (from our lockfile for Pi). */
+function installPackages(runtime, spec, log) {
+  return new Promise((resolve) => {
+    fs.mkdirSync(spec.dir, { recursive: true });
     const npm = WIN ? 'npm.cmd' : 'npm';
-    const args = ['install', '--prefix', CODEX_ACP_DIR, `@agentclientprotocol/codex-acp@${CODEX_ACP_VERSION}`, '--no-audit', '--no-fund', '--loglevel=error'];
-    log(`setting up Codex for the Oasis: npm ${args.join(' ')}`);
+    if (spec.lockfrom) for (const f of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(spec.lockfrom, f), path.join(spec.dir, f));
+    const args = spec.lockfrom
+      ? ['ci', '--prefix', spec.dir, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error']
+      : ['install', '--prefix', spec.dir, spec.spec, '--no-audit', '--no-fund', '--loglevel=error'];
+    log(`setting up ${spec.label} for the Oasis: npm ${args.join(' ')}`);
     const t0 = Date.now();
+    // The engine may run under pnpm: its npm_config_* / INIT_CWD would steer this npm (6 Dec); this install gets none.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(npm_|pnpm_|INIT_CWD$|PNPM_SCRIPT)/i.test(k)));
     // npm is a .cmd on Windows: it needs the shell; every argument here is fixed (the folder is the user's own home).
-    const child = spawn(npm, WIN ? args.map((a) => (/\s/.test(a) ? `"${a}"` : a)) : args, { shell: WIN, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(npm, WIN ? args.map((a) => (/\s/.test(a) ? `"${a}"` : a)) : args, { shell: WIN, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env });
     let err = '';
     child.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
     const timer = setTimeout(() => child.kill(), 15 * 60 * 1000);
     child.on('error', (e) => { err += e.message; });
     child.on('close', (code) => {
       clearTimeout(timer);
-      setups.delete(runtime);
       cachedAt = 0;
-      if (code === 0 && exists(CODEX_ACP_MAIN)) { log(`Codex for the Oasis is set up (${Math.round((Date.now() - t0) / 1000)} s)`); resolve({ ok: true, data: { path: CODEX_ACP_MAIN } }); }
+      // Pinned by integrity: npm's lock in that folder must name exactly the hash we checked; else it is removed.
+      const wrong = code === 0 && spec.integrity ? Object.entries(spec.integrity).find(([k, want]) => { try { return JSON.parse(fs.readFileSync(path.join(spec.dir, 'package-lock.json'), 'utf8')).packages?.[k]?.integrity !== want; } catch { return true; } }) : null;
+      if (wrong) {
+        try { fs.rmSync(path.join(spec.dir, 'node_modules'), { recursive: true, force: true }); } catch { /* best effort */ }
+        piSetupError = `${spec.label} was not set up: ${wrong[0].replace('node_modules/', '')} did not match the integrity the Oasis pins (removed again)`;
+        resolve({ ok: false, error: piSetupError });
+      } else if (code === 0 && exists(spec.main)) { log(`${spec.label} for the Oasis is set up (${Math.round((Date.now() - t0) / 1000)} s)`); resolve({ ok: true, data: { path: spec.main } }); }
       else {
         // npm's first error lines say what went wrong (code, network); its last ones are boilerplate (proxy, log file).
         const why = err.split('\n').map((l) => l.replace(/^npm (error|ERR!)\s*/i, '').trim()).filter((l) => l && !/complete log|behind a proxy|npm help config|^see:/i.test(l)).slice(0, 2).join(' ');
-        setupError = `could not set up Codex for the Oasis (npm exit ${code}): ${why || 'no message'}. By hand: npm install --prefix "${CODEX_ACP_DIR}" @agentclientprotocol/codex-acp@${CODEX_ACP_VERSION}`;
-        resolve({ ok: false, error: setupError });
+        const e = `could not set up ${spec.label} for the Oasis (npm exit ${code}): ${why || 'no message'}. By hand: npm install --prefix "${spec.dir}" ${spec.spec}`;
+        if (runtime === 'codex') setupError = e; else piSetupError = e;
+        resolve({ ok: false, error: e });
       }
     });
   });
-  setups.set(runtime, p);
-  return p;
 }

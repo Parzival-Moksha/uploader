@@ -6,6 +6,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useMindcraftLook } from './mindcraft-look'
+import { MindcraftCounter } from './MindcraftCounter'
 import { layerZ } from '../../lib/ui-kit/layers'
 import { formatClock, WORK_VALOR, type WorkDayView, type WorkSnapshot, timeToGo } from '../../lib/village/work-vow'
 import { GAME_HUD_TEXT } from '../forge/GameKeycap'
@@ -14,7 +15,8 @@ import { getMissionState, subscribeMissions } from './village-mission-store'
 import { MindcraftWindow, clearBand, openMindcraft, overlayObstacles } from './MindcraftView'
 import { CommitDueBar, NewMission, RunningMission, runningClock, TimeUpBar } from './OwnMissionPanel'
 import { useLiveWork } from './useLiveWork'
-import { nowChanged, startNowMission, useNowMissions } from './NowMissions'
+import { MindcraftStatsPanel } from './MindcraftStatsPanel'
+import { nowChanged } from './NowMissions'
 import { carbonRows, HowItCounts, siliconRows, useSecond, WorkRowList } from './WorkRows'
 import { getWorkVowState, setWorkFocus, setWorkMission, startWorkVow, subscribeWorkVow } from './work-vow-client'
 
@@ -88,13 +90,15 @@ function WhereTimeWent({ snapshot }: { snapshot: WorkSnapshot }) {
       <div className="mc-label mb-0.5">Your time today</div>
       <WorkRowList rows={carbonRows(day)} tone="carbon" empty="Nothing counted yet today." />
       <div className="my-2 border-t border-white/10" />
-      <div className="mc-label mb-0.5">Your agents' time today</div>
+      <div className="mc-label mb-0.5">Your agents&apos; time today</div>
       <WorkRowList rows={siliconRows(agents, live.working, now)} tone="silicon" empty="No agent has worked yet today." />
     </div>
   )
 }
 
 function Detail({ snapshot, liveSeconds, liveAgents, onClose }: { snapshot: WorkSnapshot; liveSeconds: number; liveAgents: number; onClose: () => void }) {
+  // Clicking the bottom-left timer opens Stats on Today with the chart immediately visible.
+  const [panelTab, setPanelTab] = useState<'stats' | 'today'>('stats')
   const row = 'flex items-baseline justify-between gap-3'
   // What the commitment did to a day: the bonus of a hit, the cost of a miss.
   const stake = (date: string, status: string) => {
@@ -105,10 +109,12 @@ function Detail({ snapshot, liveSeconds, liveAgents, onClose }: { snapshot: Work
   }
   // Beside the game rail, never under it (the owner, 2026-11-19 and 20): measured from the page.
   const [left, setLeft] = useState(12)
+  const [viewportWidth, setViewportWidth] = useState(1280)
   useLayoutEffect(() => {
     const measure = () => {
       const band = clearBand(window.innerWidth, overlayObstacles(layerZ('hud', 49), '[data-ui-panel="village-work-vow"]'))
       setLeft(band.left > 0 ? Math.round(band.left + 12) : 12)
+      setViewportWidth(window.innerWidth)
     }
     measure()
     const late = window.setTimeout(measure, 300)
@@ -118,11 +124,14 @@ function Detail({ snapshot, liveSeconds, liveAgents, onClose }: { snapshot: Work
       window.removeEventListener('resize', measure)
     }
   }, [])
+  const statsWide = panelTab === 'stats'
+  const statsWidth = Math.min(920, Math.max(320, viewportWidth - left - 12))
   return (
     <div
       data-ui-panel="village-work-vow"
-      style={{ left }}
-      className="mc-scope mc-popup oasis-frame fixed bottom-[92px] z-[var(--z-place)] max-h-[calc(100vh-110px)] w-[350px] overflow-y-auto overflow-x-hidden p-3 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl max-[700px]:bottom-auto max-[700px]:top-[120px]"
+      data-work-detail={panelTab}
+      style={statsWide ? { left, width: statsWidth, ['--frame-k' as string]: 0.27 } : { left }}
+      className={`mc-scope ${statsWide ? '' : 'mc-popup'} oasis-frame fixed bottom-[92px] z-[var(--z-place)] max-h-[calc(100vh-110px)] overflow-y-auto overflow-x-hidden rounded-[8px] p-3 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)] max-[700px]:bottom-auto max-[700px]:top-[120px]`}
     >
       <div className="sticky -top-3 z-10 -mx-3 -mt-3 mb-2 flex items-start justify-between bg-[#0b0c12]/95 px-3 pb-1.5 pt-3 backdrop-blur">
         <div>
@@ -134,51 +143,81 @@ function Detail({ snapshot, liveSeconds, liveAgents, onClose }: { snapshot: Work
       <button type="button" data-work-open="full" onClick={() => { onClose(); openMindcraft() }} className="mc-btn" data-tone="go" style={{ padding: '22px 22px 20px', fontSize: 15 }}>
         Open the full view
       </button>
-      {/* His own mission in hand (clock, notes, end), or a new one. */}
-      {snapshot.active?.run ? <RunningMission snapshot={snapshot} /> : <NewMission />}
-      <WhereTimeWent snapshot={snapshot} />
-      {snapshot.active && !snapshot.active.run && (
-        <button type="button" onClick={() => { void setWorkMission(null) }} className="mc-btn mt-2" data-tone="stop">
-          ■ stop working on “{snapshot.active.title}”
+      {/* Running own mission stays visible on top regardless of tab so he never loses its controls. */}
+      {snapshot.active?.run && <RunningMission snapshot={snapshot} />}
+      <div className="mt-2 grid grid-cols-2 gap-1.5" role="tablist" aria-label="Timer panel sections">
+        <button
+          type="button"
+          role="tab"
+          data-work-tab="stats"
+          aria-selected={panelTab === 'stats'}
+          onClick={() => setPanelTab('stats')}
+          className={`rounded border px-2 py-1 text-[12.5px] font-bold ${panelTab === 'stats' ? 'border-amber-300/65 bg-amber-400/20 text-amber-100' : 'border-white/15 text-white/60 hover:text-white/90'}`}
+        >
+          Stats
         </button>
-      )}
-      {snapshot.commitments?.map((c, index) => (
-        <div key={index} className="mc-card mt-3 p-2">
-          <div className="mc-label">Committed</div>
-          <div className="mc-strong text-[13px]">{c.label}</div>
-          <div className="text-white/70">A day you hit: its XP <span style={{ color: GREEN }}>×{c.multiplier}</span>. A day you miss: <span style={{ color: RED }}>−{c.penaltyPerMinute} XP</span> for every missing minute.</div>
-          {c.today && (
-            <div className="mt-1">Today: finish the last {formatClock(c.today.remainingSeconds)} for <span className="font-bold" style={{ color: GREEN }}>+{c.today.bonusIfHit} XP</span>; stop now and it costs <span className="font-bold" style={{ color: RED }}>−{c.today.penaltyIfStopped} XP</span>.</div>
-          )}
-          <div className="mt-1 text-white/70">So far: <span style={{ color: GREEN }}>+{c.bonusXp}</span> earned, <span style={{ color: RED }}>−{c.penaltyXp}</span> lost.</div>
-        </div>
-      ))}
-      {snapshot.vow && snapshot.totals && (
-        <div className={`${row} mt-2`}><span className="text-white/60">The vow so far</span><span className="font-bold">{snapshot.totals.xp} + {snapshot.totals.bonusXp} − {snapshot.totals.penaltyXp} = {snapshot.totals.netXp} XP</span></div>
-      )}
-      {snapshot.week.length > 0 && (
-        <>
-      <div className="mb-1 mt-3 flex items-center justify-between">
-        <span className="mc-label">The week</span>
-        <span className="flex items-start gap-1 normal-case tracking-normal">
-          {snapshot.week.map(day => <DayPip key={day.date} day={day} today={day.date === snapshot.date} target={snapshot.targetSeconds ?? 0} liveSeconds={liveSeconds} />)}
-        </span>
+        <button
+          type="button"
+          role="tab"
+          data-work-tab="today"
+          aria-selected={panelTab === 'today'}
+          onClick={() => setPanelTab('today')}
+          className={`rounded border px-2 py-1 text-[12.5px] font-bold ${panelTab === 'today' ? 'border-amber-300/65 bg-amber-400/20 text-amber-100' : 'border-white/15 text-white/60 hover:text-white/90'}`}
+        >
+          Today &amp; vow
+        </button>
       </div>
-      {snapshot.week.map(day => {
-        const seconds = day.date === snapshot.date ? liveSeconds : day.seconds
-        const status = seconds >= (snapshot.targetSeconds ?? Infinity) ? 'hit' : day.status
-        return (
-          <div key={day.date} className={row} style={{ color: status === 'hit' ? GREEN : status === 'missed' ? RED : status === 'open' ? '#fff' : 'rgba(255,255,255,0.4)' }}>
-            <span>{new Date(`${day.date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })}</span>
-            <span>{status === 'ahead' ? '–' : `${formatClock(seconds)} · ${day.xp} XP${stake(day.date, status)}`}</span>
+      {panelTab === 'stats' ? (
+        <MindcraftStatsPanel today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents }} />
+      ) : (
+        <>
+          {/* His own mission in hand (new one when none is running). */}
+          {!snapshot.active?.run && <NewMission />}
+          <WhereTimeWent snapshot={snapshot} />
+          {snapshot.active && !snapshot.active.run && (
+            <button type="button" onClick={() => { void setWorkMission(null) }} className="mc-btn mt-2" data-tone="stop">
+              ■ stop working on “{snapshot.active.title}”
+            </button>
+          )}
+          {snapshot.commitments?.map((c, index) => (
+            <div key={index} className="mc-card mt-3 p-2">
+              <div className="mc-label">Committed</div>
+              <div className="mc-strong text-[13px]">{c.label}</div>
+              <div className="text-white/70">A day you hit: its XP <span style={{ color: GREEN }}>×{c.multiplier}</span>. A day you miss: <span style={{ color: RED }}>−{c.penaltyPerMinute} XP</span> for every missing minute.</div>
+              {c.today && (
+                <div className="mt-1">Today: finish the last {formatClock(c.today.remainingSeconds)} for <span className="font-bold" style={{ color: GREEN }}>+{c.today.bonusIfHit} XP</span>; stop now and it costs <span className="font-bold" style={{ color: RED }}>−{c.today.penaltyIfStopped} XP</span>.</div>
+              )}
+              <div className="mt-1 text-white/70">So far: <span style={{ color: GREEN }}>+{c.bonusXp}</span> earned, <span style={{ color: RED }}>−{c.penaltyXp}</span> lost.</div>
+            </div>
+          ))}
+          {snapshot.vow && snapshot.totals && (
+            <div className={`${row} mt-2`}><span className="text-white/60">The vow so far</span><span className="font-bold">{snapshot.totals.xp} + {snapshot.totals.bonusXp} − {snapshot.totals.penaltyXp} = {snapshot.totals.netXp} XP</span></div>
+          )}
+          {snapshot.week.length > 0 && (
+            <>
+          <div className="mb-1 mt-3 flex items-center justify-between">
+            <span className="mc-label">The week</span>
+            <span className="flex items-start gap-1 normal-case tracking-normal">
+              {snapshot.week.map(day => <DayPip key={day.date} day={day} today={day.date === snapshot.date} target={snapshot.targetSeconds ?? 0} liveSeconds={liveSeconds} />)}
+            </span>
           </div>
-        )
-      })}
+          {snapshot.week.map(day => {
+            const seconds = day.date === snapshot.date ? liveSeconds : day.seconds
+            const status = seconds >= (snapshot.targetSeconds ?? Infinity) ? 'hit' : day.status
+            return (
+              <div key={day.date} className={row} style={{ color: status === 'hit' ? GREEN : status === 'missed' ? RED : status === 'open' ? '#fff' : 'rgba(255,255,255,0.4)' }}>
+                <span>{new Date(`${day.date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })}</span>
+                <span>{status === 'ahead' ? '–' : `${formatClock(seconds)} · ${day.xp} XP${stake(day.date, status)}`}</span>
+              </div>
+            )
+          })}
+            </>
+          )}
+          <div className="mt-3 border-t border-white/10 pt-1.5">
+            <HowItCounts text={`${snapshot.rule} Time counts while this tab is visible and you did something in the last 3 minutes. Your own mission: "New mission" above (a timer; it counts outside the Oasis tab too). An agent's mission: open its panel and press "work on this".`} />
+          </div>
         </>
       )}
-      <div className="mt-3 border-t border-white/10 pt-1.5">
-        <HowItCounts text={`${snapshot.rule} Time counts while this tab is visible and you did something in the last 3 minutes. Your own mission: "New mission" above (a timer; it counts outside the Oasis tab too). An agent's mission: open its panel and press "work on this".`} />
-      </div>
     </div>
   )
 }
@@ -189,9 +228,7 @@ export function WorkVowHud() {
   useMindcraftLook() // textures and typefaces: mindcraft-look.tsx (the look is Hipster's, the content is ours)
   useEffect(() => startWorkVow(), [])
   const live = useLiveWork()
-  // Now: the first of his next things, under the two numbers; a click starts it (2026-11-26).
-  const nowList = useNowMissions()
-  const nextNow = nowList?.[0] || null
+  // No "next mission" starter under the two numbers (the owner, 7 Dec: his next missions sit in the Mindcraft list).
   const endedAt = state.snapshot?.lastRun?.endedAt || 0
   useEffect(() => { if (endedAt) nowChanged() }, [endedAt])
   // The time's-up bar stands just above the counter, whatever its height.
@@ -222,9 +259,12 @@ export function WorkVowHud() {
   // No book yet: say so, in the counter's place. It never just vanishes (it asks again every 5 s).
   if (!snapshot) {
     return (
+      <>
       <div data-ui-panel="village-work-vow" data-work-vow="reading" className="fixed bottom-3 left-3 z-[calc(var(--z-hud)_+_10)] rounded-xl border border-white/20 bg-slate-950/80 px-3 py-2 text-[11px] text-white/70 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[64px]" style={GAME_HUD_TEXT}>
         work counter: reading the book…
       </div>
+      <MindcraftCounter />
+      </>
     )
   }
   const liveSeconds = snapshot.today.seconds + state.pendingSeconds
@@ -315,19 +355,6 @@ export function WorkVowHud() {
               </span>
             </span>
           </span>
-          {!run && nextNow && (
-            <span
-              role="button"
-              tabIndex={0}
-              data-work-now="next"
-              onClick={event => { event.stopPropagation(); void startNowMission(nextNow) }}
-              onKeyDown={event => { if (event.key === 'Enter') { event.stopPropagation(); event.preventDefault(); void startNowMission(nextNow) } }}
-              className="mt-0.5 block cursor-pointer truncate text-[12px] font-bold text-emerald-200 hover:text-emerald-100 hover:underline"
-              title={nextNow.kind === 'task' ? `Start it now: a ${nextNow.minutes ?? 60}-minute mission of yours` : 'Open it in Mindcraft to answer'}
-            >
-              next: {nextNow.title}{nextNow.kind === 'task' ? ` · ${nextNow.minutes ?? 60} min ▶` : ' · answer'}
-            </span>
-          )}
           {target !== null && (
             <span className="text-[10px] font-bold" style={{ color: done ? GREEN : '#fde68a' }} title={`The goal is ${formatClock(target)} a day`}>{timeToGo(liveSeconds, target)}</span>
           )}
@@ -335,6 +362,7 @@ export function WorkVowHud() {
           {problem && <span className="mc-status truncate text-[9.5px]" style={{ ...GAME_HUD_TEXT, color: state.unsaved ? RED : 'rgba(255,255,255,0.6)' }} title={problem}>{problem}</span>}
         </span>
       </button>
+      <MindcraftCounter />
       {open && <Detail snapshot={snapshot} liveSeconds={liveSeconds} liveAgents={live.agents} onClose={() => setOpen(false)} />}
       <MindcraftWindow />
     </>

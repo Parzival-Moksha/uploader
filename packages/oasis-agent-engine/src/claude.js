@@ -14,6 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { claudeKnownDirs, isDesktopAppClaude } from './signin.js';
+import { claudePayer, hasApiKey, hasLogin, paysChoice } from './api-key.js';
+import { envFor } from './child-env.js';
 
 const KEEP = new Set([
   'CLAUDE_CONFIG_DIR',
@@ -26,14 +28,10 @@ const KEEP = new Set([
 ]);
 
 export function cleanEnv(extra = {}) {
-  const env = { ...process.env };
+  // From the list of names (child-env.js), not the engine's whole environment; the CLAUDE* rule below still applies to it.
+  const env = envFor('claude', process.env);
   for (const key of Object.keys(env)) {
     if ((key === 'CLAUDECODE' || key.startsWith('CLAUDE')) && !KEEP.has(key)) delete env[key];
-  }
-  // The Oasis runs on the owner's subscription login, never an API key.
-  if (!process.env.OASIS_KEEP_API_KEY) {
-    delete env.ANTHROPIC_API_KEY;
-    delete env.ANTHROPIC_AUTH_TOKEN;
   }
   // The owner's global settings carry AgentCraft hooks (@idosal/agentcraft). On session start and every prompt they
   // start a detached listener (no console) that runs `where`: a console program, so it gets a brand-new visible
@@ -48,7 +46,15 @@ export function cleanEnv(extra = {}) {
     if (value === null || value === undefined) delete out[key];
     else out[key] = value;
   }
+  // Who pays (api-key.js): the key only when he chose it or this child has no subscription login at all; a person
+  // with both is never billed by the key without knowing.
+  if (payerFor(out) !== 'key') { delete out.ANTHROPIC_API_KEY; delete out.ANTHROPIC_AUTH_TOKEN; }
   return out;
+}
+
+/** 'key' or 'subscription' for a child with this environment (cleanEnv's own extras applied). */
+export function payerFor(childEnv = process.env, { choice = paysChoice(), parent = process.env } = {}) {
+  return claudePayer({ choice, key: hasApiKey(parent), login: hasLogin(childEnv), legacyKeep: Boolean(parent.OASIS_KEEP_API_KEY) });
 }
 
 let cached = null;

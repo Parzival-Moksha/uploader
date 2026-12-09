@@ -51,10 +51,7 @@ export function studioRunCommand(ty: string, verb: 'job' | 'thumbs', job: unknow
   if (!pyReal || !venvReal || !inside(venvReal, pyReal)) return { error: 'the python in config.json is not inside his .venv' }
   const jobFile = path.join('work', 'inbox', `${job}.txt`)
   const jobReal = real(path.join(ty, jobFile))
-  // The agent writes the job file (his guide, step 2). The old answer 'Make Video writes it first' sent the seventh try's Tyler hunting
-  // for it with a shell, which his allowed list refuses (Hustler 7 Dec): so say who writes it and exactly where.
-  const rel = jobFile.replace(/\\/g, '/')
-  if (!jobReal || !inside(path.join(tyReal, 'work', 'inbox'), jobReal) || !fs.statSync(jobReal).isFile()) return { error: `no job file ${rel} yet. You write it: save the Make Video message VERBATIM, every line from STUDIO JOB on, with your file-writing tool (not a shell) to exactly ${rel} in your folder, then call studio_run job again. Do not look for it anywhere else` }
+  if (!jobReal || !inside(path.join(tyReal, 'work', 'inbox'), jobReal) || !fs.statSync(jobReal).isFile()) return { error: `no job file ${jobFile.replace(/\\/g, '/')} in his folder. Make Video saves it at the press; if it is missing, save the Make Video message there VERBATIM with your file-writing tool, every line from its first line STUDIO JOB on, never retyped from the settings, then run again` }
   return { cmd: pyReal, args: ['-I', 'studio_job.py', verb === 'job' ? '--job-file' : '--thumbs', jobFile.replace(/\\/g, '/')] }
 }
 

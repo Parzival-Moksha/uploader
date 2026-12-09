@@ -1,0 +1,4 @@
+{"v":1,"end":1796551200000,"who":"owner","name":"Owner","runtime":null,"kind":"look","mission":"release-0-7-8","how":"look","ms":600000,"inferMs":0,"tokens":null,"mult":4,"valor":1,"rate":0.7,"xp":28}
+{"v":1,"end":1796552100000,"who":"agent-citizens","name":"Citizens","runtime":"claude","kind":"turn","mission":"release-0-7-8","how":"who","ms":480000,"inferMs":310000,"tokens":{"in":5200,"out":3400,"cacheRead":245000,"cacheWrite":11000},"mult":4,"valor":1,"rate":1,"xp":32}
+{"v":1,"end":1796552700000,"who":"agent-citizens","name":"Citizens","runtime":"claude","kind":"machine","mission":"release-0-7-8","how":"who","ms":180000,"inferMs":0,"tokens":null,"mult":4,"valor":1,"rate":1,"xp":12}
+{"v":1,"end":1796553600000,"who":"agent-hipster","name":"Hipster","runtime":"grok","kind":"turn","mission":"physics","how":"said","ms":240000,"inferMs":130000,"inferEstimated":true,"tokens":null,"mult":3,"valor":0.8,"rate":1,"xp":9.6}

@@ -1,4 +1,5 @@
 Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono: the files in this folder are Google Fonts' own subsets of these fonts.
+The TTF files in static/ are single-weight instances made from the Cinzel and Cormorant Garamond files here (fontTools), under this same licence.
 
 Copyright 2020 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)
 Copyright 2015 the Cormorant Project Authors (github.com/CatharsisFonts/Cormorant)

@@ -64,11 +64,12 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/audio/spells-cc0/` | 1 | the Oasis: the list of shipped sounds (manifest.json); each sound has its own row | MIT with the code |
 | `public/crafted-thumbs/` | 6 | the Oasis | Made for the Oasis (pictures it took of the owner's own crafted scenes, named by the worlds that ship them); MIT with the code |
 | `public/favicon.svg` | 1 | the Oasis | Made for the Oasis; MIT with the code |
+| `public/fonts/Inter-OFL.txt` | 1 | Rasmus Andersson, Inter | SIL Open Font License 1.1 (the licence text of Inter, beside its font) |
 | `public/fonts/emoji/` | 13 | Google, Noto Emoji | SIL Open Font License 1.1 (OFL.txt beside the files) |
 | `public/fonts/gentilis_` | 1 | SIL International, Gentilis (as a three.js typeface file) | SIL Open Font License 1.1 |
 | `public/fonts/helvetiker_` | 2 | Magenta Ltd, MgOpen Moderna as "helvetiker" (three.js typeface files) | MgOpen licence (free to use, copy and distribute) |
 | `public/fonts/inter-` | 1 | Rasmus Andersson, Inter | SIL Open Font License 1.1 |
-| `public/fonts/ui/` | 18 | Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono (their project authors) | SIL Open Font License 1.1 (OFL.txt beside the files) |
+| `public/fonts/ui/` | 23 | Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono (their project authors) | SIL Open Font License 1.1 (OFL.txt beside the files) |
 | `public/ground/` | 29 | Poly Haven (polyhaven.com) | CC0 1.0 |
 | `public/ground/sbs1/` | 125 | Screaming Brain Studios, Tiny Texture Pack | CC0 1.0 |
 | `public/ground/sbs2/` | 160 | Screaming Brain Studios, Tiny Texture Pack 2 | CC0 1.0 |
@@ -122,7 +123,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/thumbnails-demo/5_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/vfx-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (the Daily Pill of 29 Nov 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
 | `public/thumbs/` | 2057 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
-| `public/ui/` | 234 | the Oasis | Made for the Oasis (generated art); MIT with the code |
+| `public/ui/` | 235 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/ui/keys-open/` | 32 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
 | `public/voice/` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/audio/spells-cc0/cc0-bubbles.ogg` | 1 | 100 CC0 SFX other_01 (rubberduck, OpenGameArt) | CC0 1.0 |

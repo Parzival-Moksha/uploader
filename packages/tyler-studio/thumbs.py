@@ -108,3 +108,39 @@ def compose(frame_png, face, words, style, out_jpg, ff, fonts_dir, work):
     subprocess.run([ff, "-v", "error", "-y", *inputs, "-filter_complex_script", str(work / f"{style}_graph.txt"), "-map", "[v]",
                     "-frames:v", "1", "-q:v", "3", str(out_jpg)], check=True, timeout=60)
     return out_jpg
+
+
+def sheet(pairs, out_jpg, ff, fonts_dir, work):
+    """the five combos side by side, for the person to pick one (Anorak 6 Dec, item 3 of the owner's take): each thumbnail with its
+    own title under it, three above and two below, one JPEG for the thread. pairs: [(thumb_jpg, title)]; at most five."""
+    work = Path(work)
+    work.mkdir(parents=True, exist_ok=True)
+    pairs = list(pairs)[:5]
+    cw, ch, band = 640, 360, 110
+    cols = [(0, 0), (cw, 0), (2 * cw, 0), (cw // 2, ch + band), (cw // 2 + cw, ch + band)][:len(pairs)]
+    ev = []
+    for i, ((_, title), (x, y)) in enumerate(zip(pairs, cols)):
+        ws = f"{i + 1}. " + " ".join(str(title).replace("{", "(").replace("}", ")").replace("\\", "/").split())[:84]
+        rows, cur = [], ""
+        for w in ws.split():                              # two lines of about 36 characters: the cell is 640 px wide at 30 px
+            if cur and len(cur) + 1 + len(w) > 36:
+                rows.append(cur)
+                cur = w
+            else:
+                cur = f"{cur} {w}".strip()
+        rows.append(cur)
+        text = "\\N".join(rows[:2]) + ("..." if len(rows) > 2 else "")
+        ev.append((1, f"{{\\an8\\pos({x + cw // 2},{y + ch + 12})\\fs30\\bord0\\shad0\\c&HF0F0F0&\\fnArial}}{text}"))
+    ass = _ass(work / "sheet.ass", ev, 3 * cw, 2 * (ch + band))
+    inputs = [x for p, _ in pairs for x in ("-i", str(p))]
+    inputs += ["-f", "lavfi", "-i", f"color=c=0x141414:s={3 * cw}x{2 * (ch + band)}:d=1"]
+    bg = len(pairs)
+    graph = "".join(f"[{i}:v]scale={cw - 16}:{ch - 16},setsar=1[t{i}];" for i in range(len(pairs)))
+    graph += f"[{bg}:v]trim=end_frame=1,setsar=1[c0];"
+    for i, (x, y) in enumerate(cols):
+        graph += f"[c{i}][t{i}]overlay={x + 8}:{y + 8}[c{i + 1}];"
+    graph += f"[c{len(pairs)}]subtitles='{_esc(ass)}':fontsdir='{_esc(fonts_dir)}'[v]"
+    (work / "sheet_graph.txt").write_text(graph, encoding="utf-8")
+    subprocess.run([ff, "-v", "error", "-y", *inputs, "-filter_complex_script", str(work / "sheet_graph.txt"), "-map", "[v]",
+                    "-frames:v", "1", "-q:v", "3", str(out_jpg)], check=True, timeout=60)
+    return out_jpg

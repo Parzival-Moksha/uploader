@@ -60,6 +60,7 @@ export enum FPSControls {
   down = 'down',
   sprint = 'sprint',
   slow = 'slow',
+  jump = 'jump',
   dance = 'dance',
 }
 
@@ -74,6 +75,7 @@ export function buildFpsKeyboardMap() {
     { name: FPSControls.down, keys: controlCodes('fly-down') },
     { name: FPSControls.sprint, keys: controlCodes('run') },
     { name: FPSControls.slow, keys: controlCodes('walk-slow') },
+    { name: FPSControls.jump, keys: controlCodes('jump') },
     { name: FPSControls.dance, keys: controlCodes('dance') },
   ]
 }

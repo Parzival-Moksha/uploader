@@ -4,13 +4,14 @@
 // The owner, 25 Nov: "tell agents: this is important, come to me when you're finished with X, and they would come."
 // The switch: "come to me when this is done" (his words in a message turn it on too); the agent's next finished
 // turn walks it to him, in whatever world he is, and the switch is off again. The strip: who is on the way to him
-// and why, each with a wave-off (✕: it goes back). Rules and file: village-come.ts, lib/village/come-when-done.ts.
+// and why: a click opens its thread, its own ✕ waves it off (it goes back). Rules and file: village-come.ts, lib/village/come-when-done.ts.
 // Built from the shared kit (Hipster's); no colours of its own on kit parts.
 
 import { useSyncExternalStore } from 'react'
 import { KitChip, KitToggle } from '@/components/ui-kit'
 import { useOasisStore } from '../../store/oasisStore'
 import { clearVillageComing, comeWhenDoneWhat, getVillageComeVersion, isComeSwitchOn, isComeWhenDoneAsked, setComeSwitch, subscribeVillageCome, villageComingList } from './village-come'
+import { focusVillageAgent } from './village-actions'
 
 /** Under the composer, next to "urgent". */
 export function ComeWhenDoneToggle({ agentId }: { agentId: string }) {
@@ -34,28 +35,37 @@ export function ComeWhenDoneToggle({ agentId }: { agentId: string }) {
   )
 }
 
-/** Who is on the way to him (or waits in front of him), each with a wave-off. Nothing when nobody is. */
+/**
+ * Who is on the way to him (or waits in front of him). Each banner does what it looks like (the owner's friend, 6 Dec:
+ * "Prophet is coming. The RSI Benchmark Scene." — "click it and look? Nothing happened at all"; Anorak 7 Dec: a banner
+ * does what it says on click or has no click look): its words open that agent's thread, where what it brings is; its
+ * own ✕ waves it off (it goes back). Nothing when nobody is.
+ */
 export function VillageComingStrip() {
   useSyncExternalStore(subscribeVillageCome, getVillageComeVersion, () => 0)
   const agents = useOasisStore(s => s.agentEngine.agents)
   const list = villageComingList()
     .map(([key, trip]) => {
       const entry = Object.values(agents).find(agent => agent && (agent.identity || agent.sessionId || agent.id) === key)
-      return entry ? { key, trip, name: entry.name || 'An agent' } : null
+      return entry ? { key, trip, id: entry.id, name: entry.name || 'An agent' } : null
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)
   if (!list.length) return null
   return (
     <div data-village-coming className="pointer-events-auto fixed left-1/2 top-14 z-[30] flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5">
-      {list.map(({ key, trip, name }) => (
-        <KitChip
-          key={key}
-          data-coming={key}
-          onClick={() => clearVillageComing(key)}
-          title={`${name} is coming to you${trip.by === 'agent' ? ' (by itself)' : ' (you asked)'}: ${trip.why}. Click to wave it off: it goes back.`}
-        >
-          {name} is coming: {trip.why} <span aria-hidden className="opacity-70">✕</span>
-        </KitChip>
+      {list.map(({ key, trip, id, name }) => (
+        <span key={key} data-coming={key} className="inline-flex items-center gap-0.5">
+          <KitChip
+            data-coming-open={key}
+            onClick={() => focusVillageAgent(id)}
+            title={`${name} is coming to you${trip.by === 'agent' ? ' (by itself)' : ' (you asked)'}: ${trip.why}. Click to open its thread and see what it brings.`}
+          >
+            {name} is coming: {trip.why}
+          </KitChip>
+          <KitChip data-coming-wave={key} aria-label={`Wave ${name} off`} onClick={() => clearVillageComing(key)} title={`Wave ${name} off: it goes back.`}>
+            <span aria-hidden>✕</span>
+          </KitChip>
+        </span>
       ))}
     </div>
   )

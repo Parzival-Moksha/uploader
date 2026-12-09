@@ -82,6 +82,41 @@ export function pickStation(actor: readonly number[] | null, facing: readonly nu
   return best?.id ?? null
 }
 
+// ── under the crosshair (the owner, 6 Dec 14:27, at Pacing: 'I cannot really hit E because a bunch of agents are close
+// to me'): E takes what he is looking at. A station whose face the view's centre ray passes close to wins over any
+// agent standing near; only with nothing under the crosshair does the nearest thing win. ──
+
+/** How far along the view the crosshair reaches a station (metres from the camera). */
+export const STATION_AIM_MAX_M = 9
+/** How close to a station's centre the ray must pass (metres): about a panel's half width. */
+export const STATION_AIM_RADIUS_M = 0.75
+/** Not the camera's own near space (third person: the avatar's back). */
+export const STATION_AIM_MIN_M = 0.3
+
+export interface StationTarget { id: string; point: readonly [number, number, number]; radius?: number }
+
+/** The station under the crosshair: the ray from the view passes within its radius of its centre; nearest along the ray. */
+export function aimedStation(origin: readonly number[], direction: readonly number[], targets: readonly StationTarget[], maxDistance = STATION_AIM_MAX_M): string | null {
+  const len = Math.hypot(direction[0], direction[1], direction[2])
+  if (!(len > 1e-6)) return null
+  const dx = direction[0] / len, dy = direction[1] / len, dz = direction[2] / len
+  let best: { id: string; t: number } | null = null
+  for (const target of targets) {
+    const vx = target.point[0] - origin[0], vy = target.point[1] - origin[1], vz = target.point[2] - origin[2]
+    const t = vx * dx + vy * dy + vz * dz
+    if (t < STATION_AIM_MIN_M || t > maxDistance) continue
+    const px = vx - dx * t, py = vy - dy * t, pz = vz - dz * t
+    if (Math.hypot(px, py, pz) > (target.radius ?? STATION_AIM_RADIUS_M)) continue
+    if (!best || t < best.t) best = { id: target.id, t }
+  }
+  return best?.id ?? null
+}
+
+let aimed: string | null = null
+/** The station under the crosshair now (BrowserWindowFocus sets it ten times a second), or null. */
+export function stationAimed(): string | null { return aimed }
+export function setStationAimed(id: string | null): void { aimed = id }
+
 // ── the one choice, shared (BrowserWindowFocus writes it; the plates and the keys read it) ──
 
 let focused: string | null = null

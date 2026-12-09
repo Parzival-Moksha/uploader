@@ -21,17 +21,21 @@ import { useEffect, useRef, useState, useSyncExternalStore, type PointerEvent as
 
 import { agentEngineFileUrl, getAgentEngineClient } from '../../lib/agent-engine-client'
 import { chainOf, keepBegin, keepBlob, keepChunk, keepForget, keptLine, keepList, keepUpdate, keptDuration, nextPerAgent } from '../../lib/voice-message-keep'
-import { joinTakes } from '../../lib/voice/join-takes'
+import { joinOrSplit, joinTakes } from '../../lib/voice/join-takes'
 import { useOasisStore } from '../../store/oasisStore'
 import { getVoiceMessageEngine } from '../../lib/voice/voice-message-engine'
 import { getLocalModel } from '../../lib/voice/local-voice-models'
-import { openMicrophone } from '../../lib/voice/mic-device'
+import { getMicChoice, openMicrophone } from '../../lib/voice/mic-device'
+import { MESSAGE_AUDIO_BITS, messageMicConstraints, micLine, micUsed, sizeStep, type MicUsed } from '../../lib/voice/message-audio'
 import { showNotice } from '../forge/GlobalNotice'
+import { MISSION_KEEP_AS, missionFileOf } from '../../lib/village/mission-voice'
+import { draftText, joinText, setDraftText } from '../../lib/voice/village-dictation'
 
 /** Only a guard against a recording left running by mistake: ElevenLabs Scribe takes long files. */
 const MAX_MS = 3 * 60 * 60 * 1000
-/** Plenty for speech, and an hour stays about 15 MB. */
-const AUDIO_BITS_PER_SECOND = 32_000
+/** Studio quality for a voice (the owner, 6 Dec: 'a little more lavish with the bits per second'): about 58 MB an hour
+ *  (lib/voice/message-audio.ts). It was 32 kbit/s, a phone call. */
+const AUDIO_BITS_PER_SECOND = MESSAGE_AUDIO_BITS
 const HOLD_MS = 450
 const MIME_CHOICES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm']
 
@@ -57,6 +61,16 @@ function blobToBase64(blob: Blob): Promise<string> {
 }
 
 type Phase = 'idle' | 'recording' | 'sending' | 'unsent'
+
+// ─── takes with an owner and a handle (VR, 6 Dec; docs/missions/quest-vr.md 'Recorder ownership contract') ───────────
+// The owner: the left grip records in VR whatever the desktop was doing. A desktop take lives in its agent's slot (as
+// before); a VR take in its own slot, so a desktop draft, a send on its way and a VR take never meet. Every VR operation
+// takes the exact handle. One microphone: a new take first stops and KEEPS any live capture and waits for its last piece.
+export type TakeOwner = 'desktop' | 'xr-grip' | 'xr-panel'
+export interface TakeHandle { readonly id: string; readonly agentId: string; readonly owner: TakeOwner }
+export type StartResult = { ok: true; take: TakeHandle } | { ok: false; reason: 'no-mic' | 'unsupported' | 'aborted' }
+export interface PendingTake { readonly take: TakeHandle; readonly started: Promise<StartResult>; abort(): void }
+export type TakePhase = 'starting' | 'recording' | 'sending' | 'unsent' | 'gone'
 
 // ─── the recording, per agent, outside React ─────────────────────────────────
 // The side panel (E) and the screen (F) each have a voice button; F unmounts one and mounts the other. The
@@ -88,6 +102,18 @@ interface Recording {
   parts?: Take[]
   /** The unsent message this take records on from: it comes back if this take is cancelled or empty. */
   previous?: Recording
+  /** The microphone it was really recorded on (its track's name and settings), shown while it records and kept. */
+  mic?: MicUsed
+  /** Its bytes so far, and whether the 'over an hour' notice was given (sizeStep: the engine takes 70 MB). */
+  bytes?: number
+  sizeWarned?: boolean
+  /** Where it lives in the store (a desktop take: its agent's id; a VR take: take:<id>), whose it is, and for whom. */
+  slot?: string
+  agentId?: string
+  owner?: TakeOwner
+  /** Resolves when its capture has ended (the last piece in) or never began. */
+  stopped?: Promise<void>
+  markStopped?: () => void
 }
 
 interface Take { keepId: string; blob: Blob; durationMs: number; startedAt: number }
@@ -131,10 +157,19 @@ function freeMic(r: Recording) {
 
 const LOCK_PREFIX = 'oasis-voice-recording:'
 const quiet = () => undefined
+const newId = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`)
+
+/** One line per take transition, no audio and no words (quest-vr.md telemetry). */
+function tel(take: { id: string; agentId: string; owner: TakeOwner }, from: string, to: string, trigger: string) {
+  try {
+    console.info('[voice-take]', JSON.stringify({ owner: take.owner, id: take.id, agentId: take.agentId, from, to, trigger, visible: typeof document !== 'undefined' ? document.visibilityState : null }))
+  } catch { /* no console */ }
+}
 
 /** Forget a recording (sent or discarded) and bring the next one kept for that agent, if any. */
 function forgetKept(agentId: string, r: Recording) {
-  stopListening(agentId)
+  // Listen plays the agent's desktop draft: a VR take sent or thrown away leaves it playing (Merge Goat on 7872df2e).
+  if (!r.owner || r.owner === 'desktop') stopListening(agentId)
   const ids = [...(r.parts || []).map(p => p.keepId), r.keepId]
   void Promise.all(ids.map(id => keepForget(id).catch(quiet))).then(() => restoreKept())
 }
@@ -144,70 +179,137 @@ export async function sendRecording(agentId: string, r: Recording) {
   r.phase = 'sending'
   changed()
   try {
-    // Continued: the takes joined in order into one recording, one message (lib/voice/join-takes.ts).
-    const one = r.parts?.length ? await joinTakes([...r.parts.map(p => p.blob), r.blob]) : { blob: r.blob, durationMs: r.durationMs }
-    const audio = await blobToBase64(one.blob)
     // Settings > Sound > Voice messages: local keeps the recording on this computer (the model picked there: Moonshine,
     // Parakeet v3 or Whisper Turbo), cloud is ElevenLabs.
-    await getAgentEngineClient().voiceMessage(agentId, audio, one.blob.type, one.durationMs, r.priority, getVoiceMessageEngine(), getLocalModel('messages'))
-    if (voiceStore.recordings.get(agentId) === r) voiceStore.recordings.delete(agentId)
+    // A mission's box (mission:<file>, mission-voice.ts): the engine keeps and transcribes it, and the words go into that
+    // mission's answer box, after what is there; nobody is sent anything (Mindcraft item 7).
+    const missionKey = missionFileOf(r.agentId ?? agentId) ? (r.agentId ?? agentId) : null
+    const post = async (blob: Blob, durationMs: number) => {
+      const audio = await blobToBase64(blob)
+      if (missionKey) {
+        const got = await getAgentEngineClient().voiceNote(audio, blob.type, durationMs, getVoiceMessageEngine(), getLocalModel('messages'), r.mic, MISSION_KEEP_AS)
+        const words = String(got?.data?.transcript || '').trim()
+        if (words) setDraftText(missionKey, joinText(draftText(missionKey), words))
+        return
+      }
+      await getAgentEngineClient().voiceMessage(r.agentId ?? agentId, audio, blob.type, durationMs, r.priority, getVoiceMessageEngine(), getLocalModel('messages'), r.mic)
+    }
+    // Continued: the takes joined in order into one recording, one message (lib/voice/join-takes.ts); too long to join
+    // (about 65 minutes in all), each take its own message, in order, and a take sent is forgotten at once, so a send
+    // that stops part way sends only the rest again (Merge Goat on 6574b889).
+    const parts = r.parts || []
+    const totalSeconds = (parts.reduce((sum, p) => sum + p.durationMs, 0) + r.durationMs) / 1000
+    if (!parts.length) await post(r.blob, r.durationMs)
+    else if (joinOrSplit(totalSeconds) === 'join') {
+      const one = await joinTakes([...parts.map(p => p.blob), r.blob])
+      await post(one.blob, one.durationMs)
+    } else {
+      while (r.parts?.length) {
+        const first = r.parts[0]
+        await post(first.blob, first.durationMs)
+        r.parts = r.parts.slice(1)
+        void keepForget(first.keepId).catch(quiet)
+        changed()
+      }
+      await post(r.blob, r.durationMs)
+    }
+    const slot = r.slot ?? agentId
+    if (voiceStore.recordings.get(slot) === r) voiceStore.recordings.delete(slot)
+    if (r.owner) tel({ id: r.keepId, agentId: r.agentId ?? agentId, owner: r.owner }, 'sending', 'gone', 'sent')
     forgetKept(agentId, r)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     // An empty take (he cancelled, or said nothing) is his own doing, not something that happened to him (the owner,
     // 3 Dec: 'that was me cancelling the send... it was voluntary'): a passing hint, never a notice in the log.
     const empty = /heard no words|empty recording/i.test(message)
+    const toMission = Boolean(missionFileOf(r.agentId ?? agentId))
     showNotice(/unknown command/i.test(message)
-      ? 'This agent engine is older than voice messages: restart it (pnpm dev:engine). The recording is kept: send it again.'
+      ? (toMission
+        ? 'This agent engine is older than voice messages to a mission: restart it (Menu > Settings > Misc). The recording is kept: send it again.'
+        : 'This agent engine is older than voice messages: restart it (pnpm dev:engine). The recording is kept: send it again.')
       : empty ? 'Nothing was heard in that recording, so nothing was sent.' : `Voice message not sent: ${message}. The recording is kept: click it to send again.`, empty ? 'info' : 'error', empty ? { hint: true } : {})
     r.phase = 'unsent'
+    if (r.owner) tel({ id: r.keepId, agentId: r.agentId ?? agentId, owner: r.owner }, 'sending', 'unsent', empty ? 'nothing heard' : 'send failed')
   }
   changed()
 }
 
 export async function startRecording(agentId: string, priority?: 'now' | 'later', carry?: { previous: Recording }): Promise<void> {
-  if (voiceStore.recordings.has(agentId)) return
+  await startCapture(agentId, agentId, 'desktop', priority, carry)
+}
+
+async function startCapture(slot: string, agentId: string, owner: TakeOwner, priority?: 'now' | 'later', carry?: { previous: Recording }, opts: { keepId?: string; aborted?: () => boolean } = {}): Promise<StartResult> {
+  if (voiceStore.recordings.has(slot)) return { ok: false, reason: 'aborted' }
   const previous = carry?.previous
   const parts: Take[] | undefined = previous?.blob
     ? [...(previous.parts || []), { keepId: previous.keepId, blob: previous.blob, durationMs: previous.durationMs, startedAt: previous.startedAt }]
     : undefined
   /** This take is gone (no mic, cancelled, empty): the unsent one it recorded on from comes back. */
-  const giveBack = () => { if (previous) voiceStore.recordings.set(agentId, previous); else voiceStore.recordings.delete(agentId) }
+  const giveBack = () => { if (previous) voiceStore.recordings.set(slot, previous); else voiceStore.recordings.delete(slot) }
   if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     showNotice('This browser cannot record audio.', 'error')
-    return
+    return { ok: false, reason: 'unsupported' }
   }
-  const keepId = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-  const r: Recording = { phase: 'recording', recorder: null, stream: null, chunks: [], mime: pickMime(), startedAt: Date.now(), durationMs: 0, cancelled: false, priority, blob: null, timer: 0, keep: false, keepId, seq: 0, ...(parts ? { parts, previous } : {}) }
-  voiceStore.recordings.set(agentId, r)
+  const keepId = opts.keepId ?? newId()
+  const take = { id: keepId, agentId, owner }
+  let markStopped: () => void = () => {}
+  const stopped = new Promise<void>(resolve => { markStopped = resolve })
+  const r: Recording = { phase: 'recording', recorder: null, stream: null, chunks: [], mime: pickMime(), startedAt: Date.now(), durationMs: 0, cancelled: false, priority, blob: null, timer: 0, keep: false, keepId, seq: 0, ...(parts ? { parts, previous } : {}), slot, agentId, owner, stopped, markStopped }
+  voiceStore.recordings.set(slot, r)
   changed()
   try {
-    // The input chosen in Settings > Sound > Microphone (mic-device.ts), else the system default.
-    r.stream = await openMicrophone({ echoCancellation: true, noiseSuppression: true })
+    // The input chosen in Settings > Sound > Microphone (mic-device.ts), else the system default. A chosen one records
+    // as it is (no echo cancelling, noise suppression or automatic gain: his Steinberg); the default keeps the cleaning.
+    r.stream = await openMicrophone(messageMicConstraints(getMicChoice() !== null))
+    r.mic = micUsed(r.stream.getAudioTracks()[0])
+    console.info(`[voice-message] recording on ${micLine(r.mic)}`)
   } catch {
-    giveBack()
+    if (voiceStore.recordings.get(slot) === r) giveBack()
+    markStopped()
     changed()
+    tel(take, 'starting', 'gone', 'no-mic')
     showNotice('No microphone, or the browser is not allowed to use it.', 'error')
-    return
+    return { ok: false, reason: 'no-mic' }
   }
-  if (voiceStore.recordings.get(agentId) !== r || r.cancelled) { freeMic(r); return }
+  // Stopped or aborted while the microphone was being asked for: no late capture, nobody left listening.
+  if (voiceStore.recordings.get(slot) !== r || r.cancelled || opts.aborted?.()) {
+    freeMic(r)
+    if (voiceStore.recordings.get(slot) === r) giveBack()
+    markStopped()
+    changed()
+    tel(take, 'starting', 'gone', 'aborted')
+    return { ok: false, reason: 'aborted' }
+  }
   const recorder = new MediaRecorder(r.stream, { ...(r.mime ? { mimeType: r.mime } : {}), audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
   r.recorder = recorder
   // Kept from its first second on (a reload, a crash or a closed tab doesn't lose it); a lock says it is alive here.
-  void keepBegin({ id: keepId, agentId, startedAt: r.startedAt, lastChunkAt: r.startedAt, mime: recorder.mimeType || r.mime || 'audio/webm', priority, state: 'recording', durationMs: 0, ...(previous ? { continues: previous.keepId } : {}) })
+  void keepBegin({ id: keepId, agentId, startedAt: r.startedAt, lastChunkAt: r.startedAt, mime: recorder.mimeType || r.mime || 'audio/webm', priority, state: 'recording', durationMs: 0, owner, ...(previous ? { continues: previous.keepId } : {}), ...(r.mic ? { mic: r.mic } : {}) })
     .catch(() => showNotice('This browser would not keep the recording on disk: a reload while you record would lose it.', 'warn'))
   void navigator.locks?.request(LOCK_PREFIX + keepId, () => new Promise<void>(resolve => { r.releaseLock = resolve })).catch(quiet)
   recorder.ondataavailable = event => {
     if (!event.data.size) return
     r.chunks.push(event.data)
     void keepChunk(keepId, r.seq++, event.data, Date.now()).catch(quiet)
+    // The engine takes 70 MB a message (about 72 minutes at this quality): a notice past an hour, and before the limit
+    // the take stops and is kept, so it can still be sent (Merge Goat on 250ab907).
+    r.bytes = (r.bytes || 0) + event.data.size
+    const step = sizeStep(r.bytes, Boolean(r.sizeWarned))
+    if (step === 'warn') {
+      r.sizeWarned = true
+      showNotice('This voice message is over an hour: about 10 minutes more and it stops and is kept (send it, then record on in a new one).', 'warn')
+    } else if (step === 'stop' && r.phase === 'recording' && !r.keep) {
+      showNotice('This voice message reached the size the agent engine takes (about 70 minutes): it is stopped and kept. Send it, then record the rest as a new one.', 'warn')
+      stopSlot(slot, { keep: true })
+    }
   }
   recorder.onstop = () => {
     freeMic(r)
+    markStopped()
     r.durationMs = Date.now() - r.startedAt
     if (r.cancelled || !r.chunks.length || r.durationMs < 400) {
-      if (voiceStore.recordings.get(agentId) === r) giveBack()
+      if (voiceStore.recordings.get(slot) === r) giveBack()
       void keepForget(keepId).catch(quiet)
+      tel(take, 'recording', 'gone', r.cancelled ? 'discarded' : 'empty')
       changed()
       return
     }
@@ -216,27 +318,114 @@ export async function startRecording(agentId: string, priority?: 'now' | 'later'
     void keepUpdate(keepId, { state: 'unsent', durationMs: r.durationMs }).catch(quiet)
     if (r.keep) {
       r.phase = 'unsent'
+      tel(take, 'recording', 'unsent', 'kept')
       changed()
       return
     }
+    tel(take, 'recording', 'sending', 'stopped to send')
     void sendRecording(agentId, r)
   }
   recorder.start(1000)
+  tel(take, 'starting', 'recording', 'mic')
   // The clock on the buttons, and the runaway guard (kept, not sent, when it runs out).
   r.timer = window.setInterval(() => {
-    if (Date.now() - r.startedAt >= MAX_MS) stopRecording(agentId, { keep: true })
+    if (Date.now() - r.startedAt >= MAX_MS) stopSlot(slot, { keep: true })
     changed()
   }, 250)
+  return { ok: true, take }
 }
 
 /** Stop and send; keep: stop and keep it as an unsent draft; cancel: throw it away. */
-export function stopRecording(agentId: string, { cancel = false, keep = false }: { cancel?: boolean; keep?: boolean } = {}): void {
-  const r = voiceStore.recordings.get(agentId)
+export function stopRecording(agentId: string, opts: { cancel?: boolean; keep?: boolean } = {}): void {
+  stopSlot(agentId, opts)
+}
+
+function stopSlot(slot: string, { cancel = false, keep = false }: { cancel?: boolean; keep?: boolean } = {}): void {
+  const r = voiceStore.recordings.get(slot)
   if (!r || r.phase !== 'recording') return
   r.cancelled = cancel
   r.keep = keep
   if (r.recorder && r.recorder.state !== 'inactive') r.recorder.stop()
-  else if (!r.recorder) { if (r.previous) voiceStore.recordings.set(agentId, r.previous); else voiceStore.recordings.delete(agentId); changed() } // still asking for the mic
+  else if (!r.recorder) { if (r.previous) voiceStore.recordings.set(slot, r.previous); else voiceStore.recordings.delete(slot); r.markStopped?.(); changed() } // still asking for the mic
+}
+
+// ─── the take API (VR) ───────────────────────────────────────────────────────
+
+const slotOfTake = (take: TakeHandle) => (take.owner === 'desktop' ? take.agentId : `take:${take.id}`)
+/** The recording this exact handle names (its id must match: an older clip in the same slot is never adopted). */
+function recordingOf(take: TakeHandle): Recording | null {
+  const r = voiceStore.recordings.get(slotOfTake(take))
+  return r && r.keepId === take.id ? r : null
+}
+const pendingTakes = new Map<string, () => void>()
+
+/**
+ * A new take for `agentId`, owned by `owner`. Any live capture (the desktop's, another take's: there is one microphone)
+ * is stopped and KEPT first and its last piece awaited; drafts and sends on their way stay as they are. abort() before
+ * the microphone opens: no capture at all; after: the same as keepTake.
+ */
+export function beginTake(agentId: string, owner: TakeOwner, opts: { priority?: 'now' | 'later' } = {}): PendingTake {
+  const take: TakeHandle = { id: newId(), agentId, owner }
+  const slot = slotOfTake(take)
+  let aborted = false
+  const abort = () => {
+    if (aborted) return
+    aborted = true
+    pendingTakes.delete(take.id)
+    const r = recordingOf(take)
+    if (r?.phase === 'recording' && r.recorder) stopSlot(slot, { keep: true })
+    tel(take, r ? r.phase : 'starting', r?.recorder ? 'unsent' : 'gone', 'abort')
+  }
+  pendingTakes.set(take.id, abort)
+  tel(take, 'idle', 'starting', 'begin')
+  const started = (async (): Promise<StartResult> => {
+    const live = [...voiceStore.recordings.values()].filter(r => r.phase === 'recording')
+    for (const r of live) {
+      const liveSlot = r.slot ?? r.agentId
+      if (liveSlot) stopSlot(liveSlot, { keep: true })
+      if (r.owner) tel({ id: r.keepId, agentId: r.agentId ?? '', owner: r.owner }, 'recording', 'unsent', `kept for ${owner}`)
+    }
+    await Promise.all(live.map(r => r.stopped ?? Promise.resolve()))
+    if (aborted) return { ok: false, reason: 'aborted' }
+    const result = await startCapture(slot, agentId, owner, opts.priority, undefined, { keepId: take.id, aborted: () => aborted })
+    pendingTakes.delete(take.id)
+    return result
+  })()
+  return { take, started, abort }
+}
+
+/** Send exactly this take (stopping it if it records). A take still starting is aborted: nothing was recorded yet. */
+export function sendTake(take: TakeHandle): void {
+  if (pendingTakes.has(take.id) && !recordingOf(take)?.recorder) { pendingTakes.get(take.id)?.(); return }
+  const r = recordingOf(take)
+  if (!r) return
+  if (r.phase === 'recording') stopSlot(slotOfTake(take))
+  else if (r.phase === 'unsent') void sendRecording(take.agentId, r)
+}
+
+/** Stop exactly this take and keep it as an unsent draft (B, focus lost, the session ending, a controller gone). */
+export function keepTake(take: TakeHandle): void {
+  if (pendingTakes.has(take.id) && !recordingOf(take)?.recorder) { pendingTakes.get(take.id)?.(); return }
+  const r = recordingOf(take)
+  if (r?.phase === 'recording') stopSlot(slotOfTake(take), { keep: true })
+}
+
+/** Throw exactly this take away (recording or kept). */
+export function discardTake(take: TakeHandle): void {
+  if (pendingTakes.has(take.id) && !recordingOf(take)?.recorder) { pendingTakes.get(take.id)?.(); return }
+  const r = recordingOf(take)
+  if (!r) return
+  const slot = slotOfTake(take)
+  if (r.phase === 'recording') stopSlot(slot, { cancel: true })
+  else if (r.phase === 'unsent') { voiceStore.recordings.delete(slot); forgetKept(take.agentId, r); changed(); tel(take, 'unsent', 'gone', 'discarded') }
+}
+
+/** Where exactly this take is, how long, on which microphone. */
+export function takeState(take: TakeHandle): { phase: TakePhase; durationMs: number; mic: string | null } {
+  const r = recordingOf(take)
+  if (!r) return { phase: pendingTakes.has(take.id) ? 'starting' : 'gone', durationMs: 0, mic: null }
+  const phase: TakePhase = r.phase === 'recording' ? (r.recorder ? 'recording' : 'starting') : r.phase === 'idle' ? 'gone' : r.phase
+  return { phase, durationMs: totalMs(r), mic: r.mic ? micLine(r.mic) : null }
 }
 
 export function discardUnsent(agentId: string) {
@@ -300,7 +489,23 @@ export function restoreKept(): Promise<void> {
     if (!kept.length) return
     // A recording alive in another tab holds its lock: not ours to offer.
     const held = new Set(((await navigator.locks?.query().catch(() => null))?.held || []).map(lock => lock.name))
-    for (const k of nextPerAgent(kept, agentId => voiceStore.recordings.has(agentId))) {
+    // A VR take cut off by a reload comes back in its own slot, beside a desktop one (quest-vr.md).
+    for (const k of kept) {
+      if (!k.owner || k.owner === 'desktop' || held.has(LOCK_PREFIX + k.id)) continue
+      const slot = `take:${k.id}`
+      if (voiceStore.recordings.has(slot)) continue
+      const blob = await keepBlob(k).catch(() => null)
+      if (!blob) { void keepForget(k.id).catch(quiet); continue }
+      const durationMs = keptDuration(k)
+      voiceStore.recordings.set(slot, {
+        phase: 'unsent', recorder: null, stream: null, chunks: [], mime: blob.type || k.mime, startedAt: k.startedAt, durationMs,
+        cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted: k.state === 'recording',
+        slot, agentId: k.agentId, owner: k.owner as TakeOwner, ...(k.mic ? { mic: k.mic } : {}),
+      })
+      if (k.state === 'recording') void keepUpdate(k.id, { state: 'unsent', durationMs }).catch(quiet)
+      changed()
+    }
+    for (const k of nextPerAgent(kept.filter(k => !k.owner || k.owner === 'desktop'), agentId => voiceStore.recordings.has(agentId))) {
       if (held.has(LOCK_PREFIX + k.id) || voiceStore.recordings.has(k.agentId)) continue
       const blob = await keepBlob(k).catch(() => null)
       if (!blob) { void keepForget(k.id).catch(quiet); continue }
@@ -314,7 +519,8 @@ export function restoreKept(): Promise<void> {
       }
       voiceStore.recordings.set(k.agentId, {
         phase: 'unsent', recorder: null, stream: null, chunks: [], mime: blob.type || k.mime, startedAt: k.startedAt, durationMs,
-        cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted, ...(parts.length ? { parts } : {}),
+        cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted, ...(parts.length ? { parts } : {}), ...(k.mic ? { mic: k.mic } : {}),
+        slot: k.agentId, agentId: k.agentId, owner: 'desktop',
       })
       if (interrupted) void keepUpdate(k.id, { state: 'unsent', durationMs }).catch(quiet)
       changed()
@@ -362,10 +568,11 @@ if (typeof window !== 'undefined') {
 /** Every voice message being recorded, sent or waiting to be sent again (for the voice widget). */
 /** startedAt: this take's start (its clock); firstStartedAt: the first take's; beforeMs: the takes before it; durationMs:
  *  the whole message once stopped. */
-export function voiceMessageList(): Array<{ agentId: string; phase: Phase; startedAt: number; firstStartedAt: number; beforeMs: number; durationMs: number; interrupted: boolean; takes: number }> {
-  return [...voiceStore.recordings.entries()].map(([agentId, r]) => ({
-    agentId, phase: r.phase, startedAt: r.startedAt, firstStartedAt: r.parts?.[0]?.startedAt ?? r.startedAt, beforeMs: beforeMs(r),
+export function voiceMessageList(): Array<{ id: string; owner: TakeOwner; agentId: string; phase: Phase; startedAt: number; firstStartedAt: number; beforeMs: number; durationMs: number; interrupted: boolean; takes: number; mic: string | null }> {
+  return [...voiceStore.recordings.entries()].map(([slot, r]) => ({
+    id: r.keepId, owner: r.owner ?? 'desktop', agentId: r.agentId ?? slot, phase: r.phase, startedAt: r.startedAt, firstStartedAt: r.parts?.[0]?.startedAt ?? r.startedAt, beforeMs: beforeMs(r),
     durationMs: beforeMs(r) + r.durationMs, interrupted: Boolean(r.interrupted || r.previous?.interrupted), takes: (r.parts?.length || 0) + 1,
+    mic: r.mic ? micLine(r.mic) : null,
   }))
 }
 
@@ -403,7 +610,7 @@ export function VoiceMessageButton({ agentId, priority, large = false }: { agent
   const unsent = phase === 'unsent'
   const elapsed = r ? totalMs(r) : 0
   const title = recording
-    ? 'Recording a voice message: click (or let go) to send'
+    ? `Recording a voice message${r?.mic ? ` on ${micLine(r.mic)}` : ''}: click (or let go) to send`
     : phase === 'sending' ? 'Transcribing with ElevenLabs Scribe…'
       : unsent ? (r?.interrupted
         ? `A voice message of ${new Date(r.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} was interrupted by a reload: click to send it (play: listen, x: throw it away)`

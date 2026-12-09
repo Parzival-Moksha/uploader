@@ -15,6 +15,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { smokeHome } from './smoke-home.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.resolve(HERE, '..');
@@ -46,7 +47,7 @@ const logs = [];
 const engine = spawn(process.execPath, [path.join(PKG, 'src', 'index.js')], {
   cwd: path.resolve(PKG, '..', '..'), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   env: {
-    ...process.env, OASIS_PORT: String(PORT), OASIS_ROSTER: ROSTER, OASIS_ACCOUNTS: ACCOUNTS, OASIS_TELEGRAM: '0', OASIS_LOOKS: '0',
+    ...process.env, ...smokeHome(tmp), OASIS_PORT: String(PORT), OASIS_ROSTER: ROSTER, OASIS_ACCOUNTS: ACCOUNTS, OASIS_TELEGRAM: '0', OASIS_LOOKS: '0',
     OASIS_FAKE_CLOCK: '1', OASIS_SCHEDULE_START_MS: '0', OASIS_SCHEDULE_TICK_MS: '1000',
     OASIS_CLAUDE_BIN: path.join(HERE, 'fake-claude.js'), FAKE_CLAUDE_STATE: STATE, FAKE_CLAUDE_LOG: FAKE_LOG,
   },

@@ -30,6 +30,8 @@
 // state file), for /health and the builders' pace. Pure enough to unit-test with a fake clock
 // (src/lib/__tests__/agent-engine-accounts.test.ts).
 import fs from 'node:fs';
+import { execFile } from 'node:child_process';
+import { resolveClaude } from './claude.js';
 import { browserLine } from './browsers.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -80,6 +82,41 @@ export function parseAccounts(data) {
   return out;
 }
 
+/**
+ * The plan word from `claude auth status` (the runtime trial, 6 Dec; Animator: the panel said "Claude Ultra", the owner
+ * pays for Max). An agent's initialize names the plan its own way; auth status says what the login is subscribed to
+ * (subscriptionType "max", planTier "max_20x" -> "Claude Max 20x"). null when it says nothing usable.
+ */
+export function planWordFromAuth(status) {
+  const type = String(status?.subscriptionType || '').trim().toLowerCase();
+  if (!type || !/^[a-z0-9_-]{1,24}$/.test(type)) return null;
+  const word = type.charAt(0).toUpperCase() + type.slice(1);
+  const tier = String(status?.planTier || '').trim().toLowerCase();
+  const times = tier.startsWith(`${type}_`) ? tier.slice(type.length + 1) : '';
+  return `Claude ${word}${/^[0-9]{1,3}x$/.test(times) ? ` ${times}` : ''}`;
+}
+
+/** Runs `claude auth status` (no model call, a second or two) -> its JSON, or null. The engine hands it to Accounts. */
+export function readAuthStatus(env = process.env) {
+  return new Promise((resolve) => {
+    let c;
+    try { c = resolveClaude(); } catch { return resolve(null); }
+    execFile(c.command, [...c.prefixArgs, 'auth', 'status'], { env, windowsHide: true, timeout: 20000 }, (err, out) => {
+      if (err && !out) return resolve(null);
+      try { resolve(JSON.parse(String(out))); } catch { resolve(null); }
+    });
+  });
+}
+
+/** How long a signed-out account waits before one turn tries it again. */
+export const SIGNED_OUT_RETRY_MS = Number(process.env.OASIS_SIGNED_OUT_RETRY_MS || 30 * 60_000);
+/** The one thing to do for an expired sign-in of this account. */
+export function signInFix(a) {
+  if (a.id === CLI) return 'open a terminal, run claude, type /login and sign in to that account';
+  if (a.configDir) return `open a terminal, set CLAUDE_CONFIG_DIR=${a.configDir}, run claude, type /login and sign in to ${a.email || a.label}`;
+  return `make a new token for ${a.email || a.label} (in a terminal: claude setup-token) and put it in the Oasis's Accounts settings`;
+}
+
 export class Accounts {
   /**
    * @param {{ file: string|null, stateFile?: string|null, now?: () => number, log?: (...a: any[]) => void, onChange?: () => void }} o
@@ -88,6 +125,7 @@ export class Accounts {
     this.file = o.file || null;
     this.stateFile = o.stateFile || null;
     this.now = o.now || Date.now;
+    this.readAuth = o.readAuth || null; // readAuthStatus in the engine; a test's own answer; none: initialize's word
     this.log = o.log || (() => {});
     this.onChange = o.onChange || (() => {});
     this.mtime = null;
@@ -153,14 +191,64 @@ export class Accounts {
   /** What the CLI login is, learnt from an agent's free initialize (account.email, subscriptionType). */
   noteAccount(id, account) {
     if (id !== CLI || !account?.email) return;
-    if (this.cliInfo.email === account.email && this.cliInfo.plan === (account.subscriptionType || null)) return;
-    this.cliInfo = { email: account.email, plan: account.subscriptionType || null };
+    // The plan as `claude auth status` says it, once per login per engine run (planWordFromAuth); initialize's own
+    // word only until that answers, or when it cannot.
+    const authPlan = this.authPlan?.email === account.email ? this.authPlan.plan : null;
+    const plan = authPlan || account.subscriptionType || null;
+    if (this.readAuth && this.authPlan?.email !== account.email && !this.authAsking) {
+      this.authAsking = true;
+      this.readAuth().then((st) => {
+        this.authAsking = false;
+        // Asked once per login: an answer for another email, or none, is kept too (initialize's word stays).
+        const word = st && st.email === account.email ? planWordFromAuth(st) : null;
+        this.authPlan = { email: account.email, plan: word };
+        if (word && this.cliInfo.email === account.email && this.cliInfo.plan !== word) {
+          this.cliInfo = { email: account.email, plan: word };
+          this.saveState();
+          this.onChange();
+        }
+      }, () => { this.authAsking = false; });
+    }
+    if (this.cliInfo.email === account.email && this.cliInfo.plan === plan) return;
+    this.cliInfo = { email: account.email, plan };
     this.saveState();
     this.onChange();
   }
 
   stateOf(id) {
     return this.state[id] || (this.state[id] = { windows: {}, exhaustedUntil: null, why: null });
+  }
+
+/**
+   * A turn on this account failed as not signed in (Anorak 6 Dec 19:08: the Gmail login had expired, the engine kept
+   * choosing it, eight agents failed one by one for an hour). Marked here, so choose() skips it and /health says it
+   * (the fuel watcher tells him once). It is tried again by one turn every SIGNED_OUT_RETRY_MS, which clears it when
+   * he has signed in again; a failure keeps the first time (no second alarm).
+   */
+  markSignedOut(id, text = 'authentication_failed', now = this.now()) {
+    if (!id || !this.get(id)) return;
+    const s = this.stateOf(id);
+    const first = !s.signedOut;
+    s.signedOut = { at: s.signedOut?.at || now, retryAt: now + SIGNED_OUT_RETRY_MS, text: String(text).slice(0, 200) };
+    if (first) this.log(`accounts: ${this.get(id)?.label || id} is not signed in (${s.signedOut.text}): not chosen until it is again`);
+    this.saveState();
+    this.onChange();
+  }
+
+  /** A turn on it ended without a sign-in failure: it is signed in. */
+  signedIn(id) {
+    const s = id ? this.state[id] : null;
+    if (!s?.signedOut) return;
+    delete s.signedOut;
+    this.log(`accounts: ${this.get(id)?.label || id} is signed in again`);
+    this.saveState();
+    this.onChange();
+  }
+
+  /** Signed out and not yet due for its retry turn. */
+  isSignedOut(id, now = this.now()) {
+    const so = this.state[id]?.signedOut;
+    return Boolean(so && (so.retryAt || 0) > now);
   }
 
   isExhausted(id, now = this.now()) {
@@ -318,7 +406,7 @@ export class Accounts {
   /** The accounts that may take a turn now (an alias offered once). */
   available(now = this.now()) {
     const aliased = this.aliasOf(CLI);
-    return this.all().filter((a) => !(a.id === CLI && aliased) && !this.isExhausted(a.id, now));
+    return this.all().filter((a) => !(a.id === CLI && aliased) && !this.isExhausted(a.id, now) && !this.isSignedOut(a.id, now));
   }
 
   allExhausted(now = this.now()) {
@@ -367,7 +455,16 @@ export class Accounts {
    * village default sent every Chrome agent to the login without the extension, and his phone said so).
    * (The owner, 24 Nov: "push toward using the account that resets next... so we never leave tokens on the table".)
    */
-  choose({ pin = null, current = null, chrome = false } = {}, now = this.now()) {
+  choose(opts = {}, now = this.now()) {
+    const r = this.chooseAmong(opts, now);
+    // A signed-out account due for its retry is given to ONE turn: its retry time moves on as soon as it is picked
+    // (Merge Goat's NIT on 7355138d), and a failure of that turn marks it again.
+    const so = r ? this.state[r.id]?.signedOut : null;
+    if (so && (so.retryAt || 0) <= now) { so.retryAt = now + SIGNED_OUT_RETRY_MS; this.saveState(); }
+    return r;
+  }
+
+  chooseAmong({ pin = null, current = null, chrome = false } = {}, now = this.now()) {
     const ok = this.available(now);
     if (!ok.length) return null;
     const resolve = (id) => (id && id !== 'auto' ? ok.find((a) => a.id === id || (id === CLI && a.id === this.aliasOf(CLI))) : null);
@@ -377,7 +474,7 @@ export class Accounts {
     // Chrome: full logins only while there is one. The CLI login itself, never its token, even when one quota with one.
     let pool = ok;
     if (chrome) {
-      const full = [...ok.filter((a) => a.configDir), ...(!this.isExhausted(CLI, now) ? [this.get(CLI)] : [])];
+      const full = [...ok.filter((a) => a.configDir), ...(!this.isExhausted(CLI, now) && !this.isSignedOut(CLI, now) ? [this.get(CLI)] : [])];
       if (full.length) pool = full.filter((a, i) => full.findIndex((b) => b.id === a.id) === i);
       // Those with a Chrome connected, when any has one: the others cannot drive a browser at all.
       const withBrowser = pool.filter((a) => (this.browsersOf(a.id)?.count || 0) > 0);
@@ -468,6 +565,8 @@ export class Accounts {
         id: a.id, label: a.label, email: a.email, plan: a.plan, priority: a.priority, cli: a.id === CLI, sameAs: a.id === CLI ? aliased : null,
         exhaustedUntil: (this.state[a.id]?.exhaustedUntil || 0) > now ? this.state[a.id].exhaustedUntil : null,
         why: (this.state[a.id]?.exhaustedUntil || 0) > now ? this.state[a.id].why : null,
+        // Its sign-in expired (markSignedOut), with the one thing to do: the fuel watcher's Telegram line uses it.
+        signedOut: this.state[a.id]?.signedOut ? { at: this.state[a.id].signedOut.at, text: this.state[a.id].signedOut.text, fix: signInFix(a) } : null,
         windows: this.state[a.id]?.windows || {},
         pace: a.id === CLI && aliased ? null : this.pace(a.id, now),
         readAt: this.readAt(a.id),

@@ -27,6 +27,7 @@ import { ModelPreviewPanel, CraftedPreviewPanel } from './ModelPreview'
 import { generateSingleCraftedThumbnail, useCraftedThumbnailGenerator, useCatalogThumbnailGenerator, usePortalThumbnailGenerator } from '../../hooks/useThumbnailGenerator'
 import { usePricing, getConjurePriceKey } from '../../hooks/usePricing'
 import { extractPartialCraftData } from '../../lib/craft-stream'
+import { beginCraft } from '../../lib/craft-activity'
 import { addToSceneLibrary, getSceneLibrary } from '../../lib/forge/scene-library'
 import { derivePlayerCastSpawn } from '../../lib/player-avatar-runtime'
 import { findMissingLocalGeneratedImageIds, localGeneratedImageExists } from '../../lib/generated-images'
@@ -1470,8 +1471,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
   // CRAFT — LLM procedural geometry
   // ═══════════════════════════════════════════════════════════════════════════
 
-  const setCraftingState = useOasisStore(s => s.setCraftingState)
-
   const handleCraft = useCallback(async () => {
     if (!prompt.trim()) return
     setError(null)
@@ -1481,7 +1480,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
     const spawn = derivePlayerCastSpawn(4)
-    setCraftingState(true, craftPrompt, spawn.position)
+    const endCraft = beginCraft(craftPrompt, spawn.position)
     // ░▒▓ WORLD ISOLATION — capture origin world at craft start ▓▒░
     const originWorldId = useOasisStore.getState().activeWorldId
 
@@ -1622,13 +1621,10 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
       }
     } finally {
-      setActiveCrafts(n => {
-        const next = n - 1
-        if (next <= 0) setCraftingState(false)
-        return Math.max(0, next)
-      })
+      endCraft(useOasisStore.getState().craftedScenes.some(s => s.id === sceneId && s.objects.length > 0))
+      setActiveCrafts(n => Math.max(0, n - 1))
     }
-  }, [prompt, addCraftedScene, updateCraftedScene, craftedScenes, craftHistory, craftModel, setCraftingState])
+  }, [prompt, addCraftedScene, updateCraftedScene, craftedScenes, craftHistory, craftModel])
 
   // ═══════════════════════════════════════════════════════════════════════════
   // TERRAIN — LLM terrain generation

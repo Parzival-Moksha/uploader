@@ -117,6 +117,9 @@ export function parseTaskNotification(text) {
   return { taskId: tag('task-id'), toolUseId: tag('tool-use-id'), status: tag('status') || 'completed', summary: tag('summary'), result: tag('result') };
 }
 
+/** API calls kept per turn for the mid-turn split (each a few numbers). */
+const MAX_CALLS = 200;
+
 export class Normalizer {
   // Subagent runs by their agent id (the Agent result's agentId, a background task's task_id), kept after
   // a run ends so SendMessage can resume it: {toolUseId, taskId, description, subagentType}. Bounded.
@@ -148,7 +151,7 @@ export class Normalizer {
   }
 
   freshTurn() {
-    return { open: false, lastText: '', decisionPending: new Map(), denials: [], notices: [], startedAt: null };
+    return { open: false, lastText: '', decisionPending: new Map(), denials: [], notices: [], startedAt: null, calls: [], callOpen: null, callsCut: false };
   }
 
   /** Called by the owner when it sends a user message (live) or sees one (observe). */
@@ -238,6 +241,27 @@ export class Normalizer {
 
   onStreamEvent(msg) {
     const e = msg.event;
+    // Exact tokens per API call, for the mid-turn split (Morrow, 8 Dec): message_start carries the input and cache
+    // counts, message_delta the final counts. Only the agent's own calls (a helper books its own). At most MAX_CALLS a
+    // turn; past that the turn says so and the split falls back to wall time.
+    if (!msg.parent_tool_use_id) {
+      if (e?.type === 'message_start' && e.message?.usage) {
+        const u = e.message.usage;
+        this.turn.callOpen = { in: u.input_tokens ?? 0, out: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 };
+      } else if (e?.type === 'message_delta' && this.turn.callOpen) {
+        const call = this.turn.callOpen;
+        this.turn.callOpen = null;
+        // The delta's counts are final (message_start's output is a partial): they replace, never add. Citizens measured
+        // on 8 Dec that result.usage is exactly the sum of the calls' deltas.
+        const u = e.usage || {};
+        if (typeof u.output_tokens === 'number') call.out = u.output_tokens;
+        if (typeof u.input_tokens === 'number') call.in = u.input_tokens;
+        if (typeof u.cache_read_input_tokens === 'number') call.cacheRead = u.cache_read_input_tokens;
+        if (typeof u.cache_creation_input_tokens === 'number') call.cacheWrite = u.cache_creation_input_tokens;
+        if (this.turn.calls.length < MAX_CALLS) this.turn.calls.push({ t: Date.now(), ...call });
+        else this.turn.callsCut = true;
+      }
+    }
     if (e?.type === 'content_block_delta' && e.delta?.type === 'text_delta') {
       this.emit('text.delta', { messageId: msg.api_message_id || null, index: e.index, text: e.delta.text, parentToolUseId: msg.parent_tool_use_id || null });
     }
@@ -520,6 +544,9 @@ export class Normalizer {
       stopReason: r.stop_reason || null,
       errors: r.errors || undefined,
       notices: this.turn.notices.length ? this.turn.notices : undefined,
+      // The turn's own API calls with their exact tokens and end times (the mid-turn split; agent-hours.js).
+      ...(this.turn.calls.length ? { calls: this.turn.calls } : {}),
+      ...(this.turn.callsCut ? { callsCut: true } : {}),
       // The agent marked a reply in this turn for the owner (<for-owner/>; Anorak 3 Dec 11:28).
       ...(this.turn.forOwnerMarked ? { forOwnerMarked: true } : {}),
       // The one line the agent wrote for him (<for-owner>…</for-owner>): the page lifts it into his lane, the rest folds.

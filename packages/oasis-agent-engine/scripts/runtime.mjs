@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ░▒▓ RUNTIME — the same villager on another runtime (Anorak 6 Dec 00:44, the owner's runtime trial) ▓▒░
-//   node runtime.mjs <agent> <claude|grok|codex|hermes> [--model <id>] [--effort <level>] [--session <id>] [--as "<sender>"]
+//   node runtime.mjs <agent> <claude|codex|grok|gemini|hermes> [--model <id>] [--effort <level>] [--session <id>] [--as "<sender>"]
 // It keeps its id, name, folder, identity (card, body, home, skin, hours), voice, schedule and permission mode; it starts
 // a fresh session on the new runtime, and the old session stays on disk (printed, so --session can continue it when it
 // goes back). Between turns only. Asked by the owner, a named sender (--as) or Anorak (from its own shell); not by
@@ -17,7 +17,7 @@ const model = flag('--model');
 const effort = flag('--effort');
 const sessionId = flag('--session');
 const [agent, runtime] = args;
-if (!agent || !runtime) out({ error: 'usage: node runtime.mjs <agent> <claude|grok|codex|hermes> [--model <id>] [--effort <level>] [--session <id>] [--as "<sender>"]' }, 2);
+if (!agent || !runtime) out({ error: 'usage: node runtime.mjs <agent> <claude|codex|grok|gemini|hermes> [--model <id>] [--effort <level>] [--session <id>] [--as "<sender>"]' }, 2);
 
 let response;
 try {

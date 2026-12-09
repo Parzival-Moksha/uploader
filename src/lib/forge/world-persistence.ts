@@ -441,6 +441,11 @@ let pendingSaveOptions: DebouncedSaveOptions | null = null
 // answer has just moved on. A world switch (cancelPendingSave) drops a save still waiting.
 let saveInFlight: Promise<void> | null = null
 let saveGeneration = 0
+// The last save that answered was refused as a conflict, and none has passed since (hooks/useWorldEvents.ts saves again
+// once the page has caught up with the server's save).
+let lastSaveRefused = false
+/** The page's last save was refused (a conflict) and nothing has saved since. */
+export function saveWasRefused(): boolean { return lastSaveRefused }
 
 function sendInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string | undefined, options: DebouncedSaveOptions | null): Promise<SaveWorldResponse | null> {
   const generation = saveGeneration
@@ -448,6 +453,8 @@ function sendInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: st
     if (generation !== saveGeneration) return null
     const clientLoadedAt = options?.getClientLoadedAt ? options.getClientLoadedAt() : options?.clientLoadedAt
     const result = await saveWorld(state, worldId, clientLoadedAt ? { clientLoadedAt } : {})
+    if (result?.conflict) lastSaveRefused = true
+    else if (result?.saved) lastSaveRefused = false
     options?.onResult?.(result)
     return result
   }
@@ -494,7 +501,9 @@ export async function flushPendingSaveWorld(worldId?: string): Promise<SaveWorld
 /** ░▒▓ Cancel any pending debounced save — MUST be called before world switch ▓▒░
  * Prevents stale saves from overwriting the new world's state (especially lights). A save waiting behind the one on
  * its way is dropped too; the next world's saves do not wait for the old world's. */
-export function cancelPendingSave(): void {
+/** Drops a save still waiting; true if one was (its change is in the store and not yet on the server). */
+export function cancelPendingSave(): boolean {
+  const hadPending = Boolean(saveTimer && pendingSaveState)
   if (saveTimer) {
     clearTimeout(saveTimer)
     saveTimer = null
@@ -503,6 +512,7 @@ export function cancelPendingSave(): void {
   pendingSaveOptions = null
   saveGeneration += 1
   saveInFlight = null
+  return hadPending
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════

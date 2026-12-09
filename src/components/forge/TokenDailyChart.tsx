@@ -11,11 +11,13 @@
 
 import { useState } from 'react'
 
-export type Family = 'opus' | 'fable' | 'sonnet' | 'haiku' | 'other'
+// Claude's models, then the other agents on this machine (Codex, Grok, Hermes), each one colour (the owner, 6 Dec:
+// one bar of every runtime and model).
+export type Family = 'opus' | 'fable' | 'sonnet' | 'haiku' | 'other' | 'codex' | 'grok' | 'hermes' | 'gemini'
 export interface Counts { input: number; cacheWrite: number; cacheRead: number; output: number }
 export interface ChartDay {
   day: string
-  families: Record<Family, Counts>
+  families: Partial<Record<Family, Counts>>
   /** What no family holds (deleted transcripts from before the split by model): shown grey, never guessed. */
   unsplit?: Counts
   counts?: Counts
@@ -23,9 +25,9 @@ export interface ChartDay {
   future?: boolean
 }
 
-export const FAMILY_ORDER: Family[] = ['opus', 'fable', 'sonnet', 'haiku', 'other']
-export const FAMILY_COLOR: Record<Family, string> = { opus: '#3987e5', fable: '#d95926', sonnet: '#199e70', haiku: '#c98500', other: '#d55181' }
-export const FAMILY_LABEL: Record<Family, string> = { opus: 'Opus', fable: 'Fable', sonnet: 'Sonnet', haiku: 'Haiku', other: 'Other' }
+export const FAMILY_ORDER: Family[] = ['opus', 'fable', 'sonnet', 'haiku', 'other', 'codex', 'grok', 'hermes', 'gemini']
+export const FAMILY_COLOR: Record<Family, string> = { opus: '#3987e5', fable: '#d95926', sonnet: '#199e70', haiku: '#c98500', other: '#d55181', codex: '#8b6fd6', grok: '#6fa8b8', hermes: '#9aa04a', gemini: '#3fd0f0' }
+export const FAMILY_LABEL: Record<Family, string> = { opus: 'Opus', fable: 'Fable', sonnet: 'Sonnet', haiku: 'Haiku', other: 'Other', codex: 'Codex', grok: 'Grok', hermes: 'Hermes', gemini: 'Gemini' }
 const UNSPLIT_COLOR = '#6b6b66'
 
 const all = (c: Counts | undefined) => (c ? c.input + c.cacheWrite + c.cacheRead + c.output : 0)
@@ -145,7 +147,7 @@ export function TokenDailyChart({ title, days, style, height = style === 'week' 
                 <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: FAMILY_COLOR[f] }} />
                 <span className="w-12 text-white/80">{FAMILY_LABEL[f]}</span>
                 <span className="font-mono text-white/95">{fmt(all(hovered.families[f]))}</span>
-                <span className="text-white/50">· written {fmt(hovered.families[f].output)}</span>
+                <span className="text-white/50">· written {fmt(hovered.families[f]?.output ?? 0)}</span>
               </div>
             ))}
             {all(hovered.unsplit) > 0 && (

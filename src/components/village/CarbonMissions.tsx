@@ -8,16 +8,24 @@
 // with voice typing and quick answers. Answering writes into the file and tells Anorak.
 // Time with Mindcraft open is counted work at valor 1 (work-vow), so answering counts.
 
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useAgentVoiceInput } from '../../hooks/useAgentVoiceInput'
+import { CarbonHeader, CarbonRow, dayShort } from './CarbonRow'
+import { expectedXp, tookMinutes } from '../../lib/village/mission-xp'
+import { MissionScoreEditor } from './MissionScoreEditor'
+import { MissionTimerBar } from './MissionTimerBar'
+import { lookSecondsOf } from './useMissionLook'
+import { ValorSlider } from './ValorSlider'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { renderMarkdown } from '../../lib/anorak-renderers'
-import { ANSWER_MAX, CARBON_GROUPS, nowMissions, askingAgent, quickAnswer, sortCarbon, splitCommands, type CarbonMission, type CarbonSort } from '../../lib/village/carbon-missions'
-import { setDraftText } from '../../lib/voice/village-dictation'
+import { ANSWER_MAX, CARBON_GROUPS, nowMissions, askingAgent, sortCarbon, splitCommands, type CarbonMission, type CarbonSort } from '../../lib/village/carbon-missions'
+import { dictationVersion, dictationView, setDraftText, subscribeDictation, takeDraftForSend, toggleDictation } from '../../lib/voice/village-dictation'
+import { missionVoiceKey, rememberMissionTalk } from '../../lib/village/mission-voice'
+import { VoiceMessageButton } from './VoiceMessage'
 import { useOasisStore } from '../../store/oasisStore'
 import { focusVillageAgent } from './village-actions'
 import { useMindcraftLook } from './mindcraft-look'
 import { startOwnRun } from './work-vow-client'
 import { NOW_CHANGED, NowCards, nowChanged } from './NowMissions'
+import { WatchRows } from './WatchRows'
 import { MinutesStepper } from './OwnMissionPanel'
 import { embeddedAttachments } from '../../lib/village/mission-media'
 
@@ -59,25 +67,6 @@ type Filter = 'open' | 'parked' | 'answered' | 'mine' | 'all'
 /** The kit's .mc-btn is a full-width block; in a row of answers each button is as wide as its words. */
 const INLINE_BTN = { display: 'inline-block', width: 'auto', minWidth: 96, padding: '10px 18px 9px' } as const
 
-function priorityColor(p: number | null): string {
-  if (p === null) return 'rgba(255,255,255,0.45)'
-  return p >= 0.5 ? '#fbbf24' : p >= 0.25 ? '#fde68a' : '#cbd5e1'
-}
-
-function dayShort(date: string): string {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return date || '—'
-  return new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
-}
-
-function Stat({ label, value, color }: { label: string; value: string; color?: string }) {
-  return (
-    <span className="mc-field flex items-baseline gap-1.5 px-2 py-0.5">
-      <span className="text-[11px] uppercase tracking-[0.14em] text-white/50">{label}</span>
-      <span className="font-bold" style={color ? { color } : undefined}>{value}</span>
-    </span>
-  )
-}
-
 /** A command from the mission, in a box with a copy button (the owner runs it himself). */
 export function CommandBox({ text }: { text: string }) {
   const [copied, setCopied] = useState(false)
@@ -108,29 +97,22 @@ function keepKeys(event: React.KeyboardEvent) {
  * in place). It posts to /api/village/questions, which writes the file and tells the asker and Anorak.
  * `onDone` runs after a successful answer (or "not enough"); the caller re-reads its list.
  */
-export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; onDone: () => void }) {
+export function CarbonAnswerBox({ mission, onDone, valor = 1 }: { mission: CarbonMission; onDone: () => void; valor?: number }) {
   useMindcraftLook()
   const onAnswered = onDone
   const openedAt = useRef(Date.now())
-  const [draft, setDraft] = useState('')
-  const draftRef = useRef('')
-  draftRef.current = draft
+  // The mic and the words live in the village's draft store under mission:<file> (mission-voice.ts), like an agent's
+  // box: closing Mindcraft keeps the mic on and the words here, the voice widget shows the mission (its title, timer
+  // and XP), and a page reload keeps the draft.
+  const voiceKey = missionVoiceKey(mission.file)
+  useSyncExternalStore(subscribeDictation, dictationVersion, () => 0)
+  const voice = dictationView(voiceKey)
+  const draft = voice.text
+  const setDraft = (text: string) => setDraftText(voiceKey, text)
+  useEffect(() => { rememberMissionTalk(mission.file, { title: mission.title, priority: mission.priority, valor }) }, [mission.file, mission.title, mission.priority, valor])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const voiceBase = useRef<string | null>(null)
   const failed = useFailedAttachments(mission.body)
-  const join = (base: string, spoken: string) => (base.trim() && spoken.trim() ? `${base.trim()} ${spoken.trim()}` : `${base}${spoken}`)
-  const voice = useAgentVoiceInput({
-    keepAs: 'Carbon missions', // the kept voice-typing file says where it was said (Debugger, 29 Nov)
-    onLiveText: spoken => {
-      if (voiceBase.current === null) voiceBase.current = draftRef.current
-      setDraft(join(voiceBase.current, spoken))
-    },
-    onTranscript: spoken => {
-      setDraft(join(voiceBase.current ?? draftRef.current, spoken))
-      voiceBase.current = null
-    },
-  })
   // "Not enough to decide": the asker is told to add what is missing to the file; the mission sinks until it does.
   const notEnough = async () => {
     if (busy) return
@@ -149,14 +131,22 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
   }
   const answered = mission.state === 'answered'
 
-  const submit = useCallback(async (answer: string, state: 'answered' | 'parked') => {
-    if (!answer.trim() || busy) return
+  // `compose` makes the answer from the box's words as the send takes them (Merge Goat on 6fefccf1: words that settle
+  // as the mic stops are in the take, so they are in the answer too, never dropped between the click and the send).
+  const submit = useCallback(async (compose: (words: string) => string, state: 'answered' | 'parked') => {
+    if (busy) return
+    // The send takes the box: the mic stops, its last words are in; a failed send leaves the words where they were.
+    const take = takeDraftForSend(voiceKey)
+    const answer = compose(take.text)
+    if (!answer.trim()) return
     if (answer.length > ANSWER_MAX) return setError(`${answer.length.toLocaleString('en-GB')} characters: the most is ${ANSWER_MAX.toLocaleString('en-GB')}. Shorten it a little; nothing is lost from the box.`)
-    if (voice.listening) voice.stop()
     setBusy(true)
     setError('')
     try {
-      const took = Math.max(1, Math.ceil((Date.now() - openedAt.current) / 60_000))
+      // What Done and an answer report as time taken: the look-timer's counted seconds on this mission (pauses and idle
+      // left out; the owner, 7 Dec), else the wall time since the box opened (a box with no timer bar open beside it).
+      const looked = lookSecondsOf(mission.file)
+      const took = looked !== null ? tookMinutes(looked) : Math.max(1, Math.ceil((Date.now() - openedAt.current) / 60_000))
       const response = await fetch('/api/village/questions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -164,24 +154,27 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
       })
       const data = await response.json().catch(() => ({})) as { error?: string }
       if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
-      setDraft('')
+      take.sent()
       onAnswered()
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : String(problem))
     } finally {
       setBusy(false)
     }
-  }, [busy, failed, mission.file, mission.markdown, onAnswered, voice])
+  }, [busy, failed, mission.file, mission.markdown, onAnswered, voiceKey])
 
-  const quick = (choice: 'yes' | 'no' | 'later' | 'done') => {
-    const q = quickAnswer(choice, mission)
-    // A word typed or said in the box goes with the quick answer.
-    void submit(draft.trim() ? `${q.answer}. ${draft.trim()}` : q.answer, q.state)
+  const done = () => {
+    void submit(words => words.trim() || 'done', 'answered')
   }
+  const literalQuick = (['yes', 'no', 'later'] as const).filter(word => {
+    const line = mission.markdown.split('\n').some(row => row.trim().toLowerCase() === word)
+    return line || mission.recommend.trim().toLowerCase() === word
+  })
 
   return (
     <div className="mc-scope" data-mindcraft="answer-box">
         <div className="flex shrink-0 flex-col gap-2" onKeyDown={keepKeys}>
+          <div className="mc-strong break-words text-[22px] leading-tight" data-mindcraft="recording-title">{mission.title}</div>
           {failed.length > 0 && (
             <div data-mindcraft="attachment-failed" className="rounded border border-rose-300/40 bg-rose-500/10 px-2.5 py-1.5 text-[14px] text-rose-100">
               ⚠ {failed.join(', ')} did not load in this card. Anything you answer goes to {mission.by || 'the asker'} as a note; the question stays open until you can see it.
@@ -196,24 +189,26 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
               onKeyDown={event => {
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault()
-                  void submit(draft, 'answered')
+                  void submit(words => words, 'answered')
                 }
               }}
               placeholder={answered ? 'Change your answer (Enter sends)' : 'Say or type your answer (Enter sends)'}
               className="mc-field min-w-0 flex-1 resize-none px-2.5 py-1.5 text-[15px] text-white outline-none placeholder:text-white/35"
             />
             {voice.supported && (
-              <button type="button" onClick={() => voice.toggle()} className="mc-btn px-3 py-2" style={INLINE_BTN} data-tone={voice.listening ? 'stop' : undefined} title={voice.listening ? 'Stop the mic' : 'Talk: your words appear in the box'}>
+              <button type="button" data-mindcraft="mic" onClick={() => toggleDictation(voiceKey)} className="mc-btn px-3 py-2" style={INLINE_BTN} data-tone={voice.listening ? 'stop' : undefined} title={voice.listening ? 'Stop the mic (your words stay in the box)' : 'Talk: your words appear in the box. Close Mindcraft and the mic stays on; the box at the top shows it'}>
                 {voice.listening ? '■ mic' : '🎙'}
               </button>
             )}
-            <button type="button" disabled={busy || !draft.trim()} onClick={() => { void submit(draft, 'answered') }} className="mc-btn px-3 py-2" style={INLINE_BTN} data-tone="go">answer</button>
+            {/* A voice message (he will mostly send these, 7 Dec): recorded, transcribed by the engine, and its words put in
+                this box after what is there; click to start, click again to stop (VoiceMessage.tsx, mission:<file>). */}
+            <span data-mindcraft="voice-message" className="shrink-0"><VoiceMessageButton agentId={voiceKey} /></span>
+            <button type="button" data-mindcraft="done" disabled={busy} onClick={done} className="mc-btn mc-done" style={INLINE_BTN} data-tone="go">Done</button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" disabled={busy} onClick={() => quick('yes')} className="mc-btn px-3 py-1" style={INLINE_BTN} data-tone="go" title={mission.recommend ? `Yes: ${mission.recommend}` : 'Yes'}>Yes{mission.recommend ? ' (as recommended)' : ''}</button>
-            <button type="button" disabled={busy} onClick={() => quick('no')} className="mc-btn px-3 py-1" style={INLINE_BTN} data-tone="stop">No</button>
-            <button type="button" disabled={busy} onClick={() => quick('later')} className="mc-btn px-3 py-1" style={INLINE_BTN}>Later</button>
-            {mission.kind === 'task' && <button type="button" disabled={busy} onClick={() => quick('done')} className="mc-btn px-3 py-1" style={INLINE_BTN} data-tone="go">Done</button>}
+            {literalQuick.map(word => (
+              <button key={word} type="button" disabled={busy} onClick={() => { void submit(words => (words.trim() ? `${word}. ${words.trim()}` : word), word === 'later' ? 'parked' : 'answered') }} className="mc-btn mc-quick" style={{ ...INLINE_BTN, minWidth: 0, padding: '2px 8px' }}>{word}</button>
+            ))}
             {!answered && (
               <button type="button" data-mindcraft="not-enough" disabled={busy} onClick={() => { void notEnough() }} className="ml-auto text-[13px] text-amber-200/80 underline decoration-dotted hover:text-amber-100" title="The asker is told to add what is missing to the file; until then this mission sits at the bottom">
                 not enough to decide
@@ -232,7 +227,7 @@ export function CarbonAnswerBox({ mission, onDone }: { mission: CarbonMission; o
   )
 }
 
-function MissionView({ mission, onBack, onAnswered }: { mission: CarbonMission; onBack: () => void; onAnswered: () => void }) {
+function MissionView({ mission, onBack, onAnswered, onMission }: { mission: CarbonMission; onBack: () => void; onAnswered: () => void; onMission: (next: CarbonMission) => void }) {
   // The whole body, nothing cut; commands stand in their own box with a copy button.
   const body = useMemo(() => splitCommands(mission.body).map((part, index) => (part.kind === 'command'
     ? <CommandBox key={index} text={part.text} />
@@ -252,14 +247,18 @@ function MissionView({ mission, onBack, onAnswered }: { mission: CarbonMission; 
     focusVillageAgent(askerId)
   }
   const answered = mission.state === 'answered'
+  const xp = expectedXp(mission)
+  const scored = mission.urgency !== null && mission.impact !== null && mission.ease !== null
+  const [valor, setValor] = useState(1)
 
   return (
-    <div data-mindcraft="carbon-mission" className="flex h-full min-h-0 flex-1 flex-col gap-2.5 text-[15px]">
+    <div data-mindcraft="carbon-mission" className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2.5 text-[18px]">
+      <MissionTimerBar mission={mission} valor={valor} className="mc-timer" />
       <div className="flex items-start gap-3">
         <button type="button" onClick={onBack} className="mc-field shrink-0 px-2.5 py-1 text-[13px] font-bold hover:brightness-125">← all missions</button>
         <div className="min-w-0 flex-1">
           <div className="text-[11px] uppercase tracking-[0.2em] text-white/50">{mission.kind === 'task' ? 'A thing to do' : 'A question'} · asked {dayShort(mission.asked)}{mission.by ? ` by ${mission.by}` : ''}</div>
-          <div className="mc-strong break-words text-[21px] leading-tight">{mission.title}</div>
+          <div className="mc-strong break-words text-[22px] leading-tight">{mission.title}</div>
         </div>
         {askerId && (
           <button type="button" data-mindcraft="talk-to-asker" onClick={talk} className="mc-btn shrink-0 px-3 py-1" style={INLINE_BTN} title={`Open ${askerName}'s panel with this mission quoted in its box; close it to come back here`}>
@@ -268,14 +267,15 @@ function MissionView({ mission, onBack, onAnswered }: { mission: CarbonMission; 
         )}
       </div>
       {mission.sinking && <div className="text-amber-200/80">You marked this “not enough to decide” on {dayShort(mission.unclear?.date || '')}; {askerName || 'the asker'} was asked to add what is missing.</div>}
-      <div className="flex flex-wrap gap-1.5 text-[14px]">
-        <Stat label="priority" value={mission.priority === null ? '—' : mission.priority.toFixed(2)} color={priorityColor(mission.priority)} />
-        <Stat label="minutes" value={mission.minutes === null ? '—' : `~${mission.minutes}`} />
-        <Stat label="urgency" value={String(mission.urgency ?? '—')} />
-        <Stat label="impact" value={String(mission.impact ?? '—')} />
-        <Stat label="ease" value={String(mission.ease ?? '—')} />
-        <Stat label="state" value={mission.state === 'parked' ? `later${mission.backOn ? `, back ${mission.backOn}` : ''}` : mission.state} />
+      <div data-mindcraft="expected-xp" className="mc-stats">
+        <span className="mc-xp-num">{xp}</span>
+        <span className="mc-xp-unit">XP</span>
+        <span className="mc-stat">priority {mission.priority === null ? '—' : mission.priority.toFixed(2)}</span>
+        <span className="mc-stat">{mission.minutes === null ? 'minutes —' : `${mission.minutes} min`}</span>
       </div>
+      {!scored && <div className="text-[16px] text-white/70">urgency {mission.urgency ?? '—'} · impact {mission.impact ?? '—'} · ease {mission.ease ?? '—'}</div>}
+      <MissionScoreEditor mission={mission} onChange={onMission} className="mc-score" />
+      <ValorSlider mission={mission} onChange={setValor} className="mc-valor" />
       {mission.blocks && <div className="text-white/75"><span className="text-[11px] uppercase tracking-[0.14em] text-white/50">waits on it </span>{mission.blocks}</div>}
       <div className="mc-card min-h-[120px] flex-1 overflow-y-auto px-3 py-2 leading-relaxed text-white/90">
         {body}
@@ -289,7 +289,7 @@ function MissionView({ mission, onBack, onAnswered }: { mission: CarbonMission; 
         )}
       </div>
       {mission.by.trim().toLowerCase() === 'owner' && mission.state !== 'answered' && <StartOwn mission={mission} onStarted={onAnswered} />}
-      <CarbonAnswerBox mission={mission} onDone={onAnswered} />
+      <CarbonAnswerBox mission={mission} onDone={onAnswered} valor={valor} />
     </div>
   )
 }
@@ -357,25 +357,23 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
   const openMinutes = open.reduce((sum, m) => sum + (m.minutes || 0), 0)
   const current = selected ? (missions || []).find(m => m.file === selected) || null : null
 
-  if (current) {
-    return <MissionView key={current.file} mission={current} onBack={() => setSelected(null)} onAnswered={() => { setSelected(null); void load(); nowChanged() }} />
-  }
   if (!missions) return <div className="p-4 text-white/55">{error ? `Can't read the missions: ${error}` : 'Reading the missions…'}</div>
 
-  const header = 'grid grid-cols-[minmax(0,1fr)_58px_52px_34px_34px_34px_64px] items-center gap-x-2'
   return (
-    <div data-mindcraft="carbon" className="flex h-full min-h-0 flex-1 flex-col gap-2 text-[14.5px]">
+    <div data-mindcraft="carbon" className="flex h-full min-h-0 flex-1 gap-3 text-[22px]">
+    <div className={`flex min-h-0 min-w-[280px] flex-col gap-2 ${current ? 'w-[44%] max-w-[560px] shrink-0' : 'min-w-0 flex-1'}`}>
       {filter === 'open' && <NowCards missions={now} onOpen={file => setSelected(file)} />}
+      {filter === 'open' && <WatchRows />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-white/75">{filter === 'open' ? <><b className="text-white">After these three</b> · </> : null}<b className="text-white">{open.length - (filter === 'open' ? now.length : 0)} open</b>{openMinutes ? ` · about ${openMinutes} min of your time in all` : ''}</div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <label className="mc-field flex items-center gap-1.5 px-2 py-1 text-[13px]">
+          <label className="mc-field flex items-center gap-1.5 px-2 py-1 text-[20px]">
             sort
             <select value={sort} onChange={event => setSort(event.target.value as CarbonSort)} onKeyDown={keepKeys}>
               {SORTS.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
             </select>
           </label>
-          <label className="mc-field flex items-center gap-1.5 px-2 py-1 text-[13px]">
+          <label className="mc-field flex items-center gap-1.5 px-2 py-1 text-[20px]">
             show
             <select value={filter} onChange={event => setFilter(event.target.value as Filter)} onKeyDown={keepKeys}>
               <option value="open">open</option>
@@ -392,9 +390,7 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
         <div className="py-6 text-center text-white/50">{missions.length ? `Nothing ${filter === 'parked' ? 'for later' : filter}.` : 'When your agents need a decision from you, it shows up here.'}</div>
       ) : (
         <div className="mc-card flex min-h-0 flex-col overflow-y-auto">
-          <div className={`${header} sticky top-0 z-10 border-b border-white/10 bg-black/60 px-3 py-1.5 text-[11px] uppercase tracking-[0.12em] text-white/50`}>
-            <span>mission</span><span className="text-right">priority</span><span className="text-right">min</span><span className="text-center" title="urgency">U</span><span className="text-center" title="impact">I</span><span className="text-center" title="ease">E</span><span className="text-right">asked</span>
-          </div>
+          <CarbonHeader className="sticky top-0 z-10 border-b border-white/10 bg-black/60" />
           {shown.map((m, index) => (
             <Fragment key={m.file}>
             {filter === 'open' && (index === 0 || shown[index - 1].group !== m.group) && (() => {
@@ -403,33 +399,18 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
               const minutes = members.reduce((sum, x) => sum + (x.minutes || 0), 0)
               const time = minutes >= 60 ? `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}` : `${minutes} min`
               return (
-                <div data-mindcraft="carbon-group" className="border-b border-white/10 bg-white/5 px-3 py-1.5 text-[13px]">
+                <div data-mindcraft="carbon-group" className="border-b border-white/10 bg-white/5 px-3 py-1.5 text-[20px]">
                   <b className="text-white">{group.label}</b> <span className="text-white/60">· {members.length} · about {time}{group.hint ? ` · ${group.hint}` : ''}</span>
                 </div>
               )
             })()}
-            <button
-              type="button"
-              data-mindcraft="carbon-row"
-              onClick={() => setSelected(m.file)}
-              className={`${header} border-b border-white/5 px-3 py-2 text-left hover:bg-white/5`}
-              style={{ opacity: m.state === 'open' ? 1 : 0.6 }}
-            >
-              <span className="min-w-0">
-                <span className="block break-words leading-snug text-white">{/* A task: a small word, not "☐" (it read as a missing character, 2026-11-25). */}{m.kind === 'task' ? <span className="mr-1.5 rounded border border-white/25 px-1 align-[1px] text-[10px] uppercase tracking-[0.1em] text-white/60">task</span> : null}{m.title}</span>
-                <span className="block break-words text-[12.5px] leading-snug text-white/50">{m.by || 'someone'}{m.blocks ? ` · waits: ${m.blocks}` : ''}{m.state === 'parked' ? ` · later${m.backOn ? `, back ${m.backOn}` : ''}` : m.state !== 'open' ? ` · ${m.state}` : ''}{m.sinking ? ' · waiting for more detail' : ''}</span>
-              </span>
-              <span className="text-right font-bold tabular-nums" style={{ color: priorityColor(m.priority) }}>{m.priority === null ? '—' : m.priority.toFixed(2)}</span>
-              <span className="text-right tabular-nums text-white/80">{m.minutes === null ? '—' : `~${m.minutes}`}</span>
-              <span className="text-center tabular-nums text-white/80">{m.urgency ?? '—'}</span>
-              <span className="text-center tabular-nums text-white/80">{m.impact ?? '—'}</span>
-              <span className="text-center tabular-nums text-white/80">{m.ease ?? '—'}</span>
-              <span className="text-right text-[13px] text-white/60">{dayShort(m.asked)}</span>
-            </button>
+            <CarbonRow m={m} onOpen={() => setSelected(m.file)} border={m.file === selected ? '#f1dca8' : undefined} />
             </Fragment>
           ))}
         </div>
       )}
+    </div>
+    {current && <MissionView key={current.file} mission={current} onBack={() => setSelected(null)} onAnswered={() => { setSelected(null); void load(); nowChanged() }} onMission={next => setMissions(list => (list || []).map(item => item.file === next.file ? next : item))} />}
     </div>
   )
 }

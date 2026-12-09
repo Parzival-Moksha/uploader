@@ -22,6 +22,10 @@ export const FEATURE_KEY_RULES: Record<string, FeatureKeyRule> = {
   'meshy-object': { name: 'Text to 3D Level 2', anyOf: ['MESHY_API_KEY', 'TRIPO_API_KEY'], service: 'Meshy or Tripo', keychainKey: 'meshy' },
   'pic-to-3d': { name: 'Pic to 3D', anyOf: ['MESHY_API_KEY', 'TRIPO_API_KEY'], service: 'Meshy or Tripo', keychainKey: 'meshy' },
   'text-to-pic': { name: 'Text to Pic', anyOf: ['OPENROUTER_API_KEY'], service: 'OpenRouter', keychainKey: 'openrouter' },
+  // Studio stations (Anorak 6 Dec, from the owner's take: "please don't give me soon"): a station is locked only for a
+  // person without its key, and its panel says which. Diarization needs none (it runs on this machine).
+  'studio-voice': { name: 'AI voice', anyOf: ['ELEVENLABS_API_KEY'], service: 'ElevenLabs', keychainKey: 'elevenlabs' },
+  'studio-illustration': { name: 'Illustration', anyOf: ['OPENROUTER_API_KEY', 'FAL_KEY'], service: 'OpenRouter or fal', keychainKey: 'openrouter' },
 }
 
 /**

@@ -73,6 +73,7 @@ import { completeQuest } from '@/lib/quests'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
 import { FREE_MOUSE_ADOPTED_KEY, adoptFreeMouseDefault, baseCameraOf, cameraKeyAction, isFreeMouseMode, nextWalkingView, noclipToggle, type ControlMode } from '@/lib/camera-modes'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
+import { thirdPersonAimNear } from '@/lib/aim-near'
 import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID, WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { preloadPortalRevealRoll } from '@/lib/portal-transition-settings'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
@@ -143,6 +144,7 @@ import { useFlopCaps } from '@/lib/use-flop-caps'
 import { GameMenu, OPEN_CONFIG_EVENT, OPEN_HELP_EVENT } from './game-menu/GameMenu'
 import { CharacterMenu } from './village/CharacterMenu'
 import { GameMenuRailButton } from './game-menu/GameMenuRailButton'
+import { WorldMapLayer } from './forge/WorldMapLayer'
 import { CharacterRailButton } from './village/CharacterRailButton'
 import { SpellsNudge } from './forge/SpellsNudge'
 import { PhonePlacementBar } from './forge/PhonePlacementBar'
@@ -236,6 +238,11 @@ function PointerLockRaycaster() {
             )
           }
           state.raycaster.setFromCamera(state.pointer, state.camera)
+          // Third person: a click counts from his body, not the lens (lib/aim-near.ts; the owner, 21 Nov: a fern
+          // behind him took the click, not the agent at his crosshair). Placing and painting have their own states.
+          const feet = useInputManager.getState().inputState === 'third-person' ? getPlayerAvatarPose()?.position ?? null : null
+          const { origin, direction } = state.raycaster.ray
+          state.raycaster.near = thirdPersonAimNear([origin.x, origin.y, origin.z], [direction.x, direction.y, direction.z], feet, 0)
         },
       },
     })
@@ -754,6 +761,7 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
       {village
         ? hint(kb('next-agent'), 'Next Agent', { dim: !villageAgents })
         : hint('N', 'Focus Agent', { dim: !hasAgentWindows })}
+      {boundKeys.map && hint(kb('map'), 'Map')}
       {hint(kb('picture-next'), 'Next Pic', { dim: !hasSlides })}
       {village && academy && hint(kb('character'), 'Character', { accent: '#fbbf24' })}
       </>}
@@ -1524,6 +1532,9 @@ export default function Scene() {
   })
   const controlModeRef = useRef(settings.controlMode)
   const autoBuildWorldRef = useRef<string | null>(null)
+  /** Writable worlds he set to play this session. Coming back does not force build. */
+  const ownerPlayWorldsRef = useRef<Set<string>>(new Set())
+  const ownerModeWorldRef = useRef<string | null>(null)
 
   useEffect(() => {
     void runLocalStorageAgentCacheMigration()
@@ -1943,7 +1954,7 @@ export default function Scene() {
     // non-combat spell. Combat spells (firebolt/lightning/ice) need RP1 ON
     // so the LMB cast pipeline fires — those are handled below.
     if (!isCombat && settings.rp1Mode && !readOnlyForcesRp1) {
-      updateSetting('rp1Mode', false)
+      setSettings(prev => prev.rp1Mode ? { ...prev, rp1Mode: false } : prev)
     }
 
     // ─═̷─ Defer cross-component window events one tick so React's pending
@@ -1967,7 +1978,7 @@ export default function Scene() {
       case 'lightning-bolt':
       case 'ice-bolt':
       case 'machine-gun':
-        if (!settings.rp1Mode && !readOnlyForcesRp1) updateSetting('rp1Mode', true)
+        if (!settings.rp1Mode && !readOnlyForcesRp1) setSettings(prev => ({ ...prev, rp1Mode: true }))
         store.cancelPlacement()
         return
 
@@ -2035,6 +2046,10 @@ export default function Scene() {
         if (villageProfile) openSummonMenu('codex', { here: true })
         else placeQuickAgentWindow('codex')
         return
+      case 'summon-any-model':
+        // The summon menu on its Any model tile (an agent on the model he points it at); village only, like Codex.
+        if (villageProfile) openSummonMenu('pi', { here: true })
+        return
       case 'summon-djinn':
         placeQuickAgentWindow('merlin')
         return
@@ -2073,11 +2088,19 @@ export default function Scene() {
   }, [])
 
 
+  ownerModeWorldRef.current = activeWorldCanWrite && !readOnlyForcesRp1 ? (playableWorldId || activeWorldId || null) : null
+  const noteOwnerMode = (play: boolean) => {
+    const worldKey = ownerModeWorldRef.current
+    if (!worldKey) return
+    if (play) ownerPlayWorldsRef.current.add(worldKey)
+    else ownerPlayWorldsRef.current.delete(worldKey)
+  }
   const updateSetting = <K extends keyof OasisSettings>(key: K, value: OasisSettings[K]) => {
     // Sync InputManager when control mode changes
     if (key === 'controlMode') {
       useInputManager.getState().syncFromControlMode(value as ControlMode)
     }
+    if (key === 'rp1Mode' && typeof value === 'boolean') noteOwnerMode(value)
     setSettings(prev => ({ ...prev, [key]: value }))
   }
 
@@ -2086,9 +2109,13 @@ export default function Scene() {
     const worldKey = playableWorldId || activeWorldId
     if (!worldKey || autoBuildWorldRef.current === worldKey) return
     autoBuildWorldRef.current = worldKey
-    // A world starts in play (walk, look, talk; a click selects nothing in the world), not build: the owner kept
-    // selecting the ground disc by accident (24 Nov). Picking a creation spell or opening a build tool leaves play.
-    setSettings(prev => prev.rp1Mode ? prev : { ...prev, rp1Mode: true })
+    // A writable world starts in build, so a click selects the object. A hosted read-only world never
+    // reaches here and stays in play. A world he already set to play this session stays in play.
+    if (ownerPlayWorldsRef.current.has(worldKey)) {
+      setSettings(prev => prev.rp1Mode ? prev : { ...prev, rp1Mode: true })
+      return
+    }
+    setSettings(prev => prev.rp1Mode ? { ...prev, rp1Mode: false } : prev)
   }, [activeWorldCanWrite, activeWorldId, playableWorldId, playableWorldReady, readOnlyForcesRp1])
 
   useEffect(() => {
@@ -2098,6 +2125,7 @@ export default function Scene() {
       if (mode !== 'orbit' && mode !== 'noclip' && mode !== 'third-person' && mode !== 'third-person-free') return
       useInputManager.getState().syncFromControlMode(mode)
       controlModeRef.current = mode
+      if (typeof detail?.rp1Mode === 'boolean') noteOwnerMode(detail.rp1Mode)
       setSettings(prev => ({
         ...prev,
         controlMode: mode,
@@ -2360,6 +2388,7 @@ export default function Scene() {
         </Suspense>
         {/* ─═̷─═̷─🏘 VILLAGE — engine agents at desks around the spawn point ─═̷─═̷─🏘 */}
         {villageProfile && <VillageIdentityGate><VillageWorld /></VillageIdentityGate>}
+        {!vrActive && !mobileOasis && <WorldMapLayer />}
         {/* ─═̷─═̷─⚔ Combat-bolt dispatcher — replaces the legacy FireboltLayer
             and routes to the 10 designs in src/components/forge/bolts/ based
             on settings.{spell}Design. Mounted only when RP1/exploration mode

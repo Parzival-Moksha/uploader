@@ -38,10 +38,16 @@ export const HERMES_MODES = ['default', 'accept_edits', 'dont_ask']
 export const CODEX_MODES = ['read-only', 'workspace-write', 'agent', 'agent-full-access']
 /** Names for ACP modes in the menus; a mode not listed shows its own id. */
 export const ACP_MODE_LABEL: Record<string, string> = {
+  bypassPermissions: 'Bypass (Gemini launch mode)',
   'read-only': 'Read only',
   'workspace-write': 'Workspace: edits this folder, asks for the rest',
   agent: 'Auto review: asks only for what looks unsafe',
   'agent-full-access': 'Full access',
+}
+
+/** A launch option is offered separately from the modes the ACP session reports. Only Gemini takes this flag. */
+export function acpModesFor(runtime: string, modes: readonly string[]): string[] {
+  return runtime === 'gemini' ? [...new Set(['default', ...modes, 'bypassPermissions'])] : [...modes]
 }
 
 /**
@@ -66,7 +72,7 @@ function describeError(error: unknown): string {
  * can't take the mode (bypass on a session not started with it), it restarts in that mode with the same session: at
  * once when it is idle, after its turn when it works. True when the switch is on its way.
  */
-export async function switchAgentMode(agentId: string, name: string, mode: string): Promise<boolean> {
+export async function switchAgentMode(agentId: string, name: string, mode: string, runtime?: string): Promise<boolean> {
   if (mode === 'bypassPermissions') {
     const ok = await kitConfirm({
       title: `Let ${name} do everything without asking?`,
@@ -78,12 +84,20 @@ export async function switchAgentMode(agentId: string, name: string, mode: strin
   }
   const client = getAgentEngineClient()
   try {
-    await client.setPermissionMode(agentId, mode)
+    const reply = await client.setPermissionMode(agentId, mode) as { data?: { pending?: boolean } }
+    if (reply?.data?.pending) {
+      showNotice(`${name}: waiting for the owner's permission-mode confirmation.`, 'info', { hint: true })
+      return true
+    }
     showNotice(`${name}: ${MODE_LABEL[mode] || mode}. ${MODE_MEANING[mode] || ''}`, 'info', { hint: true })
     return true
   } catch (error) {
     const data = (error as { data?: { needsRestart?: boolean } }).data
     if (!data?.needsRestart) { showNotice(`Mode switch failed: ${describeError(error)}`, 'error'); return false }
+  }
+  if (runtime === 'gemini' && mode !== 'bypassPermissions') {
+    const ok = await kitConfirm({ title: `Restart ${name} to change its mode?`, body: 'It keeps the same session and queued messages. A running turn finishes first.', confirm: 'Restart and switch' })
+    if (!ok) return false
   }
   try {
     const reply = await client.setPermissionMode(agentId, mode, true) as { data?: { applied?: string } }

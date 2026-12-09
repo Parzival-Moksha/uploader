@@ -13,6 +13,7 @@ import { requestConfigTab } from './config/config-tab-request'
 import { useOasisStore } from '../../store/oasisStore'
 import { ENGINE_OUTDATED_EVENT, getAgentEngineClient } from '../../lib/agent-engine-client'
 import { connectionWarnings, type ConnectionWarningLine } from '../../lib/connection-watch'
+import { startUpdatePolling, useOasisUpdate } from '../../lib/oasis-update-client'
 import { showNotice } from './GlobalNotice'
 import { SecurityNotices } from './SecurityNotices'
 
@@ -119,12 +120,17 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     showNotice(`Agent engine ${restart.line}.${names}`, restart.stop?.planned === false ? 'warn' : 'info')
   }, [restart])
 
+  // Why the restart this notice asks for would be refused (the update route asks the engine folder check).
+  const engineBlocked = useOasisUpdate(s => s.status?.engine?.blocked ?? null)
+  useEffect(() => (engineOutdated ? startUpdatePolling() : undefined), [engineOutdated])
+
   const lines = connectionWarnings({
     now: Math.max(now, engineDownSince.current ?? 0),
     engine: { status: connection.status, since: engineDownSince.current ?? now, nextRetryAt: connection.nextRetryAt, error: connection.error },
     serverFailures,
     relay: local ? relay : null,
     engineOutdated,
+    engineBlocked,
     keyMissing,
     packaged: process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim',
     hosted: process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted',

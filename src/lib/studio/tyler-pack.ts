@@ -11,9 +11,9 @@ import { tylerAllowRules, type TylerAllowFile, type TylerAllowRules } from './ty
 
 /** The pack inside this Oasis (Tyler's, committed into af_oasis; the package carries it). */
 export const TYLER_PACK_DIR = path.join('packages', 'tyler-studio')
-/** What the setup puts in .venv and .cache (Tyler, measured on a fresh copy 4 Dec: 419 + 487 = 906 MB on disk; about 2 minutes on a
+/** What the setup puts in .venv and .cache (Tyler, measured on a fresh copy 4 Dec: 419 + 487 = 906 MB on disk, + 84 MB for Diarization 6 Dec = about 990; about 2 minutes on a
  * fast line, about 5 on an ordinary one). Keep it equal to TYLER_SETUP_MB in summon-tyler.ts, and tell the front page's size owner. */
-export const TYLER_SETUP_BYTES = 910e6
+export const TYLER_SETUP_BYTES = 990e6
 /** The folders the setup fills, inside a Tyler folder, and the file it leaves when it is done. */
 export const TYLER_SETUP_DIRS = ['.venv', '.cache']
 export const TYLER_SETUP_DONE = '.setup-done'

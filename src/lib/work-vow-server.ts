@@ -108,9 +108,17 @@ export function workVowSnapshot(now = Date.now()): Promise<WorkSnapshot> {
 
 /** A mission's title and priority, for time on a card that is merely open. Null: no such mission. */
 async function missionMeta(file: string): Promise<{ file: string; title: string; priority: number } | null> {
-  if (!isMissionFile(file) || file !== path.basename(file)) return null
+  if (file !== path.basename(file)) return null
+  if (isMissionFile(file)) {
+    try {
+      const parsed = parseMission(file, await fs.readFile(path.join(missionsDir(), file), 'utf8'))
+      return { file, title: parsed.title, priority: parsed.priority || 0 }
+    } catch { /* not a mission file: maybe a question for him (the owner's look-timer, 7 Dec) */ }
+  }
+  // A question or task for him in docs/questions is a mission too: time spent looking at it counts on it.
+  if (!isCarbonFile(file)) return null
   try {
-    const parsed = parseMission(file, await fs.readFile(path.join(missionsDir(), file), 'utf8'))
+    const parsed = parseCarbonMission(file, await fs.readFile(path.join(questionsDir(), file), 'utf8'))
     return { file, title: parsed.title, priority: parsed.priority || 0 }
   } catch {
     return null

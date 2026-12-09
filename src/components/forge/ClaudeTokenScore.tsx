@@ -12,13 +12,49 @@
 import { useEffect, useState } from 'react'
 import { loadCachedJson, persistCachedJson, useCachedJson } from '@/lib/cached-json'
 
-import { ClaudePlanLimits } from './ClaudePlanLimits'
+import { ClaudePlanLimits, Meter } from './ClaudePlanLimits'
 import { FAMILY_COLOR, FAMILY_LABEL, FAMILY_ORDER, TokenDailyChart, type ChartDay } from './TokenDailyChart'
 
 interface Counts { input: number; cacheWrite: number; cacheRead: number; output: number }
 /** A runtime's parts: null where it does not record that part (a dash, never a guess: lib/agent-usage.ts). */
 interface Parts { input: number | null; cacheWrite: number | null; cacheRead: number | null; output: number | null }
-interface Runtime { runtime: string; label: string; source: string; today: Parts; week: Parts; allTime: Parts; firstDay: string | null; note?: string; absent?: boolean }
+interface Runtime { runtime: string; label: string; source: string; today: Parts; week: Parts; allTime: Parts; firstDay: string | null; note?: string; limits?: RuntimeLimits; absent?: boolean; days?: Record<string, Parts> }
+
+/** Codex, Grok and Hermes added into Claude's chart days, each as its own colour: one bar of every agent per day. */
+function withRuntimes(days: ChartDay[], runtimes: Runtime[]): ChartDay[] {
+  const others = runtimes.filter(r => (r.runtime === 'codex' || r.runtime === 'grok' || r.runtime === 'hermes' || r.runtime === 'gemini') && r.days)
+  if (!others.length) return days
+  return days.map(d => {
+    let out = d
+    for (const r of others) {
+      const p = r.days?.[d.day]
+      if (!p || !partsAll(p)) continue
+      const c: Counts = { input: p.input || 0, cacheWrite: p.cacheWrite || 0, cacheRead: p.cacheRead || 0, output: p.output || 0 }
+      const was = out.counts || { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }
+      out = { ...out, families: { ...out.families, [r.runtime]: c }, counts: { input: was.input + c.input, cacheWrite: was.cacheWrite + c.cacheWrite, cacheRead: was.cacheRead + c.cacheRead, output: was.output + c.output }, total: out.total + partsAll(p) }
+    }
+    return out
+  })
+}
+/** A runtime's plan limit as its own files tell it, or that it tells nothing and why (percents and reset times only). */
+type RuntimeLimits = { told: true; windows: Array<{ label: string; percent: number; resetsAt: number | null }>; asOf: number | null } | { told: false; why: string }
+
+/** Its plan limit under its tokens: each window's percent and reset, or 'not told' with the reason (never a made-up zero). */
+function RuntimeLimitMeters({ r }: { r: Runtime }) {
+  const [now] = useState(() => Date.now())
+  const l = r.limits
+  if (!l) return null
+  if (!l.told) return <div className="mt-1 text-[11px] text-amber-200/70" data-plan-told="false">Plan limit: not told · {l.why}</div>
+  return (
+    <div className="mt-1.5 space-y-1.5" data-plan-told="true">
+      {l.windows.map(w => (
+        <Meter key={w.label} now={now} window={{ key: w.label, label: `${r.label} · ${w.label}`, percent: w.percent, resetsAt: w.resetsAt, timeZone: null, resetsText: w.resetsAt ? new Date(w.resetsAt).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : null }} />
+      ))}
+      {l.asOf && <div className="text-[10px] text-white/35">as of {new Date(l.asOf).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · from its own session files</div>}
+    </div>
+  )
+}
+
 interface Summary {
   today: Counts
   week: Counts
@@ -41,7 +77,7 @@ const part = (v: number | null) => (v === null ? '—' : formatTokenCount(v))
 /** A picked day, opened below the charts: its tokens, its four parts and each Claude model (Hipster's day click). */
 function DayPanel({ d, onClose }: { d: ChartDay; onClose: () => void }) {
   const c = d.counts || { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 }
-  const fam = (f: (typeof FAMILY_ORDER)[number]) => { const x = d.families[f]; return x.input + x.cacheWrite + x.cacheRead + x.output }
+  const fam = (f: (typeof FAMILY_ORDER)[number]) => { const x = d.families[f]; return x ? x.input + x.cacheWrite + x.cacheRead + x.output : 0 }
   const unsplit = d.unsplit ? d.unsplit.input + d.unsplit.cacheWrite + d.unsplit.cacheRead + d.unsplit.output : 0
   return (
     <div className="mt-2 rounded-md border border-white/15 bg-white/[0.04] px-3 py-2" data-token-day={d.day}>
@@ -57,7 +93,7 @@ function DayPanel({ d, onClose }: { d: ChartDay; onClose: () => void }) {
           <span key={f} className="flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: FAMILY_COLOR[f] }} />
             {FAMILY_LABEL[f]} <b className="font-mono text-white/90">{formatTokenCount(fam(f))}</b>
-            <span className="text-white/45">written {formatTokenCount(d.families[f].output)}</span>
+            <span className="text-white/45">written {formatTokenCount(d.families[f]?.output ?? 0)}</span>
           </span>
         ))}
         {unsplit > 0 && <span className="text-white/55">not split by model <b className="font-mono text-white/85">{formatTokenCount(unsplit)}</b></span>}
@@ -83,6 +119,7 @@ function RuntimeRow({ r }: { r: Runtime }) {
         <span>cache written <b className="font-mono text-white/85">{part(r.allTime.cacheWrite)}</b></span>
       </div>
       {r.note && <div className="text-[11px] text-white/40">{r.note}</div>}
+      <RuntimeLimitMeters r={r} />
     </div>
   )
 }
@@ -171,7 +208,7 @@ export function ClaudeTokenScore() {
           {runtimes.map(r => <RuntimeRow key={r.runtime} r={r} />)}
         </div>
       )}
-      {summary.days7 && <TokenDailyChart title={everyAgent ? 'Claude Code · last 7 days' : 'Last 7 days'} days={summary.days7} style="week" onPickDay={setPickedDay} picked={pickedDay} />}
+      {summary.days7 && <TokenDailyChart title={everyAgent ? 'Every agent · last 7 days' : 'Last 7 days'} days={withRuntimes(summary.days7, runtimes)} style="week" onPickDay={setPickedDay} picked={pickedDay} />}
       {(() => {
         const months = summary.months && summary.months.length ? summary.months : summary.month ? [{ key: summary.month.key || 'this', label: summary.month.label, days: summary.month.days }] : []
         if (!months.length) return null
@@ -180,7 +217,7 @@ export function ClaudeTokenScore() {
         return (
           <TokenDailyChart
             title={shown.label}
-            days={shown.days}
+            days={withRuntimes(shown.days, runtimes)}
             style="month"
             onPrev={at > 0 ? () => setMonthAt(at - 1) : undefined}
             onNext={at < months.length - 1 ? () => setMonthAt(at + 1) : undefined}
@@ -192,7 +229,8 @@ export function ClaudeTokenScore() {
       {(() => {
         if (!pickedDay) return null
         const all = [...(summary.days7 || []), ...(summary.months || []).flatMap(m => m.days), ...(summary.month?.days || [])]
-        const d = all.find(x => x.day === pickedDay && !x.future)
+        const found = all.find(x => x.day === pickedDay && !x.future)
+        const d = found ? withRuntimes([found], runtimes)[0] : null
         return d ? <DayPanel d={d} onClose={() => setPickedDay(null)} /> : null
       })()}
       <p className="mt-3 text-[11px] leading-snug text-white/50">

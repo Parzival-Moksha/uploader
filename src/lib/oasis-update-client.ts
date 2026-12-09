@@ -9,6 +9,8 @@
 // while a build is running, every minute otherwise. No route (the hosted Oasis, an older copy): nothing shows.
 
 import { create } from 'zustand'
+import { useOasisVR } from '@/lib/vr-state'
+import { noteVrReenter } from '@/lib/vr-reenter'
 
 export type UpdatePhase = 'idle' | 'building' | 'proving' | 'ready' | 'swapping' | 'failed'
 
@@ -27,8 +29,9 @@ export interface OasisUpdateStatus {
   startedAt?: string | number | null
   ready: { commit?: string; label?: string; at?: string } | null
   error?: string | null
-  /** The agent engine beside the copy he runs (route engineView): needsRestart when the copy holds engine changes it has not loaded. */
-  engine?: { commit: string | null; behind: number | null; needsRestart: boolean; idleRestart: { askedAt: number; waitingFor: Record<string, string[]> } | null } | null
+  /** The agent engine beside the copy he runs (route engineView): needsRestart when main (what a restart loads) holds engine changes it has not loaded. */
+  // blocked: why the engine folder check (engine-ready.mjs) would refuse a restart now, asked by the page route itself.
+  engine?: { commit: string | null; behind: number | null; needsRestart: boolean; idleRestart: IdleRestartView | null; blocked?: string | null } | null
 }
 
 interface UpdateStore {
@@ -81,6 +84,7 @@ export const useOasisUpdate = create<UpdateStore>((set, get) => ({
   },
   switchNow: async () => {
     set({ local: 'switching', localError: '' })
+    const wasInVr = useOasisVR.getState().active
     const before = await buildId()
     try {
       const r = await fetch('/api/oasis/update', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'switch' }) })
@@ -95,7 +99,8 @@ export const useOasisUpdate = create<UpdateStore>((set, get) => ({
     while (Date.now() - t0 < 120_000) {
       await new Promise(resolve => setTimeout(resolve, 1000))
       const now = await buildId()
-      if (now && now !== before) { window.location.reload(); return }
+      // Pressed in VR: the reloaded page offers Enter VR at once, big (src/lib/vr-reenter.ts).
+      if (now && now !== before) { noteVrReenter(wasInVr); window.location.reload(); return }
       if (now && Date.now() - t0 > 8000) {
         await get().refresh()
         const status = get().status
@@ -114,6 +119,17 @@ async function buildId(): Promise<string | null> {
   } catch { return null }
 }
 
+/** A "restart when everyone is idle" waiting, as the engine says it (line: since 6 Dec, 'waiting for: Perf (a helper program)'). */
+export type IdleRestartView = { askedAt: number; waitingFor: Record<string, string[]>; line?: string; helperGraceMin?: number }
+
+/** The one line under the button he pressed (the owner, 6 Dec 14:27: his restart never fired and nothing said why). An older engine sends no line: built from waitingFor. */
+export function idleWaitText(idle: IdleRestartView | null | undefined): string | null {
+  if (!idle) return null
+  if (idle.line) return idle.line
+  const entries = Object.entries(idle.waitingFor || {})
+  return entries.length ? `waiting for: ${entries.map(([agent, list]) => `${agent} (${list.join(', ')})`).join(', ')}` : 'restarting now'
+}
+
 let polling = 0
 let timer: ReturnType<typeof setTimeout> | null = null
 
@@ -122,7 +138,8 @@ function tick(): void {
   void refresh().then(() => {
     if (!polling) return
     const phase = useOasisUpdate.getState().status?.phase
-    timer = setTimeout(tick, phase && ACTIVE.includes(phase) ? 10_000 : 60_000)
+    const waiting = !!useOasisUpdate.getState().status?.engine?.idleRestart
+    timer = setTimeout(tick, (phase && ACTIVE.includes(phase)) || waiting ? 10_000 : 60_000)
   })
 }
 
@@ -145,7 +162,11 @@ export function pokeUpdatePolling(): void {
 
 /** The rail button shows when a proven copy newer than the running one waits. */
 export function upgradeReady(status: OasisUpdateStatus | null): boolean {
-  if (!status || status.phase !== 'ready' || !status.ready) return false
+  if (!status || !status.ready) return false
+  // His village keeps a proven copy ready while the next one builds in the third folder (Anorak 6 Dec: "New version
+  // ready never finds an empty slot"): building or checking the next one does not hide the one already proven.
+  const open = status.phase === 'ready' || (status.kind === 'village' && (status.phase === 'building' || status.phase === 'proving'))
+  if (!open) return false
   if (status.ready.commit && status.running?.commit) return status.ready.commit !== status.running.commit
   return true
 }

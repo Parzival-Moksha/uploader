@@ -208,6 +208,13 @@ export function splitVillageTalk(entries: readonly AgentLogEntry[], mode: TalkMo
   return pieces
 }
 
+/** When an exchange was sent: its message's time (the first entry with one), for the folded row (the owner, 7 Dec 23:1x:
+ *  "when each message was sent, already in the folded view"). 0 when nothing in it has a time. */
+export function turnSentAt(turn: TalkTurn): number {
+  for (const entry of turn.entries) if (Number.isFinite(entry.ts) && entry.ts > 0) return entry.ts
+  return 0
+}
+
 /** Did the agent answer in this exchange (a text of its own, beyond the message)? */
 export function talkAnswered(turn: TalkTurn): boolean {
   return turn.entries.some(entry => entry.type === 'text' && !entry.parentToolUseId)

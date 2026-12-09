@@ -7,6 +7,9 @@
 // 30 s, or to its end) or 'later' (20 minutes by default, then it comes again). This file is pure: records in, states out.
 
 export const MAX_FOLLOWERS = 3;
+// 'Later' is gone (the owner 6 Dec: he unchecks 'come to me when done' and closes the panel, or keeps the agent); an
+// older record's laterUntil still runs out as before. The page marks it watched (played 30 s, or to its end) and
+// releases it (the switch off); a watched video's maker stays with him until then.
 export const LATER_MS = 20 * 60_000; // 'later' without minutes (the owner 3 Dec: three hours was 'the worst UX'; Anorak
 // 5 Dec: his word stands). Only once per video: a second 'later' dismisses it (watch in the thread).
 /** Closed video files (watched or dismissed) remembered apart from the records, so none is ever offered again. */
@@ -56,9 +59,13 @@ export function watchStates(records, now = Date.now()) {
   const out = new Map();
   const open = [];
   for (const r of records) {
-    if (r.watchedAt) out.set(r.id, 'watched');
+    // Sent off (released: he unchecked 'come to me when done', the owner 6 Dec): home for good, watched or not.
+    if (r.releasedAt) out.set(r.id, r.watchedAt ? 'watched' : 'dismissed');
+    // Watched: a record made under the 6 Dec rule (stays) keeps its maker with him until he releases it; an older one
+    // went home when watched, as it did then.
+    else if (r.watchedAt && !r.stays) out.set(r.id, 'watched');
     else if (r.dismissedAt) out.set(r.id, 'dismissed');
-    else if (expired(r, now)) out.set(r.id, 'expired');
+    else if (!r.watchedAt && expired(r, now)) out.set(r.id, 'expired');
     else if (r.laterUntil && r.laterUntil > now) out.set(r.id, 'later');
     else open.push(r);
   }
@@ -86,6 +93,7 @@ export function watchViewFor(agentKey, records, states, fileUrl = (r) => r.url |
   const head = [...mine].sort((a, b) => rank[states.get(a.id)] - rank[states.get(b.id)] || a.madeAt - b.madeAt)[0];
   return {
     id: head.id, title: head.title, expiresOn: head.expiresOn || null, file: fileUrl(head), state: states.get(head.id),
+    ...(head.watchedAt ? { watched: true } : {}),
     ...(head.laterUntil && states.get(head.id) === 'later' ? { laterUntil: head.laterUntil } : {}),
     queued: mine.length - 1,
   };
@@ -93,7 +101,19 @@ export function watchViewFor(agentKey, records, states, fileUrl = (r) => r.url |
 
 /** Drop watched and expired records older than KEEP_DONE_MS, and keep at most MAX_RECORDS (the newest). */
 export function pruneRecords(records, now = Date.now()) {
-  const done = (r) => r.watchedAt || r.dismissedAt;
+  const done = (r) => r.releasedAt || (r.watchedAt && !r.stays ? r.watchedAt : 0) || r.dismissedAt;
   const kept = records.filter((r) => (done(r) ? now - done(r) < KEEP_DONE_MS : expired(r, now) ? now - r.madeAt < KEEP_DONE_MS : true));
   return kept.length > MAX_RECORDS ? [...kept].sort((a, b) => a.madeAt - b.madeAt).slice(-MAX_RECORDS) : kept;
+}
+
+/**
+ * Comes to him by its role (the owner 6 Dec: 'Come to me when done' green for 'that kind of agent'): what was set for
+ * it (the owner, a named sender or Anorak), else on for an agent that has brought a video, never by default for Anorak
+ * (he walks over, says his line and goes home) or the Studio's agent (it stays in the Studio).
+ */
+export function comesByRole(setting, hasBroughtVideo, name, studioAgent = 'tyler') {
+  if (setting === true || setting === false) return setting;
+  const n = String(name || '').toLowerCase();
+  if (n.includes('anorak') || (studioAgent && n.includes(String(studioAgent).toLowerCase()))) return false;
+  return !!hasBroughtVideo;
 }

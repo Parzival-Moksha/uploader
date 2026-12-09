@@ -14,10 +14,17 @@
 //      stopped. Only those: a render or a server the agent started on purpose (python, node, ffmpeg …) keeps running.
 //   3  runaway: any process under an agent averaging at least RUNAWAY_CORES of a core over RUNAWAY_WINDOW_MS shows in
 //      /health and is said once in that agent's thread, and to the agent with its next message.
+// Git bash runs a command by fork+exec, and the exec'd program's Windows parent is the fork, gone within a second: a
+// tail, grep, sleep or ssh from a Bash tool call has no live Windows parent from its start. Each sample therefore
+// links a Git-Bash helper whose Windows parent is gone to its parent in Git's own process table (ps.exe -l), so it is
+// seen under its agent, and its chain still reaches that agent while its bash lives (Hacker, 8 Dec: without this,
+// 0715b93f recorded only bash.exe and its sweep stopped nothing from 7 Dec on).
 // Never the engine (4530) or the page server (4516) themselves: only processes under an agent, or orphaned Git-Bash
 // helpers. Before anything is stopped it is matched again by pid AND start time in a fresh list (pids are reused).
 // The pure rules are unit-tested (src/lib/__tests__/agent-engine-procs.test.ts).
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 export const GIT_HELPER = /\\Git\\(usr\\)?bin\\/i;
 const KEEP_ROOTS = /^(claude\.exe|WindowsTerminal\.exe|explorer\.exe|Code\.exe|Cursor\.exe|OpenConsole\.exe)$/i;
@@ -41,6 +48,66 @@ export function parseList(json) {
 }
 
 export const keyOf = (p) => `${p.pid}@${p.created}`;
+
+/**
+ * Git's own process table (`ps.exe -l`: [status] PID PPID PGID WINPID TTY UID STIME COMMAND) -> Map(Windows pid -> its
+ * MSYS parent's Windows pid). A PPID of 1, or one not in the table, links nothing: a process started from Windows (by
+ * claude, node, a terminal), or a daemon that left its parent (ssh-agent, gpg-agent). Pure.
+ */
+export function parseMsys(text) {
+  const rows = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /^\s*[A-Z]?\s+(\d+)\s+(\d+)\s+\d+\s+(\d+)\s/.exec(` ${line}`);
+    if (m) rows.push({ pid: Number(m[1]), ppid: Number(m[2]), winpid: Number(m[3]) });
+  }
+  const winOf = new Map(rows.map((r) => [r.pid, r.winpid]));
+  const out = new Map();
+  for (const r of rows) if (r.ppid > 1 && winOf.has(r.ppid) && winOf.get(r.ppid) !== r.winpid) out.set(r.winpid, winOf.get(r.ppid));
+  return out;
+}
+
+/**
+ * The list with each Git-Bash helper whose Windows parent is gone (or a reused pid) given its MSYS parent instead, when
+ * that parent is alive, older, and a Git-Bash helper itself (its bash). Nothing else changes: a Windows parent that
+ * lives always wins, a non-Git process is never moved, and a helper with no MSYS parent keeps its broken chain. The
+ * Windows parent stays in `winPpid`. `msys`: from parseMsys. Pure.
+ */
+export function linkMsys(list, msys) {
+  if (!msys || !msys.size) return list;
+  const byPid = new Map(list.map((p) => [p.pid, p]));
+  return list.map((p) => {
+    if (!GIT_HELPER.test(p.path)) return p;
+    const win = byPid.get(p.ppid);
+    if (win && win.created <= p.created) return p;
+    const par = byPid.get(msys.get(p.pid));
+    if (!par || par.pid === p.pid || par.created > p.created || !GIT_HELPER.test(par.path)) return p;
+    return { ...p, ppid: par.pid, winPpid: p.ppid };
+  });
+}
+
+/** Git's ps.exe beside the Git-Bash helpers in this list (Git\usr\bin), or null. */
+export function msysPsPath(list) {
+  for (const p of list) {
+    const m = /^(.*\\Git\\)(usr\\)?bin\\[^\\]+$/i.exec(p.path || '');
+    if (m) return `${m[1]}usr\\bin\\ps.exe`;
+  }
+  return null;
+}
+
+/** One `ps.exe -l` (only when the list holds a Git-Bash helper) -> parseMsys's map, or null. */
+export function readMsys(list) {
+  return new Promise((resolve) => {
+    const exe = process.platform === 'win32' ? msysPsPath(list) : null;
+    if (!exe || !fs.existsSync(exe)) return resolve(null);
+    let out = '';
+    let ps;
+    try { ps = spawn(exe, ['-l'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return resolve(null); }
+    ps.stdout.on('data', (d) => { out += d; });
+    const timer = setTimeout(() => { try { ps.kill(); } catch { /* gone */ } }, 10_000);
+    ps.on('close', () => { clearTimeout(timer); resolve(parseMsys(out)); });
+    ps.on('error', () => { clearTimeout(timer); resolve(null); });
+  });
+}
 
 /**
  * Where a process's parent chain ends: { root } (a live claude.exe, the Oasis's own node, a human shell) or { why }
@@ -96,6 +163,34 @@ export function recordSeen(seen, list, agentPids) {
   return seen;
 }
 
+/**
+ * The record across an engine restart (Anorak, 7 Dec, for 0.7.9): only the keys, pid@created, go to disk, never a
+ * name or a command line (a helper's command line can carry a token). A key matches one exact process (its start time
+ * to the millisecond), so a stranger with a reused pid never matches, and the first list after the start drops every
+ * key whose process is gone. A missing or broken file is an empty record. -> Map(key -> { pid, created })
+ */
+export function loadSeen(file) {
+  const seen = new Map();
+  if (!file) return seen;
+  let keys;
+  try { keys = JSON.parse(fs.readFileSync(file, 'utf8')).keys; } catch { return seen; }
+  if (!Array.isArray(keys)) return seen;
+  for (const k of keys.slice(0, 10_000)) {
+    const m = /^(\d+)@(\d+)$/.exec(String(k));
+    if (m) seen.set(k, { pid: Number(m[1]), created: Number(m[2]) });
+  }
+  return seen;
+}
+
+/** Write the record's keys (tmp file, then rename: a crash never leaves half a file). */
+export function saveSeen(file, seen) {
+  if (!file) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ keys: [...seen.keys()].sort() }));
+  fs.renameSync(tmp, file);
+}
+
 /** Every process under `rootPid` (children younger than their parent; a reused pid breaks the line). */
 export function descendantsOf(list, rootPid) {
   const root = list.find((p) => p.pid === rootPid);
@@ -135,7 +230,9 @@ const TOOL_SERVERS = /mcp|native-messaging|chrome-native-host/i;
 // hermes.exe acp and its python, idle since the engine started): only their ACP entry points ('hermes acp', also as the
 // argument of its python; 'grok agent stdio'), not anything under their installs (Merge Goat on cc959b5c: a script
 // Hermes runs with its own python is work, and an idle restart must not cut it).
-const RUNTIME_PARTS = /[\\/]\.oasis[\\/]runtimes[\\/]|(^|\s)app-server(\s|$)|node_repl|\bhermes(\.exe)?"?\s+acp(\s|"|$)|\bgrok(\.exe)?"?\s+agent\s+stdio(\s|"|$)/i;
+// Gemini too (Gina 8 Dec: 'agy.exe acp --worker' was named as a helper holding his idle restart): agy acp starts one
+// 'agy acp --worker' per session (--process-per-session); both are its ACP entry point. What a worker starts still counts.
+const RUNTIME_PARTS = /[\\/]\.oasis[\\/]runtimes[\\/]|(^|\s)app-server(\s|$)|node_repl|\bhermes(\.exe)?"?\s+acp(\s|"|$)|\bgrok(\.exe)?"?\s+agent\s+stdio(\s|"|$)|\bagy(\.exe)?"?\s+acp(\s|"|$)/i;
 const isTool = (p) => TOOL_SERVERS.test(p.cmd) || RUNTIME_PARTS.test(p.cmd) || RUNTIME_PARTS.test(p.path) || /^node_repl(\.exe)?$/i.test(p.name);
 export function workHelpers(list, rootPid) {
   return descendantsOf(list, rootPid).filter((p) => !GIT_HELPER.test(p.path) && !WRAPPERS.test(p.name) && !isTool(p));
@@ -218,15 +315,21 @@ export function namesText(list) {
  * runaway process. Every sample: who is under each agent, CPU per process; every SWEEP_EVERY_MS: the sweep.
  */
 export class ProcWatch {
-  constructor({ agents, onRunaway = () => {}, log = () => {}, match = null } = {}) {
+  constructor({ agents, onRunaway = () => {}, log = () => {}, match = null, seenFile = null, msys = readMsys } = {}) {
+    this.msys = msys;
     this.agents = agents;
     this.onRunaway = onRunaway;
     this.log = log;
     this.match = match;
     /** agentId -> Map(key -> proc): what was under its claude when last seen (part 2). */
     this.under = new Map();
-    /** key -> proc: every Git-Bash helper ever seen under an agent and still alive, kept across the agent's exit (part 1). */
-    this.seen = new Map();
+    /**
+     * key -> proc: every Git-Bash helper ever seen under an agent and still alive, kept across the agent's exit and,
+     * through `seenFile` (keys only), across an engine restart (part 1).
+     */
+    this.seenFile = seenFile;
+    this.seen = loadSeen(seenFile);
+    this.seenSig = [...this.seen.keys()].sort().join(',');
     /** key -> [{ at, cpuMs }] for processes under agents (part 3). */
     this.cpu = new Map();
     /** key -> { agentId, agent, pid, name, cmd, cores, since } said already. */
@@ -271,7 +374,10 @@ export class ProcWatch {
     try { this.ps?.kill(); } catch { /* gone */ }
   }
 
-  async onList(list) {
+  async onList(raw) {
+    let table = null;
+    try { table = await this.msys(raw); } catch { /* no table: Windows parents only */ }
+    const list = linkMsys(raw, table);
     const now = Date.now();
     this.lastSample = now;
     const live = new Set(list.map(keyOf));
@@ -293,6 +399,11 @@ export class ProcWatch {
       this.under.set(a.id, under);
     }
     recordSeen(this.seen, list, running.map((a) => a.pid));
+    const sig = [...this.seen.keys()].sort().join(',');
+    if (sig !== this.seenSig) {
+      this.seenSig = sig;
+      try { saveSeen(this.seenFile, this.seen); } catch (e) { this.log(`procs: could not keep the record of helpers: ${e.message}`); }
+    }
     for (const k of [...this.cpu.keys()]) if (!watched.has(k)) this.cpu.delete(k);
     for (const k of [...this.runaways.keys()]) if (!live.has(k)) this.runaways.delete(k);
     for (const r of runawaysFrom(this.cpu, { now })) {

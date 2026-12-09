@@ -17,12 +17,16 @@ const UI_LAYER = 'studio-station-panel'
 export const PLAYER_PRESS_EVENT = 'oasis:player-press'
 
 let openId: string | null = null
+let openSession = 0
 const listeners = new Set<() => void>()
 const emit = () => { for (const fn of listeners) fn() }
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
 
 /** The station whose panel has the mouse now, or null. */
 export function stationPanelOpen(): string | null { return openId }
+/** Changes synchronously on close/switch/reopen, even if React batches the intermediate states. */
+export function stationPanelSession(): number { return openSession }
+export function subscribeStationPanelSession(listener: () => void): () => void { return subscribe(listener) }
 export function useStationPanelOpen(id: string): boolean {
   return useSyncExternalStore(subscribe, () => openId === id, () => false)
 }
@@ -39,6 +43,7 @@ export function openStationPanel(id: string): void {
   }
   if (openId) closeStationPanel()
   openId = id
+  ++openSession
   useInputManager.getState().pushUILayer(UI_LAYER)
   playerPress()
   emit()
@@ -47,6 +52,7 @@ export function openStationPanel(id: string): void {
 export function closeStationPanel(): void {
   if (!openId) return
   openId = null
+  ++openSession
   useInputManager.getState().popUILayer(UI_LAYER)
   emit()
 }
@@ -65,6 +71,7 @@ if (typeof window !== 'undefined') {
   useInputManager.subscribe((state, prev) => {
     if (openId && prev._uiLayerStack.includes(UI_LAYER) && !state._uiLayerStack.includes(UI_LAYER)) {
       openId = null
+      ++openSession
       emit()
     }
   })

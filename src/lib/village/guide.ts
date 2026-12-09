@@ -21,12 +21,12 @@ export type GuideRuntime = 'claude' | 'codex'
 export const GUIDE_CODEX_MODE = 'agent'
 
 
-/** The keys a newcomer needs first, as the guide says them. Each is real (village-keys.ts, GameMenu MENU_KEY). */
+/** The keys a newcomer needs first, as the guide says them. Each is real (the village keys and the map). */
 export const GUIDE_KEYS: Array<[string, string]> = [
   ['E', 'talk to whoever is nearest'],
   ['F', 'the full view of an agent'],
   ['T', 'talk by voice'],
-  ['M', 'the menu'],
+  ['M', 'the world map'],
   ['N', 'jump to whoever needs you'],
 ]
 

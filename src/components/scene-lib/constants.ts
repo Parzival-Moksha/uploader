@@ -57,6 +57,7 @@ export const defaultSettings: OasisSettings = {
   iceBoltDesign: 'A',
   boltDesignRandom: true,
   boltSmoke: true,
+  panelsInScene: true,
   combatLockOn: false,
   // SOUND LAB — sensible defaults; sliders go 0-1.
   masterVolume: 0.8,

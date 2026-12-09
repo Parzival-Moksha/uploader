@@ -324,6 +324,29 @@ export function answerCarbonMission(text: string, input: CarbonAnswer): string {
   return [...header, ...body].join('\n')
 }
 
+/** Urgency, impact and ease are whole numbers 1..5; the owner may change them in the expanded mission (7 Dec). */
+export interface CarbonScoreEdit { ease?: number; impact?: number; urgency?: number }
+
+/**
+ * Rewrite the header's `score:` line with changed ease / impact / urgency (1..5), keeping the unchanged ones and the
+ * line's `ease N · impact N · urgency N` shape. Everything else, body included, stays as it is. Null when the file has
+ * no full score to change or an edit is not a whole 1..5.
+ */
+export function setCarbonScore(text: string, edit: CarbonScoreEdit): string | null {
+  const valid = (n: unknown) => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 5
+  for (const value of [edit.ease, edit.impact, edit.urgency]) if (value !== undefined && !valid(value)) return null
+  const lines = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split('\n')
+  const { end } = readHeader(lines)
+  const at = lines.slice(0, end).findIndex(line => line.slice(0, line.indexOf(':')).trim().toLowerCase() === 'score')
+  if (at < 0) return null
+  const nums: Record<string, number> = {}
+  for (const match of lines[at].matchAll(/(ease|impact|urgency)\s*(\d)/g)) nums[match[1]] = Number(match[2])
+  if (nums.ease === undefined || nums.impact === undefined || nums.urgency === undefined) return null
+  const next = { ease: edit.ease ?? nums.ease, impact: edit.impact ?? nums.impact, urgency: edit.urgency ?? nums.urgency }
+  lines[at] = `score: ease ${next.ease} · impact ${next.impact} · urgency ${next.urgency}`
+  return lines.join('\n')
+}
+
 /**
  * The longest answer he can send (the owner, 2026-11-25: his answers are often long voice transcripts; 10,000 refused
  * one). Far above any dictation; it only stops a runaway paste. The box shows the count as he nears it.

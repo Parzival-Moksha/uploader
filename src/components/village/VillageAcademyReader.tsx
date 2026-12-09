@@ -2,23 +2,20 @@
 
 // ░▒▓ VILLAGE ACADEMY READER — "E open" at a node of the skill tree, and the node's sheet ▓▒░
 // Plain DOM over the canvas (mounted by VillageHud), in the mission reader's look: what the skill is,
-// the prompt with a Copy button, the proof, the keys with cost and link, XP and minutes, and two
-// buttons: "I did it" (claim) and "Ask Anorak to check" (he looks and marks it through /api/academy; with
-// no Anorak another of your agents checks, and with no other agent the player says "I saw the proof").
+// the prompt with a Copy button, the proof, keys, XP, and "I'm ready": Prof, a real read-only AI agent,
+// reads the selected agent's conversation and checks its work. A failed request never claims or verifies a skill.
 // It also keeps the academy's data fresh and tells the tree which trainee you last picked.
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { useInputManager, useUILayer } from '../../lib/input-manager'
-import { getAgentEngineClient } from '../../lib/agent-engine-client'
+import { requestProfCheck } from '../../lib/village/academy-prof-client'
 import {
   ACADEMY_KEY_COLOR,
-  academyCheckMessage,
   academyKeyAction,
   academyLaneColor,
   nodeLook,
-  pickAcademyChecker,
   type AcademyContent,
   type AcademyNodeLook,
   type AcademySkill,
@@ -49,7 +46,7 @@ import {
 import { KeyPrompt, PromptBanner } from './VillageHud'
 import { getCharacterState, subscribeCharacter } from './character-store'
 import { getKeychainState, openKeychain, refreshKeychainIfOlder, subscribeKeychain } from './keychain-store'
-import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS, agentDisplayName, canTalkTo } from './village-status'
+import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS } from './village-status'
 import { AcademyTraineeSelect } from './AcademyGuide'
 
 const LOOK_WORD: Record<AcademyNodeLook, string> = { locked: 'locked', available: 'ready', claimed: 'claimed', verified: 'verified' }
@@ -104,6 +101,7 @@ function ProfPanel({ job, skill, color }: { job: ProfJobView; skill: AcademySkil
       {job.state === 'checking' && (
         <>
           <div className="font-bold" style={{ fontFamily: VILLAGE_FONT_DISPLAY, color }}>Prof is checking: <span className="font-normal text-white/85" style={{ fontFamily: VILLAGE_FONT_BODY }}>{skill.proof}</span></div>
+          <div className="text-white/65">Prof is an AI agent using Claude Code (Sonnet). It reads your agent&apos;s conversation and checks the proof.</div>
           {job.steps.slice(-3).map((step, index, all) => (
             <div key={`${index}-${step}`} className={index === all.length - 1 ? 'text-white/85' : 'text-white/45'}>
               {step}{index === all.length - 1 && <span style={{ animation: 'profDots 1.2s infinite' }}> …</span>}
@@ -182,55 +180,16 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
   const keys = skill.keys.map(id => content.keys.find(key => key.id === id) || { id, name: id, short: id, kind: 'account' as const, cost: '', link: '' })
   const needs = skill.needs.map(id => content.skills.find(item => item.id === id)).filter((item): item is AcademySkill => Boolean(item))
 
-  const mark = async (state: 'none' | 'claimed' | 'verified', by = 'owner', proof?: string): Promise<boolean> => {
+  const mark = async (state: 'none'): Promise<boolean> => {
     if (!trainee) return false
     setBusy(true)
-    const result = await postAcademy({ trainee: trainee.key, skill: skill.id, state, by, ...(proof ? { proof } : {}) })
+    const result = await postAcademy({ trainee: trainee.key, skill: skill.id, state, by: 'owner' })
     setBusy(false)
     if (!result.ok) showNotice(`Academy: ${result.error}`, 'error')
     return result.ok
   }
 
-  // Who checks: Anorak if there is one, else another of your agents; nobody (a newcomer with one
-  // agent): the player looks at the proof and says so.
-  const engineAgents = useOasisStore(s => s.agentEngine.agents)
-  const engineOrder = useOasisStore(s => s.agentEngine.order)
-  const checker = useMemo(() => {
-    if (!trainee) return null
-    const candidates = engineOrder.map(id => engineAgents[id]).filter(Boolean).map(agent => ({
-      id: agent.id,
-      name: agentDisplayName(agent),
-      owned: agent.owned,
-      reachable: canTalkTo(agent) && agent.alive !== false,
-      key: academyKeyOf(agent),
-    }))
-    return pickAcademyChecker(candidates, trainee.key)
-  }, [engineAgents, engineOrder, trainee])
-
-  const askChecker = async () => {
-    if (!trainee || !checker) return
-    // Asking for a check is a claim: the node goes half lit while it looks.
-    if (look !== 'claimed' && look !== 'verified' && !(await mark('claimed'))) return
-    const body = engineOrder.map(id => engineAgents[id]).find(agent => agent && academyKeyOf(agent) === trainee.key)
-    const text = academyCheckMessage({ name: trainee.name, key: trainee.key, cwd: body?.cwd || null, skill, origin: window.location.origin, by: checker.name })
-    setBusy(true)
-    try {
-      await getAgentEngineClient().send(checker.id, text)
-      showNotice(`Asked ${checker.name} to check "${skill.name}" for ${trainee.name}.`, 'info', { hint: true })
-    } catch (error) {
-      showNotice(`Could not reach ${checker.name}: ${error instanceof Error ? error.message : String(error)}`, 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const sawIt = async () => {
-    if (!trainee) return
-    if (await mark('verified', 'you', `You saw the proof: ${skill.proof}`)) showNotice(`${skill.name}: verified for ${trainee.name}, +${skill.xp} XP.`, 'info', { hint: true })
-  }
-
-  // Prof (the owner, 1 Dec): "I'm ready" claims the skill and Prof checks it where the page can watch: what Prof
-  // reads, then a pass (the skill lights, its XP, the lightning) or "not yet" and the one thing missing.
+  // Prof reads the conversation, then answers. Machine needs remain a separate capability check.
   // Does this machine have what the skill needs? (academy-store skillNeeds; the Studio's stations read the same.)
   const machine = useSyncExternalStore(subscribeSkillNeeds, () => skillNeeds(skill.id), () => null)
   const [prof, setProf] = useState<ProfJobView | null>(null)
@@ -266,18 +225,14 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
     if (!trainee) return
     // Nothing is claimed before Prof answers: Prof's verdict writes the skill (a pass, or not yet); a check that does
     // not answer writes nothing (the owner, 4 Dec: 'Prof stopped, no answer', then 'Image gen claimed').
-    const body = engineOrder.map(id => engineAgents[id]).find(agent => agent && academyKeyOf(agent) === trainee.key)
     setBusy(true)
-    const response = await fetch('/api/academy/prof', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ trainee: trainee.key, skill: skill.id, name: trainee.name, cwd: body?.cwd || null }) }).catch(() => null)
+    const result = await requestProfCheck({ trainee: trainee.key, skill: skill.id, name: trainee.name })
     setBusy(false)
-    if (response && response.ok) {
+    if (result.ok) {
       window.dispatchEvent(new CustomEvent('oasis:prof-start', { detail: profKey }))
       return
     }
-    // No Prof here (no Claude Code on this machine): the old way, another agent or you.
-    if (look !== 'claimed' && !(await mark('claimed'))) return
-    if (checker) await askChecker()
-    else await sawIt()
+    setProf({ state: 'error', steps: [], verdict: null, error: result.error })
   }
   const checking = prof?.state === 'checking'
 
@@ -418,8 +373,7 @@ export function AcademySheet({ skill, content, trainee, trainees }: { skill: Aca
         )}
       </div>
 
-      {/* One button (the owner, 30 Nov): "the big challenging but satisfying button: I'm ready". It claims the skill
-          and Prof checks it (no Claude Code here: another of your agents, or you). */}
+      {/* "I'm ready" starts the real checker. No claim or pass is made before its answer. */}
       <div className="flex shrink-0 flex-col gap-1 border-t border-white/10 pt-2.5">
         {prof && <ProfPanel job={prof} skill={skill} color={color} />}
         <div className="flex items-center gap-2">

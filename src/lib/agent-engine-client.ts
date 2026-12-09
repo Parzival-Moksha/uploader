@@ -45,6 +45,8 @@ export const ENGINE_OUTDATED_EVENT = 'oasis:engine-outdated'
 export const ENGINE_SECURITY_EVENT = 'oasis:engine-security'
 /** A new line of his log (detail: { entry }); OwnerLogList.tsx keeps the list. */
 export const ENGINE_OWNERLOG_EVENT = 'oasis:engine-ownerlog'
+/** The engine booked a mission-ledger line (delta push): Mindcraft's stats re-read (ledger-push.ts). */
+export const ENGINE_LEDGER_EVENT = 'oasis:engine-ledger'
 export interface EngineSecurityLine { id: string; at: number; text: string }
 
 /** An engine error that means "this engine doesn't have that command yet". */
@@ -307,11 +309,17 @@ export class AgentEngineClient {
    * A recorded voice message: the engine keeps it, transcribes it (ElevenLabs Scribe, or on this computer when
    * `transcriber` is 'local': Settings > Sound > Voice messages), and the agent gets the transcript. Can take a while.
    */
-  voiceMessage(agentId: string, audio: string, mime: string, durationMs?: number, priority?: 'now' | 'later', transcriber?: 'elevenlabs' | 'local', localModel?: string) {
+  voiceMessage(agentId: string, audio: string, mime: string, durationMs?: number, priority?: 'now' | 'later', transcriber?: 'elevenlabs' | 'local', localModel?: string, mic?: { label: string; sampleRate: number | null; channelCount: number | null; processed: boolean }) {
     // Long recordings take longer to transcribe: 2.5 minutes, plus a tenth of the recording's length in the cloud, its
     // whole length on this computer (measured well under that; the rest is room for a busy PC).
     const timeoutMs = 150_000 + Math.round((durationMs || 0) / (transcriber === 'local' ? 1 : 10))
-    return this.cmd('voiceMessage', { agentId, audio, mime, ...(durationMs ? { durationMs } : {}), ...(priority ? { priority } : {}), ...(transcriber ? { transcriber } : {}), ...(transcriber === 'local' && localModel ? { localModel } : {}) }, { timeoutMs })
+    return this.cmd('voiceMessage', { agentId, audio, mime, ...(mic ? { mic } : {}), ...(durationMs ? { durationMs } : {}), ...(priority ? { priority } : {}), ...(transcriber ? { transcriber } : {}), ...(transcriber === 'local' && localModel ? { localModel } : {}) }, { timeoutMs })
+  }
+
+  /** A voice note for a mission's answer box (VoiceMessage.tsx, a mission:<file> key): the words come back. */
+  voiceNote(audio: string, mime: string, durationMs?: number, transcriber?: 'elevenlabs' | 'local', localModel?: string, mic?: { label: string; sampleRate: number | null; channelCount: number | null; processed: boolean }, label?: string) {
+    const timeoutMs = 150_000 + Math.round((durationMs || 0) / (transcriber === 'local' ? 1 : 10))
+    return this.cmd('voiceNote', { audio, mime, ...(mic ? { mic } : {}), ...(durationMs ? { durationMs } : {}), ...(transcriber ? { transcriber } : {}), ...(transcriber === 'local' && localModel ? { localModel } : {}), ...(label ? { label } : {}) }, { timeoutMs })
   }
 
   /** The sound of something voice-typed and sent, kept on this PC with the text as sent (never transcribed again). */
@@ -649,6 +657,9 @@ export class AgentEngineClient {
         return
       case 'security':
         if (Array.isArray(message.lines)) this.emitSecurity(message.lines)
+        return
+      case 'ledger':
+        if (typeof window !== 'undefined' && message.line) window.dispatchEvent(new CustomEvent(ENGINE_LEDGER_EVENT, { detail: { line: message.line } }))
         return
       case 'show':
         if (typeof message.agentId === 'string') this.emitShow(message.agentId)

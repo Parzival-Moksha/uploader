@@ -45,3 +45,8 @@ export async function downloadInPlace(url: string, name: string): Promise<void> 
   document.body.appendChild(frame)
   setTimeout(() => frame.remove(), 60_000)
 }
+
+/** A web page an agent sent: opened in his default browser from where it is, not downloaded (the owner, 6 Dec 13:46). */
+export function isSentPage(file: { name: string }): boolean {
+  return /\.html?$/i.test(file.name)
+}

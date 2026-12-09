@@ -23,7 +23,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { getAgentsListState, subscribeAgentsListState } from '@/lib/village/agents-list-state'
 import { CLOSING, TRACKER_WORDS, questCopy, type HintPart } from '@/lib/first-quests/copy'
 import {
-  QUEST_ORDER,
+  chooseWelcome,
   closeFirstQuests,
   getFirstQuests,
   skipAllQuests,
@@ -31,6 +31,7 @@ import {
   subscribeFirstQuests,
   type QuestId,
 } from '@/lib/first-quests/state'
+import { WELCOME } from '@/lib/first-quests/welcome'
 
 const GOLD = '#f5c96a'
 const CYAN = '#3ef3e0'
@@ -136,6 +137,33 @@ export function QuestTracker() {
     + ' max-[700px]:right-2 max-[700px]:left-[116px] max-[700px]:top-2 max-[700px]:w-auto'
   const card = 'rounded-lg border bg-black/72 px-3 py-2 shadow-[0_0_24px_rgba(0,0,0,0.5)] backdrop-blur-md max-[700px]:px-2 max-[700px]:py-1 max-[700px]:[&_*]:!leading-snug'
 
+  // The first arrival, before any quest: three answers. Buttons never keep focus, so W still walks.
+  if (state.welcoming) {
+    return (
+      <div className={frame} data-first-quests="welcome" role="status" aria-live="polite">
+        <div className={card} style={{ borderColor: `${GOLD}55` }}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[9.5px] font-black uppercase tracking-[0.18em] max-[700px]:text-[8.5px] max-[700px]:tracking-[0.1em]" style={{ color: GOLD }}>{WELCOME.header}</span>
+            <span className="flex items-center gap-2">
+              <QuietButton onClick={() => chooseWelcome('random')} className="text-[10.5px] font-bold text-white/60 hover:text-white" data-first-quests-skip="">{TRACKER_WORDS.skip}</QuietButton>
+              <QuietButton onClick={() => skipAllQuests()} className="text-[9.5px] text-white/40 hover:text-white/80" data-first-quests-skip-all="">{TRACKER_WORDS.skipAll}</QuietButton>
+            </span>
+          </div>
+          <div className="mt-0.5 text-[13.5px] font-black leading-tight max-[700px]:text-[11.5px]">{WELCOME.title}</div>
+          <div className="mt-1 text-[11.5px] text-white/82 max-[700px]:text-[10px]">{WELCOME.line}</div>
+          <div className="mt-2 flex flex-col gap-1.5">
+            {WELCOME.choices.map(choice => (
+              <QuietButton key={choice.id} onClick={() => chooseWelcome(choice.id)} className="rounded-md border border-white/15 bg-white/5 px-2 py-1.5 text-left hover:border-white/35" data-welcome-choice={choice.id}>
+                <div className="text-[12px] font-bold">{choice.label}</div>
+                <div className="text-[10.5px] text-white/60">{choice.note}</div>
+              </QuietButton>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   // After the last quest: the closing card, until one of its buttons.
   if (state.finished && !justDone) {
     const go = (then: () => void) => { closeFirstQuests(); then() }
@@ -164,14 +192,15 @@ export function QuestTracker() {
 
   if (!state.active || !shown) return null
   const copy = questCopy(shown, state.runtime, touch, install, agentsList, state.elsewhere ? (state.home?.name || 'the world you started in') : null, freeMouse)
-  const index = QUEST_ORDER.indexOf(shown)
+  const index = state.path.indexOf(shown)
+  const total = state.path.length
   const done = justDone !== null
 
   return (
     <div className={frame} data-first-quests={shown} data-first-quests-done={done ? '1' : '0'} role="status" aria-live="polite">
       <div className={card} style={{ borderColor: done ? `${CYAN}88` : `${GOLD}55`, transition: 'border-color 200ms' }}>
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[9.5px] font-black uppercase tracking-[0.18em] max-[700px]:text-[8.5px] max-[700px]:tracking-[0.1em]" style={{ color: GOLD }}>{TRACKER_WORDS.header(index + 1, QUEST_ORDER.length)}</span>
+          <span className="text-[9.5px] font-black uppercase tracking-[0.18em] max-[700px]:text-[8.5px] max-[700px]:tracking-[0.1em]" style={{ color: GOLD }}>{TRACKER_WORDS.header(index + 1, total)}</span>
           {!done && (
             <span className="flex items-center gap-2">
               <QuietButton onClick={() => skipQuest(shown)} className="text-[10.5px] font-bold text-white/60 hover:text-white" data-first-quests-skip="">{TRACKER_WORDS.skip}</QuietButton>

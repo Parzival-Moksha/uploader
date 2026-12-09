@@ -2,18 +2,29 @@
 // It arrives in that agent's thread, after its current turn if it is working, as "From <you>, HH:MM: <text>".
 //
 //   node say.mjs "<agent name>" "<text>"
+//   node say.mjs "<agent name>" --file <path>     the text from a file (UTF-8)
+//   node say.mjs "<agent name>" -                  the text from stdin (a heredoc: cat <<'EOF' | node say.mjs X -)
+// Prefer --file or stdin for anything longer than a line (Anorak 7 Dec 02:32: a backticked `env` inside double quotes ran in
+// the shell and pasted an agent's whole environment, a key included, into another agent's thread). Quoted text on the
+// command line goes through the shell first; a file or stdin does not.
 //
 // Who is writing comes from the environment the engine starts each agent with (OASIS_AGENT_ID, OASIS_ENGINE_URL).
 // The engine says who wrote it (origin.js: the secret it gave this agent, OASIS_AGENT_SECRET); there is no --agent, and
 // a "From ..." written here would only be marked as quoted. The name of the one you write to: exact, else the one name starting with it.
+import fs from 'node:fs';
 import { agentHeaders } from '../src/token.js';
+import { sayFileTarget } from '../src/say-file.js';
 
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value || null; };
 const me = process.env.OASIS_AGENT_ID || '';
 const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '');
+const file = flag('--file');
+const mission = flag('--mission'); // <stem> or none: the mission this message is about (it is credited there; none breaks the chain)
 const [to, ...rest] = args;
-const text = rest.join(' ').trim();
+const fromStdin = rest.length === 1 && rest[0] === '-';
+const readStdin = async () => { const chunks = []; for await (const c of process.stdin) chunks.push(c); return Buffer.concat(chunks).toString('utf8'); };
+let text = '';
 
 const cmd = async (name, body = {}) => {
   let r;
@@ -24,7 +35,11 @@ const cmd = async (name, body = {}) => {
 };
 
 try {
-  if (!to || !text) throw new Error('usage: node say.mjs "<agent name>" "<text>"');
+  if (file && rest.length) throw new Error('--file and text on the command line: give one of them');
+  const fileTarget = file ? sayFileTarget(file) : null;
+  if (fileTarget?.why) throw new Error(fileTarget.why);
+  text = (file ? fs.readFileSync(fileTarget.path, 'utf8') : fromStdin ? await readStdin() : rest.join(' ')).trim();
+  if (!to || !text) throw new Error('usage: node say.mjs "<agent name>" "<text>" | --file <path> | - (stdin)');
   const list = await cmd('listAgents');
   const agents = Array.isArray(list) ? list : list.agents || [];
   const lower = (s) => String(s || '').toLowerCase();
@@ -35,8 +50,10 @@ try {
   if (starts.length !== 1) throw new Error(starts.length ? `"${to}" fits ${starts.map((a) => a.name).join(', ')}: give the whole name` : `no agent called "${to}" here (${agents.map((a) => a.name).join(', ')})`);
   const target = starts[0];
   if (target.id === self.id) throw new Error('that is you');
-  await cmd('send', { agentId: target.id, text });
+  const sent = await cmd('send', { agentId: target.id, text, ...(mission ? { mission } : {}) });
   console.log(`Sent to ${target.name}.`);
+  // The engine removed secret values before delivery (secrets.js): say so to the one who wrote.
+  if (sent && sent.redacted) console.log(sent.redactedLine || `${sent.redacted} secret value(s) were removed before delivery.`);
 } catch (error) {
   console.error(`say: ${error.message}`);
   process.exitCode = 1;

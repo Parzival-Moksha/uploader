@@ -28,19 +28,20 @@ import { openVillageImages, pressVillageView } from './village-actions'
 import { AgentPanelHeaderTabs, setAgentPanelTab } from './AgentPanelTabs'
 import { hasBuildView } from '../../lib/village/village-build-figures'
 import { ParkedBanner } from './ParkedBanner'
-import { agentEngineFileUrl } from '../../lib/agent-engine-client'
+import { agentEngineFileUrl, getAgentEngineClient } from '../../lib/agent-engine-client'
 import { groupThread, threadImages, toolRunShape, type ThreadItem } from '../../lib/village/village-thread'
-import { exchangeLabel, talkBody, type TalkTurn } from '../../lib/village/village-talk'
+import { exchangeLabel, talkBody, turnSentAt, type TalkTurn } from '../../lib/village/village-talk'
 import { useTalkMode } from '../../lib/village/village-talk-setting'
 import { hasInjectedText, parseInjectedUserText, type TaskNotice } from '../../lib/village/village-injected'
 import { getOlderHistoryState, loadOlderHistory, noteThreadScroll, retryOlderHistory, subscribeOlderHistory } from './village-history'
 import { anchorKeyNow, anchorOf, firstOpenThisPage, readThreadAnchor, scrollToAnchor, writeThreadAnchor, type ThreadAnchor } from './thread-anchor'
 import { groupsByEntry, pinKeyOf, threadWindowFor, threadWindowGrown, threadWindowStart } from '../../lib/village/thread-window'
 import { formatMessageTime, fullMessageTime } from '../../lib/village/message-time'
+import { waitsLabel } from '../../lib/village/message-waits'
 import { hideSpokenLive, splitSpoken } from '../../lib/village/village-spoken'
 import { SpokenAgentContext, SpokenReply } from './CompanionToggles'
 import { VoiceClip } from './VoiceMessage'
-import { attachmentKind, downloadInPlace } from '../../lib/village/attachment-kind'
+import { attachmentKind, downloadInPlace, isSentPage } from '../../lib/village/attachment-kind'
 import { openMdReader } from '../../lib/village/md-reader'
 import { showNotice as noticeForFiles } from '../forge/GlobalNotice'
 import { isAcpRuntime } from '../../lib/agent-engine-types'
@@ -230,6 +231,7 @@ function Clip({ text, limit, className = '' }: { text: string; limit: number; cl
 
 function userStateLabel(entry: Extract<AgentLogEntry, { type: 'user' }>): string {
   switch (entry.state) {
+    case 'waiting': return waitsLabel(entry.waits)
     case 'queued': return 'sent mid-turn, waiting for a tool boundary'
     case 'folded': return 'folded into the running turn'
     case 'taken': return entry.midTurn ? 'ran as the next turn' : ''
@@ -242,6 +244,17 @@ function formatBytes(n: number | null): string {
   if (n < 1024) return `${n} B`
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
   return `${(n / 1024 / 1024).toFixed(1)} MB`
+}
+
+/** A sent web page opens in his default browser from where it is (the owner, 6 Dec 13:46: no download prompt); an
+ *  engine from before openSentPage, and any other file: downloaded in place, as before. */
+async function openOrDownload(file: { id: string; name: string }): Promise<void> {
+  if (isSentPage(file)) {
+    try { await getAgentEngineClient().cmd('openSentPage', { fileId: file.id }); return } catch (error) {
+      if (!/unknown command/i.test(error instanceof Error ? error.message : String(error))) throw error
+    }
+  }
+  await downloadInPlace(agentEngineFileUrl(file.id), file.name)
 }
 
 /**
@@ -346,11 +359,11 @@ function SentFilesCard({ entry, compact }: { entry: Extract<AgentLogEntry, { typ
               <button
                 key={file.id}
                 type="button"
-                onClick={() => { void downloadInPlace(agentEngineFileUrl(file.id), file.name).catch(error => noticeForFiles(`${file.name}: ${error instanceof Error ? error.message : String(error)}`, 'warn')) }}
-                title={`Download ${file.name}`}
+                onClick={() => { void openOrDownload(file).catch(error => noticeForFiles(`${file.name}: ${error instanceof Error ? error.message : String(error)}`, 'warn')) }}
+                title={isSentPage(file) ? `Open ${file.name} in your browser` : `Download ${file.name}`}
                 className="rounded-full border border-cyan-300/30 bg-cyan-400/10 px-2.5 py-1 text-[11px] text-cyan-100 hover:bg-cyan-400/20"
               >
-                📄 {file.name}{file.size !== null ? ` · ${formatBytes(file.size)}` : ''}
+                {isSentPage(file) ? '🌐' : '📄'} {file.name}{file.size !== null ? ` · ${formatBytes(file.size)}` : ''}
               </button>
             ))}
           </div>
@@ -396,6 +409,32 @@ function UserPictures({ images, compact }: { images: Array<{ fileId: string; nam
   )
 }
 
+/**
+ * An expired Claude login beside an unused API key (engine api-key.js; Anorak 6 Dec, a guest's first summon): his one
+ * press sets Settings > Agents > Claude runs on to API key and sends the eaten message again. Only his page may choose.
+ */
+function UseApiKeyNotice({ text, agentId, className }: { text: string; agentId: string; className: string }) {
+  const [state, setState] = useState<string>('idle')
+  const press = () => {
+    setState('busy')
+    getAgentEngineClient().cmd('claudePays', { choice: 'key', retryAgentId: agentId })
+      .then(reply => setState((reply as { data?: { retried?: boolean } })?.data?.retried ? 'done' : 'started'))
+      .catch(e => setState(e instanceof Error ? e.message : String(e)))
+  }
+  return (
+    <div className={className} data-use-api-key>
+      {text}
+      <div className="mt-1 not-italic">
+        {state === 'idle' || state === 'busy'
+          ? <button type="button" disabled={state === 'busy'} onClick={press} className="rounded border border-emerald-300/50 bg-emerald-400/15 px-2 py-0.5 text-[11px] font-semibold text-emerald-100 hover:bg-emerald-400/25 disabled:opacity-60" data-use-api-key-press>{state === 'busy' ? 'Switching...' : 'Use my API key'}</button>
+          : state === 'done' ? <span className="text-emerald-200">Now on your API key: your message went again.</span>
+          : state === 'started' ? <span className="text-emerald-200">Now on your API key: send your message again.</span>
+          : <span className="text-amber-200">{state}</span>}
+      </div>
+    </div>
+  )
+}
+
 // mute: a build's read-only session (buildOf): its lines are never voiced, not even on a click (Citizens, 2 Dec).
 const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false }: { entry: AgentLogEntry; compact: boolean; mute?: boolean }) {
   const dim = entry.history ? 'opacity-90' : ''
@@ -425,7 +464,7 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false }
                     : entry.engineNote
                     ? <span data-thread-engine-note title="The engine's carry-on note (after an engine restart, or on another Claude account), not your words" className="rounded bg-white/15 px-1 text-white/80">engine</span>
                     : entry.state === 'seen' && !entry.origin ? 'prompt' : `you${entry.origin === 'the owner, on Telegram' ? ' · telegram' : entry.origin === 'the owner, by voice' ? ' · voice' : ''}`}
-                  {state ? ` · ${state}` : ''}{entry.priority === 'now' ? ' · urgent' : ''}
+                  {state ? (entry.state === 'waiting' ? <span data-thread-waiting={entry.waits?.why || 'fuel'} className="text-amber-200"> · {state}</span> : ` · ${state}`) : ''}{entry.priority === 'now' ? ' · urgent' : ''}
                 </span>
                 {!compact && <MessageTime ts={entry.ts} />}
               </div>
@@ -532,6 +571,7 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false }
     }
     case 'notice': {
       const color = entry.level === 'error' ? 'text-rose-200' : entry.level === 'warn' ? 'text-amber-200' : 'text-white/65'
+      if (entry.action === 'use-api-key' && entry.agentId) return <UseApiKeyNotice text={entry.text} agentId={entry.agentId} className={`text-[10.5px] italic ${color} ${dim}`} />
       return <div className={`text-[10.5px] italic ${color} ${dim}`}>{entry.text}</div>
     }
     default:
@@ -597,7 +637,8 @@ export interface AgentSessionViewProps {
 /**
  * The 'between agents' lane (village-talk.ts; Anorak, 3 Dec 11:28 and 5 Dec 18:28): each exchange another agent, a
  * script or a schedule started is one grey line in the tool-run style, 'Hustler asked · Tyler answered' with its first
- * words; a click opens that exchange: the message and everything the turn did and said. Never his bubble, never voiced.
+ * words and, on the right, when it was sent (the owner, 7 Dec: already folded; the desk screens stay clean like the
+ * bubbles); a click opens that exchange: the message and everything the turn did and said. Never his bubble, never voiced.
  */
 const TalkExchange = memo(function TalkExchange({ turn, agentName, compact }: { turn: TalkTurn; agentName: string; compact: boolean }) {
   const [open, setOpen] = useState(false)
@@ -608,6 +649,7 @@ const TalkExchange = memo(function TalkExchange({ turn, agentName, compact }: { 
       <button type="button" data-village-talk onClick={() => setOpen(!open)} title={open ? 'Fold it' : 'Talk between agents: click to read it'} className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-1 text-left text-[11.5px] transition ${open ? 'text-slate-300 hover:bg-white/5' : 'border border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/25 hover:text-slate-200'}`}>
         <span aria-hidden className="text-[9px] text-white/50">{open ? '▼' : '▶'}</span>
         <span className="min-w-0 flex-1 truncate"><span className="font-semibold">{label}</span>{turn.firstLine ? <span className="text-slate-500"> · {turn.firstLine}</span> : null}</span>
+        {!compact && <MessageTime ts={turnSentAt(turn)} />}
       </button>
       {open && (
         <div className="flex flex-col gap-1 border-l border-white/15 pl-2">

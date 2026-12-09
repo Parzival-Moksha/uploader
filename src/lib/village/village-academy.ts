@@ -43,7 +43,7 @@ export interface AcademySkill {
    * what style you want... you can do these styles"): a label and its choices, one line each.
    */
   menu?: AcademyMenuItem[]
-  /** Prof checks this one with a script on this machine, not by reading a conversation ('transcription'). */
+  /** Legacy machine-capability hint. Prof now checks every skill by reading the agent's conversation. */
   check?: 'transcription'
   /** What this machine needs besides a key for the skill to work (the Studio's stations, 1 Dec). */
   tools?: AcademyTool[]

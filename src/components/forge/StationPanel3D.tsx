@@ -1,14 +1,13 @@
 'use client'
 // ░▒▓ A Studio station as a panel drawn in the world (show worlds, step 2; Architect's look, his mock in
 // C:/7c_oasis/docs/missions/studio-panel-mock.html; the rules in lib/studio/station-panel.ts) ▓▒░
-// A page element at the station (drei Html, 400 px a metre), so a mouse click or a tap hits its buttons with no 3D
-// picking (the owner, 2 Dec 14:06: "selecting objects has never worked"). Walk up and face it (station-focus): its
-// accent edge glows and the key badge rises; E frees the mouse for it, E or Esc gives it back; F is the quick change.
-// Its explainer fades in over a second as he comes near. Two layers (Architect, 2 Dec): a page element draws over
-// everything, walls included, so from afar the station is its 3D plate (a mesh: walls hide it) showing the setting, and
-// within about 6 m, in front and facing it, the page panel fades in over it and the plate goes (StationPanelPair).
+// Every station and the show selector use Debugger's HtmlInScene wrapper (400 px a metre): the browser draws their
+// existing controls onto a depth-tested scene plane and routes clicks and typing to them. Walk up and face a station
+// (station-focus): its accent edge glows and the key badge rises; E frees the mouse, E or Esc gives it back; F is the
+// quick change. Its explainer fades in over a second as he comes near. From afar the station is its 3D plate showing
+// the setting; within about 6 m, in front and facing it, the interactive panel fades in and the plate goes
+// (StationPanelPair). Browser support, the graphics setting and drawing failures are handled by the shared wrapper.
 
-import { Html } from '@react-three/drei'
 import { useFrame } from '@react-three/fiber'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type SyntheticEvent } from 'react'
 import * as THREE from 'three'
@@ -18,13 +17,14 @@ import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybinding
 import { STATION_ACCENTS, stationById, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { useInputManager } from '@/lib/input-manager'
-import { useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
+import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
 import { useStationFocused } from '@/lib/studio/use-station-focus'
 import {
   PANEL_LOCAL, PANEL_TILT_RAD, PANEL_WIDTH_PX, chipWord, chipsWord, keyStep, soonWord, levelSteps, modesFor, msLine, msOf, msStep, panelLine, panelShows,
   readPanel, stepCount, stepRange, withMode, writePanel, type PanelKind, type PanelMode, type PanelState,
 } from '@/lib/studio/station-panel'
 import { StationFarPlate3D, type FarPlateModel } from './StationFarPlate3D'
+import { HtmlInScene } from './HtmlInScene'
 import { hasPreview, previewPlan } from '@/lib/studio/station-preview'
 import { playStationPreview, stationPreviewLabel, stationPreviewPlaying, stopStationPreview, subscribeStationPreview, toggleStationPreview } from '@/lib/studio/station-preview-player'
 import { closeStationPanel, openStationPanel, playerPress, quickChangePanel, setPanelValue, stationPanelOpen, useStationPanelOpen } from './station-panel-control'
@@ -94,6 +94,7 @@ const CSS = `
 .osp .msrow .arrow { height: 60px; font-size: 32px; border-width: 2px; box-shadow: 0 3px 0 #6d5530; }
 .osp .msrow .v { text-align: center; font-size: 46px; color: var(--cream); }
 .osp .notyet { text-align: center; font-size: 40px; line-height: 1.15; color: var(--cream); margin: 14px 0 10px; }
+.osp .needkey { text-align: center; font-size: 72px; line-height: 1.05; letter-spacing: .04em; color: var(--cream); margin: 6px 0 8px; }
 .osp .soon { text-align: center; font-size: 72px; letter-spacing: .1em; color: var(--accent); margin: 6px 0 4px; line-height: 1.2; }
 .osp .always { text-align: center; font-size: 30px; letter-spacing: .12em; color: var(--brass-hi); margin: 4px 0 4px; line-height: 1.2; }
 .osp .always b { display: block; font-size: 84px; letter-spacing: .04em; color: var(--cream); line-height: 1.05; }
@@ -124,7 +125,7 @@ function useInjectedCss(): void {
 /** Clicks, taps and the wheel on the panel stay on it (not the world behind: no cast, no camera drag, no zoom). */
 const stop = (event: SyntheticEvent) => { event.stopPropagation() }
 
-/** The show switch is a page element too: seen within this, in front of it. */
+/** The show selector is readable within this distance, in front of it. */
 const SWITCH_SEEN_M = 14
 /** Its body (Architect, 2 Dec: a gate, not an empty gap from inside): the plate's size in metres (900 px wide). */
 const GATE_W = 900 / 400
@@ -197,6 +198,9 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
   const open = useStationPanelOpen(object.id)
   const locked = useStudioStationLocked(object.id)
   const why = useStudioStationWhy(object.id)
+  // A key this person lacks (Architect, 6 Dec; Hipster's rule): NEEDS A KEY with the key's name, F opens the keychain.
+  const keyName = useStudioStationKeyName(object.id)
+  const worksHere = status === 'works' && !keyName
   const s = readPanel(kind, object.value, details)
   const explain = stationExplain(key)
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
@@ -311,7 +315,8 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
   return (
     <group scale={[unscale, unscale, unscale]}>
       <group ref={groupRef} position={[PANEL_LOCAL.x, PANEL_LOCAL.y - object.position[1], PANEL_LOCAL.z]} rotation={[-PANEL_TILT_RAD, 0, 0]}>
-        <Html transform distanceFactor={1} zIndexRange={WORLD_Z_RANGE} style={{ pointerEvents: 'auto' }}>
+        {/* All station bodies use the same scene wrapper; new stations follow this path too. */}
+        <HtmlInScene zIndexRange={WORLD_Z_RANGE} style={{ pointerEvents: 'auto' }}>
           <div
             ref={rootRef}
             className={`osp station${shownState ? ' shown' : ''} ${near || open ? 'near' : 'far'}`}
@@ -326,26 +331,27 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
               {show !== undefined && <span className="tag" style={{ '--show': showColor(showOf(show)) } as CSSProperties}>{showLabel(showOf(show))}</span>}
               {/* The info shows itself: it fades in over a second as he comes near (the owner via Tyler, 2 Dec 14:25). */}
               {explain && <div className="plaque" style={{ opacity: near || open ? 1 : 0 }}>{explain}</div>}
-              {locked && <div className="needs">{why || 'Needs setup'} · click to learn</div>}
+              {locked && !keyName && <div className="needs">{why || 'Needs setup'} · click to learn</div>}
+              {keyName && status === 'works' && <><div className="needkey">NEEDS<br />A KEY</div><div className="line">{keyName}</div><div className="unit">press {turnKey}</div></>}
               {status === 'soon' && (soonWord(stationStatusLine(key))
                 ? <><div className="soon">SOON</div><div className="line">{stationStatusLine(key)}</div></>
                 : <div className="notyet">{stationStatusLine(key)}</div>)}
               {status === 'always' && <><div className="always">ALWAYS<b>ON</b></div><div className="line">{stationStatusLine(key)}</div></>}
-              {status === 'works' && kind !== 'level' && (
+              {worksHere && kind !== 'level' && (
                 <div className="modes">
                   {modesFor(kind, noAuto).map(mode => (
                     <button key={mode} className={s.mode === mode ? 'on' : ''} onClick={() => setAndHear(withMode(kind, s, mode, details), false)}>{MODE_WORD[mode]}</button>
                   ))}
                 </div>
               )}
-              {status === 'works' && kind === 'count' && s.mode === 'count' && (
+              {worksHere && kind === 'count' && s.mode === 'count' && (
                 <div className="count">
                   <button className="arrow" aria-label="fewer" onClick={() => set(stepCount(s, -1))}>▼</button>
                   <div><div className="value">{s.count}</div><div className="unit">{s.count === 1 ? 'short per video' : 'shorts per video'}</div></div>
                   <button className="arrow" aria-label="more" onClick={() => set(stepCount(s, 1))}>▲</button>
                 </div>
               )}
-              {status === 'works' && kind === 'count' && s.mode === 'range' && (
+              {worksHere && kind === 'count' && s.mode === 'range' && (
                 <>
                   <div className="range">
                     <div className="mini"><button className="arrow" onClick={() => set(stepRange(s, 'from', -1))}>▼</button><div className="v">{s.from}</div><button className="arrow" onClick={() => set(stepRange(s, 'from', 1))}>▲</button></div>
@@ -355,7 +361,7 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
                   <div className="unit" style={{ marginTop: 8 }}>shorts per video, Tyler picks within</div>
                 </>
               )}
-              {status === 'works' && kind === 'choice' && s.mode === 'on' && details.length > 0 && (
+              {worksHere && kind === 'choice' && s.mode === 'on' && details.length > 0 && (
                 <>
                   <div className="state">{chipsWord(key)}</div>
                   <div className="chips">
@@ -363,7 +369,7 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
                   </div>
                 </>
               )}
-              {status === 'works' && kind === 'level' && (
+              {worksHere && kind === 'level' && (
                 <>
                   <div className="state">LEVEL</div>
                   <div className="levels">
@@ -395,14 +401,14 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
                   </button>
                 )
               })()}
-              {status === 'works' && line && kind !== 'level' && <div className="line">{line}</div>}
+              {worksHere && line && kind !== 'level' && <div className="line">{line}</div>}
               <div className="foot">
                 <span>{status === 'works' && kind === 'level' ? (station?.ms ? 'a bar is a pause length: taller is longer' : 'a level is a bar: taller is louder') : 'click or tap'}</span>
                 <span>{open ? <><kbd>▲</kbd><kbd>▼</kbd><kbd>◀</kbd><kbd>▶</kbd> keys too</> : `${useKey} for the mouse`}</span>
               </div>
             </div>
           </div>
-        </Html>
+        </HtmlInScene>
       </group>
     </group>
   )
@@ -501,6 +507,7 @@ export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
   const groupRef = useRef<THREE.Group>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const shown = useRef(true)
+  const [shownState, setShownState] = useState(true)
   const at = useRef(new THREE.Vector3())
   const facing = useRef(new THREE.Vector3())
   const view = useRef(new THREE.Vector3())
@@ -509,10 +516,12 @@ export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
     if (!g || !root) return
     g.getWorldPosition(at.current)
     g.getWorldDirection(facing.current)
-    // In front of it and within SWITCH_SEEN_M: from behind or across the room it would draw over walls.
+    // In front of it and within SWITCH_SEEN_M: keep its established reading distance and one-sided face.
     const st = standing(camera, at.current, facing.current, view.current)
     const show = st.front > 0 && st.d <= SWITCH_SEEN_M
-    if (show !== shown.current) { shown.current = show; root.style.display = show ? '' : 'none' }
+    // Keep its drawable area measured while hidden, as at every station: opacity zero uploads clear pixels.
+    // display:none collapses the image size, so the wrapper cannot replace the last painted texture.
+    if (show !== shown.current) { shown.current = show; setShownState(show) }
   })
 
   const accent = showColor(current)
@@ -520,10 +529,10 @@ export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
     <group scale={[unscale, unscale, unscale]}>
       <GateBody groundY={-object.position[1]} />
       <group ref={groupRef}>
-        <Html transform distanceFactor={1} zIndexRange={WORLD_Z_RANGE} style={{ pointerEvents: 'auto' }}>
+        <HtmlInScene zIndexRange={WORLD_Z_RANGE} style={{ pointerEvents: 'auto' }}>
           <div
             ref={rootRef}
-            className={`osp show ${near || open ? 'near' : 'far'}`}
+            className={`osp show station${shownState ? ' shown' : ''} ${near || open ? 'near' : 'far'}`}
             style={{ '--accent': accent } as CSSProperties}
             data-studio-panel={object.id}
             onPointerDown={stop} onPointerUp={stop} onClick={stop} onWheel={stop} onMouseDown={stop} onContextMenu={stop}
@@ -566,7 +575,7 @@ export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
               <div className="foot"><span>click or tap a show</span><span>{open ? <><kbd>◀</kbd><kbd>▶</kbd> keys too</> : `${useKey} for the mouse`}</span></div>
             </div>
           </div>
-        </Html>
+        </HtmlInScene>
       </group>
     </group>
   )
@@ -574,7 +583,7 @@ export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
 
 /**
  * A panel station, both layers (Architect, 2 Dec): its 3D plate at the panel's place from afar (a mesh, so walls hide it;
- * its wheel shows the setting, its own turn sound and glows), and the page panel fading in over it near, in front and
+ * its wheel shows the setting, its own turn sound and glows), and the interactive panel fading in near, in front and
  * facing; the plate goes once the panel is up, and comes back the moment the panel goes.
  */
 export function StationPanelPair({ object, kind, canClickInteract }: { object: SpatialWebObject; kind: PanelKind; canClickInteract: boolean }) {
@@ -593,8 +602,10 @@ export function StationPanelPair({ object, kind, canClickInteract }: { object: S
   // drum beside the new panel), at the live panel's measured height.
   const [heightPx, setHeightPx] = useState(520)
   const onSize = useCallback((h: number) => { if (h > 0) setHeightPx(prev => (Math.abs(prev - h) > 1 ? h : prev)) }, [])
+  useFeedStudioKeys()
   const locked = useStudioStationLocked(object.id)
   const why = useStudioStationWhy(object.id)
+  const keyName = useStudioStationKeyName(object.id)
   const show = useOasisStore(st => st.spatialWebObjects.find(o => o.id === SHOW_SWITCH_ID)?.value)
   const details = station?.details ?? []
   const model = useMemo<FarPlateModel>(() => ({
@@ -609,10 +620,11 @@ export function StationPanelPair({ object, kind, canClickInteract }: { object: S
     statusLine: stationStatus(key) === 'works' ? '' : stationStatusLine(key),
     locked: Boolean(locked),
     why: why || '',
+    needsKey: keyName || undefined,
     explain: stationExplain(key),
     tag: show !== undefined ? { label: showLabel(showOf(show)), color: showColor(showOf(show)) } : null,
     ms: station?.ms ? { value: `${msOf(readPanel(kind, object.value, details), station.ms)} ms`, line: msLine(readPanel(kind, object.value, details), station.ms) } : null,
-  }), [key, object.label, object.value, station, accent, kind, details, locked, why, show])
+  }), [key, object.label, object.value, station, accent, kind, details, locked, why, keyName, show])
   const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
   const unscale = scale > 0 ? 1 / scale : 1
   // E and F would act on this one now (station-focus.ts): the plate's edge lights (Anorak, 4 Dec).

@@ -74,7 +74,9 @@ export type AgentLogEntry =
   | (LogBase & {
       type: 'user'
       text: string
-      state: 'sent' | 'queued' | 'folded' | 'taken' | 'seen'
+      state: 'waiting' | 'sent' | 'queued' | 'folded' | 'taken' | 'seen'
+      /** Held back by the engine until fuel, the internet or the restart he asked for is back (state 'waiting'). */
+      waits?: { why: string; until: number | null }
       midTurn?: boolean
       priority?: string
       /** A voice message: its recording (play widget); `text` is the transcript. */
@@ -136,7 +138,7 @@ export type AgentLogEntry =
       result?: string
       observed?: boolean
     })
-  | (LogBase & { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string })
+  | (LogBase & { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string; /** 'use-api-key': an expired login beside an unused key; the thread offers his one press (engine api-key.js). */ action?: 'use-api-key'; agentId?: string })
 
 export type AgentLogEntryType = AgentLogEntry['type']
 
@@ -252,6 +254,9 @@ export interface EngineAgentState {
   locked: boolean
   /** Only its allowed list: anything else refused with one line, no card. */
   allowedOnly: boolean
+  /** Its build profile ('While building: these tools') and the build in its body now (engine build.js). */
+  buildProfile: { model: string | null; allow: string[] } | null
+  buildBody: { title: string; startedAt: number; by: string | null; model: string | null } | null
   /** It waits for the internet (engine network.js), since then. */
   offline: { since: number } | null
   /** When it wakes up on its own (engine schedule.js). undefined fields stay null on engines older than schedules. */
@@ -445,6 +450,8 @@ export function createAgentState(
     comes: null,
     locked: false,
     allowedOnly: false,
+    buildProfile: null,
+    buildBody: null,
     offline: null,
     schedule: null,
     appointments: [],
@@ -585,7 +592,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     // Events (init each turn, model on a switch) are fresher than the snapshot's last-turn model.
     resolvedModel: agent.resolvedModel ?? snap.resolvedModel ?? null,
     permissionMode: snap.permissionMode !== undefined ? snap.permissionMode : agent.permissionMode,
-    effectivePermissionMode: snap.effectivePermissionMode ?? agent.effectivePermissionMode,
+    effectivePermissionMode: snap.runtime === 'gemini' && Object.prototype.hasOwnProperty.call(snap, 'effectivePermissionMode') ? snap.effectivePermissionMode ?? null : snap.effectivePermissionMode ?? agent.effectivePermissionMode,
     // null is a real value ("back to the default"); only a missing field keeps the old one.
     effort: snap.effort !== undefined ? snap.effort : agent.effort,
     resolvedEffort: snap.resolvedEffort !== undefined ? snap.resolvedEffort : agent.resolvedEffort,
@@ -616,6 +623,8 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     // A snapshot leaves these out when false (agent.js snapshot): a missing field on a fresh snapshot is false.
     locked: snap.locked === true,
     allowedOnly: snap.allowedOnly === true,
+    buildProfile: snap.buildProfile !== undefined ? snap.buildProfile ?? null : agent.buildProfile,
+    buildBody: snap.building !== undefined ? (snap.building && snap.building.title && typeof snap.building.startedAt === 'number' ? { title: snap.building.title, startedAt: snap.building.startedAt, by: snap.building.by ?? null, model: snap.building.model ?? null } : null) : agent.buildBody,
     offline: snap.offline !== undefined ? snap.offline ?? null : agent.offline,
     schedule: snap.schedule !== undefined ? snap.schedule ?? null : agent.schedule,
     appointments: Array.isArray(snap.appointments) ? snap.appointments : agent.appointments,
@@ -678,6 +687,16 @@ export function attentionRank(agent: Pick<EngineAgentState, 'status' | 'unseen' 
   // Waiting for an account's usage (engine accounts.js) is not stuck: it goes on by itself; no one walks up for it.
   if (!agent.parked && !agent.offline && agent.status === 'error') return 1
   return null
+}
+
+/**
+ * Does it walk up to him ("Come to me")? Only for something he must do: an open card (rank 0). A stopped agent (rank 1:
+ * an error, most often a turn cut by an empty account) shows it at its own place: red, "stopped", the chime and N still
+ * find it (the owner, 8 Dec 12:00: seven agents stopped on the day before's fuel stood in a line at him with "!" and
+ * "stopped" after an engine restart; he pressed E, closed, and they walked back).
+ */
+export function comesToOwner(agent: Parameters<typeof attentionRank>[0]): boolean {
+  return attentionRank(agent) === 0
 }
 
 /** How long a finished agent's quiet tick stays when the owner doesn't open it. */
@@ -780,7 +799,7 @@ interface FoldContext {
 // ─── the fold ───────────────────────────────────────────────────────────────
 
 const FOLDED_KINDS = new Set<string>([
-  'init', 'meta', 'status', 'user.sent', 'user.consumed', 'user', 'text.delta', 'text', 'tool.start', 'tool.end',
+  'init', 'meta', 'status', 'user.sent', 'user.waiting', 'user.consumed', 'user', 'text.delta', 'text', 'tool.start', 'tool.end',
   'todo', 'subagent.start', 'subagent.progress', 'subagent.end', 'permission.request', 'permission.resolved',
   'permission.denied', 'turn.end', 'context', 'notice', 'error', 'exit', 'model', 'mode', 'effort', 'thread', 'build', 'watch', 'build.body', 'build.past',
 ])
@@ -853,14 +872,35 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       return withAttention(a, ts)
     }
 
-    case 'user.sent': {
-      a = { ...a, pendingUser: a.pendingUser + 1 }
+    case 'user.waiting': {
+      // Held back by the engine (waiting.js; the owner, 8 Dec: what he sent while fuel was out vanished): in the thread
+      // at once, marked as waiting. Its user.sent (same uuid) turns this entry into the sent message.
+      const waits = { why: String(e.why || 'fuel'), until: typeof e.until === 'number' && Number.isFinite(e.until) ? e.until : null }
+      if (hasLog(a, `u:${e.uuid}`)) return updateLog(a, `u:${e.uuid}`, entry => (entry.type === 'user' && entry.state === 'waiting' ? { ...entry, waits } : entry))
       return pushLog(a, {
         type: 'user',
         key: `u:${e.uuid}`,
         ts,
         text: e.text,
-        state: e.midTurn ? 'queued' : 'sent',
+        state: 'waiting',
+        waits,
+        priority: e.priority,
+        ...(e.voice?.fileId ? { voice: e.voice } : {}),
+        ...(e.images?.length ? { images: e.images } : {}),
+        ...(e.auto === 'schedule' ? { scheduled: e.scheduled || 'scheduled' } : {}),
+        ...(typeof e.origin === 'string' ? { origin: e.origin } : {}),
+        ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}),
+      })
+    }
+
+    case 'user.sent': {
+      const key = `u:${e.uuid}`
+      const sent = {
+        type: 'user' as const,
+        key,
+        ts,
+        text: e.text,
+        state: e.midTurn ? 'queued' as const : 'sent' as const,
         midTurn: Boolean(e.midTurn),
         priority: e.priority,
         ...(e.voice?.fileId ? { voice: e.voice } : {}),
@@ -870,7 +910,38 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         ...(e.auto === 'resume' ? { engineNote: true } : {}),
         ...(typeof e.origin === 'string' ? { origin: e.origin } : {}),
         ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}),
-      })
+      }
+      let existing: AgentLogEntry | null = null
+      for (let i = a.log.length - 1; i >= 0; i -= 1) if (a.log[i].key === key) { existing = a.log[i]; break }
+      if (existing?.type === 'user') {
+        // It waited (user.waiting): this word sends it, where it stands in the thread, with what the engine sent.
+        // Its place stays: its time, and its transcript place (`at`, which the tail-only stamp in foldAgentEvent cannot
+        // give a row that is no longer last; Merge Kid on 875519cd), else this word's own.
+        if (existing.state === 'waiting') {
+          const was = existing
+          const at = typeof was.at === 'number' ? was.at : typeof (e as { at?: unknown }).at === 'number' ? (e as { at: number }).at : undefined
+          a = { ...a, pendingUser: a.pendingUser + 1 }
+          return updateLog(a, key, () => ({ ...sent, ts: was.ts, ...(at !== undefined ? { at } : {}), ...(was.history ? { history: true } : {}) }))
+        }
+        // Already in the thread (a late second word for it after a restart, or its echo came first; Merge Kid on
+        // 6fc35591): never back to sent; only what this word carries that the row lacks. Counted only when its
+        // consumption is still to come (its echo came first, state 'seen'), as a fresh send would be: a row already
+        // sent, taken or folded was counted (or consumed) before (Merge Kid on 875519cd).
+        // Its first send also moves it on from 'seen' (to sent or queued), so a second send of it cannot count it
+        // again (Merge Kid on 5bc73b0b).
+        const first = existing.state === 'seen'
+        if (first) a = { ...a, pendingUser: a.pendingUser + 1 }
+        return updateLog(a, key, entry => (entry.type === 'user' ? {
+          ...entry,
+          ...(first ? { state: sent.state, midTurn: sent.midTurn, ...(sent.priority !== undefined ? { priority: sent.priority } : {}) } : {}),
+          ...(!entry.voice && sent.voice ? { voice: sent.voice } : {}),
+          ...(!entry.images?.length && sent.images ? { images: sent.images } : {}),
+          ...(!entry.origin && sent.origin ? { origin: sent.origin } : {}),
+          ...(!entry.from && sent.from ? { from: sent.from } : {}),
+        } : entry))
+      }
+      a = { ...a, pendingUser: a.pendingUser + 1 }
+      return pushLog(a, sent)
     }
 
     case 'user.consumed': {
@@ -1093,7 +1164,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
 
     case 'notice': {
       ;[key, a] = nextKey(a, 'n')
-      return pushLog(a, { type: 'notice', key, ts, level: 'info', text: e.text || e.subtype || 'notice', history })
+      return pushLog(a, { type: 'notice', key, ts, level: 'info', text: e.text || e.subtype || 'notice', history, ...(e.action === 'use-api-key' && !history ? { action: 'use-api-key' as const, agentId: a.id } : {}) })
     }
 
     case 'error': {

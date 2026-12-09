@@ -28,12 +28,15 @@ export const CONTROL_GROUPS: Array<{ id: ControlGroup; label: string }> = [
   { id: 'menus', label: 'Menus' },
 ]
 
+export const NEARBY_AGENT_CONTROLS = ['nearby-agent-1', 'nearby-agent-2', 'nearby-agent-3'] as const
+
 export type ControlId =
-  | 'walk-forward' | 'walk-back' | 'walk-left' | 'walk-right' | 'run' | 'walk-slow' | 'fly-up' | 'fly-down' | 'dance'
+  | 'walk-forward' | 'walk-back' | 'walk-left' | 'walk-right' | 'run' | 'jump' | 'walk-slow' | 'fly-up' | 'fly-down' | 'sit' | 'dance'
   | 'camera-mode'
   | 'use' | 'focus' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-play' | 'video-back' | 'video-forward' | 'talk' | 'delete'
+  | (typeof NEARBY_AGENT_CONTROLS)[number]
   | 'handle-move' | 'handle-turn' | 'handle-scale'
-  | 'menu' | 'spellbook' | 'character' | 'quest-log' | 'rest'
+  | 'menu' | 'map' | 'spellbook' | 'character' | 'quest-log' | 'rest'
 
 export interface ControlDef {
   id: string
@@ -54,29 +57,37 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   'walk-left': { id: 'walk-left', group: 'move', label: 'Walk left', code: 'KeyA', alt: ['ArrowLeft'] },
   'walk-right': { id: 'walk-right', group: 'move', label: 'Walk right', code: 'KeyD', alt: ['ArrowRight'] },
   run: { id: 'run', group: 'move', label: 'Run (hold)', code: 'ShiftLeft', alt: ['ShiftRight'] },
-  'walk-slow': { id: 'walk-slow', group: 'move', label: 'Walk slowly (hold); in mouse-look, a tap turns it on / off', code: 'Space' },
+  // Space jumps (the owner, 6 Dec: "We need jumping"; his guest's agent built it this way and the guest liked it);
+  // walking slowly and its mouse-look tap moved to Z (lib/forge/jump.ts).
+  jump: { id: 'jump', group: 'move', label: 'Jump', code: 'Space' },
+  'walk-slow': { id: 'walk-slow', group: 'move', label: 'Walk slowly (hold); in mouse-look, a tap turns it on / off', code: 'KeyZ' },
   'fly-up': { id: 'fly-up', group: 'move', label: 'Up while flying free', code: 'KeyQ' },
   'fly-down': { id: 'fly-down', group: 'move', label: 'Down while flying free', code: 'KeyE' },
-  dance: { id: 'dance', group: 'move', label: 'Dance', code: 'KeyX' },
+  sit: { id: 'sit', group: 'move', label: 'Sit / stand', code: 'KeyX' },
+  dance: { id: 'dance', group: 'move', label: 'Dance', code: 'KeyU' },
   // With Shift it cycles the walking views (free mouse, mouse-look, orbit); with Ctrl+Shift it toggles noclip; alone it does nothing
   // (the owner, 3 Dec 2026: lib/camera-modes.ts).
   'camera-mode': { id: 'camera-mode', group: 'look', label: 'Camera: Shift cycles free mouse, mouse-look, noclip; Ctrl+Shift flies (noclip) and back', code: 'KeyC' },
   use: { id: 'use', group: 'select', label: "Use: the nearest agent's panel, a window, a reading table (again to close)", code: 'KeyE' },
   focus: { id: 'focus', group: 'select', label: "Full screen: an agent's view or a reading table (again to close); talk to Merlin", code: 'KeyF' },
   'next-agent': { id: 'next-agent', group: 'select', label: 'Next agent that needs you', code: 'KeyN' },
+  'nearby-agent-1': { id: 'nearby-agent-1', group: 'select', label: 'Open the nearest agent in talk reach', code: 'Digit1' },
+  'nearby-agent-2': { id: 'nearby-agent-2', group: 'select', label: 'Open the second-nearest agent in talk reach', code: 'Digit2' },
+  'nearby-agent-3': { id: 'nearby-agent-3', group: 'select', label: 'Open the third-nearest agent in talk reach', code: 'Digit3' },
   'picture-prev': { id: 'picture-prev', group: 'select', label: 'Previous picture in the world', code: 'PageUp' },
   'picture-next': { id: 'picture-next', group: 'select', label: 'Next picture in the world', code: 'PageDown' },
-  // Near a video (the owner, 1 Dec): F plays and pauses, E 5 s back, G 5 s forward; the arrows step it once it is used.
-  'video-play': { id: 'video-play', group: 'select', label: 'Video in reach: play / pause', code: 'KeyF' },
-  'video-back': { id: 'video-back', group: 'select', label: 'Video in reach: 5 seconds back (the arrows once you used it)', code: 'KeyE', alt: ['ArrowLeft'] },
-  'video-forward': { id: 'video-forward', group: 'select', label: 'Video in reach: 5 seconds forward', code: 'KeyG', alt: ['ArrowRight'] },
+  // Near a video or eligible music: F plays and pauses, E 5 s back, G 15 s forward. The arrows step once it is used.
+  'video-play': { id: 'video-play', group: 'select', label: 'Video or music in reach: play / pause', code: 'KeyF' },
+  'video-back': { id: 'video-back', group: 'select', label: 'Video or music in reach: 5 seconds back (the arrows once you used it)', code: 'KeyE', alt: ['ArrowLeft'] },
+  'video-forward': { id: 'video-forward', group: 'select', label: 'Video or music in reach: 15 seconds forward', code: 'KeyG', alt: ['ArrowRight'] },
   // Voice on V (the owner, 30 Nov: "I heard you propose V for voice. I agree"); T keeps working as the second key.
   talk: { id: 'talk', group: 'talk', label: 'Talk to the agent next to you (microphone on / off)', code: 'KeyV', alt: ['KeyT'] },
   delete: { id: 'delete', group: 'build', label: 'Delete the selected object, or dismiss the selected agent (asks first)', code: 'Delete', alt: ['Backspace'] },
   'handle-move': { id: 'handle-move', group: 'build', label: 'Handles: move', code: 'KeyR' },
   'handle-turn': { id: 'handle-turn', group: 'build', label: 'Handles: turn', code: 'KeyT' },
   'handle-scale': { id: 'handle-scale', group: 'build', label: 'Handles: scale', code: 'KeyY' },
-  menu: { id: 'menu', group: 'menus', label: 'Main menu', code: 'KeyM' },
+  menu: { id: 'menu', group: 'menus', label: 'Main menu shortcut', code: '' },
+  map: { id: 'map', group: 'menus', label: 'World map (tap)', code: 'KeyM' },
   spellbook: { id: 'spellbook', group: 'menus', label: 'Spell book', code: 'KeyB' },
   character: { id: 'character', group: 'menus', label: 'Character', code: 'KeyK' },
   'quest-log': { id: 'quest-log', group: 'menus', label: 'Quest log', code: 'KeyJ' },
@@ -173,8 +184,14 @@ export function reservedReason(code: string): string | null {
 
 /** The action's main key now ('' when another action took it). */
 export function controlCode(id: ControlId): string {
-  const o = overrides()[id]
-  return o === undefined ? REBINDABLE[id].code! : o
+  const saved = overrides()
+  if (saved[id] !== undefined) return saved[id]
+  const code = REBINDABLE[id].code!
+  // New defaults leave keys claimed by an older custom binding with the action the player chose.
+  if (id === 'map' || id === 'sit' || id === 'dance' || NEARBY_AGENT_CONTROLS.some(control => control === id)) {
+    if (Object.values(saved).includes(code)) return ''
+  }
+  return code
 }
 
 /** Every key that does this action now: the main key, then the extra ones. */
@@ -216,7 +233,9 @@ export function resetControl(id: ControlId): void {
   delete next[id]
   // If its default key was moved to another action meanwhile, that one loses it (one key, one action).
   const code = REBINDABLE[id].code!
-  for (const other of Object.keys(REBINDABLE) as ControlId[]) if (other !== id && next[other] === code && !sharedByDefault(id, other, code)) next[other] = ''
+  if (code) {
+    for (const other of Object.keys(REBINDABLE) as ControlId[]) if (other !== id && next[other] === code && !sharedByDefault(id, other, code)) next[other] = ''
+  }
   save(next)
 }
 

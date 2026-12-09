@@ -1,6 +1,6 @@
 // ░▒▓ PLAY MODE — what a click may select while playing ▓▒░
-// A world starts in play (Scene.tsx; the owner, 24 Nov: "the default should be play mode, not build mode"; he kept
-// selecting the big ground disc by accident and getting its arrows). In play a click selects only what you use:
+// A writable world starts in build (Scene.tsx), so a click selects the object. A hosted read-only world stays in
+// play. In play a click selects only what you use:
 // agent windows (select, then Enter zooms), agents placed in the world, pictures and videos (Enter zooms, PgDn
 // steps). Decorations, crafted scenes, lights, portals and the like wait for build (a creation spell, the Place
 // menu, the Wizard). Scene.tsx keeps the flag; event-bus.ts asks before SELECT_OBJECT.

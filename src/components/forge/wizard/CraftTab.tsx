@@ -9,6 +9,7 @@ import { useOasisStore } from '../../../store/oasisStore'
 import type { CraftedScene } from '../../../lib/conjure/types'
 import { dispatch } from '../../../lib/event-bus'
 import { extractPartialCraftData } from '../../../lib/craft-stream'
+import { beginCraft } from '../../../lib/craft-activity'
 import { addToSceneLibrary, getSceneLibrary } from '../../../lib/forge/scene-library'
 import { generateSingleCraftedThumbnail } from '../../../hooks/useThumbnailGenerator'
 import { CraftedGallery, galleryScenes } from '../CraftedGallery'
@@ -27,7 +28,6 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
   const updateCraftedScene = useOasisStore(s => s.updateCraftedScene)
   const craftModel = useOasisStore(s => s.craftModel)
   const setCraftModel = useOasisStore(s => s.setCraftModel)
-  const setCraftingState = useOasisStore(s => s.setCraftingState)
 
   const [craftPromptInput, setCraftPromptInput] = useState('')
   const [activeCrafts, setActiveCrafts] = useState(0)
@@ -42,7 +42,7 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
     const spawn = derivePlayerCastSpawn(4)
-    setCraftingState(true, craftPrompt, spawn.position)
+    const endCraft = beginCraft(craftPrompt, spawn.position)
     const originWorldId = useOasisStore.getState().activeWorldId
 
     const currentCraftedScenes = useOasisStore.getState().craftedScenes
@@ -158,13 +158,10 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
       }
     } finally {
-      setActiveCrafts(n => {
-        const next = n - 1
-        if (next <= 0) setCraftingState(false)
-        return Math.max(0, next)
-      })
+      endCraft(useOasisStore.getState().craftedScenes.some(s => s.id === sceneId && s.objects.length > 0))
+      setActiveCrafts(n => Math.max(0, n - 1))
     }
-  }, [craftPromptInput, addCraftedScene, updateCraftedScene, craftHistory, craftModel, setCraftingState, setError])
+  }, [craftPromptInput, addCraftedScene, updateCraftedScene, craftHistory, craftModel, setError])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {

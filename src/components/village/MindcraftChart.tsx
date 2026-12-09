@@ -18,7 +18,8 @@ export const CARBON_COLOR = '#c98500'
 export const SILICON_COLOR = '#9d7bf0'
 const ALIVE_HOURS = 24
 
-type Series = 'carbon' | 'silicon' | 'both'
+export type ChartSeries = 'carbon' | 'silicon' | 'both'
+type Series = ChartSeries
 
 export interface ChartDay { date: string; carbon: number; silicon: number; rebuilt?: boolean }
 
@@ -66,10 +67,56 @@ function barPath(x: number, y: number, w: number, h: number): string {
   return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`
 }
 
-export function HoursChart({ owner, oasis, today, initial = 'both', liveToday, rebuilt = null, hours = [], onPickDay, picked = null }: { owner: MindcraftDay[]; oasis: MindcraftDay[]; today: string; initial?: Series; liveToday?: { carbon: number; silicon: number }; rebuilt?: RebuiltDays; hours?: HourBar[]; /** A click on a day (not in the 24 h view): that day's score and hours by what (Hipster, 2 Dec). */ onPickDay?: (date: string | null) => void; picked?: string | null }) {
+export function HoursChart({
+  owner,
+  oasis,
+  today,
+  initial = 'both',
+  series: controlledSeries,
+  onSeriesChange,
+  range: controlledRange,
+  onRangeChange,
+  hideSeriesButtons = false,
+  liveToday,
+  rebuilt = null,
+  hours = [],
+  onPickDay,
+  picked = null,
+  onPickHour,
+  pickedHour = null,
+}: {
+  owner: MindcraftDay[]
+  oasis: MindcraftDay[]
+  today: string
+  initial?: Series
+  series?: Series
+  onSeriesChange?: (series: Series) => void
+  range?: 24 | 7 | 28
+  onRangeChange?: (range: 24 | 7 | 28) => void
+  hideSeriesButtons?: boolean
+  liveToday?: { carbon: number; silicon: number }
+  rebuilt?: RebuiltDays
+  hours?: HourBar[]
+  /** A click on a day bar (7/28d views). */
+  onPickDay?: (date: string | null) => void
+  picked?: string | null
+  /** A click on an hour bar (24h view). */
+  onPickHour?: (hour: string | null) => void
+  pickedHour?: string | null
+}) {
   // 24: the last 24 clock hours, one bar an hour (the owner, 2026-11-24: "an hourly graph"); 7 and 28: days.
-  const [range, setRange] = useState<24 | 7 | 28>(7)
-  const [series, setSeries] = useState<Series>(initial)
+  const [innerRange, setInnerRange] = useState<24 | 7 | 28>(7)
+  const [innerSeries, setInnerSeries] = useState<Series>(initial)
+  const range = controlledRange ?? innerRange
+  const series = controlledSeries ?? innerSeries
+  const setRange = (next: 24 | 7 | 28) => {
+    setInnerRange(next)
+    onRangeChange?.(next)
+  }
+  const setSeries = (next: Series) => {
+    setInnerSeries(next)
+    onSeriesChange?.(next)
+  }
   const [hover, setHover] = useState<number | null>(null)
   const box = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(520)
@@ -115,9 +162,13 @@ export function HoursChart({ owner, oasis, today, initial = 'both', liveToday, r
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="mc-strong text-[14px]">{byHour ? 'The last 24 hours, hour by hour' : 'Hours a day'}</div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {([24, 7, 28] as const).map(n => <button key={n} type="button" style={toggle(range === n)} onClick={() => setRange(n)}>{n === 24 ? '24 h' : `${n} days`}</button>)}
-          <span className="w-1" />
-          {(['carbon', 'silicon', 'both'] as const).map(s => <button key={s} type="button" style={toggle(series === s)} onClick={() => setSeries(s)}>{s === 'carbon' ? 'you' : s === 'silicon' ? 'agents' : 'both'}</button>)}
+          {([24, 7, 28] as const).map(n => <button key={n} type="button" data-chart-range={n} style={toggle(range === n)} onClick={() => setRange(n)}>{n === 24 ? '24 h' : `${n} days`}</button>)}
+          {!hideSeriesButtons && (
+            <>
+              <span className="w-1" />
+              {(['carbon', 'silicon', 'both'] as const).map(s => <button key={s} type="button" data-chart-series={s} style={toggle(series === s)} onClick={() => setSeries(s)}>{s === 'carbon' ? 'you' : s === 'silicon' ? 'agents' : 'both'}</button>)}
+            </>
+          )}
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12.5px] text-white/75">
@@ -147,10 +198,26 @@ export function HoursChart({ owner, oasis, today, initial = 'both', liveToday, r
                 {range === 7 && series === 'both' && (
                   <text x={pad.left + band * i + band / 2} y={height - pad.bottom + 31} textAnchor="middle" fontSize={11} fill="rgba(255,255,255,0.45)">{ratioLabel(d.carbon, d.silicon)}</text>
                 )}
-                {!byHour && picked === d.date && <rect x={pad.left + band * i + 1} y={pad.top} width={band - 2} height={plotH} fill="rgba(255,255,255,0.07)" stroke="rgba(255,255,255,0.35)" rx={3} pointerEvents="none" />}
-                <rect x={pad.left + band * i} y={pad.top} width={band} height={plotH} fill="transparent" onMouseEnter={() => setHover(i)}
-                  style={!byHour && onPickDay ? { cursor: 'pointer' } : undefined}
-                  onClick={!byHour && onPickDay ? () => onPickDay(picked === d.date ? null : d.date) : undefined} />
+                {((!byHour && picked === d.date) || (byHour && pickedHour === d.date)) && (
+                  <rect x={pad.left + band * i + 1} y={pad.top} width={band - 2} height={plotH} fill="rgba(255,255,255,0.09)" stroke="rgba(241,220,168,0.65)" rx={3} pointerEvents="none" />
+                )}
+                <rect
+                  x={pad.left + band * i}
+                  y={pad.top}
+                  width={band}
+                  height={plotH}
+                  fill="transparent"
+                  data-chart-bar={d.date}
+                  onMouseEnter={() => setHover(i)}
+                  style={((!byHour && onPickDay) || (byHour && onPickHour)) ? { cursor: 'pointer' } : undefined}
+                  onClick={
+                    byHour && onPickHour
+                      ? () => onPickHour(pickedHour === d.date ? null : d.date)
+                      : !byHour && onPickDay
+                        ? () => onPickDay(picked === d.date ? null : d.date)
+                        : undefined
+                  }
+                />
               </g>
             )
           })}

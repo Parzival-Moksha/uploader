@@ -96,7 +96,11 @@ function lineAt(fd, at) {
  */
 export function findToolUseLine(fd, toolUseId) {
   if (typeof toolUseId !== 'string' || !/^[\w-]{6,80}$/.test(toolUseId)) return null;
-  const needle = Buffer.from(`"id":"${toolUseId}"`);
+  return findLineBack(fd, Buffer.from(`"id":"${toolUseId}"`), (rec) => rec?.type === 'assistant');
+}
+
+/** Where the last line holding `needle` whose record `accept`s starts, searching back from the end; null when absent. */
+export function findLineBack(fd, needle, accept) {
   let end = fs.fstatSync(fd).size;
   let tail = Buffer.alloc(0); // the first bytes of the newer chunk, for a needle cut by the chunk edge
   while (end > 0) {
@@ -107,7 +111,7 @@ export function findToolUseLine(fd, toolUseId) {
     while (i !== -1) {
       const at = lineStartOf(fd, start + i);
       try {
-        if (JSON.parse(lineAt(fd, at))?.type === 'assistant') return at;
+        if (accept(JSON.parse(lineAt(fd, at)))) return at;
       } catch { /* a torn line */ }
       i = i > 0 ? hay.lastIndexOf(needle, i - 1) : -1;
     }
@@ -121,14 +125,15 @@ export function findToolUseLine(fd, toolUseId) {
  * The piece of a transcript before `before` (a line start; null = the end of the file, or the line of `anchor`, a tool
  * use id). Grows backwards until it holds `minEvents` events, `maxBytes` bytes, or the start of the session.
  * Returns `{events, from, done}`: the next piece ends at `from`, and `done` means this one reached the first line.
+ * toEvents / findAnchor: another file of the same shape (thread-log.js: an ACP agent's own thread, one event per line).
  */
-export function readOlderHistory(file, agentId, { before = null, anchor = null, minEvents = 150, maxBytes = 4 * 1024 * 1024 } = {}) {
+export function readOlderHistory(file, agentId, { before = null, anchor = null, minEvents = 150, maxBytes = 4 * 1024 * 1024, toEvents = normalizeLines, findAnchor = findToolUseLine } = {}) {
   const fd = fs.openSync(file, 'r');
   try {
     const size = fs.fstatSync(fd).size;
     let end = typeof before === 'number' && Number.isFinite(before) ? Math.max(0, Math.min(before, size)) : size;
     if (anchor) {
-      const at = findToolUseLine(fd, anchor);
+      const at = findAnchor(fd, anchor);
       if (at === null) throw new Error('that tool call is not in the transcript');
       end = at;
     }
@@ -136,7 +141,7 @@ export function readOlderHistory(file, agentId, { before = null, anchor = null, 
     for (;;) {
       const from = Math.max(0, end - span);
       const { lines, from: first } = linesInRange(fd, from, end);
-      const events = normalizeLines(agentId, lines);
+      const events = toEvents(agentId, lines);
       const reachedStart = from === 0;
       // Past maxBytes only while not one whole line fits (a giant record): every piece moves `from` back.
       if (reachedStart || events.length >= minEvents || (span >= maxBytes && lines.length)) {

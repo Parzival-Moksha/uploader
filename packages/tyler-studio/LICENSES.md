@@ -35,4 +35,7 @@ Nothing here was made by a third party or taken from a library. Captions use the
 Code (studio-pack/*.py, CLAUDE.md): the Oasis's own, under the repository's licence.
 Downloaded at setup, not shipped:
 - faster-whisper (MIT, pypi.org/project/faster-whisper);
-- the Whisper "small" speech model (MIT, huggingface.co/Systran/faster-whisper-small).
+- the Whisper "small" speech model (MIT, huggingface.co/Systran/faster-whisper-small);
+- sherpa-onnx (Apache-2.0, pypi.org/project/sherpa-onnx), for Diarization;
+- the pyannote segmentation 3.0 model as ONNX (MIT, pyannote/segmentation-3.0, from github.com/k2-fsa/sherpa-onnx releases);
+- the WeSpeaker ResNet34 speaker model trained on VoxCeleb, as ONNX (CC BY 4.0, wespeaker/wespeaker, from github.com/k2-fsa/sherpa-onnx releases).
