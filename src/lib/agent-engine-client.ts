@@ -271,6 +271,16 @@ export class AgentEngineClient {
     return this.cmd('earsGpuAddon', { install })
   }
 
+  /** Cohere Nano for voice messages: its add-on's state and the machine's default model, or (install) install it now, once. */
+  earsCohereAddon(install = false) {
+    return this.cmd('earsCohereAddon', { install })
+  }
+
+  /** This machine's voice message defaults (local or cloud, and the local model) for a browser that picked nothing. */
+  voiceDefaults() {
+    return this.cmd('voiceDefaults', {})
+  }
+
   installEars() {
     return this.cmd('installEars', {})
   }
@@ -312,14 +322,14 @@ export class AgentEngineClient {
   voiceMessage(agentId: string, audio: string, mime: string, durationMs?: number, priority?: 'now' | 'later', transcriber?: 'elevenlabs' | 'local', localModel?: string, mic?: { label: string; sampleRate: number | null; channelCount: number | null; processed: boolean }) {
     // Long recordings take longer to transcribe: 2.5 minutes, plus a tenth of the recording's length in the cloud, its
     // whole length on this computer (measured well under that; the rest is room for a busy PC).
-    const timeoutMs = 150_000 + Math.round((durationMs || 0) / (transcriber === 'local' ? 1 : 10))
-    return this.cmd('voiceMessage', { agentId, audio, mime, ...(mic ? { mic } : {}), ...(durationMs ? { durationMs } : {}), ...(priority ? { priority } : {}), ...(transcriber ? { transcriber } : {}), ...(transcriber === 'local' && localModel ? { localModel } : {}) }, { timeoutMs })
+    const timeoutMs = 150_000 + Math.round((durationMs || 0) / (transcriber === 'elevenlabs' ? 10 : 1))
+    return this.cmd('voiceMessage', { agentId, audio, mime, ...(mic ? { mic } : {}), ...(durationMs ? { durationMs } : {}), ...(priority ? { priority } : {}), ...(transcriber ? { transcriber } : {}), ...(transcriber !== 'elevenlabs' && localModel ? { localModel } : {}) }, { timeoutMs })
   }
 
   /** A voice note for a mission's answer box (VoiceMessage.tsx, a mission:<file> key): the words come back. */
   voiceNote(audio: string, mime: string, durationMs?: number, transcriber?: 'elevenlabs' | 'local', localModel?: string, mic?: { label: string; sampleRate: number | null; channelCount: number | null; processed: boolean }, label?: string) {
-    const timeoutMs = 150_000 + Math.round((durationMs || 0) / (transcriber === 'local' ? 1 : 10))
-    return this.cmd('voiceNote', { audio, mime, ...(mic ? { mic } : {}), ...(durationMs ? { durationMs } : {}), ...(transcriber ? { transcriber } : {}), ...(transcriber === 'local' && localModel ? { localModel } : {}), ...(label ? { label } : {}) }, { timeoutMs })
+    const timeoutMs = 150_000 + Math.round((durationMs || 0) / (transcriber === 'elevenlabs' ? 10 : 1))
+    return this.cmd('voiceNote', { audio, mime, ...(mic ? { mic } : {}), ...(durationMs ? { durationMs } : {}), ...(transcriber ? { transcriber } : {}), ...(transcriber !== 'elevenlabs' && localModel ? { localModel } : {}), ...(label ? { label } : {}) }, { timeoutMs })
   }
 
   /** The sound of something voice-typed and sent, kept on this PC with the text as sent (never transcribed again). */

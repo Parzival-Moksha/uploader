@@ -157,6 +157,43 @@ export function buildExtrasAdded(next, now) {
   return out;
 }
 
+/**
+ * What a full build is granted, for the card he answers. The whole grant is always said: whoever asks writes the deny
+ * list, so a rule on it never takes a word off this line (Merge Goat's HOLD on 069eda0a).
+ */
+export function fullGrantText(deny = []) {
+  return `each build agent a full agent: anything, without asking (bypass), the world, its memory, the web, messages to agents${deny.length ? ' (less the rules below)' : ''}`;
+}
+
+/**
+ * The rules against it, in words, for the same card (Tyler, 9 Dec: he could not see there that messages, uploads, his
+ * Chrome and paid tools have rules against them). Every rule is counted once: a known kind by its name, anything else as
+ * it is written. A rule stops only what it names, and the line says so: one narrow rule must not read as a whole kind
+ * barred. -> one line, or null when there is none.
+ */
+const BAR_KINDS = [
+  ['messages to other agents', /(say|tell|wake)\.mjs|^SendMessage$|^PushNotification$/],
+  ['his own Chrome', /^mcp__claude-in-chrome/],
+  ['uploading or pushing', /upload|git push/i, /^(Bash|PowerShell)\(/],
+  ['reading key and sign-in files', /\.env|\.ssh|\.aws|\.oasis|\.codex|credentials|AppData/i, /^Read\(/],
+  ['the paid tools of the Oasis', /^mcp__oasis__(generate_|text_to_|conjure_|process_conjured|avatarpic_)/],
+  ['starting later runs of itself', /^(RemoteTrigger|CronCreate|ScheduleWakeup)$/],
+];
+export function barsText(deny = []) {
+  if (!deny.length) return null;
+  const count = (n) => `${n} rule${n === 1 ? '' : 's'}`;
+  const left = [...deny];
+  const said = [];
+  for (const [words, ...tests] of BAR_KINDS) {
+    const hit = left.filter((r) => tests.every((t) => t.test(r)));
+    if (!hit.length) continue;
+    said.push(`${words} (${count(hit.length)})`);
+    for (const r of hit) left.splice(left.indexOf(r), 1);
+  }
+  const more = left.length > 8 ? `, and ${left.length - 8} more` : '';
+  return `${count(deny.length)} against it (each stops only what it names, and a script it writes itself could get around one): ${[...said, ...left.slice(0, 8).map((r) => clip(r, 80))].join(', ')}${more}`;
+}
+
 /** The failing line of a stopped build (index.js buildStop): his words in one line of 200 at most, or the time-out line. */
 export function buildStopLine(why) {
   return (typeof why === 'string' && why.trim() ? why : 'stopped: its time ran out').replace(/\s+/g, ' ').trim().slice(0, 200);
@@ -184,6 +221,35 @@ export function profileForJob(p, job, today = localDate()) {
   const fill = (v) => String(v).split('{JOB}').join(job);
   const r = p.rules;
   return { ...withEnv, allow: p.allow.map(fill), ...(p.deny ? { deny: p.deny.map(fill) } : {}), ...filledEnv(fill), ...(r ? { rules: { ...r, read: r.read.map(fill), write: r.write.map(fill), readUnder: r.readUnder.map(fill), writeUnder: r.writeUnder.map(fill) } } : {}) };
+}
+
+/**
+ * May one more build agent start beside these? Only builds that are not over count: a finished one (built or failed)
+ * stands there until the owner dismisses it, its process stopped, and refuses nobody (Anorak 9 Dec, found by Tyler and
+ * the ASI Piller: with at most 1, yesterday's builder still waiting to be watched refused today's). First the show's own
+ * cap (atMostAlive), then the village's. -> the reason why not, or null.
+ * @param {{ id: string, name: string, atMostAlive?: number|null }} show
+ * @param {Array<{ name: string, buildFor: string, building?: { endedAt?: number|null }|null }>} builders every build agent here
+ */
+export function buildCapProblem(show, builders, villageMax) {
+  const atWork = builders.filter((x) => !x.building?.endedAt);
+  const mine = atWork.filter((x) => x.buildFor === show.id);
+  const names = (list) => list.map((x) => x.name).join(', ');
+  if (show.atMostAlive && mine.length >= show.atMostAlive) return `${show.name} has ${mine.length === 1 ? 'a build agent' : `${mine.length} build agents`} at work already (${names(mine)}), at most ${show.atMostAlive} at a time: ${mine.length === 1 ? 'its build' : 'one build'} ends first, or he dismisses ${mine.length === 1 ? 'it' : 'one'}`;
+  if (atWork.length >= villageMax) return `${atWork.length} build agents are at work already (${names(atWork)}), at most ${villageMax} here: one build ends first, or he dismisses one`;
+  return null;
+}
+
+/**
+ * Does this build agent stay without a process when the engine starts? Its build is over and nothing waits for it: no
+ * turn cut off in the middle, no message on its way, and no process that held its session as the engine came up (after a
+ * crash its own old one may still be closing: the normal start waits it out and keeps the watch for sessions open
+ * elsewhere off it, which would let go of the agent; Merge Goat's HOLD on d4e09bdc). A finished one stands until the owner dismisses it, with no bound on
+ * how many (buildCapProblem), and a Claude process holds about 400 MB even when idle; his next message starts it.
+ * @param {{ buildFor?: string|null, building?: { endedAt?: number|null }|null }} entry its roster entry
+ */
+export function restsAfterBuild(entry, { midTurn = false, waiting = 0, held = false } = {}) {
+  return Boolean(entry?.buildFor && entry.building?.endedAt) && !midTurn && !waiting && !held;
 }
 
 /** The running build as kept in the roster, or null. */

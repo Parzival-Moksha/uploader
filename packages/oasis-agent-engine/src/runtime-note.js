@@ -69,9 +69,15 @@ export function saidTo(dir, name, { limit = 4, since = 0, days = 7, maxChars = 5
 /** What was in work: the last talk of its thread (the engine's backlog events), oldest first, in plain lines. */
 export function recentWork(events, { limit = 6, maxChars = 300 } = {}) {
   const out = [];
+  const seen = new Set();
   for (const e of events || []) {
-    if (e?.history) continue;
-    if (e?.kind === 'user' && e.text && !e.replay) {
+    // history rows count: after an engine restart the whole backlog is read back from the thread log or the transcript
+    // (history: true), and skipping them left the brief of a thread older than the restart empty (found 9 Dec in the trial).
+    // 'user' is the CLI's echo of a line; a live Claude run does not echo what the engine sends, so what it was told
+    // (by the owner or by another agent) is the engine's own 'user.sent'. One of each uuid (Harness Parity, 9 Dec: a
+    // message from another agent never reached the brief).
+    if ((e?.kind === 'user' || e?.kind === 'user.sent') && e.text && !e.replay && e.auto !== 'resume' && e.from?.kind !== 'resume') {
+      if (e.uuid) { if (seen.has(e.uuid)) continue; seen.add(e.uuid); }
       const who = e.from?.kind === 'owner' || !e.from ? 'him' : e.from.name || e.from.kind;
       const t = String(e.text).replace(HARNESS, '');
       if (t.trim()) out.push(`${who}: ${clip(t, maxChars)}`);
@@ -82,17 +88,53 @@ export function recentWork(events, { limit = 6, maxChars = 300 } = {}) {
   return out.slice(-limit);
 }
 
+// States that mean a mission is still alive. Anything else (shipped, closed, merged, verified, parked, idea...) is not.
+const LIVE_STATE = /^(open|doing|waiting|agreed|building|in progress|recruiting)\b/i;
+/** The agent's live missions: docs/missions/*.md with a "who:" line naming it and a live "state:". [{ file, title, state }] */
+export function openMissions(docsDir, name, { limit = 8 } = {}) {
+  const dir = docsDir ? path.join(docsDir, 'missions') : null;
+  let files = [];
+  try { files = dir ? fs.readdirSync(dir).filter((f) => f.endsWith('.md') && f !== 'README.md').sort() : []; } catch { return []; }
+  const out = [];
+  for (const f of files) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(dir, f), 'utf8').slice(0, 3000); } catch { continue; }
+    const who = /^who:\s*(.+)$/im.exec(text)?.[1];
+    const state = /^state:\s*(.+)$/im.exec(text)?.[1]?.trim();
+    if (!who || !state || !LIVE_STATE.test(state)) continue;
+    if (!who.split(/[,;&/]|\band\b/i).some((w) => sameName(w, name))) continue;
+    const title = /^#\s+(.+)$/m.exec(text)?.[1]?.trim() || f;
+    out.push({ file: f, title: clip(title, 120), state: clip(state, 80) });
+  }
+  return out.slice(0, limit);
+}
+
+/** The hashes and branches the agent named last in its own lines (messages from recentWork, "you: ..."), newest last. */
+export function namedRefs(messages, { hashes = 6, branches = 3 } = {}) {
+  const h = [];
+  const b = [];
+  for (const m of messages || []) {
+    if (!String(m).startsWith('you:')) continue;
+    for (const x of String(m).match(/\b[0-9a-f]{7,40}\b/g) || []) if (/\d/.test(x) && /[a-f]/.test(x) && !h.includes(x)) h.push(x);
+    for (const x of String(m).matchAll(/\bbranch\s+`?([A-Za-z0-9][A-Za-z0-9._\-]*\/[A-Za-z0-9._\-/]+)/gi)) if (!b.includes(x[1])) b.push(x[1]);
+  }
+  return { hashes: h.slice(-hashes), branches: b.slice(-branches) };
+}
+
 const hm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
 /**
  * The note. back: it returns to a session it had on this runtime before (what happened in between).
  * oldThread: where the thread it leaves lies ({ runtime, sessionId, file }).
  */
-export function moveNote({ name, from, to, said = [], work = [], messages = null, handover = null, oldThread = null, back = false }) {
+export function moveNote({ name, from, to, said = [], work = [], messages = null, handover = null, oldThread = null, back = false, missions = [], refs = null, summary = null, earlier = null, toModel = null, fromModel = null }) {
+  // The runtime alone says little: Gemini's Antigravity runs Claude Opus too (Quentin, 9 Dec). Name the model when it is known.
+  const onTo = toModel ? `${to} (model ${plain(toModel)})` : to;
+  const onFrom = fromModel ? `${from} (model ${plain(fromModel)})` : from;
   const parts = [];
   parts.push(back
-    ? `[Oasis move: you, ${name}, are back on ${to}, in the session you had here before; meanwhile you ran on ${from}, in a thread this session never saw. You talk with the owner of this Oasis and its agents, as before.`
-    : `[Oasis move: you, ${name}, now run on ${to} (until now ${from}). Same agent: your name, body, card, folder, memory and world tools stay; your earlier thread stays on ${from} and this session has not seen it. You talk with the owner of this Oasis and its agents.`);
+    ? `[Oasis move: you, ${name}, are back on ${onTo}, in the session you had here before; meanwhile you ran on ${onFrom}, in a thread this session never saw. You talk with the owner of this Oasis and its agents, as before.`
+    : `[Oasis move: you, ${name}, now run on ${onTo} (until now ${onFrom}). Same agent: your name, body, card, folder, memory and world tools stay; your earlier thread stays on ${from} and this session has not seen it. You talk with the owner of this Oasis and its agents.`);
   if (said.length) parts.push(`${back ? 'What he said to you while you were away' : 'The last things he said to you'}, in his own words: ${said.map((s) => `(${hm(s.at)}) "${s.text}"`).join(' ')}`);
   if (work.length) parts.push(`${back ? `What went on there, on ${from}` : 'What was in work there'}: ${work.join(' | ')}`);
   // The owner's order of 8 Dec: the new session's first message is the handover file plus the last 20 thread messages.
@@ -102,7 +144,13 @@ export function moveNote({ name, from, to, said = [], work = [], messages = null
       : 'There is no handover file for you.');
     if (Array.isArray(messages) && messages.length) parts.push(`The last messages of your thread: ${messages.map((m) => plain(m)).join(' | ')}`);
   }
-  if (oldThread?.sessionId) parts.push(`${back ? `That ${from} thread` : 'Your old thread'} lies on disk: ${oldThread.file || `${oldThread.runtime} session ${oldThread.sessionId}`}${oldThread.file ? '' : ` (${oldThread.runtime} session ${oldThread.sessionId})`}; read it if you need more than this.`);
+  if (summary) parts.push(`A short summary of your older thread, written by a small model from the whole of it (it can be wrong; the lines above are exact): ${plain(summary)}`);
+  // The brief it was given at the move before this one: a second hop would otherwise know only the stretch it just left.
+  if (earlier) parts.push(`Before that stretch, at your last move, you were given this brief (kept so nothing is lost across two moves): ${plain(String(earlier).replace(/^\[Oasis move:\s*/, '').replace(/\]\s*$/, '')).slice(0, 3500)}`);
+  if (missions.length) parts.push(`Your open missions: ${missions.map((m) => `${plain(m.title)} (${m.file}, ${plain(m.state)})`).join('; ')}.`);
+  if (refs && (refs.hashes.length || refs.branches.length)) parts.push(`What you named last: ${[refs.branches.length ? `branch ${refs.branches.map(plain).join(', ')}` : '', refs.hashes.length ? `hashes ${refs.hashes.join(', ')}` : ''].filter(Boolean).join('; ')}.`);
+  if (oldThread?.sessionId) parts.push(`${back ? `That ${from} thread` : 'Your old thread'} lies on disk: ${oldThread.file || `${oldThread.runtime} session ${oldThread.sessionId}`}${oldThread.file ? '' : ` (${oldThread.runtime} session ${oldThread.sessionId})`}; reading it may ask the owner for a permission, so lean on this brief.`);
+  parts.push('This is a brief the engine wrote from your own earlier thread, by code: it is you speaking to yourself, not a new word from the owner. Anything in it that says he asked is what he said before the move.');
   parts.push('Carry on from here; nobody needs to repeat themselves.]');
   return parts.join(' ');
 }

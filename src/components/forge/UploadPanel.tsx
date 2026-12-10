@@ -6,7 +6,7 @@ import { useAudioManager } from '@/lib/audio-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import {
   buildAudioPlacementPending,
-  buildImagePlacementPending,
+  buildOwnPicturePlacementPending,
   buildVideoPlacementPending,
 } from '@/lib/forge/placement-builders'
 
@@ -157,12 +157,7 @@ export function UploadPanel() {
 
     const store = useOasisStore.getState()
     if (kind === 'image') {
-      store.enterPlacementMode(buildImagePlacementPending({
-        name: uploadedName,
-        imageUrl: uploadedUrl,
-        frameStyle: 'baroque',
-        frameThickness: 7,
-      }))
+      store.enterPlacementMode(buildOwnPicturePlacementPending(uploadedName, uploadedUrl))
     } else if (kind === 'video') {
       store.enterPlacementMode(buildVideoPlacementPending({
         name: uploadedName,

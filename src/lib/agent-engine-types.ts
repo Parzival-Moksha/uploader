@@ -75,7 +75,15 @@ export const ENGINE_RUNTIMES: readonly EngineRuntime[] = ['claude', 'hermes', 'c
 export function isAcpRuntime(runtime: EngineRuntime | null | undefined): boolean {
   return Boolean(runtime) && runtime !== 'claude'
 }
-export const RUNTIME_LABEL: Record<EngineRuntime, string> = { claude: 'Claude Code', hermes: 'Hermes', codex: 'Codex', grok: 'Grok', gemini: 'Gemini', pi: 'Any model' }
+export const RUNTIME_LABEL: Record<EngineRuntime, string> = { claude: 'Claude Code', hermes: 'Hermes', codex: 'Codex', grok: 'Grok', gemini: 'Gemini', pi: 'Pi' }
+
+/** The short word for an agent's runtime wherever the page shows one (the owner, 9 Dec: "Pi", the harness, not "any model"). Unknown ids pass through. */
+export function runtimeWord(runtime: string | null | undefined): string {
+  if (!runtime) return ''
+  if (runtime === 'claude') return 'Claude'
+  // The ledger's runtime is an open string: only an OWN label counts, never 'constructor' or 'toString' off the prototype.
+  return Object.prototype.hasOwnProperty.call(RUNTIME_LABEL, runtime) ? RUNTIME_LABEL[runtime as EngineRuntime] : runtime
+}
 /** One runtime as the engine's `runtimes` command reports it (Hermes builder, 28 Nov). */
 export interface EngineRuntimeState {
   found: boolean
@@ -221,6 +229,10 @@ export interface EngineAgentSnapshot {
   parked?: { until: number | null } | null
   /** It waits for the internet (engine network.js): offline since then. Missing on older engines. */
   offline?: { since: number } | null
+  /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
+  bookedMove?: { runtime: string; mode?: string; at: number } | null
+  /** On Gemini by his standing pick: the mode before it, which a move away starts from. */
+  beforeStanding?: { mode: string | null } | null
   /** When it wakes up on its own (engine schedule.js); null: off. Missing on engines older than schedules. */
   schedule?: EngineSchedule | null
   appointments?: EngineAppointment[]
@@ -308,7 +320,7 @@ export type EngineUserSentEvent = EngineEventEnvelope<'user.sent'> & { uuid: str
 /** A message the engine holds back (engine waiting.js): every account out ('fuel'), no internet, or the restart he
  *  asked for. Shown at once; the `user.sent` with the same uuid follows when it goes out. */
 export type EngineUserWaitingEvent = EngineEventEnvelope<'user.waiting'> & { uuid: string; text: string; why: 'fuel' | 'offline' | 'restart' | string; until?: number | null; priority?: string; voice?: EngineVoiceClip; images?: EngineUserPicture[]; auto?: 'schedule'; scheduled?: string; origin?: string; from?: unknown }
-export type EngineUserConsumedEvent = EngineEventEnvelope<'user.consumed'> & { uuid: string; folded?: boolean; waitedMs?: number }
+export type EngineUserConsumedEvent = EngineEventEnvelope<'user.consumed'> & { uuid: string; folded?: boolean; waitedMs?: number; /** Never taken in: 'cancelled', 'dropped by interrupt'; 'expired': no echo, most likely merged. */ dropped?: string; /** Folded into a turn that had started by itself (a background job finished). */ startedItself?: boolean }
 export type EngineUserEvent = EngineEventEnvelope<'user'> & { text: string; uuid?: string | null; replay?: boolean; scheduled?: string; origin?: string }
 export type EngineTextDeltaEvent = EngineEventEnvelope<'text.delta'> & {
   messageId?: string | null
@@ -736,6 +748,11 @@ export interface EngineCommandMap {
   warmEars: { args: { engine?: 'elevenlabs' | 'local'; model?: string }; result: { warming: boolean; ready?: boolean; model?: string } }
   /** Whisper on the graphics card (voice messages, local): its add-on's state, or install it (once). */
   earsGpuAddon: { args: { install: boolean }; result: { state: 'ready' | 'installing' | 'failed' | 'idle' | 'unavailable'; text: string } }
+  /** Cohere Nano (voice messages, local): its add-on's state, or install it (once). */
+  earsCohereAddon: { args: { install: boolean }; result: { state: 'ready' | 'installing' | 'failed' | 'idle' | 'unavailable'; text: string; device?: 'cpu' | 'cuda' } }
+  /** This machine's voice message defaults, for a browser that picked nothing (engine scribe.js / ears.js); setAt: when
+   *  they were last set through the engine's /voice-settings (a browser pick older than that takes them once). */
+  voiceDefaults: { args: Record<string, never>; result: { messageEngine: 'local' | 'elevenlabs'; messageModel: string; setAt?: string | null } }
   /** Settings > Sound: install the local voice-typing helper now; asked again, how far it is (engine ears.js). */
   installEars: { args: Record<string, never>; result: EarsSetupState }
   /** The helper's setup as it stands, read-only (the line while it sets itself up). */
@@ -752,7 +769,9 @@ export interface EngineCommandMap {
   setModel: { args: { agentId: string; model: string }; result: { ok: boolean; data?: { model?: string }; error?: string } }
   setPermissionMode: { args: { agentId: string; mode: string; restart?: boolean }; result: { ok: boolean; error?: string; needsRestart?: boolean; data?: { permissionMode: string; applied: string; restarted: boolean } } }
   /** Same agent, fresh session on another runtime (runtime.mjs / index.js changeRuntime). Between turns, from his page. A move to pi carries the endpoint a summon would. */
-  changeRuntime: { args: { agentId: string; runtime: string; endpoint?: AnyModelEndpoint }; result: { ok: boolean; from?: string; to?: string; oldSession?: string | null; error?: string } }
+  changeRuntime: { args: { agentId: string; runtime: string; endpoint?: AnyModelEndpoint; /** his pick, from the target's own modes, when the agent's mode has no equivalent there */ mode?: string; /** keep the move for the agent's next pause when it is working */ book?: boolean }; result: { ok: boolean; booked?: boolean; from?: string; to?: string; oldSession?: string | null; error?: string } }
+  /** Takes a booked runtime move back. */
+  cancelRuntimeMove: { args: { agentId: string }; result: { ok: boolean } }
   /** effort: a level, or null / 'default' for the CLI default. Live, no restart and no turn. */
   /** A video to watch: 'later' (home for three hours) and 'watched' (it walks home); the owner's page only. */
   /** One agent per video: a build agent leaves (its session goes to its show agent's pastBuilds); a past build reopens read-only. */
@@ -821,6 +840,7 @@ export interface EngineCommandMap {
   listSchedules: { args: Record<string, never>; result: { ok: boolean; data: { settings: EngineScheduleSettings; defaultPrompt: string; now: number; agents: EngineScheduleView[] } } }
   scheduleSettings: { args: { quiet?: EngineScheduleSettings['quiet']; dailyCap?: number }; result: { ok: boolean; data: { settings: EngineScheduleSettings; defaultPrompt: string } } }
   /** Strict permissions (engine index.js): off by default; on, widenings take the owner's YES. */
+  moveSummary: { args: { on?: boolean }; result: { ok: boolean; data: { on: boolean; envOff?: boolean } } }
   strictPermissions: { args: { on?: boolean }; result: { ok: boolean; data: { on: boolean; pending?: boolean; via?: string } } }
   /** "Claude may reach my Brave (the wallets' browser)" (engine brave-link.js): read by anyone, flipped only from his page. */
   braveLink: { args: { on?: boolean; again?: boolean }; result: { ok: boolean; data: { on: boolean; restored?: boolean } } }

@@ -7,7 +7,7 @@
 
 'use client'
 
-import { useRef, useCallback, useContext, Suspense, useMemo, useEffect, useState } from 'react'
+import React, { useRef, useCallback, useContext, Suspense, useMemo, useEffect, useState } from 'react'
 import { WORLD_OBJECTS_KICK_MS, shouldKickWorldObjects, worldObjectsCommittedFor } from '../../lib/forge/world-objects-ready'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -156,19 +156,46 @@ export function ForgeRealm() {
 
       {/* ░▒▓ PLAYER AVATAR — your body in the Oasis ▓▒░ */}
       {/* orbit: idle at spawn. fps: hidden. third-person: WASD moves, camera follows. */}
-      {avatar3dUrl && avatar3dUrl.endsWith('.vrm') && (
-        <Suspense fallback={null}>
-          <PlayerAvatar
-            url={avatar3dUrl}
-            controlMode={settings.controlMode}
-            moveSpeed={settings.moveSpeed}
-            mouseSensitivity={settings.mouseSensitivity}
-          />
-        </Suspense>
+      {avatar3dUrl && (avatar3dUrl.endsWith('.vrm') || avatar3dUrl.endsWith('.glb')) && (
+        <PlayerAvatarErrorBoundary resetKey={avatar3dUrl}>
+          <Suspense fallback={null}>
+            <PlayerAvatar
+              url={avatar3dUrl}
+              controlMode={settings.controlMode}
+              moveSpeed={settings.moveSpeed}
+              mouseSensitivity={settings.mouseSensitivity}
+            />
+          </Suspense>
+        </PlayerAvatarErrorBoundary>
       )}
 
     </group>
   )
+}
+
+class PlayerAvatarErrorBoundary extends React.Component<
+  { resetKey: string; children: React.ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true }
+  }
+
+  componentDidCatch(error: Error): void {
+    console.warn('[ForgeRealm] PlayerAvatar render error caught:', error.message)
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }): void {
+    if (this.state.failed && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ failed: false })
+    }
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children
+  }
 }
 
 function ForgePaintCursor() {

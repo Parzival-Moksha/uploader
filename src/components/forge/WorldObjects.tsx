@@ -14,7 +14,8 @@ import { matchesControl } from '@/lib/controls/keybindings'
 import React, { Suspense, useRef, useState, useEffect, useLayoutEffect, useCallback, useContext, useMemo } from 'react'
 import { studioPicturesHidden } from '@/lib/studio/result-places'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
-import { Center, Text3D, TransformControls, useGLTF, Html } from '@react-three/drei'
+import { Center, Text3D, TransformControls, useGLTF } from '@react-three/drei'
+import { StudioWorldLabel as Html } from './StudioWorldLabel'
 import * as THREE from 'three'
 import { VideoReviewControls } from './VideoReviewControls'
 import { markWorldObjectsCommitted } from '../../lib/forge/world-objects-ready'
@@ -50,11 +51,14 @@ import { resolveCatalogAssetDefinition } from '../scene-lib/constants'
 import { extractModelStats } from './ModelPreview'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
+import { createHumanoidVRM, disposeHumanoidVRM, hasHumanoidSkeleton, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
 import { loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM, isUALAnimation, LIB_PREFIX, getCachedClip } from '../../lib/forge/animation-library'
 import { pickGait, strideSpeedThisFrame, strideTimeScale, type Gait } from '../../lib/forge/stride-speed'
 import { buildAuthoredClip, isAuthoredClip } from '../../lib/forge/authored-clips'
 import { dispatch } from '../../lib/event-bus'
 import { MindcraftWorld } from './MindcraftWorld'
+import { MindcraftGallery } from '../village/VillageMissionWall'
+import { useIsHostedOasis } from '../../lib/oasis-mode-client'
 import { AgentWindow3D } from './AgentWindow3D'
 import { SpatialWebObject3D } from './SpatialWebObject3D'
 import { PaintStrokeMesh } from './PaintStrokeMesh'
@@ -1729,11 +1733,21 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
   const iblAppliedRef = useRef(false)
   useEffect(() => { iblAppliedRef.current = false }, [vrm]) // reset when avatar changes
 
-  // Extract VRM + fix non-IBL materials
+  const displayNameRef = useRef(displayName)
+  displayNameRef.current = displayName
+  const isHumanoidGlb = useMemo(
+    () => !gltf.userData.vrm && hasHumanoidSkeleton(gltf.scene),
+    [gltf],
+  )
+
+  // Extract VRM (or per-instance rigged humanoid GLB adapter) + fix non-IBL materials
   useEffect(() => {
-    const loadedVrm = gltf.userData.vrm as VRM | undefined
+    const nativeVrm = gltf.userData.vrm as VRM | undefined
+    const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, path.split('/').pop())
+    const loadedVrm = nativeVrm ?? createdGlbVrm ?? undefined
     if (!loadedVrm) {
-      console.warn('[VRM:NPC] No VRM data in', path, '— rendering as static GLB fallback')
+      setVrm(null)
+      console.warn('[VRM:NPC] No VRM or humanoid skeleton in', path, '— rendering as static GLB fallback')
       return
     }
     VRMUtils.rotateVRM0(loadedVrm)
@@ -1763,7 +1777,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
           }
 
           if ('envMapIntensity' in m) {
-            ;(mat as THREE.MeshStandardMaterial).envMapIntensity = 1.5
+            ;(mat as THREE.MeshStandardMaterial).envMapIntensity = isHumanoidGLBVRM(loadedVrm) ? HUMANOID_GLB_ENVMAP_INTENSITY : 1.5
           }
           mat.needsUpdate = true
         }
@@ -1784,8 +1798,12 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     // With an environment the first frame swaps in IBL materials and precompiles those; without, these.
     shaderGateRef.current = sceneForGate.environment ? null : precompileObject(loadedVrm.scene)
     setVrm(loadedVrm)
-    console.log(`[VRM:NPC] ${displayName || path.split('/').pop()} — expressions: ${Object.keys(loadedVrm.expressionManager?.expressionMap || {}).length}, spring: ${loadedVrm.springBoneManager ? 'yes' : 'no'}`)
-  }, [gltf, path, displayName])
+    console.log(`[VRM:NPC] ${displayNameRef.current || path.split('/').pop()} — expressions: ${Object.keys(loadedVrm.expressionManager?.expressionMap || {}).length}, spring: ${loadedVrm.springBoneManager ? 'yes' : 'no'}`)
+    return () => {
+      if (createdGlbVrm) disposeHumanoidVRM(createdGlbVrm)
+      if (vrmRef.current === loadedVrm) vrmRef.current = null
+    }
+  }, [gltf, path])
 
   // ░▒▓ ANIMATION SYSTEM — Load from library, retarget for VRM skeleton ▓▒░
   const mixerRef = useRef<THREE.AnimationMixer | null>(null)
@@ -2089,7 +2107,11 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
             replaced.push(mat)
             return std
           }
-          if ('envMap' in m) { m.envMap = state.scene.environment; m.envMapIntensity = 1.2; m.needsUpdate = true }
+          if ('envMap' in m) {
+            m.envMap = state.scene.environment
+            m.envMapIntensity = isHumanoidGLBVRM(v) ? HUMANOID_GLB_ENVMAP_INTENSITY : 1.2
+            m.needsUpdate = true
+          }
           return mat
         })
         mesh.material = Array.isArray(mesh.material) ? newMats : newMats[0]
@@ -2314,8 +2336,9 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     setObjectMeshStats(objectId, { triangles: Math.floor(tris), vertices: verts, meshCount, materialCount: 0, boneCount: 1, dimensions: { w: dims.x, h: dims.y, d: dims.z }, clips: [{ name: 'walk', duration: 1 }], fileSize: 0 })
   }, [objectId, vrm, gltf.scene, setObjectMeshStats])
 
-  // The scene to render — VRM scene (with expressions/spring bones) or raw GLTF fallback
-  const renderScene = vrm ? vrm.scene : gltf.scene
+  // The scene to render — VRM scene (or per-instance cloned GLB humanoid once created) or raw GLTF fallback.
+  // Rigged humanoid GLBs stay unmounted until `vrm` is ready so two instances never mount the shared `gltf.scene`.
+  const renderScene = vrm ? vrm.scene : (isHumanoidGlb ? null : gltf.scene)
 
   return (
     <group ref={groupRef}>
@@ -2349,7 +2372,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
         <boxGeometry args={[bounds.size.x * scale, bounds.size.y * scale, bounds.size.z * scale]} />
         <meshBasicMaterial transparent opacity={0} depthWrite={false} visible={false} />
       </mesh>
-      <primitive object={renderScene} scale={scale} />
+      {renderScene && <primitive object={renderScene} scale={scale} />}
 
       {/* Hover glow ring */}
       {hovered && (
@@ -2970,7 +2993,10 @@ function PlacementOverlay() {
       const conjId = `conjured-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       placeCatalogAssetAt(conjId, placementPending.name, placementPending.path, placementPending.defaultScale || 1, pos)
     } else if (placementPending.type === 'image' && placementPending.imageUrl) {
-      placeImageAt(placementPending.name, placementPending.imageUrl, pos, placementPending.imageFrameStyle, placementPending.imageFrameThickness, placementPending.mediaOpacity)
+      placeImageAt(
+        placementPending.name, placementPending.imageUrl, pos, placementPending.imageFrameStyle,
+        placementPending.imageFrameThickness, placementPending.mediaOpacity, placementPending.imagePlacement,
+      )
     } else if (placementPending.type === 'video' && placementPending.videoUrl) {
       placeVideoAt(placementPending.name, placementPending.videoUrl, pos, placementPending.imageFrameStyle, placementPending.imageFrameThickness, placementPending.mediaOpacity)
     } else if (placementPending.type === 'library' && placementPending.sceneId) {
@@ -3473,6 +3499,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
   // Not by name (Anorak, 27 Nov): a world that changes what it shows because of how it is spelt is a trap, and the
   // next world named "Mindcraft" (the new Mindcraft world among them) got the nine maturity bands.
   const isMindcraftWorld = useOasisStore(s => s.activeWorldId === OLD_MINDCRAFT_MAP_WORLD_ID)
+  const hosted = useIsHostedOasis()
   // Committed for this world, its objects loaded (a first load commits empty before they arrive): ForgeRealm stops
   // re-rendering us a few kicks after this has run (lib/forge/world-objects-ready.ts).
   const committedWorldId = useOasisStore(s => s.activeWorldId)
@@ -3687,7 +3714,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       <MarchOrderVFXRenderer />
 
       {/* ░▒▓ MINDCRAFT 3D — mission map overlay (renders alongside normal objects) ▓▒░ */}
-      {isMindcraftWorld && <MindcraftWorld />}
+      {isMindcraftWorld && (hosted ? <MindcraftWorld /> : <MindcraftGallery />)}
 
       {/* ░▒▓ Conjured objects — text-to-3D manifestations ▓▒░ */}
       {readyAssets.map(asset => {

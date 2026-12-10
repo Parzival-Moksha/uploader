@@ -32,13 +32,28 @@ export const EARS_MODEL = process.env.OASIS_EARS_MODEL || 'moonshine-medium';
 // The local models each use may pick (the owner, 1 Dec, docs/questions/2026-11-27_which-local-voice-model.md:
 // 'parakeet v3 as option... I'll be able to choose between moonshine and parakeet. And for voice messages, we will
 // allow whisper turbo on gpu'). The page sends its pick (Settings > Sound); anything else is the machine's default.
+// 9 Dec: Cohere Transcribe 2 Nano takes Whisper Turbo's place for voice messages (the owner: "make it an option, and make
+// it the default option in the menu, Settings, Sound, Voice Message ... Whisper Turbo can just basically go"). Whisper
+// Turbo leaves the menu; its engine code stays one release as the silent fallback when Cohere fails (scribe.js), then goes.
 export const TYPING_MODELS = ['moonshine-medium', 'parakeet-v3'];
-export const MESSAGE_MODELS = ['moonshine-medium', 'parakeet-v3', 'whisper-turbo'];
-/** The GPU models (faster-whisper on the graphics card): they need the GPU add-on first. */
+export const MESSAGE_MODELS = ['moonshine-medium', 'parakeet-v3', 'cohere-nano'];
+export const COHERE_MODEL = 'cohere-nano';
+/** The GPU models (faster-whisper on the graphics card): they need the GPU add-on first. Only the fallback uses them now. */
 export const GPU_MODELS = ['whisper-turbo'];
-export function pickModel(asked, allowed) {
+export function pickModel(asked, allowed, fallback = EARS_MODEL) {
   if (typeof asked === 'string' && allowed.includes(asked)) return asked;
+  if (allowed.includes(fallback)) return fallback;
   return allowed.includes(EARS_MODEL) ? EARS_MODEL : allowed[0];
+}
+/**
+ * This machine's model for voice messages when the page names none (nothing picked in Settings > Sound on that browser):
+ * the earsMessageModel setting (OASIS_EARS_MESSAGE_MODEL), else what works from nothing (Moonshine). Per machine on
+ * purpose (Anorak, 9 Dec): the owner's machine gets cohere-nano once its add-on is installed and it heard one of his real
+ * messages right; a fresh install keeps Moonshine until Cohere setting itself up on a bare machine is tested.
+ */
+export function messageModelDefault(opts) {
+  const chosen = setting('earsMessageModel', opts);
+  return MESSAGE_MODELS.includes(chosen) ? chosen : pickModel(null, MESSAGE_MODELS);
 }
 const IDLE_MS = 20 * 60_000;
 const SETUP_OK = path.join(OWN_VENV, 'oasis-ears.ok');
@@ -296,6 +311,163 @@ export function startGpuAddonInstall(log) {
 }
 export { cudaDirs as earsCudaDirs };
 
+// --- the Cohere Nano add-on (voice messages; the graphics card, else the processor) ----------------------------------
+// What Cohere Transcribe 2 Nano needs beside the helper's own packages, installed into the same Python folder when it is
+// picked (never with the package, never by a page load): torch, transformers from one pinned commit of its main branch
+// (the model's code is not in a release yet), and the weights from CohereLabs' own page, checked file by file (ears.py
+// COHERE_FILES). On the graphics card by default where there is an NVIDIA one (the owner, 9 Dec evening: "100 fps in the
+// Oasis is plenty"), so torch comes in its CUDA build; on the processor elsewhere, or where the machine says so with the
+// cohereDevice setting (OASIS_COHERE_DEVICE=cpu). ears.py itself falls back to the processor when the card fails.
+// requirements-cohere.txt says what each step is.
+export const COHERE_TRANSFORMERS = 'https://github.com/huggingface/transformers/archive/f6f0f123666437a22fc8dee9c9bec7a81d07c809.zip';
+const COHERE_TORCH = {
+  cpu: ['torch==2.9.0', '--index-url', 'https://download.pytorch.org/whl/cpu'],
+  cuda: ['torch==2.9.0+cu126', '--index-url', 'https://download.pytorch.org/whl/cu126'],
+};
+/** What the user sees before the add-on starts, as measured on this PC on 9 Dec (torch, its packages, the 0.9 GB model). */
+export const COHERE_SIZE = { cpu: 'about 1.1 GB', cuda: 'about 3.5 GB' };
+let nvidiaSeen = null;
+/** An NVIDIA card this machine's driver answers for (nvidia-smi). Never on a Mac. Asked once. */
+export function hasNvidia() {
+  if (nvidiaSeen === null) {
+    if (process.platform === 'darwin') nvidiaSeen = false;
+    else {
+      const r = spawnSync('nvidia-smi', ['-L'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 });
+      nvidiaSeen = r.status === 0 && /GPU \d/.test(String(r.stdout));
+    }
+  }
+  return nvidiaSeen;
+}
+/** Where Cohere runs: the cohereDevice setting (cpu or cuda), else the graphics card when there is an NVIDIA one. */
+export function cohereDevice({ nvidia = hasNvidia, ...opts } = {}) {
+  const asked = setting('cohereDevice', opts).toLowerCase();
+  if (asked === 'cpu' || asked === 'cuda') return asked;
+  return nvidia() ? 'cuda' : 'cpu';
+}
+// --- the headset: Cohere on the processor while he is in VR ----------------------------------------------------------
+// Anorak, 9 Dec: while the headset streams over Link the frame rate is 30 to 60 rather than 150, so a voice message is
+// heard on the processor then. The signal is the heavy-job wrapper's own (C:/7m_sysadmin/scripts/heavy-job.ps1,
+// VrHoldWaits): the headset watch (vr-hold-watch.ps1) puts a VR hold on the heavy line at the first Link frame and lifts
+// it with its lift file. Read here exactly as the wrapper reads it, and only read: nothing in .locks is ever written.
+const VR_HOLD = /^HOLD: the owner is in VR/;
+const vrLockDir = () => process.env.HEAVY_JOB_LOCKDIR || (isWin ? 'C:/oasis-scratch/.locks' : '');
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+/** The hold was lifted: its wrapper's -LiftFile (from its command line) exists. */
+function liftFileThere(pid) {
+  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}" -ErrorAction SilentlyContinue).CommandLine`], { encoding: 'utf8', windowsHide: true, timeout: 15_000 });
+  const m = /-LiftFile\s+"?([^"\s]+)/.exec(String(r.stdout || ''));
+  return Boolean(m && fs.existsSync(m[1]));
+}
+/**
+ * He is in VR as the heavy line sees it: a live VR hold (first line 'HOLD: the owner is in VR', its wrapper's pid after
+ * the last '-' of the ticket's name still running, its lift file not there), in the queue or holding the lock
+ * (heavy.lock.json). The headset watch's own hold ('(headset watch)' in its name) counts once the watch confirmed him in
+ * VR (.locks/VR_CONFIRMED, rewritten every tick, trusted under 90 s old); a hold raised by hand counts at once.
+ * The wrapper's other rule there (a waiting job of his lets the line move) is about the line, not the headset: not here.
+ */
+export function headsetStreaming({ lockDir = vrLockDir(), alive = pidAlive, lifted = liftFileThere, now = Date.now() } = {}) {
+  if (!lockDir) return false;
+  const confirmed = (name) => {
+    if (!/\(headset watch\)/.test(name)) return true;
+    try { return now - fs.statSync(path.join(lockDir, 'VR_CONFIRMED')).mtimeMs < 90_000; } catch { return false; }
+  };
+  const holds = (name, pid) => VR_HOLD.test(name) && Number.isInteger(pid) && pid > 0 && alive(pid) && confirmed(name) && !lifted(pid);
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(lockDir, 'heavy.lock.json'), 'utf8'));
+    if (holds(String(j?.name || ''), Number(j?.pid))) return true;
+  } catch { /* no lock, or not readable: the queue decides */ }
+  let names = [];
+  try { names = fs.readdirSync(path.join(lockDir, 'queue')); } catch { return false; }
+  for (const name of names) {
+    let first = '';
+    try { first = fs.readFileSync(path.join(lockDir, 'queue', name), 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/)[0]; } catch { continue; }
+    if (holds(first, Number(name.split('-').pop()))) return true;
+  }
+  return false;
+}
+/** Where one voice message is heard: the processor while the headset streams, else this machine's device. */
+export function cohereRunDevice(opts) {
+  return headsetStreaming() ? 'cpu' : cohereDevice(opts);
+}
+/** Threads on the processor: 4 to 6 (17x real time with 6 on the owner's i7), never more than a third of the machine. */
+export function cohereThreads(cpus = os.availableParallelism?.() || os.cpus().length) {
+  return Math.max(2, Math.min(6, Math.floor(cpus / 3)));
+}
+const cohereOkFile = (python) => path.join(path.dirname(path.dirname(python)), 'oasis-ears-cohere.ok');
+function cohereMarker(python) {
+  try { return JSON.parse(fs.readFileSync(cohereOkFile(python), 'utf8')); } catch { return null; }
+}
+/** Installed at all (on whichever device): what scribe.js asks before it tries Cohere. */
+export function cohereInstalled() {
+  const { python } = earsPaths();
+  return Boolean(python && cohereMarker(python));
+}
+const cohereAddon = { state: 'idle', text: '' };
+/** The Cohere add-on: installed for this machine's device (ready), being installed, failed, or not yet (idle). */
+export function cohereAddonState() {
+  const { python } = earsPaths();
+  const device = cohereDevice();
+  if (!python) return { state: 'unavailable', text: 'The voice helper is not set up yet: turn on local voice typing first.', device };
+  if (cohereAddon.state === 'installing' || cohereAddon.state === 'failed') return { ...cohereAddon, device };
+  const marker = cohereMarker(python);
+  if (marker && (marker.device || 'cpu') === device) return { state: 'ready', text: '', device };
+  if (marker && device === 'cuda') return { state: 'idle', text: 'Cohere Nano runs on the processor here; the graphics card needs its own torch (about 2.5 GB more, once).', device };
+  if (marker) return { state: 'ready', text: '', device }; // the CUDA build runs on the processor too
+  return { state: 'idle', text: `Cohere Nano needs a one-time download (${COHERE_SIZE[device]}): its packages and the model.`, device };
+}
+/** Install the Cohere add-on in the background (Cohere Nano was picked); its progress in cohereAddonState. */
+export function startCohereAddonInstall(log) {
+  const { python, models } = earsPaths();
+  const now = cohereAddonState();
+  if (!python || now.state === 'installing' || now.state === 'ready') return now;
+  const device = cohereDevice();
+  const t0 = Date.now();
+  cohereAddon.state = 'installing';
+  cohereAddon.text = `Installing Cohere Nano, one time (${COHERE_SIZE[device]})…`;
+  log?.(`ears: ${cohereAddon.text}`);
+  const step = (args, what) => new Promise((resolve, reject) => {
+    const child = spawn(python, args, { cwd: EARS_DIR, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' } });
+    lower(child);
+    let tail = '';
+    child.stderr.on('data', (d) => { tail = (tail + d).slice(-400); });
+    readline.createInterface({ input: child.stdout }).on('line', (l) => {
+      if (/^(Collecting|Downloading|Installing)/.test(l)) cohereAddon.text = l.slice(0, 90);
+      if (!l.startsWith('{')) return;
+      try {
+        const m = JSON.parse(l);
+        if (m.t === 'status' && m.text) cohereAddon.text = m.text;
+        if (m.t === 'error') tail = m.text || tail;
+      } catch { /* not a status line */ }
+    });
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`${what} failed (${code})${tail.trim() ? `: ${tail.trim().split('\n').pop().slice(0, 160)}` : ''}`))));
+  });
+  const pip = (args, what) => step(['-m', 'pip', 'install', '--disable-pip-version-check', ...args], what);
+  (async () => {
+    const v = spawnSync(python, ['-c', 'import sys; print(sys.version_info[0] * 100 + sys.version_info[1])'], { encoding: 'utf8', windowsHide: true });
+    const ver = Number(String(v.stdout).trim());
+    if (!(ver >= 311)) throw new Error(`Cohere Nano needs Python 3.11 or newer; the voice helper's Python is ${ver ? `${Math.floor(ver / 100)}.${ver % 100}` : 'unknown'}`);
+    await pip(COHERE_TORCH[device], 'torch');
+    await pip(['-r', path.join(EARS_DIR, 'requirements-cohere.txt')], 'its packages');
+    await pip(['--no-deps', COHERE_TRANSFORMERS], 'transformers');
+    // The weights (0.9 GB, checked) and one load: proves the packages and the model work together before it is offered
+    cohereAddon.text = 'Downloading Cohere Nano (0.9 GB)…';
+    await step([path.join(EARS_DIR, 'ears.py'), '--download', COHERE_MODEL, '--models-dir', models, '--threads', '2'], 'the model');
+    fs.writeFileSync(cohereOkFile(python), `${JSON.stringify({ at: new Date().toISOString(), device, transformers: COHERE_TRANSFORMERS })}\n`);
+    cohereAddon.state = 'idle';
+    cohereAddon.text = '';
+    log?.(`ears: Cohere Nano is installed (${device}) in ${Math.round((Date.now() - t0) / 1000)} s`);
+  })().catch((e) => {
+    cohereAddon.state = 'failed';
+    cohereAddon.text = `Cohere Nano did not install (${e.message}). Press again to retry.`;
+    log?.(`ears: ${cohereAddon.text}`);
+  });
+  return cohereAddonState();
+}
+const lower = (child) => { try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* normal then */ } };
+
 function sleepLater() {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(() => { if (!session) helper?.kill(); }, IDLE_MS);
@@ -314,7 +486,7 @@ export function warmEars(log, asked) {
 
 export function earsStatus() {
   const { python, models } = earsPaths();
-  return { model: helper && !helper.dead ? helper.model : EARS_MODEL, python: python || null, models, warm: Boolean(helper && !helper.dead && helper.ready), loading: Boolean(helper && !helper.dead && !helper.ready), gpu: gpuAddonState().state };
+  return { model: helper && !helper.dead ? helper.model : EARS_MODEL, python: python || null, models, warm: Boolean(helper && !helper.dead && helper.ready), loading: Boolean(helper && !helper.dead && !helper.ready), gpu: gpuAddonState().state, cohere: cohereAddonState().state, messageModel: messageModelDefault() };
 }
 
 export function stopEars() {

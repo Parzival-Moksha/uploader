@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { agentHeaders } from '../src/token.js';
+import { leftover, leftoverLine } from '../src/cli-options.js';
 import { senderNameRefusal } from '../src/origin.js';
 
 const args = process.argv.slice(2);
@@ -32,6 +33,7 @@ const sender = flag('--as');
 const title = flag('--title');
 const file = flag('--file');
 const until = flag('--until');
+{ const extra = leftover(args, 1); if (extra !== null) out({ ok: false, why: leftoverLine('video.mjs', extra) }, 3); }
 const agent = args[0];
 if (!agent || !title || !file) out({ ok: false, why: 'usage: node video.mjs <agent> --as "<sender>" --title "<title>" --file <path or URL> [--until YYYY-MM-DD]' }, 2);
 if (!sender) out({ ok: false, why: 'a watcher brings a video as a named sender: --as "<sender>" (node sender-secret.mjs "<sender>")' }, 3);

@@ -55,6 +55,32 @@ function keepAttachment(p, mediaType, isImage, identity = null) {
   return id;
 }
 
+/** What serves attachment `id` (thread-log.js keeps it with the row, so the link works after a restart). null: unknown. */
+export function attachmentRecord(id) {
+  const f = byId.get(id);
+  return f ? { path: f.path, mediaType: f.mediaType, isImage: f.isImage, identity: f.identity } : null;
+}
+
+/**
+ * An attachment read back from an agent's thread log, under the id its row (and the page's link) already has. The
+ * engine wrote the log (data/agent-engine.threads, gitignored); a shell attachment keeps its identity, so a file
+ * changed or replaced since is still refused when served (openAttachment).
+ */
+export function restoreAttachment(id, rec) {
+  if (typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id) || byId.has(id)) return false;
+  if (!rec || typeof rec.path !== 'string' || !path.isAbsolute(rec.path)) return false;
+  const identity = typeof rec.identity === 'string' && rec.identity ? rec.identity : null;
+  const key = identity ? `${rec.path}\0${identity}` : rec.path;
+  byId.set(id, { key, path: rec.path, mediaType: typeof rec.mediaType === 'string' ? rec.mediaType : null, isImage: !!rec.isImage, identity });
+  if (!byPath.has(key)) byPath.set(key, id);
+  if (byId.size > MAX_FILES) {
+    const [oldest] = byId.keys();
+    if (byPath.get(byId.get(oldest).key) === oldest) byPath.delete(byId.get(oldest).key);
+    byId.delete(oldest);
+  }
+  return true;
+}
+
 function fileIdentity(stat) {
   return stat.isFile() && stat.nlink === 1n ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
 }

@@ -11,6 +11,7 @@
 
 import * as THREE from 'three'
 import type { VRM } from '@pixiv/three-vrm'
+import { getHumanoidSoleRest } from './glb-humanoid-vrm'
 
 /** The most a body is ever moved up or down, metres. */
 export const MAX_SHIFT = 0.3
@@ -59,29 +60,48 @@ export interface SoleRest {
  * Null when the body has no feet or no skin.
  */
 export function measureSoleRest(vrm: VRM): SoleRest | null {
+  // Rigged GLB humanoid clones capture sole offsets from their final straightened, normalized rest pose.
+  const precomputed = getHumanoidSoleRest(vrm)
+  if (precomputed) return precomputed
+
+  vrm.scene.updateMatrixWorld(true)
+  const sceneScale = new THREE.Vector3()
+  const meshScale = new THREE.Vector3()
+  const bindScale = new THREE.Vector3()
+  const sceneScaleY = Math.abs(vrm.scene.getWorldScale(sceneScale).y) || 1
+
   let lowest = Infinity
-  const bindOf = new Map<THREE.Object3D, THREE.Matrix4>()
+  const bindYOf = new Map<THREE.Object3D, number>()
   const v = new THREE.Vector3()
+  const inv = new THREE.Matrix4()
   vrm.scene.traverse(object => {
     const mesh = object as THREE.SkinnedMesh
     if (!mesh.isSkinnedMesh || !mesh.skeleton) return
     const position = mesh.geometry.getAttribute('position')
     if (!position) return
+    const currentScaleY = Math.abs(mesh.getWorldScale(meshScale).y) / sceneScaleY
+    const bindScaleY = Math.abs(bindScale.setFromMatrixScale(mesh.bindMatrix).y) || 1
+    const relScaleY = currentScaleY / bindScaleY
+    const scaleY = Number.isFinite(relScaleY) && relScaleY > 1e-4 ? relScaleY : 1
     for (let i = 0; i < position.count; i++) {
       v.fromBufferAttribute(position, i).applyMatrix4(mesh.bindMatrix)
-      if (v.y < lowest) lowest = v.y
+      const sy = v.y * scaleY
+      if (sy < lowest) lowest = sy
     }
     mesh.skeleton.bones.forEach((bone, index) => {
-      if (!bindOf.has(bone)) bindOf.set(bone, new THREE.Matrix4().copy(mesh.skeleton.boneInverses[index]).invert())
+      if (!bindYOf.has(bone)) {
+        inv.copy(mesh.skeleton.boneInverses[index]).invert()
+        bindYOf.set(bone, v.setFromMatrixPosition(inv).y * scaleY)
+      }
     })
   })
   if (!Number.isFinite(lowest)) return null
   const heights = new Map<THREE.Object3D, number>()
   for (const name of SOLE_BONES) {
     const bone = vrm.humanoid.getRawBoneNode(name)
-    const bind = bone && bindOf.get(bone)
-    if (!bone || !bind) continue
-    heights.set(bone, v.setFromMatrixPosition(bind).y - lowest)
+    const bindY = bone ? bindYOf.get(bone) : undefined
+    if (!bone || bindY === undefined) continue
+    heights.set(bone, bindY - lowest)
   }
   return heights.size ? { heights } : null
 }

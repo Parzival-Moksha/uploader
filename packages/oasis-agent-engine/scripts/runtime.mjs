@@ -6,6 +6,7 @@
 // goes back). Between turns only. Asked by the owner, a named sender (--as) or Anorak (from its own shell); not by
 // another agent. Prints JSON; exit 0 done, 3 refused, 4 engine down.
 import { agentHeaders } from '../src/token.js';
+import { leftover, leftoverLine } from '../src/cli-options.js';
 
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? null; };
@@ -16,6 +17,7 @@ const sender = flag('--as');
 const model = flag('--model');
 const effort = flag('--effort');
 const sessionId = flag('--session');
+{ const extra = leftover(args, 2); if (extra !== null) out({ ok: false, why: leftoverLine('runtime.mjs', extra) }, 3); }
 const [agent, runtime] = args;
 if (!agent || !runtime) out({ error: 'usage: node runtime.mjs <agent> <claude|codex|grok|gemini|hermes> [--model <id>] [--effort <level>] [--session <id>] [--as "<sender>"]' }, 2);
 

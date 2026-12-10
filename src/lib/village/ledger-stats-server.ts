@@ -8,13 +8,17 @@
 // match HoursChart bars cleanly. Fixtures stay test-only unless explicitly opted in.
 
 import { promises as fs } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
-import { addDays } from './work-vow'
+import { isTestRun } from '../work-book-guard'
+import { addDays, localOffsetMinutes } from './work-vow'
 import {
   combineFoldedDays,
   foldDayLedger,
   LEDGER_REFRESH,
+  MAX_LEDGER_END_MS,
+  MIN_LEDGER_END_MS,
   mindcraftDayOfLine,
   parseLedgerJsonl,
   type LedgerDayStats,
@@ -56,6 +60,82 @@ export function workLedgerDir(): string {
 
 export function fixtureLedgerDir(): string {
   return path.join(process.cwd(), 'src', 'lib', 'village', 'fixtures', 'work-ledger')
+}
+
+const OK_OWNER_STEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,150}$/
+
+function insideDir(parent: string, target: string): boolean {
+  const rel = path.relative(path.resolve(parent), path.resolve(target))
+  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+/** Local calendar date (`YYYY-MM-DD`) matching `mission-credit.js localDayOf(ms)`. */
+function localCalendarDay(ms: number, offsetMinutes = localOffsetMinutes(ms)): string {
+  return new Date(ms + offsetMinutes * 60_000).toISOString().slice(0, 10)
+}
+
+export function ownerMissionStem(file: string | null | undefined): string | null {
+  if (!file) return null
+  const base = path.basename(file.trim()).replace(/\.md$/i, '')
+  return OK_OWNER_STEM.test(base) ? base : null
+}
+
+export interface OwnerLedgerSpanInput {
+  end: number
+  seconds: number
+  mission?: string | null
+  rate: number
+  kind?: 'look' | 'voice'
+}
+
+/**
+ * Append one `who: "owner"` Carbon credit span to `data/work-ledger/YYYY-MM-DD.jsonl` (local calendar day of `end`).
+ * Never backfills past days, never throws into `/api/village/work`, and refuses writes outside `os.tmpdir()` under tests
+ * or to the live ledger outside the page server (matching `work-book-guard.ts`).
+ */
+export async function appendOwnerLedgerSpan(
+  span: OwnerLedgerSpanInput,
+  options: { ledgerDir?: string; offsetMinutes?: number } = {},
+): Promise<LedgerLine | null> {
+  if (!Number.isFinite(span.seconds) || span.seconds <= 0) return null
+  if (!Number.isFinite(span.end) || span.end < MIN_LEDGER_END_MS || span.end > MAX_LEDGER_END_MS) return null
+
+  const dir = options.ledgerDir ?? workLedgerDir()
+  if (isTestRun(process.env) && !insideDir(os.tmpdir(), dir)) return null
+  const isLiveDefault = path.resolve(dir) === path.resolve(path.join(process.cwd(), 'data', 'work-ledger'))
+  if (isLiveDefault && !process.env.NEXT_RUNTIME && process.env.OASIS_WORK_VOW_WRITER !== '1') return null
+
+  const ms = Math.min(86_400_000, Math.round(span.seconds * 1000))
+  const rate = Math.round(Math.max(0, Math.min(3, Number.isFinite(span.rate) ? span.rate : 1)) * 1000) / 1000
+  const stem = ownerMissionStem(span.mission)
+  const xp = Math.round((ms / 60_000) * rate * 1000) / 1000
+
+  const line: LedgerLine = {
+    v: 1,
+    end: Math.round(span.end),
+    who: 'owner',
+    name: 'Owner',
+    runtime: null,
+    kind: span.kind === 'voice' ? 'voice' : 'look',
+    mission: stem,
+    how: stem ? 'look' : 'none',
+    ms,
+    inferMs: 0,
+    tokens: null,
+    mult: 1,
+    valor: 1,
+    rate,
+    xp,
+  }
+
+  try {
+    await fs.mkdir(dir, { recursive: true })
+    const filePath = path.join(dir, `${localCalendarDay(line.end, options.offsetMinutes)}.jsonl`)
+    await fs.appendFile(filePath, `${JSON.stringify(line)}\n`, 'utf8')
+    return line
+  } catch {
+    return null
+  }
 }
 
 async function listDayFiles(dir: string): Promise<Array<{ date: string; filePath: string }>> {
@@ -115,6 +195,26 @@ export interface ReadLedgerOptions {
   allowFixtureFallback?: boolean
   /** Optional UTC offset in minutes for deterministic Mindcraft-day & hour tests. */
   offsetMinutes?: number
+}
+
+/** Actual agent work in the last48h, read once for a mission list. Owner look/voice never makes an agent active. */
+export async function readRecentMissionWork(now = Date.now(), ledgerDir = workLedgerDir(), ambiguousBareStems: ReadonlySet<string> = new Set()): Promise<Record<string, number>> {
+  const firstDay = new Date(now - 72 * 3600_000).toISOString().slice(0, 10)
+  const lastDay = new Date(now + 24 * 3600_000).toISOString().slice(0, 10)
+  const files = (await listDayFiles(ledgerDir)).filter(file => file.date >= firstDay && file.date <= lastDay)
+  const out: Record<string, number> = Object.create(null)
+  for (const file of files) {
+    const groups = await readCachedFile(file.filePath)
+    if (!groups) continue
+    for (const lines of groups.values()) for (const line of lines) {
+      if (!line.mission || line.who.toLowerCase() === 'owner' || !['turn', 'helper', 'machine'].includes(line.kind) || !(line.ms > 0) || line.end > now || now - line.end > 48 * 3600_000 || line.mission.startsWith('carbon:')) continue
+      const name = line.mission.replace(/^silicon:/, '').replace(/\.md$/i, '')
+      // Older ledgers stored only the stem. A same-named Carbon mission makes that credit ambiguous.
+      if (!line.mission.startsWith('silicon:') && ambiguousBareStems.has(name.toLowerCase())) continue
+      out[name] = Math.max(out[name] || 0, line.end)
+    }
+  }
+  return out
 }
 
 export async function readLedgerStats(options: ReadLedgerOptions = {}): Promise<LedgerStatsResponse> {

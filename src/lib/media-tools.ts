@@ -9,7 +9,10 @@
 
 export const OASIS_URL = process.env.NEXT_PUBLIC_OASIS_URL || process.env.OASIS_URL || 'http://localhost:4516'
 
-export const IMAGE_MODELS = ['gemini-flash', 'riverflow', 'seedream', 'flux-klein'] as const
+export const IMAGE_MODELS = [
+  'gemini-flash', 'riverflow', 'seedream', 'flux-klein',
+  'openai/gpt-image-2.5-sunburst', 'google/gemini-nano-banana-3',
+] as const
 export type ImageModel = (typeof IMAGE_MODELS)[number]
 
 export const VOICE_NAMES = ['rachel', 'adam', 'sam', 'elli', 'merlin'] as const
@@ -188,7 +191,7 @@ export const mediaToolsOpenAI = [
         type: 'object',
         properties: {
           prompt: { type: 'string', description: 'Text prompt describing the image to generate' },
-          model: { type: 'string', enum: IMAGE_MODELS, description: 'Image model to use (default: gemini-flash = the default of this Oasis: the ChatGPT plan of the machine it runs on, when called from that machine, else Nano Banana 2; riverflow, seedream, flux-klein are paid on OpenRouter)' },
+          model: { type: 'string', enum: IMAGE_MODELS, description: 'Image model to use (default: gemini-flash = the default of this Oasis: the ChatGPT plan of the machine it runs on, when called from that machine, else Nano Banana 2. Explicit model choices use OpenRouter)' },
         },
         required: ['prompt'],
       },

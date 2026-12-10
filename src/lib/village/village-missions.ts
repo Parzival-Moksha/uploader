@@ -33,6 +33,8 @@ export interface Mission {
   picture: string
   /** Where the Oasis loads the picture from (set by the API when the file exists). */
   pictureUrl?: string | null
+  /** Latest precisely attributed agent work within 48h; null means none, omitted means unavailable/ambiguous. */
+  lastWorkAt?: number | null
   /**
    * How it stands to another mission (Anorak sets it, 2026-11-26): `duplicate of`, `merged into` (the board shows the
    * other one only) or `blocked by`. `target` is the other mission's file name or title, as written.

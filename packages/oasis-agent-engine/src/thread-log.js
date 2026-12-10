@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { findLineBack, linesInRange, readOlderHistory } from './history.js';
+import { attachmentRecord, restoreAttachment } from './files.js';
 
 /** The kinds that make up a thread (what history.js gives for a Claude transcript). Process state and live-only signs are not kept. */
 export const THREAD_KINDS = new Set(['user', 'text', 'tool.start', 'tool.end', 'turn.end', 'notice', 'error', 'todo', 'subagent.start', 'subagent.progress', 'subagent.end', 'permission.denied']);
@@ -46,6 +47,10 @@ export function replayedEvent(event) {
  */
 export function threadLogStep(event, seeded) {
   let e = event;
+  // A message sent to the agent (the owner's or another agent's): an ACP runtime never echoes it, so 'user.sent' is
+  // the only word of it, and the log keeps it as the 'user' row a Claude transcript gives (Gina, 9 Dec 11:41: his
+  // 10:24 voice message and every message to her since 06:00 were gone after each engine restart).
+  if (e.kind === 'user.sent' && !e.history) return { drop: false, event: e, write: true, line: sentAsUserRow(e), seeded: true };
   if (e.history && THREAD_KINDS.has(e.kind)) {
     if (seeded) return { drop: true };
     e = replayedEvent(e);
@@ -55,9 +60,30 @@ export function threadLogStep(event, seeded) {
   return { drop: false, event: e, write, seeded: seeded || (write && !e.history) };
 }
 
+/** The 'user' row the log keeps for a 'user.sent' (what the page shows of it once read back; nothing of the queue). */
+export function sentAsUserRow(event) {
+  const { kind: _kind, midTurn: _midTurn, priority: _priority, eyes: _eyes, ...rest } = event;
+  return { ...rest, kind: 'user' };
+}
+
+/**
+ * An event's attachments with the file each one is served from (files.js attachmentRecord): the id alone dies with
+ * the engine (an in-memory table), so after a restart every picture an ACP agent had sent was a dead link (Gina, 9 Dec).
+ */
+export function withAttachmentFiles(event, recordOf = attachmentRecord) {
+  if (!Array.isArray(event?.attachments) || !event.attachments.length) return event;
+  return { ...event, attachments: event.attachments.map((a) => { const file = a?.id ? recordOf(a.id) : null; return file ? { ...a, file } : a; }) };
+}
+
+/** A row read back: each attachment that kept its file is served again under its id, and the file is not passed on. */
+export function restoreAttachmentFiles(event, restore = restoreAttachment) {
+  if (!Array.isArray(event?.attachments) || !event.attachments.some((a) => a?.file)) return event;
+  return { ...event, attachments: event.attachments.map((a) => { if (!a?.file) return a; const { file, ...shown } = a; restore(a.id, file); return shown; }) };
+}
+
 /** The line written for an event: without the fields a read gives back (`at`, `history`). */
 export function logLine(event) {
-  const { at: _at, history: _history, ...rest } = event;
+  const { at: _at, history: _history, ...rest } = withAttachmentFiles(event);
   return `${JSON.stringify(rest)}\n`;
 }
 
@@ -78,7 +104,7 @@ export function logLinesToEvents(agentId, lines) {
     let e;
     try { e = JSON.parse(line.text); } catch { continue; }
     if (!e || typeof e.kind !== 'string') continue;
-    events.push({ ...e, agentId, history: true, at: line.at });
+    events.push({ ...restoreAttachmentFiles(e), agentId, history: true, at: line.at });
   }
   return events;
 }

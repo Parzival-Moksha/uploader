@@ -30,6 +30,7 @@ export interface PlacementSlice {
     frameStyle?: string,
     frameThickness?: number,
     mediaOpacity?: number,
+    imagePlacement?: PlacementPending['imagePlacement'],
   ) => void
   placeVideoAt: (
     name: string,
@@ -175,17 +176,17 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
       return placedId
     },
 
-    placeImageAt: (name, imageUrl, position, frameStyle, frameThickness, mediaOpacity) => {
+    placeImageAt: (name, imageUrl, position, frameStyle, frameThickness, mediaOpacity, imagePlacement) => {
       let placedPlacement: CatalogPlacement | null = null
       withUndo(`Place ${name}`, '\uD83D\uDDBC\uFE0F', () => {
         const id = `image-${now()}`
-        const placementScale = frameStyle === 'building' ? 5 : 1
+        const placementScale = imagePlacement?.scale ?? (frameStyle === 'building' ? 5 : 1)
         const placement: CatalogPlacement = {
           id,
           catalogId: 'generated-image',
           name,
           glbPath: '',
-          position,
+          position: imagePlacement ? [position[0], position[1] + imagePlacement.lift, position[2]] : position,
           scale: placementScale,
           imageUrl,
           ...(frameStyle && { imageFrameStyle: frameStyle }),

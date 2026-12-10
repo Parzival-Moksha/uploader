@@ -165,12 +165,21 @@ export const TAG = {
   /** Tags further than this from the camera grow, so a name across the plaza is still readable. */
   growFrom: 9,
   growMax: 2.6,
+  /** Nearer than this the tag shrinks with the distance, so on screen it never gets bigger than it looks from here. */
+  shrinkWithin: 4,
   /** The top of a body that has not been measured yet. */
   defaultTop: 1.75,
 } as const
 
-/** How much a tag at `distance` from the camera is scaled: 1 up close, growing with distance to a cap. */
-export function tagScale(distance: number): number {
-  if (!(distance > TAG.growFrom)) return 1
-  return Math.min(TAG.growMax, distance / TAG.growFrom)
+/**
+ * How much a tag is scaled. `distance` is how far it is from the camera, `depth` how far it is along the view (what the
+ * perspective divides by: a sign off to the side is nearer in depth than in distance). Far signs grow with distance to
+ * a cap; near ones shrink with depth, so their letters never get bigger on screen than from `shrinkWithin`, right down
+ * to the near plane. `lean` is how much nearer than its foot the top of the sign comes when the camera looks down.
+ */
+export function tagScale(distance: number, depth: number = distance, lean = 0): number {
+  const grow = distance > TAG.growFrom ? Math.min(TAG.growMax, distance / TAG.growFrom) : 1
+  const near = depth / (TAG.shrinkWithin + lean)
+  // Never zero (a zero scale has no inverse); behind the camera nothing is seen anyway.
+  return Number.isFinite(near) ? Math.max(0.001, Math.min(grow, near)) : grow
 }

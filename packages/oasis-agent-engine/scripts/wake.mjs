@@ -24,6 +24,7 @@
 //   node wake.mjs status <agent> <appointmentId> <since>
 //     {"state": queued | running | limit | done | needs-decision | crash, "reason"}; exit 4 when the engine is down.
 //
+// An option it does not know (a typo, an old name) is refused with exit 3 before anything is sent.
 // --as: a named sender (once: node sender-secret.mjs "<sender>"). A new thread is only for the villager itself, the
 // owner or a named sender (origin.js), so without it a fresh wake is refused (exit 3). <agent>: a name, an agent id
 // (agent-e4efd753) or a session id. OASIS_ENGINE_URL (default http://127.0.0.1:4530).
@@ -31,11 +32,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { agentHeaders } from '../src/token.js';
+import { leftover, leftoverLine } from '../src/cli-options.js';
 import { senderNameRefusal } from '../src/origin.js';
 
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const v = args[i + 1]; args.splice(i, 2); return v ?? null; };
 const has = (name) => { const i = args.indexOf(name); if (i === -1) return false; args.splice(i, 1); return true; };
+/** What is left after the known options is refused before any call (cli-options.js). */
+function refuseUnknown(names, answer) {
+  const extra = leftover(args, names);
+  if (extra !== null) out({ ...answer, why: leftoverLine('wake.mjs', extra, { '--build': 'a build is started with --build-agent "<title>"' }) }, 3);
+}
 const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '');
 /** A --as name must be a named sender that exists (else the message would go as an unverified sender, quietly). */
 function senderProblem(name) {
@@ -63,6 +70,7 @@ async function cmd(body, sender) {
 
 try {
   if (args[0] === 'status') {
+    refuseUnknown(4, {});
     const [, agent, appointmentId, since] = args;
     if (!agent || !since) out({ error: 'usage: node wake.mjs status <agent> <appointmentId> <since>' }, 2);
     const s = await cmd({ cmd: 'wakeStatus', agent, appointmentId: appointmentId || null, since: Number(since) });
@@ -72,6 +80,7 @@ try {
     args.shift();
     const as = flag('--as');
     const file = flag('--file');
+    refuseUnknown(1, { set: false });
     const who = args[0];
     if (!who || !file) out({ error: 'usage: node wake.mjs build-profile <agent> --as "<sender>" --file <profile.json>' }, 2);
     if (as && senderProblem(as)) out({ set: false, why: senderProblem(as) }, 3);
@@ -93,6 +102,7 @@ try {
     const minutes = flag('--minutes');
     const gates = flag('--gates');
     const failing = flag('--failing');
+    refuseUnknown(1, { ended: false });
     const who = args[0];
     if (!who) out({ error: 'usage: node wake.mjs end-build <agent> --as "<sender>" [--file <path>] [--minutes <n>] [--gates "<passed>" | --failing "<line>"]' }, 2);
     if (as && senderProblem(as)) out({ ended: false, why: senderProblem(as) }, 3);
@@ -108,6 +118,7 @@ try {
   if (args[0] === 'warm-compact') {
     args.shift();
     const as = flag('--as');
+    refuseUnknown(2, { set: false });
     const [who, onOff] = args;
     if (!who || !['on', 'off'].includes(onOff)) out({ error: 'usage: node wake.mjs warm-compact <agent> on|off [--as "<sender>"]' }, 2);
     if (as && senderProblem(as)) out({ set: false, why: senderProblem(as) }, 3);
@@ -125,6 +136,7 @@ try {
     const as = flag('--as');
     const why = flag('--why');
     const minutes = flag('--minutes');
+    refuseUnknown(1, { stopped: false });
     const who = args[0];
     if (!who) out({ error: 'usage: node wake.mjs stop-build <agent> --as "<sender>" [--why "<line>"] [--minutes <n>]' }, 2);
     if (as && senderProblem(as)) out({ stopped: false, why: senderProblem(as) }, 3);
@@ -142,6 +154,7 @@ try {
   let prompt = flag('--prompt');
   const note = flag('--note');
   const keep = has('--keep-thread');
+  refuseUnknown(1, { taken: false });
   const agent = args[0];
   if (promptFile) prompt = fs.readFileSync(promptFile, 'utf8');
   if (!agent || !prompt || !prompt.trim()) out({ error: 'usage: node wake.mjs <agent> --as "<sender>" --prompt-file <file> [--note "<label>"] [--keep-thread]' }, 2);

@@ -46,7 +46,7 @@ import {
   type PlacementPending,
   type PlacementVfxType,
 } from '../lib/forge/placement-types'
-import { createPlacementSlice } from './slices/placementSlice'
+import { createPlacementSlice, type PlacementSlice } from './slices/placementSlice'
 import { createPanelZSlice } from './slices/panelZSlice'
 import { createAgentEngineSlice, type AgentEngineSlice } from './slices/agentEngineSlice'
 
@@ -933,7 +933,7 @@ interface OasisState {
   enterPlacementMode: (pending: PlacementPending) => void
   cancelPlacement: () => void
   placeCatalogAssetAt: (catalogId: string, name: string, path: string, defaultScale: number, position: [number, number, number], audioUrl?: string) => string
-  placeImageAt: (name: string, imageUrl: string, position: [number, number, number], frameStyle?: string, frameThickness?: number, mediaOpacity?: number) => void
+  placeImageAt: PlacementSlice['placeImageAt']
   placeVideoAt: (name: string, videoUrl: string, position: [number, number, number], frameStyle?: string, frameThickness?: number, mediaOpacity?: number) => void
   updateCatalogPlacement: (id: string, updates: Partial<import('../lib/conjure/types').CatalogPlacement>) => void
   placeLibrarySceneAt: (sceneId: string, position: [number, number, number]) => void

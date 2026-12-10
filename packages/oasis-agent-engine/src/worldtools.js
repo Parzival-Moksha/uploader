@@ -38,6 +38,8 @@ export const WORLD_TOOLS_ALLOWED = [
   ...FREE_TOOLS.map((t) => `mcp__${WORLD_SERVER}__${t}`),
   ...FREE_TOOLS.map((t) => `${PLUGIN_TOOL_PREFIX}${t}`),
 ];
+/** A tool of the Oasis's own server, under either name Claude gives it. */
+export const isOasisWorldTool = (name) => typeof name === 'string' && (name.startsWith(`mcp__${WORLD_SERVER}__`) || name.startsWith(PLUGIN_TOOL_PREFIX));
 export const worldToolsUrl = () => `${WEB}/api/mcp/oasis`;
 
 function readJson(file) {

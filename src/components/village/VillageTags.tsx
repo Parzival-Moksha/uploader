@@ -352,6 +352,7 @@ const _world = new THREE.Vector3()
 const _up = new THREE.Vector3(0, 1, 0)
 const _tagCameraPosition = new THREE.Vector3()
 const _tagCameraQuaternion = new THREE.Quaternion()
+const _tagCameraForward = new THREE.Vector3()
 
 /** Mounted once with the village: every name faces the camera, far ones grow, markers turn and breathe. */
 export function VillageTagDriver() {
@@ -359,6 +360,7 @@ export function VillageTagDriver() {
     if (!tags.size) return
     camera.getWorldPosition(_tagCameraPosition)
     camera.getWorldQuaternion(_tagCameraQuaternion)
+    camera.getWorldDirection(_tagCameraForward)
     const t = clock.elapsedTime
     const { style, size } = getTagSettings()
     const solid = style === 'extruded'
@@ -380,7 +382,12 @@ export function VillageTagDriver() {
         }
       }
       root.getWorldPosition(_world)
-      const scale = tagScale(_world.distanceTo(_tagCameraPosition)) * size
+      const distance = _world.distanceTo(_tagCameraPosition)
+      const depth = _world.sub(_tagCameraPosition).dot(_tagCameraForward)
+      _world.add(_tagCameraPosition)
+      // Looking down, the top of the sign (the marker) is nearer than its foot: count that in.
+      const lean = (TAG.markerAt + TAG.markerSize / 2) * size * Math.max(0, -_tagCameraForward.y)
+      const scale = tagScale(distance, depth, lean) * size
       if (tag.board.scale.x !== scale) tag.board.scale.setScalar(scale)
       root.getWorldQuaternion(_rootQuat)
       if (solid) {

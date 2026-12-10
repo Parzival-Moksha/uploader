@@ -29,9 +29,11 @@ import {
   skipAllQuests,
   skipQuest,
   subscribeFirstQuests,
+  welcomeConnectionsApply,
   type QuestId,
 } from '@/lib/first-quests/state'
 import { WELCOME } from '@/lib/first-quests/welcome'
+import { connectionsHandedOff, subscribeConnections } from '@/lib/welcome/connections-store'
 
 const GOLD = '#f5c96a'
 const CYAN = '#3ef3e0'
@@ -128,6 +130,7 @@ export function QuestTracker() {
     if (body && body !== bodyAtStart.current.url) window.dispatchEvent(new CustomEvent('oasis:quest-signal', { detail: { quest: 'change-body' } }))
   }, [state.current, body])
 
+  const handedOff = useSyncExternalStore(subscribeConnections, connectionsHandedOff, () => true)
   const shown = justDone ?? state.current
 
   // Desktop: top right, left of the key hints column (Scene's DesktopKeyHints, ~140 px wide at the very edge; the
@@ -138,6 +141,8 @@ export function QuestTracker() {
   const card = 'rounded-lg border bg-black/72 px-3 py-2 shadow-[0_0_24px_rgba(0,0,0,0.5)] backdrop-blur-md max-[700px]:px-2 max-[700px]:py-1 max-[700px]:[&_*]:!leading-snug'
 
   // The first arrival, before any quest: three answers. Buttons never keep focus, so W still walks.
+  if (state.welcoming && welcomeConnectionsApply() && !handedOff) return null
+
   if (state.welcoming) {
     return (
       <div className={frame} data-first-quests="welcome" role="status" aria-live="polite">

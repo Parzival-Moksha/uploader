@@ -21,6 +21,7 @@
 
 import type { ConjureProviderClient, ConjureStatus, ProviderName, MeshTopology, CharacterGenerationOptions, RigResult } from '@/lib/conjure/types'
 import { writeFileSync } from 'fs'
+import { TRIPO_CHARACTER_TIER } from '@/lib/conjure/types'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TRIPO API TYPES — the sketcher's pencil marks
@@ -63,7 +64,8 @@ interface TripoStatusResponse {
 interface TripoUploadResponse {
   code: number
   data: {
-    image_token: string
+    image_token?: string
+    file_token?: string
   }
 }
 
@@ -114,15 +116,8 @@ export function tripoFaceLimit(options?: { poseMode?: string }): number {
 }
 
 function tierToModelVersion(tier: string): string {
-  switch (tier) {
-    // Tripo's model list, 27 Nov 2026: v3.1 newest, v3.0 previous, v2.5 legacy; Turbo v1.0 and v2.0 are gone from it,
-    // so their old tier ids (kept on earlier models) now ask for v3.0.
-    case 'turbo':    return 'v3.0-20250812'
-    case 'draft':    return 'v3.0-20250812'
-    case 'standard': return 'v2.5-20250123'          // balanced speed/quality
-    case 'premium':  return 'v3.1-20260211'          // latest gen, sculpture-level precision
-    default:         return 'v2.5-20250123'
-  }
+  // Earlier tier IDs use v3.0. Tripo retired v2.5 on December 1, 2026.
+  return tier === 'premium' ? 'v3.1-20260211' : 'v3.0-20250812'
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -156,6 +151,9 @@ function deepScanForUrl(obj: unknown, depth = 0): string | undefined {
 // ═══════════════════════════════════════════════════════════════════════════
 
 const TRIPO_BASE = 'https://api.tripo3d.ai/v2/openapi'
+const TRIPO_V3_BASE = 'https://openapi.tripo3d.ai/v3'
+const TRIPO_CHARACTER_MODEL = 'v3.5-20261108'
+const TRIPO_BIPED_RIG_MODEL = 'v3.0-20260909'
 
 // ░▒▓ FETCH WITH TIMEOUT — no more "terminated" hangs ▓▒░
 const API_TIMEOUT_MS = 60_000
@@ -183,15 +181,34 @@ export class TripoClient implements ConjureProviderClient {
     }
   }
 
+  private async startV3Task(path: string, body: Record<string, unknown>): Promise<{ taskId: string }> {
+    const res = await fetchWithTimeout(TRIPO_V3_BASE + path, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(body),
+    })
+    const payload = await res.json().catch(() => undefined) as TripoStartResponse | undefined
+    const taskId = payload?.data?.task_id
+    if (!res.ok || payload?.code !== 0 || !taskId) {
+      throw new Error(`[Forge:Tripo] ${path} failed (HTTP ${res.status}, code ${payload?.code ?? 'unknown'})`)
+    }
+    return { taskId }
+  }
+
+  private startCharacterGeneration(path: 'text-to-model' | 'image-to-model', source: { prompt: string } | { input: string }) {
+    return this.startV3Task(`/generation/${path}`, {
+      ...source,
+      model: TRIPO_CHARACTER_MODEL,
+      face_limit: TRIPO_FACE_LIMIT.character,
+      texture: true,
+      pbr: true,
+    })
+  }
+
   /**
    * startGeneration — Sketch a prompt into existence
    *
-   * Tier determines model version:
-   *   draft    → v2.0 (fastest, solid geometry + PBR)
-   *   standard → v2.5 (balanced speed/quality)
-   *   premium  → v3.0 (sculpture-level precision)
-   *
-   * Character mode + image-to-3D supported.
+   * Character mode uses H3.5. Object tiers use H3.0 or H3.1.
    */
   async startGeneration(prompt: string, tier: string, options?: CharacterGenerationOptions & { imageUrl?: string }): Promise<{ taskId: string }> {
     console.log(`[Forge:Tripo] Starting ${tier} generation: "${prompt.slice(0, 60)}..."`)
@@ -208,8 +225,14 @@ export class TripoClient implements ConjureProviderClient {
       reinforcedPrompt += ', in A-pose, arms slightly away from body, symmetrical, front-facing'
       console.log(`[Forge:Tripo] Character mode: A-pose prompt reinforcement applied`)
     }
+    if (options?.poseMode === 't-pose' && tier === TRIPO_CHARACTER_TIER.id) {
+      reinforcedPrompt += ', in T-pose, arms held straight out to each side, symmetrical, front-facing'
+    }
     if (options?.symmetry && !reinforcedPrompt.includes('symmetrical')) {
       reinforcedPrompt += ', symmetrical mesh'
+    }
+    if (tier === TRIPO_CHARACTER_TIER.id) {
+      return this.startCharacterGeneration('text-to-model', { prompt: reinforcedPrompt })
     }
 
     // ░▒▓ Build the request body ▓▒░
@@ -254,6 +277,7 @@ export class TripoClient implements ConjureProviderClient {
     resultUrl?: string
     thumbnailUrl?: string
   }> {
+    // The v2 query also returns outputs for the v3 character and rig task IDs.
     const res = await fetchWithTimeout(`${TRIPO_BASE}/task/${taskId}`, {
       method: 'GET',
       headers: this.headers(),
@@ -346,7 +370,7 @@ export class TripoClient implements ConjureProviderClient {
    * Returns a file_token used by image_to_model tasks.
    * Accepts: base64 data URIs, or raw Buffer + filename.
    */
-  async uploadImage(imageDataUri: string): Promise<string> {
+  async uploadImage(imageDataUri: string, useV3 = false): Promise<string> {
     console.log(`[Forge:Tripo] Uploading image (${(imageDataUri.length / 1024).toFixed(0)} KB)...`)
 
     // ░▒▓ Parse data URI: data:image/jpeg;base64,/9j/4AA... ▓▒░
@@ -369,7 +393,8 @@ export class TripoClient implements ConjureProviderClient {
 
     const bodyBuffer = Buffer.concat(bodyParts)
 
-    const res = await fetchWithTimeout(`${TRIPO_BASE}/upload`, {
+    const endpoint = useV3 ? `${TRIPO_V3_BASE}/files` : `${TRIPO_BASE}/upload`
+    const res = await fetchWithTimeout(endpoint, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${this.apiKey}`,
@@ -384,8 +409,9 @@ export class TripoClient implements ConjureProviderClient {
     }
 
     const data = (await res.json()) as TripoUploadResponse
-    console.log(`[Forge:Tripo] Image uploaded, token: ${data.data.image_token.slice(0, 20)}...`)
-    return data.data.image_token
+    const token = useV3 ? data.data?.file_token : data.data?.image_token
+    if (data.code !== 0 || !token) throw new Error('[Forge:Tripo] Image upload returned no file token')
+    return token
   }
 
   /**
@@ -393,6 +419,11 @@ export class TripoClient implements ConjureProviderClient {
    * Supports base64 data URIs (from drag-and-drop) and public URLs.
    */
   async imageToThreeD(imageUrl: string, tier: string, options?: CharacterGenerationOptions): Promise<{ taskId: string }> {
+    if (tier === TRIPO_CHARACTER_TIER.id) {
+      const input = imageUrl.startsWith('data:') ? await this.uploadImage(imageUrl, true) : imageUrl
+      return this.startCharacterGeneration('image-to-model', { input })
+    }
+
     console.log(`[Forge:Tripo] Starting image-to-3D: ${imageUrl.slice(0, 60)}...`)
 
     const body: Record<string, unknown> = {
@@ -448,9 +479,20 @@ export class TripoClient implements ConjureProviderClient {
     rigType?: TripoRigType
     rigSpec?: TripoRigSpec
     outFormat?: 'glb' | 'fbx'
+    useCharacterRig?: boolean
   }): Promise<{ taskId: string }> {
     const rigType = options?.rigType || 'biped'
     const rigSpec = options?.rigSpec || 'mixamo'
+    if (options?.useCharacterRig && rigType === 'biped') {
+      return this.startV3Task('/animations/rig', {
+        input: sourceTaskId,
+        model: TRIPO_BIPED_RIG_MODEL,
+        rig_type: rigType,
+        spec: rigSpec,
+        out_format: options.outFormat || 'glb',
+      })
+    }
+
     console.log(`[Forge:Tripo] Starting rig on task ${sourceTaskId} (${rigType}, spec: ${rigSpec})`)
 
     const body: Record<string, unknown> = {

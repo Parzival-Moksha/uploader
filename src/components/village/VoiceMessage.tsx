@@ -23,8 +23,8 @@ import { agentEngineFileUrl, getAgentEngineClient } from '../../lib/agent-engine
 import { chainOf, keepBegin, keepBlob, keepChunk, keepForget, keptLine, keepList, keepUpdate, keptDuration, nextPerAgent } from '../../lib/voice-message-keep'
 import { joinOrSplit, joinTakes } from '../../lib/voice/join-takes'
 import { useOasisStore } from '../../store/oasisStore'
-import { getVoiceMessageEngine } from '../../lib/voice/voice-message-engine'
-import { getLocalModel } from '../../lib/voice/local-voice-models'
+import { getSavedVoiceMessageEngine, voiceMessagePicksReady } from '../../lib/voice/voice-message-engine'
+import { getSavedLocalModel } from '../../lib/voice/local-voice-models'
 import { getMicChoice, openMicrophone } from '../../lib/voice/mic-device'
 import { MESSAGE_AUDIO_BITS, messageMicConstraints, micLine, micUsed, sizeStep, type MicUsed } from '../../lib/voice/message-audio'
 import { showNotice } from '../forge/GlobalNotice'
@@ -180,19 +180,21 @@ export async function sendRecording(agentId: string, r: Recording) {
   changed()
   try {
     // Settings > Sound > Voice messages: local keeps the recording on this computer (the model picked there: Moonshine,
-    // Parakeet v3 or Whisper Turbo), cloud is ElevenLabs.
+    // Parakeet v3 or Cohere Nano), cloud is ElevenLabs. The machine's defaults are read first (a second and a half at
+    // most): set through the engine after his pick, they win once (voice-message-engine.ts).
+    await voiceMessagePicksReady()
     // A mission's box (mission:<file>, mission-voice.ts): the engine keeps and transcribes it, and the words go into that
     // mission's answer box, after what is there; nobody is sent anything (Mindcraft item 7).
     const missionKey = missionFileOf(r.agentId ?? agentId) ? (r.agentId ?? agentId) : null
     const post = async (blob: Blob, durationMs: number) => {
       const audio = await blobToBase64(blob)
       if (missionKey) {
-        const got = await getAgentEngineClient().voiceNote(audio, blob.type, durationMs, getVoiceMessageEngine(), getLocalModel('messages'), r.mic, MISSION_KEEP_AS)
+        const got = await getAgentEngineClient().voiceNote(audio, blob.type, durationMs, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined, r.mic, MISSION_KEEP_AS)
         const words = String(got?.data?.transcript || '').trim()
         if (words) setDraftText(missionKey, joinText(draftText(missionKey), words))
         return
       }
-      await getAgentEngineClient().voiceMessage(r.agentId ?? agentId, audio, blob.type, durationMs, r.priority, getVoiceMessageEngine(), getLocalModel('messages'), r.mic)
+      await getAgentEngineClient().voiceMessage(r.agentId ?? agentId, audio, blob.type, durationMs, r.priority, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined, r.mic)
     }
     // Continued: the takes joined in order into one recording, one message (lib/voice/join-takes.ts); too long to join
     // (about 65 minutes in all), each take its own message, in order, and a take sent is forgotten at once, so a send

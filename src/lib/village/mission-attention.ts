@@ -9,6 +9,7 @@ import { resolveAsker } from './carbon-missions'
 export interface MissionLike {
   state: string
   by: string
+  holder?: string
 }
 
 export interface AgentLike {
@@ -30,7 +31,7 @@ export function missionAsker<T extends AgentLike>(by: string, agents: T[]): T | 
 export function openMissionCounts(missions: MissionLike[], agents: AgentLike[]): Record<string, number> {
   const counts: Record<string, number> = {}
   for (const mission of missions) {
-    if (mission.state !== 'open') continue
+    if (mission.state !== 'open' || mission.holder === 'silicon') continue
     const asker = missionAsker(mission.by || '', agents)
     if (asker) counts[asker.id] = (counts[asker.id] || 0) + 1
   }

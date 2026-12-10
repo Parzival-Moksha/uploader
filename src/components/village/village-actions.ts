@@ -863,11 +863,13 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
       openVillagePicker(true)
       return true
     case 'no-target':
-      // Nobody near and nobody selected: nothing opens. The key stays the world's (E is "down" when flying); walking,
-      // one quiet line now and then says how.
+      // The world may still use the key. Check after its listeners have run so a world interaction gets no agent hint.
       if (input.inputState !== 'noclip' && Date.now() - lastNoTargetHint > 8000) {
-        lastNoTargetHint = Date.now()
-        showNotice('No agent is near you. Walk up to one first.', 'info', { hint: true })
+        window.setTimeout(() => {
+          if (event.defaultPrevented || Date.now() - lastNoTargetHint <= 8000) return
+          lastNoTargetHint = Date.now()
+          showNotice('No agent is near you. Walk up to one first.', 'info', { hint: true })
+        }, 0)
       }
       return false
     case 'nearby-agent-1':

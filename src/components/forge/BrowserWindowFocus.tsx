@@ -45,6 +45,7 @@ import { insideButtonReach } from '../../lib/studio/drum'
 import { aimedStation, pickStation, setStationAimed, setStationInFocus, stationFit, stationInFocus, stationSpot, STATION_FRONT_MIN_M, type StationSpot } from '../../lib/studio/station-focus'
 import { PANEL_LOCAL, panelKindFor } from '../../lib/studio/station-panel'
 import { SHOW_SWITCH_ID } from '../../lib/studio/shows'
+import { STUDIO_RULES_EDITOR_ID, studioRulesTarget } from '../../lib/studio/studio-editor-target'
 import { openStationPanel, playerPress, quickChangePanel, stationPanelOpen, toggleStationPanel } from './station-panel-control'
 import { STATION_TURN_MS } from '../../lib/studio/station-turn'
 import { setStudioSkillNeeds, type SkillNeeds } from '../../lib/studio/studio-locks'
@@ -339,6 +340,7 @@ function stationSpotsNow(): StationSpot[] {
 /** Where a station's panel stands (its face's spot, at the panel's height; the show switch at its own). */
 function stationPanelPoint(id: string): [number, number, number] {
   const s = useOasisStore.getState()
+  if (id === STUDIO_RULES_EDITOR_ID) return studioRulesTarget(s.spatialWebObjects, s.transforms)?.point ?? [0, 0, 0]
   const o = s.spatialWebObjects.find(x => x.id === id)
   const spot = stationSpotsNow().find(x => x.id === id)
   const position = (s.transforms[id]?.position ?? o?.position ?? [0, 0, 0]) as Vec3
@@ -351,7 +353,7 @@ function studioStationHere(actor: Vec3 | null): string | null {
   if (!actor) return null
   const s = useOasisStore.getState()
   const focusedStation = stationInFocus()
-  if (focusedStation && s.spatialWebObjects.some(o => o.id === focusedStation)) return focusedStation
+  if (focusedStation && (s.spatialWebObjects.some(o => o.id === focusedStation) || focusedStation === STUDIO_RULES_EDITOR_ID && studioRulesTarget(s.spatialWebObjects, s.transforms))) return focusedStation
   let best: { id: string; d: number } | null = null
   // The shrine and Make Video the same way, within their reach (Anorak 22:02): F and E press them, whatever is near.
   for (const o of s.spatialWebObjects) {
@@ -449,7 +451,7 @@ function onKeyDown(event: KeyboardEvent): void {
         event.stopImmediatePropagation()
         const skill = stationById(stationId)?.skill
         // A panel (Shorts, Captions, Sound effects) or the show switch: E frees the mouse for it, F is the quick change.
-        const panel = stationId === SHOW_SWITCH_ID || panelKindFor(stationById(stationId)?.key) !== null
+        const panel = stationId === STUDIO_RULES_EDITOR_ID || stationId === SHOW_SWITCH_ID || panelKindFor(stationById(stationId)?.key) !== null
         if (stationAction === 'info') { if (skill) window.dispatchEvent(new CustomEvent('oasis:open-skill-sheet', { detail: { skillId: skill } })) }
         else if (panel && matchesControl(event.code, 'use')) {
           // Its panel off his screen (facing away in its ring): he and the view turn to it first, then it opens
@@ -458,6 +460,7 @@ function onKeyDown(event: KeyboardEvent): void {
           if (turnMs) window.setTimeout(() => { if (stationPanelOpen() !== stationId) openStationPanel(stationId) }, turnMs)
           else toggleStationPanel(stationId)
         }
+        else if (stationId === STUDIO_RULES_EDITOR_ID) toggleStationPanel(stationId)
         else if (panel && stationId === SHOW_SWITCH_ID) { void useOasisStore.getState().interactSpatialWebObject(stationId, 'press'); playerPress() }
         else if (panel) quickChangePanel(stationId)
         else { void useOasisStore.getState().interactSpatialWebObject(stationId, 'press'); playerPress() }
@@ -562,7 +565,8 @@ export function BrowserWindowFocus() {
   useEffect(() => {
     const tick = () => {
       const s = useOasisStore.getState()
-      if (!s.spatialWebObjects.some(o => o.type === 'select' && (stationById(o.id) || o.id === SHOW_SWITCH_ID))) { setStationInFocus(null); return }
+      const rules = studioRulesTarget(s.spatialWebObjects, s.transforms)
+      if (!rules && !s.spatialWebObjects.some(o => o.type === 'select' && (stationById(o.id) || o.id === SHOW_SWITCH_ID))) { setStationInFocus(null); setStationAimed(null); return }
       const camera = getCameraSnapshot()
       // In the summoning circle no station is his: E summons, as the circle says (the owner's install film, 4 Dec 08:50:
       // standing in it, E opened a station's quest, 'it doesn't do what it says on E'; a fresh Studio's circle overlaps
@@ -570,8 +574,11 @@ export function BrowserWindowFocus() {
       // The one under the crosshair first (it beats any agent near: village-keys stands back for it), in front of its face.
       const actor = actorNow()
       const spots = stationSpotsNow()
+      // Rules is a real crosshair target, not a second proximity ring that steals the shrine's key.
+      const targets = spots.filter(spot => actor && stationFit(actor, null, spot).front >= STATION_FRONT_MIN_M).map(spot => ({ id: spot.id, point: stationPanelPoint(spot.id) }))
+      if (rules && actor && stationFit(actor, null, rules.spot).front >= STATION_FRONT_MIN_M) targets.push(rules)
       const aim = isInVillagePlaza() || !camera || !actor ? null : aimedStation(camera.position, camera.forward,
-        spots.filter(spot => stationFit(actor, null, spot).front >= STATION_FRONT_MIN_M).map(spot => ({ id: spot.id, point: stationPanelPoint(spot.id) })))
+        targets)
       setStationAimed(aim)
       setStationInFocus(isInVillagePlaza() ? null : aim ?? pickStation(actor, camera ? camera.forward : null, spots, stationInFocus()))
     }

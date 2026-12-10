@@ -66,7 +66,13 @@ function avatarLabel(path: string | null): { name: string; thumb: string | null 
   if (!path) return { name: 'automatic', thumb: null }
   const entry = AGENT_AVATAR_CATALOG.find(item => item.path === path)
   if (entry) return { name: entry.name, thumb: `${OASIS_BASE}/avatars/gallery/thumbs/${entry.id.replace(/^av_/, '')}.jpg` }
-  return { name: (path.split('/').pop() || path).replace(/\.vrm$/i, ''), thumb: null }
+  const clean = path.split(/[?#]/)[0]
+  const file = clean.split('/').pop() || clean
+  const id = file.replace(/\.(vrm|glb)$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+  return {
+    name: file.replace(/\.(vrm|glb)$/i, ''),
+    thumb: id ? `${OASIS_BASE}/avatars/gallery/thumbs/${id}.jpg` : null,
+  }
 }
 
 /** Voice and speed of one agent. */

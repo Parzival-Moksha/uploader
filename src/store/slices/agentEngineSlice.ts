@@ -64,6 +64,8 @@ export interface EngineConnectionState {
 interface LogBase {
   key: string
   ts: number
+  /** Its place in the event stream (EngineAgentState.order): which of two came first when their times are the same. */
+  order?: number
   history?: boolean
   /** Byte offset of the transcript line it came from, when known: older history loads from before the oldest. */
   at?: number
@@ -78,6 +80,14 @@ export type AgentLogEntry =
       /** Held back by the engine until fuel, the internet or the restart he asked for is back (state 'waiting'). */
       waits?: { why: string; until: number | null }
       midTurn?: boolean
+      /** When a turn took it in (state 'taken' or 'folded'): which turn it belongs to, wherever its row stands. */
+      takenAt?: number
+      /** The take's place in the event stream (as `order`). */
+      takenOrder?: number
+      /** Folded into a turn that had started by itself (a background job finished): that turn is not this sender's. */
+      intoOwnTurn?: boolean
+      /** It left the queue unread (cancelled, or dropped by a stop). */
+      dropped?: boolean
       priority?: string
       /** A voice message: its recording (play widget); `text` is the transcript. */
       voice?: { fileId: string; mime?: string; durationMs?: number }
@@ -133,12 +143,14 @@ export type AgentLogEntry =
       from?: { kind: string; name?: string | null; via?: string | null }
       forOwner?: boolean
       mixed?: boolean
+      /** No message started it: a background job finished. It keeps that, whoever's message folds in (Anorak, 9 Dec). */
+      startedItself?: boolean
       /** The one line an agent wrote for him in a turn another agent started (Citizens' 350cb8bc). */
       forOwnerLine?: string
       result?: string
       observed?: boolean
     })
-  | (LogBase & { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string; /** 'use-api-key': an expired login beside an unused key; the thread offers his one press (engine api-key.js). */ action?: 'use-api-key'; agentId?: string })
+  | (LogBase & { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string; /** 'use-api-key': an expired login beside an unused key; the thread offers his one press (engine api-key.js). */ action?: 'use-api-key'; agentId?: string; /** 'runtime-move': the line between two stretches of one thread (engine stretches.js). */ subtype?: string })
 
 export type AgentLogEntryType = AgentLogEntry['type']
 
@@ -259,6 +271,9 @@ export interface EngineAgentState {
   buildBody: { title: string; startedAt: number; by: string | null; model: string | null } | null
   /** It waits for the internet (engine network.js), since then. */
   offline: { since: number } | null
+  /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
+  bookedMove: { runtime: string; mode?: string; at: number } | null
+  beforeStanding?: { mode: string | null } | null
   /** When it wakes up on its own (engine schedule.js). undefined fields stay null on engines older than schedules. */
   schedule: EngineSchedule | null
   appointments: EngineAppointment[]
@@ -292,12 +307,16 @@ export interface EngineAgentState {
   lastEventAt: number
   /** Per-agent counter for unique log keys (keeps the reducer deterministic). */
   seq: number
+  /** Events folded so far: the stream order its log entries carry. */
+  order: number
   /** Metadata came from an engine snapshot (not only from events). */
   hydrated: boolean
   /** Transcript offset the loaded older history starts at (null: none loaded yet). */
   historyFrom: number | null
   /** The thread reaches back to the session's first line. */
   historyStart: boolean
+  /** Counts this agent's threads on the page (a 'thread' event begins the next): an older page asked for under another one is not this thread's. */
+  threadSeq: number
 }
 
 export interface EngineSessionsState {
@@ -404,6 +423,13 @@ function toDecision(request: EnginePermissionRequest, receivedAt: number): Engin
   return { ...request, requestId: request.requestId, receivedAt: num(request.askedAt) ?? receivedAt }
 }
 
+/**
+ * Thread generations never repeat, across every agent and every rebuild of one (a hello after a reconnect, an agent
+ * removed and added again): a page request holding an old number can never match a new thread's. Process-wide counter.
+ */
+let threadSeqCounter = 0
+const nextThreadSeq = () => ++threadSeqCounter
+
 export function createAgentState(
   id: string,
   at: number,
@@ -453,6 +479,7 @@ export function createAgentState(
     buildProfile: null,
     buildBody: null,
     offline: null,
+    bookedMove: null,
     schedule: null,
     appointments: [],
     nextWake: null,
@@ -480,9 +507,11 @@ export function createAgentState(
     firstSeenAt: at,
     lastEventAt: at,
     seq: 0,
+    order: 0,
     hydrated: false,
     historyFrom: null,
     historyStart: false,
+    threadSeq: nextThreadSeq(),
   }
   return snapshot ? applySnapshot(base, snapshot, at) : base
 }
@@ -498,11 +527,11 @@ export function cleanBuild(build: unknown): EngineAgentBuild | null {
 }
 
 /** Who started a turn and whether it was for him, from its end (Citizens' c9b30e6e, 350cb8bc). */
-function turnEndFields(event: unknown): { from?: { kind: string; name?: string | null; via?: string | null }; forOwner?: boolean; mixed?: boolean; forOwnerLine?: string } {
-  const e = (event || {}) as { from?: unknown; forOwner?: unknown; mixed?: unknown; forOwnerLine?: unknown }
+function turnEndFields(event: unknown): { from?: { kind: string; name?: string | null; via?: string | null }; forOwner?: boolean; mixed?: boolean; startedItself?: boolean; forOwnerLine?: string } {
+  const e = (event || {}) as { from?: unknown; forOwner?: unknown; mixed?: unknown; startedItself?: unknown; forOwnerLine?: unknown }
   const from = cleanFrom(e.from)
   const line = typeof e.forOwnerLine === 'string' ? e.forOwnerLine.replace(/\s+/g, ' ').trim().slice(0, 200) : ''
-  return { ...(from ? { from } : {}), ...(typeof e.forOwner === 'boolean' ? { forOwner: e.forOwner } : {}), ...(e.mixed === true ? { mixed: true } : {}), ...(line ? { forOwnerLine: line } : {}) }
+  return { ...(from ? { from } : {}), ...(typeof e.forOwner === 'boolean' ? { forOwner: e.forOwner } : {}), ...(e.mixed === true ? { mixed: true } : {}), ...(e.startedItself === true ? { startedItself: true } : {}), ...(line ? { forOwnerLine: line } : {}) }
 }
 
 /** Was this turn his (he started it, or its reply was marked for him)? Nothing when the engine does not say. */
@@ -626,6 +655,8 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     buildProfile: snap.buildProfile !== undefined ? snap.buildProfile ?? null : agent.buildProfile,
     buildBody: snap.building !== undefined ? (snap.building && snap.building.title && typeof snap.building.startedAt === 'number' ? { title: snap.building.title, startedAt: snap.building.startedAt, by: snap.building.by ?? null, model: snap.building.model ?? null } : null) : agent.buildBody,
     offline: snap.offline !== undefined ? snap.offline ?? null : agent.offline,
+    bookedMove: snap.bookedMove !== undefined ? snap.bookedMove ?? null : agent.bookedMove,
+    beforeStanding: snap.beforeStanding !== undefined ? snap.beforeStanding ?? null : agent.beforeStanding,
     schedule: snap.schedule !== undefined ? snap.schedule ?? null : agent.schedule,
     appointments: Array.isArray(snap.appointments) ? snap.appointments : agent.appointments,
     nextWake: snap.nextWake !== undefined ? snap.nextWake ?? null : agent.nextWake,
@@ -735,13 +766,14 @@ function withAttention(agent: EngineAgentState, at: number): EngineAgentState {
   return agent.attentionSince === null ? { ...agent, attentionSince: at } : agent
 }
 
-function pushLog(agent: EngineAgentState, entry: AgentLogEntry): EngineAgentState {
+function pushLog(agent: EngineAgentState, pushed: AgentLogEntry): EngineAgentState {
+  const entry: AgentLogEntry = { ...pushed, order: agent.order }
   // History the owner scrolled back for stays; the plain cap only bounds what came in live.
   const limit = agent.historyFrom === null ? AGENT_LOG_LIMIT : AGENT_LOG_HISTORY_LIMIT
   if (agent.log.length < limit) return { ...agent, log: [...agent.log, entry] }
   const log = [...agent.log.slice(agent.log.length - limit + 1), entry]
   // The oldest entries went: the loaded range no longer reaches `historyFrom`.
-  return agent.historyFrom === null ? { ...agent, log } : { ...agent, log, historyFrom: null, historyStart: false }
+  return agent.historyFrom === null ? { ...agent, log } : { ...agent, log, historyFrom: null, historyStart: false, threadSeq: nextThreadSeq() }
 }
 
 function updateLog(
@@ -820,7 +852,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
   const e = event as KnownEngineEvent
   const ts = typeof e.ts === 'number' ? e.ts : agent.lastEventAt
   const history = Boolean(e.history)
-  let a: EngineAgentState = { ...agent, lastEventAt: Math.max(agent.lastEventAt, ts) }
+  let a: EngineAgentState = { ...agent, lastEventAt: Math.max(agent.lastEventAt, ts), order: agent.order + 1 }
   let key: string
 
   switch (e.kind) {
@@ -946,7 +978,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
 
     case 'user.consumed': {
       a = { ...a, pendingUser: Math.max(0, a.pendingUser - 1) }
-      return updateLog(a, `u:${e.uuid}`, entry => (entry.type === 'user' ? { ...entry, state: e.folded ? 'folded' : 'taken' } : entry))
+      return updateLog(a, `u:${e.uuid}`, entry => (entry.type === 'user' ? { ...entry, state: e.folded ? 'folded' : 'taken', ...(e.dropped && e.dropped !== 'expired' ? { dropped: true } : { takenAt: ts, takenOrder: a.order }), ...(e.startedItself === true ? { intoOwnTurn: true } : {}) } : entry))
     }
 
     case 'user': {
@@ -1164,7 +1196,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
 
     case 'notice': {
       ;[key, a] = nextKey(a, 'n')
-      return pushLog(a, { type: 'notice', key, ts, level: 'info', text: e.text || e.subtype || 'notice', history, ...(e.action === 'use-api-key' && !history ? { action: 'use-api-key' as const, agentId: a.id } : {}) })
+      return pushLog(a, { type: 'notice', key, ts, level: 'info', text: e.text || e.subtype || 'notice', history, ...(e.subtype === 'runtime-move' ? { subtype: 'runtime-move' } : {}), ...(e.action === 'use-api-key' && !history ? { action: 'use-api-key' as const, agentId: a.id } : {}) })
     }
 
     case 'error': {
@@ -1181,9 +1213,13 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
 
     case 'thread': {
       // The same villager on a fresh thread (engine newThread): the old thread's lines go, its name, body and hours stay.
-      a = { ...a, log: [], todos: [], todoSource: null, subagents: [], context: null, lastTurn: null, live: null, historyFrom: null, historyStart: false }
+      a = { ...a, log: [], todos: [], todoSource: null, subagents: [], context: null, lastTurn: null, live: null, historyFrom: null, historyStart: false, threadSeq: nextThreadSeq() }
       ;[key, a] = nextKey(a, 'q')
-      const why = typeof (e as { why?: unknown }).why === 'string' ? `: ${(e as { why: string }).why}` : ''
+      const whyText = typeof (e as { why?: unknown }).why === 'string' ? (e as { why: string }).why : ''
+      const why = whyText ? `: ${whyText}` : ''
+      // A move to another runtime keeps the thread: the stretch before it (the engine's stretches) is one scroll above this
+      // line. Cursor 0 = "before the start of this store", which the engine answers with the marker and the earlier stretch.
+      if (/^runtime \S+ -> \S+/.test(whyText)) a = { ...a, historyFrom: 0 }
       return pushLog(a, { type: 'notice', key, ts, level: 'info', text: `A new thread${why}` })
     }
 
@@ -1562,6 +1598,10 @@ export function prependHistory(
   while (head < log.length && log[head].type === 'session') head++
   const shown = new Set(log.map(entry => entry.key))
   const older: AgentLogEntry[] = []
+  // The piece counted its events from 1; all of it came before what the thread holds: its places go below the lowest
+  // there (negative, and lower with each older piece), so any two entries of the thread compare (Merge Kid, 9 Dec).
+  const lowest = log.reduce((min, entry) => Math.min(min, entry.order ?? min), agent.order + 1)
+  const shift = lowest - 1 - piece.order
   for (const entry of piece.log) {
     if (entry.type === 'session') continue
     const key = entry.key.startsWith('t:') ? entry.key : `h${from}:${entry.key}`
@@ -1569,7 +1609,19 @@ export function prependHistory(
     shown.add(key)
     // The past is finished: a call whose result lies in a newer piece is done, not running.
     const settled = entry.type === 'tool' && entry.status === 'running' ? { ...entry, status: 'done' as const } : entry
-    older.push({ ...settled, key, history: true })
+    older.push({
+      ...settled,
+      key,
+      history: true,
+      ...(settled.order !== undefined ? { order: settled.order + shift } : {}),
+      ...(settled.type === 'user' && settled.takenOrder !== undefined ? { takenOrder: settled.takenOrder + shift } : {}),
+    } as AgentLogEntry)
+  }
+  // The marker between the two stretches says the move already: the page's own "A new thread: runtime X -> Y" line goes.
+  const last = older[older.length - 1]
+  if (last && last.type === 'notice' && last.subtype === 'runtime-move') {
+    const dup = log.findIndex((entry, i) => i >= head && entry.type === 'notice' && /^A new thread: runtime \S+ -> \S+/.test(entry.text))
+    if (dup >= 0) log = [...log.slice(0, dup), ...log.slice(dup + 1)]
   }
   return {
     ...agent,

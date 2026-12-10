@@ -16,6 +16,10 @@ export const missionVoiceKey = (file: string): string => `${MISSION_VOICE_PREFIX
 
 /** The mission file of a dictation key, or null for an agent's (or any other) key. */
 export function missionFileOf(key: string): string | null {
+  return missionTargetOf(key)?.replace(/^(carbon|silicon):/, '') || null
+}
+/** Draft/title identity can include the lane; file-focused legacy consumers still receive the basename. */
+export function missionTargetOf(key: string): string | null {
   return typeof key === 'string' && key.startsWith(MISSION_VOICE_PREFIX) ? key.slice(MISSION_VOICE_PREFIX.length) || null : null
 }
 

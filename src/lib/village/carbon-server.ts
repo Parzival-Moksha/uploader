@@ -72,8 +72,10 @@ export async function tellAgent(by: string, text: string): Promise<string> {
 }
 
 /**
- * His answer goes straight to the agent that asked ("act on it"), and to Anorak, who keeps the books (Anorak's
- * call, 2026-11-22). A mission Anorak or a helper asked, or one whose asker has left the village: Anorak only.
+ * His answer lands in one place (the owner, 7 Dec 23:18: his answer to Elon's mission also landed in Anorak's thread,
+ * where he was talking; mission-answer-routing.md): the agent that asked, once ("act on it"). Anorak hears it only
+ * when the mission is his or a helper's, the asker has left the village, or the asker could not be reached. The
+ * books (hit, decisions) are kept by the mission keeper, whom the questions watch tells when a file turns answered.
  */
 export async function tellAnswer(mission: Pick<CarbonMission, 'file' | 'title' | 'by' | 'recommend' | 'predict'>, answer: string, state: 'answered' | 'parked', took: number | null): Promise<string> {
   const e = await engine()
@@ -82,6 +84,6 @@ export async function tellAnswer(mission: Pick<CarbonMission, 'file' | 'title' |
   const anorak = askingAgent('Anorak', e.agents)
   let toldAsker = ''
   if (asker.agent && !asker.isAnorak && (await send(e, asker.agent, formatAnswerForAsker(mission, answer, state)))) toldAsker = asker.agent.name
-  const toldAnorak = anorak ? await send(e, anorak, formatAnswerNote(mission, answer, state, took, toldAsker || undefined)) : false
+  const toldAnorak = !toldAsker && anorak ? await send(e, anorak, formatAnswerNote(mission, answer, state, took)) : false
   return [toldAsker && `sent to ${toldAsker}`, toldAnorak && anorak && `sent to ${anorak.name}`].filter(Boolean).join(', ') || 'nobody in the village to tell'
 }

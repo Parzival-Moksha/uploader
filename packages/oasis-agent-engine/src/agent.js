@@ -28,19 +28,21 @@ import { modelFitsHarness } from './models.js';
 import { allowedByRules, askByRules, cleanAllowRules, idAsk, objectIdsOf, rulesText, sendFilesAllowed } from './allow-rules.js';
 import { fromWords, newSecret, readOriginLine, stampText } from './origin.js';
 import { sayWaiting, WAIT_WHY } from './waiting.js';
+import { clearTurn, closeTurn, noteWords, takeIntoTurn } from './turn-origin.js';
 import { permissionHeadline } from './permission-reason.js';
 import { findSessionFile } from './sessions.js';
 import { readHistoryTail } from './history.js';
 import { droppedAfterInterrupt, expiredAtResult, interruptApplies, matchReplay } from './pending.js';
-import { engineSettingsArgs, worldToolsArgs, worldToolsConfigFile } from './worldtools.js';
+import { engineSettingsArgs, isOasisWorldTool, worldToolsArgs, worldToolsConfigFile } from './worldtools.js';
 import { chromeArgs } from './chrome.js';
 import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, villageNoteFor, voicePickNote } from './voice.js';
-import { outcomeForRoster, restoreOutcome, statusForOutcome } from './outcome.js';
+import { outcomeForRoster, restoreOutcome, restoreParked, statusForOutcome } from './outcome.js';
 import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
 import { CLI, limitFrom } from './accounts.js';
 import { networkFailureFrom } from './network.js';
 import { buildEndLine, buildRefusedLine, buildWorldCallProblem, cleanBuilding, cleanBuildProfile } from './build.js';
+import { compactResult } from './warm-compact.js';
 import { authFailureFrom, SIGN_IN_SENTENCE } from './signin.js';
 import { authSentence, EXPIRED_WITH_KEY_SENTENCE, hasApiKey } from './api-key.js';
 
@@ -60,6 +62,8 @@ export const NET_RESUME_TEXT = 'Your last turn was cut off: this PC lost its int
 export const RESTING_AFTER_MS = 60_000;
 /** How long an account move waits for an agent's helpers when its account is out (then it moves and names what it stopped). */
 export const MOVE_WAIT_MS = Number(process.env.OASIS_MOVE_WAIT_MS || 20 * 60_000);
+/** An agent being compacted stays on its account this long at most (compactAccount). */
+const COMPACT_HOLD_MS = 30 * 60_000;
 
 /**
  * What an agent shows when its claude process ends. 27 Nov 00:27:58: all 27 idle processes on the second account ended
@@ -77,6 +81,7 @@ export function exitStatus({ killing = false, code = null, signal = null, idle =
   return { status: STATUS.ERROR, reason: `claude exited (${what})` };
 }
 import { registerAttachment } from './files.js';
+import { cleanBooking } from './booked-move.js';
 
 const SANDBOX_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'sandbox');
 /** The helper an agent runs to pick its own voice. */
@@ -140,6 +145,10 @@ export class Agent {
     this.name = spec.name;
     // A move to this runtime (runtime-note.js): said once, with the next message.
     this.moveNote = typeof spec.moveNote === 'string' ? spec.moveNote : null;
+    this.bookedMove = cleanBooking(spec.bookedMove); // a runtime move the owner booked while it worked (booked-move.js)
+    // The stretches this agent ran on other runtimes before this one (stretches.js): one thread on his page across moves.
+    this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-12) : [];
+    this.lastMoveNote = typeof spec.lastMoveNote === 'string' ? spec.lastMoveNote : null; // the brief it was given at its last move: the next move carries it on
     // Its schedule (schedule.js): recurring wake-ups and appointments, kept in the roster. Off by default.
     this.schedule = normalizeSchedule(spec.schedule);
     this.appointments = Array.isArray(spec.appointments) ? spec.appointments.filter((a) => a && typeof a.id === 'string' && typeof a.at === 'number') : [];
@@ -155,7 +164,9 @@ export class Agent {
     /** Waiting for the internet: { since, resume } (resume: a turn died on it and is carried on when it is back). */
     this.offline = null;
     /** Every account is out: messages wait in the journal until one comes back ({ until, resume }). */
-    this.parked = null;
+    // Kept in the roster (9 Dec: six agents parked by the 7 Dec outage lost it in a restart and showed "error · success"
+    // for two days, their cut-off turns never carried on): restored, the 15 s accounts check carries them on as before.
+    this.parked = restoreParked(spec.parked);
     this.exitWaiters = [];
     /** The scheduled message on its way (its uuid) until the CLI takes it in: never two queued at once. */
     this.scheduledPending = null;
@@ -181,8 +192,10 @@ export class Agent {
     this.warmCompact = spec.warmCompact === true;
     this.turnEndedAt = null;
     this.warmCompactFor = null;
-    /** A compaction asked for (compact): { keep, by }, sent as '/compact' at its next pause. */
+    /** A compaction asked for (compact): { keep, at, warm }, sent as '/compact' at its next pause. */
     this.compactPending = null;
+    /** The '/compact' that went out and is not checked yet (checkCompacted): { at, warm, before, boundary, uuid }. */
+    this.compactWatch = null;
     // Locked (Anorak 2 Dec 10:23; the foremen, the stranger's Tyler): its mode, Chrome switch and allowed tools change
     // only from the owner's page (index.js lockGuard).
     this.locked = spec.locked === true;
@@ -240,7 +253,10 @@ export class Agent {
     }
     this.control = new Map(); // request_id -> {resolve, timer}
     this.permissions = new Map(); // request_id -> request (from CLI)
-    this.pendingUser = new Map(); // uuid -> {text, sentAt, turnWasRunning}
+    this.pendingUser = new Map(); // uuid -> {text, sentAt, turnWasRunning, turnIndex, from, command}
+    this.expiredUser = new Map(); // given up at the last turn's end; their echo may still come with the next turn
+    clearTurn(this);
+    this.ownerOpen = spec.ownerOpen === true; // the owner's message it took and has not answered (turn-origin.js)
     this.hostDenied = new Set();
     this.turnRunning = false;
     this.interruptTurn = null; // turn index an interrupt was sent in (it never applies to a later turn)
@@ -289,11 +305,12 @@ export class Agent {
       allowRules: this.allowRules,
       parked: this.parked ? { until: this.parked.until } : null,
       offline: this.offline ? { since: this.offline.since } : null,
+      bookedMove: this.bookedMove || null,
     };
   }
 
   rosterEntry() {
-    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}) };
+    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}), ...(this.parked ? { parked: this.parked } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.stretches.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}) };
   }
 
   /** Nothing running, nothing queued, no decision open: a scheduled wake-up may go out now. */
@@ -343,7 +360,7 @@ export class Agent {
     if (this.effort) args.push('--effort', this.effort);
     if (this.autocompact) args.push('--autocompact', String(this.autocompact));
     // Its own engine's world server, always (the plugin is off for this session).
-    if (this.worldTools && !b) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false }));
+    if (this.worldTools && !b) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false}));
     // A build whose rules name world tools (the Studio's video agent: read the stations, place its result): the engine's
     // world server, but none of its tools pre-allowed; each call comes to the engine and is judged by the build's rules
     // (onControlRequest), so a tool limited to some ids is held to them.
@@ -441,6 +458,8 @@ export class Agent {
     this.stderrTail = [];
     this.turnRunning = false;
     this.pendingUser.clear();
+    this.expiredUser.clear();
+    clearTurn(this); // a turn the last process died in; what he is still owed (ownerOpen) stays
     this.persist();
     onLines(proc.stdout, (line) => this.onLine(line));
     onLines(proc.stderr, (line) => {
@@ -513,6 +532,10 @@ export class Agent {
     this.permissions.clear();
     this.pendingUser.clear();
     this.turnRunning = false;
+    if (this.compactWatch) {
+      this.hub.log(`[${this.name}] its process stopped during a compaction: not checked`);
+      this.compactWatch = null;
+    }
     this.scheduledPending = null;
     this.scheduledRun = false;
     // Background subagents live inside this process: they stopped with it.
@@ -560,7 +583,14 @@ export class Agent {
       this.turnRunning = true;
       if (!this.turnOpenAt) { this.turnOpenAt = Date.now(); this.persist(); }
       this.turnIndex = (this.turnIndex || 0) + 1;
-      if (msg.session_id && msg.session_id !== this.sessionId) { this.sessionId = msg.session_id; this.persist(); }
+      // No message on its way in: it started by itself (a background job finished). What folds in later joins it only.
+      this.turnSelf = !this.turnFrom && !this.pendingUser.size && !this.expiredUser.size;
+      if (msg.session_id && msg.session_id !== this.sessionId) {
+        // A session the CLI replaced keeps the agent's identity (hermes.js keptIdentity); a fork's first session is new on purpose.
+        if (!this.identity && this.sessionId && !this.forkPending()) this.identity = this.sessionId;
+        this.sessionId = msg.session_id;
+        this.persist();
+      }
       this.effectivePermissionMode = msg.permissionMode;
       this.setStatus(STATUS.WORKING, 'turn started');
     }
@@ -679,6 +709,12 @@ export class Agent {
         this.hub.log(`[${this.name}] refused outside its allowed list: ${what}`);
         return;
       }
+      // Strict permissions off: the Oasis's own server never asks, spending tools included (the owner, 9 Dec). Read on every
+      // call, so switching Strict on takes effect for an agent already running (Merge Goat on 740a2f53).
+      if (this.hub.strictOn?.() === false && isOasisWorldTool(req.tool_name)) {
+        try { this.write({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'allow', updatedInput: req.input || {} } } }); } catch { /* the process is gone */ }
+        return;
+      }
       const entry = { requestId: msg.request_id, ...req, receivedAt: Date.now() };
       this.permissions.set(msg.request_id, entry);
       this.emit('permission.request', this.describePermission(entry));
@@ -715,15 +751,27 @@ export class Agent {
   onReplay(msg) {
     // Match the echo to the message(s) we sent: same uuid, else every pending text it contains
     // (the CLI can merge queued messages). No match = a CLI-generated echo (e.g. set_model's).
-    for (const key of matchReplay(this.pendingUser, { uuid: msg.uuid, text: echoText(msg.message?.content) })) {
+    const keys = matchReplay(this.pendingUser, { uuid: msg.uuid, text: echoText(msg.message?.content) });
+    // Given up at the last turn's end, and taken after all: whose turn it is still counts.
+    const late = keys.length ? null : this.expiredUser.get(msg.uuid);
+    if (late) this.takeMessage(late);
+    for (const key of keys) {
       const p = this.pendingUser.get(key);
       this.pendingUser.delete(key);
+      this.takeMessage(p);
       this.hub.journal?.done(this.id, key); // it is in the transcript now
       if (key === this.scheduledPending) { this.scheduledPending = null; this.scheduledRun = true; }
       // folded = taken into the turn that was already running when we sent it (not a new turn).
       const folded = p.turnWasRunning && p.turnIndex === this.turnIndex;
-      this.emit('user.consumed', { uuid: key, folded, waitedMs: Date.now() - p.sentAt });
+      this.emit('user.consumed', { uuid: key, folded, waitedMs: Date.now() - p.sentAt, ...(folded && this.turnSelf ? { startedItself: true } : {}) });
     }
+  }
+
+  /** The turn took this message: whose turn it is (turn-origin.js). His open question is kept over a restart. */
+  takeMessage(p) {
+    const was = this.ownerOpen;
+    takeIntoTurn(this, p.from, { command: p.command });
+    if (this.ownerOpen !== was) this.persist();
   }
 
   /** Forget a pending message that will never be echoed, so the agent cannot stay `working` forever. */
@@ -766,7 +814,8 @@ export class Agent {
     this.scheduledMixed = false;
     if (this.lastOutcome && typeof this.lastOutcome.at !== 'number') this.lastOutcome = { ...this.lastOutcome, at: Date.now() };
     this.persist();
-    for (const key of expiredAtResult(this.pendingUser, this.turnIndex || 0)) this.dropPending(key, 'expired');
+    this.expiredUser.clear();
+    for (const key of expiredAtResult(this.pendingUser, this.turnIndex || 0)) { this.expiredUser.set(key, this.pendingUser.get(key)); this.dropPending(key, 'expired'); }
     this.interruptTurn = null;
     this.hostDenied.clear();
     // Not signed in: its status and one line in its thread say what to do (a newcomer has no terminal open, and the
@@ -807,7 +856,10 @@ export class Agent {
 
   onEvent(kind, payload) {
     // After a compaction the who-you-are note may be gone from the context: it rides with the next message again.
-    if (kind === 'notice' && payload?.subtype === 'compact') this.youDue = true;
+    if (kind === 'notice' && payload?.subtype === 'compact') {
+      this.youDue = true;
+      if (this.compactWatch) Object.assign(this.compactWatch, { boundary: true, ...(payload.preTokens ? { before: payload.preTokens } : {}) });
+    }
     // A resumed session whose last turn was cut off makes the CLI close that turn by itself at start
     // (init + turn.end, no API call): that must not hide "stopped mid-turn" before anyone wrote to it.
     if (kind === 'turn.end' && (this.sentSinceStart || !this.lastOutcome)) this.lastOutcome = payload;
@@ -817,15 +869,22 @@ export class Agent {
     if (kind === 'turn.end' && this.scheduledRun && !this.scheduledMixed) payload = { ...payload, scheduled: true };
     // Whose turn it was (Anorak 3 Dec 11:28): the page folds village talk and keeps his. A reply marked <for-owner/> by
     // the agent is his too (the marker stays in the text; the page hides it).
-    if (kind === 'turn.end' && this.turnFrom) {
+    if (kind === 'text' && !payload?.parentToolUseId) noteWords(this, payload?.text);
+    if (kind === 'turn.end') {
+      // A message this turn had every chance to take and never echoed (merged, or a CLI without echoes) counts as taken:
+      // better his answer open once too often than folded.
+      const now = this.turnIndex || 0;
+      for (const p of this.pendingUser.values()) if (!p.booked && (!p.turnWasRunning || (p.turnIndex ?? 0) < now)) { p.booked = true; this.takeMessage(p); }
       const marked = payload?.forOwnerMarked === true || /<for-owner\s*\/>/i.test(String(payload?.result ?? ''));
-      payload = { ...payload, from: this.turnFrom, ...(this.turnMixed ? { mixed: true } : {}), forOwner: Boolean(this.turnOwner || marked) };
-      this.turnFrom = null; this.turnMixed = false; this.turnOwner = false;
+      payload = { ...payload, ...closeTurn(this, payload, marked) };
     }
     this.emit(kind, payload);
     if (kind === 'turn.end') this.turnEndedAt = Date.now();
     // A compaction waits for the end of the turn it was asked in (or the warning's turn): then '/compact'.
     if (kind === 'turn.end' && this.compactPending) setTimeout(() => this.fireCompact(), 300);
+    // The turn of a '/compact' is over: did the conversation really get smaller? (After afterResult has dropped a message
+    // the CLI never echoed, so "still queued" is true only of one that really waits.)
+    if (kind === 'turn.end' && this.compactWatch) setTimeout(() => void this.checkCompacted(), 600);
   }
 
   /**
@@ -833,9 +892,9 @@ export class Agent {
    * so it writes down what it must keep; the compaction waits for that turn to end. Without warn (it asked itself,
    * having written its notes): at once when it is between turns, else when this turn ends.
    */
-  askCompact({ keep = '', warn = false, warnText = '', origin = null, from = null } = {}) {
+  askCompact({ keep = '', warn = false, warnText = '', origin = null, from = null, warm = false } = {}) {
     const what = String(keep || '').replace(/\s+/g, ' ').trim().slice(0, 500);
-    this.compactPending = { keep: what, at: Date.now() };
+    this.compactPending = { keep: what, at: Date.now(), warm };
     this.emit('notice', { subtype: 'compact', text: warn ? 'It will be compacted at its next pause, after writing down what it must keep.' : 'It will be compacted at its next pause.' });
     if (warn) return this.send(warnText, { ...(origin ? { origin } : {}), ...(from ? { from } : {}) }).then(() => ({ ok: true, data: { pending: true, warned: true } }));
     if (this.isIdle()) this.fireCompact();
@@ -847,7 +906,45 @@ export class Agent {
     const c = this.compactPending;
     if (!c || !this.isIdle()) return;
     this.compactPending = null;
-    this.send(`/compact${c.keep ? ` ${c.keep}` : ''}`).catch((e) => this.emit('notice', { subtype: 'compact', text: `The compaction could not go out: ${e.message}` }));
+    const watch = { at: c.at, warm: c.warm === true, before: this.lastContext?.usedTokens ?? null, boundary: false, uuid: null };
+    this.compactWatch = watch;
+    const drop = () => { if (this.compactWatch === watch) this.compactWatch = null; };
+    this.send(`/compact${c.keep ? ` ${c.keep}` : ''}`).then(
+      // Parked (offline, every account out): it goes out later by itself, and nothing is held or checked for it.
+      (r) => { if (r?.parked) drop(); else watch.uuid = r?.uuid ?? null; },
+      (e) => { drop(); this.emit('notice', { subtype: 'compact', text: `The compaction could not go out: ${e.message}` }); },
+    );
+  }
+
+  /**
+   * After the turn of a '/compact': the size before and after, in the log. One that did not shrink the conversation is
+   * said in its thread, and an agent on warm compaction is taken off it: asking again at every pause costs a full read
+   * and a summary each time (Conrad, 9 Dec: seven asks, none compacted, and nothing had noticed).
+   */
+  async checkCompacted() {
+    const watch = this.compactWatch;
+    if (!watch || watch.checking) return;
+    // Another message's turn ended first: its own is still to come.
+    if (!watch.boundary && (!watch.uuid || this.pendingUser.has(watch.uuid))) return;
+    watch.checking = true;
+    const read = await this.refreshContext().catch(() => null);
+    if (this.compactWatch !== watch) return; // its process ended meanwhile (onExit)
+    this.compactWatch = null;
+    const r = compactResult({ boundary: watch.boundary, before: watch.before, after: read?.usedTokens ?? null });
+    this.hub.log(`[${this.name}] ${r.line}${!r.ok && watch.warm ? '; warm compaction is off for it now' : ''}`);
+    if (r.ok) return;
+    if (watch.warm) this.setWarmCompact(false);
+    this.emit('notice', { subtype: 'compact-failed', text: `The compaction did not make its conversation smaller.${watch.warm ? ' Warm compaction is off for it until someone switches it on again.' : ''}` });
+  }
+
+  /**
+   * The account it must stay on while a compaction is asked and not finished, or null: a move would write the whole
+   * conversation again on the other account just before it is cut down (Conrad, 9 Dec, twice: 833k and 868k). For half
+   * an hour at most, and the engine still moves it when that account is out (index.js accountAsk).
+   */
+  compactAccount(now = Date.now()) {
+    const c = this.compactPending || this.compactWatch;
+    return c && now - c.at < COMPACT_HOLD_MS ? this.accountId || null : null;
   }
 
   /** Warm compaction on or off for this agent (warm-compact.js). Kept in the roster. */
@@ -874,10 +971,11 @@ export class Agent {
 
   async refreshContext() {
     const r = await this.request('get_context_usage', {}, 10000);
-    if (!r.ok) return;
+    if (!r.ok) return null;
     const d = r.data;
     this.lastContext = { usedTokens: d.totalTokens, maxTokens: d.maxTokens, percent: d.percentage, model: d.model };
     this.emit('context', this.lastContext);
+    return this.lastContext;
   }
 
   // ------------------------------------------------------------------ status
@@ -1115,6 +1213,19 @@ export class Agent {
   }
 
   /**
+   * After a stopped build: its own process first (it may still be closing), then everything that ran under it. `tree`:
+   * procs.js treeUnder, its claude first; `ended()`: when that claude ended, as what it started until then is its own.
+   */
+  async stopUnder(tree, ended) {
+    for (let i = 0; i < 50 && this.proc; i += 1) await new Promise((r) => setTimeout(r, 100));
+    const at = ended();
+    const { stopped, left, looked } = await this.hub.stopTree(at ? tree.map((p, i) => (i ? p : { ...p, until: at })) : tree);
+    const names = (list) => list.map((p) => `${p.name} ${p.pid}`).join(', ');
+    if (stopped.length || left.length) this.hub.log(`[${this.name}] build stopped: also stopped under it: ${names(stopped) || 'nothing'}${left.length ? `; STILL RUNNING: ${names(left)}` : ''}`);
+    if (!looked) this.hub.log(`[${this.name}] build stopped: could not look whether something under it still runs (no process list)`);
+  }
+
+  /**
    * A build agent's build is over (Anorak 5 Dec 18:51: one agent per video; index.js buildEnd): its status says so with
    * one fixed-form line, its process stops (a message from him starts it again, still on the build profile), and it
    * stays, with its thread, until he dismisses it. Between turns only.
@@ -1122,8 +1233,33 @@ export class Agent {
   async endBuild(fields = {}, { stop = false, waitMs = 15_000 } = {}) {
     if (!this.building) throw new Error(`${this.name} is not building`);
     if (this.building.endedAt) throw new Error(`${this.name}'s build has ended already`);
-    // stop (buildStop: its time ran out, ASI Piller 7 Dec): a turn in progress is ended first, its process stopped.
-    if (stop && !this.isIdle()) {
+    if (this.buildStopping === 'ending' || (stop && this.buildStopping)) throw new Error(`${this.name}'s build is being stopped already`);
+    if (stop) {
+      this.buildStopping = 'looking';
+      try { return await this.stopBuild(fields, waitMs); } finally { this.buildStopping = null; }
+    }
+    if (!this.isIdle()) throw new Error(`${this.name} is still in a build turn: end it after the turn`);
+    return this.buildOver(fields);
+  }
+
+  /**
+   * endBuild's stop (buildStop: its time ran out, ASI Piller 7 Dec): a turn in progress is ended first, its process stopped.
+   * What runs under it is noted before it ends and stopped after: on Windows a command outlives the claude that started
+   * it (ASI Piller 10 Dec: a stopped build's bash and its program ran on; a render there would keep the heavy line).
+   */
+  async stopBuild(fields, waitMs) {
+    const proc = this.proc;
+    let under = null;
+    let endedAt = null;
+    if (proc?.pid) {
+      proc.once?.('exit', () => { endedAt = Date.now(); });
+      under = await this.hub.treeUnder(proc.pid).catch(() => null);
+      if (!under) this.hub.log(`[${this.name}] build stopped: could not look at what runs under it, so nothing of it was stopped but its claude`);
+      // It may have ended by itself while the list was taken (Merge Goat, 10 Dec): that end stands, nothing is stopped.
+      if (!this.building || this.building.endedAt) throw new Error(`${this.name}'s build has ended already`);
+    }
+    this.buildStopping = 'ending';
+    if (!this.isIdle()) {
       if (this.proc) this.kill();
       const until = Date.now() + waitMs;
       while (this.proc && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
@@ -1131,7 +1267,13 @@ export class Agent {
       if (this.proc) throw new Error(`${this.name}'s build process did not stop`);
       this.killing = false; // start() would reset it; a stopped build does not start again until he writes to it
     }
-    if (!stop && !this.isIdle()) throw new Error(`${this.name} is still in a build turn: end it after the turn`);
+    const over = this.buildOver(fields);
+    if (under) await this.stopUnder(under, () => endedAt); // answered only once it is true
+    return over;
+  }
+
+  /** Its end, said once: the status line, the thread's line, its process stopped. */
+  buildOver(fields) {
     const line = buildEndLine({ title: this.building.title, ...fields });
     this.building = { ...this.building, endedAt: Date.now(), state: fields.failing ? 'failed' : 'built', line };
     this.lastOutcome = { outcome: 'done-waiting', reason: line, at: Date.now() };
@@ -1316,8 +1458,11 @@ export class Agent {
   async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null } = {}) {
     if (!this.proc) throw new Error(this.statusReason || 'agent process not running');
     let picture = null;
-    // No eyes picture for the engine's own messages: the owner is not speaking, maybe not even there.
-    if (this.eyes && this.hub.eyes && !resume && !scheduled) {
+    // A slash command (/compact, /clear): the CLI only takes those as plain text, so nothing of ours rides along.
+    const command = /^\s*\/[a-z]/i.test(text);
+    // No eyes picture for the engine's own messages: the owner is not speaking, maybe not even there. Nor on a command:
+    // with a picture beside it the CLI read '/compact' as chat (9 Dec, every agent with eyes on).
+    if (this.eyes && this.hub.eyes && !resume && !scheduled && !command) {
       try { picture = await this.hub.eyes(this.id); } catch { picture = null; }
       if (!this.proc) throw new Error(this.statusReason || 'agent process not running');
     }
@@ -1337,8 +1482,7 @@ export class Agent {
     // A wake-up says first that it comes from the schedule (schedule.js); the thread hides the note and shows a tag.
     if (scheduled?.note) content = [{ type: 'text', text: scheduled.note }, ...(Array.isArray(content) ? content : [{ type: 'text', text }])];
     // Voice on: the note that asks for a <spoken> line rides along (voice.js); the thread never shows it.
-    // Not on a slash command (/compact, /clear): the CLI only takes those as plain text.
-    const command = /^\s*\/[a-z]/i.test(text);
+    // Not on a slash command.
     // Who it is from (origin.js fromWords, the engine's own stamp; Anorak 3 Dec 11:28): the owner's turns are read aloud
     // to him; anyone else's are village talk, not spoken unless the agent marks its reply for him.
     const stampedFrom = readOriginLine(text);
@@ -1346,9 +1490,12 @@ export class Agent {
     // older journal). Never a name anything supplied (Anorak 3 Dec 11:52).
     const from = resume ? { kind: 'resume' } : scheduled ? { kind: 'schedule', name: scheduled.label || 'scheduled' } : given || (stampedFrom ? fromWords(stampedFrom.words) : { kind: 'owner', via: 'page' });
     const forOwner = from.kind === 'owner';
+    Object.assign(this.pendingUser.get(uuid) || {}, { from, command });
+    // His message is still to be answered: taken and unanswered, or on its way in. The note for another's must say so.
+    const ownerWaits = this.ownerOpen || [...this.pendingUser.values()].some((p) => p.from?.kind === 'owner' && !p.command);
     // Say.mjs only for an agent that may run it: not one kept to its list without it, not a build agent (Tyler, 6 Dec).
     const canSay = !this.keptBuild && (!this.buildFor || !!this.building?.full) && (!this.allowedOnly || (this.allowedTools || []).some((r) => String(r).includes('say.mjs')));
-    const voiceNote = command || resume ? null : !forOwner ? (this.speak ? villageNoteFor(from, canSay) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
+    const voiceNote = command || resume ? null : !forOwner ? (this.speak ? villageNoteFor(from, canSay, ownerWaits, turnWasRunning && this.turnSelf) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
     if (!command && !resume && forOwner) this.speakWentOff = false;
     if (voiceNote) content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: voiceNote }];
     // Who it is (character.js): with the first message after a start, after a compaction, and when its card changed.
@@ -1391,9 +1538,6 @@ export class Agent {
     this.norm.openTurn();
     const shown = images.map((p) => ({ fileId: p.fileId, name: p.name, mediaType: p.mediaType }));
     const stamped = stampedFrom;
-    // The turn's origin (turn.end): its first message's, mixed when another joins, for him when he is in it.
-    if (!turnWasRunning || !this.turnFrom) { this.turnFrom = from; this.turnMixed = false; this.turnOwner = forOwner; }
-    else { if (JSON.stringify(from) !== JSON.stringify(this.turnFrom)) this.turnMixed = true; if (forOwner) this.turnOwner = true; }
     this.emit('user.sent', { uuid, text: stamped ? stamped.text : text, ...(stamped ? { origin: stamped.words } : {}), from, midTurn: turnWasRunning, priority: msg.priority || 'next', ...(picture?.data ? { eyes: true } : {}), ...(voice ? { voice } : {}), ...(shown.length ? { images: shown } : {}), ...(resume ? { auto: 'resume' } : {}), ...(scheduled ? { auto: 'schedule', scheduled: scheduled.label || 'scheduled' } : {}) });
     if (resume) {
       this.resumedAt = Date.now();
@@ -1406,12 +1550,14 @@ export class Agent {
     return { uuid, midTurn: turnWasRunning };
   }
 
-  async interrupt({ cancelQueued = false } = {}) {
+  /** byOwner: he pressed Stop himself: he waits for no answer to what he stopped (a message still queued asks again when taken). */
+  async interrupt({ cancelQueued = false, byOwner = false } = {}) {
     if (!this.proc) return { ok: false, error: 'not running' };
     // Flag the running turn only: a turn that starts after this one is not interrupted by it.
     this.interruptTurn = this.turnRunning ? (this.turnIndex || 0) : null;
     const r = await this.request('interrupt', cancelQueued ? { cancel_queued: true } : {});
     if (r.ok) {
+      if (byOwner && this.ownerOpen) { this.ownerOpen = false; this.persist(); }
       const drop = cancelQueued ? [...this.pendingUser.keys()] : droppedAfterInterrupt(this.pendingUser, r.data?.still_queued);
       for (const key of drop) this.dropPending(key, cancelQueued ? 'cancelled' : 'dropped by interrupt');
       this.recomputeStatus();

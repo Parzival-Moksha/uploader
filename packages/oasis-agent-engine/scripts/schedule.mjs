@@ -13,6 +13,7 @@
 // <agent>: a name (or the start of one), an agent id or a session id. OASIS_SENDER=<name> asks as that named sender. OASIS_ENGINE_URL (default
 // http://127.0.0.1:4530). Appointments set here say who set them: OASIS_AGENT_ID's agent, else "the owner's shell".
 import { agentHeaders } from '../src/token.js';
+import { leftover, leftoverLine } from '../src/cli-options.js';
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value ?? null; };
 const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '');
@@ -35,36 +36,46 @@ function show(view) {
   for (const a of view.appointments || []) console.log(`   ${a.id}  ${a.label}`);
 }
 
+/** What the action did not take is refused before anything is changed (cli-options.js); no count where a text follows. */
+const refuseUnknown = (rest, names) => { const extra = leftover(rest, names); if (extra !== null) throw new Error(leftoverLine('schedule.mjs', extra)); };
+
 try {
   const [action, ...rest] = args;
   let by = process.env.OASIS_AGENT_ID || '';
   if (by) { try { by = (await cmd({ cmd: 'getCharacter', agentId: by })).name || by; } catch { /* the id will do */ } } else by = "the owner's shell";
   if (action === 'list') {
+    refuseUnknown(rest, 0);
     const all = await cmd({ cmd: 'listSchedules' });
     const q = all.settings.quiet;
     console.log(`quiet hours ${q ? `${q.from}-${q.to}` : 'off'} · daily cap ${all.settings.dailyCap} recurring wake-ups per agent\n`);
     for (const v of all.agents) show(v);
   } else if (action === 'set') {
     const fresh = rest.includes('--fresh') ? true : rest.includes('--keep-thread') ? false : undefined;
-    const [agent, every, at, day] = rest.filter((x) => x !== '--fresh' && x !== '--keep-thread');
+    const names = rest.filter((x) => x !== '--fresh' && x !== '--keep-thread');
+    refuseUnknown(names, 4);
+    const [agent, every, at, day] = names;
     if (!agent || !every) throw new Error('node schedule.mjs set <agent> <off|hourly|3h|6h|daily|weekly> [HH:MM] [weekday]');
     show(await cmd({ cmd: 'setSchedule', agent, every, ...(at ? { at } : {}), ...(day ? { day } : {}), ...(fresh !== undefined ? { fresh } : {}) }));
   } else if (action === 'prompt') {
+    refuseUnknown(rest);
     const [agent, ...words] = rest;
     if (!agent) throw new Error('node schedule.mjs prompt <agent> "<standing prompt>"');
     show(await cmd({ cmd: 'setSchedule', agent, prompt: words.join(' ') }));
   } else if (action === 'add') {
     const repeat = flag('--repeat');
     const prompt = flag('--prompt');
+    refuseUnknown(args.slice(1));
     const [agent, at, ...note] = args.slice(1);
     if (!agent || !at) throw new Error('node schedule.mjs add <agent> "<when>" "<note>" [--repeat daily|weekly] [--prompt "<text>"]');
     const result = await cmd({ cmd: 'addAppointment', agent, at, note: note.join(' '), ...(repeat ? { repeat } : {}), ...(prompt ? { prompt } : {}), by });
     console.log(`Set: ${result.appointment.label} -> ${when(result.appointment.at)} (id ${result.appointment.id})`);
   } else if (action === 'remove') {
+    refuseUnknown(rest, 2);
     const [agent, id] = rest;
     if (!agent || !id) throw new Error('node schedule.mjs remove <agent> <appointment id>');
     show(await cmd({ cmd: 'removeAppointment', agent, id }));
   } else if (action === 'wake') {
+    refuseUnknown(rest, 1);
     const [agent] = rest;
     if (!agent) throw new Error('node schedule.mjs wake <agent>');
     const r = await cmd({ cmd: 'wakeNow', agent, by });
@@ -72,6 +83,7 @@ try {
   } else if (action === 'settings') {
     const quiet = flag('--quiet');
     const cap = flag('--cap');
+    refuseUnknown(args.slice(1), 0);
     const patch = {};
     if (quiet) {
       if (/^(off|none)$/i.test(quiet)) patch.quiet = null;

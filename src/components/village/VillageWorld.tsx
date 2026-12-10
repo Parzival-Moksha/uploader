@@ -121,7 +121,9 @@ import {
   villageLipSyncId,
 } from './village-companion'
 import { SettingsContext } from '../scene-lib/contexts'
-import { clipForPose, GROUND_SIT, holdSeconds, type AgentPose } from '../../lib/village/agent-idles'
+import { CHAIR_SIT, clipForPose, GROUND_SIT, holdSeconds, type AgentPose } from '../../lib/village/agent-idles'
+import { chairOnForBody, playedBodyClip, sitPhaseAfterClip, stepSitPhase, type SitPhase } from '../../lib/village/sit-chair'
+import { SitChair } from './SitChair'
 import { freeUalClips } from '../../lib/forge/ual-catalog'
 import { CAST_CLIPS, castLoops } from '../../lib/village/agent-cast'
 import { claimCompanionExit, companionRollAt, getCompanionsVersion, isCompanionRolling, subscribeCompanions } from '../../lib/village/travel-companions'
@@ -187,24 +189,27 @@ function useAgentPoseClip(agentId: string, pose: AgentPose, waitingSince: number
 }
 
 /**
- * A ground sitter's getting down and up (the owner, 26 Nov: "ground sit enter, idle, and exit. It's genius"): while
- * it should sit, the sit-down plays once, then the seated loop; when it should stand (you face it, it walks, it
- * casts, it works), the stand-up plays once. Null while it simply stands.
+ * Getting down and up, for a ground sit or a chair sit. While it should sit, the sit-down plays once, then the
+ * seated loop; when it should stand (you face it, it walks, it casts, it works), the stand-up plays once. The
+ * kind is remembered through the stand-up, so a chair sitter stands with the chair clip, not the ground one.
+ * Null while it simply stands.
  */
-function useGroundSit(wantSeat: boolean): { clip: string; once: boolean } | null {
-  const [phase, setPhase] = useState<'standing' | 'down' | 'seated' | 'up'>('standing')
+function useBodySit(kind: 'ground' | 'chair' | null): { clip: string; once: boolean; chair: boolean } | null {
+  const [phase, setPhase] = useState<SitPhase>('standing')
+  const kindRef = useRef<'ground' | 'chair'>('ground')
+  if (kind) kindRef.current = kind
+  const spec = kindRef.current === 'chair' ? CHAIR_SIT : GROUND_SIT
   useEffect(() => {
-    if (wantSeat && (phase === 'standing' || phase === 'up')) setPhase('down')
-    else if (!wantSeat && (phase === 'down' || phase === 'seated')) setPhase('up')
-  }, [wantSeat, phase])
+    setPhase(now => stepSitPhase(now, kind !== null))
+  }, [kind])
   useEffect(() => {
     if (phase !== 'down' && phase !== 'up') return
-    const timer = window.setTimeout(() => setPhase(phase === 'down' ? 'seated' : 'standing'), (phase === 'down' ? GROUND_SIT.enterS : GROUND_SIT.exitS) * 1000)
+    const timer = window.setTimeout(() => setPhase(now => sitPhaseAfterClip(now)), (phase === 'down' ? spec.enterS : spec.exitS) * 1000)
     return () => window.clearTimeout(timer)
-  }, [phase])
-  if (phase === 'down') return { clip: GROUND_SIT.enter, once: true }
-  if (phase === 'seated') return { clip: GROUND_SIT.loop, once: false }
-  if (phase === 'up') return { clip: GROUND_SIT.exit, once: true }
+  }, [phase, spec])
+  if (phase === 'down') return { clip: spec.enter, once: true, chair: kindRef.current === 'chair' }
+  if (phase === 'seated') return { clip: spec.loop, once: false, chair: kindRef.current === 'chair' }
+  if (phase === 'up') return { clip: spec.exit, once: true, chair: kindRef.current === 'chair' }
   return null
 }
 
@@ -919,7 +924,21 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   const ownClip = useAgentPoseClip(agentId, pose, asksSince)
   // Facing you in the F view it stands and looks at you, whatever its own rest is.
   const poseClip = focused && onScreen ? null : ownClip
-  const sit = useGroundSit(poseClip === GROUND_SIT.loop && !follower.walking && !castPhase && !combatPose && !companionRolling)
+  const sitKind = poseClip === CHAIR_SIT.loop ? 'chair' as const : poseClip === GROUND_SIT.loop ? 'ground' as const : null
+  const sit = useBodySit(sitKind && !follower.walking && !castPhase && !combatPose && !companionRolling ? sitKind : null)
+  // What the body asks to play. A cast, a roll, or a fight wins over the sit exit. Walking is not one of
+  // these clips: WorldObjects plays the walk from `moving`, and keeps this activity until the next clip
+  // loads. The chair uses that same moving flag, so a walk hides it while the exit timer still asks for the sit.
+  const walking = Boolean(follower.walking && !combatPose)
+  const activityId = playedBodyClip({
+    combat: combatPose ? combatPose.animationId : null,
+    rolling: companionRolling,
+    cast: castPhase ? CAST_CLIPS[castPhase] : null,
+    sit: sit ? sit.clip : null,
+    pose: poseClip,
+    hold: [GROUND_SIT.loop, CHAIR_SIT.loop],
+  })
+  const chairOn = chairOnForBody(activityId, [CHAIR_SIT.enter, CHAIR_SIT.loop, CHAIR_SIT.exit], walking)
   const avatarGroup = useRef<THREE.Group>(null)
   // In VR the helpers are not drawn, and OasisVR hides bodies far from the head (vr-perf.ts; Perf, 29 Nov).
   const vrActive = useOasisVR(s => s.active)
@@ -990,6 +1009,8 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
         <group ref={avatarGroup} position={STATION.avatar} rotation-y={focused && onScreen && screenLayout ? screenLayout.faceTurn : 0}>
           {/* Typing at work: a floating laptop under its hands (TypingHologram follows its hand bones). */}
           <TypingHologram active={typing} color={color} bodyRoot={avatarGroup} />
+          {/* Chair sit: scaled to this avatar, while a chair-sit clip is requested and the body is not walking. */}
+          <SitChair key={avatarUrl} active={chairOn} bodyKey={avatarUrl} bodyRoot={avatarGroup} />
           <VillageLeaveEffect agentId={agentId}>
           <VillageCorpseDrop agentId={agentId}>
           <VillageBodyBoundary key={avatarUrl} color={color}>
@@ -1000,7 +1021,7 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
                 path={`${avatarUrl}#village`}
                 scale={1}
                 displayName={name}
-                activityAnimationId={combatPose ? combatPose.animationId : companionRolling ? 'ual-roll' : castPhase ? CAST_CLIPS[castPhase] : sit ? sit.clip : poseClip === GROUND_SIT.loop ? null : poseClip}
+                activityAnimationId={activityId}
                 activityOnce={Boolean(combatPose) || companionRolling || (castPhase !== null && !castLoops(castPhase)) || Boolean(sit?.once && !castPhase && !combatPose && !companionRolling)}
                 activityFade={companionRolling ? 0.1 : castPhase ? 0.12 : undefined}
                 moving={follower.walking && !combatPose}

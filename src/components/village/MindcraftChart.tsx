@@ -43,11 +43,12 @@ export function chartDays(owner: MindcraftDay[], oasis: MindcraftDay[], today: s
   return out
 }
 
-/** Agent hours per hour of his, as "1 : 12"; "—" when he did not work that day. */
-export function ratioLabel(carbon: number, silicon: number): string {
+/** Agent hours per hour of his, as "1 : 12" (or compact "1:12" in narrow bars); "—" when he did not work that day. */
+export function ratioLabel(carbon: number, silicon: number, compact = false): string {
   if (carbon < 1 / 60) return silicon > 0 ? '—' : ''
   const r = silicon / carbon
-  return `1 : ${r >= 10 ? Math.round(r) : Math.round(r * 10) / 10}`
+  const n = r >= 10 ? Math.round(r) : Math.round(r * 10) / 10
+  return compact ? `1:${n}` : `1 : ${n}`
 }
 
 function hm(hours: number): string {
@@ -119,7 +120,7 @@ export function HoursChart({
   }
   const [hover, setHover] = useState<number | null>(null)
   const box = useRef<HTMLDivElement>(null)
-  const [width, setWidth] = useState(520)
+  const [width, setWidth] = useState(600)
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
@@ -175,7 +176,6 @@ export function HoursChart({
         {showCarbon && <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ background: CARBON_COLOR }} />you (carbon) {hm(totals.carbon)}</span>}
         {showSilicon && <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ background: SILICON_COLOR }} />agents (silicon) {hm(totals.silicon)}</span>}
         {series === 'both' && totals.carbon > 0 && <span title="Agent hours for every hour of yours">{ratioLabel(totals.carbon, totals.silicon)} over {byHour ? '24 hours' : `${range} days`}</span>}
-        {days.some(d => d.rebuilt) && <span className="text-white/50" title={rebuilt?.rule || ''}>{byHour ? 'lighter bars: rebuilt from the transcripts, before the counter kept hours' : 'lighter bars: rebuilt from the transcripts, before the counter began'}</span>}
       </div>
       <div ref={box} className="relative w-full" onMouseLeave={() => setHover(null)}>
         <svg width={width} height={height} role="img" aria-label={`Hours per day, last ${range} days`}>
@@ -193,10 +193,10 @@ export function HoursChart({
                 {/* A rebuilt day (before the counter began): lighter, with a dashed edge. */}
                 {bars.map((bar, j) => <path key={j} d={barPath(x0 + j * (barW + 2), y(bar.hours), barW, y(0) - y(bar.hours))} fill={bar.color} stroke={d.rebuilt ? '#fff' : 'none'} strokeDasharray={d.rebuilt ? '3 2' : undefined} strokeWidth={d.rebuilt ? 1 : 0} />)}
                 {(range === 7 || (byHour ? i % 3 === 2 : i % 4 === 3) || i === days.length - 1) && (
-                  <text x={pad.left + band * i + band / 2} y={height - pad.bottom + 15} textAnchor="middle" fontSize={11.5} fill={(byHour ? i === days.length - 1 : d.date === today) ? '#fff' : 'rgba(255,255,255,0.55)'} fontWeight={(byHour ? i === days.length - 1 : d.date === today) ? 700 : 400}>{label(d.date)}</text>
+                  <text x={pad.left + band * i + band / 2} y={height - pad.bottom + 15} textAnchor="middle" fontSize={band < 52 ? 10 : 11.5} fill={(byHour ? i === days.length - 1 : d.date === today) ? '#fff' : 'rgba(255,255,255,0.55)'} fontWeight={(byHour ? i === days.length - 1 : d.date === today) ? 700 : 400}>{label(d.date)}</text>
                 )}
                 {range === 7 && series === 'both' && (
-                  <text x={pad.left + band * i + band / 2} y={height - pad.bottom + 31} textAnchor="middle" fontSize={11} fill="rgba(255,255,255,0.45)">{ratioLabel(d.carbon, d.silicon)}</text>
+                  <text x={pad.left + band * i + band / 2} y={height - pad.bottom + 31} textAnchor="middle" fontSize={band < 52 ? 9.5 : 11} fill="rgba(255,255,255,0.45)">{ratioLabel(d.carbon, d.silicon, band < 52)}</text>
                 )}
                 {((!byHour && picked === d.date) || (byHour && pickedHour === d.date)) && (
                   <rect x={pad.left + band * i + 1} y={pad.top} width={band - 2} height={plotH} fill="rgba(255,255,255,0.09)" stroke="rgba(241,220,168,0.65)" rx={3} pointerEvents="none" />

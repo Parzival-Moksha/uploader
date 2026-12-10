@@ -28,7 +28,7 @@ import { existsSync, mkdirSync, statSync } from 'fs'
 import { getAssetById, addAsset, updateAsset } from '@/lib/conjure/registry'
 import { MeshyClient } from '@/lib/conjure/meshy'
 import { TripoClient } from '@/lib/conjure/tripo'
-import type { ConjuredAsset, ProcessRequest, ConjureStatus, ProviderName } from '@/lib/conjure/types'
+import { TRIPO_CHARACTER_TIER, type ConjuredAsset, type ProcessRequest, type ConjureStatus, type ProviderName } from '@/lib/conjure/types'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // PROVIDER-AWARE CLIENT INTERFACE — Both Meshy + Tripo implement these
@@ -475,7 +475,10 @@ export async function POST(
       const client = getPostProcessClient(source.provider)
       runGenericPipeline(
         newId, 'Rig', client,
-        () => client.rig(source.providerTaskId, { heightMeters: body.options?.heightMeters }),
+        () => client.rig(source.providerTaskId, {
+          heightMeters: body.options?.heightMeters,
+          useCharacterRig: source.tier === TRIPO_CHARACTER_TIER.id,
+        }),
         (taskId) => client.checkRigStatus(taskId),
       ).catch(err => console.error(`[Forge:Process] Rig pipeline crash for ${newId}:`, err))
 

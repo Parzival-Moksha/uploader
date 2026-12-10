@@ -13,6 +13,8 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { missionsDir } from '@/lib/oasis-settings'
+import { readRecentMissionWork } from '@/lib/village/ledger-stats-server'
+import { questionsDir } from '@/lib/village/carbon-server'
 import { isMissionFile, isMissionPicture, parseMission, rankMissions } from '@/lib/village/village-missions'
 import { appendMissionLog, missionFileName, newMissionMarkdown, setMissionHeader, type MissionHeaderPatch } from '@/lib/village/village-mission-edit'
 
@@ -63,10 +65,15 @@ export async function GET(request: NextRequest) {
     const found = [named, `${stem}.jpg`, `${stem}.png`, `${stem}.webp`, `${stem}.jpeg`].find(name => name && pictures.has(name.toLowerCase()))
     return found ? `/api/village/missions/picture?name=${encodeURIComponent(found)}&v=${pictures.get(found.toLowerCase())}` : null
   }
+  // Bare legacy ledger stems cannot distinguish the two lanes. Leave collisions unknown.
+  const carbonStems = await fs.readdir(questionsDir()).then(files => new Set(files.filter(name => /\.md$/i.test(name)).map(name => name.replace(/\.md$/i, '').toLowerCase()))).catch(error => (error as NodeJS.ErrnoException).code === 'ENOENT' ? new Set<string>() : null)
+  const recent = carbonStems ? await readRecentMissionWork(Date.now(), undefined, carbonStems).catch(() => null) : null
   const missions = (await Promise.all(names.map(async name => {
     try {
       const mission = parseMission(name, await fs.readFile(path.join(dir, name), 'utf8'))
-      return { ...mission, pictureUrl: pictureUrl(name, mission.picture) }
+      const stem = name.replace(/\.md$/i, '')
+      const known = recent && (recent[stem] !== undefined || !carbonStems?.has(stem.toLowerCase()))
+      return { ...mission, pictureUrl: pictureUrl(name, mission.picture), ...(known ? { lastWorkAt: recent[stem] ?? null } : {}) }
     } catch {
       return null // deleted between the listing and the read
     }

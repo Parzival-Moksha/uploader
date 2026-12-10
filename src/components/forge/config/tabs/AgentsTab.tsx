@@ -21,6 +21,7 @@ import { isFinishedNearOnly, setFinishedNearOnly, subscribeFinishedNearOnly } fr
 import { isComeToMeOn, setComeToMeOn, subscribeComeToMe } from '@/components/village/come-to-me'
 import { WakeUpSettings } from './WakeUpSettings'
 import { StrictPermissionsSetting } from './StrictPermissionsSetting'
+import { MoveSummarySetting } from './MoveSummarySetting'
 import { BraveLinkSetting } from './BraveLinkSetting'
 import { ClaudePaysSetting } from './ClaudePaysSetting'
 import { AccountsSettings } from './AccountsSettings'
@@ -303,6 +304,7 @@ export function AgentsTab() {
       <AccountsSettings />
       {/* Strict permissions: off by default (the Oasis trusts its agents); on, widenings take the owner's yes. */}
       <StrictPermissionsSetting />
+      <MoveSummarySetting />
       <ClaudePaysSetting />
       <BraveLinkSetting />
       {/* The engine and page server's lights and Restart buttons moved to Settings > Misc (ServicesSettings). */}

@@ -26,6 +26,22 @@ export function warmCompactDue(a, now = Date.now(), o = WARM_COMPACT) {
   return idleFor >= o.afterMs && idleFor < o.beforeMs;
 }
 
+/** A compaction that leaves more than this share of the conversation did not work. */
+const SHRANK = 0.8;
+/** Below this, what is left is mostly the fixed part (instructions, tools, the summary): any smaller is fine. */
+const SMALL = 100_000;
+const k = (n) => (Number.isFinite(n) ? `${Math.round(n / 1000)}k` : 'unknown size');
+
+/**
+ * Did a '/compact' work? { boundary: the CLI said it compacted, before, after: tokens or null } -> { ok, line } (the
+ * engine log's words). The size decides when both are known; else the CLI's word.
+ */
+export function compactResult({ boundary = false, before = null, after = null } = {}) {
+  const sized = Number.isFinite(before) && before > 0 && Number.isFinite(after);
+  const ok = sized ? after < before * SHRANK || (boundary && after < before && after < SMALL) : boundary === true;
+  return { ok, line: `${ok ? 'compacted' : 'the compaction did NOT shrink it'}: ${k(before)} -> ${k(after)}${boundary ? '' : ' (the CLI never said it compacted)'}` };
+}
+
 /** The one line it gets before '/compact': its handover file first. */
 export function warmCompactText(handoverFile) {
   return `You will be compacted in a moment, while your prompt cache is still warm (it spares the tokens a cold re-read costs after the hour). Before you end this turn, bring your handover file up to date (${handoverFile}: what you are on, where it stands, open orders and who waits on you), and keep decisions in memory if they belong there. Then end your turn with one short line; the compaction follows by itself.`;

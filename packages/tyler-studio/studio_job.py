@@ -34,7 +34,7 @@ def _load_own(name):
     sys.modules[name] = mod                             # the later `import <name>` lines get this one
 
 
-for _own in ("caption_styles", "thumbs", "notes", "diarize", "voice"):             # the pack's own modules, by explicit path only
+for _own in ("caption_styles", "thumbs", "notes", "diarize", "voice", "pictures"):           # the pack's own modules, by explicit path only
     _load_own(_own)
 CFG = json.loads((HERE / "config.json").read_text(encoding="utf-8")) if (HERE / "config.json").exists() else {}
 FF = CFG.get("ffmpeg") or "ffmpeg"
@@ -171,18 +171,55 @@ def seed_hearing():
         pass
 
 
+CHUNK_S = 300.0        # a long take is heard in pieces of about 5 minutes (Anorak 8 Dec: the job's python grew ~75 MB per minute of
+CHUNK_FROM_S = 420.0   # take, 2.0 / 3.0 / 5.4 GB at 12 / 30 / 60 min, because faster-whisper builds the whole take's features at
+CHUNK_SEEK_S = 30.0    # once); a take up to 7 minutes is heard whole, as before; each cut goes to the quietest moment within 30 s
+
+
+def chunk_cuts(audio, sr=16000, every=CHUNK_S, seek=CHUNK_SEEK_S, win=0.3):
+    """the sample indexes where a long take is cut for hearing: near every <every> seconds, at the middle of the quietest <win>-second
+    stretch within <seek> s of the mark, so no word is cut in two (the pause between two sentences is the quietest place near it).
+    No cut for a take up to CHUNK_FROM_S, and never a last piece shorter than half a chunk: a cut can land <seek> s late, so the next
+    one is made only when the take runs on more than half a chunk past its latest place (Merge Goat's nit on 040d07db)."""
+    import numpy as np
+    n = len(audio)
+    if n <= CHUNK_FROM_S * sr:
+        return []
+    hop = int(0.02 * sr)
+    e = np.square(np.asarray(audio[: n - n % hop], dtype=np.float64)).reshape(-1, hop).mean(axis=1)   # energy per 20 ms
+    k = max(1, int(round(win / 0.02)))
+    run = np.convolve(e, np.ones(k) / k, mode="valid")                                                # mean energy over <win> s
+    cuts, t = [], every
+    while n / sr - (t + seek) > every / 2:
+        lo, hi = max(0, int((t - seek) / 0.02)), min(len(run), int((t + seek) / 0.02))
+        if hi <= lo:
+            break
+        j = lo + int(np.argmin(run[lo:hi]))
+        c = (j + k // 2) * hop
+        cuts.append(c)
+        t = c / sr + every
+    return cuts
+
+
 def hear(audio, name=None, stage="hearing"):
-    """(word, start, end) of a 16 kHz mono float32 array, with the filler prompt (Whisper drops ums without it); reports its progress"""
-    total = max(1.0, len(audio) / 16000)
+    """(word, start, end) of a 16 kHz mono float32 array, with the filler prompt (Whisper drops ums without it); reports its progress.
+    A long take is heard piece by piece, cut at pauses (chunk_cuts): the memory is that of one piece, whatever the take's length;
+    each piece's times are moved back onto the take's clock."""
+    sr = 16000
+    total = max(1.0, len(audio) / sr)
     t0 = time.time()
     progress(stage, 0.0, None, force=True)
-    segs, _ = whisper_model(name).transcribe(audio, beam_size=5, word_timestamps=True, condition_on_previous_text=False,
-                                             initial_prompt=FILLER_PROMPT, language="en")
+    model = whisper_model(name)
+    edges = [0] + chunk_cuts(audio, sr) + [len(audio)]
     out = []
-    for sg in segs:
-        out += [(w.word.strip(), w.start, w.end) for w in (sg.words or []) if w.word.strip()]
-        f = min(1.0, sg.end / total)
-        progress(stage, f, (time.time() - t0) / f * (1 - f) if f > 0.02 else None)
+    for a, b in zip(edges, edges[1:]):
+        off = a / sr
+        segs, _ = model.transcribe(audio[a:b], beam_size=5, word_timestamps=True, condition_on_previous_text=False,
+                                   initial_prompt=FILLER_PROMPT, language="en")
+        for sg in segs:
+            out += [(w.word.strip(), w.start + off, w.end + off) for w in (sg.words or []) if w.word.strip()]
+            f = min(1.0, (sg.end + off) / total)
+            progress(stage, f, (time.time() - t0) / f * (1 - f) if f > 0.02 else None)
     return out
 
 
@@ -1587,6 +1624,7 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
     sweep_parts(HERE / "work")                       # parts a stopped job left behind (Anorak 5 Dec: they filled his disk's way)
     w, h, dur = probe(clip)
     dur = min(dur, MAX_S)
+    hook, shorts, auto_skipped = honest_auto(hook, shorts, dur)   # what an auto station leaves alone on this take, and why
     H = 1080
     W = round(w * H / h / 2) * 2
     mode = ("thorough" if fillers_on is True else fillers_on) or None        # Filler words: None (off) | "fast" | "thorough"
@@ -1891,6 +1929,7 @@ def run(clip, captions, pacing, music, job, out, sfx=True, vfx=True, bed=None, c
             **({"upload_words": str(words_txt)} if words_txt else {}), **({"hook": hook_note + (f"; its music fitted: {hook_cut}" if hook_cut else "")} if hook_note else {}),
             **({"short": str(short[0]), "short_s": round(short[1], 1)} if short else {}),
             **({"more_shorts": more} if more else {}),
+            **({"auto_skipped": auto_skipped} if auto_skipped else {}),
             **({"thumbnail_next": "studio_run thumbs (the Oasis starts it by itself after DONE)"} if framed else {})}
 
 
@@ -1978,6 +2017,24 @@ NOT_BUILT = tuple(STATIONS.get("soon", {}))
 
 SFX_GAIN = {"low": 0.55, "medium": 1.0, "max": 1.6}           # the Sound effects levels (the owner's show settings, 2 Dec)
 MAX_SHORTS = 20                                                # a count has no ceiling on the station; the job stops at 20
+# AUTO STAYS HONEST (a newcomer's defaults, 6 Dec, Tyler + Architect, decisions.md 14:34): on auto, Hook acts only on a take of at
+# least a minute (a shorter take keeps its own opening) and Shorts makes none from a take under two minutes. 'on' always acts.
+HOOK_AUTO_MIN_S = 60.0
+SHORTS_AUTO_MIN_S = 120.0
+
+
+def honest_auto(hook, shorts, seconds):
+    """Hook and Shorts on 'auto' -> what they do on a take this long: (hook, shorts, [why each one left the take alone])."""
+    skipped = []
+    if hook == "auto":
+        hook = seconds >= HOOK_AUTO_MIN_S
+        if not hook:
+            skipped.append(f"hook: auto, and the take is {seconds:.0f} s (under {HOOK_AUTO_MIN_S:.0f} s): it keeps its own opening")
+    if shorts == "auto":
+        shorts = seconds >= SHORTS_AUTO_MIN_S
+        if not shorts:
+            skipped.append(f"shorts: auto, and the take is {seconds:.0f} s (under {SHORTS_AUTO_MIN_S:.0f} s): no short")
+    return hook, shorts, skipped
 
 
 def short_count(value):
@@ -2040,8 +2097,10 @@ def v2(kv):
     vfx = vs != "off"
     corner = get("fx-corner")[0] != "off"                      # auto = on: the station exists for his film idea (1 Dec)
     upload = get("upload-text")[0] != "off"                    # auto = on: the words file is free; the agent writes the text
-    hook = get("hook")[0] != "off"                             # auto = on: a cold open from the clip's own densest seconds
-    shorts = short_count(kv.get("shorts", "auto"))             # auto = on: one 9:16 short, its best 25-60 s; on:count:N; on:range:A-B
+    hs = get("hook")[0]                                        # a cold open from the clip's own densest seconds; auto: only on a
+    hook = "auto" if hs == "auto" else hs == "on"              # take of HOOK_AUTO_MIN_S or more (run() decides, it knows the length)
+    sv = str(kv.get("shorts", "auto")).lower().replace(" ", "")  # one 9:16 short, its best 25-60 s; on:count:N; on:range:A-B;
+    shorts = "auto" if sv == "auto" else short_count(sv)       # auto: one, only from a take of SHORTS_AUTO_MIN_S or more
     import thumbs
     thumbnail = get("thumbnail", thumbs.STYLES)[0] != "off"    # auto = on: five local thumbnails, no key (Anorak 15:26)
     us, ud = get("upload", ("unlisted", "public"))             # auto = OFF (Anorak 15:15): only a press of the station for this job

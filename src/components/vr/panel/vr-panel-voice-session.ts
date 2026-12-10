@@ -98,11 +98,12 @@ export function vrVoicePanelAct(input: VrVoicePanelInput): VrVoicePanelState {
   return state
 }
 
-/** Right-hand A: open the plate and start live voice typing for this agent. */
+/** Right-hand A: open the plate and start live voice typing when this agent's dictation is idle. */
 export function vrVoicePanelPressA(agentId: string | null): { open: boolean; startTyping: boolean } {
-  const before = state.typing && state.agentId === agentId
-  const next = vrVoicePanelAct({ kind: 'a', agentId })
-  return { open: next.open, startTyping: next.typing && !before && next.agentId === agentId }
+  const phase = agentId ? dictationView(agentId).phase : 'idle'
+  const busy = phase === 'starting' || phase === 'listening' || phase === 'stopping'
+  const next = vrVoicePanelAct({ kind: 'a', agentId, phase })
+  return { open: next.open, startTyping: next.typing && !busy && next.agentId === agentId }
 }
 
 /** The grip does not record and does not open the plate. */

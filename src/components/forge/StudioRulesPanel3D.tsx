@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { readStudioRules, saveStudioRules, STUDIO_RULES_CHANGED, STUDIO_RULES_TEXT_MAX_BYTES, type StudioRulesChange } from '@/lib/studio/studio-rules-client'
 import { emptyStudioRulesDraft, loadStudioRulesDraft, savedStudioRulesDraft, studioRulesDirty } from '@/lib/studio/studio-rules-editor-state'
-import { HtmlInScene } from './HtmlInScene'
-import { AgentVoiceInputButton } from './AgentVoiceInputButton'
-import { STUDIO_BUTTON_STYLE, STUDIO_EDITOR_STYLE, STUDIO_FIELD_STYLE, stopStudioEditorEvent, useStudioEditorInput } from './studio-editor-input'
+import { studioPathLabel } from '@/lib/studio/studio-scene-display'
+import { STUDIO_RULES_EDITOR_ID } from '@/lib/studio/studio-editor-target'
+import { controlCode, keyShort } from '@/lib/controls/keybindings'
+import { StudioSceneEditor3D, type StudioSceneMessage } from './StudioSceneEditor3D'
+import { useStudioEditorInput } from './studio-editor-input'
 
-const EDITOR_ID = 'studio-rules-editor'
+const EDITOR_ID = STUDIO_RULES_EDITOR_ID
 
 /** The one Rules editor beside the shrine. Its file and semantics come from Tyler's route, not a copied parser. */
 export function StudioRulesPanel3D() {
@@ -19,7 +21,7 @@ export function StudioRulesPanel3D() {
   const alive = useRef(true), busy = useRef(false), readNumber = useRef(0)
   const controller = useRef<AbortController | null>(null)
   const current = useRef(draft); current.current = draft
-  const editor = useStudioEditorInput<HTMLTextAreaElement>(EDITOR_ID, draft.text, text => setDraft(value => ({ ...value, text })), 'Studio Rules editor')
+  const editor = useStudioEditorInput(EDITOR_ID, draft.text, text => setDraft(value => ({ ...value, text })), 'Studio Rules editor')
   const load = useCallback(async (discard = false) => {
     const number = ++readNumber.current
     controller.current?.abort(); controller.current = new AbortController()
@@ -58,34 +60,27 @@ export function StudioRulesPanel3D() {
   }
   const dirty = studioRulesDirty(draft)
   const tooLong = new TextEncoder().encode(draft.text).byteLength > STUDIO_RULES_TEXT_MAX_BYTES
-  return <HtmlInScene>
-    <form data-studio-panel={EDITOR_ID} style={{ ...STUDIO_EDITOR_STYLE, width: 720 }}
-      onPointerDown={event => { stopStudioEditorEvent(event); editor.focus() }} onPointerUp={stopStudioEditorEvent} onClick={stopStudioEditorEvent} onWheel={stopStudioEditorEvent} onContextMenu={stopStudioEditorEvent}
-      onFocusCapture={editor.focus} onSubmit={event => { event.preventDefault(); void save() }}
-      onKeyDown={event => { editor.onKeyDown(event); if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void save() } }}>
-      <h2 style={{ margin: '0 0 8px', color: '#e8c88a', fontSize: 28 }}>Rules</h2>
-      <div style={{ fontSize: 16, overflowWrap: 'anywhere', marginBottom: 12 }}>{draft.file || 'Reading the Studio rules file...'}</div>
-      <label>One setting per line, followed by your notes
-        <textarea ref={editor.inputRef} value={draft.text} disabled={loading || saving || !draft.file} spellCheck={false} aria-label="Studio rules" style={{ ...STUDIO_FIELD_STYLE, height: 260, resize: 'none', marginTop: 8, lineHeight: 1.4 }} onChange={event => setDraft(value => ({ ...value, text: event.target.value }))} />
-      </label>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 14 }}>
-        <button type="submit" disabled={loading || saving || !draft.file || !dirty || tooLong || draft.recordingChanged || editor.voice.listening || editor.voice.transcribing} style={STUDIO_BUTTON_STYLE}>{saving ? 'Saving...' : 'Save rules'}</button>
-        <AgentVoiceInputButton controller={editor.voice} type="button" titleReady="Voice type Studio rules and notes" idleLabel="Voice type" readyLabel="Voice type" disabled={loading || saving || !draft.file} style={STUDIO_BUTTON_STYLE} />
-        <button type="button" disabled={loading || saving || editor.voice.listening || editor.voice.transcribing} onClick={() => { void load(true) }} style={STUDIO_BUTTON_STYLE}>{dirty ? 'Reload file (discard edits)' : 'Reload file'}</button>
-        {editor.open && <button type="button" onClick={editor.close} style={STUDIO_BUTTON_STYLE}>Close</button>}
-      </div>
-      {loading && <div role="status">Reading rules...</div>}
-      {notice && <div role="status" style={{ marginTop: 10 }}>{notice}</div>}
-      {dirty && !saving && <div style={{ fontSize: 16, marginTop: 10 }}>Unsaved changes</div>}
-      {draft.recordingChanged && <div role="alert" style={{ color: '#f5cf82', marginTop: 10 }}>The shrine changed the recording. Your edits are still here; reload the file to include that change before saving.</div>}
-      {tooLong && <div role="alert" style={{ color: '#fca5a5', marginTop: 10 }}>The Rules file holds at most 64 KB of text. Shorten it before saving.</div>}
-      {(error || editor.voice.error) && <div role="alert" style={{ color: '#fca5a5', marginTop: 10 }}>{error || editor.voice.error}</div>}
-      {draft.unread.length > 0 && <div role="status" style={{ color: '#f5cf82', marginTop: 12 }}>
-        <div>Settings the Studio could not read:</div>
-        <ul style={{ margin: '8px 0', paddingLeft: 26 }}>{draft.unread.slice(0, 6).map((line, i) => <li key={i}>{line}</li>)}</ul>
-        {draft.unread.length > 6 && <div>And {draft.unread.length - 6} more unread settings.</div>}
-      </div>}
-      <div style={{ fontSize: 16, marginTop: 12 }}>Type, paste or voice type. Ctrl+S saves; Esc closes the editor.</div>
-    </form>
-  </HtmlInScene>
+  const fieldDisabled = loading || saving || !draft.file
+  const voiceBusy = editor.voice.listening || editor.voice.transcribing
+  const messages: StudioSceneMessage[] = []
+  if (loading) messages.push({ text: 'Reading rules...' })
+  if (notice) messages.push({ text: notice })
+  if (dirty && !saving) messages.push({ text: 'Unsaved changes' })
+  if (draft.recordingChanged) messages.push({ text: 'The shrine changed the recording. Your edits are still here; reload the file to include that change before saving.', tone: 'notice' })
+  if (tooLong) messages.push({ text: 'The Rules file holds at most 64 KB of text. Shorten it before saving.', tone: 'error' })
+  if (error || editor.voice.error) messages.push({ text: error || editor.voice.error, tone: 'error' })
+  if (draft.unread.length) {
+    messages.push({ text: 'Settings the Studio could not read:', tone: 'notice' })
+    for (const line of draft.unread.slice(0, 6)) messages.push({ text: '• ' + line, tone: 'notice' })
+    if (draft.unread.length > 6) messages.push({ text: `And ${draft.unread.length - 6} more unread settings.`, tone: 'notice' })
+  }
+  return <StudioSceneEditor3D id={EDITOR_ID} title="Rules" subtitle={draft.file ? studioPathLabel(draft.file) : 'Reading the Studio rules file...'}
+    label="One setting per line, followed by your notes" value={draft.text} onChange={text => setDraft(value => ({ ...value, text }))}
+    onSubmit={() => { void save() }} editor={editor} disabled={fieldDisabled} multiline width={720} messages={messages}
+    actions={[
+      { key: 'save', label: saving ? 'Saving...' : 'Save rules', disabled: fieldDisabled || !dirty || tooLong || draft.recordingChanged || voiceBusy, press: () => { void save() } },
+      { key: 'voice', label: editor.voice.transcribing ? 'Transcribing...' : editor.voice.listening ? 'Stop recording' : 'Voice type', disabled: fieldDisabled || !editor.voice.supported || editor.voice.transcribing || editor.voice.warming, active: editor.voice.listening, press: () => { void editor.voice.toggle() } },
+      { key: 'reload', label: dirty ? 'Reload file (discard edits)' : 'Reload file', disabled: loading || saving || voiceBusy, press: () => { void load(true) } },
+      { key: 'close', label: 'Close', disabled: !editor.open, press: editor.close },
+    ]} footer={`Look at Rules: ${keyShort(controlCode('use'))} opens (${keyShort(controlCode('focus'))} while flying). Type, paste or voice type. Ctrl+S saves; Esc closes.`} />
 }

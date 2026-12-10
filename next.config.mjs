@@ -21,6 +21,11 @@ const nextConfig = {
   // The pinned village builder checks the generated types before it can move this slot into place.
   ...(checkVillageTypesAfterCompile && { typescript: { ignoreBuildErrors: true } }),
 
+  // No file tracing: it only serves `output: 'standalone'`, which the Oasis never builds. With the Oasis on another
+  // drive than the Windows home folder (D: and C:), the tracer takes the home folder for a part of the app, scans
+  // all of it and crashes the build on a protected link there (EPERM, 9 Dec 2026, the third laptop).
+  outputFileTracing: false,
+
   // ─═̷─═̷─🌐─═̷─═̷─ Run instrumentation.ts on Node startup. ─═̷─═̷─🌐─═̷─═̷─
   // Required on Next 14.x (becomes default in Next 15). Without this flag
   // the instrumentation hook is silently skipped — the IPv4 DNS-order patch

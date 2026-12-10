@@ -72,6 +72,7 @@ export interface PlacementPending {
   defaultScale?: number
   sceneId?: string
   imageUrl?: string
+  imagePlacement?: { scale: number; lift: number }
   videoUrl?: string
   audioUrl?: string
   mediaOpacity?: number

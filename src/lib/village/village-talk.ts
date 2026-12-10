@@ -56,6 +56,15 @@ export function isOwnerTurn(entry: Parameters<typeof turnFrom>[0]): boolean {
   return turnFrom(entry).kind === 'owner'
 }
 
+/**
+ * The CLI's own word that something the agent had running finished ('<task-notification>…'), as a user row of its own with
+ * no sender. It starts a turn that is shown to him, but it is no message of his.
+ */
+const isJobNotice = (entry: UserEntry) => !entry.from && /^\s*<task-notification>/.test(entry.text || '')
+
+/** A row he wrote himself. */
+export const isHisMessage = (entry: UserEntry) => isOwnerTurn(entry) && !isJobNotice(entry)
+
 /** The marker an agent puts in a reply to another agent that the owner must read (Citizens: kept in the text). */
 export const FOR_OWNER = /<for-owner\s*\/>/gi
 /**
@@ -120,20 +129,50 @@ export type TalkPiece = { kind: 'shown'; entry: AgentLogEntry } | { kind: 'talk'
 
 type TurnEntry = Extract<AgentLogEntry, { type: 'turn' }>
 
-/** The log cut at each turn's end; a message sent while a turn ran and taken later moves to the turn it started. */
+/** Has a turn taken this message in? Sent, queued or held back by the engine, the agent has not read it yet. */
+const isTaken = (entry: UserEntry) => entry.state !== 'sent' && entry.state !== 'queued' && entry.state !== 'waiting' && !entry.dropped
+
+interface Moment { ts: number; order?: number }
+
+/** Which came first: by time, then by the place in the event stream. null: the same time, and the stream does not say. */
+function isLater(a: Moment, b: Moment): boolean | null {
+  if (a.ts !== b.ts) return a.ts > b.ts
+  return a.order === undefined || b.order === undefined ? null : a.order > b.order
+}
+
+/** When a turn took it. A row that does not say (older, replayed): when it was written. */
+const takeOf = (entry: UserEntry): Moment => (typeof entry.takenAt === 'number' ? { ts: entry.takenAt, order: entry.takenOrder } : entry)
+
+/**
+ * Did the agent write this after it had taken that message? By the moment of the take, not by where the bubble stands: a
+ * message can stand in the thread long before the agent reads it (Merge Kid, 9 Dec). A row that does not say: by its place.
+ */
+function writtenAfterTake(entries: readonly AgentLogEntry[], index: number, message: UserEntry): boolean {
+  const later = typeof message.takenAt === 'number' ? isLater(entries[index], takeOf(message)) : null
+  return later ?? index > entries.indexOf(message)
+}
+
+/** Taken after this turn's end: it stands in the thread where it was written, but a later turn answers it. */
+const takenAfter = (entry: AgentLogEntry, end: Moment) => entry.type === 'user' && isTaken(entry) && typeof entry.takenAt === 'number' && isLater(takeOf(entry), end) === true
+
+/**
+ * The log cut at each turn's end; a message taken after that end moves to the turn that took it: sent while the turn ran,
+ * or held back by the engine (fuel, the internet, a restart he asked for) and sent later.
+ */
 function turnSegments(entries: readonly AgentLogEntry[]): Array<{ entries: AgentLogEntry[]; end: TurnEntry | null }> {
   const segments: Array<{ entries: AgentLogEntry[]; end: TurnEntry | null }> = []
   let current: AgentLogEntry[] = []
   let carried: AgentLogEntry[] = []
   for (const entry of entries) {
     if (entry.type === 'turn') {
-      segments.push({ entries: current, end: entry })
-      current = carried
+      segments.push({ entries: current.filter(e => !takenAfter(e, entry)), end: entry })
+      current = [...current.filter(e => takenAfter(e, entry)), ...carried]
       carried = []
       continue
     }
-    // Sent mid-turn and taken as its own turn later: it belongs at the start of the next turn.
-    if (entry.type === 'user' && entry.midTurn && entry.state === 'taken' && current.some(e => e.type !== 'user')) {
+    // Sent mid-turn and taken as its own turn later: it belongs at the start of the next turn. Also when the running turn
+    // has shown nothing yet but its message (the owner, 9 Dec: he wrote one second before another agent's turn ended).
+    if (entry.type === 'user' && entry.midTurn && entry.state === 'taken' && !entry.dropped && current.length > 0) {
       carried.push(entry)
       continue
     }
@@ -143,9 +182,40 @@ function turnSegments(entries: readonly AgentLogEntry[]): Array<{ entries: Agent
   return segments.filter(segment => segment.entries.length || segment.end)
 }
 
+/**
+ * Is he still owed an answer after this segment? Yes from a message of his the agent took (a slash command asks for none)
+ * until a turn ends with words of the agent's own, or is stopped; an error answers nothing. The engine keeps the same
+ * rule (turn-origin.js) and says it at a turn's end; this is for the turn still running.
+ */
+function owesHim(segment: { entries: AgentLogEntry[]; end: TurnEntry | null }, before: boolean): boolean {
+  const asked = segment.entries.filter((e): e is UserEntry => e.type === 'user' && isHisMessage(e) && isTaken(e) && !/^\s*\/[a-z]/i.test(e.text))
+  const owed = before || asked.length > 0
+  if (segment.end?.reason === 'interrupted') return false
+  if (!segment.end || segment.end.isError) return owed
+  return owed && !segment.entries.some((e, i) => e.type === 'text' && !e.parentToolUseId && withoutForOwner(e.text).trim() !== '' && asked.every(message => writtenAfterTake(segment.entries, i, message)))
+}
+
 const firstLineOf = (entry: Extract<AgentLogEntry, { type: 'user' }>) => talkBody(entry.text).split('\n')[0].slice(0, 140)
 
 export function splitVillageTalk(entries: readonly AgentLogEntry[], mode: TalkMode = 'folded'): TalkPiece[] {
+  // The line where a thread moved runtime stays at the top level, never inside a folded exchange (Anorak, 9 Dec): each
+  // side of it is split on its own.
+  const isMove = (entry: AgentLogEntry) => entry.type === 'notice' && entry.subtype === 'runtime-move'
+  if (entries.some(isMove)) {
+    const out: TalkPiece[] = []
+    let run: AgentLogEntry[] = []
+    for (const entry of entries) {
+      if (!isMove(entry)) { run.push(entry); continue }
+      out.push(...splitRun(run, mode))
+      out.push({ kind: 'shown', entry })
+      run = []
+    }
+    return [...out, ...splitRun(run, mode)]
+  }
+  return splitRun(entries, mode)
+}
+
+function splitRun(entries: readonly AgentLogEntry[], mode: TalkMode): TalkPiece[] {
   if (mode === 'open') return entries.map(entry => ({ kind: 'shown' as const, entry }))
   const pieces: TalkPiece[] = []
   let group: TalkTurn[] | null = null
@@ -156,9 +226,17 @@ export function splitVillageTalk(entries: readonly AgentLogEntry[], mode: TalkMo
     group = null
   }
   const show = (entry: AgentLogEntry) => { closeGroup(); pieces.push({ kind: 'shown', entry }) }
+  let owed = false
   for (const segment of turnSegments(entries)) {
-    const firstUser = segment.entries.find(e => e.type === 'user') as Extract<AgentLogEntry, { type: 'user' }> | undefined
-    const started = segment.end?.from ? turnFrom({ text: '', from: segment.end.from }) : firstUser ? turnFrom(firstUser) : { kind: 'owner' as const, name: null }
+    const owedBefore = owed
+    owed = owesHim(segment, owed)
+    // Who started it: the first message it took. One still on its way in (waiting, queued) started nothing.
+    const users = segment.entries.filter((e): e is UserEntry => e.type === 'user')
+    const firstUser = users.filter(isTaken).reduce<UserEntry | undefined>((first, e) => (first && !isLater(takeOf(first), takeOf(e)) ? first : e), undefined) || users.find(e => e.state === 'sent') || users[0]
+    // A turn keeps the origin it started with (Anorak, 9 Dec): one that started by itself is shown as it would be without
+    // the messages that folded in later.
+    const ownTurn = segment.end?.startedItself === true || users.some(e => e.intoOwnTurn)
+    const started = ownTurn ? { kind: 'owner' as const, name: null } : segment.end?.from ? turnFrom({ text: '', from: segment.end.from }) : firstUser ? turnFrom(firstUser) : { kind: 'owner' as const, name: null }
     if (started.kind === 'owner') {
       // His turn: all his. A message from someone else it took in is a one-line exchange in the lane.
       for (const entry of segment.entries) {
@@ -175,22 +253,25 @@ export function splitVillageTalk(entries: readonly AgentLogEntry[], mode: TalkMo
     // are lifted into his lane.
     const starter = firstUser && !isOwnerTurn(firstUser) ? firstUser : null
     const turn: TalkTurn = { key: (starter || segment.entries[0] || segment.end)!.key, from: started, firstLine: starter ? firstLineOf(starter) : '', entries: [] }
-    // Once he joins the turn (his message taken in mid-turn), what follows answers him too: his lane from there. A turn
-    // whose end says the whole reply is his (forOwner) is his after its first message.
-    let joined = false
-    let afterStarter = false
+    // Once he joins the turn (his message taken in mid-turn), what it writes from then on answers him too: his lane. His
+    // message is shown where he wrote it; what the agent wrote before it took it is not for him (Merge Kid, 9 Dec).
+    const his = users.filter(e => isHisMessage(e) && isTaken(e))
+    const joined = his.length > 0
+    let afterStarter = !firstUser
     // What it wrote for him in this turn ('<for-owner>…</for-owner>' in its text): his lane, after the exchange.
     const lifted: AgentLogEntry[] = []
-    const wholeIsHis = segment.end?.forOwner === true
-    for (const entry of segment.entries) {
-      if (joined || (wholeIsHis && afterStarter)) {
-        // His from here; another agent's message taken in on the way is still a one-line exchange in the lane.
+    // A turn whose end says the reply is his (forOwner: marked, or he was owed an answer) is his after its first message,
+    // and so is the one still running while he waits. When he joined it, only from there on.
+    const wholeIsHis = segment.end ? segment.end.forOwner === true && (!joined || owedBefore) : owedBefore
+    for (const [index, entry] of segment.entries.entries()) {
+      const toHim = entry.type === 'user' && isHisMessage(entry)
+      if (toHim || (wholeIsHis && afterStarter) || his.some(message => writtenAfterTake(segment.entries, index, message))) {
+        // Another agent's message taken in on the way is still a one-line exchange in the lane.
         if (entry.type === 'user' && !isOwnerTurn(entry)) addTurn({ key: entry.key, from: turnFrom(entry), firstLine: firstLineOf(entry), entries: [entry] })
-        else show(entry)
+        else { if (turn.entries.length) addTurn(turn); show(entry) }
         continue
       }
       if (entry === starter) afterStarter = true
-      if (entry.type === 'user' && isOwnerTurn(entry)) { addTurn(turn); show(entry); joined = true; continue }
       if (entry.type === 'text' && !entry.parentToolUseId && hasForOwner(entry.text)) { addTurn(turn); show(entry); continue }
       if (entry.type === 'text' && !entry.parentToolUseId) {
         forOwnerBlocks(entry.text).forEach((block, i) => lifted.push({ ...entry, key: `${entry.key}:for-owner:${i}`, text: block } as AgentLogEntry))

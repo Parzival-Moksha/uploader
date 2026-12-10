@@ -122,7 +122,7 @@ function adapterVersion() {
 async function codex() {
   const bin = onPath('codex');
   const out = bin ? await run(bin, ['--version']) : null;
-  const adapter = { found: Boolean(process.env.OASIS_CODEX_BIN) || exists(CODEX_ACP_MAIN), version: adapterVersion(), installing: Boolean(setups.get('codex')) };
+  const adapter = { found: Boolean(process.env.OASIS_CODEX_BIN) || whole(SETUPS.codex()), version: adapterVersion(), installing: Boolean(setups.get('codex')) };
   let loggedIn = false;
   if (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY) loggedIn = true;
   else if (bin && out) {
@@ -296,7 +296,7 @@ function dirBytes(dir) {
   return total;
 }
 export function liveAdapter() {
-  const found = Boolean(process.env.OASIS_CODEX_BIN) || exists(CODEX_ACP_MAIN);
+  const found = Boolean(process.env.OASIS_CODEX_BIN) || whole(SETUPS.codex());
   const installing = setups.has('codex');
   if (installing && Date.now() - sizeMemo.at > 2000) sizeMemo = { at: Date.now(), bytes: dirBytes(CODEX_ACP_DIR) };
   return {
@@ -350,7 +350,7 @@ export function piProgress() {
 // What the first summon downloads (not what it takes on disk): Pi's packages, 27 MB (measured 7 Dec, all 121 tarballs).
 export const PI_DOWNLOAD = 27e6;
 function pi() {
-  const found = exists(PI_CLI);
+  const found = whole(SETUPS.pi());
   let version = null;
   if (found) { try { version = JSON.parse(fs.readFileSync(path.join(PI_DIR, 'node_modules', '@earendil-works', 'pi-coding-agent', 'package.json'), 'utf8')).version; } catch { /* unknown */ } }
   const nodeVersion = process.versions.node;
@@ -425,6 +425,13 @@ const SETUPS = {
   // (Merge Goat's LOW on 14fa0e1a: a plain install floated Pi's own dependencies and ran their scripts before any check).
   pi: () => ({ label: 'Pi', dir: PI_DIR, main: PI_CLI, spec: `@earendil-works/pi-coding-agent@${PI_VERSION}`, lockfrom: fileURLToPath(new URL('../runtimes/pi/', import.meta.url)), integrity: { 'node_modules/@earendil-works/pi-coding-agent': PI_INTEGRITY } }),
 };
+/** Written into an adapter's folder before npm runs there and removed when it ends: left behind = its end was never seen. */
+const UNFINISHED = '.installing';
+/** Entry file there and no unfinished install (copies from before the mark have none, so they count as whole). */
+const whole = (spec) => exists(spec.main) && !exists(path.join(spec.dir, UNFINISHED));
+/** The adapter can be run: whole, and no install writing into it now. */
+export const runtimeReady = (runtime) => !setups.has(runtime) && whole(SETUPS[runtime]());
+
 /**
  * Install a runtime's adapter once. Only Codex has one: npm, into ~/.oasis/runtimes/codex-acp, the version pinned.
  * Calls while it runs share it. Resolves {ok, data:{path}} or {ok:false, error}.
@@ -433,17 +440,24 @@ export function setupRuntime(runtime, log = () => {}) {
   const spec = SETUPS[runtime]?.();
   if (!spec) return Promise.resolve({ ok: false, error: `${runtime} has nothing to set up here: install it with its own installer` });
   const nodeToo = runtime === 'pi' && piNeedsOwnNode() && !exists(PI_NODE_BIN);
-  if (exists(spec.main) && !nodeToo) return Promise.resolve({ ok: true, data: { path: spec.main, already: true } });
+  // Before the file check: npm writes the entry file before the packages it needs, so mid-install it exists but crashes.
   if (setups.has(runtime)) return setups.get(runtime);
+  if (whole(spec) && !nodeToo) return Promise.resolve({ ok: true, data: { path: spec.main, already: true } });
   if (runtime === 'codex') { setupError = null; sizeMemo = { at: 0, bytes: 0 }; } else { piSetupError = null; piSizeMemo = { at: 0, bytes: 0 }; }
   // Pi: its packages (when missing), then its own Node (when this machine's is too old).
-  const packages = exists(spec.main) ? Promise.resolve({ ok: true, data: { path: spec.main } }) : installPackages(runtime, spec, log);
+  const packages = whole(spec) ? Promise.resolve({ ok: true, data: { path: spec.main } }) : installPackages(runtime, spec, log);
   const p = packages
     .then((r) => (r.ok && runtime === 'pi' ? ensurePiNode(log).then((n) => (n.ok ? r : n)) : r))
     .then((r) => { if (!r.ok && runtime === 'pi') piSetupError = r.error; cachedAt = 0; return r; })
     .finally(() => setups.delete(runtime));
   setups.set(runtime, p);
   return p;
+}
+
+/** Delete, with a few tries (Windows may hold a file for a moment). True when it is gone. */
+function remove(p) {
+  try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* the answer says */ }
+  return !exists(p);
 }
 
 /** npm into the runtime's folder (from our lockfile for Pi). */
@@ -457,6 +471,10 @@ function installPackages(runtime, spec, log) {
       : ['install', '--prefix', spec.dir, spec.spec, '--no-audit', '--no-fund', '--loglevel=error'];
     log(`setting up ${spec.label} for the Oasis: npm ${args.join(' ')}`);
     const t0 = Date.now();
+    const mark = path.join(spec.dir, UNFINISHED);
+    // A mark from before: that install was cut off and may have left half-written packages, which npm would keep.
+    if (exists(mark)) remove(path.join(spec.dir, 'node_modules'));
+    fs.writeFileSync(mark, '');
     // The engine may run under pnpm: its npm_config_* / INIT_CWD would steer this npm (6 Dec); this install gets none.
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(npm_|pnpm_|INIT_CWD$|PNPM_SCRIPT)/i.test(k)));
     // npm is a .cmd on Windows: it needs the shell; every argument here is fixed (the folder is the user's own home).
@@ -470,11 +488,18 @@ function installPackages(runtime, spec, log) {
       cachedAt = 0;
       // Pinned by integrity: npm's lock in that folder must name exactly the hash we checked; else it is removed.
       const wrong = code === 0 && spec.integrity ? Object.entries(spec.integrity).find(([k, want]) => { try { return JSON.parse(fs.readFileSync(path.join(spec.dir, 'package-lock.json'), 'utf8')).packages?.[k]?.integrity !== want; } catch { return true; } }) : null;
+      const done = !wrong && code === 0 && exists(spec.main);
+      // npm has ended, so this install was not cut off, whatever it says. After a failure what it wrote goes first and
+      // then the mark, so that a copy installed by hand afterwards (the error says how) is not taken for half-written.
+      const unmarked = (done || remove(path.join(spec.dir, 'node_modules'))) && remove(mark);
       if (wrong) {
-        try { fs.rmSync(path.join(spec.dir, 'node_modules'), { recursive: true, force: true }); } catch { /* best effort */ }
         piSetupError = `${spec.label} was not set up: ${wrong[0].replace('node_modules/', '')} did not match the integrity the Oasis pins (removed again)`;
         resolve({ ok: false, error: piSetupError });
-      } else if (code === 0 && exists(spec.main)) { log(`${spec.label} for the Oasis is set up (${Math.round((Date.now() - t0) / 1000)} s)`); resolve({ ok: true, data: { path: spec.main } }); }
+      } else if (done && !unmarked) {
+        const e = `${spec.label} was downloaded, but Windows would not let go of ${mark}: delete that file, then try again`;
+        if (runtime === 'codex') setupError = e; else piSetupError = e;
+        resolve({ ok: false, error: e });
+      } else if (done) { log(`${spec.label} for the Oasis is set up (${Math.round((Date.now() - t0) / 1000)} s)`); resolve({ ok: true, data: { path: spec.main } }); }
       else {
         // npm's first error lines say what went wrong (code, network); its last ones are boilerplate (proxy, log file).
         const why = err.split('\n').map((l) => l.replace(/^npm (error|ERR!)\s*/i, '').trim()).filter((l) => l && !/complete log|behind a proxy|npm help config|^see:/i.test(l)).slice(0, 2).join(' ');

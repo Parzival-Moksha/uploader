@@ -518,7 +518,9 @@ export class Normalizer {
       ...ctx,
       interrupted,
       isError: !!r.is_error && !interrupted,
-      errorReason: r.subtype,
+      // An error the CLI files under "success" (a refused turn: "You've hit your 5-hour limit...") says its own words,
+      // not "success" (9 Dec: six agents read "error · success" for two days).
+      errorReason: r.subtype === 'success' && r.result ? clip(String(r.result), 160) : r.subtype,
       denials: openDenials,
     });
     if (!openDenials.length) this.turn.denials = this.turn.denials.filter((d) => !ctx.hostDenied?.has(d.toolUseId));

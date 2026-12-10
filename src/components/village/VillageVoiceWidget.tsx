@@ -26,7 +26,7 @@ import { continueRecording, discardTake, discardUnsent, formatClip, keepTake, li
 import { showNotice } from '../forge/GlobalNotice'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
 import { withStudioTurns } from '../../lib/studio/studio-notes'
-import { missionFileOf, missionTalkOf, missionTalkXp } from '../../lib/village/mission-voice'
+import { missionFileOf, missionTargetOf, missionTalkOf, missionTalkXp } from '../../lib/village/mission-voice'
 import { setWorkFocus, workFocusNow } from './work-vow-client'
 
 const TITLE_FONT = '"Arial Black", Impact, "Segoe UI Black", "Trebuchet MS", system-ui, "Apple Color Emoji", "Oasis Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif'
@@ -137,7 +137,7 @@ export function VillageVoiceWidget() {
   }, [talking, now])
   if (!dictations.length && !messages.length) return null
   // A mission's voice message (mission:<file>) shows the mission's title where an agent's name goes.
-  const nameOf = (id: string) => { const file = missionFileOf(id); return file ? (missionTalkOf(file)?.title || file.replace(/\.md$/i, '')) : agents[id]?.name || 'an agent' }
+  const nameOf = (id: string) => { const file = missionFileOf(id); return file ? (missionTalkOf(missionTargetOf(id) || file)?.title || file.replace(/\.md$/i, '')) : agents[id]?.name || 'an agent' }
 
   return (
     // Top centre, in the menus' own frame (the owner, 2 Dec: it drew over Mindcraft's small view bottom left; themed,
@@ -148,7 +148,7 @@ export function VillageVoiceWidget() {
         if (missionFile) {
           // A mission's box (mission:<file>): its title where an agent's name goes, wrapped at the card's width, and
           // the XP this talk earns beside the timer (Hipster skins data-voice-widget="mission").
-          const talk = missionTalkOf(missionFile)
+          const talk = missionTalkOf(missionTargetOf(d.agentId) || missionFile)
           const settling = d.phase === 'stopping'
           const words = lastWords(d.agentId, 10)
           const ms = now - d.startedAt

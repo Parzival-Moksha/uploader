@@ -75,12 +75,22 @@ export const GROUND_SIT = {
   enterS: 2.5, exitS: 2.17,
 } as const
 
-/** What it does when it has nothing to do. Weight: how many agents in ten, roughly. */
+/**
+ * Chair sit: the free UAL1 sitting clips (hips stay up, on a seat). Lengths read from UAL1_Standard.glb, seconds.
+ * Sitting_Exit has no library id of its own until freeUalClips() lists it. The chair under the body is sit-chair.ts.
+ */
+export const CHAIR_SIT = {
+  enter: 'ual-sit-enter', loop: 'ual-sit-idle', exit: 'ualfree-1-Sitting_Exit',
+  enterS: 1.3, exitS: 31 / 30,
+} as const
+
+/** What it does when it has nothing to do. Weight: how often, relative to the others. */
 export const REST_STYLES = {
   stand: { clip: null, weight: 2 },
   'look-around': { clip: 'ualpro-1-Idle_LookAround_Loop', weight: 2 },
   'fold-arms': { clip: 'ual-fold-arms', weight: 2 },
   'ground-sit': { clip: GROUND_SIT.loop, weight: 3 },
+  'chair-sit': { clip: CHAIR_SIT.loop, weight: 3 },
   swim: { clip: 'ual-swim-idle', weight: 1 },
 } as const satisfies Record<string, { clip: string | null; weight: number }>
 export type RestStyle = keyof typeof REST_STYLES

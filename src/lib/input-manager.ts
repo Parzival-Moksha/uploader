@@ -12,7 +12,7 @@ import { LOCK_ANSWER_MS, installDragLook, isDragLookOn, lockFailureCounts, noteL
 import { useEffect } from 'react'
 import { installPointerRelease, keepKeysThroughUnlock, keepLockThroughEscape, lockRequestPending, noteLockRequested, noteLockSettled } from './pointer-release'
 import { SPIKE_START, filterLookEvent, isSpaceTap, settleSpike, shouldGiveLookBack, spaceTargetIsWorld, wasLooking, type SpikeState } from './look-keys'
-import { baseCameraOf, isFreeMouseMode, type ControlMode } from './camera-modes'
+import { baseCameraOf, DEFAULT_CONTROL_MODE, isFreeMouseMode, type ControlMode } from './camera-modes'
 import { installFreeMouseTurn } from './free-mouse-turn'
 
 interface MouseLookDebugState {
@@ -350,12 +350,12 @@ interface InputManagerState {
 }
 
 export const useInputManager = create<InputManagerState>((set, get) => ({
-  inputState: 'noclip',
+  inputState: baseCameraOf(DEFAULT_CONTROL_MODE),
   pointerLocked: false,
   _previousCameraState: null,
   _uiLayerStack: [],
   _lookBeforeFocus: false,
-  freeMouse: false,
+  freeMouse: isFreeMouseMode(DEFAULT_CONTROL_MODE),
   _turnLock: false,
 
   can: () => STATE_CAPABILITIES[get().inputState],
@@ -529,6 +529,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     if (!canvas) return
 
     const stillNeedsLock = () => {
+      if (get().freeMouse && !get()._turnLock) return false
       if (get().pointerLocked) return false
       if (get()._uiLayerStack.length > 0) return false
       const state = get().inputState
@@ -566,6 +567,12 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
 
   _syncPointerLockState: () => {
     const locked = !!document.pointerLockElement
+    // The browser may grant the request after the right button has already come up.
+    if (locked && get().freeMouse && !get()._turnLock) {
+      keepKeysThroughUnlock()
+      document.exitPointerLock()
+      return
+    }
     if (locked) noteLockGranted()
     else if (get().pointerLocked) lastLockLostAt = getMouseLookNow()
     clearMouseLookAccumulator()
@@ -668,7 +675,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     // Escape (key up) always gives the mouse back: lock, a lock on its way, pointer captures and their drags.
     const uninstallPointerRelease = installPointerRelease()
     // No pointer lock in this browser: drag to look (lib/drag-look.ts), through the touch-look queue.
-    const uninstallDragLook = installDragLook(pushMouseLookDelta, () => get().can().mouseLook)
+    const uninstallDragLook = installDragLook(pushMouseLookDelta, () => !get().freeMouse && get().can().mouseLook)
     // Third person, free mouse: a right-button drag on the world turns (lib/free-mouse-turn.ts). Not while the terrain
     // brush is out ('paint': its right button erases), not on a phone (a drag already turns there).
     const uninstallFreeMouseTurn = installFreeMouseTurn({
@@ -687,8 +694,6 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
       endTurn: () => { set({ _turnLock: false }); if (document.pointerLockElement) { keepKeysThroughUnlock(); document.exitPointerLock() } },
       locked: () => Boolean(document.pointerLockElement),
       pushDelta: (dx, dy) => pushMouseLookDelta(dx, dy),
-      // With drag-look on at the press (a browser that refuses the lock), drag-look turns that drag itself.
-      dragTurns: () => isDragLookOn(),
     })
     document.addEventListener('pointerlockchange', onPointerLockChange)
     document.addEventListener('pointerlockerror', onPointerLockError)

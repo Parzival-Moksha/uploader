@@ -41,6 +41,15 @@ export function buildImagePlacementPending(args: {
   }, args.mediaOpacity)
 }
 
+export function buildOwnPicturePlacementPending(name: string, imageUrl: string): PlacementPending {
+  const picture = buildImagePlacementPending({ name, imageUrl, frameStyle: 'gilded' })
+  return {
+    ...picture,
+    // At 2.5 m the gilded border extends 10 cm below the image plane.
+    imagePlacement: { scale: 2.5, lift: 0.6 },
+  }
+}
+
 export function buildVideoPlacementPending(args: {
   name: string
   videoUrl: string

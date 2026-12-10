@@ -8,8 +8,8 @@
 //   (side by side ~50/50 on desktop, stacked on narrow viewports; chart stays visible on drill-down).
 // - Carbon & Silicon switches filter both the chart and the selected-period / all-time breakdown.
 // - Day clicks (7/28d) and hour clicks (24h) update the period label and contents.
-// - Surfaces gross work (elapsed credited work, excluding owner approval waits), net inference
-//   (model time, marking estimates or missing samples), and non-inference work (gross - infer).
+// - Surfaces Carbon as plain H:MM:SS + XP (no gross/infer/tokens), and Silicon as compact
+//   MM:SS ◇ MM:SS (gross ◇ inference with hover tooltips, no non-infer) plus XP and tokens.
 // - Compact content-width agent summary rows; Today-by-agent and All-time sections open by default
 //   so agent rows stay visible, with a short smooth transition respecting prefers-reduced-motion.
 
@@ -20,7 +20,6 @@ import { addDays, formatClock, localDay, type MindcraftBook } from '../../lib/vi
 import {
   filterAgentsByScope,
   filterPeriodStats,
-  formatLedgerDuration,
   formatLedgerInference,
   formatLedgerTokensCompact,
   formatLedgerXp,
@@ -31,6 +30,7 @@ import {
   type TokenTotals,
 } from '../../lib/village/ledger-stats'
 import type { LedgerStatsResponse } from '../../lib/village/ledger-stats-server'
+import { runtimeWord } from '../../lib/agent-engine-types'
 import { useLedgerPush } from '../../lib/village/ledger-push'
 
 const CARBON = '#f1dca8'
@@ -79,9 +79,34 @@ function tokenTitle(tokens: TokenTotals): string {
   return parts.join(' · ')
 }
 
+/** Colon duration for Silicon rows: `28:19` under an hour, `1:05:12` at an hour or above. */
+export function formatStatsClock(ms: number): string {
+  const totalSeconds = Math.max(0, Math.round(ms / 1000))
+  const hours = Math.floor(totalSeconds / 3600)
+  const mins = Math.floor((totalSeconds % 3600) / 60)
+  const secs = totalSeconds % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return hours > 0 ? `${hours}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`
+}
+
+/** Plain H:MM:SS duration for Carbon (owner) time. */
+export function formatCarbonClock(ms: number): string {
+  return formatClock(Math.max(0, Math.round(ms / 1000)))
+}
+
+export function formatStatsInferClock(totals: CreditTotals): ReturnType<typeof formatLedgerInference> {
+  const { tag } = formatLedgerInference(totals)
+  if (tag === 'missing') return { text: '—', tag }
+  const clock = formatStatsClock(totals.inferMs)
+  return { text: tag === 'estimated' ? `~${clock}` : clock, tag }
+}
+
 function inferTitle(totals: CreditTotals): string {
-  const parts = [`Gross work: ${formatLedgerDuration(totals.ms)}`, `Net inference: ${formatLedgerDuration(totals.inferMs)}`]
-  if (totals.nonInferMs > 0) parts.push(`Non-inference work: ${formatLedgerDuration(totals.nonInferMs)}`)
+  const infer = formatStatsInferClock(totals)
+  const parts = [
+    infer.tag === 'missing' ? 'Inference work: missing sample' : `Inference work: ${infer.text}`,
+    `Gross work: ${formatStatsClock(totals.ms)}`,
+  ]
   if (totals.inferEstimatedLines > 0) parts.push(`${totals.inferEstimatedLines} span(s) estimated`)
   if (totals.inferMissingLines > 0) parts.push(`${totals.inferMissingLines} model span(s) missing inference sample`)
   return parts.join(' · ')
@@ -92,8 +117,8 @@ function SmoothDisclosure({ open, children }: { open: boolean; children: ReactNo
   return (
     <div
       data-smooth-disclosure={open ? 'open' : 'closed'}
-      className={`grid transition-[grid-template-rows,opacity] duration-150 ease-out motion-reduce:transition-none ${
-        open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+      className={`grid transition-[grid-template-rows] duration-[280ms] ease-out motion-reduce:transition-none ${
+        open ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
       }`}
     >
       <div className="overflow-hidden">{children}</div>
@@ -104,37 +129,49 @@ function SmoothDisclosure({ open, children }: { open: boolean; children: ReactNo
 function PeriodMetricStrip({
   totals,
   tone = 'neutral',
+  carbonOnly = false,
 }: {
   totals: CreditTotals
   tone?: 'carbon' | 'silicon' | 'neutral'
+  carbonOnly?: boolean
 }) {
   const xpColor = tone === 'carbon' ? CARBON : tone === 'silicon' ? SILICON : '#fff3cf'
-  const infer = formatLedgerInference(totals)
+  if (carbonOnly) {
+    return (
+      <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[12px] tabular-nums">
+        <span className="font-bold" data-ledger-xp="1" style={{ color: CARBON }}>
+          {formatLedgerXp(totals.xp)}
+        </span>
+        <span className="text-white/85" data-ledger-duration="work" title="Your time">
+          {formatCarbonClock(totals.ms)}
+        </span>
+      </div>
+    )
+  }
+  const infer = formatStatsInferClock(totals)
   return (
     <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[12px] tabular-nums">
       <span className="font-bold" data-ledger-xp="1" style={{ color: xpColor }}>
         {formatLedgerXp(totals.xp)}
       </span>
-      <span className="text-white/85" data-ledger-duration="work" title="Gross work: elapsed credited work including tool waits, excluding owner approval waits">
-        {formatLedgerDuration(totals.ms)} gross
-      </span>
-      <span
-        className={infer.tag === 'missing' ? 'italic text-amber-200/80' : 'text-violet-200/85'}
-        data-ledger-duration="infer"
-        data-infer-tag={infer.tag}
-        title={inferTitle(totals)}
-      >
-        {infer.text}
-      </span>
-      {totals.nonInferMs > 0 && (
+      <span className="inline-flex items-baseline gap-1">
         <span
-          className="text-white/55"
-          data-ledger-duration="non-infer"
-          title="Non-inference work (gross minus net inference; includes tool waits and other non-model work)"
+          className="text-white/85"
+          data-ledger-duration="work"
+          title={`Gross work: ${formatStatsClock(totals.ms)} (elapsed credited work including tool waits, excluding owner approval waits)`}
         >
-          {formatLedgerDuration(totals.nonInferMs)} non-infer
+          {formatStatsClock(totals.ms)}
         </span>
-      )}
+        <span className="text-white/35" aria-hidden="true">◇</span>
+        <span
+          className={infer.tag === 'missing' ? 'italic text-amber-200/80' : 'text-violet-200/85'}
+          data-ledger-duration="infer"
+          data-infer-tag={infer.tag}
+          title={inferTitle(totals)}
+        >
+          {infer.text}
+        </span>
+      </span>
       <span
         className={totals.tokens.reported ? 'text-white/65' : 'text-white/45'}
         data-ledger-tokens="1"
@@ -164,7 +201,7 @@ function CompactAgentRow({
   const [open, setOpen] = useState(defaultOpen)
   const isOwner = agent.who === 'owner'
   const canOpen = agent.missions.length > 0
-  const infer = formatLedgerInference(agent)
+  const infer = formatStatsInferClock(agent)
 
   return (
     <div className="flex flex-col items-start" data-ledger-agent={`${scopeId}:${agent.who}`}>
@@ -179,33 +216,44 @@ function CompactAgentRow({
         <span className="font-bold" style={{ color: isOwner ? CARBON : SILICON }}>
           {canOpen ? (open ? '▾ ' : '▸ ') : ''}
           {agent.name}
-          {agent.runtime && <span className="ml-1 text-[10.5px] font-normal text-white/45">{agent.runtime}</span>}
+          {agent.runtime && <span className="ml-1 text-[10.5px] font-normal text-white/45">{runtimeWord(agent.runtime)}</span>}
         </span>
         <span className="font-bold text-white/90">{formatLedgerXp(agent.xp)}</span>
-        <span className="text-white/80" data-ledger-duration="work" title="Gross work">
-          {formatLedgerDuration(agent.ms)} gross
-        </span>
-        <span
-          className={infer.tag === 'missing' ? 'italic text-amber-200/80' : 'text-violet-200/80'}
-          data-ledger-duration="infer"
-          data-infer-tag={infer.tag}
-          title={inferTitle(agent)}
-        >
-          {infer.text}
-        </span>
-        <span
-          className={agent.tokens.reported ? 'text-white/60' : 'text-white/40'}
-          title={tokenTitle(agent.tokens)}
-        >
-          {formatLedgerTokensCompact(agent.tokens)}
-        </span>
+        {isOwner ? (
+          <span className="text-white/80" data-ledger-duration="work" title="Your time">
+            {formatCarbonClock(agent.ms)}
+          </span>
+        ) : (
+          <>
+            <span className="inline-flex items-baseline gap-1">
+              <span className="text-white/80" data-ledger-duration="work" title={`Gross work: ${formatStatsClock(agent.ms)}`}>
+                {formatStatsClock(agent.ms)}
+              </span>
+              <span className="text-white/35" aria-hidden="true">◇</span>
+              <span
+                className={infer.tag === 'missing' ? 'italic text-amber-200/80' : 'text-violet-200/80'}
+                data-ledger-duration="infer"
+                data-infer-tag={infer.tag}
+                title={inferTitle(agent)}
+              >
+                {infer.text}
+              </span>
+            </span>
+            <span
+              className={agent.tokens.reported ? 'text-white/60' : 'text-white/40'}
+              title={tokenTitle(agent.tokens)}
+            >
+              {formatLedgerTokensCompact(agent.tokens)}
+            </span>
+          </>
+        )}
       </button>
 
       {canOpen && (
         <SmoothDisclosure open={open}>
           <div className="mb-1 ml-3 flex flex-col gap-1 border-l border-white/15 pl-2.5 pt-0.5">
             {agent.missions.map(m => {
-              const mInfer = formatLedgerInference(m)
+              const mInfer = formatStatsInferClock(m)
               return (
                 <div
                   key={m.mission ?? '__none__'}
@@ -217,31 +265,38 @@ function CompactAgentRow({
                       {formatMissionLabel(m.mission)}
                     </span>
                     <span className="font-bold tabular-nums text-white/85">{formatLedgerXp(m.xp)}</span>
-                  </div>
-                  <div className="flex flex-wrap items-baseline gap-x-2 text-[11.5px] tabular-nums text-white/65">
-                    <span data-ledger-duration="work">{formatLedgerDuration(m.ms)} gross</span>
-                    <span
-                      className={mInfer.tag === 'missing' ? 'italic text-amber-200/80' : 'text-violet-200/80'}
-                      data-ledger-duration="infer"
-                      data-infer-tag={mInfer.tag}
-                      title={inferTitle(m)}
-                    >
-                      {mInfer.text}
-                    </span>
-                    {m.nonInferMs > 0 && (
-                      <span className="text-white/50" data-ledger-duration="non-infer">
-                        {formatLedgerDuration(m.nonInferMs)} non-infer
-                      </span>
-                    )}
-                    <span className={m.tokens.reported ? '' : 'text-white/40'} title={tokenTitle(m.tokens)}>
-                      {formatLedgerTokensCompact(m.tokens)}
-                    </span>
-                    {m.chainXp > 0 && (
-                      <span className="text-sky-200/75" title="Inherited via chain (how: chain)">
-                        chain {formatLedgerXp(m.chainXp)}
+                    {isOwner && (
+                      <span className="tabular-nums text-white/70" data-ledger-duration="work" title="Your time">
+                        {formatCarbonClock(m.ms)}
                       </span>
                     )}
                   </div>
+                  {!isOwner && (
+                    <div className="flex flex-wrap items-baseline gap-x-2 text-[11.5px] tabular-nums text-white/65">
+                      <span className="inline-flex items-baseline gap-1">
+                        <span data-ledger-duration="work" title={`Gross work: ${formatStatsClock(m.ms)}`}>
+                          {formatStatsClock(m.ms)}
+                        </span>
+                        <span className="text-white/35" aria-hidden="true">◇</span>
+                        <span
+                          className={mInfer.tag === 'missing' ? 'italic text-amber-200/80' : 'text-violet-200/80'}
+                          data-ledger-duration="infer"
+                          data-infer-tag={mInfer.tag}
+                          title={inferTitle(m)}
+                        >
+                          {mInfer.text}
+                        </span>
+                      </span>
+                      <span className={m.tokens.reported ? '' : 'text-white/40'} title={tokenTitle(m.tokens)}>
+                        {formatLedgerTokensCompact(m.tokens)}
+                      </span>
+                      {m.chainXp > 0 && (
+                        <span className="text-sky-200/75" title="Inherited via chain (how: chain)">
+                          chain {formatLedgerXp(m.chainXp)}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               )
             })}
@@ -436,11 +491,6 @@ export function MindcraftStatsPanel({
   }, [book, selection, fallbackToday, liveToday])
 
   const refresh = ledger?.refresh ?? LEDGER_REFRESH
-  const switchStyle = (on: boolean, color: string) => ({
-    borderColor: on ? `${color}aa` : 'rgba(255,255,255,0.18)',
-    background: on ? `${color}26` : 'transparent',
-    color: on ? color : 'rgba(255,255,255,0.48)',
-  })
 
   return (
     <div className="mt-2 flex flex-col gap-2" data-mindcraft="ledger-stats">
@@ -453,10 +503,11 @@ export function MindcraftStatsPanel({
             aria-checked={carbonOn}
             data-stats-switch="carbon"
             onClick={() => setCarbonOn(v => !v)}
-            className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[12px] font-bold transition"
-            style={switchStyle(carbonOn, CARBON)}
+            data-on={carbonOn ? '1' : '0'}
+            className="mc-chip"
+            style={{ ['--chip-dot' as string]: CARBON }}
           >
-            <span className="h-2 w-2 rounded-full" style={{ background: carbonOn ? CARBON : 'rgba(255,255,255,0.25)' }} />
+            <i aria-hidden />
             Carbon
           </button>
           <button
@@ -465,10 +516,11 @@ export function MindcraftStatsPanel({
             aria-checked={siliconOn}
             data-stats-switch="silicon"
             onClick={() => setSiliconOn(v => !v)}
-            className="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[12px] font-bold transition"
-            style={switchStyle(siliconOn, SILICON)}
+            data-on={siliconOn ? '1' : '0'}
+            className="mc-chip"
+            style={{ ['--chip-dot' as string]: SILICON }}
           >
-            <span className="h-2 w-2 rounded-full" style={{ background: siliconOn ? SILICON : 'rgba(255,255,255,0.25)' }} />
+            <i aria-hidden />
             Silicon
           </button>
           {!isToday && (
@@ -496,10 +548,10 @@ export function MindcraftStatsPanel({
         </button>
       </div>
 
-      {/* Desktop: side-by-side (~half each). Narrow: stacked cleanly. Chart stays visible during drill-down. */}
-      <div className="grid grid-cols-1 items-start gap-3 min-[820px]:grid-cols-2" data-stats-layout="split">
-        {/* Left half: Always-visible HoursChart */}
-        <div className="min-w-0" data-stats-pane="chart">
+      {/* Full-width HoursChart on top, day breakdown full width below (owner, 9 Dec: 28d bars and day breakdown were crammed side by side). */}
+      <div className="flex flex-col gap-3" data-stats-layout="stacked">
+        {/* Top: Full-width always-visible HoursChart */}
+        <div className="w-full min-w-0" data-stats-pane="chart">
           {bookError && (
             <div className="mb-1.5 rounded border border-rose-400/40 bg-rose-500/10 px-2 py-1 text-[12px] text-rose-100">
               {bookError}
@@ -539,8 +591,8 @@ export function MindcraftStatsPanel({
           ) : null}
         </div>
 
-        {/* Right half: Selected period drill-down */}
-        <div className="flex min-w-0 flex-col gap-2" data-stats-pane="detail">
+        {/* Bottom: Full-width selected period drill-down */}
+        <div className="flex w-full min-w-0 flex-col gap-2" data-stats-pane="detail">
           <div className="mc-card px-2.5 py-2" data-stats-period={selection.key}>
             <div className="flex items-baseline justify-between gap-2">
               <div className="mc-strong text-[14px] text-white" data-stats-period-label="1">
@@ -559,7 +611,11 @@ export function MindcraftStatsPanel({
               <div className="mt-1 text-[12.5px] text-white/50">Reading mission credit ledger…</div>
             ) : filteredPeriod.lineCount > 0 ? (
               <div className="mt-1">
-                <PeriodMetricStrip totals={filteredPeriod} />
+                <PeriodMetricStrip
+                  totals={filteredPeriod}
+                  tone={carbonOn && !siliconOn ? 'carbon' : siliconOn && !carbonOn ? 'silicon' : 'neutral'}
+                  carbonOnly={carbonOn && !siliconOn}
+                />
               </div>
             ) : (
               <div className="mt-1 flex flex-col gap-1" data-ledger-empty="1">
@@ -622,7 +678,7 @@ export function MindcraftStatsPanel({
         data-ledger-refresh="cadence"
         className="border-t border-white/10 pt-1.5 text-[11px] leading-snug text-white/50"
       >
-        Gross = credited elapsed work (excludes owner approval waits) · Infer = model time (<span className="italic">~</span> estimated) · Non-infer = gross minus infer.
+        Agents: gross ◇ inference (hover for details; <span className="italic">~</span> estimated).
         {' '}Refresh: agent turns push ~{refresh.engineFlushSeconds}s after end · your timer within {refresh.ownerBeatSeconds}s · poll every {refresh.pagePollSeconds}s.
       </div>
     </div>

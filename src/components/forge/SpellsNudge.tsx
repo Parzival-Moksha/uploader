@@ -8,6 +8,7 @@
 // Local Oasis: the same, but not for someone who has already used the Oasis (a menu style chosen counts as that).
 
 import { useEffect, useState } from 'react'
+import { useInputManager } from '@/lib/input-manager'
 
 const DONE_KEY = 'oasis-spells-nudge-done'
 const SPELLS_BUTTON = '[aria-label="Spells menu"]'
@@ -28,6 +29,7 @@ function markDone(): void {
 }
 
 export function SpellsNudge({ hosted }: { hosted: boolean }) {
+  const studioOpen = useInputManager(state => state._uiLayerStack.includes('studio-station-panel'))
   const [phase, setPhase] = useState<'waiting' | 'shown' | 'done'>('waiting')
   const [rect, setRect] = useState<DOMRect | null>(null)
 
@@ -63,7 +65,7 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
     return () => { window.clearInterval(interval); window.removeEventListener('click', onPress, true); window.removeEventListener('resize', tick) }
   }, [phase])
 
-  if (phase !== 'shown' || !rect || rect.width === 0) return null
+  if (studioOpen || phase !== 'shown' || !rect || rect.width === 0) return null
   const midY = rect.top + rect.height / 2
   return (
     <div aria-hidden className="pointer-events-none fixed inset-0" style={{ zIndex: 'calc(var(--z-hud) + 60)' }} data-spells-nudge>

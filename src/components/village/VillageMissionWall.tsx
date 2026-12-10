@@ -9,8 +9,8 @@
 //   · the titles, spelled out in 3D letters: one merged mesh for open missions, one for done ones.
 // No drei <Html>, no SDF text objects, no useFrame, no click targets.
 
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import { useLoader, useThree } from '@react-three/fiber'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useFrame, useLoader, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { FontLoader, type Font } from 'three/examples/jsm/loaders/FontLoader.js'
 import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js'
@@ -34,8 +34,19 @@ import {
   type MissionPanelLayout,
 } from '../../lib/village/village-missions'
 import type { VillageStationPlacement } from './village-actions'
-import { getMissionState, setMissionPanels, subscribeMissions, type MissionPanelPlacement } from './village-mission-store'
+import { cancelMissionEditing, getMissionState, setMissionPanels, subscribeMissions, type MissionPanelPlacement } from './village-mission-store'
 import { WorkVowClock3D } from './WorkVowClock3D'
+import { isTypingTarget } from './village-actions'
+import { GALLERY_FRAME_HEIGHT, GALLERY_FRAME_WIDTH, galleryFrameUnderLook, layoutMindcraftGallery, type GalleryCarbonMission, type GalleryFrame } from '../../lib/village/mindcraft-gallery'
+import { useInputManager } from '../../lib/input-manager'
+import { matchesControl } from '../../lib/controls/keybindings'
+import { getPlayerAvatarPose, getPlayerCinematic } from '../../lib/player-avatar-runtime'
+import { HtmlInScene, HTML_IN_SCENE_PX_PER_M } from '../forge/HtmlInScene'
+import { CarbonMissionView } from './CarbonMissions'
+import { applySavedCarbonScore } from '../../lib/village/mission-list'
+import { MissionSheet } from './VillageMissionSheet'
+import { nowChanged } from './NowMissions'
+import galleryDetailStyles from './MindcraftGalleryDetail.module.css'
 
 const TITLE_FONT = '/fonts/helvetiker_regular.typeface.json'
 const TITLE_SIZE = 0.16
@@ -47,6 +58,11 @@ const CARD_TINT: Record<MissionColumn, string> = { doing: '#2a1c06', 'to do': '#
 const FRAME_HEIGHT = MISSION_FACE.height + MISSION_PANEL.border * 2
 const FRAME_CENTER_Y = MISSION_PANEL.bottomY + FRAME_HEIGHT / 2
 const FACE_Z = MISSION_PANEL.depth / 2 + 0.004
+const GALLERY_FOCUS_LAYER = 'mindcraft-gallery-focus'
+const DETAIL_PX = { width: 720, height: 760 }
+const DETAIL_HEIGHT = GALLERY_FRAME_HEIGHT
+const DETAIL_WIDTH = DETAIL_HEIGHT * DETAIL_PX.width / DETAIL_PX.height
+const DETAIL_OFFSET = 0.02
 
 const NO_RAYCAST = () => {}
 
@@ -448,6 +464,301 @@ export function VillageMissionWall({ roster, placements, origin }: {
       <Suspense fallback={null}>
         <WallTitles panels={panels} dimmed={false} />
         <WallTitles panels={panels} dimmed />
+      </Suspense>
+    </group>
+  )
+}
+
+const GALLERY_ARCHES = [13, 3, -7, -17, -27]
+
+function GallerySign({ text, position, size, color }: {
+  text: string
+  position: Vec3
+  size: number
+  color: string
+}) {
+  const font = useLoader(FontLoader, TITLE_FONT)
+  const geometry = useMemo(() => new TextGeometry(text, { font, size, height: 0.035, curveSegments: 3 }).center(), [font, size, text])
+  useEffect(() => () => geometry.dispose(), [geometry])
+  return (
+    <mesh geometry={geometry} position={position} raycast={NO_RAYCAST}>
+      <meshBasicMaterial color={color} />
+    </mesh>
+  )
+}
+
+function GalleryPageButton({ side, onClick }: { side: -1 | 1; onClick: () => void }) {
+  return (
+    <group position={[side * 2.15, 1.65, 15.5]}>
+      <mesh onClick={event => { event.stopPropagation(); onClick() }}>
+        <boxGeometry args={[2, 0.53, 0.14]} />
+        <meshStandardMaterial color="#614631" roughness={0.45} metalness={0.45} />
+      </mesh>
+      <GallerySign text={side < 0 ? 'Previous' : 'Next'} position={[0, 0, 0.11]} size={0.2} color="#ffe5ae" />
+    </group>
+  )
+}
+
+function GalleryArches({ ground }: { ground: number[] }) {
+  const arches = useRef<THREE.InstancedMesh>(null)
+  const columns = useRef<THREE.InstancedMesh>(null)
+  useLayoutEffect(() => {
+    const archMesh = arches.current
+    const columnMesh = columns.current
+    if (!archMesh || !columnMesh) return
+    const matrix = new THREE.Matrix4()
+    GALLERY_ARCHES.forEach((z, i) => {
+      archMesh.setMatrixAt(i, matrix.makeScale(1, 0.52, 1).setPosition(0, ground[i] + 4, z))
+      columnMesh.setMatrixAt(i * 2, matrix.makeTranslation(-8, ground[i] + 2, z))
+      columnMesh.setMatrixAt(i * 2 + 1, matrix.makeTranslation(8, ground[i] + 2, z))
+    })
+    archMesh.instanceMatrix.needsUpdate = true
+    columnMesh.instanceMatrix.needsUpdate = true
+    archMesh.computeBoundingSphere()
+    columnMesh.computeBoundingSphere()
+  }, [ground])
+  return <>
+    <instancedMesh ref={arches} args={[undefined, undefined, GALLERY_ARCHES.length]} raycast={NO_RAYCAST}>
+      <torusGeometry args={[8, 0.26, 8, 32, Math.PI]} />
+      <meshStandardMaterial color="#796344" roughness={0.76} />
+    </instancedMesh>
+    <instancedMesh ref={columns} args={[undefined, undefined, GALLERY_ARCHES.length * 2]} raycast={NO_RAYCAST}>
+      <cylinderGeometry args={[0.26, 0.42, 4, 12]} />
+      <meshStandardMaterial color="#3c4656" roughness={0.88} />
+    </instancedMesh>
+  </>
+}
+
+function GalleryFrameFocus({ frames, detailId, setDetailId, renderDetail }: {
+  frames: GalleryFrame[]
+  detailId: string | null
+  setDetailId: (id: string | null) => void
+  renderDetail: (id: string, close: () => void) => ReactNode
+}) {
+  const { camera, gl } = useThree()
+  const focus = useRef<{
+    frame: GalleryFrame
+    savedPosition: THREE.Vector3
+    savedRotation: THREE.Quaternion
+    fromPosition: THREE.Vector3
+    fromRotation: THREE.Quaternion
+    goal: THREE.Vector3
+    rotation: THREE.Quaternion
+    elapsed: number
+  } | null>(null)
+
+  const close = useCallback(() => {
+    const active = focus.current
+    if (!active) return
+    focus.current = null
+    setDetailId(null)
+    camera.position.copy(active.savedPosition)
+    camera.quaternion.copy(active.savedRotation)
+    camera.updateMatrixWorld()
+    const input = useInputManager.getState()
+    if (input._uiLayerStack.includes(GALLERY_FOCUS_LAYER)) input.popUILayer(GALLERY_FOCUS_LAYER)
+  }, [camera, setDetailId])
+
+  const aim = useCallback((frame: GalleryFrame) => {
+    if (!(camera instanceof THREE.PerspectiveCamera)) return
+    const halfHeight = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)
+    const distance = Math.max(DETAIL_HEIGHT, DETAIL_WIDTH / camera.aspect) * frame.scale / (2 * halfHeight * 0.76) + DETAIL_OFFSET
+    const [x, y, z] = frame.center
+    const fromPosition = camera.position.clone()
+    const fromRotation = camera.quaternion.clone()
+    focus.current = {
+      frame, fromPosition, fromRotation,
+      savedPosition: focus.current?.savedPosition ?? fromPosition,
+      savedRotation: focus.current?.savedRotation ?? fromRotation,
+      goal: new THREE.Vector3(x + Math.sin(frame.rotationY) * distance, y, z + Math.cos(frame.rotationY) * distance),
+      rotation: new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, frame.rotationY), elapsed: 0,
+    }
+  }, [camera])
+
+  const open = useCallback((frame: GalleryFrame) => {
+    const input = useInputManager.getState()
+    if (focus.current || !input.can().enterFocuses || input.hasActiveUILayer() || gl.xr.isPresenting || getPlayerCinematic()) return false
+    aim(frame)
+    if (!focus.current) return false
+    input.pushUILayer(GALLERY_FOCUS_LAYER)
+    return true
+  }, [aim, gl])
+
+  useFrame((_, delta) => {
+    const active = focus.current
+    if (!active || active.elapsed >= 0.45) return
+    active.elapsed += delta
+    const t = 1 - (1 - Math.min(1, active.elapsed / 0.45)) ** 3
+    camera.position.lerpVectors(active.fromPosition, active.goal, t)
+    camera.quaternion.slerpQuaternions(active.fromRotation, active.rotation, t)
+    camera.updateMatrixWorld()
+    if (t === 1) setDetailId(active.frame.file)
+  })
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
+        || (event.code !== 'Escape' && isTypingTarget(event.target))) return
+      const focusKey = matchesControl(event.code, 'focus')
+      if (focus.current && (focusKey || event.code === 'Escape')) {
+        if (useInputManager.getState()._uiLayerStack.at(-1) !== GALLERY_FOCUS_LAYER) return
+        if (event.code !== 'Escape' || !cancelMissionEditing()) close()
+      }
+      else if (focusKey && !focus.current) {
+        const eye = camera.getWorldPosition(new THREE.Vector3()).toArray()
+        const look = camera.getWorldDirection(new THREE.Vector3()).toArray()
+        const input = useInputManager.getState()
+        const actor = input.inputState === 'third-person' ? getPlayerAvatarPose()?.position : eye
+        const frame = actor && galleryFrameUnderLook(frames, eye, look, actor)
+        if (!frame || !open(frame)) return
+      } else return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [camera, close, frames, open])
+
+  useEffect(() => {
+    const active = focus.current
+    if (!active) return
+    const frame = frames.find(candidate => candidate.file === active.frame.file)
+    if (!frame) close()
+    else if (frame.scale !== active.frame.scale || frame.rotationY !== active.frame.rotationY
+      || frame.center.some((value, index) => value !== active.frame.center[index])) aim(frame)
+  }, [aim, close, frames])
+
+  useEffect(() => {
+    const unsubscribe = useInputManager.subscribe(state => {
+      if (!state._uiLayerStack.includes(GALLERY_FOCUS_LAYER)) close()
+    })
+    gl.xr.addEventListener('sessionstart', close)
+    window.addEventListener('oasis:open-mindcraft', close)
+    return () => {
+      unsubscribe()
+      gl.xr.removeEventListener('sessionstart', close)
+      window.removeEventListener('oasis:open-mindcraft', close)
+      close()
+    }
+  }, [close, gl])
+
+  const selected = frames.find(frame => frame.file === detailId)
+  return <>
+    {frames.map(frame => (
+      <mesh key={frame.file} name={frame.file} position={frame.center} rotation={[0, frame.rotationY, 0]} scale={frame.scale}
+        onDoubleClick={event => { if (open(frame)) event.stopPropagation() }}>
+        <planeGeometry args={[GALLERY_FRAME_WIDTH, GALLERY_FRAME_HEIGHT]} />
+        <meshBasicMaterial visible={false} />
+      </mesh>
+    ))}
+    {selected && <group position={selected.center} rotation={[0, selected.rotationY, 0]}>
+      <group position={[0, 0, DETAIL_OFFSET]} scale={selected.scale}>
+        <HtmlInScene distanceFactor={DETAIL_HEIGHT * HTML_IN_SCENE_PX_PER_M / DETAIL_PX.height} style={{ pointerEvents: 'auto' }}>
+          <section data-ui-panel="" data-mindcraft-gallery-detail={selected.file} className={`mc-scope ${galleryDetailStyles.panel}`}
+            style={{ width: DETAIL_PX.width, height: DETAIL_PX.height }}
+            onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+            {renderDetail(selected.file, close)}
+          </section>
+        </HtmlInScene>
+      </group>
+    </group>}
+  </>
+}
+
+/** A desktop gallery of the real Carbon and Silicon missions, using the existing pooled wall faces. */
+export function MindcraftGallery() {
+  const [data, setData] = useState<{ carbon: GalleryCarbonMission[]; silicon: Mission[] } | null>(null)
+  const galleryVersion = useRef('')
+  const [requestedPage, setPage] = useState(0)
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const refreshAfterSave = useRef<() => void>(() => {})
+  const terrainHeights = useOasisStore(s => s.terrainHeights)
+  const archGround = useMemo(() => GALLERY_ARCHES.map(z => sampleTerrainHeightAt(terrainHeights, 0, z)), [terrainHeights])
+  useEffect(() => {
+    let request: AbortController | null = null
+    const refresh = async (afterSave = false) => {
+      if ((!afterSave && request) || document.hidden) return
+      request?.abort()
+      const current = new AbortController()
+      request = current
+      try {
+        const options = { cache: 'no-store' as const, signal: current.signal }
+        const [carbon, silicon] = await Promise.all([
+          fetch('/api/village/questions', options), fetch('/api/village/missions', options),
+        ])
+        if (!carbon.ok || !silicon.ok) return
+        const [q, m] = await Promise.all([carbon.json(), silicon.json()]) as [{ missions?: GalleryCarbonMission[] }, { missions?: Mission[] }]
+        if (request === current && Array.isArray(q.missions) && Array.isArray(m.missions)) {
+          const version = JSON.stringify([q.missions, m.missions])
+          if (version === galleryVersion.current) return
+          galleryVersion.current = version
+          setData({ carbon: q.missions, silicon: m.missions })
+        }
+      } catch { /* retain the last complete pair when the local page reloads */ }
+      finally { if (request === current) request = null }
+    }
+    const refreshVisible = () => { void refresh() }
+    refreshAfterSave.current = () => { void refresh(true) }
+    refreshVisible()
+    const timer = window.setInterval(refreshVisible, 30_000)
+    window.addEventListener('focus', refreshVisible)
+    return () => {
+      request?.abort()
+      request = null
+      refreshAfterSave.current = () => {}
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refreshVisible)
+    }
+  }, [])
+  const layout = useMemo(() => layoutMindcraftGallery(data?.carbon || [], data?.silicon || [], requestedPage), [data, requestedPage])
+  const panels = useMemo<WallPanel[]>(() => layout.panels.map(panel => {
+    const [x, , z] = panel.position
+    return { ...panel, ground: [x, sampleTerrainHeightAt(terrainHeights, x, z), z] }
+  }), [layout, terrainHeights])
+  const frames = useMemo<GalleryFrame[]>(() => panels.map(panel => ({
+    file: panel.file, rotationY: panel.rotationY, scale: panel.scale,
+    center: [panel.ground[0] + Math.sin(panel.rotationY) * FACE_Z * panel.scale,
+      panel.ground[1] + panel.lift + FRAME_CENTER_Y * panel.scale,
+      panel.ground[2] + Math.cos(panel.rotationY) * FACE_Z * panel.scale],
+  })), [panels])
+  const titledPanels = useMemo(() => detailId ? panels.filter(panel => panel.file !== detailId) : panels, [detailId, panels])
+  const renderDetail = (id: string, close: () => void) => {
+    const panel = layout.panels.find(candidate => candidate.file === id)
+    if (!data || !panel) return null
+    const file = panel.mission.file
+    const onSaved = () => refreshAfterSave.current()
+    if (panel.lane === 'carbon') {
+      const mission = data.carbon.find(candidate => candidate.file === file)
+      return mission && <div key={id} className="flex h-full min-h-0 flex-col gap-2.5">
+        {mission.pictureUrl && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={mission.pictureUrl} alt="" className={galleryDetailStyles.cover} />
+        )}
+        <CarbonMissionView mission={mission} embedded onBack={close}
+          onAnswered={() => { close(); onSaved(); nowChanged() }}
+          onSent={() => { onSaved(); nowChanged() }}
+          onMission={next => setData(current => current && ({ ...current, carbon: applySavedCarbonScore(current.carbon, mission.markdown, next) }))} />
+      </div>
+    }
+    const mission = data.silicon.find(candidate => candidate.file === file)
+    return mission && <MissionSheet key={id} mission={mission} mode="full" embedded={{ onClose: close, onSaved }} />
+  }
+  return (
+    <group name="mindcraft-gallery">
+      <GalleryArches ground={archGround} />
+      {panels.length > 0 && <><WallFrames panels={panels} /><WallFaces panels={panels} /></>}
+      <GalleryFrameFocus frames={frames} detailId={detailId} setDetailId={setDetailId} renderDetail={renderDetail} />
+      <Suspense fallback={null}>
+        <GallerySign text="Mindcraft" position={[0, 6.1, 13]} size={1.15} color="#ffe3a3" />
+        <GallerySign text="Carbon" position={[-5, 5.25, 13]} size={0.36} color="#fcd68c" />
+        <GallerySign text="Silicon" position={[5, 5.25, 13]} size={0.36} color="#b9dfff" />
+        {data && <>
+          <GallerySign text={`${layout.completed} completed`} position={[0, 4.6, 13]} size={0.29} color="#b9dfff" />
+          {layout.pages > 1 && <GallerySign text={`${layout.page + 1} / ${layout.pages}`} position={[0, 1.65, 15.5]} size={0.22} color="#fff5da" />}
+          {layout.page > 0 && <GalleryPageButton side={-1} onClick={() => setPage(layout.page - 1)} />}
+          {layout.page + 1 < layout.pages && <GalleryPageButton side={1} onClick={() => setPage(layout.page + 1)} />}
+        </>}
+        {titledPanels.length > 0 && <WallTitles panels={titledPanels} dimmed={false} />}
       </Suspense>
     </group>
   )

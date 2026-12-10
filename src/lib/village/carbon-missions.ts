@@ -15,6 +15,11 @@
 //     ## What it is … ## Options … ## Recommendation …
 
 import type { Mission } from './village-missions'
+import { holderOf, parseThread, withoutThread } from '../../../packages/oasis-agent-engine/src/mission-thread.js'
+
+/** One message in a mission's "## Thread" (mission-thread.js): `at` is "2026-12-09 01:20"; `owner` when he wrote it. */
+export interface ThreadEntry { at: string; who: string; owner: boolean; text: string }
+export type MissionHolder = 'carbon' | 'silicon'
 
 export type CarbonState = 'open' | 'parked' | 'answered'
 export type CarbonKind = 'question' | 'task'
@@ -59,6 +64,12 @@ export interface CarbonMission {
   sinking: boolean
   /** Put aside for later: when it comes back, in the file's words ("Fri 27 Nov", "the Hermes day"); '' if not said. */
   backOn: string
+  /** The back-and-forth under "## Thread", oldest first (Mindcraft item 10, 9 Dec). */
+  thread: ThreadEntry[]
+  /** Whose move: carbon (his, the default) or silicon (an agent's, once he has written or answered). */
+  holder: MissionHolder
+  /** He answered it in a talk with this agent (item 12); '' when answered here or not at all. */
+  answeredVia: string
   /** Everything under the title. */
   body: string
   markdown: string
@@ -89,7 +100,8 @@ export function parseCarbonMission(file: string, text: string): CarbonMission {
   const { head, end } = readHeader(lines)
   const titleAt = lines.findIndex((line, index) => index >= end && line.startsWith('# '))
   const title = titleAt >= 0 ? lines[titleAt].slice(2).trim() : file.replace(/\.md$/i, '').replace(/^\d{4}-\d{2}-\d{2}_/, '').replace(/[-_]+/g, ' ')
-  const body = lines.slice(titleAt >= 0 ? titleAt + 1 : end).join('\n').trim()
+  // The thread is shown on its own (and his words there do not change the body's fingerprint).
+  const body = withoutThread(lines.slice(titleAt >= 0 ? titleAt + 1 : end).join('\n')).trim()
   const nums: Record<string, number> = {}
   for (const match of (head.score || '').matchAll(/(ease|impact|urgency)\s*(\d)/g)) nums[match[1]] = Number(match[2])
   const complete = 'ease' in nums && 'impact' in nums && 'urgency' in nums
@@ -118,6 +130,9 @@ export function parseCarbonMission(file: string, text: string): CarbonMission {
     group: (['only-you', 'taste', 'call'].includes((head.group || '').trim()) ? (head.group || '').trim() : '') as CarbonGroup,
     ...unclearOf(head.unclear, body),
     backOn: state === 'parked' ? backOn(body) : '',
+    thread: parseThread(markdown) as ThreadEntry[],
+    holder: holderOf(markdown, 'carbon') as MissionHolder,
+    answeredVia: head['answered-via'] || '',
     body,
     markdown,
   }
@@ -382,7 +397,7 @@ export function formatAnswerForAsker(m: Pick<CarbonMission, 'file' | 'title'>, a
     '',
     answer.trim(),
     '',
-    state === 'parked' ? 'He will come back to it; nothing to do now unless his words say otherwise.' : 'Act on it. Anorak has the same note and keeps the books (hit, decisions).',
+    state === 'parked' ? 'He will come back to it; nothing to do now unless his words say otherwise.' : 'Act on it. You are the only one told; Morrow, the mission keeper, sees the file turn answered and keeps the books (hit, decisions).',
   ].join('\n')
 }
 

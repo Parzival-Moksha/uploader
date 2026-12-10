@@ -73,11 +73,21 @@ function turn(user) {
   // A bash that waits on a helper it forked: the helper's Windows parent is the fork, gone at once; only Git's own
   // process table links it to the bash (procs.js linkMsys, 8 Dec).
   const bashSleep = /^spawn-bash-sleep (\d+)$/m.exec(text);
-  if (bashSleep) spawn('C:/Program Files/Git/usr/bin/bash.exe', ['-c', `/usr/bin/sleep ${bashSleep[1]}; :`], { stdio: 'ignore', windowsHide: true, detached: true }).unref();
+  if (bashSleep) bashOn(bashSleep[1]);
+  // The same one, started only as this process closes: after a stop has already listed what runs (build-stop-smoke.mjs).
+  atClose = /^spawn-at-close (\d+)$/m.exec(text)?.[1] || atClose;
+  // 'slow-turn N' on any line: the reply comes after N ms, so the agent stays busy meanwhile (booked-move-smoke.mjs).
+  const slow = /^slow-turn (\d+)$/m.exec(text);
   const reply = `ok from ${account}: ${text.slice(0, 120)}`;
-  out({ type: 'assistant', message: { id: `msg_${randomUUID()}`, model, role: 'assistant', content: [{ type: 'text', text: reply }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session, uuid: randomUUID() });
-  out({ type: 'result', subtype: 'success', is_error: false, result: reply, num_turns: 1, duration_ms: 20, duration_api_ms: 10, total_cost_usd: 0.0001, usage: { input_tokens: 10, output_tokens: 5 }, modelUsage: { [model]: { contextWindow: 200000 } }, permission_denials: [], session_id: session, uuid: randomUUID() });
+  const finish = () => {
+    out({ type: 'assistant', message: { id: `msg_${randomUUID()}`, model, role: 'assistant', content: [{ type: 'text', text: reply }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session, uuid: randomUUID() });
+    out({ type: 'result', subtype: 'success', is_error: false, result: reply, num_turns: 1, duration_ms: 20, duration_api_ms: 10, total_cost_usd: 0.0001, usage: { input_tokens: 10, output_tokens: 5 }, modelUsage: { [model]: { contextWindow: 200000 } }, permission_denials: [], session_id: session, uuid: randomUUID() });
+  };
+  if (slow) setTimeout(finish, Number(slow[1])); else finish();
 }
+
+let atClose = null;
+function bashOn(seconds) { spawn('C:/Program Files/Git/usr/bin/bash.exe', ['-c', `/usr/bin/sleep ${seconds}; :`], { stdio: 'ignore', windowsHide: true, detached: true }).unref(); }
 
 function control(req) {
   const ok = (response = {}) => out({ type: 'control_response', response: { subtype: 'success', request_id: req.request_id, response } });
@@ -103,4 +113,4 @@ process.stdin.on('data', (chunk) => {
     else if (msg.type === 'user') turn(msg);
   }
 });
-process.stdin.on('end', () => { log({ exit: true }); process.exit(0); });
+process.stdin.on('end', () => { log({ exit: true }); if (atClose) bashOn(atClose); process.exit(0); });

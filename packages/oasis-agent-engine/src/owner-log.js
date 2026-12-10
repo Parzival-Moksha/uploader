@@ -66,7 +66,8 @@ export function entryFromEvent(agentId, agentName, kind, p = {}) {
     if (p.outcome === 'needs-decision' && (p.reason === 'question' || p.reason === 'plan')) return { kind: 'needs', text: `${who} asks you ${p.reason === 'plan' ? 'to look at a plan' : 'a question'} and waits for your answer.`, ref: `${agentId}|ask|${p.reason}` };
     // A question in its reply: his only when the turn was his (or the reply was marked for him), never one agent asking another.
     if (p.outcome === 'needs-decision' && p.reason === 'question-text' && (p.forOwner || p.from?.kind === 'owner')) return { kind: 'needs', text: `${who} asked you something in its reply and waits for your answer.`, ref: `${agentId}|ask-text` };
-    if (p.outcome === 'error' && p.from?.kind === 'owner') return { kind: 'broke', text: `${who} stopped on what you asked: ${clip(p.reason || 'an error', 160)}.`, ref: `${agentId}|error|${clip(p.reason, 60)}` };
+    // His too: a turn that started by itself and that he is in (it keeps its origin, so it names no sender).
+    if (p.outcome === 'error' && (p.from?.kind === 'owner' || (p.startedItself && p.forOwner))) return { kind: 'broke', text: `${who} stopped on what you asked: ${clip(p.reason || 'an error', 160)}.`, ref: `${agentId}|error|${clip(p.reason, 60)}` };
     return null;
   }
   if (kind === 'permission.request') {

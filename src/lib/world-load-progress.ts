@@ -50,13 +50,11 @@ function emit() {
   for (const listener of listeners) listener(state)
 }
 
-function setLoadingTrue(url: string | null) {
+function cancelPendingIdleTimer() {
   if (pendingIdleTimer) {
     clearTimeout(pendingIdleTimer)
     pendingIdleTimer = null
   }
-  state = { ...state, isLoading: true, currentUrl: url }
-  emit()
 }
 
 function setLoadingFalseDebounced() {
@@ -85,6 +83,9 @@ export function installWorldLoadProgress() {
   const prevOnError = mgr.onError
 
   mgr.onStart = (url: string, loaded: number, total: number) => {
+    // A new load cancels any pending idle flip, so a chained load that starts
+    // after the previous one ended is not wiped by the old timer.
+    cancelPendingIdleTimer()
     state = {
       loaded,
       total,
@@ -97,11 +98,17 @@ export function installWorldLoadProgress() {
   }
 
   mgr.onProgress = (url: string, loaded: number, total: number) => {
+    // Unfinished work cancels any waiting idle flip. isLoading is true while a
+    // load is in flight, including items that started before this wrapper was
+    // installed (Sol's late-install case); the idle timer is the only place it
+    // becomes false. On the last item three calls onLoad right after this, which
+    // starts the timer again.
+    cancelPendingIdleTimer()
     state = {
       loaded,
       total,
       progress: total > 0 ? loaded / total : 0,
-      isLoading: loaded < total,
+      isLoading: state.isLoading || loaded < total,
       currentUrl: url,
     }
     emit()
@@ -125,19 +132,20 @@ export function installWorldLoadProgress() {
     // bookkeeping doesn't auto-clear errored URLs from the pending set,
     // so we bump `loaded` ourselves to keep loaded === total reachable.
     const bumpedLoaded = Math.min(state.total, state.loaded + 1)
+    // isLoading stays true while the batch is unfinished, including items that
+    // started before this wrapper was installed; only the idle timer below
+    // flips it false.
     state = {
       ...state,
       loaded: bumpedLoaded,
       progress: state.total > 0 ? bumpedLoaded / state.total : 1,
-      isLoading: bumpedLoaded < state.total,
+      isLoading: state.isLoading || bumpedLoaded < state.total,
       currentUrl: url,
     }
     emit()
     if (state.loaded >= state.total) setLoadingFalseDebounced()
     if (prevOnError) prevOnError(url)
   }
-  // Mark used to satisfy TS noUnusedLocals — these are bound to closures.
-  void setLoadingTrue
 }
 
 export function getWorldLoadState(): WorldLoadState {

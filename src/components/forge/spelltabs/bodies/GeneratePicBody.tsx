@@ -27,9 +27,11 @@ const IMAGINE_MODELS = [
   // Offered only where GET /api/imagine says this page may use the machine's own plan (src/lib/picture-plan.ts).
   { key: PLAN_MODEL_KEY,    label: 'ChatGPT plan (GPT Image 2)', desc: 'Your own ChatGPT plan through Codex: free per picture' },
   { key: 'nano-banana-2',   label: 'Nano Banana 2',   desc: 'Google — paid (OpenRouter)' },
+  { key: 'google/gemini-nano-banana-3', label: 'Nano Banana 3', desc: 'Google — paid (OpenRouter)' },
   { key: 'nano-banana-pro', label: 'Nano Banana Pro', desc: 'Google — premium' },
   { key: 'gpt-image-2',     label: 'GPT Image 2',     desc: 'OpenAI — premium' },
-  { key: 'gpt-image-2.6',   label: 'GPT Image 2.6',   desc: 'OpenAI — the newest' },
+  { key: 'gpt-image-2.6',   label: 'GPT Image 2.6 Flare', desc: 'OpenAI — paid (OpenRouter)' },
+  { key: 'openai/gpt-image-2.5-sunburst', label: 'GPT Image 2.5 Sunburst', desc: 'OpenAI — paid (OpenRouter)' },
   { key: 'seedream',        label: 'Seedream 4.5',    desc: 'ByteDance — high quality' },
   { key: 'riverflow',       label: 'Riverflow v2',    desc: 'Sourceful — fast diffusion' },
   { key: 'flux-klein',      label: 'FLUX Klein',      desc: 'Black Forest Labs — 4B param' },
@@ -65,8 +67,9 @@ export function GeneratePicBody({
   const offeredModels = demoPrices
     ? IMAGINE_MODELS.filter(m => m.key in demoPrices).sort((a, b) => (demoPrices[a.key] ?? 0) - (demoPrices[b.key] ?? 0))
     : IMAGINE_MODELS.filter(m => m.key !== PLAN_MODEL_KEY || picturePlan?.plan)
+  const demoDefaultModel = offeredModels.find(m => m.key === 'riverflow')?.key ?? offeredModels[0]?.key ?? 'riverflow'
   const selectedModel = demoPrices
-    ? (chosenModel && chosenModel in demoPrices ? chosenModel : offeredModels[0]?.key ?? 'riverflow')
+    ? (chosenModel && chosenModel in demoPrices ? chosenModel : demoDefaultModel)
     : chosenModel ?? picturePlan?.defaultModel ?? 'nano-banana-2'
   const castPrice = demoPrices ? demoPrices[selectedModel] ?? null : null
   const cannotAfford = credits !== null && castPrice !== null && credits.creditsLeft < castPrice

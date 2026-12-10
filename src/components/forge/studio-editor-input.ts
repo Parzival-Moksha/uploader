@@ -1,24 +1,30 @@
-import { useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type SyntheticEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useAgentVoiceInput } from '@/hooks/useAgentVoiceInput'
+import { useInputManager } from '@/lib/input-manager'
 import { insertStudioDictation } from '@/lib/studio/studio-rules-client'
-import { captureStudioTranscript, focusStudioEditorVoice, toggleStudioEditorVoice, watchStudioVoiceSession } from '@/lib/studio/studio-editor-session'
+import { captureStudioTranscript, focusStudioEditorVoice, studioEditorOwnsInputState, toggleStudioEditorVoice, watchStudioVoiceSession } from '@/lib/studio/studio-editor-session'
 import { closeStationPanel, openStationPanel, stationPanelOpen, stationPanelSession, subscribeStationPanelSession, useStationPanelOpen } from './station-panel-control'
 
-export const STUDIO_EDITOR_STYLE: CSSProperties = { width: 560, boxSizing: 'border-box', padding: 22, border: '4px solid #c9a463', borderRadius: 18, background: '#10262a', color: '#ffe8c2', fontFamily: 'Inter, system-ui, sans-serif', fontSize: 20 }
-export const STUDIO_FIELD_STYLE: CSSProperties = { width: '100%', boxSizing: 'border-box', padding: 12, border: '2px solid #c9a463', borderRadius: 8, color: '#ffe8c2', background: '#0b1a1d', font: 'inherit' }
-export const STUDIO_BUTTON_STYLE: CSSProperties = { padding: '10px 16px', minHeight: 52, border: '2px solid #c9a463', borderRadius: 8, color: '#ffe8c2', background: '#24403f', font: 'inherit', cursor: 'pointer' }
-export const stopStudioEditorEvent = (event: SyntheticEvent) => event.stopPropagation()
+/** A newer modal owns focus even if the Studio layer remains underneath it. */
+export function studioEditorOwnsInput(id: string, session: number): boolean {
+  return studioEditorOwnsInputState(id, session, { id: stationPanelOpen(), session: stationPanelSession(), layers: useInputManager.getState()._uiLayerStack })
+}
 
 /** Reuse the station input layer and existing voice typing; no new window or input manager. */
-export function useStudioEditorInput<T extends HTMLInputElement | HTMLTextAreaElement>(id: string, value: string, setValue: (text: string) => void, keepAs: string) {
-  const inputRef = useRef<T>(null)
+export function useStudioEditorInput(id: string, value: string, setValue: (text: string) => void, keepAs: string) {
+  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
   const open = useStationPanelOpen(id)
-  const alive = useRef(true), generation = useRef(0), recordingGeneration = useRef(0)
+  const alive = useRef(true), generation = useRef(0), recordingGeneration = useRef(0), focusGeneration = useRef(0)
   // Layout cleanup precedes the shared voice hook's passive cancel/onDone cleanup.
   useLayoutEffect(() => () => { alive.current = false; ++generation.current }, [])
   const current = useRef(value)
-  current.current = value
-  const focus = () => openStationPanel(id)
+  current.current = value.replace(/\r\n?/g, '\n')
+  const focus = () => {
+    // An intentional scene click selects this editor above a retained docked panel.
+    // Reopen only our layer, so the new input context also invalidates old recordings/IME.
+    if (stationPanelOpen() === id && !studioEditorOwnsInput(id, stationPanelSession())) closeStationPanel()
+    openStationPanel(id)
+  }
   const close = () => { ++generation.current; inputRef.current?.blur(); if (stationPanelOpen() === id) closeStationPanel() }
   const voice = useAgentVoiceInput({
     enabled: open, keepAs,
@@ -26,27 +32,46 @@ export function useStudioEditorInput<T extends HTMLInputElement | HTMLTextAreaEl
     onTranscript: () => {},
     captureCompletion: () => {
       const session = stationPanelSession(), opened = generation.current, recording = ++recordingGeneration.current
-      const active = () => alive.current && stationPanelOpen() === id && stationPanelSession() === session && generation.current === opened && recordingGeneration.current === recording
+      const active = () => alive.current && studioEditorOwnsInput(id, session) && generation.current === opened && recordingGeneration.current === recording
       return {
         active,
         deliver: captureStudioTranscript(active, transcript => {
           const el = inputRef.current
-          setValue(insertStudioDictation(current.current, transcript, el?.selectionStart ?? current.current.length, el?.selectionEnd ?? current.current.length))
+          const start = Math.max(0, Math.min(current.current.length, el?.selectionStart ?? current.current.length))
+          const next = insertStudioDictation(current.current, transcript, start, el?.selectionEnd ?? start)
+          current.current = next
+          setValue(next)
+          if (el) {
+            el.value = next
+            const caret = start + transcript.length
+            el.setSelectionRange(caret, caret)
+            el.dispatchEvent(new Event('select'))
+          }
         }),
-        focus: () => focusStudioEditorVoice(active, () => inputRef.current?.focus()),
+        focus: () => focusStudioEditorVoice(active, () => inputRef.current?.focus({ preventScroll: true })),
       }
     },
   })
   useEffect(() => {
-    if (open) inputRef.current?.focus()
+    if (open && studioEditorOwnsInput(id, stationPanelSession())) inputRef.current?.focus({ preventScroll: true })
     else { ++generation.current; if (document.activeElement === inputRef.current) inputRef.current?.blur() }
   }, [open])
   useEffect(() => {
     alive.current = true
     const unwatch = watchStudioVoiceSession(
-      () => stationPanelOpen() === id ? stationPanelSession() : null,
-      subscribeStationPanelSession,
-      () => { ++generation.current; voice.stop() },
+      () => studioEditorOwnsInput(id, stationPanelSession()) ? stationPanelSession() : null,
+      listener => {
+        const unwatchSession = subscribeStationPanelSession(listener), unwatchInput = useInputManager.subscribe(listener)
+        return () => { unwatchSession(); unwatchInput() }
+      },
+      () => { ++generation.current; ++focusGeneration.current; inputRef.current?.blur(); voice.stop() },
+      () => {
+        const session = stationPanelSession(), opened = generation.current, ticket = ++focusGeneration.current
+        // The higher panel's close/focus cleanup commits before this restoration.
+        requestAnimationFrame(() => {
+          if (alive.current && focusGeneration.current === ticket && generation.current === opened && studioEditorOwnsInput(id, session)) inputRef.current?.focus({ preventScroll: true })
+        })
+      },
     )
     return () => { unwatch(); alive.current = false; ++generation.current; voice.stop(); if (stationPanelOpen() === id) closeStationPanel() }
   }, [id, voice.stop])
@@ -56,7 +81,9 @@ export function useStudioEditorInput<T extends HTMLInputElement | HTMLTextAreaEl
   }
   const guardedVoice = { ...voice, toggle: () => {
     const started = generation.current, session = stationPanelSession()
-    return toggleStudioEditorVoice(voice, () => alive.current && stationPanelOpen() === id && stationPanelSession() === session && generation.current === started)
+    return toggleStudioEditorVoice(voice, () => alive.current && studioEditorOwnsInput(id, session) && generation.current === started)
   } }
   return { inputRef, open, focus, close, voice: guardedVoice, onKeyDown }
 }
+
+export type StudioEditorInput = ReturnType<typeof useStudioEditorInput>

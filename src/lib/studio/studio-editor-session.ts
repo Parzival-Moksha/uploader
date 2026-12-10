@@ -13,6 +13,11 @@ export function studioRecordingOnLoad(recording: string | null, selected: string
   return recording === null ? selected : recording
 }
 
+/** A Studio field never takes keyboard ownership from a newer modal above its retained layer. */
+export function studioEditorOwnsInputState(id: string, session: number, current: { id: string | null; session: number; layers: readonly string[] }): boolean {
+  return current.id === id && current.session === session && current.layers[current.layers.length - 1] === 'studio-station-panel'
+}
+
 export function focusStudioEditorVoice(active: () => boolean, focus: () => void): void {
   if (active()) focus()
 }
@@ -29,13 +34,20 @@ export function captureStudioTranscript(active: () => boolean, deliver: (transcr
 }
 
 /** Stop a microphone as soon as its editor session changes, even if React batches away-and-back. */
-export function watchStudioVoiceSession(read: () => number | null, subscribe: (listener: () => void) => () => void, invalidated: () => void): () => void {
+export function watchStudioVoiceSession(read: () => number | null, subscribe: (listener: () => void) => () => void, invalidated: () => void, restored?: () => void): () => void {
   let previous = read()
+  let suspended: number | null = null
   return subscribe(() => {
     const next = read()
     if (next === previous) return
     const wasOpen = previous !== null
+    if (wasOpen) suspended = next === null ? previous : null
     previous = next
     if (wasOpen) invalidated()
+    if (next !== null) {
+      const sameSession = suspended === next
+      suspended = null
+      if (sameSession) restored?.()
+    }
   })
 }

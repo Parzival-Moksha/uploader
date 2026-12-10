@@ -21,15 +21,27 @@ import { defaultPictureModel, planForRequest, planPicture, OPENROUTER_DEFAULT_KE
 // the default, and the legacy 'gemini-flash' key that the agents' generate_image tool and /api/media/image send maps
 // to it; everywhere else (hosted, a party, the package) the default and 'gemini-flash' are Nano Banana 2, and asking
 // for the plan by name is refused. Nano Banana 2 is the automatic fallback when Codex fails (logged out, quota).
-// endpoint 'images': OpenRouter's /api/v1/images (OpenAI's image models answer only there, not on chat/completions).
-const IMAGINE_MODELS: Record<string, { id: string; label: string; endpoint?: 'images'; quality?: 'low' | 'medium' | 'high' }> = {
+// Models with image options go to OpenRouter's dedicated Images API.
+type ImagesOptions = {
+  size?: '1024x1024'
+  aspect_ratio?: '1:1'
+  quality?: 'medium'
+  resolution?: '1K'
+}
+const IMAGINE_MODELS: Record<string, { id: string; label: string; images?: ImagesOptions }> = {
   [PLAN_MODEL_KEY]:  { id: 'codex', label: PLAN_LABEL },
   'nano-banana-2':   { id: 'google/gemini-3.1-flash-image-preview', label: 'Nano Banana 2' },
+  'google/gemini-nano-banana-3': {
+    id: 'google/gemini-nano-banana-3', label: 'Nano Banana 3', images: { aspect_ratio: '1:1', resolution: '1K' },
+  },
   'nano-banana-pro': { id: 'google/gemini-3-pro-image-preview',     label: 'Nano Banana Pro' },
   'gpt-image-2':     { id: 'openai/gpt-5.4-image-2',                label: 'GPT Image 2' },
   // The newest GPT image model on OpenRouter (28 Nov, its model list): Flare is Sunburst's price (4.4 cents at medium,
   // measured) in a third of the time (9 s against 26 s). The owner at the event: 'we need to have GPT image 2.5'.
-  'gpt-image-2.6':   { id: 'openai/gpt-image-2.6-flare',            label: 'GPT Image 2.6', endpoint: 'images', quality: 'medium' },
+  'gpt-image-2.6':   { id: 'openai/gpt-image-2.6-flare',            label: 'GPT Image 2.6', images: { size: '1024x1024', quality: 'medium' } },
+  'openai/gpt-image-2.5-sunburst': {
+    id: 'openai/gpt-image-2.5-sunburst', label: 'GPT Image 2.5 Sunburst', images: { aspect_ratio: '1:1', quality: 'medium' },
+  },
   'riverflow':       { id: 'sourceful/riverflow-v2-fast',           label: 'Riverflow v2' },
   'flux-klein':      { id: 'black-forest-labs/flux.2-klein-4b',     label: 'FLUX Klein' },
   'seedream':        { id: 'bytedance-seed/seedream-4.5',           label: 'Seedream 4.5' },
@@ -92,11 +104,11 @@ export async function POST(request: NextRequest) {
       }
 
       // ░▒▓ CALL OPENROUTER — selected image model ▓▒░
-      if (usedModel.endpoint === 'images') {
+      if (usedModel.images) {
         const imagesResponse = await fetch('https://openrouter.ai/api/v1/images', {
           method: 'POST',
           headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'HTTP-Referer': 'https://04515.xyz', 'X-Title': 'Oasis Imagine' },
-          body: JSON.stringify({ model: usedModel.id, prompt: prompt.trim(), size: '1024x1024', n: 1, quality: usedModel.quality || 'medium' }),
+          body: JSON.stringify({ model: usedModel.id, prompt: prompt.trim(), n: 1, ...usedModel.images }),
         })
         if (!imagesResponse.ok) {
           console.error('[Imagine] OpenRouter images error:', imagesResponse.status, (await imagesResponse.text()).slice(0, 500))

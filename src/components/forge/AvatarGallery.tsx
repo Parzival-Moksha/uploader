@@ -1,12 +1,14 @@
 'use client'
 
-import { useState, useCallback, Suspense, useRef, useEffect, useMemo } from 'react'
+import { Component, useState, useCallback, Suspense, useRef, useEffect, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Canvas, useFrame, useLoader, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
+import { createHumanoidVRM, disposeHumanoidVRM } from '@/lib/forge/glb-humanoid-vrm'
+import { createThumbBatchRunner } from '@/lib/forge/avatar-gallery-helpers'
 import {
   extractModelStats,
   StudioBackdrop,
@@ -47,6 +49,21 @@ export interface AvatarEntry {
   file: string
   name: string
   sizeBytes?: number
+  url?: string
+  source?: 'gallery' | 'conjured'
+}
+
+function avatarUrlOf(avatar: Pick<AvatarEntry, 'file' | 'url'>): string {
+  return avatar.url || `/avatars/gallery/${avatar.file}`
+}
+
+function isSameAvatarUrl(currentAvatarUrl: string | null, avatar: AvatarEntry): boolean {
+  if (!currentAvatarUrl) return false
+  const clean = currentAvatarUrl.split(/[?#]/)[0]
+  const target = avatarUrlOf(avatar)
+  if (clean === target || (OASIS_BASE && clean === `${OASIS_BASE}${target}`)) return true
+  if (avatar.source !== 'conjured' && clean.split('/').pop() === avatar.file) return true
+  return false
 }
 
 const CATALOG_AVATARS: AvatarEntry[] = AGENT_AVATAR_CATALOG.map(a => ({
@@ -102,6 +119,33 @@ function fitDistance(camera: THREE.PerspectiveCamera, height: number, width: num
   return Math.max((height / 2) / Math.tan(vertical), (width / 2) / Math.tan(horizontal)) / 0.85
 }
 
+/** Isolates a broken VRM/GLB download or parse inside VRMPreview so the gallery and page stay usable. */
+class PreviewErrorBoundary extends Component<
+  { resetKey: string; onError: (error: Error) => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false }
+
+  static getDerivedStateFromError(): { failed: boolean } {
+    return { failed: true }
+  }
+
+  componentDidCatch(error: Error): void {
+    this.props.onError(error)
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }): void {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.failed) {
+      this.setState({ failed: false })
+    }
+  }
+
+  render(): ReactNode {
+    if (this.state.failed) return null
+    return this.props.children
+  }
+}
+
 function VRMPreview({
   url,
   onStats,
@@ -124,23 +168,31 @@ function VRMPreview({
     loader.register((parser) => new VRMLoaderPlugin(parser))
   })
 
-  const vrm = gltf.userData.vrm as VRM | undefined
+  const [vrm, setVrm] = useState<VRM | null>(null)
 
   // Ref-stable onStats — prevents effect re-fire on parent re-render
   const onStatsRef = useRef(onStats)
   onStatsRef.current = onStats
 
-  // One-shot framing + mixer init (runs on VRM/camera change, not every render)
+  // One-shot framing + mixer init (supports native VRMs and rigged conjured GLBs)
   useEffect(() => {
-    if (!vrm || !groupRef.current) return
-    VRMUtils.rotateVRM0(vrm)
-    vrmRef.current = vrm
-    mixerRef.current = new THREE.AnimationMixer(vrm.scene)
+    const nativeVrm = gltf.userData.vrm as VRM | undefined
+    const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, url.split('/').pop())
+    const activeVrm = nativeVrm ?? createdGlbVrm ?? null
+    setVrm(activeVrm)
+    if (!activeVrm) return
+
+    VRMUtils.rotateVRM0(activeVrm)
+    vrmRef.current = activeVrm
+    mixerRef.current = new THREE.AnimationMixer(activeVrm.scene)
 
     // RAF so geometry is in the scene graph before Box3 reads
     const raf = requestAnimationFrame(() => {
       if (!groupRef.current) return
-      const box = new THREE.Box3().setFromObject(groupRef.current)
+      groupRef.current.position.set(0, 0, 0)
+      activeVrm.update(0)
+      groupRef.current.updateMatrixWorld(true)
+      const box = new THREE.Box3().setFromObject(activeVrm.scene, true)
       if (box.isEmpty()) return
       const size = box.getSize(new THREE.Vector3())
       const center = box.getCenter(new THREE.Vector3())
@@ -154,7 +206,7 @@ function VRMPreview({
       camera.updateProjectionMatrix()
       if (controls) { controls.target.set(0, 0, 0); controls.update() }
 
-      onStatsRef.current?.(extractModelStats(vrm.scene, gltf.animations || []))
+      onStatsRef.current?.(extractModelStats(activeVrm.scene, gltf.animations || []))
     })
 
     return () => {
@@ -163,8 +215,10 @@ function VRMPreview({
       mixerRef.current = null
       currentActionRef.current = null
       vrmRef.current = null
+      setVrm(null)
+      if (createdGlbVrm) disposeHumanoidVRM(createdGlbVrm)
     }
-  }, [vrm, camera, controls, gltf.animations])
+  }, [gltf, url, camera, controls])
 
   // A right drag moves the pivot up and down the body only: whatever the drag did sideways is given back.
   useEffect(() => {
@@ -223,11 +277,9 @@ function VRMPreview({
     }
   })
 
-  if (!vrm) return null
-
   return (
     <group ref={groupRef}>
-      <primitive object={vrm.scene} />
+      {vrm && <primitive object={vrm.scene} />}
     </group>
   )
 }
@@ -288,12 +340,26 @@ function createThumbRig(): ThumbRig {
  * A thumbnail: the avatar in its idle pose (not the T-pose), whole, from a little above and to the side, looking at
  * its middle (the owner, 25 Nov: the old ones looked at the chin and cut the legs off).
  */
-async function renderVrmThumbnailWithRig(rig: ThumbRig, vrmUrl: string): Promise<Blob> {
+async function renderVrmThumbnailWithRig(
+  rig: ThumbRig,
+  vrmUrl: string,
+  isCancelled?: () => boolean,
+): Promise<Blob | null> {
   const { renderer, scene, camera, loader } = rig
 
   const gltf = await loader.loadAsync(vrmUrl)
-  const vrm = gltf.userData.vrm as VRM | undefined
-  if (!vrm) throw new Error('No VRM data')
+  if (isCancelled?.()) {
+    const nativeOnCancel = gltf.userData.vrm as VRM | undefined
+    VRMUtils.deepDispose(nativeOnCancel ? nativeOnCancel.scene : gltf.scene)
+    return null
+  }
+  const nativeVrm = gltf.userData.vrm as VRM | undefined
+  const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, vrmUrl.split('/').pop())
+  const vrm = nativeVrm ?? createdGlbVrm ?? null
+  if (!vrm) {
+    VRMUtils.deepDispose(gltf.scene)
+    throw new Error('No VRM or humanoid skeleton data')
+  }
   VRMUtils.rotateVRM0(vrm)
 
   const group = new THREE.Group()
@@ -303,6 +369,7 @@ async function renderVrmThumbnailWithRig(rig: ThumbRig, vrmUrl: string): Promise
   try {
     // The idle pose, a moment into the loop.
     const idle = await clipForBody('idle', vrm, `thumb::${vrmUrl}`).catch(() => null)
+    if (isCancelled?.()) return null
     if (idle) {
       mixer = new THREE.AnimationMixer(vrm.scene)
       mixer.clipAction(idle).play()
@@ -320,6 +387,7 @@ async function renderVrmThumbnailWithRig(rig: ThumbRig, vrmUrl: string): Promise
     camera.position.copy(center).addScaledVector(VIEW_DIRECTION, distance)
     camera.lookAt(center)
 
+    if (isCancelled?.()) return null
     renderer.render(scene, camera)
     const canvas = renderer.domElement
     return await new Promise<Blob>((resolve, reject) => {
@@ -329,13 +397,19 @@ async function renderVrmThumbnailWithRig(rig: ThumbRig, vrmUrl: string): Promise
     // Remove the VRM from the scene so the next thumb renders alone, and free it.
     mixer?.stopAllAction()
     scene.remove(group)
-    VRMUtils.deepDispose(vrm.scene)
+    if (createdGlbVrm) {
+      disposeHumanoidVRM(createdGlbVrm)
+      VRMUtils.deepDispose(gltf.scene)
+    } else {
+      VRMUtils.deepDispose(vrm.scene)
+    }
   }
 }
 
 /** Render and save one thumbnail (the gallery's own route). */
-async function saveThumbnail(rig: ThumbRig, avatar: { id: string; file: string }): Promise<boolean> {
-  const blob = await renderVrmThumbnailWithRig(rig, `${OASIS_BASE}/avatars/gallery/${avatar.file}`)
+async function saveThumbnail(rig: ThumbRig, avatar: { id: string; file: string; url?: string }): Promise<boolean> {
+  const blob = await renderVrmThumbnailWithRig(rig, `${OASIS_BASE}${avatarUrlOf(avatar)}`)
+  if (!blob) return false
   const form = new FormData()
   form.append('id', avatar.id)
   form.append('thumbnail', blob, `${avatar.id}.jpg`)
@@ -484,9 +558,13 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
   const mobileLayout = useAvatarGalleryMobileLayout()
   const [diskAvatars, setDiskAvatars] = useState<AvatarEntry[]>([])
   const [diskScanCompleted, setDiskScanCompleted] = useState(false)
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'gallery' | 'conjured'>('all')
+  const userPickedPreviewRef = useRef(false)
   const allAvatars = useMemo<AvatarEntry[]>(() => {
-    const diskFiles = new Set(diskAvatars.map(d => d.file))
-    const diskByFile = new Map(diskAvatars.map(d => [d.file, d]))
+    const diskGallery = diskAvatars.filter(d => d.source !== 'conjured')
+    const diskConjured = diskAvatars.filter(d => d.source === 'conjured')
+    const diskFiles = new Set(diskGallery.map(d => d.file))
+    const diskByFile = new Map(diskGallery.map(d => [d.file, d]))
     // After scan resolves, hide catalog entries whose VRMs aren't on disk
     // (renamed/deleted). Before scan resolves, show full catalog to avoid flash.
     const usableCatalog = diskScanCompleted
@@ -497,12 +575,20 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
       sizeBytes: diskByFile.get(c.file)?.sizeBytes ?? c.sizeBytes,
     }))
     const catalogFiles = new Set(usableCatalog.map(a => a.file))
-    const extras = diskAvatars.filter(d => !catalogFiles.has(d.file))
-    return [...enrichedCatalog, ...extras]
+    const galleryExtras = diskGallery.filter(d => !catalogFiles.has(d.file))
+    return [...enrichedCatalog, ...galleryExtras, ...diskConjured]
   }, [diskAvatars, diskScanCompleted])
+  const conjuredCount = useMemo(() => allAvatars.filter(a => a.source === 'conjured').length, [allAvatars])
+  const galleryCount = allAvatars.length - conjuredCount
+  const visibleAvatars = useMemo(() => {
+    if (sourceFilter === 'conjured') return allAvatars.filter(a => a.source === 'conjured')
+    if (sourceFilter === 'gallery') return allAvatars.filter(a => a.source !== 'conjured')
+    return allAvatars
+  }, [allAvatars, sourceFilter])
 
   const [previewAvatar, setPreviewAvatar] = useState<AvatarEntry | null>(null)
   const [previewStats, setPreviewStats] = useState<ModelStats | null>(null)
+  const [previewError, setPreviewError] = useState<string | null>(null)
   const [autoRotate, setAutoRotate] = useState(true)
   const [backdropImage, setBackdropImage] = useSharedBackdrop()
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -551,8 +637,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
   // ░▒▓ when a FRESH controller tries to re-attach an already-connected el.   ▓▒░
   const [lipSyncController, setLipSyncController] = useState<LipSyncController | null>(null)
 
-  const currentFile = currentAvatarUrl?.split('/').pop()
-  const selectedAvatar = allAvatars.find(avatar => avatar.file === currentFile) || null
+  const selectedAvatar = allAvatars.find(avatar => isSameAvatarUrl(currentAvatarUrl, avatar)) || null
 
   // ░▒▓ Lipsync controller — create once, detach on unmount ▓▒░
   useEffect(() => {
@@ -578,62 +663,75 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
       .finally(() => setDiskScanCompleted(true))
   }, [])
 
-  // ░▒▓ Auto-generate missing thumbs on mount ▓▒░
-  // Uses ONE shared renderer rig across all thumbs (creating a WebGLRenderer
-  // per-thumb churns the GPU and can exceed Chrome's 16-live-context cap).
+  // ░▒▓ Auto-generate missing thumbs once BOTH /api/avatar-thumbs and /api/avatars/list resolve ▓▒░
+  // Uses ONE shared renderer rig per batch (creating a WebGLRenderer per-thumb churns the GPU
+  // and can exceed Chrome's 16-live-context cap) and reschedules if new avatars arrive mid-batch.
+  const thumbRunnerRef = useRef<ReturnType<typeof createThumbBatchRunner<AvatarEntry>> | null>(null)
   useEffect(() => {
-    if (!thumbsLoaded || autoGen.active) return
-    const missing = allAvatars.filter(a => !thumbIds.has(a.id))
-    if (missing.length === 0) return
-
-    let cancelled = false
-    setAutoGen({ done: 0, total: missing.length, active: true })
-
-    ;(async () => {
-      const rig = createThumbRig()
-      const justGenerated: string[] = []
-      try {
-        for (let i = 0; i < missing.length; i++) {
-          if (cancelled) break
-          const avatar = missing[i]
-          try {
-            const blob = await renderVrmThumbnailWithRig(rig, `${OASIS_BASE}/avatars/gallery/${avatar.file}`)
-            const form = new FormData()
-            form.append('id', avatar.id)
-            form.append('thumbnail', blob, `${avatar.id}.jpg`)
-            const response = await fetch(`${OASIS_BASE}/api/avatar-thumbs`, { method: 'PUT', body: form })
-            if (response.ok) justGenerated.push(avatar.id)
-          } catch (err) {
-            console.warn(`[AvatarGallery] Thumb gen failed for ${avatar.name}:`, err)
-          }
-          if (!cancelled) setAutoGen(prev => ({ ...prev, done: i + 1 }))
-        }
-      } finally {
+    let rig: ThumbRig | null = null
+    const disposeRig = () => {
+      if (rig) {
         rig.dispose()
-        // Always flip active off so the UI doesn't get wedged on a late cancel
-        setAutoGen(prev => ({ ...prev, active: false }))
+        rig = null
       }
-      if (!cancelled && justGenerated.length > 0) {
+    }
+    const runner = createThumbBatchRunner<AvatarEntry>({
+      generateOne: async (avatar, isDisposed) => {
+        if (isDisposed()) return false
+        if (!rig) rig = createThumbRig()
+        try {
+          const blob = await renderVrmThumbnailWithRig(rig, `${OASIS_BASE}${avatarUrlOf(avatar)}`, isDisposed)
+          if (!blob || isDisposed()) return false
+          const form = new FormData()
+          form.append('id', avatar.id)
+          form.append('thumbnail', blob, `${avatar.id}.jpg`)
+          const response = await fetch(`${OASIS_BASE}/api/avatar-thumbs`, { method: 'PUT', body: form })
+          return !isDisposed() && response.ok
+        } catch (err) {
+          if (!isDisposed()) console.warn(`[AvatarGallery] Thumb gen failed for ${avatar.name}:`, err)
+          return false
+        }
+      },
+      onThumbSaved: (id) => {
         setThumbIds(prev => {
+          if (prev.has(id)) return prev
           const next = new Set(prev)
-          for (const id of justGenerated) next.add(id)
+          next.add(id)
           return next
         })
-      }
-    })()
+      },
+      onProgress: (progress) => setAutoGen(progress),
+      onBatchEnd: disposeRig,
+    })
+    thumbRunnerRef.current = runner
+    return () => {
+      // runner.dispose() frees the rig immediately when idle, or defers onBatchEnd until the
+      // active item's await settles so renderVrmThumbnailWithRig never touches a disposed rig.
+      runner.dispose()
+      thumbRunnerRef.current = null
+    }
+  }, [])
 
-    return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thumbsLoaded, allAvatars.length])
+  useEffect(() => {
+    thumbRunnerRef.current?.sync({
+      avatars: allAvatars,
+      existingThumbIds: thumbIds,
+      thumbsLoaded,
+      diskScanCompleted,
+    })
+  }, [allAvatars, thumbIds, thumbsLoaded, diskScanCompleted])
 
   useEffect(() => {
     if (!previewAvatar) {
       setPreviewAvatar(selectedAvatar || allAvatars[0] || null)
+    } else if (selectedAvatar && !userPickedPreviewRef.current && previewAvatar.id !== selectedAvatar.id) {
+      setPreviewAvatar(selectedAvatar)
     }
   }, [previewAvatar, selectedAvatar, allAvatars])
 
   useEffect(() => {
     setPreviewStats(null)
+    setPreviewError(null)
     // Stop voice when switching avatars — audio element + controller persist
     audioElRef.current?.pause()
     setVoicePlaying(false)
@@ -649,7 +747,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
 
   const handleSelect = useCallback(async (avatar: AvatarEntry | null) => {
     setSaving(true)
-    onSelect(avatar ? `/avatars/gallery/${avatar.file}` : null)
+    onSelect(avatar ? avatarUrlOf(avatar) : null)
     setSaving(false)
   }, [onSelect])
 
@@ -758,18 +856,52 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
             alignItems: 'center',
           }}
         >
-          <div>
-            <h2 style={{ margin: 0, fontSize: mobileLayout ? 11 : 16, color: '#67e8f9', fontWeight: 700, letterSpacing: '0.08em' }}>
-              OASIS AVATAR SELECTOR
-            </h2>
-            <p style={{ display: mobileLayout ? 'none' : undefined, margin: '4px 0 0', fontSize: 11, color: '#7dd3fc80', fontFamily: 'monospace' }}>
-              Shared selector for user + all agent bodies · {allAvatars.length} avatars
-              {autoGen.active && (
-                <span style={{ marginLeft: 10, color: '#14b8a6' }}>
-                  {'\u{1F4F7}'} rendering {autoGen.done}/{autoGen.total}
-                </span>
-              )}
-            </p>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14, minWidth: 0, flexWrap: 'wrap' }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: mobileLayout ? 11 : 16, color: '#67e8f9', fontWeight: 700, letterSpacing: '0.08em' }}>
+                OASIS AVATAR SELECTOR
+              </h2>
+              <p style={{ display: mobileLayout ? 'none' : undefined, margin: '4px 0 0', fontSize: 11, color: '#7dd3fc80', fontFamily: 'monospace' }}>
+                Shared selector for user + all agent bodies · {allAvatars.length} avatars
+                {autoGen.active && (
+                  <span style={{ marginLeft: 10, color: '#14b8a6' }}>
+                    {'\u{1F4F7}'} rendering {autoGen.done}/{autoGen.total}
+                  </span>
+                )}
+              </p>
+            </div>
+            {conjuredCount > 0 && (
+              <div data-avatar-source-tabs style={{ display: 'flex', gap: 6 }}>
+                {([
+                  ['all', `All (${allAvatars.length})`],
+                  ['gallery', `Gallery (${galleryCount})`],
+                  ['conjured', `Conjured (${conjuredCount})`],
+                ] as const).map(([key, label]) => {
+                  const active = sourceFilter === key
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      data-avatar-source-tab={key}
+                      aria-pressed={active}
+                      onClick={() => setSourceFilter(key)}
+                      style={{
+                        padding: mobileLayout ? '3px 7px' : '5px 10px',
+                        borderRadius: 999,
+                        border: active ? '1px solid rgba(94,234,212,0.6)' : '1px solid rgba(148,163,184,0.25)',
+                        background: active ? 'rgba(20,184,166,0.22)' : 'rgba(255,255,255,0.04)',
+                        color: active ? '#67e8f9' : '#cbd5e1',
+                        fontSize: mobileLayout ? 9 : 11,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -840,14 +972,19 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
               </div>
             </button>
 
-            {allAvatars.map(avatar => {
-              const isSelected = currentFile === avatar.file
+            {visibleAvatars.map(avatar => {
+              const isSelected = isSameAvatarUrl(currentAvatarUrl, avatar)
               const isPreviewing = previewAvatar?.id === avatar.id
               const hasThumb = thumbIds.has(avatar.id)
               return (
                 <button
                   key={avatar.id}
-                  onClick={() => setPreviewAvatar(avatar)}
+                  data-avatar-card={avatar.id}
+                  data-avatar-source={avatar.source || 'gallery'}
+                  onClick={() => {
+                    userPickedPreviewRef.current = true
+                    setPreviewAvatar(avatar)
+                  }}
                   onDoubleClick={() => { void handleSelect(avatar) }}
                   style={{
                     background: isPreviewing
@@ -890,6 +1027,25 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                       />
                     ) : (
                       <span style={{ fontSize: mobileLayout ? 18 : 24, opacity: 0.5 }}>{'\u{1F9D1}'}</span>
+                    )}
+                    {avatar.source === 'conjured' && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          bottom: mobileLayout ? 3 : 5,
+                          right: mobileLayout ? 3 : 5,
+                          padding: mobileLayout ? '1px 4px' : '2px 5px',
+                          borderRadius: 999,
+                          background: 'rgba(15,23,42,0.84)',
+                          border: '1px solid rgba(56,189,248,0.45)',
+                          color: '#38bdf8',
+                          fontSize: mobileLayout ? 6 : 7,
+                          fontWeight: 700,
+                          letterSpacing: '0.06em',
+                        }}
+                      >
+                        {mobileLayout ? 'GLB' : 'CONJURED'}
+                      </div>
                     )}
                     {isSelected && (
                       <div
@@ -974,16 +1130,54 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                       }}
                       onStart={() => setAutoRotate(false)}
                     />
-                    <Suspense fallback={null}>
-                      <VRMPreview
-                        key={previewAvatar.id}
-                        url={`${OASIS_BASE}/avatars/gallery/${previewAvatar.file}`}
-                        onStats={setPreviewStats}
-                        animationId={animationId}
-                        lipSyncController={lipSyncController}
-                      />
-                    </Suspense>
+                    <PreviewErrorBoundary
+                      key={previewAvatar.id}
+                      resetKey={previewAvatar.id}
+                      onError={(err) => {
+                        const failedUrl = `${OASIS_BASE}${avatarUrlOf(previewAvatar)}`
+                        try { useLoader.clear(GLTFLoader, failedUrl) } catch {}
+                        console.warn(`[AvatarGallery] Preview failed for ${previewAvatar.name}:`, err)
+                        setPreviewError(err?.message || 'Could not load 3D preview')
+                      }}
+                    >
+                      <Suspense fallback={null}>
+                        <VRMPreview
+                          key={previewAvatar.id}
+                          url={`${OASIS_BASE}${avatarUrlOf(previewAvatar)}`}
+                          onStats={setPreviewStats}
+                          animationId={animationId}
+                          lipSyncController={lipSyncController}
+                        />
+                      </Suspense>
+                    </PreviewErrorBoundary>
                   </Canvas>
+                  )}
+                  {previewError && !phonePreview && (
+                    <div
+                      data-avatar-preview-error
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        zIndex: 15,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        padding: 24,
+                        textAlign: 'center',
+                        background: 'rgba(15, 23, 42, 0.78)',
+                        color: '#e2e8f0',
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      <span style={{ fontSize: 13, fontWeight: 700, color: '#fca5a5' }}>
+                        Could not load preview for {previewAvatar.name}
+                      </span>
+                      <span style={{ fontSize: 11, color: '#94a3b8', maxWidth: 360 }}>
+                        Pick another body from the list on the left — the gallery is still active.
+                      </span>
+                    </div>
                   )}
                   {/* ░▒▓ Viewport controls — 1:1 with ModelPreviewPanel ▓▒░ */}
                   <div style={{ position: 'absolute', bottom: mobileLayout ? 6 : 8, right: mobileLayout ? 6 : 8, zIndex: 20, display: 'flex', gap: 4 }}>
@@ -1040,32 +1234,32 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                     <button
                       data-avatar-select
                       onClick={() => { void handleSelect(previewAvatar) }}
-                      disabled={saving || currentFile === previewAvatar.file}
+                      disabled={saving || isSameAvatarUrl(currentAvatarUrl, previewAvatar)}
                       style={{
                         width: '100%',
                         marginTop: mobileLayout ? 6 : 10,
                         padding: mobileLayout ? '10px 0' : '14px 0',
                         borderRadius: 10,
-                        border: currentFile === previewAvatar.file ? '1px solid rgba(34,197,94,0.45)' : '1px solid rgba(94,234,212,0.6)',
-                        background: currentFile === previewAvatar.file
+                        border: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? '1px solid rgba(34,197,94,0.45)' : '1px solid rgba(94,234,212,0.6)',
+                        background: isSameAvatarUrl(currentAvatarUrl, previewAvatar)
                           ? 'rgba(34,197,94,0.16)'
                           : 'linear-gradient(135deg, #14b8a6, #0e7490)',
-                        boxShadow: currentFile === previewAvatar.file ? 'none' : '0 0 24px rgba(45,212,191,0.35)',
-                        color: currentFile === previewAvatar.file ? '#4ade80' : '#fff',
+                        boxShadow: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? 'none' : '0 0 24px rgba(45,212,191,0.35)',
+                        color: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? '#4ade80' : '#fff',
                         fontSize: mobileLayout ? 13 : 17,
                         fontWeight: 800,
                         letterSpacing: '0.04em',
-                        cursor: currentFile === previewAvatar.file ? 'default' : 'pointer',
+                        cursor: isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? 'default' : 'pointer',
                       }}
                     >
-                      {currentFile === previewAvatar.file ? '✓ This is your avatar' : saving ? 'Saving…' : `Choose ${previewAvatar.name}`}
+                      {isSameAvatarUrl(currentAvatarUrl, previewAvatar) ? '✓ This is your avatar' : saving ? 'Saving…' : `Choose ${previewAvatar.name}`}
                     </button>
                   </div>
                 <div style={{ flex: '1 1 auto', minHeight: 0, padding: mobileLayout ? 8 : 18, overflowY: 'auto' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: mobileLayout ? 8 : 18 }}>
                     <div>
                       <p style={{ display: mobileLayout ? 'none' : undefined, margin: '4px 0 12px', fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
-                        /avatars/gallery/{previewAvatar.file}
+                        {avatarUrlOf(previewAvatar)}
                       </p>
 
                       {/* The avatar's numbers, a two-column table nothing is cut off in (25 Nov). */}
@@ -1075,7 +1269,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                             ['Triangles', previewStats?.triangles?.toLocaleString()],
                             ['Vertices', previewStats?.vertices?.toLocaleString()],
                             ['Size', previewStats ? `${previewStats.dimensions.w} × ${previewStats.dimensions.h} × ${previewStats.dimensions.d}` : undefined],
-                            ['VRM file', formatVrmSize(previewSizeBytes)],
+                            [previewAvatar.source === 'conjured' ? 'GLB file' : 'VRM file', formatVrmSize(previewSizeBytes)],
                             ['Bones', previewStats?.boneCount?.toLocaleString()],
                           ] as Array<[string, string | undefined]>).map(([label, value]) => (
                             <tr key={label} style={{ borderBottom: '1px solid rgba(148,163,184,0.12)' }}>

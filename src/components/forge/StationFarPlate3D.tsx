@@ -40,8 +40,18 @@ export interface FarPlateModel {
   playing?: boolean
 }
 
-const PX = 2 // canvas pixels per panel pixel
-const C = { walnut: '#6b3f22', walnutDark: '#4a2a18', face: '#10262a', brass: '#c9a463', brassHi: '#e8c88a', cream: '#ffe8c2', muted: '#d9c7a6', well: '#0b1a1d', edge: '#2b4a4f', dark: '#1b1410' }
+const PX = 2 // canvas pixels per panel pixel (from afar)
+/** Canvas pixels per panel pixel when the plate IS the live panel (StationScenePanel3D): read up close, so sharper. */
+export const PX_LIVE = 3
+
+/** A place on the plate a click or a tap acts on, in panel pixels (x, y from the top left), with what it does. */
+export interface PlateHit { id: string; x: number; y: number; w: number; h: number }
+
+/** How the plate is painted: `near` drops the far muting and shows the plaque's words (the live panel's .near);
+ *  `hover` outlines that hit; `hits` collects every place a click acts on; `open` says the mouse is the panel's;
+ *  `px` canvas pixels per panel pixel; `keys` the use and focus keys' names for the foot. */
+export interface PaintOptions { near?: boolean; hover?: string | null; hits?: PlateHit[]; open?: boolean; px?: number; keys?: { use: string; focus: string } }
+export const C = { walnut: '#6b3f22', walnutDark: '#4a2a18', face: '#10262a', brass: '#c9a463', brassHi: '#e8c88a', cream: '#ffe8c2', muted: '#d9c7a6', well: '#0b1a1d', edge: '#2b4a4f', dark: '#1b1410' }
 const MODE_WORD: Record<PanelMode, string> = { off: 'OFF', auto: 'AUTO', on: 'ON', count: 'COUNT', range: 'RANGE' }
 const FONT = 'Inter, system-ui, sans-serif'
 
@@ -78,7 +88,8 @@ function wrap(ctx: CanvasRenderingContext2D, s: string, size: number, width: num
   return out
 }
 
-function button(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, label: string, on: boolean, accent: string, size = 22, dashed = false): void {
+function button(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, label: string, on: boolean, accent: string, size = 22, dashed = false, hit?: { id: string; o?: PaintOptions }): void {
+  if (hit?.o?.hits) hit.o.hits.push({ id: hit.id, x, y, w, h })
   roundRect(ctx, x, y, w, h, 12)
   ctx.fillStyle = on ? accent : C.well
   ctx.fill()
@@ -90,13 +101,16 @@ function button(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, 
   text(ctx, label, x + w / 2, y + h / 2, size, on ? C.dark : C.muted, 0.05)
 }
 
-/** Paints the panel as the live one lays it out (panel pixels; the canvas is PX times larger). */
-export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, heightPx: number): void {
+/** Paints the panel as the live one lays it out (panel pixels; the canvas is `px` times larger). Returns where its
+ *  content ends (panel pixels): the panel's height is that plus the foot's room (plateHeight). */
+export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, heightPx: number, o: PaintOptions = {}): number {
   const W = PANEL_WIDTH_PX, H = heightPx
-  ctx.setTransform(PX, 0, 0, PX, 0, 0)
+  const px = o.px ?? PX
+  ctx.setTransform(px, 0, 0, px, 0, 0)
   ctx.clearRect(0, 0, W, H)
-  // The live panel from afar is a little muted (its .far class).
-  ctx.filter = 'saturate(0.85) brightness(0.92)'
+  const at = (id: string) => ({ id, o })
+  // The live panel from afar is a little muted (its .far class); near, it is not.
+  ctx.filter = o.near ? 'none' : 'saturate(0.85) brightness(0.92)'
   // Walnut body with its brass edge.
   roundRect(ctx, 0, 0, W, H, 22)
   const wood = ctx.createLinearGradient(0, 0, W * 0.6, H)
@@ -129,8 +143,22 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
     y += 28
   }
   // The plaque's room (its words show only near, as on the live panel).
-  if (m.explain) y += 10 + 16 + 16 + wrap(ctx, m.explain, 19, inner - 24).length * 24
-  if (m.locked && !m.needsKey) { text(ctx, `${m.why || 'Needs setup'} · click to learn`, W / 2, y + 4, 20, '#fca5a5'); y += 30 }
+  if (m.explain) {
+    const lines = wrap(ctx, m.explain, 19, inner - 24)
+    const ph = 16 + lines.length * 24
+    if (o.near) {
+      const g = ctx.createLinearGradient(0, y + 10, 0, y + 10 + ph)
+      g.addColorStop(0, '#d8b878'); g.addColorStop(1, C.brass)
+      roundRect(ctx, left, y + 10, inner, ph, 6); ctx.fillStyle = g; ctx.fill()
+      lines.forEach((l, i) => text(ctx, l, W / 2, y + 10 + 8 + 12 + i * 24, 19, '#2a1a0e'))
+    }
+    y += 10 + 16 + 16 + lines.length * 24
+  }
+  // A skill lock, wrapped inside the face (Architect, 9 Dec: it ran over the frame), never on a station that is ALWAYS on.
+  if (m.locked && !m.needsKey && m.status !== 'always') {
+    for (const l of wrap(ctx, `${m.why || 'Needs setup'} · click to learn`, 21, inner)) { text(ctx, l, W / 2, y + 4, 21, '#fca5a5'); y += 27 }
+    y += 3
+  }
   const line = (s: string) => { for (const l of wrap(ctx, s, 26, inner)) { text(ctx, l, W / 2, y + 17, 26, C.muted, 0.04); y += 34 } }
   if (m.needsKey && m.status === 'works') {
     // A key this person lacks (Architect, 6 Dec; Hipster's rule): NEEDS / A KEY large, the key's name, F opens the keychain.
@@ -154,25 +182,30 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
     if (m.kind !== 'level') {
       const modes = modesFor(m.kind, m.noAuto)
       const bw = (inner - 8 * (modes.length - 1)) / modes.length
-      modes.forEach((mode, i) => button(ctx, left + i * (bw + 8), y, bw, 60, MODE_WORD[mode], s.mode === mode, m.accent))
+      modes.forEach((mode, i) => button(ctx, left + i * (bw + 8), y, bw, 60, MODE_WORD[mode], s.mode === mode, m.accent, 22, false, at(`mode:${mode}`)))
       y += 76
     }
     if (m.kind === 'count' && s.mode === 'count') {
-      button(ctx, left, y, 96, 96, '▼', false, m.accent, 54); button(ctx, left + inner - 96, y, 96, 96, '▲', false, m.accent, 54)
+      button(ctx, left, y, 96, 96, '▼', false, m.accent, 54, false, at('count:-1')); button(ctx, left + inner - 96, y, 96, 96, '▲', false, m.accent, 54, false, at('count:1'))
       text(ctx, String(s.count), W / 2, y + 44, 112, C.cream)
       text(ctx, s.count === 1 ? 'short per video' : 'shorts per video', W / 2, y + 104, 20, C.muted)
       y += 124
     } else if (m.kind === 'count' && s.mode === 'range') {
       const mw = (inner - 60) / 2
-      button(ctx, left, y + 14, mw, 68, String(s.from), false, m.accent, 46)
+      // Each end as the live panel's mini row: down, its number, up.
+      for (const [end, x0] of [['from', left], ['to', left + inner - mw]] as const) {
+        roundRect(ctx, x0, y + 14, mw, 68, 14); ctx.fillStyle = C.well; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = C.edge; ctx.stroke()
+        button(ctx, x0 + 6, y + 20, 56, 56, '▼', false, m.accent, 30, false, at(`${end}:-1`))
+        button(ctx, x0 + mw - 62, y + 20, 56, 56, '▲', false, m.accent, 30, false, at(`${end}:1`))
+        text(ctx, String(end === 'from' ? s.from : s.to), x0 + mw / 2, y + 48, 46, C.cream)
+      }
       text(ctx, 'to', W / 2, y + 48, 22, C.muted)
-      button(ctx, left + inner - mw, y + 14, mw, 68, String(s.to), false, m.accent, 46)
       y += 92
       text(ctx, 'shorts per video, Tyler picks within', W / 2, y + 10, 20, C.muted); y += 30
     } else if (m.kind === 'choice' && s.mode === 'on' && m.details.length) {
       text(ctx, chipsWord(m.stationKey), W / 2, y - 2, 15, C.brassHi, 0.08); y += 16
       const per = 3, cw = (inner - 8 * (per - 1)) / per
-      m.details.forEach((d, i) => button(ctx, left + (i % per) * (cw + 8), y + Math.floor(i / per) * 68, cw, 60, chipWord(d), s.choice === d, m.accent, 21))
+      m.details.forEach((d, i) => button(ctx, left + (i % per) * (cw + 8), y + Math.floor(i / per) * 68, cw, 60, chipWord(d), s.choice === d, m.accent, 21, false, at(`chip:${d}`)))
       y += Math.ceil(m.details.length / per) * 68
     } else if (m.kind === 'level') {
       text(ctx, 'LEVEL', W / 2, y - 2, 15, C.brassHi, 0.08); y += 14
@@ -181,6 +214,7 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
       steps.forEach((step, i) => {
         const on = step === 'off' ? s.mode === 'off' : s.mode === 'on' && s.choice === step
         const h = 120 * (0.34 + (0.66 * i) / Math.max(1, steps.length - 1))
+        o.hits?.push({ id: `level:${step}`, x: left + i * (bw + 6), y, w: bw, h: 120 })   // the whole column takes the click, not only the bar
         roundRect(ctx, left + i * (bw + 6), y + 120 - h, bw, h, 12)
         ctx.fillStyle = on ? m.accent : C.well; ctx.fill()
         ctx.lineWidth = 2; ctx.strokeStyle = on ? C.cream : C.edge; ctx.stroke()
@@ -188,27 +222,38 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
       })
       y += 130
       if (m.ms) {
-        button(ctx, left, y + 10, 64, 60, '▼', false, m.accent, 32); button(ctx, left + inner - 64, y + 10, 64, 60, '▲', false, m.accent, 32)
+        button(ctx, left, y + 10, 64, 60, '▼', false, m.accent, 32, false, at('ms:-1')); button(ctx, left + inner - 64, y + 10, 64, 60, '▲', false, m.accent, 32, false, at('ms:1'))
         text(ctx, m.ms.value, W / 2, y + 40, 46, C.cream)
         y += 76
         line(m.ms.line)
       }
-      button(ctx, left, y + 8, inner, 60, 'AUTO · Tyler decides', s.mode === 'auto', m.accent, 22, true)
+      button(ctx, left, y + 8, inner, 60, 'AUTO · Tyler decides', s.mode === 'auto', m.accent, 22, true, at('mode:auto'))
       y += 76
     }
     // Music and Sound effects: the HEAR button, as the live panel has it (station-preview.ts).
     if (hasPreview(m.stationKey)) {
       const plan = previewPlan(m.stationKey, s)
-      button(ctx, left, y + 12, inner, 58, m.playing ? `■ STOP ${(plan?.label ?? '').toUpperCase()}` : plan ? `▶ HEAR ${plan.label.toUpperCase()}` : 'OFF · NOTHING TO HEAR', Boolean(m.playing), m.accent, 24)
+      button(ctx, left, y + 12, inner, 58, m.playing ? `■ STOP ${(plan?.label ?? '').toUpperCase()}` : plan ? `▶ HEAR ${plan.label.toUpperCase()}` : 'OFF · NOTHING TO HEAR', Boolean(m.playing), m.accent, 24, false, at('hear'))
       y += 72
     }
     const said = panelLine(m.stationKey, s) || (m.kind === 'choice' && s.mode === 'on' && !m.details.length ? 'on' : '')
     if (said && m.kind !== 'level') line(said)
   }
+  // The hovered place: an outline in the light brass, as the live panel's :hover.
+  const hovered = o.hover ? o.hits?.find(h => h.id === o.hover) : undefined
+  if (hovered) { roundRect(ctx, hovered.x - 1, hovered.y - 1, hovered.w + 2, hovered.h + 2, 13); ctx.lineWidth = 3; ctx.strokeStyle = C.brassHi; ctx.stroke() }
   // The foot, at the face's bottom.
-  text(ctx, m.kind === 'level' && m.status === 'works' ? 'a level is a bar: taller is louder' : 'click or tap', left, fy + fh - 26, 16, C.muted, 0.04, 'left')
-  text(ctx, 'E for the mouse', left + inner, fy + fh - 26, 16, C.muted, 0.04, 'right')
+  const use = o.keys?.use ?? 'E'
+  const footLeft = m.kind === 'level' && m.status === 'works' ? (m.ms ? 'a bar is a pause length: taller is longer' : 'a level is a bar: taller is louder') : 'click or tap'
+  text(ctx, footLeft, left, fy + fh - 26, 16, C.muted, 0.04, 'left')
+  text(ctx, o.open ? '▲ ▼ ◀ ▶ keys too' : `${use} for the mouse`, left + inner, fy + fh - 26, 16, C.muted, 0.04, 'right')
   ctx.filter = 'none'
+  return y
+}
+
+/** The panel's height for content ending at `contentEnd` (what paintFarPlate returns): the face's bottom, the foot. */
+export function plateHeight(contentEnd: number): number {
+  return Math.ceil(contentEnd + 14 + 48)
 }
 
 /** The lit edge's width outside the plate, and the plate's own corner (22 panel pixels), in metres. */

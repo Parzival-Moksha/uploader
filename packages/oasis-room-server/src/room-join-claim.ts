@@ -20,10 +20,21 @@ export interface RoomAccess {
   admin: boolean
 }
 
+/**
+ * This server is closed today if either switch says so: OASIS_MODE=hosted, or a
+ * trimmed OASIS_PROFILE of 'hosted-openclaw'. Either one is enough, and the order
+ * of src/lib/oasis-profile.ts is deliberately NOT copied: there OASIS_PROFILE=local
+ * wins over OASIS_MODE=hosted, and here that would open a server that is closed today.
+ */
+export function isHostedRoomServer(): boolean {
+  const profile = process.env.OASIS_PROFILE?.trim()
+  return process.env.OASIS_MODE === 'hosted' || profile === 'hosted-openclaw'
+}
+
 function getRoomSigningKey(): string {
   const explicit = process.env.OASIS_ROOM_SIGNING_KEY || process.env.RELAY_SIGNING_KEY
   if (explicit) return explicit
-  if (process.env.OASIS_MODE === 'hosted') {
+  if (isHostedRoomServer()) {
     throw new Error('OASIS_ROOM_SIGNING_KEY or RELAY_SIGNING_KEY is required in hosted mode')
   }
   return 'oasis-room-dev-key-do-not-use-in-production'
@@ -32,7 +43,7 @@ function getRoomSigningKey(): string {
 export function shouldRequireRoomJoinClaim(): boolean {
   if (process.env.OASIS_ROOM_REQUIRE_JOIN_CLAIM === '0') return false
   if (process.env.OASIS_ROOM_REQUIRE_JOIN_CLAIM === '1') return true
-  return process.env.OASIS_MODE === 'hosted'
+  return isHostedRoomServer()
 }
 
 function signPayload(encodedPayload: string, key: string): string {
@@ -53,7 +64,9 @@ export function verifyRoomJoinClaim(
   if (typeof token !== 'string' || token.length === 0) {
     throw new Error('room join claim required')
   }
-  const [encodedPayload, signature] = token.split('.')
+  const parts = token.split('.')
+  if (parts.length !== 2) throw new Error('invalid room join claim')
+  const [encodedPayload, signature] = parts
   if (!encodedPayload || !signature) throw new Error('invalid room join claim')
   const expected = signPayload(encodedPayload, getRoomSigningKey())
   if (!safeEqual(expected, signature)) throw new Error('invalid room join claim signature')
@@ -80,6 +93,6 @@ export function fallbackRoomAccess(options: { userId?: unknown; pvpEnabled?: unk
     canRead: true,
     canWrite: true,
     pvpEnabled: options.pvpEnabled === true,
-    admin: process.env.OASIS_MODE !== 'hosted',
+    admin: !isHostedRoomServer(),
   }
 }

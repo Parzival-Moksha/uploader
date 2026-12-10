@@ -6,6 +6,8 @@ Your own Claude Code sessions, and the Codex or Claude Code agents you summon, a
 
 **Codex users:** summon a Codex agent from the Summon circle, on your own Codex login (the first one downloads the Oasis's Codex adapter once, about 540 MB). It talks in the village and builds with the world tools. Codex sessions you run outside the Oasis don't appear as characters.
 
+**Local models:** an agent can also run on a model on your own computer, with no Claude or Codex account: see [An agent on a local model](#an-agent-on-a-local-model).
+
 **Watch it first (5 minutes):** [Claude Code, in 3D](https://youtu.be/X5pplG1zsFE)
 
 ## Install: one sentence
@@ -14,7 +16,7 @@ Your own Claude Code sessions, and the Codex or Claude Code agents you summon, a
 
 | | Windows (PowerShell) | Mac (Terminal) |
 |---|---|---|
-| **Node.js 20 or later, and git** | `winget install -e --id OpenJS.NodeJS.LTS; winget install -e --id Git.Git` | `xcode-select --install` for git, then the LTS installer from [nodejs.org](https://nodejs.org) |
+| **Node.js 20 or later, and git** | two installers: [Node.js](https://nodejs.org/en/download) (the LTS one, .msi) and [Git](https://git-scm.com/downloads/win) (64-bit setup). Keep every default, Next to the end | `xcode-select --install` for git, then the LTS installer from [nodejs.org](https://nodejs.org) |
 | **Claude Code** (or Codex) | the one line just below this table | `curl -fsSL https://claude.ai/install.sh \| bash` |
 | **Signed in** | that same line starts the sign-in | run `claude` once and sign in when it asks |
 
@@ -24,7 +26,9 @@ Your own Claude Code sessions, and the Codex or Claude Code agents you summon, a
 irm https://claude.ai/install.ps1 | iex; $b = "$env:USERPROFILE\.local\bin"; $u = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (("$u" -split ';') -contains $b)) { [Environment]::SetEnvironmentVariable('Path', ((@("$u" -split ';' | Where-Object { $_ }) + $b) -join ';'), 'User') }; $env:Path += ";$b"; & "$b\claude.exe"
 ```
 
-Open PowerShell (Windows) or a terminal (Mac) to paste each line. Close it and open a new one after installing, so it finds the new commands. Windows asks "Do you want to allow this app to make changes?" while it installs Node: answer Yes.
+Open PowerShell (Windows) or a terminal (Mac) to paste each line. Close it and open a new one after installing, so it finds the new commands. Windows asks "Do you want to allow this app to make changes?" while it installs Node and git: answer Yes.
+
+**Already use winget?** One line does both: `winget install -e --id OpenJS.NodeJS.LTS --source winget; winget install -e --id Git.Git --source winget`. Without `--source winget` it can first ask you to accept the Microsoft Store's terms. If it fails (it did on an older Windows 10 laptop we tried), take the two installers.
 
 **The Claude app alone is not enough:** it doesn't give your computer the `claude` command the Oasis needs. Install Claude Code with the line above, then run it once and sign in when it asks (on Windows the one-paste line above does both).
 
@@ -34,9 +38,9 @@ Then tell your coding agent (Claude Code, Codex, or any agent that can run comma
 install the Oasis from github.com/Parzival-Moksha/uploader and open it
 ```
 
-**Install takes about 5 to 10 minutes · download 600 MB · 3.5 GB on disk · about 1 to 2.5 GB more the first time you make a video.**
+**Install takes about 5 to 10 minutes · download 600 MB · 3.5 GB on disk (have 6 GB free if Node, git and Claude Code are still to come) · about 1 to 2.5 GB more the first time you make a video.**
 
-**No coding agent at all?** Install Node.js and git (first row), then run the two lines under "By hand" below in a terminal. The village opens, and you can walk and build. To summon an agent, install Claude Code or Codex and sign in, as above.
+**No coding agent at all?** Install Node.js and git (first row), then run the two lines under "By hand" below in a terminal. The village opens, and you can walk and build. To summon an agent, install Claude Code or Codex and sign in, as above, or use [a local model](#an-agent-on-a-local-model).
 
 That is all: no plugin, no slash command. It clones this repository (**about 600 MB**: every world and avatar), installs and builds it and opens the village in your browser: about 5 minutes in all on our Windows test machine and on a clean Mac, measured on 24 Nov (more on a slow line; the download alone took half a minute on a fast one). Every Claude Code session on this machine shows up there. It runs on Windows, macOS and Linux.
 
@@ -50,6 +54,20 @@ node uploader/scripts/oasis.mjs start
 The first start takes about 5 minutes; then the village opens in your browser by itself. Leave this window open.
 
 Start it only this way (`pnpm dev` and `npm start` run the same script): `next dev` or `next start` alone gives a page without the engine, the database or the village, an empty world where nobody can be summoned. `node scripts/oasis.mjs status` says what is running and which version, `node scripts/oasis.mjs stop` stops it. **To update:** in the Oasis folder, `node scripts/oasis.mjs update` (git pull, then a rebuild; your worlds, agents and keys stay). The version is in the main menu (M), under the Oasis's name. It works the same on Windows, macOS and Linux. (macOS: installs and opens on a clean Mac at every release, checked by machine; no person has watched a Mac install yet. Linux: written with care, not yet run by us.)
+
+## An agent on a local model
+
+An agent in the village can think with a model that runs on your own computer, through [Ollama](https://ollama.com). It gets the same world tools as any other agent; how well it uses them depends on the model. With a model Ollama runs on your computer (not one of its cloud models), what it reads stays on your machine.
+
+1. **Get a model that can use tools, as large as your card can hold.** Two agents in our own village run on Qwen4-35B-A3B in its 2-bit version, served with llama.cpp from a laptop with a 16 GB RTX 3080. They fix code and place things in the world. A 9B model on an 8 GB card with other programs open was too slow to be useful.
+2. **Give it room: a context length of at least 64,000.** On a graphics card with less than 24 GB, Ollama starts with about 4,000, which is too little for an agent. Change it in the Ollama app under Settings (the context length slider), or set `OLLAMA_CONTEXT_LENGTH=64000` before Ollama starts. A longer context takes more memory. `ollama ps` shows the length in use, and whether the model fits your graphics card.
+3. **In the Oasis:** Agents → **Summon an agent** → **Any model**. The address is already Ollama's. Press **List its models**, pick yours, and press **Summon**.
+
+**Give it a folder of its own.** It runs commands and changes files without asking first (only Oasis tools that spend money, or make, clear or switch a world, ask), and small models make odd moves.
+
+The first one downloads a small open-source agent program once ([Pi](https://github.com/earendil-works/pi), about 27 MB, plus its own Node.js if yours is older than 22.19), so that first summon needs the internet. A model that does not fit your graphics card still runs, but slowly.
+
+The same form has buttons for LM Studio and OpenRouter, and takes any other address that speaks the OpenAI or Anthropic style, with a key if it needs one. We have not tested those two from a fresh install yet. With an address on the internet, what the agent reads goes there; the form says so under the address.
 
 ## Optional: the Claude Code plugin
 

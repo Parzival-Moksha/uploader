@@ -8,6 +8,7 @@ import type { CarbonMission } from '../../lib/village/carbon-missions'
 import { useOasisStore } from '../../store/oasisStore'
 
 let latest: CarbonMission[] = []
+let refreshVersion = 0
 const listeners = new Set<() => void>()
 
 function villageAgents(): Array<{ id: string; name: string }> {
@@ -22,10 +23,12 @@ export function applyVillageMissionCounts(): void {
 
 /** Read the folder again (through /api/village/questions); the counts follow. Quiet without a folder (hosted). */
 export async function refreshVillageMissions(): Promise<CarbonMission[]> {
+  const version = ++refreshVersion
   try {
     const response = await fetch('/api/village/questions', { cache: 'no-store' })
     if (!response.ok) return latest
     const data = await response.json() as { missions?: CarbonMission[] }
+    if (version !== refreshVersion) return latest
     latest = Array.isArray(data.missions) ? data.missions : []
     applyVillageMissionCounts()
     listeners.forEach(listener => listener())

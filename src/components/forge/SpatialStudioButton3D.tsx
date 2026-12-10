@@ -16,6 +16,7 @@ import { insideButtonReach } from '@/lib/studio/drum'
 import { StudioPlate } from './StudioPlate'
 import { StudioRecordingShrine3D } from './StudioRecordingShrine3D'
 import { StudioRulesPanel3D } from './StudioRulesPanel3D'
+import { STUDIO_RECORDING_TOP, STUDIO_RULES_OFFSET } from '@/lib/studio/studio-editor-target'
 
 const FONT = '/fonts/inter-latin-700.woff'
 const ONE_SIDED = { side: THREE.FrontSide } as unknown as Record<string, never>
@@ -24,7 +25,7 @@ const CREAM = '#ffe8c2'
 const DETAIL = '#d9c7a6'
 /** Each button's colour, and the world y its bezel sits at (Architect lowered the brass caps to 0.970 / 0.870, 1 cm under these). */
 const BUTTONS: Record<string, { color: string; pedestalTop: number }> = {
-  pick_clip: { color: '#14b8a6', pedestalTop: 0.88 },
+  pick_clip: { color: '#14b8a6', pedestalTop: STUDIO_RECORDING_TOP },
   studio_make_video: { color: '#dc2626', pedestalTop: 0.98 },
 }
 const DOME_R = 0.25
@@ -110,7 +111,7 @@ export function SpatialStudioButton3D({ object, canClickInteract, runInteraction
         {/* its name on a small plate just behind it, the button's line under the name */}
         {shrine ? <>
           <group position={[0, 0.82, -DOME_R - 0.12]}><StudioRecordingShrine3D object={object} /></group>
-          <group position={[2.1, 0.90, -DOME_R - 0.12]}><StudioRulesPanel3D /></group>
+          <group position={STUDIO_RULES_OFFSET}><StudioRulesPanel3D /></group>
         </> : <group position={[0, 0.34, -DOME_R - 0.12]}>
           <StudioPlate width={0.9} height={0.32} accent={kind.color} title={object.label || ''} hot={interactionHint} pressedAt={object.lastInteractionAt ?? null}>
             {line ? (

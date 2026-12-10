@@ -13,7 +13,6 @@
 // Server-side only. Days run 04:20 to 04:20 like the rest (claude-usage-index localDay).
 
 import { promises as fs, existsSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -213,14 +212,26 @@ export function hermesHome(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(os.homedir(), '.hermes')
 }
 
+type SqliteDb = { prepare: (sql: string) => { all: () => unknown[] }; close: () => void }
+
+/**
+ * A database opened read-only with Node's own SQLite (Node 22.13+; throws where it is not there, which callers
+ * turn into "could not be read here"). It is taken from process.getBuiltinModule, NOT from createRequire: the page
+ * build (webpack) turns `createRequire(...)('node:sqlite')` into `(void 0)('node:sqlite')`, so under the running
+ * page no database could ever be opened (Gemini and Hermes read 0 on the owner's screen, 9 Dec).
+ */
+function openReadOnly(file: string): SqliteDb {
+  const load = (process as unknown as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule
+  const sqlite = typeof load === 'function' ? (load.call(process, 'node:sqlite') as { DatabaseSync?: new (file: string, options?: { readOnly?: boolean }) => SqliteDb } | undefined) : undefined
+  if (!sqlite?.DatabaseSync) throw new Error('node:sqlite is not available in this Node')
+  return new sqlite.DatabaseSync(file, { readOnly: true })
+}
+
 /** Hermes's sessions, read-only (Node's own SQLite, Node 22.13+); null when this Node or this machine cannot. */
 function readHermesSessions(dbFile: string): HermesSessionRow[] | null {
   if (!existsSync(dbFile)) return null
   try {
-    // Loaded at run time so the page build never bundles it (node:sqlite is a Node 22 built-in).
-    const req = createRequire(path.join(process.cwd(), 'package.json'))
-    const { DatabaseSync } = req('node:sqlite') as { DatabaseSync: new (file: string, options?: { readOnly?: boolean }) => { prepare: (sql: string) => { all: () => unknown[] }; close: () => void } }
-    const db = new DatabaseSync(dbFile, { readOnly: true })
+    const db = openReadOnly(dbFile)
     try {
       return db.prepare('SELECT started_at, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM sessions').all() as HermesSessionRow[]
     } finally { db.close() }
@@ -299,12 +310,9 @@ export function agyDays(conversations: AgyConversation[], days: DayParts = new M
   return days
 }
 
-type SqliteDb = { prepare: (sql: string) => { all: () => unknown[] }; close: () => void }
 function readAgyConversation(file: string): AgyConversation | null {
   try {
-    const req = createRequire(path.join(process.cwd(), 'package.json'))
-    const { DatabaseSync } = req('node:sqlite') as { DatabaseSync: new (file: string, options?: { readOnly?: boolean }) => SqliteDb }
-    const db = new DatabaseSync(file, { readOnly: true })
+    const db = openReadOnly(file)
     try {
       const calls = (db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all() as Array<{ data: Uint8Array | null }>).map(r => r.data).filter((d): d is Uint8Array => Boolean(d))
       const step = (db.prepare('SELECT metadata FROM steps ORDER BY idx LIMIT 1').all() as Array<{ metadata: Uint8Array | null }>)[0]
@@ -317,7 +325,7 @@ const agyCache = new Map<string, { stamp: string; days: DayParts }>()
 
 async function geminiUsage(home: string, now: Date): Promise<RuntimeUsage> {
   const base = { runtime: 'gemini' as const, label: 'Gemini (Antigravity)', source: 'its conversation databases (~/.gemini/antigravity*/conversations)' }
-  const limits: PlanLimits = { told: false, why: 'not told by Google: agy keeps its quota inside its own service and writes no plan figure' }
+  const limits: PlanLimits = { told: false, why: 'Allowance not told by Google' }
   const files = [
     ...(await listFiles(path.join(home, '.gemini', 'antigravity-cli', 'conversations'), name => name.endsWith('.db'))),
     ...(await listFiles(path.join(home, '.gemini', 'antigravity', 'conversations'), name => name.endsWith('.db'))),
@@ -403,14 +411,14 @@ async function codexUsage(home: string, now: Date): Promise<RuntimeUsage> {
 
 /** Codex's plan limit from the newest reading in its session files: only windows still running, else said plainly why not. */
 export function codexLimits(newest: { at: number; windows: PlanWindow[] } | null, now: number): PlanLimits {
-  if (!newest) return { told: false, why: 'Codex has not written a rate-limit reading yet (it does with its next answer)' }
+  if (!newest) return { told: false, why: 'Allowance: Codex has not reported yet' }
   const windows = liveWindows(newest.windows, now)
-  if (!windows.length) return { told: false, why: 'its last reading is from before its windows reset; the next Codex answer brings a new one' }
+  if (!windows.length) return { told: false, why: 'Allowance: reset since its last report' }
   return { told: true, windows, asOf: newest.at }
 }
 
-/** Grok writes no plan figure to any file; `grok usage --json` needs its background service, which this reader never starts (Anorak, 7 Dec: files only). */
-const GROK_LIMITS: PlanLimits = { told: false, why: "Grok gives its plan limit only through its own /usage or its running background service; not in any file" }
+/** Grok writes no plan figure to any file (the short line is what the window says); `grok usage --json` needs its background service, which this reader never starts (Anorak, 7 Dec: files only). */
+const GROK_LIMITS: PlanLimits = { told: false, why: "Allowance only in Grok's /usage" }
 
 const grokSessionCache = new Map<string, { stamp: string; days: DayParts }>()
 

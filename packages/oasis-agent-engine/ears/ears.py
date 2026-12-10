@@ -25,6 +25,7 @@ ElevenLabs, don't come through here: lib/ears.mjs talks to them itself.)
 import argparse
 import base64
 import ctypes
+import hashlib
 import json
 import os
 import queue
@@ -58,7 +59,27 @@ MODELS = {
     "whisper-turbo": {"engine": "whisper", "repo": "mobiuslabsgmbh/faster-whisper-large-v3-turbo", "what": "Whisper Large v3 Turbo (1.6 GB)"},
     "whisper-large": {"engine": "whisper", "repo": "Systran/faster-whisper-large-v3", "what": "Whisper Large v3 (3 GB)"},
     "whisper-distil": {"engine": "whisper", "repo": "Systran/faster-distil-whisper-large-v3", "what": "Distil-Whisper Large v3 (1.5 GB)", "lang": "en"},
+    "cohere-nano": {"engine": "cohere", "repo": "CohereLabs/cohere-transcribe-2.0-nano", "what": "Cohere Nano (0.9 GB)"},
 }
+# Cohere Transcribe 2 Nano (CohereLabs, Apache 2.0): only from its official page, at one pinned revision, safetensors
+# and no custom code (transformers' own CohereAsrV2ForConditionalGeneration). The files it needs, each with its size and
+# its hash on that page (git blob sha1 for the small ones, sha256 for the weights): a file that comes back different is
+# refused. Its tests/, assets/ and fp8_scales.safetensors are never fetched. The weights come last (the long download).
+COHERE_REVISION = "5c711e69110b7a9759876fe2e1ad4d831ab7bdc8"
+COHERE_FILES = {
+    "config.json": (1936, "git", "ed1cfecb6d0c82285e3c34eff01438c7fd34f3f2"),
+    "generation_config.json": (250, "git", "42c2b9b1b90418714b53765425d19b6ebef69ede"),
+    "processor_config.json": (1187, "git", "4a1748576c0244f653a3ca291a5f387b19f66460"),
+    "special_tokens_map.json": (4086, "git", "33344ee8224d3570e8cb99f7325e278a89139929"),
+    "tokenizer.json": (1816684, "git", "16371a71ddd4380f565fff11ee3faed9a746fc43"),
+    "tokenizer_config.json": (4238, "git", "fe9d73ee297dc8a7f1e8eb8b41d5c123ddfcc838"),
+    "chat_template.jinja": (1921, "git", "b0fb6e41154d035db76b0950b88a1be13495c64a"),
+    "alignment_tokenizer/tokenizer.json": (1639617, "git", "6945f556ff731cf5188098aaefa083aac70f6ad3"),
+    "alignment_tokenizer/tokenizer_config.json": (269, "git", "01ee1ee7e4ef6e812a7b5cc8e14b72a440db3a8e"),
+    "model.safetensors": (912147414, "sha256", "4b59b6cec716eb988ac7e2e519293d42c5ddd6c615f58914849508f6d2bedc14"),
+}
+# The 14 languages it knows; anything else (Hungarian, "auto") lets it find the language by itself.
+COHERE_LANGS = {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"}
 for _k, _v in MODELS.items():
     _v["id"] = _k
 UPDATE = float(os.environ.get("EARS_UPDATE", "0.3"))  # seconds of audio between two looks at the line being spoken
@@ -118,14 +139,19 @@ class Progress:
             say(t="status", text=f"Downloading {self.what}: {pct}% (one time)")
 
 
-def fetch(url, dest, what):
-    """Downloads url to dest (via a .part file), with progress."""
+def fetch(url, dest, what, check=None):
+    """Downloads url to dest (via a .part file), with progress. check = (size, "sha256" | "git", hex): the file must have
+    that size and hash (git: the sha1 of its git blob, as a Hugging Face page lists a small file), else it is refused."""
     dest = Path(dest)
     if dest.exists():
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     progress = Progress(what)
+    digest = None
+    if check:
+        size, kind, _ = check
+        digest = hashlib.sha256() if kind == "sha256" else hashlib.sha1(b"blob %d\0" % size)
     req = urllib.request.Request(url, headers={"User-Agent": "Tyler-ears"})
     with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
         total = int(r.headers.get("content-length") or 0)
@@ -135,9 +161,14 @@ def fetch(url, dest, what):
             if not chunk:
                 break
             f.write(chunk)
+            if digest:
+                digest.update(chunk)
             done += len(chunk)
             if total:
                 progress(done / total)
+    if check and (done != check[0] or digest.hexdigest() != check[2]):
+        part.unlink()
+        raise ValueError(f"{dest.name} came back different from the one on its official page ({done} bytes): refused")
     part.replace(dest)
     return dest
 
@@ -171,14 +202,14 @@ def hf_on_disk(repo, files, models_dir):
     return None
 
 
-def hf_model(repo, files, models_dir, what):
-    """A Hugging Face model folder, downloaded the first time."""
+def hf_model(repo, files, models_dir, what, revision="main", checks=None):
+    """A Hugging Face model folder, downloaded the first time (checks: file -> fetch's check)."""
     folder = hf_on_disk(repo, files, models_dir)
     if folder:
         return folder
     folder = Path(models_dir) / "hf" / repo.split("/")[-1]
     for f in files:
-        fetch(f"https://huggingface.co/{repo}/resolve/main/{f}", folder / f, what)
+        fetch(f"https://huggingface.co/{repo}/resolve/{revision}/{f}", folder / f, what, (checks or {}).get(f))
     return folder
 
 
@@ -447,6 +478,125 @@ def whisper(spec, models_dir, threads):
     return Lines(WhisperReader(spec, models_dir), silero_vad(models_dir))
 
 
+class Cohere:
+    """Cohere Transcribe 2 Nano (transformers, PyTorch) for a whole voice message: no streaming, so no partial words; it
+    reads the recording piece by piece as it comes in and each piece settles as one line. Measured on the owner's voice
+    (9 Dec, 14.7 min against ElevenLabs): 5.1% of words differ (Whisper Turbo 7.0%); 60x real time on his RTX 4060
+    beside the Oasis, 17x on 6 processor threads.
+    On the graphics card by default (the owner, 9 Dec evening: "100 fps in the Oasis is plenty"), in bfloat16 and pieces
+    of at most 60 s, because a 15-minute message at once overflowed the 8 GB card beside the Oasis and crawled. The
+    processor (float32, pieces of 5 minutes) when this Python's torch has no CUDA, when the card will not take the model,
+    or for the rest of a message after the card ran out of memory; EARS_COHERE_DEVICE=cpu asks for it outright. A piece
+    ends at the quietest moment of its last 10 s; the processor itself cuts a piece into 35 s windows."""
+
+    QUIET = 10 * RATE  # where a piece may end: its last 10 s
+    STEP = int(0.2 * RATE)  # the quiet moment looked for
+    PIECE = {"cuda": 60 * RATE, "cpu": 300 * RATE}
+
+    def __init__(self, spec, models_dir, threads):
+        # Only the folder on disk is read: no network once it is here, and no compiled "kernels" from the Hub
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        folder = hf_model(spec["repo"], list(COHERE_FILES), models_dir, spec["what"], COHERE_REVISION, COHERE_FILES)
+        say(t="status", text="Loading Cohere Nano…")
+        import torch
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+        self.torch = torch
+        self.threads = max(1, threads)
+        self.proc = AutoProcessor.from_pretrained(str(folder))
+        self.model = None
+        asked = os.environ.get("EARS_COHERE_DEVICE", "cuda").strip().lower()
+        if asked != "cpu":
+            if not torch.cuda.is_available():
+                log("cohere: no CUDA here (this Python's torch has none, or there is no NVIDIA card): on the processor")
+            else:
+                try:
+                    self.model = AutoModelForSpeechSeq2Seq.from_pretrained(str(folder), dtype=torch.bfloat16, use_kernels=False).to("cuda").eval()
+                    self._use("cuda")
+                except Exception as e:  # out of memory beside the Oasis, a driver too old for this torch …
+                    log(f"cohere: the graphics card did not take the model ({type(e).__name__}: {str(e)[:160]}): on the processor")
+                    self.model = None
+                    torch.cuda.empty_cache()
+        if self.model is None:
+            self.model = AutoModelForSpeechSeq2Seq.from_pretrained(str(folder), dtype=torch.float32, use_kernels=False).eval()
+            self._use("cpu")
+
+    def _use(self, device):
+        self.device = device
+        self.dtype = self.torch.bfloat16 if device == "cuda" else self.torch.float32
+        self.piece = self.PIECE[device]
+        if device == "cpu":
+            self.torch.set_num_threads(self.threads)
+        else:
+            self.torch.cuda.reset_peak_memory_stats()
+        log(f"cohere: on the {'graphics card' if device == 'cuda' else f'processor, {self.threads} threads'}, pieces of {self.piece // RATE} s")
+
+    def _to_cpu(self, why):
+        """The card ran out mid-message: the model moves to the processor and the message goes on there."""
+        log(f"cohere: the graphics card ran out ({why}): the rest on the processor")
+        self.model = self.model.to("cpu", dtype=self.torch.float32)
+        self.torch.cuda.empty_cache()
+        self._use("cpu")
+
+    def start(self, emit, lang):
+        self.emit = emit
+        self.lang = lang if lang in COHERE_LANGS else None
+        self.buf = np.zeros(0, np.float32)
+        self.fed = 0
+        self.line = 0
+
+    def add(self, samples):
+        self.buf = np.concatenate([self.buf, samples])
+        self.fed += len(samples)
+        while len(self.buf) >= self.piece + self.QUIET:
+            j = quiet_cut(self.buf, self.piece, self.QUIET, self.STEP)
+            self._read(self.buf[:j])
+            self.buf = self.buf[j:]
+
+    def _generate(self, audio):
+        inputs = self.proc.apply_transcription_request(audio, language=self.lang).to(self.device, dtype=self.dtype)
+        with self.torch.inference_mode():
+            out = self.model.generate(**inputs)
+        return self.proc.decode(out, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])[0].strip()
+
+    def _read(self, audio):
+        if len(audio) < RATE // 10:
+            return
+        t = time.perf_counter()
+        try:
+            text = self._generate(audio)
+        except self.torch.cuda.OutOfMemoryError as e:
+            if self.device != "cuda":
+                raise
+            self._to_cpu(f"{type(e).__name__}")
+            text = self._generate(audio)
+        took = time.perf_counter() - t
+        if self.device == "cuda":
+            peak = self.torch.cuda.max_memory_allocated() / 2**20
+            held = self.torch.cuda.max_memory_reserved() / 2**20
+            log(f"cohere: {len(audio) / RATE:.0f} s in {took:.1f} s on the graphics card, peak {peak:.0f} MiB (held {held:.0f} MiB)")
+        else:
+            log(f"cohere: {len(audio) / RATE:.0f} s in {took:.1f} s on the processor")
+        if text:
+            self.line += 1
+            self.emit("final", self.line, text, self.fed / RATE, took)
+
+    def stop(self):
+        self._read(self.buf)
+        self.buf = np.zeros(0, np.float32)
+
+
+def quiet_cut(audio, end, window, step):
+    """Where to end a piece of about `end` samples: the middle of the quietest `step` in the `window` before `end`."""
+    end = min(end, len(audio))
+    a = max(0, end - window)
+    tail = audio[a:end]
+    if len(tail) <= step:
+        return end
+    energy = np.convolve(tail.astype(np.float64) ** 2, np.ones(step), "valid")
+    return a + int(np.argmin(energy)) + step // 2
+
+
 class Streaming:
     """A true streaming model (sherpa-onnx): NVIDIA Nemotron 3.5 ASR Streaming 0.6B hears the audio in 0.56 s steps
     and keeps its place, so nothing is read twice and the words come at a steady pace, in 40 languages from one model
@@ -522,7 +672,7 @@ class Streaming:
 
 def load(name, models_dir, threads):
     spec = MODELS[name]
-    return {"moonshine": Moonshine, "streaming": Streaming, "parakeet": parakeet, "whisper": whisper}[spec["engine"]](spec, models_dir, threads)
+    return {"moonshine": Moonshine, "streaming": Streaming, "parakeet": parakeet, "whisper": whisper, "cohere": Cohere}[spec["engine"]](spec, models_dir, threads)
 
 
 def on_disk(name, models_dir):
@@ -532,6 +682,8 @@ def on_disk(name, models_dir):
         return any((root / "moonshine" / "download.moonshine.ai" / "model" / spec["dir"]).glob("*/encoder.ort"))
     if spec["engine"] == "whisper":
         return hf_on_disk(spec["repo"], WHISPER_FILES, models_dir) is not None
+    if spec["engine"] == "cohere":
+        return hf_on_disk(spec["repo"], list(COHERE_FILES), models_dir) is not None
     return all((root / "sherpa" / d / "tokens.txt").exists() for d in (spec["dir"], spec.get("final")) if d)
 
 

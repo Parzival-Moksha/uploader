@@ -15,6 +15,7 @@ import { questionsDir, rewriteBoard, tellAgent, tellAnswer } from '@/lib/village
 import { ANSWER_MAX, setCarbonScore, nowMissions, answerCarbonMission, askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, formatUnclearNote, formatAttachmentFailedNote, noteAttachmentFailed, isCarbonFile, markUnclear, parseCarbonMission, sortCarbon } from '@/lib/village/carbon-missions'
 import { isAutomationRequest } from '@/lib/village/work-vow'
 import { withMissionMedia } from '@/lib/village/mission-media'
+import { MissionBusyError, withMissionLock } from '../../../../../packages/oasis-agent-engine/src/mission-file-lock.js'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -29,6 +30,31 @@ const normalize = (text: string) => text.replace(/^\uFEFF/, '').replace(/\r\n?/g
 function localDate(now = new Date()): string {
   const two = (n: number) => String(n).padStart(2, '0')
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`
+}
+
+/**
+ * Read the file, check it is what he was looking at, write `compute`'s text: under the mission file lock
+ * (mission-file-lock.js), so a thread entry written at the same moment (his Send, an agent's me.mjs) is not lost.
+ */
+async function rewrite(file: string, expected: string, compute: (text: string) => string | null): Promise<{ next: string } | { response: Response }> {
+  try {
+    return await withMissionLock(file, async () => {
+      let text: string
+      try {
+        text = normalize(await fs.readFile(file, 'utf8'))
+      } catch {
+        return { response: NextResponse.json({ error: 'mission not found' }, { status: 404 }) }
+      }
+      if (text !== normalize(expected)) return { response: NextResponse.json({ error: 'the mission changed while you had it open: look at it again' }, { status: 409 }) }
+      const next = compute(text)
+      if (next === null) return { response: NextResponse.json({ error: 'the score must be whole numbers 1 to 5 and the mission needs a full score' }, { status: 400 }) }
+      await fs.writeFile(file, next, 'utf8')
+      return { next }
+    })
+  } catch (error) {
+    if (error instanceof MissionBusyError) return { response: NextResponse.json({ error: error.message }, { status: 503 }) }
+    throw error
+  }
 }
 
 export async function GET(request: NextRequest) {
@@ -64,17 +90,10 @@ export async function POST(request: NextRequest) {
   // He changes urgency, impact or ease in the expanded mission (7 Dec): only the score line is rewritten.
   if (body?.score && typeof body.score === 'object') {
     if (!file || typeof body.expected !== 'string') return NextResponse.json({ error: 'file and expected are required' }, { status: 400 })
-    let text: string
-    try {
-      text = normalize(await fs.readFile(file, 'utf8'))
-    } catch {
-      return NextResponse.json({ error: 'mission not found' }, { status: 404 })
-    }
-    if (text !== normalize(body.expected)) return NextResponse.json({ error: 'the mission changed while you had it open: look at it again' }, { status: 409 })
     const edit = body.score as { ease?: unknown; impact?: unknown; urgency?: unknown }
-    const next = setCarbonScore(text, { ease: edit.ease as number | undefined, impact: edit.impact as number | undefined, urgency: edit.urgency as number | undefined })
-    if (next === null) return NextResponse.json({ error: 'the score must be whole numbers 1 to 5 and the mission needs a full score' }, { status: 400 })
-    await fs.writeFile(file, next, 'utf8')
+    const done = await rewrite(file, body.expected, text => setCarbonScore(text, { ease: edit.ease as number | undefined, impact: edit.impact as number | undefined, urgency: edit.urgency as number | undefined }))
+    if ('response' in done) return done.response
+    const next = done.next
     const mission = parseCarbonMission(path.basename(file), next)
     const board = await rewriteBoard()
     return NextResponse.json({ ok: true, mission, board })
@@ -82,15 +101,9 @@ export async function POST(request: NextRequest) {
   // "Not enough to decide": mark the file (it sinks until its body changes) and tell whoever asked.
   if (body?.unclear === true) {
     if (!file || typeof body.expected !== 'string') return NextResponse.json({ error: 'file and expected are required' }, { status: 400 })
-    let text: string
-    try {
-      text = normalize(await fs.readFile(file, 'utf8'))
-    } catch {
-      return NextResponse.json({ error: 'mission not found' }, { status: 404 })
-    }
-    if (text !== normalize(body.expected)) return NextResponse.json({ error: 'the mission changed while you had it open: look at it again' }, { status: 409 })
-    const next = markUnclear(text, localDate())
-    await fs.writeFile(file, next, 'utf8')
+    const done = await rewrite(file, body.expected, text => markUnclear(text, localDate()))
+    if ('response' in done) return done.response
+    const next = done.next
     const mission = parseCarbonMission(path.basename(file), next)
     const [told, board] = await Promise.all([tellAgent(mission.by, formatUnclearNote(mission)), rewriteBoard()])
     return NextResponse.json({ ok: true, mission, told, board })
@@ -103,15 +116,10 @@ export async function POST(request: NextRequest) {
   const failed = Array.isArray(body.attachmentFailed) ? body.attachmentFailed.filter((n): n is string => typeof n === 'string' && n.trim().length > 0).map(n => n.slice(0, 200)).slice(0, 10) : []
   if (failed.length) {
     if (body.answer.length > ANSWER_MAX) return NextResponse.json({ error: `the answer is ${body.answer.length.toLocaleString('en-GB')} characters; the most is ${ANSWER_MAX.toLocaleString('en-GB')}` }, { status: 413 })
-    let text: string
-    try {
-      text = normalize(await fs.readFile(file, 'utf8'))
-    } catch {
-      return NextResponse.json({ error: 'mission not found' }, { status: 404 })
-    }
-    if (text !== normalize(body.expected)) return NextResponse.json({ error: 'the mission changed while you had it open: look at it again' }, { status: 409 })
-    const next = noteAttachmentFailed(text, body.answer, failed, localDate())
-    await fs.writeFile(file, next, 'utf8')
+    const words = body.answer
+    const done = await rewrite(file, body.expected, text => noteAttachmentFailed(text, words, failed, localDate()))
+    if ('response' in done) return done.response
+    const next = done.next
     const mission = parseCarbonMission(path.basename(file), next)
     const [told, board] = await Promise.all([tellAgent(mission.by, formatAttachmentFailedNote(mission, body.answer, failed)), rewriteBoard()])
     return NextResponse.json({ ok: true, counted: false, mission, told, board })
@@ -119,15 +127,10 @@ export async function POST(request: NextRequest) {
   if (body.answer.length > ANSWER_MAX) return NextResponse.json({ error: `the answer is ${body.answer.length.toLocaleString('en-GB')} characters; the most is ${ANSWER_MAX.toLocaleString('en-GB')}` }, { status: 413 })
   const state = body.state === 'parked' ? 'parked' : 'answered'
   const took = typeof body.took === 'number' && Number.isFinite(body.took) ? Math.max(0, Math.round(body.took)) : null
-  let current: string
-  try {
-    current = normalize(await fs.readFile(file, 'utf8'))
-  } catch {
-    return NextResponse.json({ error: 'mission not found' }, { status: 404 })
-  }
-  if (current !== normalize(body.expected)) return NextResponse.json({ error: 'the mission changed while you had it open: look at it again' }, { status: 409 })
-  const next = answerCarbonMission(current, { answer: body.answer, state, took, date: localDate() })
-  await fs.writeFile(file, next, 'utf8')
+  const answer = body.answer
+  const done = await rewrite(file, body.expected, current => answerCarbonMission(current, { answer, state, took, date: localDate() }))
+  if ('response' in done) return done.response
+  const next = done.next
   const mission = parseCarbonMission(path.basename(file), next)
   const [told, board] = await Promise.all([tellAnswer(mission, body.answer, state, took), rewriteBoard()])
   return NextResponse.json({ ok: true, mission, told, board })

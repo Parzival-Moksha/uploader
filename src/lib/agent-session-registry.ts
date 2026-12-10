@@ -54,6 +54,8 @@ export async function listAgentSessionRecords(agentType: string): Promise<AgentS
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 }
 
+let writeChain: Promise<unknown> = Promise.resolve()
+
 export async function upsertAgentSessionRecord(
   sessionId: string,
   agentType: string,
@@ -64,6 +66,16 @@ export async function upsertAgentSessionRecord(
   if (!safeSessionId) throw new Error('sessionId is required')
   if (!safeAgentType) throw new Error('agentType is required')
 
+  const run = writeChain.then(() => performUpsert(safeSessionId, safeAgentType, options))
+  writeChain = run.catch(() => {})
+  return run
+}
+
+async function performUpsert(
+  safeSessionId: string,
+  safeAgentType: string,
+  options: { model?: string } | undefined,
+): Promise<AgentSessionRecord> {
   const registry = await readRegistry()
   const now = new Date().toISOString()
   const previous = registry[safeSessionId]

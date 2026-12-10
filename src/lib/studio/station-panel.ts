@@ -29,9 +29,8 @@ export function panelTakesAnyValue(stationKey: string | null | undefined): boole
   return Boolean(stationKey && ANY_VALUE_KEYS.has(stationKey))
 }
 
-/** Where the panel stands from its selector: right on it (Wizard stands the selector where its panel goes: Architect's
- *  station-local (-0.6, 1.25, 0.9), his 2b17d816), its centre at 1.25 m, tilted back 8 deg. */
-export const PANEL_LOCAL = { x: 0, y: 1.25, z: 0 } as const
+/** The panel is centered on its selector at 1.30 m, tilted back 8 degrees. */
+export const PANEL_LOCAL = { x: 0, y: 1.3, z: 0 } as const
 export const PANEL_TILT_RAD = (8 * Math.PI) / 180
 /** 560 px = 1.40 m: 400 px a metre (drei Html transform with distanceFactor 1). */
 export const PANEL_WIDTH_PX = 560

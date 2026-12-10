@@ -13,7 +13,7 @@
 // NOT stored in world data — per-user, ephemeral, always present.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import { useRef, useEffect, useState, useContext, useMemo, useSyncExternalStore } from 'react'
+import { useRef, useEffect, useState, useContext, useMemo, useSyncExternalStore, type MutableRefObject } from 'react'
 import { geometryVersion, groundHeightAt, groundUnder, guardStep } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
 import { bodyStep, isAirborne, type Body } from '../../lib/forge/jump'
@@ -27,11 +27,19 @@ import { isFreeMouseHeld, isFreeMouseTurning } from '../../lib/free-mouse-turn'
 import { angleDelta, easeTurn, offScreen, yawToward } from '../../lib/studio/station-turn'
 import { bodyFacesAim, legsStrafe } from '../../lib/forge/body-facing'
 import { firstPersonBlend, firstPersonBodyHidden, firstPersonCamera, zoomFloor } from '../../lib/camera-modes'
-import { useFrame, useLoader } from '@react-three/fiber'
+import { useFrame } from '@react-three/fiber'
 import { useKeyboardControls } from '@react-three/drei'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
+import { createHumanoidVRM, disposeHumanoidVRM, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
+import {
+  cameraHeightScaleFrom,
+  disposeOwnedBodyScene,
+  easeAvatarCameraHeight,
+  standInGaitPose,
+  startPlayerBodyLoad,
+} from '../../lib/forge/player-body-loader'
 import { useInputManager, consumeMouseLookDelta } from '../../lib/input-manager'
 import { AnimationController } from '../../lib/animation-state-machine'
 import { playerBaseSpeed } from '../../lib/forge/locomotion-set'
@@ -72,7 +80,7 @@ import { hasTerrainRelief, sampleTerrainHeightAt, terrainVertexIndex, TERRAIN_GR
 import { useOasisStore } from '../../store/oasisStore'
 import { getCachedJson, loadCachedJson, subscribeCachedJson } from '../../lib/cached-json'
 import { clipSideForStick, moveSideFor, stickWorldMove } from '../../lib/forge/move-side'
-import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, armedWeapon, castGestureFor, createHeldGun, getPlayerAvatarHeight, gunAimPoint, measureAvatarHeight, playerHeightScale, setPlayerAvatarHeight } from './combat-stance'
+import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, REFERENCE_AVATAR_HEIGHT, armedWeapon, castGestureFor, createHeldGun, getPlayerAvatarHeight, gunAimPoint, measureAvatarHeight, setPlayerAvatarHeight } from './combat-stance'
 import { aimDirection, cursorAimNdc } from '@/lib/cursor-aim'
 import { getLocalSessionId } from '../../lib/pvp-bridge'
 import { getVillageCombatVersion, getVillageVitals, isFlinching, subscribeVillageCombat } from '../../lib/village/village-combat'
@@ -436,8 +444,15 @@ export function PlayerAvatar({
   const [playerSpellCasting, setPlayerSpellCastingState] = useState(() => getPlayerSpellCasting())
   const [playerManaRecharging, setPlayerManaRechargingState] = useState(() => getPlayerManaRecharging())
 
-  // ── IBL one-shot flag ──────────────────────────────────────────────
+  // ── IBL one-shot flag + borrowed world envMap ledger ──────────────
+  // Tracks shared `scene.environment` textures attached to body materials so
+  // body disposal never disposes the world's shared environment texture.
   const appliedEnvRef = useRef<THREE.Texture | null>(null)
+  const borrowedEnvMapsRef = useRef(new WeakSet<THREE.Texture>())
+  // Measured height of the loaded body (applied to combat-stance & camera only once posed & visible,
+  // then eased in useFrame so swapping from the 1.65 m stand-in to a tall/short body never snaps the camera).
+  const measuredHeightRef = useRef(REFERENCE_AVATAR_HEIGHT)
+  const cameraHeightRef = useRef(REFERENCE_AVATAR_HEIGHT)
 
   // ── Keyboard input (from drei KeyboardControls wrapping Canvas) ────
   const [, getKeys] = useKeyboardControls()
@@ -578,66 +593,127 @@ export function PlayerAvatar({
   }, [])
 
   // ═══════════════════════════════════════════════════════════════════
-  // VRM LOADING — same pipeline as VRMCatalogRenderer
+  // VRM LOADING — non-suspending async loader with backoff retry
+  // Never suspends or throws out of PlayerAvatar: the single movement
+  // controller + camera stay alive on a plain walking body while the
+  // chosen file downloads or recovers from a failed download.
   // ═══════════════════════════════════════════════════════════════════
 
-  const vrmUrl = url + '#vrm-player'
-  const gltf = useLoader(GLTFLoader, vrmUrl, (loader) => {
-    loader.register((parser) => new VRMLoaderPlugin(parser))
-  })
-
   useEffect(() => {
-    const loadedVrm = gltf.userData.vrm as VRM | undefined
-    if (!loadedVrm) {
-      console.warn('[PlayerAvatar] No VRM data in', url)
-      return
+    vrmRef.current = null
+    soleRestRef.current = null
+    groundShiftRef.current = 0
+    appliedEnvRef.current = null
+    measuredHeightRef.current = REFERENCE_AVATAR_HEIGHT
+    setAvatarPoseReady(false)
+    setVrm(null)
+
+    interface LoadedPlayerBody {
+      vrm: VRM
+      sourceScene: THREE.Group
+      createdGlbVrm: VRM | null
+      soleRest: SoleRest | null
+      measuredHeight: number
     }
 
-    VRMUtils.rotateVRM0(loadedVrm)
-
-    // Material fixes — MToon GI, MeshBasic→Standard swap, shadows
-    // On a phone your own body's textures are drawn at most 1024 px (texture-cap.ts; Perf, 29 Nov).
-    const phone = isProbablyMobileDevice()
-    const cappedTextures = new Set<THREE.Texture>()
-    loadedVrm.scene.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        const mesh = child as THREE.Mesh
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-        if (phone) capMaterialTextures(mats, PHONE_OWN_BODY_TEXTURE_MAX, cappedTextures)
-        for (const mat of mats) {
-          const m = mat as unknown as Record<string, unknown>
-          if ('giEqualizationFactor' in m) m.giEqualizationFactor = 0.9
-          if (mat.type === 'MeshBasicMaterial') {
-            const basic = mat as THREE.MeshBasicMaterial
-            mesh.material = new THREE.MeshStandardMaterial({
-              color: basic.color, map: basic.map,
-              transparent: basic.transparent, opacity: basic.opacity,
-              side: basic.side, roughness: 0.8, metalness: 0.0,
-              envMapIntensity: 1.5,
-            })
-            continue
-          }
-          if ('envMapIntensity' in m) {
-            ;(mat as THREE.MeshStandardMaterial).envMapIntensity = 1.5
-          }
-          mat.needsUpdate = true
+    const disposeCandidate = ({ vrm: oldVrm, sourceScene, createdGlbVrm }: { vrm: VRM; sourceScene: THREE.Group; createdGlbVrm: VRM | null }) => {
+      try {
+        if (createdGlbVrm) {
+          disposeHumanoidVRM(createdGlbVrm)
+          disposeOwnedBodyScene(sourceScene, borrowedEnvMapsRef.current)
+        } else {
+          disposeOwnedBodyScene(oldVrm.scene, borrowedEnvMapsRef.current)
         }
-        mesh.castShadow = true
-        mesh.receiveShadow = true
-      }
+      } catch {}
+      if (vrmRef.current === oldVrm) vrmRef.current = null
+    }
+
+    const handle = startPlayerBodyLoad<LoadedPlayerBody>({
+      load: async () => {
+        const loader = new GLTFLoader()
+        loader.register((parser) => new VRMLoaderPlugin(parser))
+        const gltf = await loader.loadAsync(url)
+        const nativeVrm = gltf.userData.vrm as VRM | undefined
+        const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, url.split('/').pop())
+        const loadedVrm = nativeVrm ?? createdGlbVrm ?? null
+        if (!loadedVrm) {
+          disposeOwnedBodyScene(gltf.scene, borrowedEnvMapsRef.current)
+          return null
+        }
+
+        // Prepare materials, orientation, soles, and height inside the guarded load step so any
+        // error disposes this candidate cleanly and stays retryable.
+        try {
+          VRMUtils.rotateVRM0(loadedVrm)
+
+          // Material fixes — MToon GI, MeshBasic→Standard swap, shadows
+          // On a phone your own body's textures are drawn at most 1024 px (texture-cap.ts; Perf, 29 Nov).
+          const phone = isProbablyMobileDevice()
+          const cappedTextures = new Set<THREE.Texture>()
+          loadedVrm.scene.traverse((child) => {
+            if ((child as THREE.Mesh).isMesh) {
+              const mesh = child as THREE.Mesh
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+              if (phone) capMaterialTextures(mats, PHONE_OWN_BODY_TEXTURE_MAX, cappedTextures)
+              for (const mat of mats) {
+                const m = mat as unknown as Record<string, unknown>
+                if ('giEqualizationFactor' in m) m.giEqualizationFactor = 0.9
+                if (mat.type === 'MeshBasicMaterial') {
+                  const basic = mat as THREE.MeshBasicMaterial
+                  mesh.material = new THREE.MeshStandardMaterial({
+                    color: basic.color, map: basic.map,
+                    transparent: basic.transparent, opacity: basic.opacity,
+                    side: basic.side, roughness: 0.8, metalness: 0.0,
+                    envMapIntensity: 1.5,
+                  })
+                  continue
+                }
+                if ('envMapIntensity' in m) {
+                  ;(mat as THREE.MeshStandardMaterial).envMapIntensity = isHumanoidGLBVRM(loadedVrm) ? HUMANOID_GLB_ENVMAP_INTENSITY : 1.5
+                }
+                mat.needsUpdate = true
+              }
+              mesh.castShadow = true
+              mesh.receiveShadow = true
+            }
+          })
+
+          loadedVrm.scene.userData.oasisAvatar = true // casts in "Shadows: Avatars only" (SunShadows)
+          const soleRest = measureSoleRest(loadedVrm)
+          const measuredHeight = measureAvatarHeight(loadedVrm)
+          return { vrm: loadedVrm, sourceScene: gltf.scene, createdGlbVrm, soleRest, measuredHeight }
+        } catch (prepError) {
+          disposeCandidate({ vrm: loadedVrm, sourceScene: gltf.scene, createdGlbVrm })
+          throw prepError
+        }
+      },
+      onReady: ({ vrm: loadedVrm, soleRest, measuredHeight }) => {
+        vrmRef.current = loadedVrm
+        soleRestRef.current = soleRest
+        groundShiftRef.current = 0
+        measuredHeightRef.current = measuredHeight
+        setAvatarPoseReady(false)
+        setVrm(loadedVrm)
+        appliedEnvRef.current = null
+        console.log(`[PlayerAvatar] Loaded: ${url.split('/').pop()}`)
+      },
+      onError: (err, attempt, nextRetryMs) => {
+        // Keep the stand-in body's height registered so load-watchers (e.g. ThreeSpellsLoadWatch) don't stall.
+        measuredHeightRef.current = REFERENCE_AVATAR_HEIGHT
+        setPlayerAvatarHeight(REFERENCE_AVATAR_HEIGHT)
+        if (attempt === 1) {
+          console.warn(`[PlayerAvatar] Failed to load ${url}; using plain walking body (retrying in ${nextRetryMs}ms):`, err)
+        }
+      },
+      disposeBody: disposeCandidate,
     })
 
-    loadedVrm.scene.userData.oasisAvatar = true // casts in "Shadows: Avatars only" (SunShadows)
-    vrmRef.current = loadedVrm
-    soleRestRef.current = measureSoleRest(loadedVrm)
-    groundShiftRef.current = 0
-    // Its height scales the third-person camera and the cast origin (combat-stance.ts).
-    setPlayerAvatarHeight(measureAvatarHeight(loadedVrm))
-    setAvatarPoseReady(false)
-    setVrm(loadedVrm)
-    appliedEnvRef.current = null
-    console.log(`[PlayerAvatar] Loaded: ${url.split('/').pop()}`)
-  }, [gltf, url])
+    window.addEventListener('online', handle.retryNow)
+    return () => {
+      window.removeEventListener('online', handle.retryNow)
+      handle.cancel()
+    }
+  }, [url])
 
   // ═══════════════════════════════════════════════════════════════════
   // ANIMATION CONTROLLER — state machine for idle/walk/run transitions
@@ -656,12 +732,18 @@ export function PlayerAvatar({
       sprintTimeScale: 1.6,
     })
     animControllerRef.current = controller
+    // Publish the real body's measured height only once it is posed and ready to display
+    // (avoiding a camera jump while the stand-in is still on screen).
+    const revealBody = () => {
+      setPlayerAvatarHeight(measuredHeightRef.current)
+      setAvatarPoseReady(true)
+    }
     controller.preloadClip('idle').then(ok => {
       if (animControllerRef.current !== controller) return
       if (ok) {
         controller.transitionTo('idle')
         controller.update(0)
-        setAvatarPoseReady(true)
+        revealBody()
         return
       }
       const startedAt = performance.now()
@@ -670,12 +752,12 @@ export function PlayerAvatar({
         if (controller.ready) {
           controller.transitionTo('idle')
           controller.update(0)
-          setAvatarPoseReady(true)
+          revealBody()
           return
         }
         if (performance.now() - startedAt > 2400) {
           console.warn('[PlayerAvatar] Idle animation did not finish loading; revealing avatar fallback.')
-          setAvatarPoseReady(true)
+          revealBody()
           return
         }
         requestAnimationFrame(waitForConstructorPreload)
@@ -821,19 +903,20 @@ export function PlayerAvatar({
   useFrame((state, rawDelta) => {
     frameCameraRef.current = state.camera
     const group = groupRef.current
-    if (group) group.visible = !state.gl.xr.isPresenting && avatarPoseReady
+    if (group) group.visible = !state.gl.xr.isPresenting
     if (state.gl.xr.isPresenting) {
       sitKeyPressedRef.current = false
       pendingSitRef.current = null
       return
     }
     const v = vrmRef.current
-    if (!group || !v) return
+    if (!group) return
 
     const delta = Math.min(rawDelta, MAX_DELTA)
 
     // ── IBL one-shot — swap MToon/Basic → Standard so IBL works ──
-    if (state.scene.environment && appliedEnvRef.current !== state.scene.environment) {
+    if (v && state.scene.environment && appliedEnvRef.current !== state.scene.environment) {
+      borrowedEnvMapsRef.current.add(state.scene.environment)
       v.scene.traverse((child) => {
         if (!(child as THREE.Mesh).isMesh) return
         const mesh = child as THREE.Mesh
@@ -862,7 +945,11 @@ export function PlayerAvatar({
             return std
           }
           // Standard/Physical — just set envMap
-          if ('envMap' in m) { m.envMap = state.scene.environment; m.envMapIntensity = 1.2; m.needsUpdate = true }
+          if ('envMap' in m) {
+            m.envMap = state.scene.environment
+            m.envMapIntensity = isHumanoidGLBVRM(v) ? HUMANOID_GLB_ENVMAP_INTENSITY : 1.2
+            m.needsUpdate = true
+          }
           return mat
         })
         mesh.material = Array.isArray(mesh.material) ? newMats : newMats[0]
@@ -891,7 +978,7 @@ export function PlayerAvatar({
     cameraLagRef.current.x += ((aim ? aim.x : 0) - cameraLagRef.current.x) * ease
     cameraLagRef.current.z += ((aim ? aim.z : 0) - cameraLagRef.current.z) * ease
     if (!aim && cameraLagRef.current.lengthSq() < 1e-8) cameraLagRef.current.set(0, 0, 0)
-    v.update(delta)
+    v?.update(delta)
     // The rifle in hand points where the shots go, on any body (combat-stance.ts; the owner, 5 Dec, on his VRM0).
     if (heldGunRef.current) {
       aimDirection(state.camera, cursorAimNdc(), _gunAimDir)
@@ -901,8 +988,9 @@ export function PlayerAvatar({
     }
     // Its soles on the ground that is really under it: the terrain, or a crafted floor (the plaza, a step) within a
     // step of the feet; the body eased up or down so its lowest sole stands there (feet-on-ground.ts).
+    // Only run once v.scene is mounted inside `group` (avatarPoseReady) so bone world positions include group's y.
     const soleRest = soleRestRef.current
-    if (soleRest) {
+    if (v && avatarPoseReady && soleRest) {
       const worldState = useOasisStore.getState()
       const geometryKey = `${worldState.activeWorldId}|${geometryVersion(worldState.craftedScenes, worldState.transforms)}`
       // Mid-jump the floor is the one under the take-off height, not the body's: a jump is not a floor dropping away.
@@ -994,7 +1082,7 @@ export function PlayerAvatar({
 
     // ── Blink + subtle smile ─────────────────────────────────────
     const t = state.clock.elapsedTime
-    const expr = v.expressionManager
+    const expr = v?.expressionManager
     if (expr) {
       const lipCtrl = getLipSync(PLAYER_AVATAR_LIPSYNC_ID)
       const lipState = lipCtrl?.isActive ? lipCtrl.update() : null
@@ -1233,7 +1321,9 @@ export function PlayerAvatar({
       // when armed, so the demo's preview (Firebolt in hand on landing) and the commons (nothing armed) framed the
       // same player two ways (the owner, 30 Nov: "which one is the real one?"; he prefers the shoulder). Zoomed all
       // the way in: centred.
-      const k = playerHeightScale()
+      const targetCameraHeight = v && avatarPoseReady ? measuredHeightRef.current : REFERENCE_AVATAR_HEIGHT
+      cameraHeightRef.current = easeAvatarCameraHeight(cameraHeightRef.current, targetCameraHeight, delta)
+      const k = cameraHeightScaleFrom(cameraHeightRef.current)
       aimBlendRef.current += (1 - aimBlendRef.current) * (1 - Math.exp(-6 * delta))
       const aim = aimBlendRef.current
       const dist = tpsZoomToDistance(cameraZoom.current) * THREE.MathUtils.lerp(1, 0.82, aim * zoomFraming)
@@ -1264,7 +1354,7 @@ export function PlayerAvatar({
       const fp = firstPersonBlend(cameraZoom.current)
       if (fp > 0) {
         const feet = _fpFeet.current.copy(positionRef.current).add(cameraLagRef.current)
-        const eye = firstPersonCamera(feet, getPlayerAvatarHeight(), az, el, k)
+        const eye = firstPersonCamera(feet, cameraHeightRef.current, az, el, k)
         state.camera.position.lerp(_fpPos.current.set(eye.position.x, eye.position.y, eye.position.z), fp)
         lookTarget.lerp(_fpPos.current.addScaledVector(_fpLook.current.set(eye.look.x, eye.look.y, eye.look.z), 10), fp)
         if (firstPersonBodyHidden(fp)) group.visible = false
@@ -1557,16 +1647,141 @@ export function PlayerAvatar({
       } else {
         footstepTimerRef.current = 0
       }
+    } else {
+      // Plain stand-in body active (while VRM downloads or retries): keep animation state + footsteps alive.
+      const speed = velocityRef.current.length()
+      const airborne = isAirborne(bodyRef.current, groundRef.current)
+      const standInState = airborne
+        ? 'idle'
+        : speed > TPS_BASE_SPEED * 2.5
+          ? 'sprint'
+          : speed > TPS_BASE_SPEED * 1.4
+            ? 'run'
+            : speed > 0.1
+              ? 'walk'
+              : 'idle'
+      setPlayerAnimationState(standInState)
+      if (!airborne && standInState !== 'idle') {
+        footstepTimerRef.current += delta
+        const interval = standInState === 'sprint' ? 0.25 : standInState === 'run' ? 0.45 : 0.7
+        if (footstepTimerRef.current >= interval) {
+          footstepTimerRef.current = 0
+          useAudioManager.getState().playFootstep()
+        }
+      } else {
+        footstepTimerRef.current = 0
+      }
     }
   })
 
-  if (!vrm) return null
+  const showRealVrm = Boolean(vrm && avatarPoseReady)
 
   return (
-    <group ref={groupRef} visible={avatarPoseReady}>
+    <group ref={groupRef}>
       <LocalCorpseDrop>
-        <primitive object={vrm.scene} scale={1} />
+        {showRealVrm && vrm ? (
+          <primitive object={vrm.scene} scale={1} />
+        ) : (
+          <PlainPlayerBody velocityRef={velocityRef} bodyRef={bodyRef} groundRef={groundRef} />
+        )}
       </LocalCorpseDrop>
+    </group>
+  )
+}
+
+const NOOP_RAYCAST = () => {}
+
+/**
+ * Bundled plain walking body (1.65 m tall, soles on y = 0, facing +Z) shown while the player's
+ * chosen VRM/GLB downloads or recovers from a failed download. Swaps cleanly inside the same
+ * PlayerAvatar group once the real body is posed and ready.
+ */
+function PlainPlayerBody({
+  velocityRef,
+  bodyRef,
+  groundRef,
+}: {
+  velocityRef: MutableRefObject<THREE.Vector3>
+  bodyRef: MutableRefObject<Body>
+  groundRef: MutableRefObject<number>
+}) {
+  const rootRef = useRef<THREE.Group>(null)
+  const leftLegRef = useRef<THREE.Group>(null)
+  const rightLegRef = useRef<THREE.Group>(null)
+  const leftArmRef = useRef<THREE.Group>(null)
+  const rightArmRef = useRef<THREE.Group>(null)
+  const phaseRef = useRef(0)
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, MAX_DELTA)
+    const speed = velocityRef.current.length()
+    const airborne = isAirborne(bodyRef.current, groundRef.current)
+    if (!airborne && speed > 0.08) {
+      phaseRef.current += dt * Math.min(14, 4.5 + speed * 1.8)
+    } else {
+      phaseRef.current = 0
+    }
+    const pose = standInGaitPose(speed, phaseRef.current, airborne)
+    const ease = 1 - Math.exp(-14 * dt)
+    if (rootRef.current) rootRef.current.position.y += (pose.bobY - rootRef.current.position.y) * ease
+    if (leftLegRef.current) leftLegRef.current.rotation.x += (pose.legSwing - leftLegRef.current.rotation.x) * ease
+    if (rightLegRef.current) rightLegRef.current.rotation.x += (-pose.legSwing - rightLegRef.current.rotation.x) * ease
+    if (leftArmRef.current) leftArmRef.current.rotation.x += (pose.armSwing - leftArmRef.current.rotation.x) * ease
+    if (rightArmRef.current) rightArmRef.current.rotation.x += (-pose.armSwing - rightArmRef.current.rotation.x) * ease
+  })
+
+  return (
+    <group name="plain-player-body" userData={{ oasisAvatar: true }}>
+      <group ref={rootRef}>
+        {/* Torso (y = 0.78 .. 1.32) */}
+        <mesh castShadow receiveShadow position={[0, 1.05, 0]} raycast={NOOP_RAYCAST}>
+          <cylinderGeometry args={[0.19, 0.16, 0.54, 16]} />
+          <meshStandardMaterial color="#38bdf8" roughness={0.55} metalness={0.1} />
+        </mesh>
+        {/* Head (center 1.49, radius 0.16 → top at 1.65 m) */}
+        <mesh castShadow receiveShadow position={[0, 1.49, 0]} raycast={NOOP_RAYCAST}>
+          <sphereGeometry args={[0.16, 16, 12]} />
+          <meshStandardMaterial color="#e2e8f0" roughness={0.5} metalness={0.05} />
+        </mesh>
+        {/* Forward visor on +Z so facing direction reads clearly */}
+        <mesh position={[0, 1.50, 0.13]} raycast={NOOP_RAYCAST}>
+          <boxGeometry args={[0.20, 0.06, 0.06]} />
+          <meshStandardMaterial color="#0f172a" roughness={0.3} metalness={0.4} />
+        </mesh>
+        {/* Left leg (pivot at hip y = 0.78, sole at y = 0) */}
+        <group ref={leftLegRef} position={[0.10, 0.78, 0]}>
+          <mesh castShadow receiveShadow position={[0, -0.39, 0]} raycast={NOOP_RAYCAST}>
+            <cylinderGeometry args={[0.075, 0.065, 0.78, 12]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.08} />
+          </mesh>
+        </group>
+        {/* Right leg */}
+        <group ref={rightLegRef} position={[-0.10, 0.78, 0]}>
+          <mesh castShadow receiveShadow position={[0, -0.39, 0]} raycast={NOOP_RAYCAST}>
+            <cylinderGeometry args={[0.075, 0.065, 0.78, 12]} />
+            <meshStandardMaterial color="#1e293b" roughness={0.65} metalness={0.08} />
+          </mesh>
+        </group>
+        {/* Left arm (pivot at shoulder y = 1.26) */}
+        <group ref={leftArmRef} position={[0.25, 1.26, 0]}>
+          <mesh castShadow receiveShadow position={[0, -0.26, 0]} raycast={NOOP_RAYCAST}>
+            <cylinderGeometry args={[0.055, 0.05, 0.52, 10]} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.55} metalness={0.05} />
+          </mesh>
+        </group>
+        {/* Right arm */}
+        <group ref={rightArmRef} position={[-0.25, 1.26, 0]}>
+          <mesh castShadow receiveShadow position={[0, -0.26, 0]} raycast={NOOP_RAYCAST}>
+            <cylinderGeometry args={[0.055, 0.05, 0.52, 10]} />
+            <meshStandardMaterial color="#cbd5e1" roughness={0.55} metalness={0.05} />
+          </mesh>
+        </group>
+      </group>
+      {/* Subtle ground ring at feet (y = 0.015) */}
+      <mesh position={[0, 0.015, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={NOOP_RAYCAST}>
+        <ringGeometry args={[0.28, 0.35, 28]} />
+        <meshBasicMaterial color="#38bdf8" transparent opacity={0.45} />
+      </mesh>
     </group>
   )
 }

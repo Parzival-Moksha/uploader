@@ -5,9 +5,10 @@
 // expandable, sorted by time; then a separator; then the agents' time. Carbon and Silicon rhyme: one row style for both.
 // The agents working right now stand out (bigger, a glow) and their own timers tick every second.
 
-import { useEffect, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { formatClock, localMidnight, type WorkDaySummary } from '../../lib/village/work-vow'
 import { runningAgentSeconds, type WorkingAgent } from './useLiveWork'
+import { MindcraftRoll } from './mindcraft-look'
 
 export interface WorkRow {
   key: string
@@ -32,6 +33,18 @@ export function carbonRows(summary: WorkDaySummary | undefined): WorkRow[] {
   const rows: WorkRow[] = summary.topXp.map((t, i) => ({ key: `${t.kind}:${t.label}:${i}`, label: t.label, seconds: t.seconds, xp: t.xp }))
   const withAgents = rows.find(r => r.label === 'With agents')
   if (withAgents && summary.agents.length) withAgents.children = summary.agents.map(a => ({ key: `a:${a.key}`, label: a.name, seconds: a.seconds }))
+  // His hours split in four: free time, with agents, on missions, by hand. "On missions" is one section that opens into each mission (the owner, 9 Dec).
+  const missions = rows.filter(r => r.key.startsWith('mission:') && r.seconds >= 1)
+  if (missions.length > 0) {
+    const group: WorkRow = {
+      key: 'group:missions',
+      label: 'On missions',
+      seconds: missions.reduce((sum, r) => sum + r.seconds, 0),
+      xp: missions.reduce((sum, r) => sum + (r.xp || 0), 0),
+      children: missions.sort((a, b) => b.seconds - a.seconds),
+    }
+    return [group, ...rows.filter(r => !missions.includes(r))].filter(r => r.seconds >= 1).sort((a, b) => b.seconds - a.seconds)
+  }
   return rows.filter(r => r.seconds >= 1).sort((a, b) => b.seconds - a.seconds)
 }
 
@@ -78,6 +91,7 @@ function Row({ row, tone, depth = 0, shade = false }: { row: WorkRow; tone: 'car
         className={`flex items-baseline justify-between gap-2 rounded-sm px-1.5 py-0.5 ${canOpen ? 'cursor-pointer hover:bg-white/10' : ''}`}
         style={{ paddingLeft: 6 + depth * 14, background: shade ? 'rgba(255,255,255,0.05)' : undefined }}
         onClick={canOpen ? () => setOpen(v => !v) : undefined}
+        {...(canOpen ? { role: 'button', tabIndex: 0, 'aria-expanded': open, onKeyDown: (event: React.KeyboardEvent) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpen(v => !v) } } } : {})}
       >
         <span className={`min-w-0 break-words ${row.live ? 'text-[17px] font-bold' : 'text-white/85'}`} style={row.live ? { color, textShadow: `0 0 10px ${color}aa` } : undefined}>
           {canOpen ? (open ? '▾ ' : '▸ ') : ''}
@@ -85,13 +99,21 @@ function Row({ row, tone, depth = 0, shade = false }: { row: WorkRow; tone: 'car
           {row.label}
           {row.note && <span className="text-[11px] font-normal text-white/45"> · {row.note}</span>}
           {row.lines?.length ? <span className="block text-[13px] font-normal leading-snug text-white/70">{row.lines[0]}</span> : null}
-          {open && row.lines && row.lines.length > 1 ? row.lines.slice(1, 5).map((line, i) => <span key={i} className="block text-[13px] font-normal leading-snug text-white/55">{line}</span>) : null}
         </span>
         <span className={`shrink-0 tabular-nums ${row.live ? 'text-[17px] font-bold' : 'text-white/80'}`} style={row.live ? { color } : undefined}>
           {formatClock(row.seconds)}{typeof row.xp === 'number' ? <span className="text-white/45"> · {Math.round(row.xp * 10) / 10} XP</span> : null}
         </span>
       </div>
-      {open && row.children?.map(child => <Row key={child.key} row={child} tone={tone} depth={depth + 1} />)}
+      {row.lines && row.lines.length > 1 && (
+        <MindcraftRoll open={open}>
+          <div style={{ paddingLeft: 6 + depth * 14 + 6 }}>{row.lines.slice(1, 5).map((line, i) => <span key={i} className="block px-1.5 text-[13px] font-normal leading-snug text-white/55">{line}</span>)}</div>
+        </MindcraftRoll>
+      )}
+      {row.children?.length ? (
+        <MindcraftRoll open={open}>
+          {row.children.map(child => <Row key={child.key} row={child} tone={tone} depth={depth + 1} />)}
+        </MindcraftRoll>
+      ) : null}
     </>
   )
 }

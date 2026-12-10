@@ -15,7 +15,12 @@ import { createPortal } from 'react-dom'
 import { useOasisStore } from '../../../../store/oasisStore'
 import { AssetCard } from '../../AssetCard'
 import { KitButton, kitConfirm } from '@/components/ui-kit'
-import { buildAudioPlacementPending, buildImagePlacementPending, buildVideoPlacementPending } from '../../../../lib/forge/placement-builders'
+import {
+  buildAudioPlacementPending,
+  buildImagePlacementPending,
+  buildOwnPicturePlacementPending,
+  buildVideoPlacementPending,
+} from '../../../../lib/forge/placement-builders'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -30,6 +35,7 @@ interface LibraryEntry {
   url: string
   subtitle: string
   createdAt: number
+  uploaded?: boolean
   /** Removes it: an upload's file, or a made picture from the gallery. Shipped media has none. */
   remove?: () => Promise<void>
 }
@@ -121,7 +127,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
         const file = files[0]
         const up = await uploadMediaFile(file, { kind: kind === 'image' ? 'picture' : kind === 'video' ? 'video' : 'sound', worldId: useOasisStore.getState().activeWorldId })
         if (!up.ok) setError(`${file.name}: ${up.line}`)
-        else place({ key: up.url, name: file.name, url: up.url, subtitle: '', createdAt: Date.now() })
+        else place({ key: up.url, name: file.name, url: up.url, subtitle: '', createdAt: Date.now(), uploaded: true })
         return
       }
       for (const file of Array.from(files)) {
@@ -158,6 +164,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
           url: item.url,
           subtitle: formatSize(item.size),
           createdAt: Date.parse(item.createdAt) || 0,
+          uploaded: true,
           remove: async () => {
             await fetch(`${OASIS_BASE}/api/media/delete`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: item.url }) })
             await refresh()
@@ -178,9 +185,15 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
 
   const place = (entry: LibraryEntry) => {
     const name = entry.name.replace(/\.[^.]+$/, '').slice(0, 40) || info.title
-    if (kind === 'image') enterPlacementMode(buildImagePlacementPending({ name, imageUrl: entry.url }))
-    else if (kind === 'video') enterPlacementMode(buildVideoPlacementPending({ name, videoUrl: entry.url }))
-    else enterPlacementMode(buildAudioPlacementPending({ name: name || 'Loudspeaker', audioUrl: entry.url, defaultScale: 2 }))
+    if (kind === 'image') {
+      enterPlacementMode(entry.uploaded
+        ? buildOwnPicturePlacementPending(name, entry.url)
+        : buildImagePlacementPending({ name, imageUrl: entry.url }))
+    } else if (kind === 'video') {
+      enterPlacementMode(buildVideoPlacementPending({ name, videoUrl: entry.url }))
+    } else {
+      enterPlacementMode(buildAudioPlacementPending({ name: name || 'Loudspeaker', audioUrl: entry.url, defaultScale: 2 }))
+    }
     window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
   }
 
@@ -267,7 +280,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
                 deleteTitle={`Delete ${entry.name}`}
                 onViewFullscreen={kind === 'image' ? () => setLightbox(entry.url) : undefined}
                 onUseAsTile={kind === 'image' ? () => useAsTile(entry) : undefined}
-                onPlaceWithFrame={kind === 'image' ? () => {
+                onPlaceWithFrame={kind === 'image' && !entry.uploaded ? () => {
                   enterPlacementMode(buildImagePlacementPending({ name: entry.name.slice(0, 40), imageUrl: entry.url, frameStyle: 'gilded' }))
                   window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
                 } : undefined}

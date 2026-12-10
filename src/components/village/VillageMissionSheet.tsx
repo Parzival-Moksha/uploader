@@ -28,6 +28,7 @@ import { formatClock } from '../../lib/village/work-vow'
 import { getVillageSettings } from '../../lib/village/village-settings-client'
 import { getWorkVowState, setWorkMission, subscribeWorkVow } from './work-vow-client'
 import { kitConfirm } from '@/components/ui-kit'
+import { MissionTimerBar } from './MissionTimerBar'
 
 const FIELD = 'rounded border border-white/15 bg-black/50 px-1 py-0.5 text-[11.5px] text-white outline-none focus:border-sky-300/70'
 
@@ -79,7 +80,11 @@ function LogThread({ entries, large }: { entries: MissionLogEntry[]; large: bool
   )
 }
 
-export function MissionSheet({ mission, mode }: { mission: Mission; mode: 'side' | 'full' }) {
+export function MissionSheet({ mission, mode, embedded }: {
+  mission: Mission
+  mode: 'side' | 'full'
+  embedded?: { onClose: () => void; onSaved: () => void }
+}) {
   const zIndex = useOasisStore(s => s.getPanelZIndex('village-mission', 9400))
   const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }))
   const scroller = useRef<HTMLDivElement>(null)
@@ -140,6 +145,7 @@ export function MissionSheet({ mission, mode }: { mission: Mission; mode: 'side'
     const result = await job
     setBusy(false)
     if (!result.ok) showNotice(`Mission not saved: ${result.error}`, 'error')
+    else embedded?.onSaved()
     return result.ok
   }
   const patch = (change: MissionPatch) => { void run(patchMission(mission.file, change)) }
@@ -212,12 +218,15 @@ export function MissionSheet({ mission, mode }: { mission: Mission; mode: 'side'
 
   return (
     <>
-      {full && <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm" style={{ zIndex }} onClick={closeMissionReader} />}
+      {full && !embedded && <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm" style={{ zIndex }} onClick={closeMissionReader} />}
       <div
         data-ui-panel="village-mission"
-        className={`fixed flex flex-col gap-2.5 rounded-xl border bg-slate-950/95 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl ${full ? 'p-6' : 'p-3.5'} ${VILLAGE_TYPE_CLASS}`}
-        style={{ ...style, zIndex, borderColor: `${color}88`, fontFamily: VILLAGE_FONT_BODY }}
+        className={embedded
+          ? `flex h-full min-h-0 flex-col gap-2.5 text-white ${VILLAGE_TYPE_CLASS}`
+          : `fixed flex flex-col gap-2.5 rounded-xl border bg-slate-950/95 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl ${full ? 'p-6' : 'p-3.5'} ${VILLAGE_TYPE_CLASS}`}
+        style={{ ...(embedded ? {} : { ...style, zIndex, borderColor: `${color}88` }), fontFamily: VILLAGE_FONT_BODY }}
       >
+        {embedded && <MissionTimerBar mission={mission} className="mc-timer shrink-0" />}
         <div className="flex shrink-0 items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[9.5px] uppercase tracking-[0.26em]" style={{ color }}>Mindcraft · {mission.column}</div>
@@ -240,10 +249,10 @@ export function MissionSheet({ mission, mode }: { mission: Mission; mode: 'side'
             <button type="button" className={button} disabled={busy} title="Edit the whole file as text" onClick={() => setRaw(raw ? null : { expected: mission.markdown, text: mission.markdown })}>
               {raw ? 'cancel edit' : 'edit text'}
             </button>
-            <button type="button" className={`${button} font-mono`} onClick={toggleMissionReaderMode} title={full ? 'Back beside the world (F)' : 'Over the whole screen (F)'}>
+            {!embedded && <button type="button" className={`${button} font-mono`} onClick={toggleMissionReaderMode} title={full ? 'Back beside the world (F)' : 'Over the whole screen (F)'}>
               {full ? 'F side' : 'F full screen'}
-            </button>
-            <button type="button" className={`${button} text-[12px]`} onClick={closeMissionReader} title="Back to the world (Esc)">✕</button>
+            </button>}
+            <button type="button" className={`${button} text-[12px]`} onClick={embedded?.onClose ?? closeMissionReader} aria-label="Back to the world" title="Back to the world (Esc)">✕</button>
           </div>
         </div>
 
@@ -366,7 +375,7 @@ export function MissionSheet({ mission, mode }: { mission: Mission; mode: 'side'
                   {voice.listening ? '■ mic' : '🎙'}
                 </button>
               )}
-              <button type="button" className={`${button} border-emerald-300/45 bg-emerald-400/20 px-3 py-2 text-emerald-50`} disabled={busy || !draft.trim()} onClick={() => { void send() }}>log it</button>
+              <button type="button" className={`${button} border-emerald-300/45 bg-emerald-400/20 px-3 py-2 text-emerald-50`} disabled={busy || !draft.trim()} onClick={() => { void send() }}>{embedded ? 'Send' : 'log it'}</button>
             </div>
           </>
         )}

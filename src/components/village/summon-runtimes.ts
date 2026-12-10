@@ -41,7 +41,7 @@ const LINES: Record<SummonRuntime, string> = {
   hermes: 'Its own model, soul and memory',
   grok: 'Codes in a folder, on your Grok plan',
   gemini: "Runs on Google's Antigravity, on your Google plan",
-  pi: 'Your own model: Ollama, LM Studio, OpenRouter or any address',
+  pi: 'Your own model, on Pi: Ollama, LM Studio, OpenRouter or any address',
 }
 /**
  * An engine without `runtimes` is older than 155648f0: it also lacks the fixed world gate (e1b91dab) and Codex's

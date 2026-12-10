@@ -37,16 +37,16 @@ export function expectedXp(mission: Pick<CarbonMission, 'minutes' | 'priority'>)
   return Math.round(xpForMinutes(mission.minutes ?? 0, mission.priority, 1) * 10) / 10
 }
 
-export function openMissions<T extends Pick<CarbonMission, 'state'>>(missions: T[]): T[] {
-  return missions.filter(mission => mission.state === 'open')
+export function openMissions<T extends Pick<CarbonMission, 'state'> & { holder?: string }>(missions: T[]): T[] {
+  return missions.filter(mission => mission.state === 'open' && mission.holder !== 'silicon')
 }
 
-export function openMissionCount(missions: Array<Pick<CarbonMission, 'state'>>): number {
+export function openMissionCount(missions: Array<Pick<CarbonMission, 'state'> & { holder?: string }>): number {
   return openMissions(missions).length
 }
 
 /** All the XP waiting in the open missions (the big counter button's second number). */
-export function totalOpenXp(missions: Array<Pick<CarbonMission, 'state' | 'minutes' | 'priority'>>): number {
+export function totalOpenXp(missions: Array<Pick<CarbonMission, 'state' | 'minutes' | 'priority'> & { holder?: string }>): number {
   return Math.round(openMissions(missions).reduce((sum, mission) => sum + expectedXp(mission), 0) * 10) / 10
 }
 

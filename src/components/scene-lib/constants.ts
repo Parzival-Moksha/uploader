@@ -4,6 +4,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import type { OasisSettings, AssetDefinition } from './types'
+import { DEFAULT_CONTROL_MODE } from '../../lib/camera-modes'
 import catalogExtras from '../../../data/asset-catalog-extras.json'
 export { SKY_BACKGROUNDS } from '../../lib/sky-backgrounds'
 
@@ -45,7 +46,7 @@ export const defaultSettings: OasisSettings = {
   fpsCounterFontSize: 14,
   loadingDebugger: false,
   // CAMERA MODES: third person with a free mouse for everyone (Anorak 3 Dec, (b); Shift+C goes to mouse-look and back)
-  controlMode: 'third-person-free',
+  controlMode: DEFAULT_CONTROL_MODE,
   mouseSensitivity: 1.0,
   moveSpeed: 10,
   fov: 75,

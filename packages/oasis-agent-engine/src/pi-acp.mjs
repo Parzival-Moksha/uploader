@@ -13,7 +13,9 @@
 // permissive); the gate still asks before Oasis tools that spend money or change worlds.
 import { spawn } from 'node:child_process';
 import { addPiUsage } from './pi-usage.js';
+import { trackPiTurn, emptyTurnError, newPiTurn } from './pi-turn-error.js';
 import { piProvider } from './pi-model.js';
+import { compactionNotice, anchorMessage } from './pi-compaction.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -94,6 +96,7 @@ function startPi(sessionId, cwd, mcpServers) {
 }
 
 function onPiEvent(sessionId, s, e) {
+  trackPiTurn(s, e);
   if (e.type === 'message_update') {
     const a = e.assistantMessageEvent || {};
     if (a.type === 'text_delta') update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: a.delta } });
@@ -110,6 +113,16 @@ function onPiEvent(sessionId, s, e) {
     if (u && (e.message.role === 'assistant' || e.message.role === 'toolResult')) s.usage = addPiUsage(s.usage, u);
     return;
   }
+  // A finished compaction: one line in the thread, and the turn's task again (Pi keeps only its last 20k tokens verbatim).
+  if (e.type === 'compaction_end') {
+    const line = compactionNotice(e);
+    if (line) {
+      update(sessionId, { sessionUpdate: 'oasis_notice', subtype: 'compacted', text: line });
+      const again = anchorMessage(s.anchor, Boolean(s.prompt));
+      if (again) send(s, { type: 'steer', message: again });
+    }
+    return;
+  }
   if (e.type === 'tool_execution_start') {
     const args = e.args || {};
     const p = args.path || args.file_path;
@@ -122,6 +135,8 @@ function onPiEvent(sessionId, s, e) {
     return;
   }
   if (e.type === 'agent_settled' || (e.type === 'agent_end' && e.willRetry === false && !s.awaitSettled)) {
+    const dead = s.prompt ? emptyTurnError(s, { cancelled: s.cancelled || e.aborted, tokens: s.usage ? (s.usage.totalTokens ?? s.usage.total ?? null) : 0, outputTokens: s.usage ? (s.usage.outputTokens ?? null) : 0 }) : null;
+    if (dead) { fail(s.prompt.id, dead); s.prompt = null; s.cancelled = false; s.usage = null; return; }
     if (s.prompt) { reply(s.prompt.id, { stopReason: s.cancelled || e.aborted ? 'cancelled' : 'end_turn', ...(s.usage ? { usage: s.usage } : {}) }); s.prompt = null; s.cancelled = false; s.usage = null; }
     return;
   }
@@ -150,7 +165,7 @@ function onRequest(m) {
       const s = sessions.get(params.sessionId);
       if (!s) return fail(id, 'no such session');
       const text = (params.prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n\n');
-      s.prompt = { id }; s.usage = null;
+      s.prompt = { id }; s.usage = null; s.anchor = text; newPiTurn(s);
       send(s, { id: `p-${id}`, type: 'prompt', message: text });
       return undefined;
     }

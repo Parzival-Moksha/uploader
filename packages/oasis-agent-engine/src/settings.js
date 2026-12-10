@@ -10,6 +10,12 @@
 //   anorakProCwd   OASIS_ANORAK_PRO_CWD   the lead agent's home folder, offered in the session picker
 //   scribeEnv      OASIS_SCRIBE_ENV       a .env file holding ELEVENLABS_API_KEY (the Oasis's own .env is read first)
 //   tylerDir       OASIS_TYLER_DIR        a folder with a ready voice-typing helper (Tyler/ears/.venv)
+//   earsMessageModel OASIS_EARS_MESSAGE_MODEL  voice messages' local model when the page names none (ears.js
+//                                         messageModelDefault): cohere-nano on a machine where it is set up and proven
+//   cohereDevice   OASIS_COHERE_DEVICE    cpu or cuda: where Cohere Nano runs (unset: the graphics card when there is an
+//                                         NVIDIA one, else the processor)
+//   voiceMessagesEngine OASIS_VOICE_MESSAGES_ENGINE  local: voice messages are heard on this machine when the page
+//                                         names no choice (scribe.js messageEngineDefault); unset: the cloud
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +34,9 @@ const ENV = {
   scribeEnv: 'OASIS_SCRIBE_ENV',
   tylerDir: 'OASIS_TYLER_DIR',
   voiceDir: 'OASIS_VOICE_DIR',
+  earsMessageModel: 'OASIS_EARS_MESSAGE_MODEL',
+  cohereDevice: 'OASIS_COHERE_DEVICE',
+  voiceMessagesEngine: 'OASIS_VOICE_MESSAGES_ENGINE',
 };
 
 let cache = { mtime: -1, value: {} };

@@ -189,9 +189,16 @@ try {
   const notOwner = await c.cmd('setModelKey', { keyName: 'lab', key: 'k-123-test', baseUrl: SAVED }).then(() => 'kept', (e) => e.message);
   check("a model key is kept only from the owner's page", /only the owner/.test(notOwner), notOwner);
   const owner = await connect({ origin: 'http://localhost:4516' });
-  const kept0 = await owner.cmd('setModelKey', { keyName: 'lab', key: 'k-123-test', baseUrl: SAVED + '/' });
-  const kept = kept0?.data ?? kept0;
+  // Read exactly as the summon form reads them (no unwrapping): the form saw no keys and no models while these came wrapped.
+  const kept = await owner.cmd('setModelKey', { keyName: 'lab', key: 'k-123-test', baseUrl: SAVED + '/' });
   check("the owner's page keeps a key with its address; only the name and address come back", JSON.stringify(kept.keys) === JSON.stringify([{ name: 'lab', set: true, baseUrl: SAVED }]) && !JSON.stringify(kept).includes('k-123-test'), JSON.stringify(kept));
+  const keyList = await owner.cmd('modelKeys', {});
+  check('the summon form sees the kept key', keyList.keys?.some((k) => k.name === 'lab' && k.set) === true, JSON.stringify(keyList));
+  const shelf = http.createServer((_req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ object: 'list', data: [{ id: 'local-1' }, { id: 'local-2' }] })); });
+  await new Promise((done) => shelf.listen(0, '127.0.0.1', done));
+  const shelfList = await owner.cmd('listModels', { baseUrl: `http://127.0.0.1:${shelf.address().port}/v1` });
+  shelf.close();
+  check("the summon form's List its models gets the names", JSON.stringify(shelfList.models) === JSON.stringify(['local-1', 'local-2']), JSON.stringify(shelfList));
   owner.ws.close();
   const noEndpoint = await c.cmd('spawnAgent', { name: 'Pi', cwd: DESK, runtime: 'pi' }).then(() => 'spawned', (e) => e.message);
   const badEndpoint = await c.cmd('spawnAgent', { name: 'Pi', cwd: DESK, runtime: 'pi', endpoint: { baseUrl: 'ftp://x/v1', model: 'm' } }).then(() => 'spawned', (e) => e.message);

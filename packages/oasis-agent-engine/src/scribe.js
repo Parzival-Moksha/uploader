@@ -10,6 +10,7 @@
 // and saved together with its text"), each recording with a .json beside it: which agent, when, the words. voiceDir is a
 // machine setting (OASIS_VOICE_DIR), else ~/oasis-voice: outside every repository, so no commit can take it.
 import { spawn } from 'node:child_process';
+import readline from 'node:readline';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readScribeKey } from './telegram.js';
 import { registerAttachment } from './files.js';
-import { GPU_MODELS, MESSAGE_MODELS, earsCudaDirs, earsPaths, gpuAddonState, pickModel } from './ears.js';
+import { COHERE_MODEL, GPU_MODELS, MESSAGE_MODELS, cohereAddonState, cohereInstalled, cohereRunDevice, cohereThreads, earsCudaDirs, earsPaths, gpuAddonState, messageModelDefault, pickModel, startCohereAddonInstall } from './ears.js';
 import { setting } from './settings.js';
 
 const SCRIBE_API = 'https://api.elevenlabs.io/v1/speech-to-text';
@@ -59,20 +60,68 @@ function ffmpegPath() {
 const lower = (child) => { try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* normal then */ } };
 
 /**
- * A whole recording through Moonshine Medium on this computer: ffmpeg turns it into 16 kHz mono PCM, a helper of its own
- * (ears.py, the one voice typing uses, but not the live one: dictation goes on undisturbed) hears it, the settled lines
- * are the text. One thread, below normal priority. Resolves { text, audioS, seconds }.
+ * Who hears a voice message when the page names nobody (nothing picked on that browser in Settings > Sound): the
+ * voiceMessagesEngine setting (OASIS_VOICE_MESSAGES_ENGINE) 'local', else the cloud as before. The owner's machine says
+ * local (his words, 9 Dec evening: he should never have to flip that switch); a fresh install keeps the cloud.
  */
-export function localTranscribe(file, { timeoutMs = 3_600_000, model: asked } = {}) {
+export function messageEngineDefault(opts) {
+  return setting('voiceMessagesEngine', opts).toLowerCase() === 'local' ? 'local' : 'elevenlabs';
+}
+
+/** Local or cloud for one voice message: the page's own pick when it sent one, else this machine's default. */
+export function messageIsLocal(transcriber, opts) {
+  if (transcriber === 'local' || transcriber === 'elevenlabs') return transcriber === 'local';
+  return messageEngineDefault(opts) === 'local';
+}
+
+/** The names a voice message's note gives the local models. */
+export const LOCAL_MODEL_NAMES = { 'moonshine-medium': 'Moonshine Medium', 'parakeet-v3': 'Parakeet v3', 'cohere-nano': 'Cohere Nano', 'whisper-turbo': 'Whisper Turbo' };
+
+/** Who hears a message when Cohere Nano cannot (one release, then Whisper's code goes): Whisper Turbo where its
+ *  graphics-card add-on is installed, else Parakeet v3, which works from nothing on the processor. */
+export function cohereFallback() {
+  return gpuAddonState().state === 'ready' ? 'whisper-turbo' : 'parakeet-v3';
+}
+
+/**
+ * A whole recording on this computer: the page's pick for voice messages (Settings > Sound: Moonshine, Parakeet v3 or
+ * Cohere Nano), else this machine's default (ears.js messageModelDefault). Cohere Nano that is not installed, or fails,
+ * hands the recording silently to cohereFallback() and says so in the engine's log (Anorak, 9 Dec).
+ * Resolves { text, audioS, seconds, model, fellBack }.
+ */
+export async function localTranscribe(file, { timeoutMs = 3_600_000, model: asked, log } = {}) {
+  const model = pickModel(asked, MESSAGE_MODELS, messageModelDefault());
+  if (model !== COHERE_MODEL) return { ...(await hear(file, model, { timeoutMs })), model, fellBack: null };
+  let why = '';
+  if (!cohereInstalled()) {
+    why = 'its add-on is not installed';
+    // Picked (on the page, or as this machine's default) but not here yet: it installs itself now, for the next message
+    if (cohereAddonState().state === 'idle') { startCohereAddonInstall(log); why += '; installing it now'; }
+  }
+  if (!why) {
+    try {
+      return { ...(await hear(file, model, { timeoutMs, threads: cohereThreads(), device: cohereRunDevice(), log })), model, fellBack: null };
+    } catch (e) {
+      why = e.message;
+    }
+  }
+  const instead = cohereFallback();
+  log?.(`voice message: Cohere Nano could not hear it (${String(why).slice(0, 200)}); ${LOCAL_MODEL_NAMES[instead]} heard it instead`);
+  return { ...(await hear(file, instead, { timeoutMs })), model: instead, fellBack: `Cohere Nano: ${String(why).slice(0, 200)}` };
+}
+
+/**
+ * One recording through one model of the helper: ffmpeg turns it into 16 kHz mono PCM, a helper of its own (ears.py, the
+ * one voice typing uses, but not the live one: dictation goes on undisturbed) hears it, the settled lines are the text.
+ * Below normal priority; one thread (Cohere: cohereThreads). Resolves { text, audioS, seconds }.
+ */
+function hear(file, model, { timeoutMs, threads = 1, device = 'cpu', log = null }) {
   return new Promise((resolve, reject) => {
     const { python, models } = earsPaths();
     if (!python) { reject(new Error('Local transcription needs the voice helper: press the microphone on a text field once to install it.')); return; }
-    // The page's pick for voice messages (Settings > Sound: Moonshine, Parakeet v3, or Whisper Turbo on the graphics
-    // card; the owner, 1 Dec), else the machine's default. A GPU model needs its add-on first.
-    const model = pickModel(asked, MESSAGE_MODELS);
-    if (GPU_MODELS.includes(model) && gpuAddonState().state !== 'ready') { reject(new Error('Whisper Turbo needs its graphics-card add-on: Settings > Sound > Voice messages installs it (once).')); return; }
+    if (GPU_MODELS.includes(model) && gpuAddonState().state !== 'ready') { reject(new Error('Whisper Turbo needs its graphics-card add-on.')); return; }
     const t0 = Date.now();
-    const ears = spawn(python, [EARS_PY, '--model', model, '--models-dir', models, '--threads', '1'], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MOONSHINE_ORT_SINGLE_THREAD: '1', EARS_CUDA_DIRS: earsCudaDirs().join(path.delimiter) } });
+    const ears = spawn(python, [EARS_PY, '--model', model, '--models-dir', models, '--threads', String(threads)], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MOONSHINE_ORT_SINGLE_THREAD: '1', EARS_CUDA_DIRS: earsCudaDirs().join(path.delimiter), EARS_COHERE_DEVICE: device } });
     lower(ears);
     let finished = false;
     const finish = (err, value) => {
@@ -88,8 +137,11 @@ export function localTranscribe(file, { timeoutMs = 3_600_000, model: asked } = 
     let buf = '';
     const send = (msg) => new Promise((r) => { if (!ears.stdin.write(JSON.stringify(msg) + '\n')) ears.stdin.once('drain', r); else r(); });
     ears.on('error', (e) => finish(new Error(`the voice helper did not start (${e.code || e.message})`)));
-    ears.on('exit', () => finish(new Error('the voice helper stopped')));
-    ears.stderr.on('data', () => {});
+    let errTail = '';
+    ears.on('exit', (code) => finish(new Error(`the voice helper stopped (${code ?? '?'})${errTail.trim() ? `: ${errTail.trim().split('\n').pop().slice(0, 200)}` : ''}`)));
+    ears.stderr.on('data', (d) => { errTail = (errTail + d).slice(-600); });
+    // Cohere says where it runs and what each piece cost (the graphics card's peak memory): into the engine's log
+    if (log) readline.createInterface({ input: ears.stderr }).on('line', (l) => { if (l.startsWith('cohere: ')) log(`voice message: ${l}`); });
     ears.stdout.on('data', async (d) => {
       buf += d;
       let i;
@@ -144,7 +196,7 @@ export function micNote(mic) {
   return { label: String(mic.label || '').slice(0, 120), sampleRate: n(mic.sampleRate), channelCount: n(mic.channelCount), processed: mic.processed === true };
 }
 
-export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local = false, localModel = null, agent = null, durationMs = null, mic = null }) {
+export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local = false, localModel = null, agent = null, durationMs = null, mic = null, log = null }) {
   const key = local ? null : readScribeKey();
   if (!local && !key) throw new Error('Voice messages need an ElevenLabs key (ELEVENLABS_API_KEY), or set voice messages to local (Settings > Sound).');
   const audio = Buffer.from(String(audioBase64 || ''), 'base64');
@@ -154,17 +206,22 @@ export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local
   const file = keep('messages', audio, type);
   const fileId = registerAttachment(file, type, false);
   let transcript;
+  let heardBy = 'cloud (ElevenLabs scribe_v2)';
+  let fellBack = null;
   if (local) {
     // Measured 27 Nov on three of his 23-29 minute messages: 0.34-0.48 of the recording's length on one thread (a busy
     // PC), so an hour, or one and a half times the recording when it is longer.
-    transcript = (await localTranscribe(file, { timeoutMs: Math.max(3_600_000, (Number(durationMs) || 0) * 1.5), model: localModel })).text;
+    const heard = await localTranscribe(file, { timeoutMs: Math.max(3_600_000, (Number(durationMs) || 0) * 1.5), model: localModel, log });
+    transcript = heard.text;
+    heardBy = `local (${LOCAL_MODEL_NAMES[heard.model] || heard.model})`;
+    fellBack = heard.fellBack;
   } else {
     // Two minutes, plus time for long recordings (about 30 s more per MB, ~4 minutes of speech).
     const timeoutMs = 120_000 + Math.ceil(audio.length / (1024 * 1024)) * 30_000;
     transcript = await scribeTranscribe({ audio, name: path.basename(file), mime: type, key, keyterms: ['Anorak', 'Oasis', ...keyterms], timeoutMs });
   }
   const micKept = micNote(mic);
-  note(file, { kind: 'voice message', agent, at: new Date().toISOString(), ...(micKept ? { mic: micKept } : {}), ...(durationMs ? { durationMs: Math.round(durationMs) } : {}), transcriber: local ? 'local (Moonshine Medium)' : 'cloud (ElevenLabs scribe_v2)', text: transcript });
+  note(file, { kind: 'voice message', agent, at: new Date().toISOString(), ...(micKept ? { mic: micKept } : {}), ...(durationMs ? { durationMs: Math.round(durationMs) } : {}), transcriber: heardBy, ...(fellBack ? { fellBack } : {}), text: transcript });
   return { fileId, mime: type, transcript, local };
 }
 

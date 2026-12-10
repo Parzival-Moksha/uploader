@@ -303,6 +303,77 @@ export async function stopExact(targets, { log = () => {} } = {}) {
   return stopped;
 }
 
+/**
+ * This process and everything under it now, itself first, Git Bash's own links included (linkMsys). Each carries `until`:
+ * the last moment it surely held its pid (leftOf). null when it cannot say: no list (a failed one, or not
+ * Windows), or the process is not in it any more.
+ */
+export async function treeUnder(pid, { list = listLinked } = {}) {
+  const at = Date.now();
+  const now = await list();
+  const root = now?.find((p) => p.pid === pid);
+  return root ? [root, ...descendantsOf(now, pid)].map((p) => ({ ...p, until: Math.max(at, p.created) })) : null;
+}
+async function listLinked() {
+  const raw = await listOnce();
+  if (!raw) return null;
+  let table = null;
+  try { table = await readMsys(raw); } catch { /* Windows parents only */ }
+  return linkMsys(raw, table);
+}
+
+/**
+ * What is left of a tree: the ones in it still alive, and what they started since (a render's next ffmpeg), however deep.
+ * A child is theirs only when its parent surely held that pid as it started: younger than the parent, and, for a parent no
+ * longer in the list, from before its `until`. Windows gives a pid out again, so a child from after that may be a
+ * stranger's, also when nobody has the pid now (Merge Goat, 10 Dec); it is left alone, at the price of a rare orphan. Pure.
+ */
+export function leftOf(list, tree) {
+  const keys = new Set(tree.map(keyOf));
+  const out = list.filter((p) => keys.has(keyOf(p)));
+  const alive = new Set(out.map(keyOf));
+  const held = new Map(); // pid -> the members that had it, each with the end of its time
+  const add = (p, until) => held.set(p.pid, [...(held.get(p.pid) || []), { from: p.created, until }]);
+  for (const p of tree) add(p, alive.has(keyOf(p)) ? Infinity : (p.until ?? p.created));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const p of list) {
+      if (keys.has(keyOf(p)) || !(held.get(p.ppid) || []).some((m) => p.created >= m.from && p.created < m.until)) continue;
+      keys.add(keyOf(p)); add(p, Infinity); out.push(p); grew = true;
+    }
+  }
+  return out;
+}
+
+/**
+ * Stop all of a tree after the process above it ended (a build whose time ran out: agent.js endBuild stop). `tree`: from
+ * treeUnder. Matched by pid and start time in a fresh list each round, up to four rounds, as a running script may start
+ * something in between. -> { stopped, left, looked } (looked false: a list failed, so nobody knows what still runs)
+ */
+export async function stopTree(tree, { log = () => {}, list = listLinked, kill = (pid) => process.kill(pid), wait = 300 } = {}) {
+  const known = new Map(tree.map((p) => [keyOf(p), p]));
+  const look = async () => {
+    const at = Date.now();
+    const fresh = await list();
+    if (!fresh) return null;
+    const left = leftOf(fresh, [...known.values()]);
+    for (const p of left) known.set(keyOf(p), { ...p, until: Math.max(at, p.created) });
+    return left;
+  };
+  const stopped = new Map();
+  if (!tree.length) return { stopped: [], left: [], looked: true };
+  let left = await look();
+  for (let round = 0; left?.length && round < 4; round += 1) {
+    for (const p of left) {
+      const before = Date.now();
+      try { kill(p.pid); stopped.set(keyOf(p), p); known.get(keyOf(p)).until = Math.max(before, p.created); } catch (e) { if (e.code !== 'ESRCH') log(`procs: could not stop ${p.name} ${p.pid}: ${e.message}`); }
+    }
+    await new Promise((r) => setTimeout(r, wait));
+    left = await look();
+  }
+  return { stopped: [...stopped.values()], left: left || [], looked: Boolean(left) };
+}
+
 /** "3 × tail.exe, 3 × grep.exe, sed.exe". */
 export function namesText(list) {
   const counts = new Map();

@@ -12,15 +12,36 @@ import { fmtTokens } from './anorak-engine'
 const MEDIA_URL_RE = /((?:https?:\/\/(?:localhost|127\.0\.0\.1|fal\.media|fal-cdn\.|oaidalleapiprodscus\.|replicate\.delivery)[^\s]+)|(?:\/?generated-(?:images|voices|videos|music)\/[^\s"')]+))/i
 
 /**
+ * Allowlist for markdown link and media URLs: permits http(s), optional mailto (links only),
+ * and relative paths, while blocking javascript:, data:, vbscript:, file:, control chars, and protocol-relative //.
+ */
+export function isSafeRenderUrl(raw: string, allowMailto = false): boolean {
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return false
+  const url = raw.trim()
+  if (!url || url.startsWith('//') || url.startsWith('\\\\')) return false
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(url)
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase()
+    return scheme === 'http' || scheme === 'https' || (allowMailto && scheme === 'mailto')
+  }
+  // Reject any other colon before the first path/query/hash delimiter (e.g. malformed schemes or drive letters).
+  const firstDelim = url.search(/[/?#]/)
+  const head = firstDelim === -1 ? url : url.slice(0, firstDelim)
+  return !head.includes(':')
+}
+
+/**
  * A page embedded with ![title](page.html) (the owner, 28 Nov: the MP3 question's listening page showed "Failed to
  * load image" in his card; "i need to be able to listen to decide"). Framed with a sandbox of its own (scripts and
  * sound, no same-origin: it never runs with the Oasis's origin and key), with a link to open it in a tab.
  */
 export function EmbeddedPage({ url, title }: { url: string; title?: string }) {
+  if (!isSafeRenderUrl(url, false)) return null
+  const safeUrl = url.trim()
   return (
-    <span data-embedded-page={url} className="my-1.5 block">
+    <span data-embedded-page={safeUrl} className="my-1.5 block">
       <iframe
-        src={url}
+        src={safeUrl}
         title={title || 'embedded page'}
         sandbox="allow-scripts allow-popups allow-forms"
         allow="autoplay"
@@ -30,7 +51,7 @@ export function EmbeddedPage({ url, title }: { url: string; title?: string }) {
       />
       <span className="mt-0.5 flex gap-3 text-[11px] text-white/55">
         {title && <span>{title}</span>}
-        <a href={url} target="_blank" rel="noopener noreferrer" className="underline" style={{ color: '#38bdf8' }}>open in a tab</a>
+        <a href={safeUrl} target="_blank" rel="noopener noreferrer" className="underline" style={{ color: '#38bdf8' }}>open in a tab</a>
       </span>
     </span>
   )
@@ -416,27 +437,102 @@ export function ToolCallCard({
 // LIGHTWEIGHT MARKDOWN — no deps, handles Claude's common output patterns
 // ═══════════════════════════════════════════════════════════════════════════
 
-export function renderInline(text: string): React.ReactNode {
+const ITALIC_OPEN_BEFORE = /[\s([{'"“‘—–]/
+const ITALIC_CLOSE_AFTER = /[\s.,;:!?)\]}'"”’—–]/
+
+/**
+ * Finds the earliest single-asterisk *italic* span in a single O(n) pass, jumping over
+ * existing inline tokens (`code`, **bold**, links, images) so openers/closers never fall inside them.
+ */
+function findItalicSpan(text: string): { start: number; end: number; inner: string } | null {
+  let open = -1
+  let pos = 0
+  let noMoreBacktick = false
+  let noMoreBold = false
+  let nextBracketEnd = -2
+  let nextParenEnd = -2
+
+  while (pos < text.length) {
+    const ch = text[pos]
+    if (ch === '`' && !noMoreBacktick) {
+      const close = text.indexOf('`', pos + 1)
+      if (close !== -1) {
+        pos = close + 1
+        continue
+      }
+      noMoreBacktick = true
+    } else if (ch === '*' && text[pos + 1] === '*') {
+      if (!noMoreBold) {
+        const close = text.indexOf('**', pos + 2)
+        if (close !== -1) {
+          pos = close + 2
+          continue
+        }
+        noMoreBold = true
+      }
+      pos += 2
+      continue
+    } else if ((ch === '[' || (ch === '!' && text[pos + 1] === '[')) && nextBracketEnd !== -1 && nextParenEnd !== -1) {
+      const searchFrom = pos + (ch === '!' ? 2 : 1)
+      if (nextBracketEnd < searchFrom) nextBracketEnd = text.indexOf(']', searchFrom)
+      if (nextBracketEnd !== -1 && text[nextBracketEnd + 1] === '(') {
+        if (nextParenEnd <= nextBracketEnd + 1) nextParenEnd = text.indexOf(')', nextBracketEnd + 2)
+        if (nextParenEnd !== -1 && nextParenEnd > nextBracketEnd + 2) {
+          pos = nextParenEnd + 1
+          continue
+        }
+      }
+    } else if (ch === '*' && text[pos - 1] !== '*' && text[pos + 1] !== '*') {
+      if (open !== -1 && pos >= open + 2 && !/\s/.test(text[pos - 1]) && (pos + 1 === text.length || ITALIC_CLOSE_AFTER.test(text[pos + 1]))) {
+        return { start: open, end: pos + 1, inner: text.slice(open + 1, pos) }
+      }
+      if (open === -1 && (pos === 0 || ITALIC_OPEN_BEFORE.test(text[pos - 1])) && pos + 1 < text.length && !/\s/.test(text[pos + 1])) {
+        open = pos
+      }
+    }
+    pos += 1
+  }
+  return null
+}
+
+export function renderInline(text: string, allowItalic = true): React.ReactNode {
   const parts: React.ReactNode[] = []
   let remaining = text
   let key = 0
+  let cachedItalic: { start: number; end: number; inner: string } | null | undefined = allowItalic ? undefined : null
+
+  const advance = (consumed: number, recomputeItalic = false) => {
+    remaining = remaining.slice(consumed)
+    if (!allowItalic) return
+    if (recomputeItalic) {
+      cachedItalic = undefined
+    } else if (cachedItalic) {
+      cachedItalic = cachedItalic.start >= consumed
+        ? { ...cachedItalic, start: cachedItalic.start - consumed, end: cachedItalic.end - consumed }
+        : undefined
+    }
+  }
 
   while (remaining.length > 0) {
-    // Find earliest match among: image ![...](url), link [...](url), `code`, **bold**
+    // Find earliest match among: image ![...](url), link [...](url), `code`, **bold**, *italic*
     const imgMatch = remaining.match(/!\[([^\]]*)\]\(([^)]+)\)/)
     const linkMatch = remaining.match(/(?<!!)\[([^\]]*)\]\(([^)]+)\)/)
     const codeIdx = remaining.indexOf('`')
     const boldIdx = remaining.indexOf('**')
+    if (cachedItalic === undefined) cachedItalic = findItalicSpan(remaining)
+    const italicSpan = cachedItalic
 
     // Determine which pattern starts first
     const imgIdx = imgMatch?.index ?? -1
     const lnkIdx = linkMatch?.index ?? -1
+    const italicIdx = italicSpan?.start ?? -1
 
     const candidates: { type: string; idx: number }[] = []
     if (imgIdx !== -1) candidates.push({ type: 'img', idx: imgIdx })
     if (lnkIdx !== -1) candidates.push({ type: 'link', idx: lnkIdx })
     if (codeIdx !== -1) candidates.push({ type: 'code', idx: codeIdx })
     if (boldIdx !== -1) candidates.push({ type: 'bold', idx: boldIdx })
+    if (italicIdx !== -1) candidates.push({ type: 'italic', idx: italicIdx })
 
     if (candidates.length === 0) {
       parts.push(<span key={key++}>{remaining}</span>)
@@ -454,49 +550,58 @@ export function renderInline(text: string): React.ReactNode {
     if (first.type === 'img' && imgMatch) {
       const alt = imgMatch[1]
       const url = imgMatch[2]
-      const mt = detectMediaType(url)
-      if (mt === 'audio') {
-        parts.push(<audio key={key++} controls src={url} className="max-w-full my-1" style={{ height: 36 }} />)
-      } else if (mt === 'video') {
-        parts.push(<video key={key++} controls src={url} className="max-w-full rounded my-1" style={{ maxHeight: 240 }} />)
-      } else if (attachmentKind(url) === 'page') {
-        // An embedded page (a listening page with its tracks inside): framed, sandboxed, never taken for a picture.
-        parts.push(<EmbeddedPage key={key++} url={url} title={alt} />)
+      const safeUrl = url.trim()
+      if (!isSafeRenderUrl(url, false)) {
+        parts.push(<span key={key++}>{alt || imgMatch[0]}</span>)
       } else {
-        // Image (or unknown) — render as MediaBubble with built-in lightbox
-        parts.push(<MediaBubble key={key++} url={url} mediaType="image" prompt={alt || undefined} compact />)
+        const mt = detectMediaType(safeUrl)
+        if (mt === 'audio') {
+          parts.push(<audio key={key++} controls src={safeUrl} className="max-w-full my-1" style={{ height: 36 }} />)
+        } else if (mt === 'video') {
+          parts.push(<video key={key++} controls src={safeUrl} className="max-w-full rounded my-1" style={{ maxHeight: 240 }} />)
+        } else if (attachmentKind(safeUrl) === 'page') {
+          // An embedded page (a listening page with its tracks inside): framed, sandboxed, never taken for a picture.
+          parts.push(<EmbeddedPage key={key++} url={safeUrl} title={alt} />)
+        } else {
+          // Image (or unknown) — render as MediaBubble with built-in lightbox
+          parts.push(<MediaBubble key={key++} url={safeUrl} mediaType="image" prompt={alt || undefined} compact />)
+        }
       }
-      remaining = remaining.slice(first.idx + imgMatch[0].length)
+      advance(first.idx + imgMatch[0].length)
     } else if (first.type === 'link' && linkMatch) {
       const linkText = linkMatch[1]
       const url = linkMatch[2]
-      const mt = detectMediaType(url)
+      const safeUrl = url.trim()
+      const mt = isSafeRenderUrl(url, false) ? detectMediaType(safeUrl) : null
       if (mt === 'audio') {
         parts.push(
           <span key={key++}>
-            <audio controls src={url} className="max-w-full my-1" style={{ height: 36 }} />
+            <audio controls src={safeUrl} className="max-w-full my-1" style={{ height: 36 }} />
             {linkText && <span className="text-gray-400 text-[10px]">{linkText}</span>}
           </span>
         )
       } else if (mt === 'video') {
         parts.push(
           <span key={key++}>
-            <video controls src={url} className="max-w-full rounded my-1" style={{ maxHeight: 240 }} />
+            <video controls src={safeUrl} className="max-w-full rounded my-1" style={{ maxHeight: 240 }} />
             {linkText && <span className="text-gray-400 text-[10px]">{linkText}</span>}
           </span>
         )
       } else if (mt === 'image') {
-        parts.push(<MediaBubble key={key++} url={url} mediaType="image" prompt={linkText || undefined} compact />)
-      } else {
+        parts.push(<MediaBubble key={key++} url={safeUrl} mediaType="image" prompt={linkText || undefined} compact />)
+      } else if (isSafeRenderUrl(url, true)) {
         // Regular link
         parts.push(
-          <a key={key++} href={url} target="_blank" rel="noopener noreferrer"
+          <a key={key++} href={safeUrl} target="_blank" rel="noopener noreferrer"
             className="underline" style={{ color: '#38bdf8' }}>
-            {linkText || url}
+            {linkText || safeUrl}
           </a>
         )
+      } else {
+        // Disallowed URL scheme (e.g. javascript:, data:, vbscript:) renders as plain text
+        parts.push(<span key={key++}>{linkText || url}</span>)
       }
-      remaining = remaining.slice(first.idx + linkMatch[0].length)
+      advance(first.idx + linkMatch[0].length)
     } else if (first.type === 'code') {
       const closeIdx = remaining.indexOf('`', codeIdx + 1)
       if (closeIdx === -1) {
@@ -509,7 +614,7 @@ export function renderInline(text: string): React.ReactNode {
           {remaining.slice(codeIdx + 1, closeIdx)}
         </code>
       )
-      remaining = remaining.slice(closeIdx + 1)
+      advance(closeIdx + 1)
     } else if (first.type === 'bold') {
       const closeIdx = remaining.indexOf('**', boldIdx + 2)
       if (closeIdx === -1) {
@@ -518,7 +623,10 @@ export function renderInline(text: string): React.ReactNode {
         break
       }
       parts.push(<strong key={key++} className="text-white font-semibold">{remaining.slice(boldIdx + 2, closeIdx)}</strong>)
-      remaining = remaining.slice(closeIdx + 2)
+      advance(closeIdx + 2)
+    } else if (first.type === 'italic' && italicSpan) {
+      parts.push(<em key={key++} className="italic">{renderInline(italicSpan.inner, false)}</em>)
+      advance(italicSpan.end, true)
     } else {
       parts.push(<span key={key++}>{remaining}</span>)
       break

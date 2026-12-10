@@ -15,13 +15,16 @@ import { ANSWER_MAX, answerCarbonMission, isCarbonFile, parseCarbonMission } fro
 import { questionsDir, rewriteBoard, tellAgent, tellAnswer } from './village/carbon-server'
 import { START_NOW_BONUS_PCT, appendRunLine, dateOf, addOwnNote, commitBonusPct, commitReminder, commitStateAt, finishOwnMissionText, formatRunNote, markCommitted, markRunStart, ownMissionFileName, ownMissionText, ownNotes, runLine, COMMIT_GRACE_MS, type Commitment, type RunResult } from './village/own-mission'
 import { engine } from './village/carbon-server'
+import { appendOwnerLedgerSpan } from './village/ledger-stats-server'
 import {
   addManualTime,
   removeManualTime,
   applyAgentWork,
   applyWorkBeat,
   daySummary,
+  freeValor,
   localDay,
+  MINDCRAFT_UNIT,
   mindcraftBook,
   agentHoursHistory,
   type AgentHoursDay,
@@ -40,6 +43,7 @@ import {
   extendRunInBook,
   finishRunInBook,
   recordRun,
+  WORK_VALOR,
   workSnapshot,
   addQuestXp,
   type AgentWorkReport,
@@ -125,9 +129,141 @@ async function missionMeta(file: string): Promise<{ file: string; title: string;
   }
 }
 
+const FORBIDDEN_ALIAS_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function trimNonEmpty(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+function unquoteYamlValue(raw: string): string {
+  const s = raw.trim()
+  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+    return s.slice(1, -1).trim()
+  }
+  return s
+}
+
+/** Parse `name` and `session` from a character card's YAML frontmatter (`data/characters/<key>.md`). */
+export function parseCharacterCardFrontmatter(text: string): { name?: string; session?: string } {
+  const clean = text.replace(/^\uFEFF/, '')
+  const match = clean.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  if (!match) return {}
+  const out: { name?: string; session?: string } = {}
+  for (const line of match[1].split(/\r?\n/)) {
+    const kv = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/)
+    if (!kv) continue
+    const val = unquoteYamlValue(kv[2])
+    if (!val) continue
+    if (kv[1] === 'name' && !out.name) out.name = val
+    else if (kv[1] === 'session' && !out.session) out.session = val
+  }
+  return out
+}
+
+export interface AgentCardRecord {
+  key: string
+  name?: string
+  session?: string
+}
+
+export interface LiveRosterAgent {
+  id?: string
+  sessionId?: string
+  identity?: string
+  name?: string
+}
+
+/**
+ * Build an `oldKey -> currentKey` alias map so historical hours recorded under pre-fix Pi restart keys
+ * fold into the live agent currently holding that name. Only folds when exactly one live agent carries
+ * the card's name; unmatched (0) and ambiguous (2+) names stay their own rows.
+ */
+export function buildAgentKeyAliases(
+  cards: ReadonlyArray<AgentCardRecord>,
+  rosterAgents: ReadonlyArray<LiveRosterAgent>,
+): Record<string, string> {
+  const liveByName = new Map<string, Set<string>>()
+  const liveKeys = new Set<string>()
+  for (const a of rosterAgents) {
+    const currentKey = trimNonEmpty(a.identity) || trimNonEmpty(a.sessionId) || trimNonEmpty(a.id)
+    const name = trimNonEmpty(a.name)
+    if (!currentKey || !name) continue
+    liveKeys.add(currentKey)
+    const norm = name.toLowerCase()
+    let set = liveByName.get(norm)
+    if (!set) {
+      set = new Set()
+      liveByName.set(norm, set)
+    }
+    set.add(currentKey)
+  }
+  const uniqueLiveByName = new Map<string, string>()
+  for (const [norm, keys] of liveByName) {
+    if (keys.size === 1) uniqueLiveByName.set(norm, [...keys][0])
+  }
+  const aliases: Record<string, string> = Object.create(null)
+  for (const card of cards) {
+    const oldKey = trimNonEmpty(card.session) || trimNonEmpty(card.key)
+    const name = trimNonEmpty(card.name)
+    if (!oldKey || !name || FORBIDDEN_ALIAS_KEYS.has(oldKey)) continue
+    if (liveKeys.has(oldKey)) continue
+    const target = uniqueLiveByName.get(name.toLowerCase())
+    if (!target || target === oldKey || FORBIDDEN_ALIAS_KEYS.has(target)) continue
+    aliases[oldKey] = target
+  }
+  return { ...aliases }
+}
+
+/**
+ * Read `data/characters/<key>.md` frontmatter and `data/agent-engine.local.json` roster to build
+ * the read-only `oldKey -> currentKey` alias map. Missing/unreadable files degrade safely to `{}`.
+ */
+export async function readAgentKeyAliases(options?: {
+  charactersDir?: string
+  rosterPath?: string
+}): Promise<Record<string, string>> {
+  const isTest = Boolean(process.env.VITEST || process.env.VITEST_WORKER_ID || process.env.NODE_ENV === 'test')
+  const envChars = process.env.OASIS_AGENT_CHARACTERS_DIR
+  const envRoster = process.env.OASIS_AGENT_ROSTER_FILE
+  if (isTest && !options?.charactersDir && !options?.rosterPath && !envChars && !envRoster) return {}
+  const charactersDir = options?.charactersDir || envChars || path.join(process.cwd(), 'data', 'characters')
+  const rosterPath = options?.rosterPath || envRoster || path.join(process.cwd(), 'data', 'agent-engine.local.json')
+  let rosterAgents: LiveRosterAgent[] = []
+  try {
+    const raw = JSON.parse((await fs.readFile(rosterPath, 'utf8')).replace(/^\uFEFF/, '')) as { agents?: unknown } | unknown[]
+    const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.agents) ? raw.agents : [])
+    rosterAgents = list.filter((x): x is LiveRosterAgent => Boolean(x && typeof x === 'object'))
+  } catch {
+    return {}
+  }
+  if (!rosterAgents.length) return {}
+  let entries: import('node:fs').Dirent[] = []
+  try {
+    entries = await fs.readdir(charactersDir, { withFileTypes: true })
+  } catch {
+    return {}
+  }
+  const cards: AgentCardRecord[] = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue
+    const key = entry.name.slice(0, -3)
+    try {
+      const text = await fs.readFile(path.join(charactersDir, entry.name), 'utf8')
+      const fm = parseCharacterCardFrontmatter(text)
+      cards.push({ key, name: fm.name, session: fm.session })
+    } catch {
+      // Unreadable card file: skip without failing the book read.
+    }
+  }
+  return buildAgentKeyAliases(cards, rosterAgents)
+}
+
 /** Every day in the book as lists: the owner's Mindcraft, each agent's, the whole Oasis'. */
 export function workMindcraft(): Promise<MindcraftBook> {
-  return serial(async () => mindcraftBook(await readBook()))
+  return serial(async () => {
+    const [book, aliases] = await Promise.all([readBook(), readAgentKeyAliases()])
+    return mindcraftBook(book, localDay(Date.now()), aliases)
+  })
 }
 
 export interface RebuiltDays {
@@ -331,6 +467,13 @@ export function reportWorkBeat(input: Omit<WorkBeat, 'focus'> & { release?: bool
     // A closing page reports its last seconds and lets go.
     if (beat.release) result.file = releaseWorkHolder(result.file, beat.tab)
     if (result.file !== before) await writeBook(result.file)
+    if (result.credited > 0) {
+      // Mirror addSeconds: active mission > open mission card > Mindcraft > open agent > free time.
+      const active = before.active && !before.active.run?.pausedAt ? before.active : null
+      const on = active || beat.focus?.mission || (beat.focus?.mindcraft ? MINDCRAFT_UNIT : null)
+      const rate = on ? WORK_VALOR.mission : beat.focus?.agent ? WORK_VALOR.agent : freeValor(result.file)
+      await appendOwnerLedgerSpan({ end: now, seconds: result.credited, mission: on?.file ?? null, rate })
+    }
     return { counting: result.counting, credited: result.credited, otherTab: result.otherTab === true, ...(result.other ? { other: result.other } : {}), snapshot: workSnapshot(result.file, now) }
   })
 }

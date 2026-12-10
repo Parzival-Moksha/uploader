@@ -7,7 +7,7 @@
 import { useState, useRef, useCallback } from 'react'
 import { useConjure } from '../../../hooks/useConjure'
 import { useOasisStore } from '../../../store/oasisStore'
-import { PROVIDERS, REMESH_PRESETS, type ProviderName } from '../../../lib/conjure/types'
+import { PROVIDERS, REMESH_PRESETS, TRIPO_CHARACTER_TIER, type ProviderName } from '../../../lib/conjure/types'
 import { usePricing, getConjurePriceKey } from '../../../hooks/usePricing'
 import { OASIS_BASE, GalleryItem } from './shared'
 
@@ -36,13 +36,15 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
 
   // ░▒▓ Image-to-3D section has its own provider/tier/char state ▓▒░
   const [imgProvider, setImgProvider] = useState<ProviderName>('tripo')
-  const [imgTier, setImgTier] = useState(PROVIDERS.find(p => p.name === 'tripo')?.tiers[3]?.id || 'premium')
+  const [imgTier, setImgTier] = useState('premium')
   const [imgCharacterMode, setImgCharacterMode] = useState(false)
   const [imgPrompt, setImgPrompt] = useState('')
 
   // ░▒▓ Auto-pipeline — chain rig after conjure completes ▓▒░
-  const [autoRig, setAutoRig] = useState(false)
-  const [imgAutoRig, setImgAutoRig] = useState(false)
+  const [autoRigOverride, setAutoRig] = useState<boolean>()
+  const [imgAutoRigOverride, setImgAutoRig] = useState<boolean>()
+  const autoRig = characterMode && (autoRigOverride ?? provider === 'tripo')
+  const imgAutoRig = imgCharacterMode && (imgAutoRigOverride ?? imgProvider === 'tripo')
 
   // ░▒▓ Convert dropped/selected image file to base64 data URI ▓▒░
   const handleImageFile = useCallback((file: File) => {
@@ -61,6 +63,7 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
 
   // Update tier when provider changes
   const selectedProvider = PROVIDERS.find(p => p.name === provider) || PROVIDERS[0]
+  const tripoCharacter = provider === 'tripo' && characterMode
   const selectedTier = selectedProvider.tiers.find(t => t.id === tier) || selectedProvider.tiers[0]
 
   const handleProviderChange = useCallback((newProvider: ProviderName) => {
@@ -77,6 +80,7 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
 
   // Provider objects for image section
   const imgSelectedProvider = PROVIDERS.find(p => p.name === imgProvider) || PROVIDERS[0]
+  const tripoImageCharacter = imgProvider === 'tripo' && imgCharacterMode
   const imgSelectedTier = imgSelectedProvider.tiers.find(t => t.id === imgTier) || imgSelectedProvider.tiers[0]
 
   // ░▒▓ Dynamic pricing from admin dashboard ▓▒░
@@ -84,6 +88,8 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
   const p = useCallback((key: string, fallback: number = 1) => {
     return pricing[key] ?? fallback
   }, [pricing])
+  const rigPriceLabel = tripoCharacter ? TRIPO_CHARACTER_TIER.rigPrice : `${p('post_rig', 0.75)} cr`
+  const imgRigPriceLabel = tripoImageCharacter ? TRIPO_CHARACTER_TIER.rigPrice : `${p('post_rig', 0.75)} cr`
   const conjurePrice = useCallback((prov: string, t: string) => {
     return p(getConjurePriceKey(prov, t))
   }, [p])
@@ -188,17 +194,23 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
                 className="text-[11px] bg-black/60 border border-gray-700 rounded px-2 py-1 text-gray-300 focus:border-orange-500/50 focus:outline-none cursor-pointer">
                 {PROVIDERS.map(p => <option key={p.name} value={p.name}>{p.displayName}</option>)}
               </select>
-              <select value={tier} onChange={(e) => setTier(e.target.value)}
-                className="text-[11px] bg-black/60 border border-gray-700 rounded px-2 py-1 text-gray-300 focus:border-orange-500/50 focus:outline-none cursor-pointer">
-                {selectedProvider.tiers.map(t => { const cost = conjurePrice(selectedProvider.name, t.id); return <option key={t.id} value={t.id}>{t.name} ({cost} cr)</option> })}
-              </select>
-              <span className="text-[9px] text-orange-400/70 font-mono ml-auto">~{selectedTier.estimatedSeconds}s | {conjurePrice(provider, tier)} cr</span>
+              {tripoCharacter ? (
+                <span className="text-[11px] text-gray-300">{TRIPO_CHARACTER_TIER.name} ({autoRig ? TRIPO_CHARACTER_TIER.riggedPrice + ' rigged' : TRIPO_CHARACTER_TIER.generationPrice + ' textured'})</span>
+              ) : (
+                <>
+                  <select value={tier} onChange={(e) => setTier(e.target.value)}
+                    className="text-[11px] bg-black/60 border border-gray-700 rounded px-2 py-1 text-gray-300 focus:border-orange-500/50 focus:outline-none cursor-pointer">
+                    {selectedProvider.tiers.map(t => { const cost = conjurePrice(selectedProvider.name, t.id); return <option key={t.id} value={t.id}>{t.name} ({cost} cr)</option> })}
+                  </select>
+                  <span className="text-[9px] text-orange-400/70 font-mono ml-auto">~{selectedTier.estimatedSeconds}s | {conjurePrice(provider, tier)} cr</span>
+                </>
+              )}
             </div>
 
             {/* Stuff / Character toggle + auto-pipeline */}
             <div className="flex items-center gap-2 flex-wrap">
               <div className="flex rounded overflow-hidden border border-gray-700/40">
-                <button onClick={() => { setCharacterMode(false); setAutoRig(false) }}
+                <button onClick={() => { setCharacterMode(false); setAutoRig(undefined) }}
                   className={`text-[10px] px-2 py-0.5 font-mono transition-colors ${!characterMode ? 'bg-orange-500/20 text-orange-300' : 'text-gray-400 hover:text-gray-300 bg-black/30'}`}
                   title="Object/stuff mode — standard 3D model">
                   {'\uD83D\uDCE6'} Stuff
@@ -211,10 +223,10 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
               </div>
               {characterMode && (
                 <>
-                  <label className="flex items-center gap-1 cursor-pointer" title={`Auto-rig after generation completes (${p('post_rig', 0.75)} cr)`}>
+                  <label className="flex items-center gap-1 cursor-pointer" title={`Auto-rig after generation completes (${rigPriceLabel})`}>
                     <input type="checkbox" checked={autoRig} onChange={(e) => setAutoRig(e.target.checked)}
                       className="w-3 h-3 rounded border-gray-600 bg-black/60 accent-amber-500" />
-                    <span className="text-[10px] text-amber-400/70 font-mono">Auto-rig ({p('post_rig', 0.75)} cr)</span>
+                    <span className="text-[10px] text-amber-400/70 font-mono">Auto-rig ({rigPriceLabel})</span>
                   </label>
                 </>
               )}
@@ -291,17 +303,23 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
                 className="text-[11px] bg-black/60 border border-gray-700 rounded px-2 py-1 text-gray-300 focus:border-pink-500/50 focus:outline-none cursor-pointer">
                 {PROVIDERS.map(p => <option key={p.name} value={p.name}>{p.displayName}</option>)}
               </select>
-              <select value={imgTier} onChange={(e) => setImgTier(e.target.value)}
-                className="text-[11px] bg-black/60 border border-gray-700 rounded px-2 py-1 text-gray-300 focus:border-pink-500/50 focus:outline-none cursor-pointer">
-                {imgSelectedProvider.tiers.map(t => { const cost = conjurePrice(imgSelectedProvider.name, t.id); return <option key={t.id} value={t.id}>{t.name} ({cost} cr)</option> })}
-              </select>
-              <span className="text-[9px] text-orange-400/70 font-mono ml-auto">~{imgSelectedTier.estimatedSeconds}s | {conjurePrice(imgProvider, imgTier)} cr</span>
+              {tripoImageCharacter ? (
+                <span className="text-[11px] text-gray-300">{TRIPO_CHARACTER_TIER.name} ({imgAutoRig ? TRIPO_CHARACTER_TIER.riggedPrice + ' rigged' : TRIPO_CHARACTER_TIER.generationPrice + ' textured'})</span>
+              ) : (
+                <>
+                  <select value={imgTier} onChange={(e) => setImgTier(e.target.value)}
+                    className="text-[11px] bg-black/60 border border-gray-700 rounded px-2 py-1 text-gray-300 focus:border-pink-500/50 focus:outline-none cursor-pointer">
+                    {imgSelectedProvider.tiers.map(t => { const cost = conjurePrice(imgSelectedProvider.name, t.id); return <option key={t.id} value={t.id}>{t.name} ({cost} cr)</option> })}
+                  </select>
+                  <span className="text-[9px] text-orange-400/70 font-mono ml-auto">~{imgSelectedTier.estimatedSeconds}s | {conjurePrice(imgProvider, imgTier)} cr</span>
+                </>
+              )}
             </div>
 
             {/* Stuff / Character toggle + auto-pipeline */}
             <div className="flex items-center gap-2 flex-wrap">
               <div className="flex rounded overflow-hidden border border-gray-700/40">
-                <button onClick={() => { setImgCharacterMode(false); setImgAutoRig(false) }}
+                <button onClick={() => { setImgCharacterMode(false); setImgAutoRig(undefined) }}
                   className={`text-[10px] px-2 py-0.5 font-mono transition-colors ${!imgCharacterMode ? 'bg-pink-500/20 text-pink-300' : 'text-gray-400 hover:text-gray-300 bg-black/30'}`}
                   title="Object/stuff mode — standard 3D model">
                   {'\uD83D\uDCE6'} Stuff
@@ -314,10 +332,10 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
               </div>
               {imgCharacterMode && (
                 <>
-                  <label className="flex items-center gap-1 cursor-pointer" title={`Auto-rig after generation completes (${p('post_rig', 0.75)} cr)`}>
+                  <label className="flex items-center gap-1 cursor-pointer" title={`Auto-rig after generation completes (${imgRigPriceLabel})`}>
                     <input type="checkbox" checked={imgAutoRig} onChange={(e) => setImgAutoRig(e.target.checked)}
                       className="w-3 h-3 rounded border-gray-600 bg-black/60 accent-amber-500" />
-                    <span className="text-[10px] text-amber-400/70 font-mono">Auto-rig ({p('post_rig', 0.75)} cr)</span>
+                    <span className="text-[10px] text-amber-400/70 font-mono">Auto-rig ({imgRigPriceLabel})</span>
                   </label>
                 </>
               )}

@@ -12,7 +12,8 @@ import { registerAudioSubscriber } from '@/lib/audio-manager'
 import { trackOasisEvent } from '@/lib/oasis-telemetry-client'
 import { browserFamily, deviceClass, inAppBrowser } from '@/lib/device-class'
 import { visitorRid } from '@/lib/visitor-rid'
-import { startDemoHits } from '@/lib/demo-hits'
+import { demoLoadFailed, startDemoHits } from '@/lib/demo-hits'
+import { WebglBoundary } from './WebglBoundary'
 import { rememberClientProfileOverride } from '@/lib/oasis-profile'
 import {
   DEFAULT_LOCAL_CAPABILITIES,
@@ -38,6 +39,8 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   const switchWorld = useOasisStore(s => s.switchWorld)
   const enterViewMode = useOasisStore(s => s.enterViewMode)
   const [ready, setReady] = useState(false)
+  const [webglRefused, setWebglRefused] = useState(false)
+  const onWebglRefused = useCallback(() => { setWebglRefused(true); demoLoadFailed('webgl') }, [])
   const [mode, setMode] = useState<ClientOasisMode>('local')
   const [capabilities, setCapabilities] = useState<ClientOasisCapabilities>(DEFAULT_LOCAL_CAPABILITIES)
   const deepLinkAttemptRef = useRef<string | null>(null)
@@ -247,8 +250,8 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       <main className="w-full h-screen bg-black">
         {/* The world shows at once and loads in view. The intro overlay is a see-through title
             on top of it for about three seconds; it takes no input and then leaves the page. */}
-        <IntroOverlay />
-        {ready && <Scene />}
+        {!webglRefused && <IntroOverlay />}
+        {ready && <WebglBoundary onRefused={onWebglRefused}><Scene /></WebglBoundary>}
       </main>
     </OasisModeProvider>
   )

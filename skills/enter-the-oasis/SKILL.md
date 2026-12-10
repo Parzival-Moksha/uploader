@@ -1,7 +1,7 @@
 ---
 name: enter-the-oasis
 description: "Install and open the Oasis: a 3D village on this machine where coding agents (Hermes, Claude Code) are characters the user walks up to and talks to."
-version: 0.7.9
+version: 0.7.10
 author: Parzival-Moksha
 license: MIT
 platforms: [windows, macos, linux]
@@ -20,7 +20,7 @@ Use this skill when the user asks to open, start, install, enter or stop "the Oa
 
 ## Before anything
 
-- It needs Node.js 20 or later (`node --version`) and git (`git --version`). If one is missing, give the user its line and offer to run it (with their OK; it installs a program), then use a new terminal: Windows (PowerShell) `winget install -e --id OpenJS.NodeJS.LTS; winget install -e --id Git.Git`; Mac `xcode-select --install` for git and the LTS installer from nodejs.org. Windows asks "Do you want to allow this app to make changes?" while it installs Node: answer Yes. Tell the user so before you run it.
+- It needs Node.js 20 or later (`node --version`) and git (`git --version`). If one is missing, give the user its line and offer to run it (with their OK; it installs a program), then use a new terminal: Windows (PowerShell) `winget install -e --id OpenJS.NodeJS.LTS --source winget; winget install -e --id Git.Git --source winget` (if winget fails, don't reset it: give the user the installers from https://nodejs.org/en/download, the LTS .msi, and https://git-scm.com/downloads/win, every default kept); Mac `xcode-select --install` for git and the LTS installer from nodejs.org. Windows asks "Do you want to allow this app to make changes?" while it installs Node and git: answer Yes. Tell the user so before you run it.
 - Agents in the village need Claude Code (or Codex) installed and signed in. **The Claude desktop app alone is not enough:** it gives no `claude` command. On Windows, one paste in PowerShell (say what it does first: It installs Claude Code with Anthropic's own installer, lets Windows find `claude` in new terminals (it adds the folder `$env:USERPROFILE\.local\bin` to your user PATH, once), and starts the sign-in: sign in when it asks.): `irm https://claude.ai/install.ps1 | iex; $b = "$env:USERPROFILE\.local\bin"; $u = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not (("$u" -split ';') -contains $b)) { [Environment]::SetEnvironmentVariable('Path', ((@("$u" -split ';' | Where-Object { $_ }) + $b) -join ';'), 'User') }; $env:Path += ";$b"; & "$b\claude.exe"`. Mac and Linux Claude Code's own installer `curl -fsSL https://claude.ai/install.sh | bash` (not `npm install -g` on Windows: PowerShell's default policy refuses npm.ps1). On a Mac the user then runs `claude` once and signs in; on Windows the one-paste line starts the sign-in; never sign in for them.
 - The install folder is `.oasis/app` inside the user's home folder: `~/.oasis/app` on macOS and Linux, `%USERPROFILE%\.oasis\app` on Windows. Check whether it is there with a plain listing (`ls ~/.oasis/app/scripts` or `dir "%USERPROFILE%\.oasis\app\scripts"`); do not run inline code to find it.
 
@@ -38,13 +38,13 @@ It starts what is not running, opens the village in the browser and prints its a
 
 If that file does not exist, say what will happen and ask the user to confirm first:
 
-- one `git clone` of the tag `v0.7.9` (about 600 MB: the whole Oasis, every world and asset) into the install folder;
+- one `git clone` of the tag `v0.7.10` (about 600 MB: the whole Oasis, every world and asset) into the install folder;
 - then its start script installs its npm packages from its lockfile and builds it: a few minutes, once.
 
 After they confirm:
 
 ```
-git clone --depth 1 --branch v0.7.9 https://github.com/Parzival-Moksha/uploader.git "<install folder>"
+git clone --depth 1 --branch v0.7.10 https://github.com/Parzival-Moksha/uploader.git "<install folder>"
 node "<install folder>/scripts/oasis.mjs" start
 ```
 

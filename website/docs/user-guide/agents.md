@@ -12,7 +12,9 @@ Every agent in the village is a real Claude Code session (or a Hermes agent) on 
 - **Agents → Summon an agent**, the spell book's **Agents → Summon Claude Code** (it then appears in front of you), or **E** in the circle on the plaza.
 - **New session:** a name, the model, the permissions (from "ask before acting" to "full access"), an avatar, an optional "who it is" line for its card, and the folder it works in (shown quietly; **change** picks another).
 - **Continue session:** your existing sessions, newest first. One that is open in another window can be summoned as a copy.
-- **Hermes:** pick one of the Hermes profiles on this machine. Codex and phone-call agents are shown but not ready yet.
+- **Any model:** an agent on a model you run yourself, for example with Ollama (its address is already filled in). Press **List its models**, pick one that can use tools, and give it a context length of at least 64,000 in Ollama's settings. The first one downloads the Pi agent program once (about 27 MB).
+- **Codex:** a new agent on your own Codex login. The first one downloads its adapter once (about 540 MB).
+- **Hermes:** pick one of the Hermes profiles on this machine.
 
 ## Talk
 

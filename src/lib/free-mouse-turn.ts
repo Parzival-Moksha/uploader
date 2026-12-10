@@ -61,10 +61,6 @@ export interface FreeMouseTurnDeps {
   locked: () => boolean
   /** A drag delta into the look queue (the same as touch look). */
   pushDelta: (dx: number, dy: number) => void
-  /** Drag-look is on (a browser that refuses the lock): it turns on a drag that starts while it is on, so a press that
-   *  starts then is left to it. Read at the press: when it comes on during a hold (the lock refused at the turn's
-   *  start), this hold still turns here (the rig proof, 3 Dec: that hold did not turn at all). */
-  dragTurns?: () => boolean
   now?: () => number
 }
 
@@ -74,8 +70,6 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
   const now = deps.now || (() => performance.now())
   const tracker = createTurnTracker()
   let swallowMenuUntil = 0
-  // Whether this hold's drag turns from here (drag-look was off at the press).
-  let pushing = true
   const finish = () => {
     heldNow = false
     const { wasTurn } = tracker.up()
@@ -86,16 +80,16 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
   }
   const onDown = (e: PointerEvent) => {
     if (e.button !== 2 || e.pointerType === 'touch' || !deps.active() || !deps.onWorld(e.target)) return
-    pushing = !(deps.dragTurns?.() ?? false)
     tracker.down(e.clientX, e.clientY)
     heldNow = true
   }
   const onMove = (e: PointerEvent) => {
     if (!tracker.held) return
+    if ((e.buttons & 2) === 0) { finish(); return }
     // Under the lock the cursor stands still: the movement itself counts.
     const step = tracker.move(e.clientX + (deps.locked() ? e.movementX : 0), e.clientY + (deps.locked() ? e.movementY : 0))
     if (step === 'start') { turningNow = true; deps.beginTurn() }
-    if (step && pushing && !deps.locked() && (e.movementX || e.movementY)) deps.pushDelta(e.movementX, e.movementY)
+    if (step && !deps.locked() && (e.movementX || e.movementY)) deps.pushDelta(e.movementX, e.movementY)
   }
   const onUp = (e: PointerEvent) => { if (e.button === 2) finish() }
   const onMenu = (e: Event) => { if (now() < swallowMenuUntil || tracker.turning) { e.preventDefault(); e.stopImmediatePropagation() } }

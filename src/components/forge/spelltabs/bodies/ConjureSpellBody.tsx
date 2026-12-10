@@ -10,7 +10,7 @@ import { useOasisStore } from '../../../../store/oasisStore'
 import { useConjure } from '../../../../hooks/useConjure'
 import { AssetCard } from '../../AssetCard'
 import { KitButton, KitChip, KitPickTile, KitSelectField, KitTextField, KitToggle, kitConfirm } from '@/components/ui-kit'
-import { PROVIDERS, REMESH_PRESETS, type ConjuredAsset, type ProviderName } from '../../../../lib/conjure/types'
+import { PROVIDERS, REMESH_PRESETS, TRIPO_CHARACTER_TIER, type ConjuredAsset, type ProviderName } from '../../../../lib/conjure/types'
 import { isWearableAsset } from '../../../../lib/conjure/wearable'
 import { invalidateCachedJson } from '@/lib/cached-json'
 
@@ -61,6 +61,7 @@ export function ConjureSpellBody({ source }: { source: ConjureSource }) {
   const fileInput = useRef<HTMLInputElement>(null)
 
   const providerDef = PROVIDERS.find(p => p.name === provider) || PROVIDERS[0]
+  const tripoCharacter = provider === 'tripo' && character
   const tierDef = providerDef.tiers.find(t => t.id === tier) || providerDef.tiers[0]
   const ready = source === 'text' ? Boolean(prompt.trim()) : Boolean(picture)
 
@@ -190,9 +191,24 @@ export function ConjureSpellBody({ source }: { source: ConjureSource }) {
 
         <div className="grid grid-cols-2 gap-2">
           <KitSelectField label="Made by" value={provider} onChange={event => chooseProvider(event.target.value as ProviderName)} options={PROVIDERS.map(p => ({ value: p.name, label: p.displayName }))} />
-          <KitSelectField label="Model" value={tier} onChange={event => setTier(event.target.value)} options={providerDef.tiers.map(t => ({ value: t.id, label: t.name }))} />
+          {tripoCharacter ? (
+            <span className="kit-hint self-center">{TRIPO_CHARACTER_TIER.name}</span>
+          ) : (
+            <KitSelectField label="Model" value={tier} onChange={event => setTier(event.target.value)} options={providerDef.tiers.map(t => ({ value: t.id, label: t.name }))} />
+          )}
         </div>
-        <span className="kit-hint">{tierDef.description} · about {tierDef.estimatedSeconds < 90 ? `${tierDef.estimatedSeconds} s` : `${Math.round(tierDef.estimatedSeconds / 60)} min`}{character && rig ? ', then rigging' : ''}</span>
+        {tripoCharacter ? (
+          <span className="kit-hint">
+            {rig
+              ? `PBR textures with a body and hand rig · ${TRIPO_CHARACTER_TIER.riggedPrice}`
+              : `PBR textures · ${TRIPO_CHARACTER_TIER.generationPrice}`}
+          </span>
+        ) : (
+          <span className="kit-hint">
+            {tierDef.description} · about {tierDef.estimatedSeconds < 90 ? `${tierDef.estimatedSeconds} s` : `${Math.round(tierDef.estimatedSeconds / 60)} min`}
+            {character && rig ? ', then rigging' : ''}
+          </span>
+        )}
 
         <KitButton variant="primary" disabled={!ready || casting} onClick={() => void cast()}>
           {casting ? 'Casting…' : ready ? `Conjure ${character ? 'the character' : 'it'}` : source === 'text' ? 'Say what to make' : 'Choose a picture'}

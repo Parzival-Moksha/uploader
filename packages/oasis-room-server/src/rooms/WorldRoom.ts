@@ -2,6 +2,7 @@ import { Room, ServerError, matchMaker, type AuthContext, type Client } from '@c
 import { ActiveBolt, PlayerState, WorldRoomState } from '../schema/RoomSchema.js'
 import {
   fallbackRoomAccess,
+  isHostedRoomServer,
   shouldRequireRoomJoinClaim,
   verifyRoomJoinClaim,
   type RoomAccess,
@@ -279,7 +280,7 @@ function resolveInternalOasisBaseUrl(): string {
 function resolveInternalCommandSecret(): string {
   const secret = process.env.OASIS_ROOM_INTERNAL_SECRET || process.env.OASIS_ROOM_SIGNING_KEY || process.env.RELAY_SIGNING_KEY
   if (secret) return secret
-  if (process.env.OASIS_MODE === 'hosted') throw new Error('OASIS_ROOM_INTERNAL_SECRET or RELAY_SIGNING_KEY is required in hosted mode')
+  if (isHostedRoomServer()) throw new Error('OASIS_ROOM_INTERNAL_SECRET or RELAY_SIGNING_KEY is required in hosted mode')
   return 'oasis-room-dev-key-do-not-use-in-production'
 }
 

@@ -27,7 +27,7 @@ import { getProvider } from '@/lib/conjure/providers'
 import { addAsset, getAssetById, getAllAssets, updateAsset, markStaleAssets, rescueOrphanGlbs } from '@/lib/conjure/registry'
 import { MeshyClient } from '@/lib/conjure/meshy'
 import { TripoClient } from '@/lib/conjure/tripo'
-import { PROVIDERS } from '@/lib/conjure/types'
+import { PROVIDERS, TRIPO_CHARACTER_TIER } from '@/lib/conjure/types'
 import type { ConjureRequest, ConjuredAsset, ProviderName, ConjureStatus, RigResult } from '@/lib/conjure/types'
 import { getOasisCapabilities } from '@/lib/session'
 
@@ -372,7 +372,9 @@ async function runAutoRigPipeline(
   try {
     updateAsset(rigId, { status: 'generating', progress: 0 })
     const client = provider === 'meshy' ? new MeshyClient() : new TripoClient()
-    const { taskId: rigTaskId } = await client.rig(parentProviderTaskId)
+    const { taskId: rigTaskId } = client instanceof TripoClient
+      ? await client.rig(parentProviderTaskId, { useCharacterRig: parentAsset.tier === TRIPO_CHARACTER_TIER.id })
+      : await client.rig(parentProviderTaskId)
     updateAsset(rigId, { providerTaskId: rigTaskId })
 
     // Poll rig until terminal
@@ -610,17 +612,26 @@ export async function POST(request: Request) {
     }
 
     // ░▒▓ Validate tier exists for this provider ▓▒░
-    const tier = body.tier || providerDef.tiers[0].id
-    const tierDef = providerDef.tiers.find(t => t.id === tier)
-    if (!tierDef) {
+    const characterMode = body.characterMode || (providerDef.name === 'tripo' && body.autoRig)
+    // Older clients can still submit the retired Tripo selector ID.
+    const requestedTier = providerDef.name === 'tripo' && body.tier === 'standard'
+      ? 'draft'
+      : body.tier || providerDef.tiers[0].id
+    const tripoCharacter = providerDef.name === 'tripo' && characterMode
+    const selectedTier = tripoCharacter && requestedTier === TRIPO_CHARACTER_TIER.id
+      ? TRIPO_CHARACTER_TIER
+      : providerDef.tiers.find(t => t.id === requestedTier)
+    if (!selectedTier) {
       const validTiers = providerDef.tiers.map(t => t.id).join(', ')
       return NextResponse.json(
-        { error: `Unknown tier "${tier}" for ${body.provider}. Valid: ${validTiers}` },
+        { error: `Unknown tier "${requestedTier}" for ${body.provider}. Valid: ${validTiers}` },
         { status: 400 },
       )
     }
 
     // Local mode — no credits, no paywall. Bring your own API keys.
+    const tierDef = tripoCharacter ? TRIPO_CHARACTER_TIER : selectedTier
+    const tier = tierDef.id
     const creditCost = tierDef.creditCost
     console.log(`[Forge] Conjuring (local mode, no credit check). Would cost ${creditCost} credits on hosted version.`)
 
@@ -639,7 +650,7 @@ export async function POST(request: Request) {
       rotation: [0, 0, 0],
       createdAt: new Date().toISOString(),
       // ░▒▓ Character mode flag — enables Rig button in UI when ready ▓▒░
-      ...(body.characterMode ? { characterMode: true } : {}),
+      ...(characterMode ? { characterMode: true } : {}),
       // ░▒▓ Auto-pipeline flags — chain rig → animate after generation ▓▒░
       ...(body.autoRig ? { autoRig: true } : {}),
       ...(body.autoAnimate ? { autoAnimate: true, animationPreset: body.animationPreset } : {}),
@@ -651,9 +662,9 @@ export async function POST(request: Request) {
     // ░▒▓ Build genOptions — character mode + image-to-3D ▓▒░
     const genOptions: Record<string, unknown> = {}
     if (body.imageUrl) genOptions.imageUrl = body.imageUrl
-    if (body.characterMode && body.characterOptions) {
+    if (characterMode && body.characterOptions) {
       Object.assign(genOptions, body.characterOptions)
-    } else if (body.characterMode) {
+    } else if (characterMode) {
       // ░▒▓ Sensible defaults for character mode: A-pose, quad, symmetric ▓▒░
       genOptions.poseMode = 'a-pose'
       genOptions.topology = 'quad'

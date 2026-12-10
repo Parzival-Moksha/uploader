@@ -118,6 +118,8 @@ export const OASIS_MCP_INSTRUCTIONS = [
   'For Hermes, Merlin, and OpenClaw, self-crafted objects are the default. Call get_craft_guide for the schema and use self_craft_scene with explicit primitive objects in hosted 04515 mode. Use create_spatial_web_object for 3D form controls and website primitives. Use place_browser_window for live 3D browser surfaces with a predefined URL. Use craft_scene strategy:"sculptor" only in trusted local/full-tool contexts when you intentionally want fallback prompt crafting.',
 ].join(' ')
 
+const zPictureModel = z.string().describe('Optional model. OpenRouter choices include openai/gpt-image-2.5-sunburst and google/gemini-nano-banana-3. Omit to use the normal default.').optional()
+
 export const OASIS_MCP_TOOL_SPECS = [
   {
     name: 'get_world_state',
@@ -641,7 +643,7 @@ export const OASIS_MCP_TOOL_SPECS = [
     description: 'Generate an image from a text prompt. Returns a media URL that Oasis can display in the OpenClaw stream.',
     inputSchema: z.object({
       prompt: z.string(),
-      model: z.string().optional(),
+      model: zPictureModel,
     }).passthrough(),
     injectActorAgentType: true,
   },
@@ -656,7 +658,7 @@ export const OASIS_MCP_TOOL_SPECS = [
       scale: zNumberish.optional(),
       frameStyle: z.string().optional(),
       frameThickness: zNumberish.optional(),
-      model: z.string().optional(),
+      model: zPictureModel,
       name: z.string().optional(),
     }).passthrough(),
     injectWorldId: true,
@@ -720,7 +722,7 @@ export const OASIS_MCP_TOOL_SPECS = [
       scale: zNumberish.optional(),
       frameStyle: z.string().optional(),
       frameThickness: zNumberish.optional(),
-      model: z.string().optional(),
+      model: zPictureModel,
       name: z.string().optional(),
     }).passthrough(),
     injectWorldId: true,
@@ -736,7 +738,7 @@ export const OASIS_MCP_TOOL_SPECS = [
       rotation: zVec3Like.optional(),
       scale: zNumberish.optional(),
       frameThickness: zNumberish.optional(),
-      model: z.string().optional(),
+      model: zPictureModel,
       name: z.string().optional(),
     }).passthrough(),
     injectWorldId: true,

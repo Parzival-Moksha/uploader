@@ -11,10 +11,11 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { renderMarkdown } from '../../lib/anorak-renderers'
 import { splitCommands, type CarbonMission } from '../../lib/village/carbon-missions'
 import { CarbonAnswerBox, CommandBox } from './CarbonMissions'
+import { withoutMissionThread } from './MissionThread'
 import { getVillageMissions, openMissionsOf, refreshVillageMissions, subscribeVillageMissions } from './village-missions-client'
 
 function MissionCard({ mission, onAnswered }: { mission: CarbonMission; onAnswered: () => void }) {
-  const body = useMemo(() => splitCommands(mission.body).map((part, index) => (part.kind === 'command'
+  const body = useMemo(() => splitCommands(withoutMissionThread(mission.body)).map((part, index) => (part.kind === 'command'
     ? <CommandBox key={index} text={part.text} />
     : <div key={index}>{renderMarkdown(part.text)}</div>)), [mission.body])
   return (
@@ -54,7 +55,7 @@ export function AgentMissionsPage({ agentId, name }: { agentId: string; name: st
       ) : (
         <>
           <div className="px-0.5 text-[11px] text-white/60">
-            {missions.length === 1 ? `${name} needs one decision from you.` : `${name} needs ${missions.length} decisions from you.`} Your answer goes into the mission file, and {name} is told.
+            {missions.length === 1 ? `One mission with ${name}.` : `${missions.length} missions with ${name}.`} Send a message to continue its conversation; {name} is told.
           </div>
           {missions.map(mission => (
             <MissionCard key={mission.file} mission={mission} onAnswered={() => { void refreshVillageMissions() }} />

@@ -139,6 +139,12 @@ function emit(): void {
 
 /** The state; the same object until it changes (for useSyncExternalStore). */
 export function getFirstQuests(): FirstQuests { load(); return snapshot }
+
+/** The connection screen sits in front of the first-world choices on a fresh local install only. */
+export function welcomeConnectionsApply(): boolean {
+  load()
+  return snapshot.welcoming && !stored.replay && !hostedPage
+}
 export function subscribeFirstQuests(fn: () => void): () => void {
   load()
   listeners.add(fn)

@@ -34,3 +34,13 @@ export function statusForOutcome(outcome) {
   if (outcome.outcome === 'needs-decision') return { status: STATUS.DECISION, reason: outcome.reason || 'needs a decision' };
   return { status: STATUS.WAITING, reason: outcome.reason || 'end_turn' };
 }
+
+/**
+ * A park (every account out of usage, agent.js park) from a roster entry: { until, resume }, else null. Kept across
+ * restarts so the agent still goes on by itself when an account is back (9 Dec: lost in a restart, six agents never did).
+ */
+export function restoreParked(value) {
+  if (!value || typeof value !== 'object') return null;
+  const until = typeof value.until === 'number' && Number.isFinite(value.until) ? value.until : null;
+  return { until, resume: value.resume === true };
+}

@@ -3,6 +3,7 @@
 // the browser. One file, no shell needed.
 //
 //   node scripts/oasis.mjs start [--session <id>]   set up if needed, start what is not running, open the village
+//   node scripts/oasis.mjs start --installed        the one-line installer's last step (installedStart below)
 //   node scripts/oasis.mjs setup                    install packages, make the database, build (first run)
 //   node scripts/oasis.mjs open                     open the village in the default browser, with the local key
 //   node scripts/oasis.mjs link                     put the village's address with the key on the clipboard, for
@@ -50,7 +51,15 @@ let firstStart = false
 let update = null
 let rolledBack = false
 
-const say = (line) => process.stdout.write(`${line}\n`)
+// The one-line installer's last step (Hustler, 8 Dec; missions/one-line-installer.md): every line also goes to a log
+// the failure sentence can point to, a progress line comes every 15 s, and the last line is the installer's signal.
+const INSTALLED = process.argv.slice(2).includes('--installed')
+const INSTALL_LOG = path.join(LOGS, 'first-start.log')
+let lastProblem = ''
+const say = (line) => {
+  process.stdout.write(`${line}\n`)
+  if (INSTALLED) { try { fs.mkdirSync(LOGS, { recursive: true }); fs.appendFileSync(INSTALL_LOG, `${line}\n`) } catch { /* the screen has it */ } }
+}
 const args = process.argv.slice(2)
 const arg = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : '')
 
@@ -105,23 +114,34 @@ async function waitForPort(port, ms) {
   return false
 }
 
+/** The setup steps running now (a build, an install): an installer's time limit stops them with it (installedStart). */
+const stepChildren = new Set()
+
 /** Runs a command to the end, showing its output, without blocking: the progress lines keep coming while a long step runs. `.cmd` shims on Windows need a shell; the arguments are fixed. */
 function runAsync(command, argv, options = {}) {
   const shell = WIN && !/\.exe$/i.test(command) && command !== process.execPath
   const { capture, ...spawnOptions } = options
   return new Promise((resolve) => {
-    // capture: the output still goes to the screen as it comes, and its last 64 KB are kept for capture.text
-    const child = spawn(command, argv, { cwd: HOME, stdio: capture ? ['inherit', 'pipe', 'pipe'] : 'inherit', windowsHide: true, shell, ...spawnOptions })
-    if (capture) {
-      capture.text = ''
-      const keep = (chunk, out) => { out.write(chunk); capture.text = (capture.text + chunk.toString('utf8')).slice(-65536) }
+    // For the one-line installer (start --installed): a step asks nothing (no stdin), and its own words, a stack trace
+    // too, go to stdout and the install log, because stderr carries only the one failure sentence (installedResult).
+    const pipe = Boolean(capture) || INSTALLED
+    const child = spawn(command, argv, { cwd: HOME, stdio: pipe ? [INSTALLED ? 'ignore' : 'inherit', 'pipe', 'pipe'] : 'inherit', windowsHide: true, shell, ...spawnOptions })
+    if (child.pid) { stepChildren.add(child.pid); child.on('exit', () => stepChildren.delete(child.pid)) }
+    if (pipe) {
+      if (capture) capture.text = ''
+      const keep = (chunk, out) => {
+        ;(INSTALLED ? process.stdout : out).write(chunk)
+        if (INSTALLED) { try { fs.appendFileSync(INSTALL_LOG, chunk) } catch { /* the screen has it */ } }
+        // capture: the output still goes to the screen as it comes, and its last 64 KB are kept for capture.text
+        if (capture) capture.text = (capture.text + chunk.toString('utf8')).slice(-65536)
+      }
       child.stdout.on('data', (chunk) => keep(chunk, process.stdout))
       child.stderr.on('data', (chunk) => keep(chunk, process.stderr))
     }
     child.on('error', () => resolve(1))
     // 'exit', not 'close': a process the install leaves behind may hold the pipes open; the last lines of a captured run
     // get a moment to arrive first
-    child.on('exit', (code) => (capture ? setTimeout(() => resolve(code ?? 1), 300) : resolve(code ?? 1)))
+    child.on('exit', (code) => (pipe ? setTimeout(() => resolve(code ?? 1), 300) : resolve(code ?? 1)))
   })
 }
 
@@ -151,7 +171,7 @@ const STEP_WORDS = {
   party: 'installing the party server',
   build: 'building the Oasis',
 }
-const TICK_MS = Number(process.env.OASIS_TICK_MS || 25_000)
+const TICK_MS = Number(process.env.OASIS_TICK_MS || (INSTALLED ? 15_000 : 25_000))
 
 export function aboutTime(seconds) {
   if (seconds < 60) return 'under a minute'
@@ -457,6 +477,7 @@ async function setup() {
 }
 
 function fail(message) {
+  lastProblem = message
   say(message)
   return false
 }
@@ -743,8 +764,13 @@ async function start() {
     writeRun(run)
     say(`Started the ${started.join(' and the ')} (logs in ${LOGS}).`)
   }
-  if (!(await waitForPort(WEB_PORT, WAIT_MS))) {
-    say(`The world did not answer on port ${WEB_PORT} within ${Math.round(WAIT_MS / 1000)} seconds. Look at ${path.join(LOGS, 'world.log')}.`)
+  // The installer's person sees a line every 15 s while the page server comes up too, not only during the build.
+  const waitBegan = Date.now()
+  const waiting = INSTALLED ? setInterval(() => say(`  ... waiting for the Oasis to answer: ${minSec((Date.now() - waitBegan) / 1000)} so far`), TICK_MS) : null
+  const answered = await waitForPort(WEB_PORT, WAIT_MS)
+  if (waiting) clearInterval(waiting)
+  if (!answered) {
+    fail(`The world did not answer on port ${WEB_PORT} within ${Math.round(WAIT_MS / 1000)} seconds. Look at ${path.join(LOGS, 'world.log')}.`)
     return 3
   }
   // The first time on this machine: the page is told, so a welcome can meet the newcomer (the onboarding mission).
@@ -761,7 +787,63 @@ async function start() {
   try { const p = JSON.parse(fs.readFileSync(ICON_STATE(), 'utf8')).path; icon = !!p && fs.existsSync(p) } catch { /* no icon */ }
   const needs = await machineNeeds()
   for (const line of handoverLines({ url: villageUrl(), opened: !process.env.OASIS_NO_OPEN, seconds: (Date.now() - STARTED_AT) / 1000, folder: HOME, first: firstStart, updatedTo: update && !rolledBack ? update.to : '', needs, icon })) say(line)
+  // Last on stdout, for the installer to read: nothing may follow it.
+  if (INSTALLED) say(readyLine(WEB_PORT))
   return 0
+}
+
+/** The installer's signal that the Oasis answers (Hustler's contract: exactly this, the last line on stdout). */
+export function readyLine(port) {
+  return `OASIS READY http://localhost:${port}/`
+}
+
+export const INSTALL_TIMEOUT_MS = Number(process.env.OASIS_INSTALL_TIMEOUT_MS || 15 * 60_000)
+
+/**
+ * What `start --installed` ends with. code: start()'s exit code, 'timeout', or { error } for something thrown.
+ * problem: the last failure sentence start said. -> { exit: 0 | 1, stderr: '' | one plain sentence and the next step }.
+ * Never a stack trace: the installer shows stderr to a person.
+ */
+export function installedResult({ code, problem = '', log, minutes = Math.round(INSTALL_TIMEOUT_MS / 60_000) }) {
+  if (code === 0) return { exit: 0, stderr: '' }
+  if (code === 'timeout') return { exit: 1, stderr: `The Oasis did not finish starting within ${minutes} minutes. Next: see ${log}, then run the same line again.` }
+  if (code && typeof code === 'object' && 'error' in code) {
+    const what = String(code.error?.message || code.error || 'an unexpected error').split('\n')[0].trim().replace(/[.:;,]+$/, '')
+    return { exit: 1, stderr: `The Oasis could not start (${what}). Next: run the same line again; if it fails the same way, see ${log}.` }
+  }
+  const said = String(problem || '').replace(/\s+/g, ' ').trim()
+  if (!said) return { exit: 1, stderr: `The Oasis could not start. Next: see ${log}, then run the same line again.` }
+  return { exit: 1, stderr: /\bNext:|\bLook at\b|\bsee\b/i.test(said) ? said : `${said} Next: see ${log}, then run the same line again.` }
+}
+
+/** start, for the one-line installer: no question, exit 0 or 1, a sentence on stderr when it fails, a time limit. */
+async function installedStart() {
+  const ended = (code) => {
+    const r = installedResult({ code, problem: lastProblem, log: INSTALL_LOG })
+    if (r.stderr) {
+      process.stderr.write(`${r.stderr}\n`)
+      try { fs.appendFileSync(INSTALL_LOG, `${r.stderr}\n`) } catch { /* the screen has it */ }
+    }
+    return r.exit
+  }
+  // Anything thrown later, outside start's own awaits: still one sentence, never a stack trace.
+  // The step running then (a build, an install) stops too, as at the time limit (Merge Goat's LOW on 7124b4b9).
+  const thrown = (error) => { for (const pid of stepChildren) killTree(pid); process.exit(ended({ error })) }
+  process.on('uncaughtException', thrown)
+  process.on('unhandledRejection', thrown)
+  let timer
+  const limit = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), INSTALL_TIMEOUT_MS) })
+  try {
+    const code = await Promise.race([start(), limit])
+    // Out of time: the step still running (a build, an install) stops too, so the next try does not meet it half-done.
+    if (code === 'timeout') for (const pid of stepChildren) killTree(pid)
+    return ended(code)
+  } catch (error) {
+    for (const pid of stepChildren) killTree(pid)
+    return ended({ error })
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -957,7 +1039,7 @@ function stop() {
 
 async function main() {
   if (Number(process.versions.node.split('.')[0]) < 20) {
-    say(`The Oasis needs Node.js 20 or later (this is ${process.versions.node}). Get the current one: ${WIN ? 'in PowerShell, winget install -e --id OpenJS.NodeJS.LTS' : 'the LTS installer from nodejs.org'}; then open a new terminal and run this again.`)
+    say(`The Oasis needs Node.js 20 or later (this is ${process.versions.node}). Get the current one: the LTS installer from nodejs.org; then open a new terminal and run this again.`)
     return 6
   }
   if (process.platform === 'darwin') {
@@ -965,7 +1047,7 @@ async function main() {
     if (login) process.env.PATH = mergePath(process.env.PATH || '', login)
   }
   const command = args[0] || 'start'
-  if (command === 'start') return start()
+  if (command === 'start') return INSTALLED ? installedStart() : start()
   if (command === 'setup') return (await setup()) ? 0 : 6
   if (command === 'open') return open()
   if (command === 'update') return updateCommand()

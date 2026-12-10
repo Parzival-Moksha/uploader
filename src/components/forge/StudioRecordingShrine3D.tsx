@@ -5,9 +5,9 @@ import type { SpatialWebObject } from '@/lib/spatial-web'
 import { useOasisStore } from '@/store/oasisStore'
 import { pointStudioRecording, readStudioRules, STUDIO_RECORDING_OPEN, STUDIO_RULES_CHANGED, type StudioRulesChange } from '@/lib/studio/studio-rules-client'
 import { createStudioReadSequence, studioRecordingOnLoad } from '@/lib/studio/studio-editor-session'
-import { HtmlInScene } from './HtmlInScene'
-import { AgentVoiceInputButton } from './AgentVoiceInputButton'
-import { STUDIO_BUTTON_STYLE, STUDIO_EDITOR_STYLE, STUDIO_FIELD_STYLE, stopStudioEditorEvent, useStudioEditorInput } from './studio-editor-input'
+import { studioPathLabel } from '@/lib/studio/studio-scene-display'
+import { StudioSceneEditor3D, type StudioSceneMessage } from './StudioSceneEditor3D'
+import { useStudioEditorInput } from './studio-editor-input'
 
 /** A path at the existing shrine, on its own scene plane; the recording stays where it is. */
 export function StudioRecordingShrine3D({ object }: { object: SpatialWebObject }) {
@@ -21,7 +21,7 @@ export function StudioRecordingShrine3D({ object }: { object: SpatialWebObject }
   const reads = useRef(createStudioReadSequence())
   const draftRef = useRef(draft), pointedRef = useRef(pointed)
   draftRef.current = draft; pointedRef.current = pointed
-  const editor = useStudioEditorInput<HTMLInputElement>(object.id, draft, setDraft, 'Studio recording path')
+  const editor = useStudioEditorInput(object.id, draft, setDraft, 'Studio recording path')
   const accept = (path: string) => {
     setPointed(path)
     const store = useOasisStore.getState()
@@ -60,7 +60,7 @@ export function StudioRecordingShrine3D({ object }: { object: SpatialWebObject }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [object.id])
   const submit = async () => {
-    if (busy.current || loading) return
+    if (busy.current || loading || editor.voice.listening || editor.voice.transcribing || !draft.trim()) return
     busy.current = true; setSaving(true); setError(''); setNotice('')
     const result = await pointStudioRecording(draft)
     if (alive.current) {
@@ -70,24 +70,17 @@ export function StudioRecordingShrine3D({ object }: { object: SpatialWebObject }
     }
     busy.current = false
   }
-  return <HtmlInScene>
-    <form data-studio-panel={object.id} style={STUDIO_EDITOR_STYLE}
-      onPointerDown={event => { stopStudioEditorEvent(event); editor.focus() }} onPointerUp={stopStudioEditorEvent} onClick={stopStudioEditorEvent} onWheel={stopStudioEditorEvent} onContextMenu={stopStudioEditorEvent}
-      onKeyDown={editor.onKeyDown} onFocusCapture={editor.focus} onSubmit={event => { event.preventDefault(); void submit() }}>
-      <h2 style={{ margin: '0 0 12px', color: '#e8c88a', fontSize: 28 }}>Recording</h2>
-      <label>Path on this computer
-        <input ref={editor.inputRef} value={draft} disabled={loading || saving} maxLength={1024} spellCheck={false} autoComplete="off" placeholder="C:/Videos/take.mp4" style={{ ...STUDIO_FIELD_STYLE, marginTop: 8 }} onChange={event => setDraft(event.target.value)} />
-      </label>
-      <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
-        <button type="submit" disabled={loading || saving || editor.voice.listening || editor.voice.transcribing || !draft.trim()} style={STUDIO_BUTTON_STYLE}>{saving ? 'Selecting...' : 'Use recording'}</button>
-        <AgentVoiceInputButton controller={editor.voice} type="button" titleReady="Voice type the recording path" idleLabel="Voice type" readyLabel="Voice type" disabled={loading || saving} style={STUDIO_BUTTON_STYLE} />
-        {editor.open && <button type="button" onClick={editor.close} style={STUDIO_BUTTON_STYLE}>Close</button>}
-      </div>
-      {pointed && <div style={{ fontSize: 16, overflowWrap: 'anywhere', marginTop: 12 }}>Selected: {pointed}</div>}
-      {loading && <div role="status">Reading the recording path...</div>}
-      {notice && <div role="status" style={{ marginTop: 10 }}>{notice}</div>}
-      {(error || editor.voice.error) && <div role="alert" style={{ color: '#fca5a5', marginTop: 10 }}>{error || editor.voice.error}</div>}
-      <div style={{ fontSize: 16, marginTop: 12 }}>Type, paste or voice type. Esc closes the field.</div>
-    </form>
-  </HtmlInScene>
+  const fieldDisabled = loading || saving
+  const messages: StudioSceneMessage[] = []
+  if (pointed) messages.push({ text: 'Selected: ' + studioPathLabel(pointed) })
+  if (loading) messages.push({ text: 'Reading the recording path...' })
+  if (notice) messages.push({ text: notice })
+  if (error || editor.voice.error) messages.push({ text: error || editor.voice.error, tone: 'error' })
+  return <StudioSceneEditor3D id={object.id} title="Recording" label="Path on this computer" value={draft}
+    placeholder="C:/Videos/take.mp4" onChange={setDraft} onSubmit={() => { void submit() }} editor={editor} disabled={fieldDisabled}
+    maxLength={1024} messages={messages} actions={[
+      { key: 'use', label: saving ? 'Selecting...' : 'Use recording', disabled: fieldDisabled || editor.voice.listening || editor.voice.transcribing || !draft.trim(), press: () => { void submit() } },
+      { key: 'voice', label: editor.voice.transcribing ? 'Transcribing...' : editor.voice.listening ? 'Stop recording' : 'Voice type', disabled: fieldDisabled || !editor.voice.supported || editor.voice.transcribing || editor.voice.warming, active: editor.voice.listening, press: () => { void editor.voice.toggle() } },
+      { key: 'close', label: 'Close', disabled: !editor.open, press: editor.close },
+    ]} footer="Type, paste or voice type. Enter selects the recording; Esc closes the field." />
 }

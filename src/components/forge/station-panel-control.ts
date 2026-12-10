@@ -11,8 +11,11 @@ import { stationById, stationStatus } from '@/lib/studio/studio-ids'
 import { panelKindFor, quickNext, readPanel } from '@/lib/studio/station-panel'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { studioStationLocked } from '@/lib/studio/studio-locks'
+import { SHOW_SWITCH_ID } from '@/lib/studio/shows'
 
-const UI_LAYER = 'studio-station-panel'
+/** The input manager's layer an open station panel holds. */
+export const STATION_PANEL_LAYER = 'studio-station-panel'
+const UI_LAYER = STATION_PANEL_LAYER
 /** His avatar's press (PlayerAvatar plays 'ual-interact' once on it). */
 export const PLAYER_PRESS_EVENT = 'oasis:player-press'
 
@@ -84,6 +87,9 @@ if (typeof window !== 'undefined') {
 // E first. Typing in a field of the panel (the show switch's new-show name) keeps its E.
 export function stationPanelKey(event: KeyboardEvent): boolean {
   if (!openId || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return false
+  // + at the open show switch is New Show, whatever key E or F is bound to (Merge Kid, 9 Dec: with Use on Equal, Shift+=
+  // closed the switch here, and a keyboard without a numpad had no New Show).
+  if (openId === SHOW_SWITCH_ID && isNewShowKey(event)) return false
   if (!matchesControl(event.code, 'use')) return false
   const target = event.target as HTMLElement | null
   if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return false
@@ -93,6 +99,12 @@ export function stationPanelKey(event: KeyboardEvent): boolean {
   return true
 }
 if (typeof window !== 'undefined') window.addEventListener('keydown', stationPanelKey, true)
+
+/** The show switch's New Show key: + (Shift allowed, for keyboards that type + on =) or the numpad's +, never with
+ *  Ctrl, Meta or Alt (that is the browser's zoom). Decided by the character, before any bound physical key. */
+export function isNewShowKey(event: { key: string; code: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean }): boolean {
+  return (event.key === '+' || event.code === 'NumpadAdd') && !event.ctrlKey && !event.metaKey && !event.altKey
+}
 
 // The last 'on' each station had (its count, range, style or level), so F's off -> auto -> on brings it back.
 const lastOn = new Map<string, string>()

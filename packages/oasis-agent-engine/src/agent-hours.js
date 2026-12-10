@@ -17,6 +17,9 @@
 // Reports go in small batches; one that fails is kept and sent with the next (bounded). The work book books
 // each (agent, kind, time) once, so a report that also arrives from an older page is not counted twice.
 
+import fs from 'node:fs';
+import path from 'node:path';
+
 import { splitSpan } from './mission-credit.js';
 
 /**
@@ -53,7 +56,8 @@ export class AgentHours {
   /**
    * @param {{ webUrl?: string, headers?: () => Record<string,string>, fetch?: typeof fetch, flushMs?: number,
    *           heartbeatMs?: number, log?: (...a: any[]) => void, enabled?: boolean,
-   *           ledger?: { credit: (line: any) => any } | null, missions?: { get: (agentId: string) => ({ mission: string, how: string } | null) } | null }} o
+   *           ledger?: { credit: (line: any) => any } | null, missions?: { get: (agentId: string) => ({ mission: string, how: string } | null) } | null,
+   *           spoolFile?: string | null }} o
    */
   constructor(o = {}) {
     this.webUrl = (o.webUrl || process.env.OASIS_WEB_URL || 'http://127.0.0.1:4516').replace(/\/+$/, '');
@@ -78,10 +82,49 @@ export class AgentHours {
     this.timer = null;
     this.beat = null;
     this.sending = false;
+    /**
+     * Reports not booked yet when the engine stops are written here and sent at the next start (Gina, 9 Dec: two of
+     * Harness Parity's turns, cut off by the shutdowns of 8 Dec 13:14 and 9 Dec 00:07, were in the mission ledger,
+     * written at once, but never in the work book: the queue died with the engine). The work book books each
+     * (agent, kind, time) once, so a report that did arrive before the stop is not counted twice.
+     */
+    this.spoolFile = o.spoolFile || null;
+  }
+
+  /** Keep what is not booked yet on disk (synchronous: it runs on the way out). Nothing waiting: nothing written. */
+  spill() {
+    // Off (a spare engine, a test): never touch the file, which belongs to the engine that books.
+    if (!this.spoolFile || !this.enabled || !this.queue.length) return 0;
+    try {
+      fs.mkdirSync(path.dirname(this.spoolFile), { recursive: true });
+      fs.writeFileSync(this.spoolFile, JSON.stringify(this.queue.slice(-MAX_QUEUE)));
+      return this.queue.length;
+    } catch (error) {
+      this.log(`agent hours: could not keep ${this.queue.length} report(s) for the next start (${error.message})`);
+      return 0;
+    }
+  }
+
+  /** What the last run left unbooked goes first in the queue; the file is removed once read. */
+  unspill() {
+    if (!this.spoolFile) return 0;
+    let kept = [];
+    let text;
+    try { text = fs.readFileSync(this.spoolFile, 'utf8'); } catch { return 0; }
+    // Removed once read, broken or not (a broken one would only be read again at every start).
+    try { fs.rmSync(this.spoolFile, { force: true }); } catch { /* sent anyway; the marks keep it once */ }
+    try { kept = JSON.parse(text); } catch { this.log('agent hours: the reports left from the last run could not be read'); return 0; }
+    const valid = (Array.isArray(kept) ? kept : []).filter((r) => r && typeof r === 'object' && typeof r.key === 'string' && typeof r.kind === 'string' && typeof r.ts === 'number' && typeof r.ms === 'number');
+    if (valid.length) {
+      this.queue = [...valid, ...this.queue].slice(-MAX_QUEUE);
+      this.log(`agent hours: ${valid.length} report(s) left from the last run go out now`);
+    }
+    return valid.length;
   }
 
   start() {
     if (!this.enabled || this.beat) return;
+    this.unspill();
     // An empty report now and then tells the Oasis the engine is booking, so open pages stop relaying.
     this.beat = setInterval(() => this.flush(true), this.heartbeatMs);
     this.beat.unref?.();

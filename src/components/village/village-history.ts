@@ -66,6 +66,14 @@ function describe(error: unknown): string {
   return /unknown (cmd|command)|olderHistory/i.test(text) ? 'Restart the agent engine (pnpm dev:engine) to load older history.' : text
 }
 
+/** The cursor the thread asks for now: a piece asked for under another one (the thread moved runtime, or began again meanwhile) is the old thread's. */
+function sameCursor(agentId: string, asked: { before: number | null; anchor?: string }, seq: number): boolean {
+  const agent = useOasisStore.getState().agentEngine.agents[agentId]
+  if (!agent || (agent.threadSeq || 0) !== seq) return false // another thread began meanwhile, even one with the same cursor
+  const now = selectHistoryCursor(agent)
+  return !!now && now.before === asked.before && (now.anchor ?? null) === (asked.anchor ?? null)
+}
+
 /** Load the piece of history before the oldest entry shown. Resolves to false when there is nothing (more) to load. */
 export async function loadOlderHistory(agentId: string): Promise<boolean> {
   const current = getOlderHistoryState(agentId)
@@ -73,6 +81,7 @@ export async function loadOlderHistory(agentId: string): Promise<boolean> {
   const agent = useOasisStore.getState().agentEngine.agents[agentId]
   const cursor = agent ? selectHistoryCursor(agent) : null
   if (!cursor) return false
+  const seq = agent?.threadSeq || 0
   set(agentId, { loading: true, error: null })
   try {
     const result = await getAgentEngineClient().cmd(
@@ -81,6 +90,7 @@ export async function loadOlderHistory(agentId: string): Promise<boolean> {
       { timeoutMs: 60_000 },
     )
     await scrollSettled(agentId)
+    if (!sameCursor(agentId, cursor, seq)) { set(agentId, IDLE); return false } // the answer belongs to a thread that is gone
     useOasisStore.getState().agentEngineDispatch({
       type: 'history/older',
       agentId,
@@ -93,6 +103,7 @@ export async function loadOlderHistory(agentId: string): Promise<boolean> {
     return !result?.done
   } catch (error) {
     // A new agent has no transcript yet: what it shows is the whole session.
+    if (!sameCursor(agentId, cursor, seq)) { set(agentId, IDLE); return false }
     if (/no transcript/i.test(error instanceof Error ? error.message : String(error))) {
       useOasisStore.getState().agentEngineDispatch({ type: 'history/older', agentId, events: [], from: 0, done: true })
       set(agentId, IDLE)

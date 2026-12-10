@@ -49,6 +49,16 @@ export interface ProviderDefinition {
   tiers: ProviderTier[]
 }
 
+export const TRIPO_CHARACTER_TIER = {
+  id: 'character-h35',
+  name: 'Tripo H3.5 (Preview)',
+  generationPrice: '$0.40',
+  rigPrice: '$0.25',
+  riggedPrice: '$0.65',
+  estimatedSeconds: 90,
+  creditCost: 1,
+}
+
 export const PROVIDERS: ProviderDefinition[] = [
   {
     name: 'meshy',
@@ -65,12 +75,10 @@ export const PROVIDERS: ProviderDefinition[] = [
     name: 'tripo',
     displayName: 'Tripo',
     envKey: 'TRIPO_API_KEY',
-    // Their API docs, 27 Nov 2026: v3.1 is "our newest flagship model"; v3.0 the previous, v2.5 legacy (Turbo v1.0 and
-    // v2.0 are no longer listed). 1 credit = $0.01: textured from text 20 ($0.20), from a picture 30 ($0.30), rig 25.
+    // Object tiers. The Conjure route selects H3.5 separately for characters.
     tiers: [
-      { id: 'premium', name: 'Tripo v3.1', description: 'Tripo v3.1, newest, textured: $0.20 from words, $0.30 from a picture', estimatedSeconds: 60, estimatedCost: '$0.20', creditCost: 1 },
+      { id: 'premium', name: 'Tripo v3.1', description: 'Tripo v3.1, textured: $0.20 from words, $0.30 from a picture', estimatedSeconds: 60, estimatedCost: '$0.20', creditCost: 1 },
       { id: 'draft', name: 'Tripo v3.0', description: 'Tripo v3.0, the previous model, textured: $0.20 from words, $0.30 from a picture', estimatedSeconds: 50, estimatedCost: '$0.20', creditCost: 1 },
-      { id: 'standard', name: 'Tripo v2.5', description: 'Tripo v2.5, legacy, textured: $0.20 from words, $0.30 from a picture', estimatedSeconds: 40, estimatedCost: '$0.20', creditCost: 1 },
     ],
   },
 ]

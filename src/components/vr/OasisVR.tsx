@@ -42,10 +42,11 @@ import { drawVrRail, drawVrRailPage, loadVrRailLook, vrRailItems, VR_RAIL_SIZE, 
 import { drawVrWorldPage, loadVrWorldPageLook, vrWorldLists, type VrWorldHitId } from '@/lib/vr/vr-world-page-draw'
 import { drawVrAgentsPage, loadVrAgentsPageLook, vrAgentRows, vrAgentsScroll, type VrAgentsHitId } from '@/lib/vr/vr-agents-page-draw'
 import { drawVrSpellsPage, loadVrSpellsPageLook, vrSpellRows, vrSpellsScroll, type VrSpellsHitId } from '@/lib/vr/vr-spells-page-draw'
-import { HOSTED_NOT_IN_BUILD, HOSTED_USER_LOCKED_SPELL_IDS } from '@/lib/spellbook'
+import { HOSTED_NOT_IN_BUILD, HOSTED_USER_LOCKED_SPELL_IDS, SPELL_DEFS, type SpellId } from '@/lib/spellbook'
 import { VR_WORLD_PAGE_START, vrWorldArrival, vrWorldPress } from '@/lib/vr/vr-world-page-state'
 import { waitForTravelOutcome } from '@/lib/world-travel'
 import { isWorldTravelActive } from '@/lib/world-travel-exit'
+import { registerVrPortalTravel } from '@/lib/vr/vr-world-travel'
 import { WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { useOasisUpdate } from '@/lib/oasis-update-client'
@@ -244,8 +245,9 @@ export function OasisVR() {
     // Where he stands is the tracked head. Where followers treat him as facing is the rig, the way he walks,
     // not the head look: a glance is not a turn, or they walk through him to get behind the look.
     const facing = rigForward(runtime.rig.rotation.y)
+    const feetY = Number.isFinite(runtime.feetY) ? runtime.feetY : groundAt(head.x, head.z)
     runtime.lastPose = {
-      position: [head.x, groundAt(head.x, head.z), head.z],
+      position: [head.x, feetY, head.z],
       yaw: Math.atan2(facing.x, facing.z),
       forward: [facing.x, 0, facing.z],
     }
@@ -457,10 +459,22 @@ export function OasisVR() {
       return vrWorldLists(s.worldRegistry, { activeWorldId: currentWorldId(), local: !hosted, viewerUserId: getViewerUserIdClient(), hubId: WELCOME_HUB_WORLD_ID })
     }
     const worldName = (id: string | null) => useOasisStore.getState().worldRegistry.find(w => w.id === id)?.name || 'that world'
-    const landInWorld = () => {
+    const landInWorld = (arrival?: PlayerAvatarPose | null) => {
       const spawn = useOasisStore.getState().worldSpawn
-      const target: [number, number, number] = spawn ? [spawn.position[0], 0, spawn.position[2]] : [0, 0, 3]
-      const targetYaw = spawn ? spawn.yaw : 0
+      // A portal's return pose wins. The world's spawn, then (0, 0, 3), is the fallback. Same turn about the head.
+      const gateLanding = arrival && [arrival.position[0], arrival.position[2], arrival.yaw].every(Number.isFinite)
+        ? {
+          x: arrival.position[0],
+          y: Number.isFinite(arrival.position[1]) ? arrival.position[1] : null,
+          z: arrival.position[2],
+          yaw: arrival.yaw,
+        }
+        : null
+      const spawnY = !gateLanding && spawn && Number.isFinite(spawn.position[1]) ? spawn.position[1] : null
+      const target: [number, number, number] = gateLanding
+        ? [gateLanding.x, gateLanding.y ?? 0, gateLanding.z]
+        : spawn ? [spawn.position[0], spawnY ?? 0, spawn.position[2]] : [0, 0, 3]
+      const targetYaw = gateLanding ? gateLanding.yaw : spawn ? spawn.yaw : 0
       headPose()
       // Face the landing's way: turn the rig about the head (as a snap turn does), then put the head over the spot.
       const turn = targetYaw - Math.atan2(r.forward.x, r.forward.z)
@@ -468,7 +482,10 @@ export function OasisVR() {
       r.rig.position.copy(r.head).sub(r.origin)
       r.rig.rotation.y += turn
       headPose()
-      r.feetY = groundAt(target[0], target[2])
+      const groundY = groundAt(target[0], target[2])
+      const explicitY = gateLanding ? gateLanding.y : spawnY
+      const solidFeetY = vrFeetOnSpot(playerSolids(), explicitY ?? groundY, target[0], target[2], groundY)
+      r.feetY = explicitY !== null ? Math.max(explicitY, solidFeetY) : solidFeetY
       const landedY = placeHeadAt(r.feetY)
       r.rig.position.x += target[0] - r.head.x
       r.rig.position.z += target[2] - r.head.z
@@ -477,16 +494,35 @@ export function OasisVR() {
       r.worldId = currentWorldId()
       publishTrackedPose()
     }
-    const goWorld = async (worldId: string) => {
+    // One trip at a time, whether the menu or a portal started it. Set before the first await.
+    let tripOn = false
+    let tripWorld: string | null = null
+    const readPortalPose = (): PlayerAvatarPose | null => {
+      if (disposed || !gl.xr.isPresenting || !r.input.canInteract || tripOn || isWorldTravelActive()) return null
+      if (!useOasisStore.getState()._worldReady || r.worldId !== currentWorldId()) return null
+      return r.lastPose
+    }
+    const goWorld = async (worldId: string, resolveArrival?: () => PlayerAvatarPose | null) => {
       const store = useOasisStore.getState()
       const origin = currentWorldId()
-      if (!origin || worldId === origin || isWorldTravelActive()) {
-        r.world = { ...r.world, loading: null, notice: isWorldTravelActive() ? 'Another trip is on its way. Try again in a moment.' : r.world.notice }
+      if (!origin || worldId === origin) {
+        r.world = { ...r.world, loading: null, notice: r.world.notice }
         draw(); return
+      }
+      if (tripOn || isWorldTravelActive()) {
+        // The menu marks the row Loading before this runs. A desktop trip did not start here, so that mark
+        // comes off or every row stays disabled after it ends. A headset trip already in flight keeps its own mark.
+        const notice = 'Another trip is on its way. Try again in a moment.'
+        const keepLoading = tripOn && r.world.loading === tripWorld
+        r.world = keepLoading ? { ...r.world, notice } : { ...r.world, loading: null, notice }
+        if (!disposed && r.panel.visible && r.surface === 'menu') draw()
+        return
       }
       vrLog('world-trip', { from: origin, to: worldId })
       // Whatever throws (the switch, the wait, the landing), the Loading row clears and the page says so: a stuck
       // Loading would refuse every later trip until he left VR (Merge Goat's LOW on 01f4e48f).
+      tripWorld = worldId
+      tripOn = true
       try {
         store.switchWorld(worldId)
         const outcome = await waitForTravelOutcome({
@@ -495,12 +531,14 @@ export function OasisVR() {
         })
         vrLog('world-trip-end', { to: worldId, outcome, now: currentWorldId() })
         if (disposed) return
-        if (outcome === 'arrived') landInWorld()
+        if (outcome === 'arrived') landInWorld(resolveArrival?.() ?? null)
         r.world = vrWorldArrival(r.world, outcome, { target: worldName(worldId), here: worldName(currentWorldId()) })
       } catch (error) {
         vrLog('world-trip-error', { to: worldId, message: error instanceof Error ? error.message : String(error).slice(0, 200) })
         r.world = vrWorldArrival(r.world, 'failed', { target: worldName(worldId), here: worldName(currentWorldId()) })
       } finally {
+        tripOn = false
+        tripWorld = null
         if (r.world.loading === worldId) r.world = { ...r.world, loading: null }
         if (!disposed && r.panel.visible && r.surface === 'menu') draw()
       }
@@ -620,14 +658,19 @@ export function OasisVR() {
       if (id === 'spells-up' || id === 'spells-down') { scrollSpells(id === 'spells-up' ? -1 : 1); return }
       if (id === 'menu-back' || id === 'agent-panel' || id === 'exit-vr') { menuPress(id); return }
       if (!spellRowsNow().some(row => row.hit === id && !row.disabled)) return
-      const spellId = id.slice('spell:'.length)
-      const previousSpellId = useOasisStore.getState().selectedSpellId
+      const spellId = id.slice('spell:'.length) as SpellId
+      // Combat only. The page sets the spell itself: the desktop listener also does, but its sound runs first,
+      // and a throw there used to leave the gun unselected.
+      if (SPELL_DEFS[spellId]?.category !== 'combat') return
+      useOasisStore.getState().setSelectedSpellId(spellId)
       r.hover = null; r.pressed = null
       stopVrGunFire(r.controllers)
+      // The open plate swallows the next trigger. Hide it before the event, so a throw in that listener
+      // still leaves this spell in hand and the plate gone.
+      r.panel.visible = false
+      ++r.surfaceEpoch
+      vrLog('spells-press', { spellId, selected: true })
       window.dispatchEvent(new CustomEvent('oasis:cast-spell', { detail: { spellId } }))
-      const selectedSpellId = useOasisStore.getState().selectedSpellId
-      if (selectedSpellId === previousSpellId) draw()
-      vrLog('spells-press', { spellId, selected: selectedSpellId === spellId })
     }
     const draw = () => {
       const ctx = r.canvas.getContext('2d')
@@ -671,7 +714,7 @@ export function OasisVR() {
         }
         if (r.railPage === 'spells') {
           const spellHits = drawVrSpellsPage(ctx, { rows: spellRowsNow(), offset: r.spellsOffset, hosted,
-            notice: !r.input.canInteract ? r.input.statusLine : 'Choose a spell, then close Spells with Y. Right trigger casts.',
+            notice: !r.input.canInteract ? r.input.statusLine : 'Point at one. It goes in hand, and the right trigger casts it.',
             hover: r.hover as VrSpellsHitId | null, pressed: r.pressed as VrSpellsHitId | null }).hits
           r.buttons = spellHits.map(hit => ({ ...hit, key: `spells:${hit.id}`, action: () => spellsPress(hit.id) }))
           r.agentSig = ''; r.texture.needsUpdate = true
@@ -831,8 +874,12 @@ export function OasisVR() {
       const spell = useOasisStore.getState().selectedSpellId
       // The machine gun fires while the trigger is held (selectstart / selectend below), not on its release.
       if (spell === 'machine-gun') return
-      if (spell === 'firebolt' || spell === 'lightning-bolt' || spell === 'ice-bolt') {
-        window.dispatchEvent(new CustomEvent('oasis:cast-firebolt', { detail: { origin: r.origin.toArray(), direction: r.direction.toArray() } }))
+      const castEvent = spell === 'firebolt' ? 'oasis:cast-firebolt'
+        : spell === 'lightning-bolt' ? 'oasis:cast-lightning-bolt'
+        : spell === 'ice-bolt' ? 'oasis:cast-ice-bolt'
+        : null
+      if (castEvent) {
+        window.dispatchEvent(new CustomEvent(castEvent, { detail: { origin: r.origin.toArray(), direction: r.direction.toArray() } }))
         vrLog('cast', { spell })
         return
       }
@@ -900,8 +947,16 @@ export function OasisVR() {
         if (plateId) { vrVoicePanelPress(plateId); return }
         const target = panelButton(controller)
         if (pressed || target) {
-          if (pressed && target?.button && pressed.epoch === r.surfaceEpoch && pressed.surface === r.surface && pressed.view === r.menuView && pressed.key === target.button.key) target.button.action()
-          else vrLog('panel-press-cancelled', { hand: source.handedness, from: pressed?.key, to: target?.button?.key })
+          const sameButton = Boolean(pressed && target?.button && pressed.epoch === r.surfaceEpoch && pressed.surface === r.surface && pressed.view === r.menuView && pressed.key === target.button.key)
+          // The gun is the last row. A trigger that leaves that row, or the plate, still arms the spell it went down on.
+          // A release on a different button stays a cancel, and a missing row does not fall through to a world cast.
+          const slippedSpell = !sameButton && pressed && !target?.button && pressed.epoch === r.surfaceEpoch && pressed.surface === r.surface && pressed.view === r.menuView && pressed.key?.startsWith('spells:spell:')
+          if (sameButton) target?.button?.action()
+          else if (slippedSpell) {
+            const held = r.buttons.find(b => b.key === pressed.key)
+            if (held) held.action()
+            else vrLog('panel-press-cancelled', { hand: source.handedness, from: pressed.key, to: target?.button?.key })
+          } else vrLog('panel-press-cancelled', { hand: source.handedness, from: pressed?.key, to: target?.button?.key })
           return
         }
         if (source?.handedness === 'left') {
@@ -969,6 +1024,24 @@ export function OasisVR() {
       saved = { parent: camera.parent, position: camera.position.clone(), quaternion: camera.quaternion.clone(), near: camera.near,
         far: camera.far, fov: camera.fov, zoom: camera.zoom, aspect: camera.aspect }
       leaveVillageFocus()
+      // A desktop book or menu left open keeps a UI layer, and then no headset cast lands.
+      // Pop each id once. The last real pop already leaves ui-focused. Return only when that did not happen
+      // (agent-focus never auto-returns, and a mock pop that leaves the state stuck).
+      const desktopInput = () => useInputManager.getState() as {
+        inputState?: string
+        _uiLayerStack?: readonly string[]
+        popUILayer?: (id: string) => void
+        returnToPrevious?: () => void
+      }
+      const beforeLayers = desktopInput()
+      const openLayers = beforeLayers._uiLayerStack ? [...beforeLayers._uiLayerStack] : []
+      if (typeof beforeLayers.popUILayer === 'function') {
+        for (const id of openLayers) beforeLayers.popUILayer(id)
+      }
+      const afterLayers = desktopInput()
+      const layersLeft = afterLayers._uiLayerStack?.length ?? 0
+      const focusStuck = afterLayers.inputState === 'ui-focused' || afterLayers.inputState === 'agent-focus'
+      if (layersLeft === 0 && focusStuck && typeof afterLayers.returnToPrevious === 'function') afterLayers.returnToPrevious()
       const store = useOasisStore.getState()
       if (store.focusedAgentWindowId) store.focusAgentWindow(null)
       if (store.focusedImageId) store.focusImage(null)
@@ -976,7 +1049,10 @@ export function OasisVR() {
       useInputManager.getState().releasePointerLock()
       vrLog('start-focus-released')
       r.rig.position.set(pose?.position[0] ?? camera.position.x, 0, pose?.position[2] ?? camera.position.z)
-      r.feetY = groundAt(r.rig.position.x, r.rig.position.z)
+      const entryGroundY = groundAt(r.rig.position.x, r.rig.position.z)
+      const entryPoseY = pose && Number.isFinite(pose.position[1]) ? pose.position[1] : null
+      const entrySolidY = vrFeetOnSpot(playerSolids(), entryPoseY ?? entryGroundY, r.rig.position.x, r.rig.position.z, entryGroundY)
+      r.feetY = entryPoseY !== null ? Math.max(entryPoseY, entrySolidY) : entrySolidY
       r.rig.position.y = r.feetY
       const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(saved.quaternion)
       r.rig.rotation.order = 'YXZ'
@@ -1169,7 +1245,12 @@ export function OasisVR() {
     }
     useOasisVR.setState({ enter, check })
     void check()
+    const unregisterPortalTravel = registerVrPortalTravel({
+      readPose: readPortalPose,
+      go: (id, resolveArrival) => { void goWorld(id, resolveArrival) },
+    })
     return () => {
+      unregisterPortalTravel()
       stopUpdateWatch()
       stopWorldWatch()
       if (agentsRedraw) clearTimeout(agentsRedraw)

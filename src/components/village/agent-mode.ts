@@ -102,7 +102,7 @@ export async function switchAgentMode(agentId: string, name: string, mode: strin
   try {
     const reply = await client.setPermissionMode(agentId, mode, true) as { data?: { applied?: string } }
     const later = reply?.data?.applied === 'after this turn'
-    showNotice(`${name} restarts in ${MODE_LABEL[mode] || mode}${later ? ' after this turn' : ''}, same conversation.`, 'info', { hint: true })
+    showNotice(reply?.data?.applied === 'now' ? `${name}: ${MODE_LABEL[mode] || mode}, now.` : `${name} restarts in ${MODE_LABEL[mode] || mode}${later ? ' at its next pause' : ''}, same conversation.`, 'info', { hint: true })
     return true
   } catch (error) {
     showNotice(`Mode switch failed: ${describeError(error)}`, 'error')

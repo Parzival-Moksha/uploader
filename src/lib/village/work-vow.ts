@@ -80,6 +80,8 @@ export interface AgentHours {
   priority?: number
   /** Its seconds per mission this day, by mission file. */
   missions?: Record<string, number>
+  /** When its latest work on each mission ended (ms), by mission file (Mindcraft's "in hand" = the last 48 hours, 9 Dec). */
+  missionsAt?: Record<string, number>
 }
 
 export interface WorkDay {
@@ -235,7 +237,7 @@ export function parseWorkFile(value: unknown): WorkFile {
       if (a && typeof a === 'object') (parsed.agents ||= {})[key] = { name: String(a.name || key), seconds: num(a.seconds), xp: num(a.xp) }
     }
     for (const [key, h] of Object.entries(day.hours || {})) {
-      if (h && typeof h === 'object') (parsed.hours ||= {})[key] = { name: String(h.name || key), ownSeconds: num(h.ownSeconds), helperSeconds: num(h.helperSeconds), turns: num(h.turns), helpers: num(h.helpers), xp: num(h.xp), ...(num(h.machineSeconds) ? { machineSeconds: num(h.machineSeconds), machineJobs: num(h.machineJobs) } : {}), ...(typeof h.mission === 'string' && h.mission ? { mission: h.mission } : {}), ...(typeof h.priority === 'number' ? { priority: num(h.priority) } : {}), ...(h.missions && typeof h.missions === 'object' ? { missions: Object.fromEntries(Object.entries(h.missions).filter(([, v]) => num(v)).map(([k, v]) => [k, num(v)])) } : {}) }
+      if (h && typeof h === 'object') (parsed.hours ||= {})[key] = { name: String(h.name || key), ownSeconds: num(h.ownSeconds), helperSeconds: num(h.helperSeconds), turns: num(h.turns), helpers: num(h.helpers), xp: num(h.xp), ...(num(h.machineSeconds) ? { machineSeconds: num(h.machineSeconds), machineJobs: num(h.machineJobs) } : {}), ...(typeof h.mission === 'string' && h.mission ? { mission: h.mission } : {}), ...(typeof h.priority === 'number' ? { priority: num(h.priority) } : {}), ...(h.missions && typeof h.missions === 'object' ? { missions: Object.fromEntries(Object.entries(h.missions).filter(([, v]) => num(v)).map(([k, v]) => [k, num(v)])) } : {}), ...(h.missionsAt && typeof h.missionsAt === 'object' ? { missionsAt: Object.fromEntries(Object.entries(h.missionsAt).filter(([, v]) => num(v)).map(([k, v]) => [k, num(v)])) } : {}) }
     }
     for (const m of Array.isArray(day.manual) ? day.manual : []) {
       if (m && typeof m === 'object' && num(m.seconds)) (parsed.manual ||= []).push({ seconds: num(m.seconds), xp: num(m.xp), reason: String(m.reason || ''), at: num(m.at) })
@@ -705,14 +707,17 @@ export function recordRun(input: WorkFile, result: RunResult, offsetMinutes = lo
 }
 
 /** Per agent mission: the last day agents worked on it, and who, with their seconds (from the agents' hours). */
-export function missionActivity(file: WorkFile): Record<string, { last: string; seconds: number; agents: Record<string, number> }> {
-  const out: Record<string, { last: string; seconds: number; agents: Record<string, number> }> = {}
+export function missionActivity(file: WorkFile): Record<string, { last: string; lastAt: number | null; seconds: number; agents: Record<string, number> }> {
+  const out: Record<string, { last: string; lastAt: number | null; seconds: number; agents: Record<string, number> }> = {}
   for (const [date, day] of Object.entries(file.days)) {
     for (const hours of Object.values(day.hours || {})) {
       for (const [key, seconds] of Object.entries(hours.missions || {})) {
         if (!(seconds > 0)) continue
-        const item = out[key] || (out[key] = { last: date, seconds: 0, agents: {} })
+        const item = out[key] || (out[key] = { last: date, lastAt: null, seconds: 0, agents: {} })
         if (date > item.last) item.last = date
+        // When the latest work ended, in ms; null for days booked before 9 Dec (only their date is known).
+        const at = hours.missionsAt?.[key]
+        if (at && at > (item.lastAt || 0)) item.lastAt = at
         item.seconds += seconds
         item.agents[hours.name] = (item.agents[hours.name] || 0) + seconds
       }
@@ -851,6 +856,7 @@ export function applyAgentWork(input: WorkFile, report: AgentWorkReport, offsetM
     hours.mission = report.mission.title
     hours.priority = Math.max(0, report.mission.priority)
     if (report.mission.file) (hours.missions ||= {})[report.mission.file] = (hours.missions?.[report.mission.file] || 0) + seconds
+    if (report.mission.file) (hours.missionsAt ||= {})[report.mission.file] = Math.max(hours.missionsAt?.[report.mission.file] || 0, report.ts)
   }
   addHourly(file, report.ts, seconds, 's', offsetMinutes)
   if (report.kind === 'turn') {
@@ -1052,12 +1058,19 @@ export interface MindcraftBook {
 }
 
 /** Everything in the book as day lists: the owner's Mindcraft, each agent's, and the whole Oasis'. */
-export function mindcraftBook(file: WorkFile, today = localDay(Date.now())): MindcraftBook {
+export function mindcraftBook(
+  file: WorkFile,
+  today = localDay(Date.now()),
+  aliases?: Readonly<Record<string, string>>,
+): MindcraftBook {
   const dates = Object.keys(file.days).sort().reverse()
   const vowDays = new Map(file.vow ? evaluateCommitment(file, file.vow, today).days.map(day => [day.date, day]) : [])
   const owner: MindcraftDay[] = []
   const oasis: MindcraftDay[] = []
   const byAgent = new Map<string, MindcraftBook['agents'][number]>()
+  const agentRawXp = new Map<string, number>()
+  const dayRawXp = new Map<string, number>()
+  const unitRawXp = new Map<string, number>()
   const valor = freeValor(file)
   for (const date of dates) {
     const day = file.days[date]
@@ -1081,21 +1094,61 @@ export function mindcraftBook(file: WorkFile, today = localDay(Date.now())): Min
       const seconds = Math.round(h.ownSeconds + h.helperSeconds)
       const machine = Math.round(h.machineSeconds || 0)
       if (!seconds && !machine) continue
-      const unit: WorkUnit = { kind: 'agent', label: h.name, seconds, xp: round1(agentXp(h)), ...(h.mission ? { mission: h.mission } : {}), ...(typeof h.priority === 'number' ? { priority: h.priority } : {}), ...(h.helperSeconds ? { split: { own: Math.round(h.ownSeconds), helpers: Math.round(h.helperSeconds) } } : {}), ...(machine ? { machine } : {}) }
+      const xpRaw = agentXp(h)
+      const unit: WorkUnit = { kind: 'agent', label: h.name, seconds, xp: round1(xpRaw), ...(h.mission ? { mission: h.mission } : {}), ...(typeof h.priority === 'number' ? { priority: h.priority } : {}), ...(h.helperSeconds ? { split: { own: Math.round(h.ownSeconds), helpers: Math.round(h.helperSeconds) } } : {}), ...(machine ? { machine } : {}) }
       agentUnits.push(unit)
       // The days put back after the 24 Nov loss count in their day, but are not an agent in "who worked longest".
       if (key === 'rebuilt') continue
-      const agent = byAgent.get(key) || { key, name: h.name, seconds: 0, xp: 0, days: [] }
-      byAgent.set(key, agent)
-      if (!agent.days.length) {
-        // Dates run newest first: the first day seen is the latest name, mission and rate.
+      const mapped = aliases && Object.prototype.hasOwnProperty.call(aliases, key) ? aliases[key] : undefined
+      const canonical = typeof mapped === 'string' && mapped.trim() ? mapped.trim() : key
+      let agent = byAgent.get(canonical)
+      if (!agent) {
+        agent = { key: canonical, name: h.name, seconds: 0, xp: 0, days: [] }
+        byAgent.set(canonical, agent)
+      }
+      // Dates run newest first: the first day seen is the latest name, mission and rate.
+      // When an old key and the live key both appear on that newest date, the live key's metadata wins.
+      if (!agent.days.length || (agent.days[0].date === date && key === canonical)) {
         agent.name = h.name
         if (h.mission) agent.mission = h.mission
         if (typeof h.priority === 'number') agent.priority = h.priority
       }
       agent.seconds += seconds
-      agent.xp = round1(agent.xp + agentXp(h))
-      agent.days.push({ date, seconds, xp: unit.xp, units: [{ ...unit, label: h.mission || 'No mission' }] })
+      const totalRawXp = (agentRawXp.get(canonical) || 0) + xpRaw
+      agentRawXp.set(canonical, totalRawXp)
+      agent.xp = round1(totalRawXp)
+      const dayUnit: WorkUnit = { ...unit, label: h.mission || 'No mission' }
+      const dayKey = `${canonical}\0${date}`
+      const nextDayRawXp = (dayRawXp.get(dayKey) || 0) + xpRaw
+      dayRawXp.set(dayKey, nextDayRawXp)
+      const unitKey = `${dayKey}\0${dayUnit.label}`
+      const nextUnitRawXp = (unitRawXp.get(unitKey) || 0) + xpRaw
+      unitRawXp.set(unitKey, nextUnitRawXp)
+      const existingDay = agent.days[agent.days.length - 1]
+      if (existingDay && existingDay.date === date) {
+        existingDay.seconds += seconds
+        existingDay.xp = round1(nextDayRawXp)
+        const existingUnit = existingDay.units.find(u => u.label === dayUnit.label)
+        if (existingUnit) {
+          const prevSeconds = existingUnit.seconds
+          existingUnit.seconds += dayUnit.seconds
+          existingUnit.xp = round1(nextUnitRawXp)
+          if (existingUnit.split || dayUnit.split) {
+            const prevOwn = existingUnit.split ? existingUnit.split.own : prevSeconds
+            const prevHelpers = existingUnit.split ? existingUnit.split.helpers : 0
+            const addOwn = dayUnit.split ? dayUnit.split.own : dayUnit.seconds
+            const addHelpers = dayUnit.split ? dayUnit.split.helpers : 0
+            existingUnit.split = { own: prevOwn + addOwn, helpers: prevHelpers + addHelpers }
+          }
+          if (dayUnit.machine) existingUnit.machine = (existingUnit.machine || 0) + dayUnit.machine
+          if (typeof dayUnit.priority === 'number' && typeof existingUnit.priority !== 'number') existingUnit.priority = dayUnit.priority
+        } else {
+          existingDay.units.push(dayUnit)
+        }
+        existingDay.units.sort((a, b) => b.seconds - a.seconds)
+      } else {
+        agent.days.push({ date, seconds, xp: round1(nextDayRawXp), units: [dayUnit] })
+      }
     }
     if (agentUnits.length) {
       agentUnits.sort((a, b) => b.seconds - a.seconds)

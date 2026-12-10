@@ -27,6 +27,10 @@ export function demoHitOnce(event: string, fields: Record<string, string> = {}):
   sentOnce.add(event)
   demoHit(event, fields)
 }
+/** The first world would not load. Once it has, a later refusal (a preview's own 3D canvas) is not a failed load. */
+export function demoLoadFailed(kind: 'webgl'): void {
+  if (!sentOnce.has('loaded')) demoHitOnce('fail', { k: kind })
+}
 
 /** Where a visit came from, as one word (the same words as the front page's, plus 'front' for its Enter). */
 export function referrerWord(referrer: string, ownHost: string): string {

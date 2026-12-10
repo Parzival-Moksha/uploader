@@ -164,7 +164,7 @@ function PerEventSoundLab() {
 
 /** What each choice runs, in a few words (the owner, 27 Nov: two switches, "don't overcomplicate it"). */
 const VOICE_CHOICES: Array<{ id: VoiceTypingEngine; label: string; runs: string }> = [
-  { id: 'local', label: 'Local', runs: 'Moonshine, on this PC, free' },
+  { id: 'local', label: 'Local', runs: 'On this PC, free: the model below' },
   { id: 'elevenlabs', label: 'Cloud', runs: 'ElevenLabs, costs credits' },
 ]
 

@@ -1,6 +1,7 @@
 // The headset voice plate's decisions (VR Panel). A scene mesh draws the result.
 // This file does not start a microphone and does not know about controllers.
-// A opens the plate and starts live voice typing. The grip never records.
+// A opens the plate and starts live voice typing when that agent's dictation is idle.
+// A mic that is starting, listening, or settling is left alone. The grip never records.
 // B is not an opener. OasisVR is the only place those buttons are read, and this file is not it.
 
 import { vrClock } from '@/lib/vr/vr-voice-view'
@@ -29,8 +30,11 @@ export type VrVoicePanelEffect =
   | 'keep-take'
   | 'send-words'
 
+/** The shared dictation's phase. A trusts this, not the plate's remembered typing flag. */
+export type VrVoiceDictationPhase = 'idle' | 'starting' | 'listening' | 'stopping'
+
 export type VrVoicePanelInput =
-  | { kind: 'a'; agentId: string | null }
+  | { kind: 'a'; agentId: string | null; phase: VrVoiceDictationPhase }
   | { kind: 'grip' }
   | { kind: 'b' }
   | { kind: 'close' }
@@ -49,10 +53,10 @@ export interface VrVoicePanelStep {
 export function vrVoicePanelStep(state: VrVoicePanelState, input: VrVoicePanelInput): VrVoicePanelStep {
   if (input.kind === 'a') {
     if (!input.agentId) return { state, effects: [] }
-    const already = state.open && state.agentId === input.agentId && state.typing
+    // The target's phase is the mic. A closed plate or another agent does not start a busy one.
     return {
       state: { ...state, open: true, agentId: input.agentId, typing: true },
-      effects: already ? [] : ['start-typing'],
+      effects: input.phase === 'idle' ? ['start-typing'] : [],
     }
   }
   // The grip is not a record button. It does not open the plate and it does not start a take.

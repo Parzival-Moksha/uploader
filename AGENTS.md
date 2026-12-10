@@ -15,12 +15,13 @@ The Oasis is a local app, open source (MIT): a page server and an agent engine o
 
 | | Windows (PowerShell) | Mac (Terminal) |
 |---|---|---|
-| Node.js and git | `winget install -e --id OpenJS.NodeJS.LTS; winget install -e --id Git.Git` | `xcode-select --install` for git, then the LTS installer from nodejs.org |
+| Node.js and git | `winget install -e --id OpenJS.NodeJS.LTS --source winget; winget install -e --id Git.Git --source winget`. If it fails: the two installers, next point | `xcode-select --install` for git, then the LTS installer from nodejs.org |
 | Claude Code | the one-paste line below | `curl -fsSL https://claude.ai/install.sh \| bash` |
 
 - **The Claude desktop app alone is not enough.** It has no `claude` command, so the Oasis can't start a Claude Code agent with it (Claude Code running inside the app is not one the Oasis can use). Check with `claude --version` in a terminal, not from inside the app.
 - **Don't print `npm install -g @anthropic-ai/claude-code` for Windows.** PowerShell's default script policy refuses `npm` there (`npm.ps1 cannot be loaded`); the line above needs no npm.
-- **Installing Node, Windows asks "Do you want to allow this app to make changes?":** tell the user to answer Yes before you run the line.
+- **winget can fail before it installs anything** (an older Windows 10 laptop: "Failed when opening source(s)"). Don't reset or update winget for the user. Give them the two ordinary installers: Node.js LTS (.msi) from https://nodejs.org/en/download and the 64-bit Git setup from https://git-scm.com/downloads/win, every default kept. Keep `--source winget` in the line: without it winget can first ask the user to accept the Microsoft Store's terms. That answer is theirs, never yours.
+- **Installing Node and git, Windows asks "Do you want to allow this app to make changes?":** tell the user to answer Yes before you run the line.
 - **Claude Code on Windows is one paste** (tell the user what it does before you offer to run it: It installs Claude Code with Anthropic's own installer, lets Windows find `claude` in new terminals (it adds the folder `$env:USERPROFILE\.local\bin` to your user PATH, once), and starts the sign-in: sign in when it asks.)
 
   ```powershell
@@ -77,6 +78,8 @@ You cannot see the page yourself. Ask the user what it shows when it matters.
 On the first run the village brings in the user's newest Claude Code sessions found on this machine (up to four, one per folder) and stands them in front of the user, read-only: nothing runs and no tokens are spent. One line at the top says what to do: walk up to one and press **E** to read what it last did; **Talk to it here** carries that session on, on the user's own plan: a click resumes it, and nothing is spent until the user writes to it (it asks first only when the session is open in another window).
 
 With Codex: **Agents** → **Summon an agent** → **Codex**: a Codex villager on the user's own Codex login, with the world tools. The first one downloads the Oasis's Codex adapter once (about 540 MB). Codex sessions started outside the village are not shown. On a machine with Codex and no Claude Code, the guide below runs on Codex.
+
+With a local model and no account: **Agents** → **Summon an agent** → **Any model**, with Ollama's address already filled in: **List its models**, pick one, **Summon**. The model must be able to use tools and needs a context length of at least 64,000 (Ollama starts with about 4,000 on a graphics card under 24 GB: its app's Settings, or `OLLAMA_CONTEXT_LENGTH=64000` before it starts). The first one downloads the Pi agent program once (about 27 MB). It runs commands and changes files without asking first (only Oasis tools that spend money, or make, clear or switch a world, ask): tell the user to give it a folder of its own.
 
 Then, or when there are no sessions: **Agents** (top left) → **Summon a guide** starts a Claude Code session named Guide in a new folder `Oasis` in the user's home; it greets them, says what the place is and which keys matter, and waits.
 

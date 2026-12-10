@@ -100,7 +100,12 @@ export function getQuestProgress(): Partial<Record<QuestId, boolean>> {
   if (typeof window === 'undefined') return {}
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
-    return saved ? JSON.parse(saved) : {}
+    if (!saved) return {}
+    const parsed: unknown = JSON.parse(saved)
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Partial<Record<QuestId, boolean>>
+    }
+    return {}
   } catch { return {} }
 }
 
@@ -118,13 +123,18 @@ export function allQuestsComplete(): boolean {
  * Awards bonus XP on first completion. Awards mega bonus when all 7 done.
  */
 export function completeQuest(id: QuestId): boolean {
+  if (typeof window === 'undefined') return false // no browser, no progress, nothing to award
   const progress = getQuestProgress()
   if (progress[id]) return false // already done
 
   progress[id] = true
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(progress))
+  } catch {
+    return false // nothing was saved, so nothing is earned: the next completion pays it
+  }
   // The first quest a visit finishes: one count on the deployed Oasis (lib/demo-hits.ts; a no-op anywhere else).
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:demo-hit', { detail: { e: 'quest', once: true } }))
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(progress))
+  window.dispatchEvent(new CustomEvent('oasis:demo-hit', { detail: { e: 'quest', once: true } }))
 
   // Award quest step bonus XP
   awardXp('QUEST_STEP_COMPLETE')

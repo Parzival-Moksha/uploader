@@ -26,6 +26,7 @@ import { useFrame, useLoader } from '@react-three/fiber'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
+import { createHumanoidVRM, disposeHumanoidVRM, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 const PHONE = typeof window !== 'undefined' && isProbablyMobileDevice()
 /** On a phone, a body further than this from the camera animates every third frame (Perf, 29 Nov: 16 bodies' mixers and
@@ -253,9 +254,12 @@ function VRMBody({
   })
 
   useEffect(() => {
-    const loaded = gltf.userData.vrm as VRM | undefined
+    const nativeVrm = gltf.userData.vrm as VRM | undefined
+    const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, avatarUrl.split('/').pop())
+    const loaded = nativeVrm ?? createdGlbVrm ?? undefined
     if (!loaded) {
-      console.warn('[RemoteVRMAvatar] No VRM data in', avatarUrl)
+      setVrm(null)
+      console.warn('[RemoteVRMAvatar] No VRM or humanoid skeleton in', avatarUrl)
       return
     }
 
@@ -288,7 +292,7 @@ function VRMBody({
           continue
         }
         if ('envMapIntensity' in m) {
-          ;(mat as THREE.MeshStandardMaterial).envMapIntensity = 1.5
+          ;(mat as THREE.MeshStandardMaterial).envMapIntensity = isHumanoidGLBVRM(loaded) ? HUMANOID_GLB_ENVMAP_INTENSITY : 1.5
         }
         mat.needsUpdate = true
       }
@@ -307,7 +311,8 @@ function VRMBody({
     // ensures we're not stomping a VRM another peer still uses.
     return () => {
       try {
-        VRMUtils.deepDispose(loaded.scene)
+        if (createdGlbVrm) disposeHumanoidVRM(createdGlbVrm)
+        else VRMUtils.deepDispose(loaded.scene)
       } catch {}
       if (vrmRef.current === loaded) vrmRef.current = null
     }
@@ -394,7 +399,7 @@ function VRMBody({
           }
           if ('envMap' in m) {
             ;(m as unknown as THREE.MeshStandardMaterial).envMap = state.scene.environment
-            ;(m as unknown as THREE.MeshStandardMaterial).envMapIntensity = 1.2
+            ;(m as unknown as THREE.MeshStandardMaterial).envMapIntensity = isHumanoidGLBVRM(v) ? HUMANOID_GLB_ENVMAP_INTENSITY : 1.2
             ;(m as unknown as THREE.Material).needsUpdate = true
           }
           return mat as THREE.Material

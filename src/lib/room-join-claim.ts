@@ -49,7 +49,9 @@ export function verifyRoomJoinClaim(
   key = getRoomSigningKey(),
   now = Date.now(),
 ): RoomJoinClaimPayload {
-  const [encodedPayload, signature] = String(token || '').split('.')
+  const parts = String(token || '').split('.')
+  if (parts.length !== 2) throw new Error('invalid room join claim')
+  const [encodedPayload, signature] = parts
   if (!encodedPayload || !signature) throw new Error('invalid room join claim')
   const expected = signPayload(encodedPayload, key)
   if (!safeEqual(expected, signature)) throw new Error('invalid room join claim signature')

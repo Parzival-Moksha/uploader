@@ -32,6 +32,18 @@
 //   node me.mjs compact ["<what to keep>"]
 //                                    compact your own conversation (it is re-read at every step): FIRST write down what
 //                                    you must keep (remember, your notes, the decision log); it happens when this turn ends
+//   node me.mjs window <200k|300k|...|default>
+//                                    the size at which your own conversation is compacted by itself (100k to 1000k;
+//                                    default: Claude Code's own). It restarts your process when this turn ends, so run
+//                                    it between two tasks: a background command or helper you started stops with it
+//   node me.mjs thread <carbon|silicon> <file> "<answer>" [--needs-you]
+//                                    answer the owner in a mission's thread (Mindcraft: he wrote on it with Send). The
+//                                    answer itself first, then at most three short lines. --needs-you: the next move is
+//                                    his (the mission goes back to his list). "-" reads the answer from stdin
+//   node me.mjs answered <file> "<his words>"
+//                                    he answered one of his Carbon missions (docs/questions/<file>) in a talk with you:
+//                                    it counts as his answer (state answered, answered-via you, his words in its thread)
+//                                    and its asker is told
 //   node me.mjs come later           he asked you to come when something is done and it is not yet: your turn's
 //                                    end does not walk you over; the next finished turn does
 //
@@ -48,6 +60,9 @@ import { agentHeaders } from '../src/token.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { memoryDirFor, remember } from '../src/memory.js';
+import { OASIS_ROOT, setting } from '../src/settings.js';
+import { withMissionLock } from '../src/mission-file-lock.js';
+import { THREAD_TEXT_MAX, agentReplies, answeredInTalk, formatAnsweredInTalkNote, headerValue, holderOf, parseThread, threadStamp } from '../src/mission-thread.js';
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value || null; };
 // Only the agent this runs in (origin.js, 28 Nov): no --agent or --session, so nobody speaks for another.
@@ -68,6 +83,33 @@ async function cmd(body) {
   if (!response.ok || json.ok === false) throw new Error(json.error || `engine answered ${response.status}`);
   // Commands that answer {ok, data} arrive wrapped once more by /api/cmd.
   return json.data && typeof json.data === 'object' && !Array.isArray(json.data) && 'data' in json.data ? json.data.data : json.data;
+}
+
+/** "200k", "200000" or "default" -> tokens, or null for Claude Code's own window. */
+function windowTokens(words) {
+  const said = words.length === 1 ? words[0].toLowerCase() : '';
+  if (said === 'default') return null;
+  const m = /^(\d+)(k?)$/.exec(said);
+  const n = m ? Number(m[1]) * (m[2] ? 1000 : 1) : NaN;
+  if (!(n >= 100_000 && n <= 1_000_000)) throw new Error('node me.mjs window <100k to 1000k | default>   (for example: window 200k)');
+  return n;
+}
+
+/** The two mission folders, as the page finds them: Silicon = missionsDir, Carbon = questionsDir (else beside it). */
+function missionFile(lane, file) {
+  if (lane !== 'carbon' && lane !== 'silicon') throw new Error('the lane is carbon (his, docs/questions) or silicon (the agents’, docs/missions)');
+  const name = String(file || '');
+  if (!/\.md$/i.test(name) || name !== path.basename(name) || /[\\/:*?"<>|]/.test(name) || /^readme\.md$/i.test(name) || /^[._]/.test(name)) throw new Error(`not a mission file name: "${name}" (the file's own name, like 2026-12-06_quest-4-vr-limits.md)`);
+  const missions = setting('missionsDir') || path.join(OASIS_ROOT, 'data', 'missions');
+  const questions = setting('questionsDir') || (setting('missionsDir') ? path.join(path.dirname(missions), 'questions') : path.join(OASIS_ROOT, 'data', 'questions'));
+  const full = path.join(lane === 'carbon' ? questions : missions, name);
+  if (!fs.existsSync(full)) throw new Error(`no such mission: ${full}`);
+  return full;
+}
+
+async function textArg(words) {
+  if (words.length === 1 && words[0] === '-') { const chunks = []; for await (const c of process.stdin) chunks.push(c); return Buffer.concat(chunks).toString('utf8').trim(); }
+  return words.join(' ').trim();
 }
 
 /** Which engine agent you are: { id, name, key } (key: the session id the homes are kept under). */
@@ -249,11 +291,63 @@ try {
     const keep = args.slice(1).join(' ').trim();
     const r = await cmd({ cmd: 'compact', agent, ...(keep ? { keep } : {}) });
     console.log(r?.pending === false ? 'Compacting now.' : 'You will be compacted when this turn ends: make sure what you must keep is written down.');
+  } else if (action === 'window') {
+    need();
+    const size = windowTokens(rest);
+    const r = await cmd({ cmd: 'setAutocompact', agent, tokens: size });
+    const what = r?.autocompact ? `${Math.round(r.autocompact / 1000)}k` : "Claude Code's default";
+    console.log(`Your window: ${what}. Your process restarts for it ${r?.applied === 'now' ? 'now' : r?.applied === 'on next start' ? 'at its next start' : 'when this turn ends: start no background work before that'}.`);
+  } else if (action === 'thread') {
+    need();
+    const at = args.indexOf('--needs-you');
+    const needsYou = at >= 0;
+    if (needsYou) args.splice(at, 1);
+    const [lane, file, ...words] = args.slice(1);
+    const text = await textArg(words);
+    if (!lane || !file || !text) throw new Error('node me.mjs thread <carbon|silicon> <file> "<your answer>" [--needs-you]');
+    if (text.length > THREAD_TEXT_MAX) throw new Error(`the answer is ${text.length} characters; the most is ${THREAD_TEXT_MAX}`);
+    const full = missionFile(lane, file);
+    const me = await whoAmI();
+    // One writer at a time: the owner's Send or another agent may be writing it (mission-file-lock.js).
+    const next = await withMissionLock(full, () => {
+      const written = agentReplies(fs.readFileSync(full, 'utf8'), { who: me.name, text, at: threadStamp(), needsYou });
+      fs.writeFileSync(full, written, 'utf8');
+      return written;
+    });
+    console.log(`In the thread of ${file} (${parseThread(next).length} messages). ${holderOf(next, lane) === 'carbon' ? 'The next move is his: it is back in his list.' : 'The next move stays with the agents.'}`);
+  } else if (action === 'answered') {
+    need();
+    const [file, ...words] = args.slice(1);
+    const text = await textArg(words);
+    if (!file || !text) throw new Error('node me.mjs answered <file in docs/questions> "<his words, as he said them>"');
+    if (text.length > THREAD_TEXT_MAX) throw new Error(`his words are ${text.length} characters; the most is ${THREAD_TEXT_MAX}`);
+    const full = missionFile('carbon', file);
+    const me = await whoAmI();
+    // One writer at a time; the answered check is made inside the lock, on the text that is written.
+    const next = await withMissionLock(full, () => {
+      const current = fs.readFileSync(full, 'utf8');
+      if (headerValue(current, 'state') === 'answered') throw new Error(`he already answered it (${headerValue(current, 'answered') || 'no date'}): add his new words to its thread with: node me.mjs thread carbon ${file} "<...>"`);
+      const written = answeredInTalk(current, { via: me.name, text, at: threadStamp() });
+      fs.writeFileSync(full, written, 'utf8');
+      return written;
+    });
+    // The asker acts on it (Anorak keeps the books through the mission keeper, who sees the file turn answered).
+    const by = headerValue(next, 'by').replace(/\(.*?\)/g, ' ').split(/[,;+&]| and /)[0].trim().toLowerCase();
+    const title = (/^# (.+)$/m.exec(next) || [])[1]?.trim() || file;
+    const agents = await cmd({ cmd: 'listAgents' });
+    const list = Array.isArray(agents) ? agents : agents?.agents || [];
+    const asker = by && !/^anorak/.test(by) ? list.find((a) => String(a.name || '').toLowerCase() === by) : list.find((a) => String(a.name || '').toLowerCase() === 'anorakdev');
+    let told = '';
+    if (asker && asker.id !== me.id) {
+      await cmd({ cmd: 'send', agentId: asker.id, text: formatAnsweredInTalkNote({ file, title, via: me.name, text }) });
+      told = ` ${asker.name} is told.`;
+    }
+    console.log(`Counted: "${title}" is answered (via you).${told}`);
   } else if (action === 'come') {
     need();
     await come(rest);
   } else {
-    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | send "<file>" | video "<title>" <file> [--until YYYY-MM-DD] | shipped "<line>" [--area X] | compact ["<what to keep>"] | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
+    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | send "<file>" | video "<title>" <file> [--until YYYY-MM-DD] | shipped "<line>" [--area X] | compact ["<what to keep>"] | window <200k|default> | thread <carbon|silicon> <file> "<answer>" [--needs-you] | answered <file> "<his words>" | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
     process.exitCode = action ? 1 : 0;
   }
 } catch (error) {

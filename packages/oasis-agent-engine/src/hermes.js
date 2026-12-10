@@ -24,6 +24,7 @@
 // `hermesHome` sets HERMES_HOME here (a profile folder or a sandbox); `remote.home` does it on the other machine.
 import { randomUUID } from 'node:crypto';
 import { fromWords, newSecret, readOriginLine } from './origin.js';
+import { clearTurn, closeTurn, noteWords, takeIntoTurn } from './turn-origin.js';
 import { sayWaiting, WAIT_WHY } from './waiting.js';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -40,7 +41,7 @@ import { worldToolsUrl } from './worldtools.js';
 import { startWorldGateServer } from './worldproxy.js';
 import { registerAttachment } from './files.js';
 import { requiredToken, tokenHeaders } from './token.js';
-import { CODEX_ACP_MAIN, PI_CLI, PI_NODE_BIN, liveAdapter, piNeedsOwnNode, piProgress, seenModels, setupRuntime } from './runtimes.js';
+import { CODEX_ACP_MAIN, PI_CLI, PI_NODE_BIN, liveAdapter, piNeedsOwnNode, piProgress, runtimeReady, seenModels, setupRuntime } from './runtimes.js';
 import { cleanBaseUrl, modelPairFor, resolveEndpointAddress } from './modelkeys.js';
 import { envFor } from './child-env.js';
 import { acpTool } from './acp-tools.js';
@@ -49,6 +50,7 @@ import { handInNote, memoryDirFor } from './memory.js';
 import { oasisTodayFile } from './settings.js';
 import { QUESTIONS_DIR } from './character.js';
 import { modelFitsHarness } from './models.js';
+import { cleanBooking } from './booked-move.js';
 // Our own scripts, as Claude's rules name them (start-rules.js scriptRules, memory.js meAllowRules): answered without a card (acp-allow.js).
 const OWN_SCRIPTS = ['me.mjs', 'say.mjs'].map((f) => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', f).split(path.sep).join('/'));
 // The free world tools' argument names, for acpAutoAllow (read from the Oasis when first needed, kept 10 minutes).
@@ -397,6 +399,15 @@ export function endpointForPiMove(endpoint, file) {
   return { ...clean, ...resolveEndpointAddress(clean, file) };
 }
 
+/**
+ * The identity an agent keeps when its session is replaced (a runtime that cannot load, or a failed load): one it already
+ * has stays; else the session it had before becomes it; a first session (nothing before) leaves it null (= its session).
+ */
+export function keptIdentity(identity, before, now) {
+  if (typeof identity === 'string' && identity) return identity;
+  return typeof before === 'string' && before && before !== now ? before : null;
+}
+
 /** The argv that starts the ACP agent (see the header). */
 export function hermesCommand(spec = {}) {
   if (spec.runtime && spec.runtime !== 'hermes' && ACP_RUNTIMES[spec.runtime]) return presetCommand(spec.runtime, spec.permissionMode || null);
@@ -495,6 +506,11 @@ export class HermesAgent {
     this.kind = 'owned';
     // A move to this runtime (runtime-note.js): said once, with the next message.
     this.moveNote = typeof spec.moveNote === 'string' ? spec.moveNote : null;
+    this.bookedMove = cleanBooking(spec.bookedMove); // a runtime move the owner booked while it worked (booked-move.js)
+    // On Gemini by the standing pick: the mode it had before, which a move away starts from (index.js changeRuntime).
+    this.beforeStanding = spec.beforeStanding && typeof spec.beforeStanding === 'object' ? { mode: typeof spec.beforeStanding.mode === 'string' ? spec.beforeStanding.mode : null } : null;
+    this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-12) : [];
+    this.lastMoveNote = typeof spec.lastMoveNote === 'string' ? spec.lastMoveNote : null;
     this.runtime = ACP_RUNTIMES[spec.runtime] ? spec.runtime : 'hermes';
     this.label = ACP_RUNTIMES[this.runtime].label;
     this.id = spec.id;
@@ -507,6 +523,8 @@ export class HermesAgent {
     // session it was first known by. null = its session is its identity (every agent before newThread).
     this.identity = typeof spec.identity === 'string' && spec.identity ? spec.identity : null;
     // Its Claude settings while it runs here (index.js changeRuntime): kept, and given back when it returns to Claude.
+    // Not kept for ACP agents (a move to one is refused for these, index.js changeRuntime), but if a spec ever carries one the read-only rule stays off.
+    this.restricted = spec.allowedOnly === true || spec.locked === true;
     this.keptClaude = spec.keptClaude && typeof spec.keptClaude === 'object' ? spec.keptClaude : null;
     // Summoned to continue a session the person chose (Summoner's "Continue a Codex session"): if it cannot be loaded,
     // say why and start nothing, rather than a fresh conversation that looks like the old one.
@@ -562,6 +580,8 @@ export class HermesAgent {
     this.calls = new Map(); // our JSON-RPC id -> {resolve, timer}
     this.permissions = new Map(); // requestId -> {rpcId, toolCall, options, ...}
     this.pendingUser = new Map(); // uuid -> {text, sentAt, turnWasRunning, turnIndex}
+    clearTurn(this);
+    this.ownerOpen = spec.ownerOpen === true; // the owner's message it took and has not answered (turn-origin.js)
     this.queue = []; // [{uuid, text, images, picture, scheduled, resume}] waiting for the next turn
     this.turnItems = []; // uuids of the running turn's messages: crossed off the journal when it ends
     this.failReason = null; // why the last start could not open a session (shown after the process is stopped)
@@ -608,6 +628,8 @@ export class HermesAgent {
       scheduledRun: this.scheduledRun && !this.scheduledMixed,
       hermesVersion: this.agentVersion,
       worldToolsMissing: this.worldToolsMissing || null,
+      bookedMove: this.bookedMove || null,
+      beforeStanding: this.beforeStanding || null,
       runningSubagents: [...this.subagents.values()],
       ...(this.remote ? { remote: { host: this.remote.host }, reconnecting: !!this.reconnect.timer } : {}),
     };
@@ -620,9 +642,9 @@ export class HermesAgent {
       ...(this.effort ? { effort: this.effort } : {}),
       eyes: this.eyes, speak: this.speak,
       ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}),
-      ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.endpoint ? { endpoint: this.endpoint } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}), ...(this.keptClaude ? { keptClaude: this.keptClaude } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}),
-      ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}),
-      ...(this.proc?.pid ? { pid: this.proc.pid } : {}),
+      ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.endpoint ? { endpoint: this.endpoint } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}), ...(this.keptClaude ? { keptClaude: this.keptClaude } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.beforeStanding ? { beforeStanding: this.beforeStanding } : {}),
+      ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}),
+      ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.stretches?.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}),
       ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}),
     };
   }
@@ -645,7 +667,7 @@ export class HermesAgent {
     }
     // Pi is downloaded once (runtimes.js, pinned), the first time an Any model agent starts on this machine.
     // Also its own Node when this machine's is too old (Anorak, 7 Dec).
-    if (this.runtime === 'pi' && !process.env.OASIS_PI_BIN && !process.env.OASIS_PI_CLI && (!fs.existsSync(PI_CLI) || (piNeedsOwnNode() && !fs.existsSync(PI_NODE_BIN)))) {
+    if (this.runtime === 'pi' && !process.env.OASIS_PI_BIN && !process.env.OASIS_PI_CLI && (!runtimeReady('pi') || (piNeedsOwnNode() && !fs.existsSync(PI_NODE_BIN)))) {
       if (this.settingUp) return;
       this.settingUp = true;
       // Its own sign says how far the one-time download is (Anorak 6 Dec: progress, and a plain line if it fails).
@@ -665,7 +687,7 @@ export class HermesAgent {
       return;
     }
     // Codex's adapter is downloaded once (runtimes.js), the first time a Codex villager starts on this machine.
-    if (this.runtime === 'codex' && !process.env.OASIS_CODEX_BIN && !fs.existsSync(CODEX_ACP_MAIN)) {
+    if (this.runtime === 'codex' && !process.env.OASIS_CODEX_BIN && !runtimeReady('codex')) {
       if (this.settingUp) return;
       this.settingUp = true;
       // Its own sign says how far the download is (Summoner, 30 Nov: a person who closed the circle sees it here).
@@ -791,7 +813,7 @@ export class HermesAgent {
     this.recomputeStatus();
     this.ready = this.open(proc).then(() => true, (err) => {
       if (this.proc !== proc || this.killing) return false; // stopped while it opened: not an error
-      this.hub.log(`[${this.name}] could not open a Hermes session: ${err.message}`);
+      this.hub.log(`[${this.name}] could not open a ${this.label} session: ${err.message}`);
       this.emit('error', { message: `${this.label} did not open a session: ${err.message}` });
       // A process without a session can never take a message: stop it, keep the reason on the sign (onExit), and
       // the next message starts it again. What was on its way stays in the journal.
@@ -826,6 +848,7 @@ export class HermesAgent {
     const extra = this.remote ? [] : extraFoldersFor(init, cwd, process.env, HEAVY_LOCK_DIR, this.name, SCRATCH_ROOT, QUESTIONS_DIR);
     const more = extra.length ? { additionalDirectories: extra } : {};
     let opened = null;
+    const before = this.sessionId;
     if (this.mustLoad && this.sessionId && !this.canLoad) throw new Error(`${this.label} cannot continue a saved session here (it offers no session/load)`);
     if (this.sessionId && this.canLoad) {
       this.replaying = true;
@@ -854,6 +877,15 @@ export class HermesAgent {
       opened = await this.signedIn(() => this.call('session/new', { cwd, mcpServers, ...more }, 120000));
       this.sessionId = opened?.sessionId || null;
       if (!this.sessionId) throw new Error('session/new returned no sessionId');
+      // Pi never loads a session (pi-acp: loadSession false) and a load can fail: the new session must not become a new
+      // agent in the village. Its first session stays its identity (as newThread does), so the body, voice, seat, card and
+      // hours kept under that key stay its own (Anorak, 9 Dec 15:53: Qwen King lost his picked body to a restart).
+      const kept = keptIdentity(this.identity, before, this.sessionId);
+      if (kept !== this.identity) {
+        this.identity = kept;
+        this.hub.log(`[${this.name}] new ${this.label} session ${this.sessionId.slice(0, 8)}; identity stays ${kept.slice(0, 8)}`);
+        this.persist();
+      }
     }
     if (proc !== this.proc) return; // stopped meanwhile
     this.readSessionState(opened);
@@ -1046,7 +1078,11 @@ export class HermesAgent {
     if (failed) this.setStatus(STATUS.ERROR, failed);
     else if (wasKilling || code === 0) this.setStatus(STATUS.IDLE, wasKilling ? 'stopped' : 'exited');
     else if (this.remote) this.lineDropped(code);
-    else this.setStatus(STATUS.ERROR, why ? `hermes did not start: ${why}` : `hermes exited (code ${code}${signal ? ', ' + signal : ''})`);
+    else {
+      // The sign has about 36 characters: what happened and what to do. The code goes to the log.
+      this.hub.log(`[${this.name}] ${this.label} ${why ? `did not start: ${why}` : `exited (code ${code}${signal ? ', ' + signal : ''})`}`);
+      this.setStatus(STATUS.ERROR, why ? `${this.label} did not start: ${why}` : `${this.label} quit: send it a message`);
+    }
     if (modeRestart) {
       this.restartPending = false;
       this.geminiModeRestart = true;
@@ -1214,6 +1250,9 @@ export class HermesAgent {
       case 'current_mode_update':
         if (u.currentModeId) { this.effectivePermissionMode = this.reportedMode(u.currentModeId); this.emit('mode', { permissionMode: this.effectivePermissionMode }); }
         return;
+      case 'oasis_notice': // an adapter's own one-line note (pi-acp.mjs: context compacted); only known subtypes
+        if (u.subtype === 'compacted' && typeof u.text === 'string' && !this.replaying) this.emit('notice', { subtype: 'compacted', text: u.text.slice(0, 200) });
+        return;
       case 'session_info_update':
         if (u.title) this.emit('meta', { title: u.title });
         return;
@@ -1298,6 +1337,7 @@ export class HermesAgent {
     this.msg = null;
     if (!msg || !msg.text.trim()) return;
     this.lastText = msg.text;
+    if (!this.replaying) noteWords(this, msg.text);
     // Marked for him anywhere in the turn, not only in its last words (the owner, 7 Dec: a Codex agent's line for him,
     // followed by its say.mjs call and a closing line, folded inside 'Anorakdev asked, Wizard answered').
     const turn = this.replaying ? this.replayTurn : this;
@@ -1326,7 +1366,7 @@ export class HermesAgent {
       try { this.write({ jsonrpc: '2.0', id: rpcId, result: { outcome: { outcome: 'cancelled' } } }); } catch { /* the process is gone */ }
       return;
     }
-    const auto = acpAutoAllow(tc, OWN_SCRIPTS, this.cwd, keysFor);
+    const auto = acpAutoAllow(tc, OWN_SCRIPTS, this.cwd, keysFor, this.hub.strictOn?.() === false, this.readOnlyAllowed());
     const once = auto && (entry.options.find((o) => o.optionId === 'allow_once') || entry.options.find((o) => o.kind === 'allow_once'));
     if (once) {
       this.hub.log(`[${this.name}] allowed without a card (${auto.why})`);
@@ -1368,6 +1408,8 @@ export class HermesAgent {
    */
   askTool(name, args) {
     if (this.allowedTools?.has(name)) return Promise.resolve(true);
+    // Strict permissions off (the default): the Oasis's own tools never ask, spending ones included (the owner, 9 Dec).
+    if (this.hub.strictOn?.() === false) return Promise.resolve(true);
     const requestId = `oasis-tool-${++this.rpcN}`;
     return new Promise((resolve) => {
       const entry = {
@@ -1593,16 +1635,12 @@ export class HermesAgent {
     // it the page could not fold a Grok or Codex agent's replies to other agents, so all of them showed in his thread).
     {
       const fromOf = (it) => it.resume ? { kind: 'resume' } : it.scheduled ? { kind: 'schedule', name: it.scheduled.label || 'scheduled' } : it.from || (() => { const st = readOriginLine(it.text || ''); return st ? fromWords(st.words) : { kind: 'owner', via: 'page' }; })();
-      const froms = items.filter((it) => !/^\s*\/[a-z]/i.test(it.text || '')).map(fromOf);
-      if (froms.length) {
-        this.turnFrom = froms[0];
-        this.turnMixed = froms.some((f) => JSON.stringify(f) !== JSON.stringify(froms[0]));
-        this.turnOwner = fromOwner;
-      }
+      clearTurn(this);
+      for (const it of items) if (!isCommand(it.text)) takeIntoTurn(this, fromOf(it));
     }
     if (owner) {
       // Say.mjs only when an agent wrote (not a job, a script or a schedule; Tyler, 6 Dec).
-      const voiceNote = !fromOwner ? (this.speak ? villageNoteFor(this.turnFrom, true) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
+      const voiceNote = !fromOwner ? (this.speak ? villageNoteFor(this.turnFrom, true, this.ownerOpen) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
       if (fromOwner) this.speakWentOff = false;
       if (voiceNote) blocks.push({ type: 'text', text: voiceNote });
       if (this.hub.character) {
@@ -1660,6 +1698,9 @@ export class HermesAgent {
     );
   }
 
+  /** A locked agent or one on its allowed list only gets nothing new from the read-only rule (acp-allow.js; Anorak, 9 Dec). */
+  readOnlyAllowed() { return !this.restricted && !this.allowedOnly && !this.locked; }
+
   endTurn({ stopReason, usage, error, startedAt }) {
     this.flushText();
     // A turn another agent started, answered with tools and no text: Grok calls that an error, it is the reply the note
@@ -1705,11 +1746,9 @@ export class HermesAgent {
     };
     if (this.scheduledRun && !this.scheduledMixed) ev = { ...ev, scheduled: true };
     // Whose turn it was: the page folds village talk and keeps his; a reply marked <for-owner/> is his too.
-    if (this.turnFrom) {
-      const marked = this.turnMarked || /<for-owner\s*\/>/i.test(String(this.lastText || ''));
-      ev = { ...ev, from: this.turnFrom, ...(this.turnMixed ? { mixed: true } : {}), forOwner: Boolean(this.turnOwner || marked), ...(marked ? { forOwnerMarked: true } : {}), ...(this.turnLine ? { forOwnerLine: this.turnLine } : {}) };
-      this.turnFrom = null; this.turnMixed = false; this.turnOwner = false;
-    }
+    const marked = this.turnMarked || /<for-owner\s*\/>/i.test(String(this.lastText || ''));
+    const whose = closeTurn(this, ev, marked);
+    if (whose.from) ev = { ...ev, ...whose, ...(marked ? { forOwnerMarked: true } : {}), ...(this.turnLine ? { forOwnerLine: this.turnLine } : {}) };
     this.turnMarked = false; this.turnLine = null;
     this.lastOutcome = { ...ev, at: Date.now() };
     this.turnRunning = false;
@@ -1727,7 +1766,8 @@ export class HermesAgent {
   }
 
   // ------------------------------------------------------------------ commands
-  async interrupt({ cancelQueued = false } = {}) {
+  /** byOwner: he pressed Stop himself: he waits for no answer to what he stopped (agent.js interrupt). */
+  async interrupt({ cancelQueued = false, byOwner = false } = {}) {
     if (!this.proc) return { ok: false, error: 'not running' };
     if (cancelQueued) {
       for (const it of this.queue.splice(0)) {
@@ -1742,6 +1782,7 @@ export class HermesAgent {
       try { this.notify('session/cancel', { sessionId: this.sessionId }); } catch (e) { return { ok: false, error: e.message }; }
       this.cancelPermissions();
     }
+    if (byOwner && this.ownerOpen) { this.ownerOpen = false; this.persist(); }
     this.emit('notice', { subtype: 'interrupt', text: this.turnRunning ? `Interrupt sent${this.queue.length ? `, ${this.queue.length} message(s) still queued` : ''}` : 'Nothing to interrupt' });
     this.recomputeStatus();
     return { ok: true, data: { still_queued: this.queue.map((it) => it.uuid) } };
@@ -1810,10 +1851,30 @@ export class HermesAgent {
     if (this.runtime === 'gemini' && (mode === 'bypassPermissions' || this.geminiLaunchBypass || this.permissionMode === 'bypassPermissions')) {
       if (this.allowedOnly) return { ok: false, error: `${this.name} runs only its allowed list: its permission mode can't be changed` };
       if (this.remote || this.command) return { ok: false, error: 'Gemini launch modes require its local managed command' };
-      if (this.restartPending || this.geminiModeRestart) return { ok: false, error: 'A Gemini mode restart is already pending' };
+      // A restart that is only waiting for the turn to end takes his newest pick; one already under way takes none.
+      const waiting = this.restartPending && !this.killing;
+      const restarting = { ok: false, error: 'Gemini is restarting for a mode change right now: pick again in a few seconds' };
+      if ((this.restartPending && !waiting) || this.geminiModeRestart) return restarting;
       const desired = mode === 'bypassPermissions' ? mode : this.modeIdFor(mode) || (!this.proc && mode === 'default' ? 'default' : null);
       if (!desired) return { ok: false, error: `Gemini did not offer the mode "${mode}"` };
-      if (mode === 'bypassPermissions' && this.geminiLaunchBypass && this.proc && this.isReady) return { ok: true, data: { applied: 'unchanged' } };
+      // Back to what the running process already has: nothing to restart, it applies now.
+      if (waiting && (desired === 'bypassPermissions') === this.geminiLaunchBypass) {
+        // Dropping his waiting change in favour of bypass widens: only his confirmed call may, as for any switch into it.
+        if (this.geminiLaunchBypass && !restart) return { ok: false, needsRestart: true, error: 'This Gemini launch mode needs an owner-confirmed restart with the same session' };
+        if (!this.geminiLaunchBypass) {
+          try { await this.call('session/set_mode', { sessionId: this.sessionId, modeId: desired }); } catch (e) { return { ok: false, error: e.message }; }
+          if (this.killing || !this.restartPending) return restarting; // the turn ended while we asked
+        }
+        this.restartPending = false;
+        this.mustLoad = false;
+        this.permissionMode = desired;
+        this.effectivePermissionMode = desired;
+        this.persist();
+        this.emit('notice', { subtype: 'mode', text: `Gemini mode ${desired}: now. The change that was waiting is dropped` });
+        this.emit('mode', { permissionMode: desired });
+        return { ok: true, data: { permissionMode: desired, applied: 'now', restarted: false } };
+      }
+      if (mode === 'bypassPermissions' && !waiting && this.geminiLaunchBypass && this.proc && this.isReady) return { ok: true, data: { applied: 'unchanged' } };
       if (this.proc && !this.isReady) return { ok: false, error: 'Gemini is opening its session: wait before changing its launch mode' };
       if (this.proc && (!this.sessionId || !this.canLoad)) return { ok: false, error: 'Gemini cannot restart this session safely: session/load is required' };
       if (!restart) return { ok: false, needsRestart: true, error: 'This Gemini launch mode needs an owner-confirmed restart with the same session' };
@@ -1821,7 +1882,7 @@ export class HermesAgent {
       this.mustLoad = Boolean(this.sessionId);
       this.persist();
       const applied = !this.proc ? 'on next start' : this.turnRunning ? 'after this turn' : 'now';
-      this.emit('notice', { subtype: 'mode', text: `Gemini mode ${desired}: ${applied}, with the same session and queued messages` });
+      this.emit('notice', { subtype: 'mode', text: `Gemini mode ${desired}: ${applied === 'after this turn' ? 'at its next pause' : applied}, with the same session and queued messages` });
       if (this.proc) { this.restartPending = true; if (!this.turnRunning) this.kill(); }
       return { ok: true, data: { permissionMode: desired, applied, restarted: Boolean(this.proc) } };
     }

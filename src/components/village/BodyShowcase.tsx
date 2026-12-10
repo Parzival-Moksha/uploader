@@ -14,6 +14,7 @@ import { OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm'
+import { createHumanoidVRM, disposeHumanoidVRM } from '@/lib/forge/glb-humanoid-vrm'
 import { isUALAnimation, loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM } from '@/lib/forge/animation-library'
 import { buildAuthoredClip, isAuthoredClip } from '@/lib/forge/authored-clips'
 
@@ -40,13 +41,17 @@ function Body({ url, onReady, onFail }: { url: string; onReady: () => void; onFa
 
   useEffect(() => {
     let cancelled = false
-    let loaded: THREE.Object3D | null = null
+    let sourceScene: THREE.Object3D | null = null
+    let createdGlbVrm: VRM | null = null
     const loader = new GLTFLoader()
     loader.register(parser => new VRMLoaderPlugin(parser))
     loader.loadAsync(url).then(async gltf => {
       if (cancelled) { VRMUtils.deepDispose(gltf.scene); return }
-      const vrm = gltf.userData.vrm as VRM | undefined
-      loaded = vrm ? vrm.scene : gltf.scene
+      sourceScene = gltf.scene
+      const nativeVrm = gltf.userData.vrm as VRM | undefined
+      createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, url.split('/').pop())
+      const vrm = nativeVrm ?? createdGlbVrm ?? undefined
+      const loaded = vrm ? vrm.scene : gltf.scene
       if (vrm) VRMUtils.rotateVRM0(vrm)
       const group = new THREE.Group()
       group.add(loaded)
@@ -79,7 +84,8 @@ function Body({ url, onReady, onFail }: { url: string; onReady: () => void; onFa
       mixerRef.current?.stopAllAction()
       mixerRef.current = null
       vrmRef.current = null
-      if (loaded) VRMUtils.deepDispose(loaded)
+      if (createdGlbVrm) disposeHumanoidVRM(createdGlbVrm)
+      if (sourceScene) VRMUtils.deepDispose(sourceScene)
     }
   }, [url, camera])
 

@@ -13,6 +13,7 @@
 // a "From ..." written here would only be marked as quoted. The name of the one you write to: exact, else the one name starting with it.
 import fs from 'node:fs';
 import { agentHeaders } from '../src/token.js';
+import { leftover, leftoverLine } from '../src/cli-options.js';
 import { sayFileTarget } from '../src/say-file.js';
 
 const args = process.argv.slice(2);
@@ -35,6 +36,9 @@ const cmd = async (name, body = {}) => {
 };
 
 try {
+  // An unknown option would have gone out as part of the message (cli-options.js); words in quotes are never one.
+  const extra = leftover(args);
+  if (extra !== null) throw new Error(`${leftoverLine('say.mjs', extra)} (is it part of the text? put the whole text in quotes, or use --file)`);
   if (file && rest.length) throw new Error('--file and text on the command line: give one of them');
   const fileTarget = file ? sayFileTarget(file) : null;
   if (fileTarget?.why) throw new Error(fileTarget.why);

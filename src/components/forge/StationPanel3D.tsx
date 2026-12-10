@@ -25,6 +25,10 @@ import {
 } from '@/lib/studio/station-panel'
 import { StationFarPlate3D, type FarPlateModel } from './StationFarPlate3D'
 import { HtmlInScene } from './HtmlInScene'
+import { SCENE_STATIONS, StationScenePanel3D } from './StationScenePanel3D'
+import { BOARDS_SCENE_STATIONS, createBoardsStationPainter } from './boards-station-painter'
+import { BoardsShowSceneBody } from './BoardsShowSceneBody'
+import { paintFarPlate } from './StationFarPlate3D'
 import { hasPreview, previewPlan } from '@/lib/studio/station-preview'
 import { playStationPreview, stationPreviewLabel, stationPreviewPlaying, stopStationPreview, subscribeStationPreview, toggleStationPreview } from '@/lib/studio/station-preview-player'
 import { closeStationPanel, openStationPanel, playerPress, quickChangePanel, setPanelValue, stationPanelOpen, useStationPanelOpen } from './station-panel-control'
@@ -421,6 +425,24 @@ export function StationPanel3D({ object, kind, onShown, onSize }: { object: Spat
  * current one (only what differs, quietly); a switch then is a state change with a ~300 ms sweep (Tyler 14:25).
  */
 export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
+  return SCENE_SHOW ? <ShowSwitchScene object={object} /> : <ShowSwitchHtml object={object} />
+}
+
+/** The show switch drawn with no HTML (Boards, 9 Dec): the gate as it stands, Boards' scene body at its origin; the body keeps
+ *  the shows' loading, the picks, the new-show field and E / F / the arrows, so the HTML switch's effects are not mounted. */
+const SCENE_SHOW = true
+function ShowSwitchScene({ object }: { object: SpatialWebObject }) {
+  const scale = typeof object.scale === 'number' ? object.scale : Array.isArray(object.scale) ? object.scale[0] : 1
+  const unscale = scale > 0 ? 1 / scale : 1
+  return (
+    <group scale={[unscale, unscale, unscale]}>
+      <GateBody groundY={-object.position[1]} />
+      <BoardsShowSceneBody object={object} />
+    </group>
+  )
+}
+
+function ShowSwitchHtml({ object }: { object: SpatialWebObject }) {
   useInjectedCss()
   const near = useStationFocused(object.id)
   const open = useStationPanelOpen(object.id)
@@ -587,6 +609,17 @@ export function ShowSwitch3D({ object }: { object: SpatialWebObject }) {
  * facing; the plate goes once the panel is up, and comes back the moment the panel goes.
  */
 export function StationPanelPair({ object, kind, canClickInteract }: { object: SpatialWebObject; kind: PanelKind; canClickInteract: boolean }) {
+  // Redrawn with no HTML (Anorak 8 Dec): one mesh panel, near and far (StationScenePanel3D). Pacing paints with the far plate's
+  // painter; every other station with Boards' (the same plate, plus Music's mood under each chip word).
+  const key = stationById(object.id)?.key ?? ''
+  if (SCENE_STATIONS.has(key)) return <StationScenePanel3D object={object} kind={kind} canClickInteract={canClickInteract} />
+  if (BOARDS_SCENE_STATIONS.has(key)) return <StationScenePanel3D object={object} kind={kind} canClickInteract={canClickInteract} paint={BOARDS_PAINT} />
+  return <StationPanelPairHtml object={object} kind={kind} canClickInteract={canClickInteract} />
+}
+
+const BOARDS_PAINT = createBoardsStationPainter(paintFarPlate)
+
+function StationPanelPairHtml({ object, kind, canClickInteract }: { object: SpatialWebObject; kind: PanelKind; canClickInteract: boolean }) {
   const station = stationById(object.id)
   const key = station?.key ?? ''
   const accent = STATION_ACCENTS[key] || '#f43f5e'

@@ -81,8 +81,8 @@ export function drawVrWorldPage(ctx: CanvasRenderingContext2D, state: VrWorldPag
       name: world.name,
       icon: world.icon,
       ...(world.sub ? { sub: world.sub } : {}),
-      tag: world.here ? 'HERE' : loading ? 'LOADING…' : undefined,
-      current: world.here,
+      tag: loading ? 'LOADING…' : world.here ? 'HERE' : undefined,
+      current: world.here && !loading,
       loud: loading,
       // The world he is in, and every row while a trip is on its way, press nothing.
       disabled: world.here || Boolean(state.loading),

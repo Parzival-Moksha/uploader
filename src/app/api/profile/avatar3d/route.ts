@@ -8,6 +8,7 @@ import { NextResponse } from 'next/server'
 import { getRequiredOasisUserId } from '@/lib/session'
 import { prisma } from '@/lib/db'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '@/lib/profile-defaults'
+import { isAllowedLocalAvatarPath } from '@/lib/forge/conjured-avatar-list'
 import path from 'path'
 import fs from 'fs/promises'
 
@@ -43,8 +44,8 @@ export async function POST(request: Request) {
     let avatar3dUrl: string
 
     if (urlType === 'localPath') {
-      // Gallery selection — validate it's a safe path (no traversal)
-      if (!url.startsWith('/avatars/') || url.includes('..')) {
+      // Gallery or rigged conjured selection — validate it's a safe path (no traversal)
+      if (!isAllowedLocalAvatarPath(url)) {
         return NextResponse.json({ error: 'Invalid avatar path' }, { status: 400 })
       }
       avatar3dUrl = url

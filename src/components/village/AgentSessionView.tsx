@@ -571,6 +571,15 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false }
     }
     case 'notice': {
       const color = entry.level === 'error' ? 'text-rose-200' : entry.level === 'warn' ? 'text-amber-200' : 'text-white/65'
+      if (entry.subtype === 'runtime-move') {
+        return (
+          <div data-runtime-move-marker className="my-1 flex items-center gap-2 text-[12.5px] leading-relaxed text-slate-100/70">
+            <span className="h-px flex-1 bg-slate-100/25" />
+            <span className="max-w-[80%] text-center">{entry.text.replace(/^—\s*|\s*—$/g, '')}</span>
+            <span className="h-px flex-1 bg-slate-100/25" />
+          </div>
+        )
+      }
       if (entry.action === 'use-api-key' && entry.agentId) return <UseApiKeyNotice text={entry.text} agentId={entry.agentId} className={`text-[10.5px] italic ${color} ${dim}`} />
       return <div className={`text-[10.5px] italic ${color} ${dim}`}>{entry.text}</div>
     }
@@ -778,7 +787,7 @@ function SubagentHeader({ agent, subagent }: { agent: EngineAgentState; subagent
         <div className="text-[9.5px] font-black uppercase tracking-[0.14em] text-violet-200">
           subagent · {subagent.subagentType || 'agent'} · {subagent.status}{running && subagent.lastToolName ? ` · ${subagent.lastToolName}` : ''}
         </div>
-        <div className="break-words text-[13px] font-semibold text-slate-50" style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>{subagent.description || 'subagent'}</div>
+        <div className="break-words text-[13px] font-semibold text-slate-50" style={{ fontFamily: VILLAGE_FONT_BODY }}>{subagent.description || 'subagent'}</div>
       </div>
       <button
         type="button"

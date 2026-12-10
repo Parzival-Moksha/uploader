@@ -3,7 +3,8 @@
 // VOICE_NOTE). The thread hides the tag and shows a play button; the avatar speaks the text with an
 // ElevenLabs voice (/api/village/speak). Pure, so it can be tested.
 
-import { hasForOwner, isOwnerTurn, withoutForOwner } from './village-talk'
+import type { AgentLogEntry } from '../../store/slices/agentEngineSlice'
+import { isHisMessage, splitVillageTalk, withoutForOwner } from './village-talk'
 
 /** What goes to text-to-speech at most (it costs per character). */
 export const SPOKEN_MAX_CHARS = 400
@@ -118,29 +119,28 @@ export interface SpokenLogEntryAt extends SpokenLogEntry {
 }
 
 /**
- * The line that waits to be heard: the spoken line of the agent's latest own reply, with that reply's time, as
+ * The line that waits to be heard: the spoken line of the agent's latest own reply to him, with that reply's time, as
  * long as the owner has not written to the agent since. null: the latest reply has no line, the owner already
  * answered it, or the thread is replayed history (after an engine restart nothing is pending).
+ * A reply to him is what his lane shows (splitVillageTalk): his own turn, also when another agent's message came in
+ * between or after (9 Dec: Conrad's answer stayed silent), and a reply marked for him (Citizens, 3 Dec). What stays in
+ * the folded lane is neither said nor in the way of his line.
  */
 export function pendingSpoken(log: readonly SpokenLogEntryAt[]): { text: string; ts: number } | null {
-  for (let i = log.length - 1; i >= 0; i -= 1) {
-    const entry = log[i]
-    if (entry.type === 'user') return null
-    if (entry.type !== 'text' || entry.parentToolUseId) continue
+  let after = log.length
+  while (after > 0 && !(log[after - 1].type === 'user' && isHisMessage(log[after - 1] as Parameters<typeof isHisMessage>[0]))) after -= 1
+  // Nothing with a line since he last wrote: no need to cut the thread.
+  if (!log.slice(after).some(entry => entry.type === 'text' && hasSpoken(entry.text))) return null
+  const since = new Set<unknown>(log.slice(after))
+  const lane = splitVillageTalk(log as unknown as readonly AgentLogEntry[], 'folded')
+  for (let i = lane.length - 1; i >= 0; i -= 1) {
+    const piece = lane[i]
+    // A line lifted out of a folded exchange is a copy, not a reply of its own: not in `since`.
+    if (piece.kind !== 'shown' || piece.entry.type !== 'text' || piece.entry.parentToolUseId || !since.has(piece.entry)) continue
+    const entry = piece.entry as SpokenLogEntryAt
     if (entry.history) return null
     const spoken = splitSpoken(entry.text).spoken
-    if (!spoken) return null
-    // A reply in a turn from another agent, a script or a schedule is spoken only when marked for him (Citizens,
-    // 3 Dec: '<for-owner/>' with one <spoken> line). Find the turn's message.
-    if (!hasForOwner(entry.text)) {
-      for (let j = i - 1; j >= 0; j -= 1) {
-        const before = log[j]
-        if (before.type !== 'user') continue
-        if (!isOwnerTurn(before as Parameters<typeof isOwnerTurn>[0])) return null
-        break
-      }
-    }
-    return { text: spoken, ts: entry.ts }
+    return spoken ? { text: spoken, ts: entry.ts } : null
   }
   return null
 }

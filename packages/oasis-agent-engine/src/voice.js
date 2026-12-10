@@ -63,9 +63,27 @@ export const VOICE_VILLAGE_NOTE = '[Oasis voice: this message is not from the ow
  */
 export const VOICE_JOB_NOTE = '[Oasis voice: this message is not from the owner and is not an agent to answer (a job, a script or a sender outside the village): your reply is not for him: it folds and is never read to him. Do what it asks; there is no one to write back to. Write no <spoken> line. If something here concerns him (a failure, something ready for his press), write that text short and put <for-owner/> anywhere in it: that whole text then shows in his thread.]';
 
-/** The note for a turn not from the owner: answer with say.mjs only when an agent wrote and this agent may run it. */
-export function villageNoteFor(from, canSay) {
-  return from?.kind === 'agent' && canSay ? VOICE_VILLAGE_NOTE : VOICE_JOB_NOTE;
+/**
+ * The same two, while a message of the owner's is still unanswered (the owner, 9 Dec 19:56: Conrad's answer to him, folded
+ * because another agent wrote in between). 'Your reply is not for him' would be wrong then. No `]`.
+ */
+export const VOICE_OPEN_NOTE = '[Oasis voice: this message is from another agent, but the owner wrote to you too and has no answer yet. Your reply is still his: answer him in it, and end it with one line <spoken>…</spoken>, at most about 40 words, written to be heard. Answer the agent with say.mjs, not in the reply. Only if you have already answered the owner: write no <spoken> line.]';
+export const VOICE_OPEN_JOB_NOTE = '[Oasis voice: this message is not from the owner and is not an agent to answer (a job, a script or a sender outside the village), but the owner wrote to you too and has no answer yet. Your reply is still his: answer him in it, and end it with one line <spoken>…</spoken>, at most about 40 words, written to be heard. Do what this message asks; there is no one to write back to. Only if you have already answered the owner: write no <spoken> line.]';
+
+/** The same two, sent into a turn the agent started by itself (a background job finished): its words about that are for him.
+ * The marker too: a message that comes as that turn ends gets a turn of its own, which folds (Merge Goat). No `]`. */
+export const VOICE_SELF_NOTE = '[Oasis voice: this message is from another agent, and you are busy with work of your own (something you had running finished). What you write about that work is shown to the owner, so keep writing it for him, and put <for-owner/> anywhere in a text he must see. Answer the agent with say.mjs, not in the reply.]';
+export const VOICE_SELF_JOB_NOTE = '[Oasis voice: this message is not from the owner and is not an agent to answer (a job, a script or a sender outside the village), and you are busy with work of your own (something you had running finished). What you write about that work is shown to the owner, so keep writing it for him, and put <for-owner/> anywhere in a text he must see. Do what this message asks; there is no one to write back to.]';
+
+/**
+ * The note for a message not from the owner: say.mjs only when an agent wrote and this agent may run it. ownerOpen: he
+ * still waits for an answer; ownTurn: it goes into a running turn that started by itself.
+ */
+export function villageNoteFor(from, canSay, ownerOpen = false, ownTurn = false) {
+  const agent = from?.kind === 'agent' && canSay;
+  if (ownerOpen) return agent ? VOICE_OPEN_NOTE : VOICE_OPEN_JOB_NOTE;
+  if (ownTurn) return agent ? VOICE_SELF_NOTE : VOICE_SELF_JOB_NOTE;
+  return agent ? VOICE_VILLAGE_NOTE : VOICE_JOB_NOTE;
 }
 
 /** A text block that is one of the engine's own notes (eyes caption, voice note, who-you-are note): for the model, not for the thread. */

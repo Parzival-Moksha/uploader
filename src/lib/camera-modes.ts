@@ -9,6 +9,8 @@
 export type ControlMode = 'orbit' | 'noclip' | 'third-person' | 'third-person-free'
 export type BaseCamera = 'orbit' | 'noclip' | 'third-person'
 
+export const DEFAULT_CONTROL_MODE = 'third-person-free' satisfies ControlMode
+
 export const CONTROL_MODES: readonly ControlMode[] = ['third-person-free', 'third-person', 'orbit', 'noclip']
 
 /** The input state a mode runs in (the free-mouse mode is the third-person state with the free-mouse rule). */
@@ -47,7 +49,7 @@ export function cameraKeyAction(k: { cameraKey: boolean; shift: boolean; ctrl: b
 }
 
 /** Ctrl+Shift+C: into noclip (remembering the view it left), or back to that view. */
-export function noclipToggle(current: ControlMode | string, before: ControlMode | null, fallback: ControlMode = 'third-person-free'): { next: ControlMode; before: ControlMode | null } {
+export function noclipToggle(current: ControlMode | string, before: ControlMode | null, fallback: ControlMode = DEFAULT_CONTROL_MODE): { next: ControlMode; before: ControlMode | null } {
   if (current !== 'noclip') return { next: 'noclip', before: (CONTROL_MODES as readonly string[]).includes(current) ? current as ControlMode : fallback }
   return { next: before && before !== 'noclip' ? before : fallback, before: null }
 }
@@ -108,6 +110,6 @@ export const FREE_MOUSE_ADOPTED_KEY = 'oasis-free-mouse-default-v1'
  *  Shift+C back to mouse-look sticks. */
 export function adoptFreeMouseDefault(saved: unknown, adopted: boolean): { mode: ControlMode | null; adopt: boolean } {
   if (adopted) return { mode: null, adopt: false }
-  if (saved === undefined || saved === null || saved === 'third-person') return { mode: 'third-person-free', adopt: true }
+  if (saved === undefined || saved === null || saved === 'third-person') return { mode: DEFAULT_CONTROL_MODE, adopt: true }
   return { mode: null, adopt: true }
 }

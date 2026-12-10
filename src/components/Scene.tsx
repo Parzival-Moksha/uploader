@@ -10,6 +10,7 @@ import { keyShort, matchesControl, type ControlId } from '@/lib/controls/keybind
 import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { OneModeActionBar } from './forge/one-mode/OneModeActionBar'
 import { QuestTracker } from './forge/first-quests/QuestTracker'
+import { WelcomeConnections } from './forge/first-quests/WelcomeConnections'
 import { QuestXpStrike } from './forge/first-quests/QuestXpStrike'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { KeyboardControls, Stars, Grid, Environment, Html, useProgress } from '@react-three/drei'
@@ -107,6 +108,7 @@ import { openSummonMenu } from './village/summon-request'
 import { useAcademyEnabled } from './village/academy-store'
 import { installTestHarness } from '@/lib/test-harness'
 import { HOSTED_USER_LOCKED_SPELL_IDS, SPELL_DEFS, VILLAGE_NOT_IN_BUILD, hostedNotInBuild, isHostedUserLockedSpell, type SpellId } from '@/lib/spellbook'
+import { armCombatSpellSelection, playSpellSelectSoundSafe } from '@/lib/spell-select'
 import { mediaUploadsOnNow, useMediaUploadsOn } from '@/lib/media-uploads-client'
 import { useWorldEvents } from '@/hooks/useWorldEvents'
 import { AgentWindowPortals } from './forge/AgentWindowPortals'
@@ -1902,7 +1904,7 @@ export default function Scene() {
     setAgentLauncherOpen(false)
   }
 
-  const playSpellbookSound = (spellId: SpellId) => {
+  const playSpellbookSoundRaw = (spellId: SpellId) => {
     const audio = useAudioManager.getState()
     if (spellId === 'firebolt' || spellId === 'lightning-bolt' || spellId === 'ice-bolt') {
       audio.play('buttonClick')
@@ -1914,25 +1916,48 @@ export default function Scene() {
     else audio.play('buttonClick')
   }
 
+  const playSpellbookSound = (spellId: SpellId) => playSpellSelectSoundSafe(() => playSpellbookSoundRaw(spellId))
+
   const handleSpellbookCast = (spellId: SpellId) => {
     const store = useOasisStore.getState()
-    playSpellbookSound(spellId)
-    store.setSelectedSpellId(spellId)
-    setSpellbookOpen(false)
-
-    const isCombat = spellId === 'firebolt' || spellId === 'lightning-bolt' || spellId === 'ice-bolt' || spellId === 'machine-gun'
+    const isCombat = SPELL_DEFS[spellId]?.category === 'combat'
     const hostedUserLocked = !canUseFullWizard && isHostedUserLockedSpell(spellId)
     // The public Oasis offers no agent, browser window or upload (greyed in the book; this holds for any other way in).
     const hostedNotHere = hostedMode ? hostedNotInBuild(mediaUploadsOnNow())[spellId] : undefined
     if (hostedNotHere) {
+      playSpellbookSound(spellId)
+      store.setSelectedSpellId(spellId)
+      setSpellbookOpen(false)
       showNotice(hostedNotHere, 'warn', { hint: true })
       return
     }
 
     if (hostedUserLocked) {
+      playSpellbookSound(spellId)
+      store.setSelectedSpellId(spellId)
+      setSpellbookOpen(false)
       showNotice('That spell is local/admin only for now', 'warn', { hint: true })
       return
     }
+
+    if (isCombat) {
+      // Combat: arm the spell, enable RP1 so LMB / VR trigger casts, and clear any pending placement.
+      // Selection audio failures are caught inside armCombatSpellSelection so RP1 and placement cancel still run.
+      armCombatSpellSelection({
+        spellId,
+        playSound: () => playSpellbookSoundRaw(spellId),
+        setSelectedSpellId: id => store.setSelectedSpellId(id),
+        closeSpellbook: () => setSpellbookOpen(false),
+        readOnlyForcesRp1,
+        enableRp1: () => setSettings(prev => prev.rp1Mode ? prev : { ...prev, rp1Mode: true }),
+        cancelPlacement: () => store.cancelPlacement(),
+      })
+      return
+    }
+
+    playSpellbookSound(spellId)
+    store.setSelectedSpellId(spellId)
+    setSpellbookOpen(false)
 
     // ─═̷─ Read-only world gate. When the player can't write to the active
     // world, every non-combat spell mutates state the world won't accept —
@@ -1969,19 +1994,6 @@ export default function Scene() {
     }
 
     switch (spellId) {
-      // ─═̷─ Combat: arm the spell + ensure RP1 is on so LMB casts.
-      // ALSO clear any pending placement state — without this, the mobile
-      // primary-action button stays on "Place" because placementPending
-      // never cleared from the prior spell selection, and the FIRE button
-      // never fires. Combat is a click-to-cast pipeline, not placement. ─═̷─
-      case 'firebolt':
-      case 'lightning-bolt':
-      case 'ice-bolt':
-      case 'machine-gun':
-        if (!settings.rp1Mode && !readOnlyForcesRp1) setSettings(prev => ({ ...prev, rp1Mode: true }))
-        store.cancelPlacement()
-        return
-
       // ─═̷─ Recipe / catalog ─═̷─
       case 'catalog-place':
         dispatchNextTick(new CustomEvent('oasis:open-place-menu'))
@@ -2794,6 +2806,7 @@ export default function Scene() {
       {/* One mode (Settings > Experiments, off by default): the bar naming what the keys act on, and its keys. */}
       <OneModeActionBar />
       {/* First quests (a fresh install, ?quests=1, Help > Replay): one quest at a time, top right. */}
+      <WelcomeConnections />
       <QuestTracker />
       {/* The reward moment: a bolt, +XP and a level line when a quest's XP is booked. */}
       <QuestXpStrike />

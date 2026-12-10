@@ -131,7 +131,7 @@ Do exactly this:
    doesn't deliver, never `<` or `>` (YouTube refuses them). Then show it beside the screen:
    `create_spatial_web_object` with id `studio-result-text` (it replaces the last job's panel): type `output`, label `Upload text`,
    formId `studio`, visualStyle `terminal-panel`,
-   scale 2.4, the screen's rotation, at the screen's position plus (0.24, -1.0, -8.2). Its value is the title, an empty line and the
+   scale 1.15, the screen's rotation, at the screen's position plus (0.24, -1.0, -8.2). Its value is the title, an empty line and the
    chapters only (the panel shows about six lines; the description stays in the file). Say one line: the upload text is ready.
    Upload text off this time: `remove_object` `studio-result-text`, so no old title stands beside this video.
    Few or no words (the JSON has `kept_whole`: the clip had no real speech and is kept uncut): still write the upload text, a

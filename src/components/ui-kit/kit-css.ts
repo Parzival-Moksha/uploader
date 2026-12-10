@@ -6,6 +6,8 @@ const GOLD_TEXT = 'background: linear-gradient(180deg, #fff3cf 0%, #ecc978 58%, 
 const SERIF = "var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif"
 const BODY_SERIF = "var(--font-cormorant), 'Palatino Linotype', Palatino, Georgia, serif"
 
+const PLAIN_FACE = "var(--font-space-grotesk), 'Space Grotesk', 'Segoe UI', system-ui, sans-serif, 'Apple Color Emoji', 'Oasis Emoji', 'Segoe UI Emoji', 'Noto Color Emoji'"
+
 export const KIT_CSS = `
 /* ── shared ──────────────────────────────────────────────────────────────── */
 /* No position here: the menu that uses the kit places the panel (fixed, absolute…); the kit only dresses it. */
@@ -304,4 +306,13 @@ html[data-try-warm-grade] #uploader-canvas, html[data-try-warm-grade] #uploader-
 /* Menus glide in: kit panels and dialogs rise and fade in (backwards: nothing stays applied after the 200 ms). */
 @keyframes kitTryGlide { from { opacity: 0; transform: translateY(10px) scale(0.985); } to { opacity: 1; transform: none; } }
 html[data-try-menus-glide] .kit-panel, html[data-try-menus-glide] .kit-dialog { animation: kitTryGlide 200ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards; }
+
+/* ── The character window reads in the plain face (the owner, 9 Dec: unreadable from his chair). ──
+   Same face as Mindcraft (Space Grotesk), the same sizes: the face alone reads bigger. Only the family and the wide letter spacing change;
+   the window title stays Cinzel like Mindcraft's, code stays mono. Scoped to the window, so every other kit panel keeps its style. */
+[data-ui-panel="character-menu"] { font-family: ${PLAIN_FACE}; }
+[data-ui-panel="character-menu"] *:not(.kit-panel-title):not(.font-mono):not(.font-mono *) { font-family: ${PLAIN_FACE} !important; font-variant: normal !important; }
+[data-ui-panel="character-menu"] .kit-label, [data-ui-panel="character-menu"] .kit-tab, [data-ui-panel="character-menu"] .kit-btn, [data-ui-panel="character-menu"] .kit-tile-label { letter-spacing: 0.05em !important; }
+[data-ui-panel="character-menu"] .kit-label, [data-ui-panel="character-menu"] .kit-tab, [data-ui-panel="character-menu"] .kit-btn { font-weight: 650; }
+[data-ui-panel="character-menu"] .kit-hint { opacity: 0.8; }
 `

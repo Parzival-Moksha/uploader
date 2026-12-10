@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { holdKeysFor, openTravelExit } from '../../lib/world-travel-exit'
+import { getVrPortalTravel } from '../../lib/vr/vr-world-travel'
 import { resetTravelReady, waitTravelReady } from '../../lib/travel-ready'
 /** The overlay's longest tunnel while the world still loads (PortalTransitionOverlay's LOAD_GATED_TUNNEL_MAX_S). */
 const LOAD_GATED_TUNNEL_MAX_S = 18
@@ -327,19 +328,8 @@ async function waitForWorldReady(worldId: string, timeoutMs = 1800): Promise<voi
   }
 }
 
-async function ensureReturnPortalForArrival(args: {
-  sourceGate: PortalGate
-  sourceWorldId: string
-  sourceWorldName: string
-  targetWorldId: string
-  targetWorldName?: string
-}): Promise<PlayerAvatarPose | null> {
-  const { sourceGate, sourceWorldId, sourceWorldName, targetWorldId } = args
-
-  const targetState = await loadWorld(targetWorldId)
-  if (!targetState) return null
-  const targetGates = targetState.portalGates || []
-  const existingReturnGate = targetGates.find(gate =>
+function findReturnGate(targetGates: PortalGate[], sourceGate: PortalGate, sourceWorldId: string, targetWorldId: string) {
+  return targetGates.find(gate =>
     gate.linkedPortalId === sourceGate.id ||
     gate.id === sourceGate.linkedPortalId ||
     (
@@ -358,6 +348,21 @@ async function ensureReturnPortalForArrival(args: {
       )
     )
   )
+}
+
+async function ensureReturnPortalForArrival(args: {
+  sourceGate: PortalGate
+  sourceWorldId: string
+  sourceWorldName: string
+  targetWorldId: string
+  targetWorldName?: string
+}): Promise<PlayerAvatarPose | null> {
+  const { sourceGate, sourceWorldId, sourceWorldName, targetWorldId } = args
+
+  const targetState = await loadWorld(targetWorldId)
+  if (!targetState) return null
+  const targetGates = targetState.portalGates || []
+  const existingReturnGate = findReturnGate(targetGates, sourceGate, sourceWorldId, targetWorldId)
 
   if (existingReturnGate) {
     return derivePortalArrivalPose(existingReturnGate, targetState.transforms)
@@ -515,6 +520,7 @@ export function PortalGateLayer() {
   const switchWorld = useOasisStore(s => s.switchWorld)
   const refreshWorldRegistry = useOasisStore(s => s.refreshWorldRegistry)
   const triggerStatesRef = useRef<Record<string, PortalTriggerState>>({})
+  const xrTriggerStatesRef = useRef<Record<string, PortalTriggerState>>({})
   const activePortalActionRef = useRef<string | null>(null)
   const missingTargetRefreshKeyRef = useRef<string | null>(null)
   const gatesRef = useRef<PortalGate[]>([])
@@ -538,6 +544,7 @@ export function PortalGateLayer() {
   useEffect(() => {
     preloadPortalGateVisualAssets()
     triggerStatesRef.current = {}
+    xrTriggerStatesRef.current = {}
   }, [activeWorldId])
 
   useEffect(() => {
@@ -805,27 +812,45 @@ export function PortalGateLayer() {
   }, [activeWorldId, refreshWorldRegistry, runWorldTransition, switchWorld, worldRegistry])
 
   useFrame(({ gl }) => {
-    // First-light VR stays in this world; desktop portal flights also animate the camera/FOV.
-    if (gl.xr.isPresenting) return
     if (visibleGates.length === 0) return
-    const pose = getPlayerAvatarPose()
+    const immersive = gl.xr.isPresenting
+    const xrTravel = immersive ? getVrPortalTravel() : null
+    const pose = immersive ? xrTravel?.readPose() : getPlayerAvatarPose()
+    if (!immersive || !pose) {
+      // A fresh XR entry or recovered tracking must sample a new starting side of the gate.
+      for (const state of Object.values(xrTriggerStatesRef.current)) state.lastPlayerPosition = null
+    }
     if (!pose) return
 
+    const triggerStates = immersive ? xrTriggerStatesRef.current : triggerStatesRef.current
     const nowMs = Date.now()
     for (const gate of visibleGates) {
-      const state = triggerStatesRef.current[gate.id] || createPortalTriggerState()
+      // Creation and external links open desktop UI. Only world links can travel in XR.
+      const xrAction = xrTravel ? resolvePortalGateAction(gate) : null
+      if (xrAction && (xrAction.type !== 'load_world' || !xrAction.worldId || xrAction.worldId === activeWorldId)) continue
+      const state = triggerStates[gate.id] || createPortalTriggerState()
       if (!shouldTriggerPortal(pose.position, gate, state, {
         nowMs,
         cooldownMs: PORTAL_COOLDOWN_MS,
         oneShot: false,
         activationDepth: DEFAULT_PORTAL_ACTIVATION_DEPTH,
       })) {
-        triggerStatesRef.current[gate.id] = state
+        triggerStates[gate.id] = state
         continue
       }
 
-      triggerStatesRef.current[gate.id] = markPortalTriggered(state, nowMs)
-      void handlePortalAction(gate)
+      triggerStates[gate.id] = markPortalTriggered(state, nowMs)
+      if (xrTravel && xrAction?.type === 'load_world') {
+        const target = xrAction.worldId
+        xrTravel.go(target, () => {
+          // Reuse a return gate in the loaded destination. A missing gate falls back to the world's own spawn.
+          const { portalGates: destinationGates, transforms: destinationTransforms } = useOasisStore.getState()
+          const returnGate = findReturnGate(destinationGates, gate, activeWorldId, target)
+          return returnGate ? derivePortalArrivalPose(returnGate, destinationTransforms) : null
+        })
+      } else {
+        void handlePortalAction(gate)
+      }
       break
     }
   })

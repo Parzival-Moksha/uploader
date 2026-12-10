@@ -44,7 +44,7 @@ function RuntimeLimitMeters({ r }: { r: Runtime }) {
   const [now] = useState(() => Date.now())
   const l = r.limits
   if (!l) return null
-  if (!l.told) return <div className="mt-1 text-[11px] text-amber-200/70" data-plan-told="false">Plan limit: not told · {l.why}</div>
+  if (!l.told) return <div className="mt-1 text-[11px] text-amber-200/70" data-plan-told="false">{l.why}</div>
   return (
     <div className="mt-1.5 space-y-1.5" data-plan-told="true">
       {l.windows.map(w => (

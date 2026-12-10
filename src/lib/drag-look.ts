@@ -70,7 +70,7 @@ function readRenderer(): string | null {
 function announce(): void {
   if (!notify) return
   state.announced = true
-  let text = 'This browser does not give the Oasis the mouse (no pointer lock), so the camera turns by dragging: hold the right (or left) mouse button and move.'
+  let text = 'This browser does not give the Oasis the mouse (no pointer lock), so the camera turns by dragging: hold the right mouse button and move.'
   if (!state.softwareChecked) {
     state.softwareChecked = true
     const soft = softwareRendererName(readRenderer())

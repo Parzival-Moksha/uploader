@@ -1,0 +1,35 @@
+.panel {
+  box-sizing: border-box;
+  padding: 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 2px solid #8a7047;
+  border-radius: 6px;
+  background: linear-gradient(155deg, #212631, #11151e 75%);
+}
+
+.cover {
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 110px;
+  object-fit: cover;
+  border-radius: 4px;
+}
+
+.panel [data-mindcraft='gallery-reading'] > * {
+  flex-shrink: 0;
+}
+
+.panel [data-mindcraft='gallery-reading'] > :global(.mc-card) {
+  flex: 1 0 auto;
+  overflow: visible;
+}
+
+.panel [data-mindcraft='answer-box'] {
+  flex: none;
+}
+
+.panel [data-mindcraft='recording-title'] {
+  display: none;
+}
