@@ -10,6 +10,7 @@ import { SettingsContext } from '@/components/scene-lib/contexts'
 import { DEFAULT_SPELL_SOUNDS } from '@/components/scene-lib/constants'
 import { SPELL_IDS, SPELL_DEFS, SPELLBOOK_PAGES, type SpellbookPageId, type SpellId } from '@/lib/spellbook'
 import { SHIPPED_STAND_IN } from '@/lib/spell-sounds'
+import { packagedView } from '@/lib/only-what-ships'
 
 interface ManifestEntry {
   id: string
@@ -37,12 +38,15 @@ function useSpellSoundsManifest() {
     const load = (path: string) => fetch(new URL(path, window.location.origin).toString(), { cache: 'force-cache' })
       .then(res => res.ok ? res.json() as Promise<SpellSoundsManifest> : Promise.reject(new Error(`HTTP ${res.status}`)))
       .then(data => (Array.isArray(data.library) ? data.library : []))
-    // The owner's set (absent in a packaged Oasis) and the shipped CC0 set, in that order.
-    void Promise.allSettled([load(MANIFEST_URL), load(SHIPPED_MANIFEST_URL)]).then(([own, shipped]) => {
+    // The owner's set (absent in a packaged Oasis) and the shipped CC0 set, in that order. A packaged
+    // Oasis has no owner folder, so it never asks for the owner manifest (a guaranteed 404).
+    const own = packagedView() ? null : load(MANIFEST_URL)
+    const shipped = load(SHIPPED_MANIFEST_URL)
+    void Promise.allSettled([own, shipped]).then(([ownResult, shippedResult]) => {
       if (cancelled) return
-      const list = [...(own.status === 'fulfilled' ? own.value : []), ...(shipped.status === 'fulfilled' ? shipped.value : [])]
+      const list = [...(ownResult.status === 'fulfilled' && ownResult.value ? ownResult.value : []), ...(shippedResult.status === 'fulfilled' ? shippedResult.value : [])]
       setEntries(list)
-      if (list.length === 0) setError(shipped.status === 'rejected' ? String(shipped.reason?.message || 'load failed') : 'load failed')
+      if (list.length === 0) setError(shippedResult.status === 'rejected' ? String(shippedResult.reason?.message || 'load failed') : 'load failed')
     })
     return () => { cancelled = true }
   }, [])
