@@ -26,10 +26,11 @@
 //   - the workshop (a full checkout): `next dev`, exactly what `pnpm dev` + `pnpm dev:engine` do;
 //   - the slim Oasis (a cut made by scripts/cut-slim.mjs, marked by a `.oasis-slim` file): built once with
 //     `next build`, then `next start`.
-// Exit codes: 0 fine, 3 the page server did not come up in time, 6 setup failed.
+// Exit codes: 0 fine, 3 the page server did not come up in time, 4 another program holds a port, 6 setup failed.
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import fs from 'node:fs'
+import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -91,6 +92,38 @@ export function portOpen(port, host = '127.0.0.1', timeoutMs = 800) {
     socket.setTimeout(timeoutMs, () => done(false))
     socket.once('connect', () => done(true))
     socket.once('error', () => done(false))
+  })
+}
+
+/**
+ * Whether the server on this port is the Oasis: the agent engine answers GET /health with its
+ * `{ ok: true, agents, ... }` state, and the page server answers GET /api/village/identity with
+ * JSON. Any other program on the port answers neither, so a stranger is told apart from a
+ * running Oasis (whose pid may be unknown when it was started through WMI).
+ *
+ * Uses node:http on purpose: `fetch` may honour proxy environment variables, which would send
+ * the probe for the local Oasis out through a proxy and misreport it as a stranger.
+ */
+async function oasisOn(role, port) {
+  const path = role === 'engine' ? '/health' : '/api/village/identity'
+  return new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port, path, timeout: 2000 }, (res) => {
+      let text = ''
+      res.setEncoding('utf8')
+      res.on('data', (chunk) => { if (text.length < 4096) text += chunk })
+      res.on('end', () => {
+        if (res.statusCode !== 200) return resolve(false)
+        try {
+          const body = JSON.parse(text)
+          resolve(role === 'engine' ? body?.ok === true && Object.hasOwn(body, 'agents') : typeof body === 'object' && body !== null)
+        } catch {
+          resolve(false)
+        }
+      })
+    })
+    req.on('timeout', () => { req.destroy(); resolve(false) })
+    req.on('error', () => resolve(false))
+    req.end()
   })
 }
 
@@ -711,6 +744,21 @@ export function handoverLines({ url, opened, seconds, folder, first = false, upd
 }
 
 async function start() {
+  // A port that answers is not necessarily ours: any program on 4516 or 4530 would be taken for a running
+  // Oasis. Ask each open port the one thing only the Oasis answers and say at once which port a stranger
+  // holds and how to pick another.
+  const strangers = []
+  if (await portOpen(WEB_PORT) && !(await oasisOn('web', WEB_PORT))) {
+    strangers.push(`port ${WEB_PORT} (the page; pick another with OASIS_WEB_PORT)`)
+  }
+  if (await portOpen(ENGINE_PORT) && !(await oasisOn('engine', ENGINE_PORT))) {
+    strangers.push(`port ${ENGINE_PORT} (the agents; pick another with OASIS_PORT)`)
+  }
+  if (strangers.length) {
+    say(`Another program is using ${strangers.join(' and ')}. The Oasis left it alone and did not start.`)
+    say('Start the Oasis on other ports, for example: OASIS_WEB_PORT=4517 OASIS_PORT=4531 node scripts/oasis.mjs start')
+    return 4
+  }
   // An update rebuilds the page and may reinstall packages: the servers this script started stop first (never others).
   const pending = setupPlan()
   if ((pending.includes('build') || pending.includes('packages')) && (alive(readRun().web) || alive(readRun().engine))) {
@@ -885,7 +933,7 @@ function desktopIcon() {
 
 /** Opens the village in the default browser with the key; starts the Oasis first if it is not running. */
 async function open() {
-  if (!(await portOpen(WEB_PORT))) return start()
+  if (!(await portOpen(WEB_PORT)) || !(await oasisOn('web', WEB_PORT))) return start()
   if (process.env.OASIS_NO_OPEN) { say(`The Oasis is running at ${villageUrl()}.`); return 0 }
   openBrowser(REQUIRE_TOKEN ? villageUrl({ key: localToken() }) : villageUrl())
   say(`Opened ${villageUrl()} in your default browser${REQUIRE_TOKEN ? ", with this Oasis's key" : ''}.`)
