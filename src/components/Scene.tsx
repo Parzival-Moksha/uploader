@@ -761,10 +761,10 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
       )}
       {!village && hint(kb('dance'), 'Dance')}
       {village
-        ? hint(kb('next-agent'), 'Next Agent', { dim: !villageAgents })
+        ? (villageAgents ? hint(kb('next-agent'), 'Next Agent') : null)
         : hint('N', 'Focus Agent', { dim: !hasAgentWindows })}
       {boundKeys.map && hint(kb('map'), 'Map')}
-      {hint(kb('picture-next'), 'Next Pic', { dim: !hasSlides })}
+      {hasSlides && hint(kb('picture-next'), 'Next Pic')}
       {village && academy && hint(kb('character'), 'Character', { accent: '#fbbf24' })}
       </>}
     </div>
