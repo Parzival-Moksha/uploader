@@ -18,6 +18,7 @@ import * as THREE from 'three'
 import ualCoreClips from './ual-core-clips.json'
 import type { VRM } from '@pixiv/three-vrm'
 import { captureHipsDeltas, detrendTravel, hipsTrackValues, recenterStart, travelVelocity, type HipsMotion } from './hips-motion'
+import { mixamoGaitsAvailable } from './locomotion-set'
 
 const OASIS_BASE = typeof window !== 'undefined'
   ? (process.env.NEXT_PUBLIC_BASE_PATH || '')
@@ -658,6 +659,13 @@ export async function loadAnimationClip(animId: string): Promise<THREE.Animation
     const promise = loadUALClip(entry)
     loadingPromises.set(animId, promise)
     return promise
+  }
+
+  // ░▒▓ Mixamo FBX — the licence cut keeps every .fbx out of the package and of a hosted Oasis, so asking
+  // for one there is a guaranteed 404 (see mixamoGaitsAvailable). A copy the user put back plays as before. ▓▒░
+  if (!mixamoGaitsAvailable()) {
+    if (ANIMLIB_DEBUG) console.warn(`[AnimLib] Mixamo clips are not in this Oasis: skipping "${animId}"`)
+    return null
   }
 
   const promise = (async () => {
