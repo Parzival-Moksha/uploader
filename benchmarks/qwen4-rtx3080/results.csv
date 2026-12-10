@@ -1,0 +1,13 @@
+gpu,vram_gb,os,llama_cpp_build,model,weight_quant,kv_cache_quant,context_tokens,slots,offload,decode_short_tok_s,decode_51k_tok_s,prefill_51k_tok_s,vram_used_mib,runs,notes
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_XXS,f16,16384,1,per_layer_token_embd=CPU,69.4,,,11422,1,"card set to +75 MHz core, +200 MHz memory, core capped at 1650 MHz"
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_XXS,q8_0,65536,1,per_layer_token_embd=CPU,,45.4,1667.3,12070,1,"51052-token prompt; card set to +75 MHz core, +200 MHz memory, core capped at 1650 MHz"
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_XXS,f16,16384,1,per_layer_token_embd=CPU,69.8,,,11445,2,earlier script; runs: 69.4 and 70.1; all experts on the GPU
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_XXS,q8_0,65536,1,per_layer_token_embd=CPU,,44.1,1712,12059,1,earlier script; 51375-token prompt; all experts on the GPU
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_XS,f16,16384,1,per_layer_token_embd=CPU,64.0,,,12473,2,earlier script; runs: 63.1 and 64.9; all experts on the GPU
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_XS,q8_0,65536,1,per_layer_token_embd=CPU,,42.7,1660,13087,1,earlier script; 51375-token prompt; all experts on the GPU
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_S,f16,16384,1,per_layer_token_embd=CPU,65.0,,,13489,2,earlier script; runs: 64.1 and 65.9; all experts on the GPU
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_S,q8_0,65536,1,per_layer_token_embd=CPU,,42.8,1668,14103,1,earlier script; 51375-token prompt; all experts on the GPU
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ3_S,f16,16384,,per_layer_token_embd=CPU; --n-cpu-moe 6,47.6,,,15839,2,earlier script; runs: 45.7 and 49.4; experts of 6 layers on the CPU; --parallel not set
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ3_S,f16,16384,,per_layer_token_embd=CPU; --n-cpu-moe 12,35.0,,,13907,2,earlier script; runs: 37.0 and 33.0; experts of 12 layers on the CPU; --parallel not set
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ3_S,f16,16384,,per_layer_token_embd=CPU; --n-cpu-moe 20,26.7,,,10827,2,earlier script; runs: 25.9 and 27.5; experts of 20 layers on the CPU; --parallel not set
+RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ3_S,f16,16384,,per_layer_token_embd=CPU,18.1,,,16111,2,earlier script; runs: 17.9 and 18.2; does not fit: spills into shared memory; --parallel not set
