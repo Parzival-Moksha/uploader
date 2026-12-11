@@ -11,3 +11,5 @@ RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ3_S,f16,1638
 RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ3_S,f16,16384,,per_layer_token_embd=CPU; --n-cpu-moe 12,35.0,,,13907,2,earlier script; runs: 37.0 and 33.0; experts of 12 layers on the CPU; --parallel not set
 RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ3_S,f16,16384,,per_layer_token_embd=CPU; --n-cpu-moe 20,26.7,,,10827,2,earlier script; runs: 25.9 and 27.5; experts of 20 layers on the CPU; --parallel not set
 RTX 3080 Laptop,16,Windows 11,b13056 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ3_S,f16,16384,,per_layer_token_embd=CPU,18.1,,,16111,2,earlier script; runs: 17.9 and 18.2; does not fit: spills into shared memory; --parallel not set
+RTX 4060 Laptop,8,Windows 11,b13146 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_XXS,f16,16384,1,per_layer_token_embd=CPU; --n-cpu-moe 20,41.1,,,7267,3,Ryzen 7 7840HS; 16 GB DDR5; 90W GPU
+RTX 4060 Laptop,8,Windows 11,b13146 (CUDA 12.4),Qwen4-35B-A3B,UD-IQ2_XXS,q8_0,65536,1,per_layer_token_embd=CPU; --n-cpu-moe 20,,37.4,767.9,7893,1,Ryzen 7 7840HS; 16 GB DDR5; 90W GPU
