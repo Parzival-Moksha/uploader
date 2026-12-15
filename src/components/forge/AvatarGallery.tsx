@@ -2,13 +2,15 @@
 
 import { Component, useState, useCallback, Suspense, useRef, useEffect, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Canvas, useFrame, useLoader, useThree } from '@react-three/fiber'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM } from '@/lib/forge/glb-humanoid-vrm'
-import { createThumbBatchRunner } from '@/lib/forge/avatar-gallery-helpers'
+import { createThumbBatchRunner, previewReady, previewRequestFor, thumbIdsByAvatar, type PreviewRequest } from '@/lib/forge/avatar-gallery-helpers'
+import { ownLoad } from '@/lib/forge/owned-load'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import {
   extractModelStats,
   StudioBackdrop,
@@ -146,6 +148,14 @@ class PreviewErrorBoundary extends Component<
   }
 }
 
+/** A body's file fetched once ahead (a pointer resting on its card), so its preview starts from the browser's cache. */
+const warmedBodies = new Set<string>()
+function warmBody(url: string): void {
+  if (warmedBodies.has(url) || warmedBodies.size > 24) return
+  warmedBodies.add(url)
+  fetch(url, { priority: 'low' } as RequestInit).then(r => r.arrayBuffer()).catch(() => { warmedBodies.delete(url) })
+}
+
 function VRMPreview({
   url,
   onStats,
@@ -164,9 +174,25 @@ function VRMPreview({
   const currentActionRef = useRef<THREE.AnimationAction | null>(null)
   const heightRef = useRef(1.6)
 
-  const gltf = useLoader(GLTFLoader, url, (loader) => {
+  // This preview's own copy of the body, never useLoader's shared cache (Merge Kid, 14 Dec): freed when the next body is
+  // shown or the gallery closes, and a body still loading when the visitor moved on is freed as it arrives (ownLoad).
+  const [gltf, setGltf] = useState<GLTF | null>(null)
+  const [loadError, setLoadError] = useState<Error | null>(null)
+  useEffect(() => {
+    setGltf(null)
+    setLoadError(null)
+    const loader = new GLTFLoader()
     loader.register((parser) => new VRMLoaderPlugin(parser))
-  })
+    const owned = ownLoad(
+      () => loader.loadAsync(url),
+      (loaded) => VRMUtils.deepDispose(loaded.scene),
+      setGltf,
+      (error) => setLoadError(error instanceof Error ? error : new Error(String(error))),
+    )
+    return () => owned.release()
+  }, [url])
+  // The error boundary around the preview shows the failure, as it did for useLoader's thrown errors.
+  if (loadError) throw loadError
 
   const [vrm, setVrm] = useState<VRM | null>(null)
 
@@ -176,6 +202,7 @@ function VRMPreview({
 
   // One-shot framing + mixer init (supports native VRMs and rigged conjured GLBs)
   useEffect(() => {
+    if (!gltf) return
     const nativeVrm = gltf.userData.vrm as VRM | undefined
     const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, url.split('/').pop())
     const activeVrm = nativeVrm ?? createdGlbVrm ?? null
@@ -550,8 +577,12 @@ function useAvatarGalleryMobileLayout(): boolean {
 }
 
 export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGalleryProps) {
-  // A phone (touch device): pictures, not live previews, in the preview pane.
+  // A phone (touch device) gets the live body too, at a lighter pixel ratio, its picture shown until the body is in.
   const [phonePreview] = useState(() => typeof window !== 'undefined' && isProbablyMobileDevice())
+  // The deployed Oasis refuses thumbnail writes: no phone renders bodies in the background for nothing.
+  const hosted = useIsHostedOasis()
+  // Which showing of a body has drawn (previewRequestFor): readiness belongs to one mounted request, never to an id.
+  const [loadedPreviewRequest, setLoadedPreviewRequest] = useState<PreviewRequest | null>(null)
   useUILayer('avatar-gallery', true)
   // Only clips that can play here are listed (offeredClips): no Mixamo .fbx where those files are not.
   const mixamoHere = useMixamoHere()
@@ -587,6 +618,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
   }, [allAvatars, sourceFilter])
 
   const [previewAvatar, setPreviewAvatar] = useState<AvatarEntry | null>(null)
+  const previewRequest = useMemo(() => previewRequestFor(previewAvatar?.id), [previewAvatar?.id])
   const [previewStats, setPreviewStats] = useState<ModelStats | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [autoRotate, setAutoRotate] = useState(true)
@@ -712,14 +744,18 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
     }
   }, [])
 
+  // Each body's picture: its own id, else a picture named like its file (Gary Grifter's is gary.jpg).
+  const thumbOf = useMemo(() => thumbIdsByAvatar(allAvatars, thumbIds), [allAvatars, thumbIds])
+
   useEffect(() => {
+    if (hosted) return
     thumbRunnerRef.current?.sync({
       avatars: allAvatars,
-      existingThumbIds: thumbIds,
+      existingThumbIds: new Set(thumbOf.keys()),
       thumbsLoaded,
       diskScanCompleted,
     })
-  }, [allAvatars, thumbIds, thumbsLoaded, diskScanCompleted])
+  }, [allAvatars, thumbOf, thumbsLoaded, diskScanCompleted, hosted])
 
   useEffect(() => {
     if (!previewAvatar) {
@@ -975,7 +1011,8 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
             {visibleAvatars.map(avatar => {
               const isSelected = isSameAvatarUrl(currentAvatarUrl, avatar)
               const isPreviewing = previewAvatar?.id === avatar.id
-              const hasThumb = thumbIds.has(avatar.id)
+              const thumbId = thumbOf.get(avatar.id)
+              const hasThumb = Boolean(thumbId)
               return (
                 <button
                   key={avatar.id}
@@ -986,6 +1023,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                     setPreviewAvatar(avatar)
                   }}
                   onDoubleClick={() => { void handleSelect(avatar) }}
+                  onPointerEnter={event => { if (event.pointerType === 'mouse') warmBody(`${OASIS_BASE}${avatarUrlOf(avatar)}`) }}
                   style={{
                     background: isPreviewing
                       ? 'rgba(168,85,247,0.2)'
@@ -1021,7 +1059,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                     {hasThumb ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
-                        src={`${OASIS_BASE}/avatars/gallery/thumbs/${avatar.id}.jpg?v=${THUMB_STYLE}`}
+                        src={`${OASIS_BASE}/avatars/gallery/thumbs/${thumbId}.jpg?v=${THUMB_STYLE}`}
                         alt={avatar.name}
                         style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                       />
@@ -1084,21 +1122,24 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
               // the avatar fills the middle, the details stand on the right with Select at their top, never scrolled away.
               <div style={{ display: 'flex', flexDirection: mobileLayout ? 'column' : 'row', flex: 1, minHeight: 0, overflow: 'hidden' }}>
                 <div style={{ flex: mobileLayout ? '0 0 38vh' : '1 1 auto', minWidth: 0, position: 'relative', background: '#24262b' }}>
-                  {/* A phone shows the avatar's picture, not a live 3D preview (Perf, 28 Nov: changing the avatar lagged on
-                      phones: every tap loaded a whole body into a second WebGL context). The body loads once, when chosen. */}
-                  {phonePreview ? (
+                  {/* Every device shows the live body (the owner's phone playtest, 14 Dec). Perf's 28 Nov lag on phones is
+                      kept down: one body at a time (the last one freed on each switch), a lighter pixel ratio on a phone,
+                      and the body's picture standing in until it is loaded. */}
+                  {!previewReady(loadedPreviewRequest, previewRequest) && thumbOf.has(previewAvatar.id) && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
                       key={previewAvatar.id}
-                      src={`${OASIS_BASE}/avatars/gallery/thumbs/${previewAvatar.id}.jpg?v=${THUMB_STYLE}`}
+                      data-avatar-preview-picture
+                      src={`${OASIS_BASE}/avatars/gallery/thumbs/${thumbOf.get(previewAvatar.id)}.jpg?v=${THUMB_STYLE}`}
                       alt={previewAvatar.name}
                       draggable={false}
-                      style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', background: '#1d1b27' }}
+                      style={{ position: 'absolute', inset: 0, zIndex: 1, width: '100%', height: '100%', objectFit: 'contain', display: 'block', background: '#1d1b27', pointerEvents: 'none' }}
                       onError={event => { event.currentTarget.style.visibility = 'hidden' }}
                     />
-                  ) : (
+                  )}
                   <Canvas
                     camera={{ fov: 45, near: 0.01, far: 1000 }}
+                    dpr={phonePreview ? [1, 1.5] : undefined}
                     style={{ width: '100%', height: '100%' }}
                     onCreated={({ gl }) => {
                       gl.domElement.style.touchAction = 'none'
@@ -1134,8 +1175,6 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                       key={previewAvatar.id}
                       resetKey={previewAvatar.id}
                       onError={(err) => {
-                        const failedUrl = `${OASIS_BASE}${avatarUrlOf(previewAvatar)}`
-                        try { useLoader.clear(GLTFLoader, failedUrl) } catch {}
                         console.warn(`[AvatarGallery] Preview failed for ${previewAvatar.name}:`, err)
                         setPreviewError(err?.message || 'Could not load 3D preview')
                       }}
@@ -1144,15 +1183,14 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
                         <VRMPreview
                           key={previewAvatar.id}
                           url={`${OASIS_BASE}${avatarUrlOf(previewAvatar)}`}
-                          onStats={setPreviewStats}
+                          onStats={(stats) => { setPreviewStats(stats); setLoadedPreviewRequest(previewRequest) }}
                           animationId={animationId}
                           lipSyncController={lipSyncController}
                         />
                       </Suspense>
                     </PreviewErrorBoundary>
                   </Canvas>
-                  )}
-                  {previewError && !phonePreview && (
+                  {previewError && (
                     <div
                       data-avatar-preview-error
                       style={{

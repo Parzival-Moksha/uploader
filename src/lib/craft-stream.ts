@@ -35,6 +35,20 @@ function validateAnimation(raw: unknown): CraftAnimation | undefined {
   }
 }
 
+/** What an effect is when the model gave it no size: 1 m, a box's default, made a candle's glow a one-metre ball. */
+const EFFECT_SIZE: Partial<Record<PrimitiveType, [number, number, number]>> = {
+  flame: [0.2, 0.35, 0.2],
+  glow_orb: [0.2, 0.2, 0.2],
+  particle_emitter: [0.4, 0.4, 0.4],
+}
+
+/** A piece's size in metres: [x, y, z], or one number for all three (read as 1 m before), or its type's own. */
+export function readCraftScale(type: PrimitiveType, raw: unknown): [number, number, number] {
+  const size = typeof raw === 'number' ? [raw, raw, raw] : Array.isArray(raw) && raw.length === 3 ? raw.map(Number) : null
+  if (size && size.every(Number.isFinite)) return size as [number, number, number]
+  return EFFECT_SIZE[type] ?? [1, 1, 1]
+}
+
 export function validatePrimitive(raw: unknown): CraftedPrimitive | null {
   if (!raw || typeof raw !== 'object') return null
   const o = raw as Record<string, unknown>
@@ -46,9 +60,7 @@ export function validatePrimitive(raw: unknown): CraftedPrimitive | null {
     ? o.position.map(Number) as [number, number, number]
     : [0, 0.5, 0] as [number, number, number]
 
-  const scale = Array.isArray(o.scale) && o.scale.length === 3
-    ? o.scale.map(Number) as [number, number, number]
-    : [1, 1, 1] as [number, number, number]
+  const scale = readCraftScale(type as PrimitiveType, o.scale)
 
   const rotation = Array.isArray(o.rotation) && o.rotation.length === 3
     ? o.rotation.map(Number) as [number, number, number]

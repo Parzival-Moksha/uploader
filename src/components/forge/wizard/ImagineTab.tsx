@@ -7,7 +7,6 @@
 import { useState, useCallback, useRef } from 'react'
 import { useOasisStore } from '../../../store/oasisStore'
 import { defaultModelLabel, usePicturePlan } from '../../../lib/picture-plan-client'
-import { usePricing } from '../../../hooks/usePricing'
 import { awardXp } from '../../../hooks/useXp'
 import { deriveImageTitle } from '../../../lib/conjure/derive-image-title'
 import { OASIS_BASE } from './shared'
@@ -41,8 +40,6 @@ export function ImagineTab() {
   const customGroundPresets = useOasisStore(s => s.customGroundPresets)
   const enterPaintMode = useOasisStore(s => s.enterPaintMode)
   const enterPlacementMode = useOasisStore(s => s.enterPlacementMode)
-  const { pricing } = usePricing()
-  const imagineCost = pricing['imagine'] ?? 0.05
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
 
@@ -165,9 +162,6 @@ export function ImagineTab() {
               }}
             >
               {inFlight.length > 0 ? `Imagine (${inFlight.length})` : 'Imagine'}
-              {imagineCost > 0 && (
-                <span className="ml-1 opacity-60 text-[9px]">{imagineCost}cr</span>
-              )}
             </button>
             <button
               onClick={() => fileInputRef.current?.click()}

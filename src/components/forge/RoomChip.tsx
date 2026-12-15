@@ -5,6 +5,8 @@
 // and "Move here" joins one with space (your body and place stay). A room's number is short enough to say out loud:
 // "come to room 3". Shown only while connected to a room server (the deployed Oasis, a party); placement on a phone:
 // top-right below the camera hints, 44 px (Hipster).
+// Not on a phone (touch screen or under 700 px): the owner, 13 Dec, on the demo: it sat there by default, got in the selection bar's
+// way, could not be tapped and jumped a frame on object taps; the World button is where worlds live. Desktop keeps it.
 // On the deployed Oasis's commons copies (the owner, 28 Nov: copies of the commons, each its own objects; a copy holds
 // one room) the chip lists the copies instead: "Oasis 3 · 14 here", and a move goes to that copy (a world change).
 
@@ -61,7 +63,7 @@ export function RoomChip() {
       data-room-chip
       // Desktop: top centre (the top right holds the key hints). Phone: top right under the hints' place, never over the
       // rail or the vitals, 44 px (Hipster, 28 Nov).
-      className="pointer-events-auto fixed left-1/2 top-3 z-[var(--z-hud,40)] flex -translate-x-1/2 flex-col items-center gap-1 max-[700px]:left-auto max-[700px]:right-2 max-[700px]:top-[calc(env(safe-area-inset-top,0px)+64px)] max-[700px]:translate-x-0 max-[700px]:items-end"
+      className="pointer-events-auto fixed left-1/2 top-3 z-[var(--z-hud,40)] flex -translate-x-1/2 flex-col items-center gap-1 max-[700px]:hidden [@media(pointer:coarse)]:hidden"
     >
       <KitChip pressed={open} onClick={() => { setOpen(o => !o); if (!open) void refresh() }} style={{ minHeight: 44 }} title={copies ? 'The copies of the Oasis' : 'The rooms of this world'}>
         {label}

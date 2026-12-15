@@ -18,6 +18,7 @@ import { controlCode, keyShort } from '@/lib/controls/keybindings'
 import { getFirstQuests, setQuestLight, subscribeFirstQuests, type FirstQuests, type QuestId } from '@/lib/first-quests/state'
 import { firstMinuteEnabled, getFirstMinuteState, resetFirstMinute, startFirstMinute } from '@/lib/first-minute'
 import { firstQuestPlaces } from '@/lib/first-quests/world-places'
+import { questWorldIdOf } from '@/lib/first-quests/quiet-worlds'
 import { useOasisStore } from '@/store/oasisStore'
 
 function useFirstQuests(): FirstQuests {
@@ -43,21 +44,23 @@ export function QuestWorldLayer() {
   const placedDummy = useRef(false)
   // Only in the chain's home world (Battlemage's 3a5427e5): a page that opens in the Studio, say, shows and points at
   // nothing; the quests wait there. No home yet means the chain is just starting here.
-  const activeWorldId = useOasisStore(s => s.activeWorldId)
-  const atHome = !state.home || state.home.id === activeWorldId
+  // The world on screen: in view mode the viewed one (activeWorldId stays the visitor's own; Merge Kid, 13 Dec).
+  const worldId = useOasisStore(questWorldIdOf)
+  const atHome = !state.home || state.home.id === worldId
 
   // The chain knows where the light is while quest 1 is open.
   useEffect(() => {
     setQuestLight(ring === 'gone' || !atHome ? null : { position: places.ring, radius: places.ringRadius })
   }, [ring, places, atHome])
 
-  // The dummy stands from landing while quest 2 is open (Battlemage: both at once is fine), and leaves with the chain.
+  // The dummy stands only while the shooting quest is the current one (the owner, 13 Dec: on a phone it stood there from landing,
+  // before anyone was asked to shoot), and leaves with the chain. Done is handled by FirstQuestsLayer (a moment later).
   useEffect(() => {
-    if (state.active && atHome && dummy !== 'gone' && !getFirstMinuteState().dummy) {
+    if (state.active && atHome && dummy === 'current' && !getFirstMinuteState().dummy) {
       startFirstMinute(places.dummyFrom, places.forward)
       placedDummy.current = true
     }
-    if ((!state.active || !atHome) && placedDummy.current) {
+    if ((!state.active || !atHome || dummy === 'waiting') && placedDummy.current) {
       placedDummy.current = false
       if (!firstMinuteEnabled()) resetFirstMinute()
     }

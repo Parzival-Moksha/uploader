@@ -329,11 +329,11 @@ export const ANORAK_PRO_AVATAR = '/avatars/gallery/UnicornPerson.vrm'
 
 /**
  * Bodies made for one agent: an agent with that name wears it unless the owner picked another for it by hand.
- * (Hacker: generated and rigged for the Council of 2026-11-18, scripts/glb-to-vrm.mjs. The Guide, a newcomer's
+ * (Hacker: Alien Teen, one of his picks of 10 Dec, CC0 so it ships; the Council's own Hacker.vrm could not. The Guide, a newcomer's
  * first mentor: Anna, the owner, 26 Nov.) They are not in the pool the others are dealt from.
  */
 export const NAMED_AVATARS: Array<{ name: RegExp; path: string }> = [
-  { name: /^hacker$/i, path: '/avatars/gallery/Hacker.vrm' },
+  { name: /^hacker$/i, path: '/avatars/gallery/AlienTeen.vrm' },
   { name: /^guide$/i, path: '/avatars/gallery/Anna.vrm' },
 ]
 
@@ -534,6 +534,11 @@ export interface FaceScreenLayout {
   windowWorld: { width: number; height: number }
   windowPx: { width: number; height: number }
   /**
+   * The share of the view's width the screen covers once the camera is there (it faces the camera square on): times
+   * the view's CSS width over windowPx.width, how many screen px one of its px covers (HtmlInScene screenScale).
+   */
+  screenWidthShare: number
+  /**
    * How far the avatar turns (radians around Y, from looking along +Z) to look into the camera: its face sits
    * to the left of where the camera looks, so without the turn it is seen from the side.
    */
@@ -593,6 +598,7 @@ export function faceScreenLayout(input: FaceScreenInput): FaceScreenLayout {
       faceTurn: 0,
       windowWorld: size.world,
       windowPx: size.px,
+      screenWidthShare: size.world.width / (2 * distance * tanH),
     }
   }
   const h = Number.isFinite(input.faceHeight) && input.faceHeight > 0.3 ? input.faceHeight : 1.5
@@ -625,6 +631,7 @@ export function faceScreenLayout(input: FaceScreenInput): FaceScreenLayout {
     faceTurn: Math.atan2(cameraX - ax, cameraZ - az),
     windowWorld: size.world,
     windowPx: size.px,
+    screenWidthShare: widthShare,
   }
 }
 
@@ -647,4 +654,13 @@ export function faceHeightFrom(headJoint: number | null, top: number | null): nu
   if (hasJoint) return (headJoint as number) + 0.08
   if (hasTop) return (top as number) * 0.9
   return 1.5
+}
+
+/**
+ * How many screen CSS px one of the F screen's CSS px covers in this view (HtmlInScene screenScale): drawn at that
+ * zoom, its texture meets the screen one to one and its text stays crisp. Undefined when there is nothing sensible.
+ */
+export function screenScaleOf(layout: Pick<FaceScreenLayout, 'screenWidthShare' | 'windowPx'>, viewWidthCss: number): number | undefined {
+  const scale = (layout.screenWidthShare * viewWidthCss) / Math.max(1, layout.windowPx.width)
+  return Number.isFinite(scale) && scale > 0.25 && scale < 8 ? scale : undefined
 }

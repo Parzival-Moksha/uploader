@@ -30,8 +30,12 @@ import { useOasisStore } from '../store/oasisStore'
 import { useInputManager, getInputCapabilities, consumeMouseLookDelta, wasUILayerClosedRecently } from '../lib/input-manager'
 import { getMobileInputSnapshot, isProbablyMobileDevice } from '../lib/mobile-controls'
 import { setCameraSnapshot } from '../lib/camera-bridge'
+import { getPlayerCinematic, subscribePlayerTurnToSee } from '../lib/player-avatar-runtime'
+import { angleDelta, easeTurn } from '../lib/studio/station-turn'
 import { markThirdPersonCameraRestored } from '../lib/player-avatar-runtime'
 import { sprintCanRun } from '../lib/post-effects'
+import { dashShake } from '../lib/forge/dash-feedback'
+import { dashLoopSet } from '../lib/sound-moments'
 import { setPointerReleaseNotifier } from '../lib/pointer-release'
 import { isDragLookOn, setDragLookNotifier } from '../lib/drag-look'
 import { showNotice } from './forge/GlobalNotice'
@@ -100,12 +104,21 @@ function useNoclipUpdate() {
   const multiplierRef = useRef(1)
   const baseFovRef = useRef(0)
   const elapsedRef = useRef(0)
+  const wasDashing = useRef(false)
+  const shake = useRef({ camera: null as THREE.PerspectiveCamera | null, base: new THREE.Vector3(), shaken: new THREE.Vector3(), offset: new THREE.Vector3() })
   // Pre-allocated vectors — zero GC pressure in the game loop
   const directionRef = useRef(new THREE.Vector3())
   const cameraDirRef = useRef(new THREE.Vector3())
   const cameraRightRef = useRef(new THREE.Vector3())
 
-  return (camera: THREE.PerspectiveCamera, delta: number, speed: number, settingsFov: number) => {
+  function clearShake() {
+    const { camera, base, shaken } = shake.current
+    // A portal or another camera mode may have installed a new pose since our last frame.
+    if (camera?.position.equals(shaken)) camera.position.copy(base)
+    shake.current.camera = null
+  }
+
+  function update(camera: THREE.PerspectiveCamera, delta: number, speed: number, settingsFov: number) {
     // Always keep baseFov synced with settings (user can change FOV mid-flight)
     if (baseFovRef.current === 0 || Math.abs(baseFovRef.current - settingsFov) > 0.5) {
       baseFovRef.current = settingsFov
@@ -113,6 +126,8 @@ function useNoclipUpdate() {
 
     if (!getInputCapabilities().movement) {
       velocityRef.current.multiplyScalar(0.9)
+      if (wasDashing.current) dashLoopSet(false, 'camera')
+      wasDashing.current = false
       return
     }
 
@@ -120,14 +135,13 @@ function useNoclipUpdate() {
     const mobile = getMobileInputSnapshot()
 
     // Speed multiplier ramp
-    const targetMultiplier = sprint || mobile.sprint ? NOCLIP_SPRINT_MULT : slow ? NOCLIP_SLOW_MULT : 1
+    const sprintHeld = sprint || mobile.sprint
+    const targetMultiplier = sprintHeld ? NOCLIP_SPRINT_MULT : slow ? NOCLIP_SLOW_MULT : 1
     const rampLerp = 1 - Math.exp(-3 * delta)
     multiplierRef.current += (targetMultiplier - multiplierRef.current) * rampLerp
 
     // Sprint state for VFX
     const m = multiplierRef.current
-    sprintRef.current.multiplier = m
-    sprintRef.current.intensity = m > 1.05 ? (m - 1) / (NOCLIP_SPRINT_MULT - 1) : m < 0.95 ? (m - 1) / (1 - NOCLIP_SLOW_MULT) : 0
 
     // Direction from camera orientation (pre-allocated, zero GC)
     const direction = directionRef.current.set(0, 0, 0)
@@ -142,6 +156,17 @@ function useNoclipUpdate() {
     direction.addScaledVector(cameraRight, moveX)
     if (up) direction.y += 1
     if (down) direction.y -= 1
+    const moving = direction.lengthSq() > 0.001
+    const dashing = sprintHeld && moving
+    if (dashing !== wasDashing.current) dashLoopSet(dashing, 'camera')
+    // The first quests' Dash step counts a dash of the flying camera too (Merge Kid, 14 Dec: the phone's Dash works here).
+    if (dashing && !wasDashing.current) window.dispatchEvent(new Event('oasis:player-dash'))
+    wasDashing.current = dashing
+    const intensity = !moving ? 0
+      : m > 1.05 ? (m - 1) / (NOCLIP_SPRINT_MULT - 1)
+      : m < 0.95 ? (m - 1) / (1 - NOCLIP_SLOW_MULT) : 0
+    sprintRef.current.intensity = intensity
+    sprintRef.current.multiplier = moving ? m : 1
     direction.normalize()
 
     const effectiveSpeed = speed * multiplierRef.current
@@ -150,20 +175,21 @@ function useNoclipUpdate() {
     camera.position.add(directionRef.current.copy(velocityRef.current).multiplyScalar(delta))
 
     // FOV ramp — sprint widens FOV relative to settings base
-    const targetFov = baseFovRef.current + (multiplierRef.current - 1) * 5
+    const targetFov = baseFovRef.current + (sprintRef.current.multiplier - 1) * 5
     camera.fov += (targetFov - camera.fov) * rampLerp
     camera.updateProjectionMatrix()
 
-    // Camera shake during sprint
-    const si = Math.max(0, sprintRef.current.intensity)
-    if (si > 0.05) {
+    if (intensity > 0.05) {
       elapsedRef.current += delta
-      const t = elapsedRef.current
-      const shakeAmt = si * 0.018
-      camera.position.x += Math.sin(t * 23.1) * Math.sin(t * 17.3) * shakeAmt
-      camera.position.y += Math.sin(t * 19.7) * Math.cos(t * 13.8) * shakeAmt
+      const pose = shake.current
+      pose.camera = camera
+      pose.base.copy(camera.position)
+      camera.position.add(dashShake(pose.offset, elapsedRef.current, intensity))
+      pose.shaken.copy(camera.position)
     }
   }
+
+  return { update, clearShake, stop: () => { if (wasDashing.current) dashLoopSet(false, 'camera'); wasDashing.current = false } }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -173,9 +199,6 @@ function useNoclipUpdate() {
 
 function useMouseLook(sensitivity: number) {
   const eulerRef = useRef(new THREE.Euler(0, 0, 0, 'YXZ'))
-  const yawRef = useRef(0)
-  const pitchRef = useRef(0)
-  const initializedRef = useRef(false)
   const sensRef = useRef(sensitivity)
   sensRef.current = sensitivity
 
@@ -192,26 +215,20 @@ function useMouseLook(sensitivity: number) {
     const prevState = input._previousCameraState
     const isTransientFromTps = (input.inputState === 'placement' || input.inputState === 'paint') && prevState === 'third-person'
     if (!lookDriven || isTransientFromTps || (input.inputState !== 'noclip' && input.inputState !== 'placement' && input.inputState !== 'paint')) {
-      initializedRef.current = false
       return
-    }
-
-    if (!initializedRef.current) {
-      eulerRef.current.setFromQuaternion(camera.quaternion)
-      yawRef.current = eulerRef.current.y
-      pitchRef.current = eulerRef.current.x
-      initializedRef.current = true
     }
 
     const delta = consumeMouseLookDelta()
     if (delta.x === 0 && delta.y === 0) return
 
+    // Take over from the current view, including a partly completed Craft turn.
     const sens = sensRef.current * 0.002
-    yawRef.current -= delta.x * sens
-    pitchRef.current -= delta.y * sens
-    pitchRef.current = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, pitchRef.current))
-    eulerRef.current.set(pitchRef.current, yawRef.current, 0)
-    camera.quaternion.setFromEuler(eulerRef.current)
+    const euler = eulerRef.current.setFromQuaternion(camera.quaternion)
+    euler.y -= delta.x * sens
+    euler.x = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, euler.x - delta.y * sens))
+    euler.z = 0
+    camera.quaternion.setFromEuler(euler)
+    return true
   }
 }
 
@@ -442,6 +459,32 @@ export function CameraController() {
   const orbitControlsRef = useRef<any>(null)
   const prevInputStateRef = useRef<string>(inputState)
   const { camera, gl } = useThree()
+  const craftTurn = useRef<null | {
+    mode: 'noclip' | 'orbit'; world: string | null; elapsed: number; ms: number
+    pitch: number; yaw: number; dPitch: number; dYaw: number; distance: number
+  }>(null)
+  useEffect(() => {
+    const cancel = () => { craftTurn.current = null }
+    const unsubscribe = subscribePlayerTurnToSee((target, ms, source) => {
+      const mode = useInputManager.getState().inputState
+      if (source !== 'craft' || (mode !== 'noclip' && mode !== 'orbit') || gl.xr.isPresenting || getPlayerCinematic()) return false
+      const delta = new THREE.Vector3(...target).sub(camera.position)
+      const { x: pitch, y: yaw } = new THREE.Euler().setFromQuaternion(camera.quaternion, 'YXZ')
+      craftTurn.current = {
+        mode, world: useOasisStore.getState().activeWorldId, elapsed: 0, ms: Math.max(1, ms),
+        pitch, yaw, dPitch: Math.atan2(delta.y, Math.hypot(delta.x, delta.z)) - pitch,
+        dYaw: angleDelta(yaw, Math.atan2(-delta.x, -delta.z)), distance: delta.length(),
+      }
+      return true
+    })
+    window.addEventListener('pointerdown', cancel, true)
+    window.addEventListener('wheel', cancel, true)
+    return () => {
+      unsubscribe()
+      window.removeEventListener('pointerdown', cancel, true)
+      window.removeEventListener('wheel', cancel, true)
+    }
+  }, [camera, gl])
 
   // ░▒▓ AUDIO LISTENER — attach to camera for 3D spatial audio ▓▒░
   useEffect(() => {
@@ -491,7 +534,7 @@ export function CameraController() {
   }, [camera, settings.fov])
 
   // Mode-specific update functions (hooks, called unconditionally)
-  const updateNoclip = useNoclipUpdate()
+  const noclip = useNoclipUpdate()
   const updateMouseLook = useMouseLook(settings.mouseSensitivity)
   const agentFocus = useAgentFocusUpdate()
   const updateAgentFocus = agentFocus.update
@@ -574,6 +617,15 @@ export function CameraController() {
 
   // The ONE useFrame — delta from R3F, NOT state.clock.getDelta() (which double-consumes)
   useFrame((state, frameDelta) => {
+    noclip.clearShake()
+    const turn = craftTurn.current
+    if (turn && (turn.mode !== inputState || turn.world !== useOasisStore.getState().activeWorldId ||
+      state.gl.xr.isPresenting || getPlayerCinematic())) craftTurn.current = null
+    const previousState = useInputManager.getState()._previousCameraState
+    if (state.gl.xr.isPresenting || !(
+      inputState === 'noclip' ||
+      ((inputState === 'placement' || inputState === 'paint') && previousState !== 'third-person')
+    )) noclip.stop()
     if (state.gl.xr.isPresenting) {
       if (orbitControlsRef.current) orbitControlsRef.current.enabled = false
       sprintRef.current.intensity = 0
@@ -604,7 +656,7 @@ export function CameraController() {
 
     // Only walking and flying write the sprint; anywhere else it would stay frozen where it was (E pressed during a
     // sprint kept the fringe, the darker vignette and the speed lines on in the panel). Let it go here.
-    if (!sprintCanRun(inputState, useInputManager.getState()._previousCameraState)) {
+    if (!sprintCanRun(inputState, previousState)) {
       sprintRef.current.intensity = 0
       sprintRef.current.multiplier = 1
     }
@@ -629,15 +681,14 @@ export function CameraController() {
         if (orbitControlsRef.current) orbitControlsRef.current.enabled = false
         // ─═̷─ If prev base was third-person, PlayerAvatar owns the camera
         // during transient placement/paint — don't drive noclip controls here.
-        const prevState = useInputManager.getState()._previousCameraState
-        if ((inputState === 'placement' || inputState === 'paint') && prevState === 'third-person') {
+        if ((inputState === 'placement' || inputState === 'paint') && previousState === 'third-person') {
           // Sprint FOV still wants to be reset; otherwise hands off.
           break
         }
         // Mouse look (only when pointer locked)
-        updateMouseLook(camera)
+        if (updateMouseLook(camera)) craftTurn.current = null
         // WASD movement (noclip manages FOV internally for sprint ramp)
-        updateNoclip(camera, delta, settings.moveSpeed, settings.fov)
+        noclip.update(camera, delta, settings.moveSpeed, settings.fov)
         break
       }
 
@@ -657,6 +708,17 @@ export function CameraController() {
         // Freeze camera — nothing updates
         if (orbitControlsRef.current) orbitControlsRef.current.enabled = false
         break
+    }
+    if (turn && turn === craftTurn.current) {
+      turn.elapsed += Math.min(90, delta * 1000)
+      const t = turn.elapsed / turn.ms
+      const k = easeTurn(t)
+      camera.rotation.set(turn.pitch + k * turn.dPitch, turn.yaw + k * turn.dYaw, 0, 'YXZ')
+      if (turn.mode === 'orbit' && orbitControlsRef.current) {
+        const pivot = orbitControlsRef.current.target
+        camera.getWorldDirection(pivot).multiplyScalar(turn.distance).add(camera.position)
+      }
+      if (t >= 1) craftTurn.current = null
     }
   })
 

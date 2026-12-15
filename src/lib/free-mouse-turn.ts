@@ -48,6 +48,14 @@ let heldNow = false
 /** Whether the right button is held on the world now, turning or not yet (E's turn to a station leaves it to his hand). */
 export function isFreeMouseHeld(): boolean { return heldNow }
 
+// A deliberate right-button release while left stays down is the only unlock
+// that keeps a canvas press. Notify before exitPointerLock (which may be synchronous).
+const turnReleases = new Set<(pointerId: number) => void>()
+export function onTurnUnlockWithLeftHeld(listener: (pointerId: number) => void): () => void {
+  turnReleases.add(listener)
+  return () => { turnReleases.delete(listener) }
+}
+
 export interface FreeMouseTurnDeps {
   /** The free-mouse mode is on and the world may be turned now (a walking state, no panel open, not a phone). */
   active: () => boolean
@@ -70,28 +78,36 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
   const now = deps.now || (() => performance.now())
   const tracker = createTurnTracker()
   let swallowMenuUntil = 0
-  const finish = () => {
+  let pointer: number | null = null
+  const finish = (event?: PointerEvent) => {
+    pointer = null
     heldNow = false
     const { wasTurn } = tracker.up()
     if (!wasTurn) return
     turningNow = false
     swallowMenuUntil = now() + SWALLOW_MENU_MS
+    if (event && (event.buttons & 1) && deps.locked()) {
+      for (const listener of turnReleases) listener(event.pointerId)
+    }
     deps.endTurn()
   }
   const onDown = (e: PointerEvent) => {
     if (e.button !== 2 || e.pointerType === 'touch' || !deps.active() || !deps.onWorld(e.target)) return
     tracker.down(e.clientX, e.clientY)
+    pointer = e.pointerId
     heldNow = true
   }
   const onMove = (e: PointerEvent) => {
-    if (!tracker.held) return
-    if ((e.buttons & 2) === 0) { finish(); return }
+    // The second mouse button is an edge on pointermove, not another pointerdown.
+    if (!tracker.held && e.pointerType === 'mouse' && e.button === 2 && (e.buttons & 3) === 3) onDown(e)
+    if (!tracker.held || e.pointerId !== pointer) return
+    if ((e.buttons & 2) === 0) { finish(e); return }
     // Under the lock the cursor stands still: the movement itself counts.
     const step = tracker.move(e.clientX + (deps.locked() ? e.movementX : 0), e.clientY + (deps.locked() ? e.movementY : 0))
     if (step === 'start') { turningNow = true; deps.beginTurn() }
     if (step && !deps.locked() && (e.movementX || e.movementY)) deps.pushDelta(e.movementX, e.movementY)
   }
-  const onUp = (e: PointerEvent) => { if (e.button === 2) finish() }
+  const onUp = (e: PointerEvent) => { if (e.pointerId === pointer && e.button === 2) finish(e) }
   const onMenu = (e: Event) => { if (now() < swallowMenuUntil || tracker.turning) { e.preventDefault(); e.stopImmediatePropagation() } }
   const onAway = () => { if (tracker.held) finish() }
   const onHidden = () => { if (document.visibilityState === 'hidden') onAway() }

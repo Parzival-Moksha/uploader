@@ -65,7 +65,7 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
-  const body = await request.json().catch(() => null) as { tab?: unknown; seq?: unknown; seconds?: unknown; mission?: unknown; release?: unknown; back?: unknown; focus?: { agent?: { key?: unknown; name?: unknown } | null; mission?: unknown } | null; agentWork?: unknown; settings?: { freeValor?: unknown }; agentMission?: { agent?: unknown; mission?: unknown }; manual?: { date?: unknown; seconds?: unknown; minutes?: unknown; reason?: unknown; valor?: unknown; remove?: unknown } } | null
+  const body = await request.json().catch(() => null) as { tab?: unknown; seq?: unknown; seconds?: unknown; mission?: unknown; release?: unknown; back?: unknown; focus?: { agent?: { key?: unknown; name?: unknown } | null; mission?: unknown; lane?: unknown } | null; agentWork?: unknown; settings?: { freeValor?: unknown }; agentMission?: { agent?: unknown; mission?: unknown }; manual?: { date?: unknown; seconds?: unknown; minutes?: unknown; reason?: unknown; valor?: unknown; remove?: unknown } } | null
   if (!body || typeof body !== 'object') return NextResponse.json({ error: 'body must be a JSON object' }, { status: 400 })
   // A test browser (headless, webdriver, a page that says so) never writes to the owner's work book.
   const userAgent = request.headers.get('user-agent')
@@ -115,7 +115,14 @@ export async function POST(request: NextRequest) {
     if ('mission' in body) {
       if (body.mission !== null && typeof body.mission !== 'string') return NextResponse.json({ error: 'mission is a file name or null' }, { status: 400 })
       // From outside the page (no Origin) it may not end his running own mission.
-      const result = await switchWorkMission(body.mission, Date.now(), fromOasisPage(request.headers.get('origin'), request.headers.get('host')))
+      const extra = body as { lane?: unknown; keepRun?: unknown; from?: { file?: unknown; lane?: unknown; startedAt?: unknown } }
+      const asLane = (value: unknown) => (value === 'carbon' || value === 'silicon' ? value : undefined)
+      const fromLane = asLane(extra.from?.lane)
+      const result = await switchWorkMission(body.mission, Date.now(), fromOasisPage(request.headers.get('origin'), request.headers.get('host')), {
+        lane: asLane(extra.lane),
+        keepRun: extra.keepRun === true,
+        ...(typeof extra.from?.file === 'string' && fromLane ? { from: { file: extra.from.file, lane: fromLane, ...(typeof extra.from.startedAt === 'number' ? { startedAt: extra.from.startedAt } : {}) } } : {}),
+      })
       return result.ok ? NextResponse.json(result) : NextResponse.json({ error: result.error }, { status: result.status })
     }
     if (typeof body.tab !== 'string' || !body.tab || body.tab.length > 80 || typeof body.seq !== 'number' || typeof body.seconds !== 'number') {
@@ -124,7 +131,7 @@ export async function POST(request: NextRequest) {
     const agent = body.focus?.agent && typeof body.focus.agent.key === 'string' && body.focus.agent.key
       ? { key: body.focus.agent.key.slice(0, 120), name: String(body.focus.agent.name || body.focus.agent.key).slice(0, 80) }
       : null
-    const focus = { agent, mission: typeof body.focus?.mission === 'string' ? body.focus.mission : null, mindcraft: (body.focus as { mindcraft?: unknown } | null)?.mindcraft === true }
+    const focus = { agent, mission: typeof body.focus?.mission === 'string' ? body.focus.mission : null, lane: body.focus?.lane, mindcraft: (body.focus as { mindcraft?: unknown } | null)?.mindcraft === true }
     return NextResponse.json({ ok: true, ...(await reportWorkBeat({ tab: body.tab, seq: body.seq, seconds: body.seconds, release: body.release === true, back: body.back === true, focus, client: clientLabel(userAgent) })) })
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 })

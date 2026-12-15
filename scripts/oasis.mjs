@@ -565,7 +565,9 @@ export function startThroughWmi({ name, script, argv, env, run = spawnSync, wait
   try {
     fs.writeFileSync(spec, JSON.stringify({ node: process.execPath, script, argv, cwd: HOME, env: { ...process.env, ...env }, log: path.join(LOGS, `${name}.log`), pidFile }), { mode: 0o600 })
     const commandLine = [process.execPath, path.join(HOME, 'scripts', 'oasis-launch.mjs'), spec].map((p) => `"${p}"`).join(' ')
-    const ps = `$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }; ` +
+    // DETACHED_PROCESS (8): no console at all, so Windows Terminal never takes one over (14 Dec). WMI refuses
+    // CREATE_NO_WINDOW (0x08000000) here with 21; the launcher starts the server detached and hidden itself.
+    const ps = `$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0; CreateFlags = [uint32]8 }; ` +
       `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ${psQuote(commandLine)}; CurrentDirectory = ${psQuote(HOME)}; ProcessStartupInformation = $s }; ` +
       `[Console]::Out.Write($r.ReturnValue)`
     const r = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })

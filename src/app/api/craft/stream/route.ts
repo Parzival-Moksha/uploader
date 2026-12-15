@@ -5,12 +5,11 @@
 // so the frontend can parse partial JSON and render objects incrementally.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import { craftReasoningFields } from '@/lib/craft-reasoning'
+import { premiumCraftBudgetResponse, prepareCraftRequest } from '@/lib/demo-craft-budget'
 import { craftShouldStop } from '@/lib/craft-limits'
 import { extractPartialCraftData } from '@/lib/craft-stream'
 import { NextRequest } from 'next/server'
-import { CRAFT_SYSTEM_PROMPT } from '../../../../lib/craft-prompt'
-import { claudeCodeCraftModel, normalizeCraftModelId } from '../../../../lib/craft-models'
+import { claudeCodeCraftModel } from '../../../../lib/craft-models'
 import { claudeCodeCraftResponse } from '../../../../lib/craft-claude-code'
 import { guardAgentRoute } from '@/lib/local-request-guard'
 
@@ -31,7 +30,7 @@ export async function POST(request: NextRequest) {
     const cliModel = claudeCodeCraftModel(requestedModel)
     if (cliModel && !guardAgentRoute(request)) return claudeCodeCraftResponse(prompt, cliModel, request.signal)
 
-    // Local mode — no credits. Bring your own API keys.
+    // The local Oasis brings its own key. The demo doorman handles visitor credits.
 
     const apiKey = process.env.OPENROUTER_API_KEY
     if (!apiKey) {
@@ -39,6 +38,9 @@ export async function POST(request: NextRequest) {
     }
 
     // Call OpenRouter with streaming enabled
+    const craft = prepareCraftRequest(prompt, requestedModel, request.signal)
+    if (!craft) return premiumCraftBudgetResponse()
+
     const llmResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -47,18 +49,8 @@ export async function POST(request: NextRequest) {
         'HTTP-Referer': 'https://parzival.dev',
         'X-Title': 'Oasis Craft Stream',
       },
-      body: JSON.stringify({
-        model: normalizeCraftModelId(requestedModel),
-        messages: [
-          { role: 'system', content: CRAFT_SYSTEM_PROMPT },
-          { role: 'user', content: `Design a 3D scene for: ${prompt.trim()}` },
-        ],
-        temperature: 0.7,
-        stream: true,
-        response_format: { type: 'json_object' },
-        // Hosted: no thinking before building (the first piece in ~2 s, not 30-100 s; lib/craft-reasoning.ts).
-        ...craftReasoningFields(),
-      }),
+      signal: craft.signal,
+      body: JSON.stringify({ ...craft.body, stream: true }),
     })
 
     if (!llmResponse.ok) {

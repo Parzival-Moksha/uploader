@@ -12,30 +12,18 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useOasisStore } from '../../../../store/oasisStore'
-import { PLAN_MODEL_KEY, usePicturePlan } from '../../../../lib/picture-plan-client'
-import { usePricing } from '../../../../hooks/usePricing'
+import { PICTURE_MODELS, pictureChoiceLabel } from '../../../../lib/picture-providers'
+import { PicturePicker, usePicturePick } from '../../PicturePicker'
 import { awardXp } from '../../../../hooks/useXp'
 import { deriveImageTitle } from '../../../../lib/conjure/derive-image-title'
 import { buildImagePlacementPending } from '../../../../lib/forge/placement-builders'
 import { CollapsibleSection, scrollIntoViewOnFocus } from '../SpellTabFrame'
-import { KitPrice } from '../../../ui-kit'
-import { creditsComeBackLine, refreshDemoCredits, useDemoCredits } from '../../../../lib/demo-credits'
+import { KitButton, KitPrice, KitTextField } from '../../../ui-kit'
+import { creditsComeBackLine, refreshDemoCredits, useDemoCredits, useDemoCreditsStatus } from '../../../../lib/demo-credits'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
-const IMAGINE_MODELS = [
-  // Offered only where GET /api/imagine says this page may use the machine's own plan (src/lib/picture-plan.ts).
-  { key: PLAN_MODEL_KEY,    label: 'ChatGPT plan (GPT Image 2)', desc: 'Your own ChatGPT plan through Codex: free per picture' },
-  { key: 'nano-banana-2',   label: 'Nano Banana 2',   desc: 'Google — paid (OpenRouter)' },
-  { key: 'google/gemini-nano-banana-3', label: 'Nano Banana 3', desc: 'Google — paid (OpenRouter)' },
-  { key: 'nano-banana-pro', label: 'Nano Banana Pro', desc: 'Google — premium' },
-  { key: 'gpt-image-2',     label: 'GPT Image 2',     desc: 'OpenAI — premium' },
-  { key: 'gpt-image-2.6',   label: 'GPT Image 2.6 Flare', desc: 'OpenAI — paid (OpenRouter)' },
-  { key: 'openai/gpt-image-2.5-sunburst', label: 'GPT Image 2.5 Sunburst', desc: 'OpenAI — paid (OpenRouter)' },
-  { key: 'seedream',        label: 'Seedream 4.5',    desc: 'ByteDance — high quality' },
-  { key: 'riverflow',       label: 'Riverflow v2',    desc: 'Sourceful — fast diffusion' },
-  { key: 'flux-klein',      label: 'FLUX Klein',      desc: 'Black Forest Labs — 4B param' },
-] as const
+// The models and who pays for each: src/lib/picture-providers.ts; the two menus: components/forge/PicturePicker.tsx.
 
 interface InFlightImage {
   id: string
@@ -59,19 +47,24 @@ export function GeneratePicBody({
 }: GeneratePicBodyProps) {
   const [prompt, setPrompt] = useState('')
   const [chosenModel, setSelectedModel] = useState<string | null>(null)
-  const picturePlan = usePicturePlan()
+  const picturePick = usePicturePick()
   // The deployed Oasis (the owner at the event, 28 Nov): only the models it pays for, cheapest first, each with its
   // price in credits on its button; what a cast costs and what is left, before casting.
   const credits = useDemoCredits()
+  const creditStatus = useDemoCreditsStatus()
   const demoPrices = credits?.prices.pictures ?? null
+  // Until the hosted Oasis knows whether its credits apply, nothing is offered and nothing can be cast (Merge Kid, 14 Dec).
+  const pricesPending = !demoPrices && (creditStatus === 'loading' || creditStatus === 'unavailable')
   const offeredModels = demoPrices
-    ? IMAGINE_MODELS.filter(m => m.key in demoPrices).sort((a, b) => (demoPrices[a.key] ?? 0) - (demoPrices[b.key] ?? 0))
-    : IMAGINE_MODELS.filter(m => m.key !== PLAN_MODEL_KEY || picturePlan?.plan)
+    ? PICTURE_MODELS.filter(m => m.provider === 'openrouter' && m.key in demoPrices).sort((a, b) => (demoPrices[a.key] ?? 0) - (demoPrices[b.key] ?? 0))
+    : []
   const demoDefaultModel = offeredModels.find(m => m.key === 'riverflow')?.key ?? offeredModels[0]?.key ?? 'riverflow'
-  const selectedModel = demoPrices
-    ? (chosenModel && chosenModel in demoPrices ? chosenModel : demoDefaultModel)
-    : chosenModel ?? picturePlan?.defaultModel ?? 'nano-banana-2'
-  const castPrice = demoPrices ? demoPrices[selectedModel] ?? null : null
+  // Only a model named and shown with who pays for it is ever sent: never the route's unnamed default, which could make a
+  // paid OpenRouter picture while the menus still said Looking or None set up (Merge Kid, 14 Dec).
+  const selectedModel: string | null = demoPrices
+    ? (chosenModel && chosenModel in demoPrices ? chosenModel : demoDefaultModel in demoPrices ? demoDefaultModel : null)
+    : pricesPending ? null : picturePick.pick.model
+  const castPrice = demoPrices && selectedModel ? demoPrices[selectedModel] ?? null : null
   const cannotAfford = credits !== null && castPrice !== null && credits.creditsLeft < castPrice
   // The pictures that come with this Oasis, after your own (the owner: "those eight pictures by default").
   const [shippedPictures, setShippedPictures] = useState<Array<{ url: string; name: string }>>([])
@@ -99,8 +92,6 @@ export function GeneratePicBody({
   const customGroundPresets = useOasisStore(s => s.customGroundPresets)
   const enterPaintMode = useOasisStore(s => s.enterPaintMode)
   const placedCatalogAssets = useOasisStore(s => s.placedCatalogAssets)
-  const { pricing } = usePricing()
-  const imagineCost = pricing['imagine'] ?? 0.05
 
   useEffect(() => {
     if (inFlight.length === 0) return
@@ -110,7 +101,7 @@ export function GeneratePicBody({
 
   const handleGenerate = useCallback(async () => {
     const text = prompt.trim()
-    if (!text) return
+    if (!text || !selectedModel) return
     const flightId = `flight_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
     const finalPrompt = text
     setInFlight(prev => [
@@ -177,7 +168,10 @@ export function GeneratePicBody({
         accentColor={accentColor}
         expanded={expandNew}
         onToggle={() => setExpandNew(e => !e)}
-        rightSlot={IMAGINE_MODELS.find(m => m.key === selectedModel)?.label || selectedModel}
+        rightSlot={demoPrices
+          ? offeredModels.find(m => m.key === selectedModel)?.label || selectedModel || ''
+          : pricesPending ? (creditStatus === 'loading' ? 'Checking prices…' : 'Prices unavailable')
+          : selectedModel ? pictureChoiceLabel(selectedModel) : picturePick.info ? 'None set up' : picturePick.failed ? 'Could not check' : 'Looking…'}
       >
         {demoPrices ? (
           <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Picture model">
@@ -201,49 +195,36 @@ export function GeneratePicBody({
               </button>
             ))}
           </div>
+        ) : pricesPending ? (
+          <div className="flex items-center gap-2 text-[10px] font-mono" style={{ color: `${accentColor}cc` }} data-picture-prices-pending>
+            {creditStatus === 'loading' ? 'Checking picture prices...' : 'Picture prices are unavailable.'}
+            {creditStatus === 'unavailable' && (
+              <button type="button" className="underline" onClick={() => { void refreshDemoCredits() }}>Try again</button>
+            )}
+          </div>
         ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={selectedModel}
-            onChange={e => setSelectedModel(e.target.value)}
-            className="text-[10px] bg-black/60 rounded px-2 py-1 text-pink-200 font-mono focus:outline-none cursor-pointer"
-            style={{ border: `1px solid ${accentColor}55` }}
-          >
-            {offeredModels.map(m => (
-              <option key={m.key} value={m.key}>{m.label}</option>
-            ))}
-          </select>
-        </div>
+          <PicturePicker state={picturePick} accentColor={accentColor} />
         )}
 
-        <textarea
+        <KitTextField
+          multiline
+          rows={3}
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
           onFocus={scrollIntoViewOnFocus}
-          rows={3}
-          placeholder="describe the image..."
-          className="w-full text-xs bg-black/60 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-600 resize-none focus:outline-none font-mono"
-          style={{ border: `1px solid ${accentColor}55` }}
+          placeholder="Describe the picture..."
+          aria-label="Describe the picture"
         />
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[9px] font-mono" style={{ color: `${accentColor}aa` }}>
             {credits && castPrice !== null
               ? (cannotAfford ? creditsComeBackLine(credits) : `This picture: ${castPrice} credits. You have ${credits.creditsLeft}.`)
-              : imagineCost > 0 ? `${imagineCost} cr` : ''}
+              : ''}
           </span>
-          <button
-            onClick={handleGenerate}
-            disabled={!prompt.trim() || cannotAfford}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed"
-            style={{
-              background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.3), rgba(168, 85, 247, 0.3))',
-              color: '#F9A8D4',
-              border: `1px solid ${accentColor}55`,
-            }}
-          >
-            {inFlight.length > 0 ? `Imagine (${inFlight.length})` : 'Imagine \u{1F3A8}'}
-          </button>
+          <KitButton variant="primary" onClick={handleGenerate} disabled={!prompt.trim() || cannotAfford || !selectedModel}>
+            {inFlight.length > 0 ? `Imagine (${inFlight.length})` : 'Imagine'}
+          </KitButton>
         </div>
 
         {error && (

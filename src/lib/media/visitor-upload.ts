@@ -53,3 +53,29 @@ export async function uploadMediaFile(file: File, opts: { kind: UploadKind; take
     return { ok: false, line: 'Upload failed' }
   }
 }
+
+const KIND_EXTENSIONS: Record<UploadKind, readonly string[]> = {
+  picture: ['.png', '.jpg', '.jpeg', '.webp', '.gif'],
+  video: ['.mp4', '.webm', '.mov', '.m4v', '.ogv'],
+  sound: ['.mp3', '.ogg', '.oga', '.opus', '.wav', '.flac', '.m4a', '.aac', '.webm'],
+}
+const KIND_MIME_PREFIX: Record<UploadKind, string> = { picture: 'image/', video: 'video/', sound: 'audio/' }
+
+/**
+ * A file picker's accept for this kind: its type and every name fileMatchesUploadKind takes, so the picker offers what
+ * the upload takes (Merge Kid on 07a45697: Browse said audio/* only, and a phone greys out an .ogg it types otherwise).
+ */
+export function uploadAccept(kind: UploadKind): string {
+  return [`${KIND_MIME_PREFIX[kind]}*`, ...KIND_EXTENSIONS[kind]].join(',')
+}
+
+/**
+ * Whether a picked file is of this kind, by its declared type or else its name: a phone often hands an .ogg over as
+ * application/ogg or with no type at all, and a type-only check refused it (the owner's playtest, 14 Dec).
+ */
+export function fileMatchesUploadKind(file: { name: string; type: string }, kind: UploadKind): boolean {
+  if (file.type.startsWith(KIND_MIME_PREFIX[kind])) return true
+  if (file.type && !/^application\/(ogg|octet-stream)$/i.test(file.type)) return false
+  const dot = file.name.lastIndexOf('.')
+  return dot >= 0 && KIND_EXTENSIONS[kind].includes(file.name.slice(dot).toLowerCase())
+}

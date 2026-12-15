@@ -164,6 +164,9 @@ export interface EngineBuildingInfo { title?: string | null; startedAt?: number 
 /** A dismissed build, kept on its show agent. */
 export interface EnginePastBuild { name: string; sessionId: string; endedAt?: number | null; state?: string | null }
 
+/** A request only the owner answers, on his own page: e.g. what an agent's builders may do (engine build.js buildAskWords). */
+export interface EngineOwnerAsk { id: string; what: string; lines: string[]; at: number }
+
 export interface EngineAgentSnapshot {
   id: string
   kind: EngineAgentKind
@@ -182,6 +185,8 @@ export interface EngineAgentSnapshot {
   locked?: boolean
   /** Only its allowed list, nothing asked: anything else is refused with one line (no card). */
   allowedOnly?: boolean
+  /** What waits for the owner's Yes or No on this agent (engine confirm.js asks): the first line, then the rest. */
+  asks?: EngineOwnerAsk[]
   /** 'While building: these tools' (engine build.js): its build profile, and the build in its body now. */
   buildProfile?: { model: string | null; allow: string[] } | null
   /** Its video waiting for the owner (Anorak, 2 Dec 08:44: 'a video to watch'; lib/village/watch-video.ts). */
@@ -247,6 +252,8 @@ export interface EngineAgentSnapshot {
   alive?: boolean
   pid?: number | null
   pendingUser?: number
+  /** When the running turn began (null between turns; absent from an engine started before 10 Dec). */
+  turnSince?: number | null
   permissions?: EnginePermissionRequest[]
   /** Its subagents still running (normalize.js runningSubagents): a page that reloads sees helpers started before it. */
   runningSubagents?: Array<{ toolUseId: string; taskId: string | null; description: string | null; subagentType: string; startedAt: number | null; background: boolean }>
@@ -321,7 +328,7 @@ export type EngineUserSentEvent = EngineEventEnvelope<'user.sent'> & { uuid: str
  *  asked for. Shown at once; the `user.sent` with the same uuid follows when it goes out. */
 export type EngineUserWaitingEvent = EngineEventEnvelope<'user.waiting'> & { uuid: string; text: string; why: 'fuel' | 'offline' | 'restart' | string; until?: number | null; priority?: string; voice?: EngineVoiceClip; images?: EngineUserPicture[]; auto?: 'schedule'; scheduled?: string; origin?: string; from?: unknown }
 export type EngineUserConsumedEvent = EngineEventEnvelope<'user.consumed'> & { uuid: string; folded?: boolean; waitedMs?: number; /** Never taken in: 'cancelled', 'dropped by interrupt'; 'expired': no echo, most likely merged. */ dropped?: string; /** Folded into a turn that had started by itself (a background job finished). */ startedItself?: boolean }
-export type EngineUserEvent = EngineEventEnvelope<'user'> & { text: string; uuid?: string | null; replay?: boolean; scheduled?: string; origin?: string }
+export type EngineUserEvent = EngineEventEnvelope<'user'> & { text: string; uuid?: string | null; replay?: boolean; images?: EngineUserPicture[]; scheduled?: string; origin?: string }
 export type EngineTextDeltaEvent = EngineEventEnvelope<'text.delta'> & {
   messageId?: string | null
   index?: number
@@ -780,6 +787,8 @@ export interface EngineCommandMap {
   buildAgent: { args: { agentId: string; title: string; prompt: string; job: string }; result: { agentId: string; name: string; buildFor: string } }
   /** Its 'While building' list (build.js): from his page it applies at once; from anyone else it waits for his YES ({pending: true}). */
   setBuildProfile: { args: { agentId: string; profile: Record<string, unknown> | null }; result: unknown }
+  /** His Yes or No to a request standing on an agent (EngineOwnerAsk); his page's socket only. */
+  answerAsk: { args: { askId: string; yes: boolean }; result: { yes: boolean } }
   /** A sent .html opens in his default browser from where it is (files.js sentPageOpener); his page only. */
   openSentPage: { args: { fileId: string }; result: { ok: boolean; path?: string } }
   /** His log, newest first (Citizens' owner-log.js, 51171984): entries {id, at, kind, agentId, agentName, text, ref}. */

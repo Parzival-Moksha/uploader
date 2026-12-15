@@ -79,20 +79,27 @@ function isSolidMesh(object: THREE.Object3D): boolean {
 function worldMeshes(scene: THREE.Object3D): THREE.Object3D[] {
   const now = performance.now()
   if (meshCache.scene === scene && now - meshCache.at < MESH_CACHE_MS) return meshCache.meshes
+  const meshes = collectWorldMeshes(scene)
+  meshCache.scene = scene
+  meshCache.at = now
+  meshCache.meshes = meshes
+  return meshes
+}
+
+function collectWorldMeshes(scene: THREE.Object3D, updateTransforms = false): THREE.Object3D[] {
   const meshes: THREE.Object3D[] = []
   const visit = (object: THREE.Object3D) => {
     if (!object.visible) return
     if (object.name === 'combat-bolt-layer') return
     if (object.userData?.oasisObjectId) {
+      // A contact timer can run between mounting a wall and its first rendered frame.
+      if (updateTransforms) object.updateWorldMatrix(true, true)
       object.traverseVisible(child => { if (isSolidMesh(child)) meshes.push(child) })
       return
     }
     for (const child of object.children) visit(child)
   }
   visit(scene)
-  meshCache.scene = scene
-  meshCache.at = now
-  meshCache.meshes = meshes
   return meshes
 }
 
@@ -144,21 +151,33 @@ const raycaster = new THREE.Raycaster()
 interface RayHit { distance: number; objectId: string | null }
 
 /** First solid thing along a ray: world meshes, then terrain/ground. */
-function castWorld(scene: THREE.Object3D, origin: THREE.Vector3, dir: THREE.Vector3, maxDistance: number): RayHit | null {
+function castWorld(meshes: THREE.Object3D[], origin: THREE.Vector3, dir: THREE.Vector3, maxDistance: number, near = 0.05): RayHit | null {
   raycaster.set(origin, dir)
-  raycaster.near = 0.05
+  raycaster.near = near
   raycaster.far = maxDistance
   let best: RayHit | null = null
-  const hits = raycaster.intersectObjects(worldMeshes(scene), false)
+  const hits = raycaster.intersectObjects(meshes, false)
   if (hits.length > 0) best = { distance: hits[0].distance, objectId: objectIdOf(hits[0].object) }
   const ground = rayGroundDistance(origin, dir, best ? best.distance : maxDistance)
   if (ground !== null && (!best || ground < best.distance)) best = { distance: ground, objectId: null }
   return best
 }
 
+/** One fresh snapshot per impact, and no traversal if nobody is in reach.
+ * The bolt cache can predate a wall added or removed during the wind-up. */
+export function meleeBlocker(scene: THREE.Object3D, origin: THREE.Vector3) {
+  let meshes: THREE.Object3D[] | undefined
+  const direction = new THREE.Vector3()
+  return (unitDirection: Vec3, centreDistance: number): boolean => {
+    meshes ??= collectWorldMeshes(scene, true)
+    // Include walls inside an overlapping target sphere, right up to the origin.
+    return castWorld(meshes, origin, direction.fromArray(unitDirection), centreDistance, 0) !== null
+  }
+}
+
 /** The first world surface along a given path (remote PvP bolts: their caster sent origin + direction). */
 export function worldImpactAlong(scene: THREE.Object3D, origin: THREE.Vector3, direction: THREE.Vector3, maxDistance = BOLT_MAX_RANGE_M): { distance: number; objectId: string | null } | null {
-  return castWorld(scene, origin, direction.clone().normalize(), maxDistance)
+  return castWorld(worldMeshes(scene), origin, direction.clone().normalize(), maxDistance)
 }
 
 function firstActorOnRay(origin: THREE.Vector3, dir: THREE.Vector3, maxDistance: number, actors: ActorTarget[]): { actor: ActorTarget; distance: number } | null {
@@ -236,7 +255,8 @@ export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, ma
 
   // 1. What the crosshair is on.
   const actors = collectActorTargets(true)
-  const worldHit = castWorld(scene, camPos, camDir, maxDistance)
+  const meshes = worldMeshes(scene)
+  const worldHit = castWorld(meshes, camPos, camDir, maxDistance)
   let actorHit = firstActorOnRay(camPos, camDir, worldHit ? worldHit.distance : maxDistance, actors)
   // Aim help for the tutorial dummy only (first quests and the demo's first minute, while it stands): the landing
   // camera looks at the floor 3 m ahead, so its centre ray never reaches chest height at the dummy (Wizard, 30 Nov).
@@ -266,7 +286,7 @@ export function resolveCombatAim(camera: THREE.Camera, scene: THREE.Object3D, ma
   let impactDistance: number | null = null
   let impactObjectId: string | null = null
   // Aimed at a wall: up to it. Aimed at an actor or the sky: all the way, so a dodging actor's wall still stops the bolt.
-  const pathHit = castWorld(scene, origin, direction, worldHit && !actorHit ? reach + 0.25 : maxDistance)
+  const pathHit = castWorld(meshes, origin, direction, worldHit && !actorHit ? reach + 0.25 : maxDistance)
   if (pathHit) {
     impactDistance = pathHit.distance
     impactObjectId = pathHit.objectId

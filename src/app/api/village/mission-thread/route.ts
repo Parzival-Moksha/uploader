@@ -20,7 +20,7 @@ import { engine, questionsDir, rewriteBoard, send, tellAgent } from '@/lib/villa
 import { isMissionFile, parseMission } from '@/lib/village/village-missions'
 import { isAutomationRequest } from '@/lib/village/work-vow'
 import { MissionBusyError, withMissionLock } from '../../../../../packages/oasis-agent-engine/src/mission-file-lock.js'
-import { THREAD_TEXT_MAX, formatOwnerNote, holderOf, missionAgent, ownerWrites, parseThread, threadStamp } from '../../../../../packages/oasis-agent-engine/src/mission-thread.js'
+import { THREAD_TEXT_MAX, formatOwnerNote, headerValue, holderOf, missionAgent, ownerWrites, parseThread, setHeader, threadStamp } from '../../../../../packages/oasis-agent-engine/src/mission-thread.js'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -65,32 +65,42 @@ async function tellSilicon(who: string, note: string): Promise<string> {
 export async function POST(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
-  const body = await request.json().catch(() => null) as { lane?: unknown; file?: unknown; text?: unknown } | null
+  const body = await request.json().catch(() => null) as { lane?: unknown; file?: unknown; text?: unknown; deliveryId?: unknown } | null
   if (isAutomationRequest(request.headers.get('user-agent'), body)) return NextResponse.json({ error: 'automated pages cannot write to missions' }, { status: 403 })
   const where = missionPath(body?.lane, body?.file)
   if (!where || typeof body?.text !== 'string' || !body.text.trim()) return NextResponse.json({ error: 'lane (carbon or silicon), file and text are required' }, { status: 400 })
   if (body.text.length > THREAD_TEXT_MAX) return NextResponse.json({ error: `the message is ${body.text.length.toLocaleString('en-GB')} characters; the most is ${THREAD_TEXT_MAX.toLocaleString('en-GB')}` }, { status: 413 })
+  const deliveryId = body.deliveryId
+  if (deliveryId !== undefined && (typeof deliveryId !== 'string' || !/^[a-z0-9._:-]{1,120}$/i.test(deliveryId))) {
+    return NextResponse.json({ error: 'invalid recording delivery id' }, { status: 400 })
+  }
   // One writer at a time (mission-file-lock.js): an agent's me.mjs thread / answered may write the same file now.
   const text = body.text
-  let next: string | null
+  let write: { markdown: string; duplicate: boolean } | null
   try {
-    next = await withMissionLock(where.full, async () => {
+    write = await withMissionLock(where.full, async () => {
       let current: string
       try {
         current = await fs.readFile(where.full, 'utf8')
       } catch {
         return null
       }
+      const receipts = headerValue(current, 'voice-send-ids').split(' ').filter(Boolean)
+      if (deliveryId && receipts.includes(deliveryId)) return { markdown: current, duplicate: true }
       const written = ownerWrites(current, { text, at: threadStamp() })
-      await fs.writeFile(where.full, written, 'utf8')
-      return written
+      // Store the receipt in the same locked write as the entry. A retry never appends or notifies twice.
+      const markdown = deliveryId ? setHeader(written, { 'voice-send-ids': [...receipts, deliveryId].join(' ') }) : written
+      await fs.writeFile(where.full, markdown, 'utf8')
+      return { markdown, duplicate: false }
     })
   } catch (error) {
     if (error instanceof MissionBusyError) return NextResponse.json({ error: error.message }, { status: 503 })
     throw error
   }
-  if (next === null) return NextResponse.json({ error: 'mission not found' }, { status: 404 })
+  if (write === null) return NextResponse.json({ error: 'mission not found' }, { status: 404 })
+  const next = write.markdown
   const shown = view(where.lane, where.file, next)
+  if (write.duplicate) return NextResponse.json({ ok: true, ...shown, told: 'Already saved to the mission. Agent notification is unconfirmed.' })
   const note = formatOwnerNote({ lane: where.lane, file: where.file, title: shown.title, text: body.text })
   let told: string
   let board = ''

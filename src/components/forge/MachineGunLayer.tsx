@@ -11,7 +11,9 @@ import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
 import { useAudioManager } from '@/lib/audio-manager'
+import { hitFirstMinuteDummy, isFirstMinuteTarget } from '@/lib/first-minute'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { isFreeMouseTurning, onTurnUnlockWithLeftHeld } from '@/lib/free-mouse-turn'
 import { setPlayerSpellCasting } from '@/lib/player-avatar-runtime'
 import { VILLAGE_TARGET_PREFIX, damageVillageAgent } from '@/lib/village/village-combat'
 import { useOasisStore } from '@/store/oasisStore'
@@ -84,12 +86,13 @@ const _origin = new THREE.Vector3()
 const _dir = new THREE.Vector3()
 const _muzzleCam = new THREE.Vector3()
 interface Shot { point: THREE.Vector3; targetId: string | null; ground: boolean }
+type Trigger = { source: 'canvas'; pointerId: number } | { source: 'control'; pointerId?: number }
 
 /** A round along the crosshair (with a little spread): the first real mesh, terrain or ground, or an actor before it. */
-function traceShot(camera: THREE.Camera, scene: THREE.Object3D, ray: VrGunRay | null = null): Shot {
+function traceShot(camera: THREE.Camera, scene: THREE.Object3D, ray: VrGunRay | null, aim: ReturnType<typeof cursorAimNdc>): Shot {
   camera.getWorldPosition(_origin)
   // Third person, free mouse: along the cursor (lib/cursor-aim.ts); else the crosshair. In VR: the right controller.
-  aimDirection(camera, cursorAimNdc(), _dir)
+  aimDirection(camera, aim, _dir)
   if (ray) { _origin.copy(ray.origin); _dir.copy(ray.direction) }
   _dir.x += (Math.random() - 0.5) * SPREAD_RAD * 2
   _dir.y += (Math.random() - 0.5) * SPREAD_RAD * 2
@@ -118,8 +121,8 @@ interface Spark { at: THREE.Vector3; age: number; alive: boolean; blood: boolean
 
 export function MachineGunLayer({ enabled }: { enabled: boolean }) {
   const { camera, gl, scene } = useThree()
-  const firingRef = useRef(false)
-  const lastShotRef = useRef(0)
+  const triggerRef = useRef<Trigger | null>(null)
+  const lastShotRef = useRef(-Infinity)
   const tracerRefs = useRef<Array<THREE.Mesh | null>>([])
   const sparkRefs = useRef<Array<THREE.Mesh | null>>([])
   const flashRef = useRef<THREE.Mesh>(null)
@@ -154,35 +157,62 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
     if (!enabled) return
     const canvas = gl.domElement
     const onCanvas = (event: Event) => event.target instanceof Node && canvas.contains(event.target)
-    const stop = () => {
-      if (!firingRef.current) return
-      firingRef.current = false
-      setPlayerSpellCasting(false)
-    }
     const onDown = (event: PointerEvent) => {
       if (event.button !== 0 || !onCanvas(event) || isTypingTarget(event.target)) return
       const free = freeMouseCasting()
       if (document.pointerLockElement !== canvas && !isProbablyMobileDevice() && !free) return
-      if (!armed() || !canCastBolt()) return
-      setCursorAim(free ? ndcFromEvent(event, canvas.getBoundingClientRect()) : null)
+      if (!armed() || !canCastBolt() || triggerRef.current) return
+      setCursorAim(free && !isFreeMouseTurning() ? ndcFromEvent(event, canvas.getBoundingClientRect()) : null)
       event.preventDefault()
       event.stopImmediatePropagation()
-      firingRef.current = true
-      lastShotRef.current = 0 // first round right away
-      setPlayerSpellCasting(true)
+      startTrigger({ source: 'canvas', pointerId: event.pointerId })
     }
     // Held with a free mouse: the rounds follow the cursor.
     const onMove = (event: PointerEvent) => {
-      if (firingRef.current && freeMouseCasting() && onCanvas(event)) setCursorAim(ndcFromEvent(event, canvas.getBoundingClientRect()))
+      const trigger = triggerRef.current
+      // Mouse pointers emit down for the first button and up for the last.
+      // While turning with RMB, LMB transitions arrive as pointermove.
+      if (event.pointerType === 'mouse') {
+        if (!trigger && event.button === 0 && (event.buttons & 3) === 3) {
+          onDown(event)
+          return
+        }
+        if (trigger?.source === 'canvas' && trigger.pointerId === event.pointerId && !(event.buttons & 1)) {
+          stopTrigger()
+          return
+        }
+      }
+      if (trigger?.source === 'canvas' && trigger.pointerId === event.pointerId && freeMouseCasting() && onCanvas(event)) {
+        setCursorAim(isFreeMouseTurning() ? null : ndcFromEvent(event, canvas.getBoundingClientRect()))
+      }
+    }
+    let releasing: Trigger | null = null
+    const unsubscribe = onTurnUnlockWithLeftHeld(pointerId => {
+      const active = triggerRef.current
+      if (document.pointerLockElement === canvas && active?.source === 'canvas' && active.pointerId === pointerId) {
+        releasing = active
+      }
+    })
+    const onLockChange = () => {
+      const active = triggerRef.current
+      const ownRelease = !document.pointerLockElement && active === releasing
+      releasing = null
+      if (active?.source !== 'canvas') return
+      if (document.pointerLockElement === canvas && isFreeMouseTurning()) setCursorAim(null)
+      else if (!ownRelease) stopTrigger()
     }
     const onUp = (event: PointerEvent) => {
-      if (event.button !== 0 || !firingRef.current) return
+      const trigger = triggerRef.current
+      if (trigger?.source !== 'canvas' || trigger.pointerId !== event.pointerId) return
       if (onCanvas(event)) {
         event.preventDefault()
         event.stopImmediatePropagation()
       }
-      // A tap (a phone's Fire button) still lets the first round out: stop after this frame.
-      window.setTimeout(stop, 0)
+      stopTrigger()
+    }
+    const onCancel = (event: PointerEvent) => {
+      const trigger = triggerRef.current
+      if (trigger?.source === 'canvas' && trigger.pointerId === event.pointerId) stopTrigger()
     }
     const swallowClick = (event: MouseEvent) => {
       if (armed() && onCanvas(event) && (document.pointerLockElement === canvas || isProbablyMobileDevice() || freeMouseCasting())) {
@@ -193,51 +223,76 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
     window.addEventListener('pointerdown', onDown, { capture: true })
     window.addEventListener('pointermove', onMove, { capture: true })
     window.addEventListener('pointerup', onUp, { capture: true })
+    window.addEventListener('pointercancel', onCancel, { capture: true })
     window.addEventListener('click', swallowClick, { capture: true })
-    window.addEventListener('blur', stop)
-    document.addEventListener('pointerlockchange', stop)
+    window.addEventListener('blur', stopTrigger)
+    document.addEventListener('pointerlockchange', onLockChange)
     return () => {
-      stop()
+      unsubscribe()
+      stopTrigger()
       window.removeEventListener('pointerdown', onDown, { capture: true })
       window.removeEventListener('pointermove', onMove, { capture: true })
       window.removeEventListener('pointerup', onUp, { capture: true })
+      window.removeEventListener('pointercancel', onCancel, { capture: true })
       window.removeEventListener('click', swallowClick, { capture: true })
-      window.removeEventListener('blur', stop)
-      document.removeEventListener('pointerlockchange', stop)
+      window.removeEventListener('blur', stopTrigger)
+      document.removeEventListener('pointerlockchange', onLockChange)
     }
   }, [enabled, gl])
 
-  // Phones: the Shoot button holds the trigger (oasis:machine-gun-trigger, detail.down) the way a held left button
-  // does on a desktop. The owner, 28 Nov, on his phone: "if I hold shoot, it doesn't do the machine gun thing. I
-  // need to shoot individually" (the button sent one synthetic click per press).
+  // Phones and VR hold their own trigger, independently of any canvas pointers.
   useEffect(() => {
     if (!enabled) return
     const onTrigger = (event: Event) => {
-      const down = Boolean((event as CustomEvent<{ down?: boolean }>).detail?.down)
+      const { down, pointerId } = (event as CustomEvent<{ down?: boolean; pointerId?: number }>).detail ?? {}
+      const trigger = triggerRef.current
       if (down) {
-        if (!armed() || !canCastBolt()) return
-        firingRef.current = true
-        lastShotRef.current = 0 // first round right away
-        setPlayerSpellCasting(true)
-      } else if (firingRef.current) {
-        firingRef.current = false
-        setPlayerSpellCasting(false)
+        if (trigger || !armed() || !canCastBolt()) return
+        setCursorAim(null)
+        startTrigger({ source: 'control', pointerId })
+      } else if (trigger?.source === 'control' && trigger.pointerId === pointerId) {
+        stopTrigger()
       }
     }
+    const onFire = (event: Event) => {
+      if (triggerRef.current || !armed() || !canCastBolt()) return
+      const { point } = (event as CustomEvent<{ point?: { clientX: number; clientY: number } }>).detail ?? {}
+      fireRound(point ? ndcFromEvent(point, gl.domElement.getBoundingClientRect()) : null)
+    }
     window.addEventListener('oasis:machine-gun-trigger', onTrigger)
-    return () => window.removeEventListener('oasis:machine-gun-trigger', onTrigger)
-  }, [enabled])
-
-  // Tests: oasis:fire-machine-gun fires one round.
-  useEffect(() => {
-    const onFire = () => { if (enabled && armed() && canCastBolt()) shoot() }
     window.addEventListener('oasis:fire-machine-gun', onFire)
-    return () => window.removeEventListener('oasis:fire-machine-gun', onFire)
-  })
+    return () => {
+      window.removeEventListener('oasis:machine-gun-trigger', onTrigger)
+      window.removeEventListener('oasis:fire-machine-gun', onFire)
+    }
+  }, [enabled, gl])
 
-  function shoot(): void {
+  function startTrigger(trigger: Trigger) {
+    triggerRef.current = trigger
+    setPlayerSpellCasting(true)
+    fireRound(cursorAimNdc())
+  }
+
+  function stopTrigger() {
+    if (!triggerRef.current) return
+    triggerRef.current = null
+    setPlayerSpellCasting(false)
+  }
+
+  function fireRound(aim: ReturnType<typeof cursorAimNdc>) {
+    const now = performance.now()
+    if (now - lastShotRef.current < ROUND_MS) return
+    lastShotRef.current = now
+    shoot(aim)
+  }
+
+  function shoot(aim: ReturnType<typeof cursorAimNdc>): void {
+    // Reading the XR ray can synchronously revoke this hold (menu, agent, tracking).
+    // Do not turn the cancelled round into a fallback desktop shot.
+    const held = triggerRef.current
     const ray = getVrGunRay()
-    const shot = traceShot(camera, scene, ray)
+    if (held && held !== triggerRef.current) return
+    const shot = traceShot(camera, scene, ray, aim)
     // The rifle in hand turns to where this round lands, before the tracer leaves its tip.
     noteGunShot(shot.point)
     // The held rifle's barrel tip when the gun is in hand (combat-stance.ts), else the hand or the camera; in VR the
@@ -260,6 +315,7 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
     flashAgeRef.current = 0
     flashRef.current?.position.copy(muzzle)
     gunshot()
+    if (shot.targetId && isFirstMinuteTarget(shot.targetId)) hitFirstMinuteDummy()
     if (shot.targetId?.startsWith(VILLAGE_TARGET_PREFIX)) {
       damageVillageAgent(shot.targetId.slice(VILLAGE_TARGET_PREFIX.length), BULLET_DAMAGE, Date.now(), [shot.point.x, shot.point.y, shot.point.z])
     }
@@ -271,17 +327,9 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
 
   useFrame((_, rawDelta) => {
     const delta = Math.min(rawDelta, 0.05)
-    if (firingRef.current) {
-      if (!enabled || !armed() || !canCastBolt()) {
-        firingRef.current = false
-        setPlayerSpellCasting(false)
-      } else {
-        const now = performance.now()
-        if (now - lastShotRef.current >= ROUND_MS) {
-          lastShotRef.current = now
-          shoot()
-        }
-      }
+    if (triggerRef.current) {
+      if (!enabled || !armed() || !canCastBolt()) stopTrigger()
+      else fireRound(cursorAimNdc())
     }
 
     for (let i = 0; i < TRACERS; i++) {

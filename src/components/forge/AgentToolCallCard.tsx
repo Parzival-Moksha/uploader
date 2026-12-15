@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react'
 
 import { MediaBubble, type MediaType } from './MediaBubble'
+import { Roll } from '@/components/ui-kit/Roll'
 
 export interface AgentToolMediaReference {
   path: string
@@ -106,16 +107,16 @@ export function AgentToolCallCard({
           )}
         </button>
 
-        {expanded && inputText && (
+        <Roll open={expanded && Boolean(inputText)}>
           <div
             className="px-3 py-2 text-[10px] font-mono text-slate-300 whitespace-pre-wrap break-all border-t border-white/5 max-h-[220px] overflow-y-auto"
             style={{ background: 'rgba(0,0,0,0.3)', scrollbarWidth: 'thin', scrollbarColor: '#374151 transparent' }}
           >
             {inputText}
           </div>
-        )}
+        </Roll>
 
-        {expanded && resultText && (
+        <Roll open={expanded && Boolean(resultText)}>
           <div
             className="px-3 py-2 text-[10px] font-mono whitespace-pre-wrap break-all border-t border-white/5 max-h-[220px] overflow-y-auto"
             style={{
@@ -127,7 +128,7 @@ export function AgentToolCallCard({
           >
             {resultText}
           </div>
-        )}
+        </Roll>
       </div>
 
       {showResultMessage && result?.message && (

@@ -58,6 +58,7 @@ import { buildAuthoredClip, isAuthoredClip } from '../../lib/forge/authored-clip
 import { dispatch } from '../../lib/event-bus'
 import { MindcraftWorld } from './MindcraftWorld'
 import { MindcraftGallery } from '../village/VillageMissionWall'
+import { MINDCRAFT_GALLERY_WORLD_ID } from '../../lib/village/mindcraft-gallery'
 import { useIsHostedOasis } from '../../lib/oasis-mode-client'
 import { AgentWindow3D } from './AgentWindow3D'
 import { SpatialWebObject3D } from './SpatialWebObject3D'
@@ -66,18 +67,22 @@ import { Text3DObjectMesh } from './Text3DObjectMesh'
 import { LiveStrokesLayer } from './LiveStrokesLayer'
 import type { PlacementPending } from '../../lib/forge/placement-types'
 import { placePortalToNewWorld } from '../../lib/forge/portal-new-world'
-import { placementPointOnRay } from '../../lib/forge/placement-surface'
+import { bindPlacementClicks, PlacementRaycaster, placementOnlyRaycast, placementPointOnRay } from '../../lib/forge/placement-surface'
+import { ndcFromEvent } from '../../lib/cursor-aim'
 import { ModelLoadBoundary } from './ModelLoadBoundary'
 import { consumeRecentPointerLockRightClick, useInputManager } from '../../lib/input-manager'
-import { isProbablyMobileDevice } from '../../lib/mobile-controls'
-import { createLipSyncController, registerLipSync, unregisterLipSync, getLipSync } from '../../lib/lip-sync'
+import { isProbablyMobileDevice, useMobileControls } from '../../lib/mobile-controls'
+import { isPlayModeActive } from '../../lib/play-mode'
+import { bindTouchGizmo, type TouchGizmo } from '../../lib/touch-gizmo'
+import { createLipSyncController, registerLipSync, unregisterLipSync, getLipSync, lipSyncContextRunning, resumeLipSyncContext } from '../../lib/lip-sync'
+import { keepTryingToPlay, onEachSoundGesture } from '../../lib/media/speaker-playback'
 import { clearAvatarLocomotionReady, setAvatarLocomotionReady } from '../../lib/avatar-locomotion-ready'
 import { getLiveObjectTransform, setLiveObjectTransform } from '../../lib/live-object-transforms'
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { findNearestSpatialWebObject, SPATIAL_WEB_INTERACTION_RADIUS } from '../../lib/spatial-web'
-import { findNearestObjectInteraction, type ObjectInteractionCandidate } from '../../lib/object-interactions'
+import { findNearestObjectInteraction, nearbyObjectAction, type ObjectInteractionCandidate } from '../../lib/object-interactions'
 import {
   deriveAvatarAnchoredWindowPlacement,
   deriveWindowAvatarAnchor,
@@ -262,7 +267,7 @@ function findOasisObjectId(object: THREE.Object3D | null): string | null {
   return null
 }
 
-export function SelectableWrapper({ id, children, selected, onSelect, transformMode, onTransformChange, initialPosition, initialRotation, initialScale, allowTransform = true, liveTransformResolver, groundToTerrain = false, solidBody = false }: {
+export function SelectableWrapper({ id, children, selected, onSelect, transformMode, onTransformChange, initialPosition, initialRotation, initialScale, avatarScale, allowTransform = true, liveTransformResolver, groundToTerrain = false, solidBody = false }: {
   id: string
   children: React.ReactNode
   selected: boolean
@@ -272,6 +277,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   initialPosition?: [number, number, number]
   initialRotation?: [number, number, number]
   initialScale?: [number, number, number] | number
+  avatarScale?: number
   allowTransform?: boolean
   liveTransformResolver?: (() => { position?: [number, number, number]; rotation?: [number, number, number] } | null) | undefined
   groundToTerrain?: boolean
@@ -287,6 +293,14 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
   const { effectiveRp1Mode } = useContext(SettingsContext)
   const isRp1 = effectiveRp1Mode
+  const touchSurface = useMobileControls(s => selected ? s.lookSurface : null)
+  const [touchGizmo, setTouchGizmo] = useState<TouchGizmo | null>(null)
+  useLayoutEffect(() => {
+    if (touchGizmo && touchSurface === touchGizmo.domElement) return bindTouchGizmo(touchGizmo)
+  }, [touchGizmo, touchSurface])
+  useEffect(() => () => {
+    if (touchSurface?.dataset.transforming === id) delete touchSurface.dataset.transforming
+  }, [touchSurface, id, isRp1, allowTransform])
   const isAgentFocused = useInputManager(s => s.inputState === 'agent-focus')
   const materialization = useOasisStore(s => s.agentMaterializations[id])
   const clearAgentMaterialization = useOasisStore(s => s.clearAgentMaterialization)
@@ -337,7 +351,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
 
   // Apply initial transforms from stored overrides (position + rotation + scale)
   useEffect(() => {
-    if (!groupRef.current) return
+    if (!groupRef.current || groupRef.current.userData.oasisGripped) return
     wakeStaticMatrix(groupRef.current)
     if (initialPosition) {
       const [x, y, z] = initialPosition
@@ -405,6 +419,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   const beginUndoBatch = useOasisStore(s => s.beginUndoBatch)
   const commitUndoBatch = useOasisStore(s => s.commitUndoBatch)
   const controlsCallbackRef = useCallback((controls: any) => {
+    setTouchGizmo(controls?.domElement?.hasAttribute('data-look-surface') ? controls : null)
     if (!controls) return
     if (controls.userData?.oasisSelectableWrapperId === id) return
     controls.userData = { ...(controls.userData || {}), oasisSelectableWrapperId: id }
@@ -413,6 +428,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
     // Mode is controlled exclusively via React props from the store.
     controls.setMode = () => {}
     const startTransformDrag = () => {
+      if (controls.domElement?.hasAttribute('data-look-surface')) controls.domElement.dataset.transforming = id
       transformDraggingRef.current = true
       wakeStaticMatrix(groupRef.current)
       if (!transformUndoOpenRef.current) {
@@ -426,6 +442,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         startTransformDrag()
         return
       }
+      if (controls.domElement?.dataset.transforming === id) delete controls.domElement.dataset.transforming
       transformDraggingRef.current = false
       setIsDragging(false)
       // When drag ends, sync transform back to store + commit undo
@@ -473,7 +490,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
       <group
         ref={groupRef}
         visible={isVisible}
-        userData={{ oasisObjectId: id }}
+        userData={{ oasisObjectId: id, oasisAnchored: Boolean(liveTransformResolver), oasisAvatarScale: avatarScale }}
         // ░▒▓ Single-click selects in all camera modes. Double-click summons the
         // Joystick (ObjectInspector) — also in all camera modes, including
         // noclip/TPS where the cursor is pointer-locked. The legacy `inspectOn`
@@ -501,7 +518,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
       >
         {/* Selection highlight ring — on the ground, hidden in agent-focus */}
         {selected && !isAgentFocused && (
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]}>
+          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]} userData={{ noPlacementSurface: true }}>
             <ringGeometry args={[1.5, 1.8, 32]} />
             <meshBasicMaterial color="#3B82F6" transparent opacity={0.4} depthWrite={false} />
           </mesh>
@@ -516,6 +533,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
       {selected && allowTransform && groupRef.current && !isReadOnly && !isRp1 && !isAgentFocused && (
         <TransformControls
           ref={controlsCallbackRef}
+          domElement={touchSurface ?? undefined}
           object={groupRef.current}
           mode={transformMode}
           size={0.6}
@@ -746,7 +764,7 @@ function ObjectInteractionHint3D({ candidate, position }: {
     group.scale.setScalar(pulse)
   })
 
-  if (!candidate || !position) return null
+  if (!candidate || !position || isProbablyMobileDevice()) return null
 
   return (
     <group ref={groupRef} position={position}>
@@ -1186,12 +1204,24 @@ export function SpatialAudioAttachment({ objectId, audioUrl, volume = 1, maxDist
 }) {
   const groupRef = useRef<THREE.Group>(null!)
   const audioRef = useRef<HTMLAudioElement | null>(null)
-  const propsRef = useRef({ volume, maxDistance, muted, audioState })
-  propsRef.current = { volume, maxDistance, muted, audioState }
+  const propsRef = useRef({ volume, maxDistance, muted, audioState, startedAt, loop })
+  propsRef.current = { volume, maxDistance, muted, audioState, startedAt, loop }
+  // A phone refuses play() before the visitor's first tap (and an upload is no tap): keep trying inside the next taps
+  // (lib/media/speaker-playback.ts; the owner's phone playtest, 14 Dec: an uploaded .ogg or .mp3 played nothing).
+  const stopTryingRef = useRef<(() => void) | null>(null)
+  const startPlaying = (audio: HTMLAudioElement) => {
+    stopTryingRef.current?.()
+    const wants = () => audioRef.current === audio && propsRef.current.audioState !== 'paused' && propsRef.current.audioState !== 'stopped'
+    // Each try, the first and the one inside a later tap, starts at the shared playhead of that moment (Merge Kid on
+    // 07a45697: the tap's try played from the snapshot taken when the speaker first tried).
+    stopTryingRef.current = keepTryingToPlay(audio, wants, window, () => syncSharedStartOffset(audio))
+  }
 
+  // Reads the props of now (a ref), since it also runs inside a later tap, long after the render that set it up.
   const syncSharedStartOffset = (audio: HTMLAudioElement) => {
-    if (audioState !== 'playing') return
-    const offset = resolveAudioStartOffset(startedAt, audio.duration, loop)
+    const { audioState: state, startedAt: at, loop: looping } = propsRef.current
+    if (state !== 'playing') return
+    const offset = resolveAudioStartOffset(at, audio.duration, looping)
     if (offset === null) return
     if (Math.abs(audio.currentTime - offset) > 0.75) audio.currentTime = offset
   }
@@ -1206,18 +1236,35 @@ export function SpatialAudioAttachment({ objectId, audioUrl, volume = 1, maxDist
     const onLoadedMetadata = () => syncSharedStartOffset(audio)
     audio.addEventListener('loadedmetadata', onLoadedMetadata)
     // ░▒▓ LIP SYNC — attach analyser to audio element ▓▒░
+    // Only once the lip-sync context runs: lip sync takes the element's whole output into that context, and a phone
+    // keeps it suspended until a tap, so attached at once the speaker was silent. Until then the element plays as is.
     let lipSyncCtrl: ReturnType<typeof createLipSyncController> | null = null
-    if (objectId && lipSyncEnabled) {
+    let gone = false
+    let stopLipSyncWait: (() => void) | null = null
+    const attachLipSync = () => {
+      if (gone || lipSyncCtrl || !objectId) return
       lipSyncCtrl = createLipSyncController()
       lipSyncCtrl.attachAudio(audio)
       registerLipSync(objectId, lipSyncCtrl)
     }
-    // Autoplay if state is 'playing'
-    if (audioState !== 'stopped' && audioState !== 'paused') {
-      syncSharedStartOffset(audio)
-      audio.play().catch(() => {})
+    if (objectId && lipSyncEnabled) {
+      if (lipSyncContextRunning()) attachLipSync()
+      else stopLipSyncWait = onEachSoundGesture(window, () => {
+        void resumeLipSyncContext().then(() => {
+          if (!lipSyncContextRunning()) return
+          stopLipSyncWait?.()
+          stopLipSyncWait = null
+          attachLipSync()
+        })
+      })
     }
+    // Autoplay if state is 'playing'
+    if (audioState !== 'stopped' && audioState !== 'paused') startPlaying(audio)
     return () => {
+      gone = true
+      stopLipSyncWait?.()
+      stopTryingRef.current?.()
+      stopTryingRef.current = null
       audio.removeEventListener('loadedmetadata', onLoadedMetadata)
       audio.pause()
       audio.src = ''
@@ -1237,11 +1284,12 @@ export function SpatialAudioAttachment({ objectId, audioUrl, volume = 1, maxDist
   useEffect(() => {
     if (!audioRef.current) return
     if (audioState === 'playing') {
-      syncSharedStartOffset(audioRef.current)
-      audioRef.current.play().catch(() => {})
+      startPlaying(audioRef.current)
     } else if (audioState === 'paused') {
+      stopTryingRef.current?.()
       audioRef.current.pause()
     } else if (audioState === 'stopped') {
+      stopTryingRef.current?.()
       audioRef.current.pause()
       audioRef.current.currentTime = 0
     }
@@ -1380,6 +1428,8 @@ export function getAudioElement(objectId: string): HTMLAudioElement | null {
 
 function SpatialAudioFromBehavior({ objectId }: { objectId: string }) {
   const audioUrl = useOasisStore(s => s.behaviors[objectId]?.audioUrl)
+  // Lip sync moves a VRM's mouth and nothing else; a radio or a crate as a loudspeaker plays its element as is.
+  const speaksWithAMouth = useOasisStore(s => !!s.placedCatalogAssets.find(entry => entry.id === objectId)?.glbPath?.toLowerCase().endsWith('.vrm'))
   const placementAudioUrl = useOasisStore(s => s.placedCatalogAssets.find(entry => entry.id === objectId)?.audioUrl)
   const audioVolume = useOasisStore(s => s.behaviors[objectId]?.audioVolume)
   const placementAudioVolume = useOasisStore(s => s.placedCatalogAssets.find(entry => entry.id === objectId)?.audioVolume)
@@ -1416,6 +1466,7 @@ function SpatialAudioFromBehavior({ objectId }: { objectId: string }) {
       loop={effectiveLoop ?? true}
       playbackId={effectivePlaybackId}
       startedAt={effectiveStartedAt}
+      lipSyncEnabled={speaksWithAMouth}
     />
   )
 }
@@ -1440,7 +1491,7 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
     const clone = SkeletonUtils.clone(scene) as THREE.Group
     clone.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
-        child.raycast = NOOP_RAYCAST
+        child.raycast = placementOnlyRaycast
         // Enable vertex colors for models that use them (Kenney assets etc.)
         const mesh = child as THREE.Mesh
         if (mesh.geometry.attributes.color) {
@@ -1570,10 +1621,6 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
 
   // Cheap pick: proxy raycasts stay fast even when the GLB has massive meshes.
   useEffect(() => {
-    clonedScene.traverse((child) => {
-      if (!(child as THREE.Mesh).isMesh) return
-      child.raycast = NOOP_RAYCAST
-    })
     if (catalogProxyRef.current) {
       catalogProxyRef.current.raycast = paintMode ? NOOP_RAYCAST : THREE.Mesh.prototype.raycast
     }
@@ -1636,7 +1683,7 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
 
       {/* Hover glow ring */}
       {hovered && (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]} userData={{ noPlacementSurface: true }}>
           <ringGeometry args={[0.8 * scale, 1 * scale, 32]} />
           <meshBasicMaterial color="#EAB308" transparent opacity={0.3} depthWrite={false} />
         </mesh>
@@ -1788,6 +1835,33 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     // Bones and rig nodes draw nothing: keep the renderer's per-frame walk out of them.
     hideUndrawnSubtrees(loadedVrm.scene)
     loadedVrm.scene.userData[AVATAR_FLAG] = true // casts in "Shadows: Avatars only"
+    // Capture standing rest-pose body metrics once for SitChair (hip height, hip/shoulder spans, torso height)
+    // before any sitting clip lowers the pelvis.
+    if (loadedVrm.humanoid) {
+      loadedVrm.scene.updateMatrixWorld(true)
+      const rootPos = loadedVrm.scene.getWorldPosition(new THREE.Vector3())
+      const bonePos = (name: 'hips' | 'leftUpperLeg' | 'rightUpperLeg' | 'leftUpperArm' | 'rightUpperArm' | 'head') => {
+        const node = loadedVrm.humanoid.getNormalizedBoneNode(name) ?? loadedVrm.humanoid.getRawBoneNode(name)
+        return node ? node.getWorldPosition(new THREE.Vector3()) : null
+      }
+      const hipsPos = bonePos('hips')
+      const lLeg = bonePos('leftUpperLeg')
+      const rLeg = bonePos('rightUpperLeg')
+      const lArm = bonePos('leftUpperArm')
+      const rArm = bonePos('rightUpperArm')
+      const headPos = bonePos('head')
+      const prevFit = loadedVrm.scene.userData.oasisChairFit as { restHipY?: number } | undefined
+      const measuredHipY = hipsPos ? hipsPos.y - rootPos.y : 0
+      const restHipY = Math.max(prevFit?.restHipY ?? 0, measuredHipY)
+      if (restHipY > 0.05) {
+        loadedVrm.scene.userData.oasisChairFit = {
+          restHipY,
+          hipSpan: lLeg && rLeg ? lLeg.distanceTo(rLeg) : 0,
+          shoulderSpan: lArm && rArm ? lArm.distanceTo(rArm) : 0,
+          torsoHeight: headPos && hipsPos ? Math.max(0, headPos.y - hipsPos.y) : 0,
+        }
+      }
+    }
     // The normalized rig is animated through local rotations only; three-vrm fetches the one world position it needs itself.
     const rigRoot = loadedVrm.humanoid?.normalizedHumanBonesRoot
     if (rigRoot) skipMatrixPass(rigRoot)
@@ -2068,7 +2142,12 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     }).catch(() => { delete gaitClipsRef.current[gait] })
     return null
   }
-  const vrmBudgetRef = useRef({ stepper: new BackgroundStepper(), background: false, center: new THREE.Vector3(), restAt: new THREE.Vector3() })
+  const vrmBudgetRef = useRef<{
+    stepper: BackgroundStepper; background: boolean; center: THREE.Vector3; restAt: THREE.Vector3
+  } | null>(null)
+  const budget = vrmBudgetRef.current ??= {
+    stepper: new BackgroundStepper(), background: false, center: new THREE.Vector3(), restAt: new THREE.Vector3(),
+  }
 
   // Animation tick — expressions + spring bones + mixer (drives idle/walk/behavior)
   useFrame((state, delta) => {
@@ -2138,7 +2217,6 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
 
     // ░▒▓ Budget: a body out of the camera's view runs its mixer ~10x a second and nothing else
     // (src/lib/forge/vrm-update-budget.ts). In view, speaking, or mid once-clip: everything, every frame. ▓▒░
-    const budget = vrmBudgetRef.current
     if (isVrmBudgetEnabled()) {
       refreshVrmView(state.camera, state.clock.elapsedTime)
       const world = v.scene.matrixWorld.elements
@@ -2154,7 +2232,8 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
           budget.background = true
           budget.restAt.copy(budget.center)
         }
-        const step = budget.stepper.add(delta)
+        const xrTime = state.gl.xr.isPresenting ? state.clock.elapsedTime : undefined
+        const step = budget.stepper.add(delta, xrTime)
         if (step > 0) {
           mixerRef.current?.update(step)
           v.humanoid?.update()
@@ -2344,6 +2423,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     <group ref={groupRef}>
       {/* Transparent bounding box — cheap raycast target */}
       <mesh
+        userData={{ oasisAvatarGripProxy: true }}
         ref={catalogProxyRef}
         position={[bounds.center.x * scale, bounds.center.y * scale, bounds.center.z * scale]}
         onClick={(e) => {
@@ -2446,21 +2526,7 @@ export function TransformKeyHandler() {
       if (!e.ctrlKey && !e.metaKey && !e.altKey && matchesControl(e.code, 'focus')) {
         const state = useOasisStore.getState()
         const actorPosition = getSpatialInteractionActorPosition()
-        const nearestObject = findNearestObjectInteraction({
-          actorPosition,
-          behaviors: state.behaviors,
-          transforms: state.transforms,
-          catalogPlacements: state.placedCatalogAssets,
-          craftedScenes: state.craftedScenes,
-          conjuredAssets: state.conjuredAssets,
-          worldConjuredAssetIds: state.worldConjuredAssetIds,
-          portalGates: state.portalGates,
-          spatialWebObjects: state.spatialWebObjects,
-          text3dObjects: state.text3dObjects,
-          agentWindows: state.placedAgentWindows,
-          agentAvatars: state.placedAgentAvatars,
-          worldLights: state.worldLights,
-        })
+        const nearestObject = nearbyObjectAction(state, actorPosition)
         if (nearestObject) {
           void state.interactObject(nearestObject.id)
           e.preventDefault()
@@ -2512,7 +2578,7 @@ export function TransformKeyHandler() {
 
       // Block ALL edit shortcuts in read-only view mode
       const { isViewMode: vm, isViewModeEditable: vme } = useOasisStore.getState()
-      if (vm && !vme) return
+      if ((vm && !vme) || isPlayModeActive()) return
 
       // ░▒▓ Ctrl+Z / Ctrl+Shift+Z — Undo/Redo via EventBus ▓▒░
       if ((e.ctrlKey || e.metaKey) && key === 'z') {
@@ -2955,8 +3021,7 @@ function GhostPreview({ position, pending }: {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// PLACEMENT OVERLAY — Invisible ground plane that catches clicks during placement
-// ░▒▓ 200x200 plane at y=0 — big enough for any reasonable camera position ▓▒░
+// PLACEMENT OVERLAY — One surface query for the preview and the final click
 // ═══════════════════════════════════════════════════════════════════════════════
 
 function PlacementOverlay() {
@@ -2971,15 +3036,20 @@ function PlacementOverlay() {
   const cancelPlacement = useOasisStore(s => s.cancelPlacement)
   const camera = useThree(s => s.camera)
   const scene = useThree(s => s.scene)
-  const surfaceRay = useMemo(() => new THREE.Raycaster(), [])
-  const pendingHoverRay = useRef<THREE.Ray | null>(null)
+  const canvas = useThree(s => s.gl.domElement)
+  const surfaceRay = useMemo(() => new PlacementRaycaster(), [])
+  const cursorNdc = useMemo(() => new THREE.Vector2(), [])
+  const pointer = useRef<{ clientX: number; clientY: number } | null>(null)
+  const lastPreview = useMemo(() => ({ ray: new THREE.Ray(), at: -Infinity }), [])
   const [hoverPos, setHoverPos] = useState<[number, number, number] | null>(null)
 
   const placeAtPosition = useCallback((pos: [number, number, number]) => {
-    if (!placementPending) return
+    if (!placementPending || useOasisStore.getState().placementPending !== placementPending) return
 
     if (placementPending.type === 'catalog' && placementPending.catalogId && placementPending.path) {
       const placedId = placeCatalogAssetAt(placementPending.catalogId, placementPending.name, placementPending.path, placementPending.defaultScale || 1, pos, placementPending.audioUrl)
+      // This visitor's own placement is done (three spells counts its random object by it, not by what a peer adds).
+      if (placedId) window.dispatchEvent(new CustomEvent('oasis:own-placed', { detail: { catalogId: placementPending.catalogId, spellToken: placementPending.spellToken ?? null } }))
       if (placementPending.audioUrl && placedId) {
         useOasisStore.getState().setObjectBehavior(placedId, {
           audioUrl: placementPending.audioUrl,
@@ -3113,99 +3183,73 @@ function PlacementOverlay() {
     }
   }, [placementPending, placeCatalogAssetAt, placeImageAt, placeLightAt, placePortalGateAt, placeSpatialWebObjectAt, placeVideoAt, placeLibrarySceneAt, cancelPlacement])
 
-  // The spot on the first surface along a ray (the plaza disc, a table, terrain), else the ground (placement-surface.ts).
-  const surfaceAlong = useCallback((ray: THREE.Ray): [number, number, number] => {
-    surfaceRay.ray.copy(ray)
-    surfaceRay.camera = camera
-    return placementPointOnRay(surfaceRay, scene)
-  }, [surfaceRay, scene, camera])
+  const aim = useCallback((cursor: { clientX: number; clientY: number } | null) => {
+    if (cursor && !useInputManager.getState().pointerLocked && !isProbablyMobileDevice()) {
+      const { x, y } = ndcFromEvent(cursor, canvas.getBoundingClientRect())
+      cursorNdc.set(x, y)
+    } else {
+      cursorNdc.set(0, 0)
+    }
+    surfaceRay.setFromCamera(cursorNdc, camera)
+  }, [camera, canvas, cursorNdc, surfaceRay])
 
-  const handleClick = useCallback((e: any) => {
-    e.stopPropagation()
-    if (!placementPending) return
-    // The ray, not the plane's own hit: the plane lies under whatever stands on the ground.
-    placeAtPosition(e.ray ? surfaceAlong(e.ray as THREE.Ray) : [e.point.x, 0, e.point.z])
-  }, [placementPending, placeAtPosition, surfaceAlong])
-
-  const handlePointerMove = useCallback((e: any) => {
-    // ░▒▓ FPS CAMERA FIX — skip R3F pointer events during pointer lock ▓▒░
-    // R3F raycaster events corrupt PointerLockControls' delta tracking,
-    // causing sudden 20-90° camera snaps. Guard against this.
-    if (useInputManager.getState().pointerLocked) return
-    // Kept, and tested once per frame below: a pointer fires more often than frames are drawn (Merge Goat, 28 Nov).
-    pendingHoverRay.current = e.ray ? (e.ray as THREE.Ray).clone() : null
-    if (!e.ray) setHoverPos([e.point.x, 0, e.point.z])
-  }, [])
-
-  // ─═̷─ Camera-forward → ground raycast, used by both the mobile PLACE button
-  // and the every-frame ghost-tracking under pointer-lock.
-  const computeCrosshairGroundPos = useCallback((): [number, number, number] => {
-    // The screen's centre (the crosshair), onto the first surface along it, else the ground.
-    surfaceRay.setFromCamera(new THREE.Vector2(0, 0), camera)
-    return placementPointOnRay(surfaceRay, scene)
-  }, [camera, scene, surfaceRay])
+  // Track the cursor even when a foreground object stops R3F propagation.
+  useEffect(() => {
+    if (!placementPending) {
+      setHoverPos(null)
+      return
+    }
+    const clear = () => { pointer.current = null }
+    const move = (event: PointerEvent) => {
+      if (event.pointerType === 'touch' || useInputManager.getState().pointerLocked) return
+      pointer.current = { clientX: event.clientX, clientY: event.clientY }
+    }
+    lastPreview.at = -Infinity
+    canvas.addEventListener('pointermove', move, true)
+    canvas.addEventListener('pointerleave', clear)
+    canvas.addEventListener('pointercancel', clear)
+    document.addEventListener('pointerlockchange', clear)
+    return () => {
+      clear()
+      canvas.removeEventListener('pointermove', move, true)
+      canvas.removeEventListener('pointerleave', clear)
+      canvas.removeEventListener('pointercancel', clear)
+      document.removeEventListener('pointerlockchange', clear)
+    }
+  }, [canvas, placementPending, lastPreview])
 
   useEffect(() => {
-    if (!placementPending || typeof window === 'undefined') return
-    const onPlaceAtCrosshair = () => {
-      placeAtPosition(computeCrosshairGroundPos())
+    if (!placementPending) return
+    const commit = (cursor: MouseEvent | null) => {
+      aim(cursor)
+      placeAtPosition(placementPointOnRay(surfaceRay, scene))
     }
+    const unbind = bindPlacementClicks(canvas, commit, cancelPlacement)
+    const onPlaceAtCrosshair = () => commit(null)
     window.addEventListener('oasis:place-at-crosshair', onPlaceAtCrosshair)
-    return () => window.removeEventListener('oasis:place-at-crosshair', onPlaceAtCrosshair)
-  }, [computeCrosshairGroundPos, placeAtPosition, placementPending])
+    return () => {
+      unbind()
+      window.removeEventListener('oasis:place-at-crosshair', onPlaceAtCrosshair)
+    }
+  }, [aim, canvas, scene, surfaceRay, placeAtPosition, placementPending, cancelPlacement])
 
-  // Mobile PLACE uses this explicit event so crosshair placement works even
-  // when the invisible R3F plane misses a synthetic canvas click.
-
-  // Ghost follows the crosshair under pointer lock and on mobile. Mobile has
-  // no reliable hover event, so camera-forward ground sampling is the source
-  // of truth for both the preview ghost and the PLACE button.
+  // Sample the latest pointer and camera once per frame. A stationary ray still
+  // checks occasionally for a model finishing its load under the cursor.
   useFrame(() => {
     if (!placementPending) return
-    const shouldTrackCrosshair = useInputManager.getState().pointerLocked || isProbablyMobileDevice() || !hoverPos
-    if (!shouldTrackCrosshair) return
-    const pos = computeCrosshairGroundPos()
-    setHoverPos(current => {
-      if (current && Math.abs(current[0] - pos[0]) < 0.02 && Math.abs(current[2] - pos[2]) < 0.02) {
-        return current
-      }
-      return pos
-    })
+    aim(pointer.current)
+    const now = performance.now()
+    if (now - lastPreview.at < 250 && lastPreview.ray.equals(surfaceRay.ray)) return
+    lastPreview.ray.copy(surfaceRay.ray)
+    lastPreview.at = now
+    const pos = placementPointOnRay(surfaceRay, scene)
+    setHoverPos(current => current && pos.every((value, i) => Math.abs(current[i] - value) < 0.001) ? current : pos)
   })
-
-  // The pointer's latest ray, onto a surface at most once a frame.
-  useFrame(() => {
-    const ray = pendingHoverRay.current
-    if (!ray) return
-    pendingHoverRay.current = null
-    setHoverPos(surfaceAlong(ray))
-  })
-
-  // Right-click = cancel placement mode
-  const handleRightClick = useCallback((e: any) => {
-    e.stopPropagation()
-    e.nativeEvent?.preventDefault?.()
-    cancelPlacement()
-  }, [cancelPlacement])
 
   if (!placementPending) return null
 
   return (
     <>
-      {/* Invisible click plane */}
-      <mesh
-        rotation={[-Math.PI / 2, 0, 0]}
-        position={[0, 0.001, 0]}
-        userData={{ placementPlane: true }}
-        onClick={handleClick}
-        onPointerMove={handlePointerMove}
-        onPointerLeave={() => setHoverPos(null)}
-        onContextMenu={handleRightClick}
-      >
-        <planeGeometry args={[200, 200]} />
-        <meshBasicMaterial visible={false} />
-      </mesh>
-
       {/* Ghost preview at cursor — actual transparent model */}
       {hoverPos && (
         <GhostPreview position={hoverPos} pending={placementPending} />
@@ -3495,10 +3539,6 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
   const nearestObjectInteractionKeyRef = useRef<string | null>(null)
   const spatialInteractionHintTickRef = useRef(0)
 
-  // ░▒▓ MINDCRAFT 3D — the old mission map lives in the owner's world of 29 March, by its id ▓▒░
-  // Not by name (Anorak, 27 Nov): a world that changes what it shows because of how it is spelt is a trap, and the
-  // next world named "Mindcraft" (the new Mindcraft world among them) got the nine maturity bands.
-  const isMindcraftWorld = useOasisStore(s => s.activeWorldId === OLD_MINDCRAFT_MAP_WORLD_ID)
   const hosted = useIsHostedOasis()
   // Committed for this world, its objects loaded (a first load commits empty before they arrive): ForgeRealm stops
   // re-rendering us a few kicks after this has run (lib/forge/world-objects-ready.ts).
@@ -3664,7 +3704,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       )
     }
     const handleCrosshairSelect = (event: Event) => {
-      if (paintMode || placementPending) return
+      if (paintMode || placementPending || isPlayModeActive()) return
       const raycaster = crosshairRaycasterRef.current
       raycaster.setFromCamera(resolvePointerNdc(event), camera)
       const hits = raycaster.intersectObjects(scene.children, true)
@@ -3677,6 +3717,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
         selectObject(objectId)
         return
       }
+      selectObject(null)
     }
     window.addEventListener('oasis:select-at-crosshair', handleCrosshairSelect)
     return () => window.removeEventListener('oasis:select-at-crosshair', handleCrosshairSelect)
@@ -3713,8 +3754,9 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       <PlacementVFXRenderer />
       <MarchOrderVFXRenderer />
 
-      {/* ░▒▓ MINDCRAFT 3D — mission map overlay (renders alongside normal objects) ▓▒░ */}
-      {isMindcraftWorld && (hosted ? <MindcraftWorld /> : <MindcraftGallery />)}
+      {/* Mindcraft uses exact world IDs so renaming a world cannot change its content. */}
+      {hosted && committedWorldId === OLD_MINDCRAFT_MAP_WORLD_ID && <MindcraftWorld />}
+      {!hosted && committedWorldId === MINDCRAFT_GALLERY_WORLD_ID && <MindcraftGallery />}
 
       {/* ░▒▓ Conjured objects — text-to-3D manifestations ▓▒░ */}
       {readyAssets.map(asset => {
@@ -4028,6 +4070,7 @@ function Text3DSection() {
             onTransformChange={(id, position, rotation, scale) => setObjectTransform(id, { position, rotation, scale })}
             initialPosition={t?.position || object.position}
             initialRotation={object.billboard ? [0, 0, 0] : (t?.rotation || object.rotation)}
+            initialScale={t?.scale ?? 1}
             allowTransform={inspectedObjectId === object.id}
           >
             <Text3DObjectMesh object={object} />
@@ -4244,7 +4287,7 @@ function AgentAvatarsSection({ selectedObjectId, selectObject, transformMode, on
             onTransformChange={onTransformChange}
             initialPosition={avatarTransform?.position || derivedAnchor?.position || avatar.position}
             initialRotation={avatarTransform?.rotation || derivedAnchor?.rotation || avatar.rotation}
-            initialScale={avatarTransform?.scale}
+            avatarScale={renderScale}
             groundToTerrain
             solidBody
           >

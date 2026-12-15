@@ -7,6 +7,7 @@ import React, { useState } from 'react'
 import { MediaBubble, type MediaType } from '../components/forge/MediaBubble'
 import { attachmentKind } from './village/mission-media'
 import { fmtTokens } from './anorak-engine'
+import { Roll } from '@/components/ui-kit/Roll'
 
 // Trusted media URL patterns for auto-detection
 const MEDIA_URL_RE = /((?:https?:\/\/(?:localhost|127\.0\.0\.1|fal\.media|fal-cdn\.|oaidalleapiprodscus\.|replicate\.delivery)[^\s]+)|(?:\/?generated-(?:images|voices|videos|music)\/[^\s"')]+))/i
@@ -165,7 +166,7 @@ export function CollapsibleBlock({
           <span className={`ml-auto ${labelSize} text-gray-600`}>{content.length} chars</span>
         )}
       </button>
-      {open && (
+      <Roll open={open}>{() => (
         <div
           className={`px-3 py-2 ${textSize} font-mono whitespace-pre-wrap break-all border-t max-h-[300px] overflow-y-auto`}
           style={{
@@ -178,7 +179,7 @@ export function CollapsibleBlock({
         >
           {content}
         </div>
-      )}
+      )}</Roll>
     </div>
   )
 }
@@ -294,7 +295,7 @@ export function ToolCallCard({
 
       {/* Expanded input — suppressed for screenshot tools (args already in header,
           and the captured image is the informative payload) */}
-      {expanded && hasDetails && !isScreenshotTool && (
+      <Roll open={expanded}>{() => hasDetails && !isScreenshotTool && (
         <div className={`px-3 py-2 ${detailSize} font-mono text-gray-400 border-t border-white/5 max-h-[200px] overflow-y-auto whitespace-pre-wrap`}
           style={{ background: 'rgba(0,0,0,0.3)', scrollbarWidth: 'thin', scrollbarColor: '#374151 transparent' }}
         >
@@ -305,7 +306,7 @@ export function ToolCallCard({
             </>
           ) : isCommandLike && input?.command ? (
             <span className="text-amber-300">$ {String(input.command)}</span>
-          ) : name === 'TodoWrite' && input?.todos ? (
+          ) : name === 'TodoWrite' && Array.isArray(input?.todos) ? (
             <div className="space-y-0.5">
               {(input.todos as Array<{ content: string; status: string }>).map((todo, i) => (
                 <div key={i} className="flex items-start gap-1.5">
@@ -346,10 +347,10 @@ export function ToolCallCard({
             JSON.stringify(input, null, 2)
           )}
         </div>
-      )}
+      )}</Roll>
 
       {/* Inline screenshots — same-origin http://127.0.0.1:4516 URLs, <img> just works */}
-      {expanded && hasScreenshots && (
+      <Roll open={expanded}>{() => hasScreenshots && (
         <div
           className="px-3 py-2 flex flex-wrap gap-2 border-t border-white/5"
           style={{ background: 'rgba(0,0,0,0.25)' }}
@@ -385,17 +386,17 @@ export function ToolCallCard({
             </a>
           ))}
         </div>
-      )}
+      )}</Roll>
 
-      {expanded && extra && (
+      <Roll open={expanded}>{() => extra && (
         <div className="px-3 py-2 border-t border-white/5" style={{ background: 'rgba(0,0,0,0.25)' }}>
           {extra}
         </div>
-      )}
+      )}</Roll>
 
       {/* Tool result — suppress verbose JSON for screenshot tools when images
           are rendered; the pic itself is worth more than a 2KB JSON dump */}
-      {expanded && hasMedia && (
+      <Roll open={expanded}>{() => hasMedia && (
         <div
           className="px-3 py-2 flex flex-col gap-2 border-t border-white/5"
           style={{ background: 'rgba(0,0,0,0.25)' }}
@@ -411,9 +412,9 @@ export function ToolCallCard({
             />
           ))}
         </div>
-      )}
+      )}</Roll>
 
-      {expanded && result && result.preview && !(isScreenshotTool && hasScreenshots) && !hasMedia && (
+      <Roll open={expanded}>{() => result && result.preview && !(isScreenshotTool && hasScreenshots) && !hasMedia && (
         <div
           className={`px-3 py-2 ${detailSize} font-mono border-t border-white/5 max-h-[200px] overflow-y-auto whitespace-pre-wrap`}
           style={{
@@ -428,7 +429,7 @@ export function ToolCallCard({
             <span className="text-gray-600"> ... ({result.length} chars total)</span>
           )}
         </div>
-      )}
+      )}</Roll>
     </div>
   )
 }
@@ -493,6 +494,19 @@ function findItalicSpan(text: string): { start: number; end: number; inner: stri
     pos += 1
   }
   return null
+}
+
+// Where a bold run closes: the first ** after from that is not inside a code span, so a glob in a code span
+// inside bold (the src, two stars, slash, star .ts kind) stays one code span (Merge Kid, 12 Dec).
+function boldCloseIdx(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === '`') {
+      const end = text.indexOf('`', i + 1)
+      if (end !== -1) { i = end; continue }
+    }
+    if (text[i] === '*' && text[i + 1] === '*') return i
+  }
+  return -1
 }
 
 export function renderInline(text: string, allowItalic = true): React.ReactNode {
@@ -616,13 +630,14 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
       )
       advance(closeIdx + 1)
     } else if (first.type === 'bold') {
-      const closeIdx = remaining.indexOf('**', boldIdx + 2)
+      const closeIdx = boldCloseIdx(remaining, boldIdx + 2)
       if (closeIdx === -1) {
         parts.push(<span key={key++}>{remaining.slice(first.idx)}</span>)
         remaining = ''
         break
       }
-      parts.push(<strong key={key++} className="text-white font-semibold">{remaining.slice(boldIdx + 2, closeIdx)}</strong>)
+      // Its inside is markdown too: **`file.ts`** shows the code span, not its backticks (the owner, 12 Dec).
+      parts.push(<strong key={key++} className="text-white font-semibold">{renderInline(remaining.slice(boldIdx + 2, closeIdx), allowItalic)}</strong>)
       advance(closeIdx + 2)
     } else if (first.type === 'italic' && italicSpan) {
       parts.push(<em key={key++} className="italic">{renderInline(italicSpan.inner, false)}</em>)
@@ -636,10 +651,23 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
   return <>{parts}</>
 }
 
+/** Heading styles by level (# … ######); deeper levels step down quietly but stay headings. */
+const HEADING_CLASS = [
+  'text-sky-200 font-bold text-sm mt-3 mb-1',
+  'text-sky-300 font-bold text-[13px] mt-2 mb-0.5',
+  'text-sky-300 font-bold mt-2 mb-0.5',
+  'text-sky-300/90 font-semibold mt-1.5 mb-0.5',
+  'text-sky-300/80 font-semibold mt-1.5 mb-0.5',
+  'text-sky-300/70 font-semibold italic mt-1 mb-0.5',
+]
+
 export function renderMarkdownLine(line: string, idx: number): React.ReactNode {
-  if (line.startsWith('### ')) return <div key={idx} className="text-sky-300 font-bold mt-2 mb-0.5">{line.slice(4)}</div>
-  if (line.startsWith('## ')) return <div key={idx} className="text-sky-300 font-bold text-[13px] mt-2 mb-0.5">{line.slice(3)}</div>
-  if (line.startsWith('# ')) return <div key={idx} className="text-sky-200 font-bold text-sm mt-3 mb-1">{line.slice(2)}</div>
+  // # to ######, with inline markdown (code spans, bold, links) inside; a closing run of #s is dropped.
+  const heading = /^(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line)
+  if (heading) {
+    const level = heading[1].length
+    return <div key={idx} role="heading" aria-level={level} className={HEADING_CLASS[level - 1]}>{renderInline(heading[2])}</div>
+  }
   if (/^[-*] /.test(line)) return <div key={idx} className="pl-3">• {renderInline(line.slice(2))}</div>
   if (/^\d+\. /.test(line)) return <div key={idx} className="pl-3">{renderInline(line)}</div>
   if (/^---+$/.test(line.trim())) return <hr key={idx} className="border-white/10 my-2" />

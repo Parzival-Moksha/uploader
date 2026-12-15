@@ -55,6 +55,8 @@ export type VillageKeyAction =
   | 'view'
   | 'send'
   | 'talk'
+  /** T with no agent open while a mic is on (its panel closed): it stops that mic, it never opens the agent nearby. */
+  | 'stop-voice'
   | 'picker'
   /** E or F with nobody near and nobody selected: nothing opens; the page says to walk up to someone. */
   | 'no-target'
@@ -80,6 +82,8 @@ export interface VillageKeyContext {
   agentCount: number
   /** A Studio station is under the crosshair: E and F are its, not a nearby agent's (the owner, 6 Dec 14:27). */
   stationAimed?: boolean
+  /** A mic is on (voice typing into some box) while no agent is open. */
+  dictating?: boolean
 }
 
 export function villageKeyAction(c: VillageKeyContext): VillageKeyAction | null {
@@ -93,7 +97,12 @@ export function villageKeyAction(c: VillageKeyContext): VillageKeyAction | null 
   }
   // Placement, paint and other panels keep their keys (E is noclip "down", T the rotate gizmo).
   if (!c.worldKeysFree) return null
-  if (matchesControl(c.code, 'talk')) return c.nearbyAgentId && c.nearbyAgentId !== c.focusedAgentId ? 'talk' : null
+  // The owner, 12 Dec 01:30: hours of talk sat in Wizard's box. T to stop the mic, pressed while walking past an agent,
+  // opened that agent with a new mic (the old one handed over), and Esc leaves a mic on: all he said went into its box.
+  if (matchesControl(c.code, 'talk')) {
+    if (c.dictating && !c.focusedAgentId) return 'stop-voice'
+    return c.nearbyAgentId && c.nearbyAgentId !== c.focusedAgentId ? 'talk' : null
+  }
   if (matchesControl(c.code, 'use') || matchesControl(c.code, 'focus')) {
     if (c.focusedAgentId) return null
     if (c.stationAimed) return null

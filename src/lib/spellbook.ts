@@ -1,10 +1,25 @@
 export { QUEST_ZERO_WORLD_ID } from './portal-gates'
 
+/** The harnesses in the Summoning Circle and the Agents spell chapter, in display order. */
+export const SUMMON_HARNESSES = [
+  { kind: 'claude', spellId: 'summon-claude-code', name: 'Claude Code', icon: '✦', legacyWindow: 'anorak', summary: 'Start or continue an agent on your Claude Code plan.' },
+  { kind: 'codex', spellId: 'summon-codex', name: 'Codex', icon: '◈', legacyWindow: 'codex', summary: 'Start or continue an agent on your Codex sign-in.' },
+  { kind: 'hermes', spellId: 'summon-hermes', name: 'Hermes', icon: '☿', legacyWindow: 'hermes', summary: 'An agent with its own model, soul and memory.' },
+  { kind: 'gemini', spellId: 'summon-gemini', name: 'Gemini', icon: '✧', legacyWindow: 'gemini', summary: 'Run a Gemini agent through Antigravity CLI.' },
+  { kind: 'grok', spellId: 'summon-grok', name: 'Grok', icon: '𝕏', legacyWindow: null, summary: 'Run an agent on your Grok Build sign-in.' },
+  { kind: 'pi', spellId: 'summon-any-model', name: 'Pi', icon: '◎', legacyWindow: null, summary: 'Run an agent on any model through Pi, using a local or remote endpoint.' },
+] as const
+
+type SummonHarness = typeof SUMMON_HARNESSES[number]
+export const REALTIME_SPELL_ID = 'summon-custom-npc'
+
 export const SPELL_IDS = [
   'firebolt',
   'lightning-bolt',
   'ice-bolt',
   'machine-gun',
+  'kick',
+  'punch',
   'brush-wand',
   'catalog-place',
   'text-to-3d',
@@ -22,16 +37,9 @@ export const SPELL_IDS = [
   'own-audio-upload',
   'own-video-upload',
   'own-image-upload',
-  // The Agents page in this order: what works first, then what is not in this build (VILLAGE_NOT_IN_BUILD).
-  'summon-claude-code',
-  'summon-codex',
-  'summon-hermes',
-  'summon-any-model',
   'browser',
-  'summon-djinn',
-  'summon-custom-npc',
-  'summon-openclaw',
-  'summon-fighter-npc',
+  ...SUMMON_HARNESSES.map(harness => harness.spellId),
+  REALTIME_SPELL_ID,
 ] as const
 
 export type SpellId = typeof SPELL_IDS[number]
@@ -40,24 +48,16 @@ export const HOSTED_USER_LOCKED_SPELL_IDS = [
   'text-to-video',
   'meshy-object',
   'pic-to-3d',
-  'summon-fighter-npc',
   // Claude Code and Codex run on the owner's machine (the agent engine, the Codex CLI).
   'summon-claude-code',
   'summon-codex',
   'summon-any-model',
 ] as const satisfies readonly SpellId[]
 
-/**
- * Agent spells that do not work in the village in this build, each with the one line the page shows instead of
- * its summary (greyed; a click says it, and nothing else happens). The owner, 2026-11-24: "I click Spells, Agents,
- * Custom NPC, and nada thing happens". More kinds of villagers (Gemini, Grok) come after the release: a new kind
- * gets a spell here, ready or with its reason, and nowhere else.
- */
-export const VILLAGE_NOT_IN_BUILD: Partial<Record<SpellId, string>> = {
-  'summon-djinn': 'Not in this build: Merlin, the voice guide from the Oasis before the village.',
-  'summon-custom-npc': 'Not in this build: the NPC maker from the Oasis before the village.',
-  'summon-openclaw': 'Not in this build: needs an OpenClaw gateway on this machine.',
-  'summon-fighter-npc': 'Not yet: comes with combat AI.',
+/** The older local profile can still place its existing standalone windows. */
+export const LEGACY_LOCAL_NOT_IN_BUILD: Partial<Record<SpellId, string>> = {
+  'summon-grok': 'Grok agents are available in the Village profile.',
+  'summon-any-model': 'Pi agents are available in the Village profile.',
 }
 
 /**
@@ -71,11 +71,10 @@ export const HOSTED_NOT_IN_BUILD: Partial<Record<SpellId, string>> = {
   'summon-claude-code': NO_AGENTS_HERE,
   'summon-codex': NO_AGENTS_HERE,
   'summon-hermes': NO_AGENTS_HERE,
+  'summon-gemini': NO_AGENTS_HERE,
+  'summon-grok': NO_AGENTS_HERE,
   'summon-any-model': NO_AGENTS_HERE,
-  'summon-djinn': NO_AGENTS_HERE,
-  'summon-custom-npc': NO_AGENTS_HERE,
-  'summon-openclaw': NO_AGENTS_HERE,
-  'summon-fighter-npc': NO_AGENTS_HERE,
+  [REALTIME_SPELL_ID]: NO_AGENTS_HERE,
   'browser': 'Not on the public Oasis yet: browser windows are in your own Oasis.',
   'own-audio-upload': 'Not on the public Oasis: uploads are in your own Oasis.',
   'own-video-upload': 'Not on the public Oasis: uploads are in your own Oasis.',
@@ -109,23 +108,19 @@ export type SpellActionId =
   | 'open-lights-panel'
   | 'open-paint-wand'
   | 'open-text-3d'
-  | 'open-agent-launcher'
-  | 'place-merlin'
-  | 'place-openclaw'
-  | 'place-hermes'
   | 'place-browser'
   | 'open-village-picker'
-  | 'place-codex'
+  | 'place-realtime'
 
 // The chapters in the owner's order (28 Nov: "Combat is gonna be number one... create number three... world number four,
 // premium number five, and then media and agents"); the one he did not name, Creative, takes the free second place.
-// The book opens on the first. On a phone they stand in two centred rows, four and three.
+// 12 Dec (the owner): six chapters, so they all stand on one row: Premium is gone (its spells moved to Build and Media; the
+// spell ids and their saved progress are untouched). The book opens on the first. On a phone they stand in two centred rows of three.
 export const SPELLBOOK_PAGE_IDS = [
   'combat',
   'creative',
   'recipe-catalog',
   'world-root',
-  'premium',
   'own-spells',
   'agent',
 ] as const
@@ -139,8 +134,8 @@ export interface SpellbookPageDefinition {
 }
 
 export const SPELLBOOK_PAGES: Record<SpellbookPageId, SpellbookPageDefinition> = {
-  'recipe-catalog': { id: 'recipe-catalog', name: 'Create', shortName: 'Create' },
-  premium: { id: 'premium', name: 'Premium Craft', shortName: 'Premium' },
+  // The owner, 12 Dec: never liked "Create" as the chapter's name (Build, Craft or Conjure); the catalog spell inside is Object Gallery.
+  'recipe-catalog': { id: 'recipe-catalog', name: 'Build', shortName: 'Build' },
   'world-root': { id: 'world-root', name: 'World Root', shortName: 'World' },
   creative: { id: 'creative', name: 'Creative', shortName: 'Creative' },
   // The owner, 27 Nov: the Own spells are Media (MP3, MP4, JPEG). The page id stays for saved progress.
@@ -155,9 +150,16 @@ export const SPELLBOOK_PAGE_ICON: Record<SpellbookPageId, SpellId> = {
   creative: 'brush-wand',
   'recipe-catalog': 'catalog-place',
   'world-root': 'sky-background',
-  premium: 'text-to-3d',
   'own-spells': 'own-image-upload',
   agent: 'summon-claude-code',
+}
+
+/** A chapter read in parts (12 Dec): Media shows his own files first, then what a spell makes for him. Chapters not listed show their spells in one list. */
+export const SPELLBOOK_PAGE_SECTIONS: Partial<Record<SpellbookPageId, { title: string; spells: readonly SpellId[] }[]>> = {
+  'own-spells': [
+    { title: 'Your Media', spells: ['own-audio-upload', 'own-video-upload', 'own-image-upload', 'browser'] },
+    { title: 'Generate', spells: ['text-to-pic', 'text-to-music', 'text-to-video'] },
+  ],
 }
 
 export interface SpellDefinition {
@@ -171,6 +173,25 @@ export interface SpellDefinition {
   defaultUnlocked?: boolean
   actionId?: SpellActionId
   lockedSummary?: string
+}
+
+export function spellTileSrc(id: SpellId): string {
+  const tile = id === 'browser' ? 'browser-media'
+    : id === 'summon-gemini' || id === 'summon-grok' ? REALTIME_SPELL_ID : id
+  return `/ui/spellbook/tiles/${tile}.gpt2.webp`
+}
+
+function summonSpell(harness: SummonHarness): SpellDefinition {
+  return {
+    id: harness.spellId,
+    name: harness.name,
+    tier: 3,
+    category: 'agent',
+    achievementId: `learn-${harness.spellId}`,
+    summary: harness.summary,
+    stats: ['Agent', 'Harness'],
+    actionId: 'open-village-picker',
+  }
 }
 
 export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
@@ -211,6 +232,24 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     summary: 'Hold left click: a hail of bullets, tracers and all. No mana, endless ammo.',
     stats: ['11 rounds/s', 'Hitscan', 'Hold left click or Fire'],
   },
+  kick: {
+    id: 'kick',
+    name: 'Kick',
+    tier: 1,
+    category: 'combat',
+    achievementId: 'learn-kick',
+    summary: 'Face a nearby target and kick. Longer reach than a punch.',
+    stats: ['No mana', 'Close range', 'One hit per kick'],
+  },
+  punch: {
+    id: 'punch',
+    name: 'Punch',
+    tier: 1,
+    category: 'combat',
+    achievementId: 'learn-punch',
+    summary: 'Face a nearby target and throw a quick jab.',
+    stats: ['No mana', 'Close range', 'One hit per jab'],
+  },
   'brush-wand': {
     id: 'brush-wand',
     name: 'Brush Wand',
@@ -223,8 +262,8 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
   },
   'catalog-place': {
     id: 'catalog-place',
-    // The spell of creation (owner, 2026-11-19 at 18:14: 'I don't like place... it's gotta be create').
-    name: 'Create',
+    // 'Create' (owner, 2026-11-19) became Object Gallery on 12 Dec, so the chapter (Build) and its spell never share a name.
+    name: 'Object Gallery',
     tier: 1,
     category: 'recipe-catalog',
     achievementId: 'learn-place',
@@ -234,9 +273,9 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
   },
   'text-to-3d': {
     id: 'text-to-3d',
-    name: 'Text to 3D',
+    name: 'Text to 3D LLM', // the owner, 12 Dec: the language model builds it from shapes
     tier: 2,
-    category: 'premium',
+    category: 'recipe-catalog',
     achievementId: 'learn-text-to-3d',
     summary: 'Turn a prompt into a 3D asset or crafted scene.',
     stats: ['AI craft', 'Generated asset', 'Mana/credit gated'],
@@ -246,7 +285,7 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     id: 'text-to-pic',
     name: 'Text to Pic',
     tier: 2,
-    category: 'premium',
+    category: 'own-spells',
     achievementId: 'learn-text-to-pic',
     summary: 'Generate pictures to hang in frames, stand up as 4-sided blocks or paint the ground with.',
     stats: ['Image craft', 'Frames', 'Prompt-first'],
@@ -256,7 +295,7 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     id: 'text-to-music',
     name: 'Text to Music',
     tier: 3,
-    category: 'premium',
+    category: 'own-spells',
     achievementId: 'learn-text-to-music',
     summary: 'Generate world music or a loopable ambience from a prompt.',
     stats: ['Audio craft', 'Loop', 'Premium'],
@@ -266,7 +305,7 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     id: 'text-to-video',
     name: 'Text to Video',
     tier: 3,
-    category: 'premium',
+    category: 'own-spells',
     achievementId: 'learn-text-to-video',
     summary: 'Generate video panels, rituals, and animated lore surfaces.',
     stats: ['Video craft', 'Panel', 'Premium'],
@@ -277,9 +316,9 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
   // meshy-object stays for saved progress); Pic to 3D from a picture; Text to Character became Level 2's Character choice.
   'meshy-object': {
     id: 'meshy-object',
-    name: 'Text to 3D Level 2',
+    name: 'Text to 3D Diffusion', // the owner, 12 Dec (was Level 2)
     tier: 3,
-    category: 'premium',
+    category: 'recipe-catalog',
     achievementId: 'learn-meshy-object',
     summary: 'A real textured 3D model from words (Meshy or Tripo): an object, or a character with a skeleton.',
     stats: ['Meshy/Tripo', 'Object or character', 'Textured'],
@@ -290,7 +329,7 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     id: 'pic-to-3d',
     name: 'Pic to 3D',
     tier: 3,
-    category: 'premium',
+    category: 'recipe-catalog',
     achievementId: 'learn-pic-to-3d',
     summary: 'A picture becomes a textured 3D model (Meshy or Tripo): an object, or a character with a skeleton.',
     stats: ['Meshy/Tripo', 'From a picture', 'Textured'],
@@ -387,99 +426,25 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     stats: ['Upload', 'Library', 'Picture'],
     actionId: 'open-wizard',
   },
-  'summon-claude-code': {
-    id: 'summon-claude-code',
-    name: 'Summon Claude Code',
-    tier: 3,
-    category: 'agent',
-    achievementId: 'learn-summon-claude-code',
-    summary: 'One of your Claude Code sessions, or a new one in a folder, as a villager in front of you. Runs on your own plan.',
-    stats: ['Agent', 'Claude Code', 'Village desk'],
-    actionId: 'open-village-picker',
-    lockedSummary: 'Claude Code agents run on your own machine (local Oasis only).',
-  },
-  'summon-codex': {
-    id: 'summon-codex',
-    name: 'Summon Codex',
-    tier: 3,
-    category: 'agent',
-    achievementId: 'learn-summon-codex',
-    summary: 'A Codex agent in a folder, as a villager in front of you, with the world tools. Runs on your own Codex sign-in.',
-    stats: ['Agent', 'Codex', 'Village desk'],
-    actionId: 'place-codex',
-    lockedSummary: 'Codex runs on your own machine (local Oasis only).',
-  },
-  // Any model (the owner, 6 Dec ~18:05; Hipster's name and words): the summon menu on its 'Any model' tile.
-  'summon-any-model': {
-    id: 'summon-any-model',
-    name: 'Summon any model',
-    tier: 3,
-    category: 'agent',
-    achievementId: 'learn-summon-any-model',
-    summary: 'An agent on any model you point it at: Ollama or LM Studio on this computer, OpenRouter, or an address of your own. Runs on your machine or your key.',
-    stats: ['Agent', 'Any model', 'Village desk'],
-    actionId: 'open-village-picker',
-    lockedSummary: 'Agents on your own models run on your own machine (local Oasis only).',
-  },
-  'summon-djinn': {
-    id: 'summon-djinn',
-    name: 'Summon Djinn',
-    tier: 3,
-    category: 'agent',
-    achievementId: 'learn-summon-djinn',
-    summary: 'Call an embodied guide, familiar, or NPC with scoped tools.',
-    stats: ['NPC', 'Voice', 'Tool allowlist'],
-    actionId: 'place-merlin',
-  },
-  'summon-custom-npc': {
-    id: 'summon-custom-npc',
-    name: 'Summon Custom NPC',
+  ...(Object.fromEntries(SUMMON_HARNESSES.map(harness => [harness.spellId, summonSpell(harness)])) as Record<SummonHarness['spellId'], SpellDefinition>),
+  [REALTIME_SPELL_ID]: {
+    id: REALTIME_SPELL_ID,
+    name: 'Real-time',
     tier: 3,
     category: 'agent',
     achievementId: 'learn-summon-custom-npc',
-    summary: 'Open the NPC path for a custom personality, model, voice, and context.',
-    stats: ['NPC', 'Personality', 'Context modules'],
-    actionId: 'open-agent-launcher',
-  },
-  'summon-fighter-npc': {
-    id: 'summon-fighter-npc',
-    name: 'Summon Fighter NPC',
-    tier: 3,
-    category: 'agent',
-    achievementId: 'learn-summon-fighter-npc',
-    summary: 'Spawn a future combat-capable agent that will obey arena rules.',
-    stats: ['NPC', 'Combat', 'Future physics'],
-    actionId: 'open-agent-launcher',
-    lockedSummary: 'Fighter NPCs are paused until combat AI is wired.',
-  },
-  'summon-openclaw': {
-    id: 'summon-openclaw',
-    name: 'Summon OpenClaw',
-    tier: 3,
-    category: 'agent',
-    achievementId: 'learn-summon-openclaw',
-    summary: 'Place the OpenClaw agent as an in-world 3D window.',
-    stats: ['Agent', '3D window', 'Embodied tools'],
-    actionId: 'place-openclaw',
-  },
-  'summon-hermes': {
-    id: 'summon-hermes',
-    name: 'Summon Hermes',
-    tier: 3,
-    category: 'agent',
-    achievementId: 'learn-summon-hermes',
-    summary: 'A Hermes agent with its own model, soul and memory. Needs Hermes installed on this machine.',
-    stats: ['Agent', 'Voice', '3D window'],
-    actionId: 'place-hermes',
+    summary: 'Place a voice agent you can speak with live. Uses your OpenAI API key.',
+    stats: ['Live voice', '3D window'],
+    actionId: 'place-realtime',
   },
   browser: {
     id: 'browser',
     name: 'Browser',
     tier: 2,
-    category: 'agent',
+    category: 'own-spells',
     achievementId: 'learn-browser',
     summary: 'A web page in the world, for docs or dashboards. In build mode, click it to show and use it.',
-    stats: ['Agent spell', 'Live web pane', 'Baroque frame'],
+    stats: ['Live web pane', 'Baroque frame'],
     actionId: 'place-browser',
   },
 }

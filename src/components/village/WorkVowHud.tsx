@@ -13,7 +13,7 @@ import { GAME_HUD_TEXT } from '../forge/GameKeycap'
 import { useOasisStore } from '../../store/oasisStore'
 import { getMissionState, subscribeMissions } from './village-mission-store'
 import { MindcraftWindow, clearBand, openMindcraft, overlayObstacles } from './MindcraftView'
-import { CommitDueBar, RunningMission, runningClock, TimeUpBar } from './OwnMissionPanel'
+import { CommitDueBar, RunningMission, runningClock, TimeUpBar, type AlertPlace } from './OwnMissionPanel'
 import { useLiveWork } from './useLiveWork'
 import { MindcraftDailyPanel, statsPopupGeometry } from './MindcraftDailyPanel'
 import { MindcraftStatsPanel } from './MindcraftStatsPanel'
@@ -136,7 +136,7 @@ export function WorkVowDetail({
         </div>
       </div>
       {panelTab === 'stats' ? (
-        <MindcraftStatsPanel today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents }} />
+        <MindcraftStatsPanel snapshot={snapshot} today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents }} />
       ) : (
         <MindcraftDailyPanel snapshot={snapshot} liveSeconds={liveSeconds} />
       )}
@@ -144,6 +144,79 @@ export function WorkVowDetail({
   )
 }
 
+
+/** Where the time's-up and due-now bars stand: 8 px above the counter plate when it is drawn. On a phone or touch screen the plates are not
+ *  shown (mindcraft-look.tsx), the anchor has no box, and the bar takes a free gap, measured against what stands there now (Merge Kid, 13 Dec):
+ *  right of the left rail's widest button (a tablet's desktop-size rail ends at 158 px, a phone's at 104 px), between the top controls (the vitals,
+ *  the fullscreen chip, the object hotbar, a Three spells bar and its row of skies) and the bottom ones (the joystick and the Focus/Mana/primary/Dash
+ *  stack), never above the 84 px floor. The first gap that holds the whole bar wins; else the first one that holds the compact bar (no side note,
+ *  a short title); else the biggest gap, compact. */
+export const PHONE_ALERT_TOP = 84
+/** A compact bar's height before it has been measured (title line + buttons, wrapped; 112-156 px depending on the width): the optimistic guess
+ *  that lets it be drawn once and measured at the width it really has. */
+export const COMPACT_ALERT_HEIGHT = 130
+/** The mini bar: one row, a bell and the short buttons (measured 55 px). It is what is left when even the compact bar does not fit anywhere. */
+export const MINI_ALERT_HEIGHT = 56
+export interface AlertBox { left: number; top: number; right: number; bottom: number; width?: number }
+/** `top` and `bottom` are never covered by a bar (the vitals, the chip, the casting bars, the connection cards, the joystick and the button stack);
+ *  `soft` (the Three spells chooser's cards and Free play, the Spells nudge's pill) may be stood over by the mini bar when nothing else is free. */
+export interface AlertOccupied { rail: AlertBox[]; top: AlertBox[]; bottom?: AlertBox[]; soft?: AlertBox[] }
+export function alertAnchor(rect: { top: number; width: number; height: number }, innerWidth: number, innerHeight: number, occupied?: AlertOccupied, fullHeight?: number, compactHeight?: number): AlertPlace {
+  if (rect.width === 0 && rect.height === 0) {
+    const landscape = innerHeight <= 480 && innerWidth > innerHeight
+    let left = landscape ? 136 : 112
+    for (const box of occupied?.rail ?? []) if (box.right > box.left && box.top < innerHeight * 0.7) left = Math.max(left, Math.ceil(box.right) + 8)
+    const maxWidth = Math.max(160, innerWidth - left - (landscape ? 160 : 12))
+    const crosses = (box: AlertBox) => box.right > box.left && box.right > left && box.left < left + maxWidth
+    // What is in the way, as vertical spans (with an 8 px margin), merged; the gaps between them are the candidates.
+    const gapsAround = (boxes: AlertBox[], margin = 8) => {
+      const spans = boxes.filter(crosses).map(box => [Math.floor(box.top) - margin, Math.ceil(box.bottom) + margin] as [number, number]).sort((a, b) => a[0] - b[0])
+      const found: Array<[number, number]> = []
+      let cursor = PHONE_ALERT_TOP
+      for (const [from, to] of spans) {
+        if (from > cursor) found.push([cursor, from])
+        cursor = Math.max(cursor, to)
+      }
+      if (innerHeight - margin > cursor) found.push([cursor, innerHeight - margin])
+      return found
+    }
+    const hard = [...(occupied?.top ?? []), ...(occupied?.bottom ?? [])]
+    const gaps = gapsAround([...hard, ...(occupied?.soft ?? [])])
+    const size = (gap: [number, number]) => gap[1] - gap[0]
+    const biggestOf = (list: Array<[number, number]>) => list.length ? list.reduce((best, gap) => size(gap) > size(best) ? gap : best) : undefined
+    // Before the bar has been measured it is drawn in the first gap (or the top lane) to be measured there.
+    if (fullHeight === undefined) return { top: gaps[0]?.[0] ?? PHONE_ALERT_TOP, left, maxWidth }
+    const whole = gaps.find(gap => size(gap) >= fullHeight)
+    if (whole) return { top: whole[0], left, maxWidth }
+    const compactNeeds = compactHeight ?? COMPACT_ALERT_HEIGHT
+    const compact = gaps.find(gap => size(gap) >= compactNeeds)
+    if (compact) return { top: compact[0], left, maxWidth, compact: true }
+    // Not even the compact bar fits anywhere: the mini bar (one row, every action in reach). First in the biggest gap that holds it among everything;
+    // else, standing over only the soft things (the chooser's cards), in a gap among the hard ones, with the 8 px margins first, then 2 px, then 0;
+    // else (truly no room, not even 56 physical px between the hard things) the bar is deferred: it is not drawn while there is nowhere that leaves
+    // the joystick, the button stack and a connection card's Retry all usable; it appears as soon as a gap opens (the poll below re-measures).
+    const biggest = biggestOf(gaps)
+    if (biggest && size(biggest) >= MINI_ALERT_HEIGHT) return { top: biggest[0], left, maxWidth, compact: true, mini: true }
+    for (const margin of [8, 2, 0]) {
+      const hardBiggest = biggestOf(gapsAround(hard, margin))
+      if (hardBiggest && size(hardBiggest) >= MINI_ALERT_HEIGHT) return { top: hardBiggest[0], left, maxWidth, compact: true, mini: true }
+    }
+    return { top: PHONE_ALERT_TOP, left, maxWidth, compact: true, mini: true, deferred: true }
+  }
+  return { bottom: Math.round(innerHeight - rect.top + 8) }
+}
+const boxOf = (element: Element): AlertBox => { const r = element.getBoundingClientRect(); return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width } }
+/** What stands around the phone lane right now. */
+export function measureAlertOccupants(): AlertOccupied {
+  return {
+    rail: [...document.querySelectorAll('.orb, [data-rail-button]')].map(boxOf),
+    // What else stands in the top half and must stay readable: the Three spells bars and the chooser's cards, the Spells nudge's "Cast a spell" pill,
+    // and the engine-offline / connection cards (Citizens, 13 Dec: the pill and the cards sat over the bar's buttons).
+    top: [...document.querySelectorAll('[data-vitals-hud], [data-mobile-fullscreen], [data-mobile-transform-bar], [data-three-spells-bar], [data-connection-warning] [data-warning]')].map(boxOf),
+    soft: [...document.querySelectorAll('[data-three-spells-card], [data-three-spells-free], [data-spells-nudge] > div:last-child')].map(boxOf),
+    bottom: [...document.querySelectorAll('[data-mobile-joystick], [data-mobile-stack] > *, [data-mobile-stack] button, [data-phone-dock-box]')].map(boxOf),
+  }
+}
 export function WorkVowHud() {
   const state = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
   const [open, setOpen] = useState(false)
@@ -155,16 +228,30 @@ export function WorkVowHud() {
   useEffect(() => { if (endedAt) nowChanged() }, [endedAt])
   // The time's-up bar stands just above the counter, whatever its height.
   const counterRef = useRef<HTMLButtonElement>(null)
-  const [counterTop, setCounterTop] = useState(70)
+  const [alertPlace, setAlertPlace] = useState<AlertPlace>({ bottom: 70 })
+  const fullHeightRef = useRef<number | undefined>(undefined)
+  const compactRef = useRef<{ screenWidth: number; height: number } | undefined>(undefined)
   useLayoutEffect(() => {
     const el = counterRef.current
     if (!el) return
-    const measure = () => setCounterTop(Math.round(window.innerHeight - el.getBoundingClientRect().top + 8))
+    const measure = () => {
+      const rect = el.getBoundingClientRect()
+      const phone = rect.width === 0 && rect.height === 0
+      // The bar's full height is read while it is shown in full (a compact bar is shorter and would flip the choice back).
+      const bar = document.querySelector('[data-own-mission="time-up-bar"], [data-own-mission="commit-due-bar"]')
+      if (bar && !bar.hasAttribute('data-compact')) fullHeightRef.current = Math.round(bar.getBoundingClientRect().height)
+      // The compact bar's height is its real one at the width it has now (it wraps at 236 px more than at 266), kept per width.
+      if (bar && bar.hasAttribute('data-compact') && !bar.hasAttribute('data-mini')) compactRef.current = { screenWidth: window.innerWidth, height: Math.round(bar.getBoundingClientRect().height) }
+      const at = alertAnchor(rect, window.innerWidth, window.innerHeight, phone ? measureAlertOccupants() : undefined, phone ? fullHeightRef.current : undefined, phone && compactRef.current?.screenWidth === window.innerWidth ? compactRef.current.height : undefined)
+      setAlertPlace(prev => JSON.stringify(prev) === JSON.stringify(at) ? prev : at)
+    }
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
     window.addEventListener('resize', measure)
-    return () => { observer.disconnect(); window.removeEventListener('resize', measure) }
+    // The phone lane follows what stands at the top now (a fullscreen chip, a hotbar and a Three spells bar come and go).
+    const poll = window.setInterval(() => { const r = el.getBoundingClientRect(); if (r.width === 0 && r.height === 0) measure() }, 600)
+    return () => { observer.disconnect(); window.removeEventListener('resize', measure); window.clearInterval(poll) }
   })
   // What is open decides where the seconds go: an agent, a mission card, or just the Oasis.
   const agentFocus = useOasisStore(s => {
@@ -174,7 +261,7 @@ export function WorkVowHud() {
   const missionFocus = useSyncExternalStore(subscribeMissions, () => getMissionState().reader?.file || null, () => null)
   useEffect(() => {
     const [key, name] = agentFocus.split('\u0001')
-    setWorkFocus({ agent: key ? { key, name } : null, mission: missionFocus })
+    setWorkFocus({ agent: key ? { key, name } : null, mission: missionFocus, ...(missionFocus ? { lane: 'silicon' as const } : {}) })
   }, [agentFocus, missionFocus])
 
   const snapshot = state.snapshot
@@ -182,10 +269,12 @@ export function WorkVowHud() {
   if (!snapshot) {
     return (
       <>
+      <div className="mc-plates">
       <div data-ui-panel="village-work-vow" data-work-vow="reading" className="fixed bottom-3 left-3 z-[calc(var(--z-hud)_+_10)] rounded-xl border border-white/20 bg-slate-950/80 px-3 py-2 text-[11px] text-white/70 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[64px]" style={GAME_HUD_TEXT}>
         work counter: reading the book…
       </div>
       <MindcraftCounter />
+      </div>
       </>
     )
   }
@@ -225,8 +314,9 @@ export function WorkVowHud() {
   return (
     <>
       {/* While the panel is open it shows the same +5 / +15 / done itself; the bar would sit half under it. */}
-      {!open && <TimeUpBar snapshot={snapshot} bottom={counterTop} />}
-      {!open && <CommitDueBar snapshot={snapshot} bottom={counterTop} />}
+      {!open && <TimeUpBar snapshot={snapshot} place={alertPlace} />}
+      {!open && <CommitDueBar snapshot={snapshot} place={alertPlace} />}
+      <div className="mc-plates">
       <button
         ref={counterRef}
         type="button"
@@ -234,7 +324,7 @@ export function WorkVowHud() {
         onClick={() => setOpen(value => !value)}
         title="Your time and your agents' today: click for the detail"
         data-done={done ? '1' : '0'}
-        className="mc-hud fixed bottom-3 left-3 z-[calc(var(--z-hud)_+_10)] flex w-[290px] items-center gap-2 rounded-xl border bg-slate-950/80 px-2 py-1.5 text-left text-white shadow-[0_10px_30px_rgba(0,0,0,0.45)] backdrop-blur-md transition hover:bg-slate-900/90 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[64px]"
+        className="mc-hud fixed bottom-3 left-3 z-[calc(var(--z-hud)_+_10)] flex w-[236px] items-center gap-2 rounded-xl border bg-slate-950/80 px-2 py-1.5 text-left text-white shadow-[0_10px_30px_rgba(0,0,0,0.45)] backdrop-blur-md transition hover:bg-slate-900/90 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[64px]"
         style={{ borderColor: run?.over && !run.paused ? GREEN : `${color}66`, boxShadow: run?.over && !run.paused ? `0 0 26px ${GREEN}aa` : done ? `0 0 22px ${GREEN}44` : undefined }}
       >
         {/* A ring and its icon only while a countdown runs (the owner, 2026-11-25: "no play button unless a countdown"). */}
@@ -253,7 +343,7 @@ export function WorkVowHud() {
           )}
           {/* Two numbers, the same size: his (carbon) and the agents' (silicon), running. "Just the numbers." */}
           {/* A carbon half and a silicon half, each centered (the owner, 2026-11-25: "huge gaps"). */}
-          <span className="grid grid-cols-[1fr_1px_1.25fr] items-center gap-2">
+          <span className="grid grid-cols-[auto_1px_auto] items-center justify-center gap-1.5">
             <span className="flex min-w-0 flex-col items-center leading-none" title="Carbon: your time today">
               <span className="text-[9px] uppercase tracking-[0.16em] text-amber-200/60">carbon</span>
               <span className="mc-clock text-[17px] font-bold tabular-nums" data-work-clock={run ? 'day' : 'day'} style={{ color: done ? GREEN : '#f1dca8' }}>{formatClock(liveSeconds)}</span>
@@ -285,6 +375,7 @@ export function WorkVowHud() {
         </span>
       </button>
       <MindcraftCounter />
+      </div>
       {open && <WorkVowDetail snapshot={snapshot} liveSeconds={liveSeconds} liveAgents={live.agents} onClose={() => setOpen(false)} />}
       <MindcraftWindow />
     </>

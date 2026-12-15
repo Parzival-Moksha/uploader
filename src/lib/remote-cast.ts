@@ -29,7 +29,18 @@ export function getRemoteCast(sessionId: string, now = performance.now()): Remot
 }
 
 /** Animation names that are decided on each screen from events (hits, casts), never taken from the network. */
-const EVENT_DRIVEN = new Set(['ual-death', 'ual-hit-knockback', 'ual-throw', 'ual-punch-cross', 'ual-spell-shoot', 'ual-pistol-shoot'])
+const EVENT_DRIVEN = new Set([
+  'ual-death',
+  'ualpro-1-Death02',
+  'ual-hit-knockback',
+  'ual-throw',
+  'ual-punch-cross',
+  'ual-punch-jab',
+  'ualpro-1-Kick',
+  'ual-spell-shoot',
+  'ualpro-1-Spell_Double_Shoot_Loop',
+  'ual-pistol-shoot',
+])
 export function isEventDrivenAnim(networkState: string): boolean {
   return networkState.startsWith('custom:') && EVENT_DRIVEN.has(networkState.slice('custom:'.length))
 }

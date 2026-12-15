@@ -1,7 +1,7 @@
 // ░▒▓ WARM COMPACT — compact an idle agent's big conversation before its prompt cache goes cold (pure, tested) ▓▒░
 // Citizens' measure (26 Nov, docs/missions/context-and-cache.md): the cache lasts one hour; a wake after it re-writes
 // the whole context (a 900k thread counts like about 1.8M fresh tokens), a wake inside it reads it for about 90k.
-// Anorak's go (8 Dec): an agent idle about 50 minutes with a context over 300k is first asked, in one line, to bring
+// Anorak's go (8 Dec): an agent idle about 50 minutes with a context over 200k is first asked, in one line, to bring
 // its handover file up to date (so what the summary drops is on disk), then gets '/compact' while the cache is still
 // warm. A switch per agent, off by default; Anorak and the owner's companion stay off. Claude agents only.
 
@@ -10,8 +10,11 @@ export const WARM_COMPACT = {
   afterMs: 50 * 60_000,
   /** ...but not once the hour is nearly gone: then the handover turn itself would already re-write the context. */
   beforeMs: 57 * 60_000,
-  /** Only a context at least this big is worth it. */
-  minTokens: 300_000,
+  /**
+   * Only a context at least this big is worth it. 200k since 11 Dec (Anorakdev): at 300k nobody was asked all day, while
+   * two agents woke cold eight times at 245k to 278k. A compaction leaves about 65k.
+   */
+  minTokens: 200_000,
 };
 
 /**

@@ -12,6 +12,10 @@ export interface GoogleFormFieldSpec {
   min?: number
   max?: number
   step?: number
+  /** Google marked the question Required. */
+  required?: boolean
+  /** How a text field is typed: short answer, paragraph, date or time. */
+  inputKind?: 'short' | 'paragraph' | 'date' | 'time'
 }
 
 export interface GoogleFormSpatialSpec {
@@ -136,14 +140,19 @@ function numericRange(options: string[]): { min: number; max: number; step: numb
   return { min: Math.min(...nums), max: Math.max(...nums), step: 1 }
 }
 
-function questionType(googleType: number | null, options: string[]): Pick<GoogleFormFieldSpec, 'type' | 'min' | 'max' | 'step'> {
+/** Google's question types we cannot answer in a hall: grids (many entries per question), file upload, and the non-questions. */
+const UNSUPPORTED_GOOGLE_TYPES = new Set([6, 7, 8, 11, 12, 13, 14, 18])
+
+function questionType(googleType: number | null, options: string[]): Pick<GoogleFormFieldSpec, 'type' | 'min' | 'max' | 'step' | 'inputKind'> {
   if (googleType === 4) return { type: 'multiselect' }
   if (googleType === 5) {
     const range = numericRange(options)
     return { type: 'slider', min: range?.min ?? 0, max: range?.max ?? 10, step: range?.step ?? 1 }
   }
+  if (googleType === 9) return { type: 'text', inputKind: 'date' }
+  if (googleType === 10) return { type: 'text', inputKind: 'time' }
   if (googleType === 2 || googleType === 3 || options.length > 0) return { type: 'select' }
-  return { type: 'text' }
+  return googleType === 1 ? { type: 'text', inputKind: 'paragraph' } : { type: 'text' }
 }
 
 function extractFieldsFromData(data: unknown): GoogleFormFieldSpec[] {
@@ -155,7 +164,7 @@ function extractFieldsFromData(data: unknown): GoogleFormFieldSpec[] {
     const label = typeof node[1] === 'string' ? stripHtml(decodeJsonString(node[1])) : ''
     const googleType = typeof node[3] === 'number' ? node[3] : null
     const entries = Array.isArray(node[4]) ? node[4] : null
-    if (label && entries) {
+    if (label && entries && (googleType === null || !UNSUPPORTED_GOOGLE_TYPES.has(googleType))) {
       const firstEntry = entries.find(entry => Array.isArray(entry) && candidateEntryId(entry[0]))
       if (Array.isArray(firstEntry)) {
         const entryId = candidateEntryId(firstEntry[0])
@@ -167,11 +176,15 @@ function extractFieldsFromData(data: unknown): GoogleFormFieldSpec[] {
             label,
             ...typeInfo,
             ...(options.length > 0 && typeInfo.type !== 'text' ? { options } : {}),
+            // Google marks a Required question with a 1 right after the entry's options.
+            ...(firstEntry[2] === 1 ? { required: true } : {}),
           })
           seen.add(entryId)
         }
       }
     }
+    // A grid or upload holds sub-entries of its own: do not read them as questions.
+    if (label && entries && googleType !== null && UNSUPPORTED_GOOGLE_TYPES.has(googleType)) return
     for (const child of node) visit(child)
   }
 

@@ -32,6 +32,7 @@ import { VoiceOutSection } from '@/components/village/VoiceOutSection'
 import { hasMusic, musicCreditLine } from '@/lib/music'
 import { AMBIENCES, AMBIENCE_SETTINGS, ambienceId, ambienceSetting, ambienceSettingHint } from '@/lib/ambience'
 import { useOasisStore } from '@/store/oasisStore'
+import { Roll } from '@/components/ui-kit/Roll'
 
 /** This world's own ambience (saved with the world, like its sky); only a world you may change can be changed. */
 function WorldAmbienceField() {
@@ -131,7 +132,7 @@ function PerEventSoundLab() {
         <span className="text-[10px] text-gray-400 font-mono w-8 text-right">{Math.round(volume * 100)}%</span>
       </div>
 
-      {expanded && (
+      <Roll open={expanded}>
         <div className="space-y-1 max-h-[260px] overflow-y-auto pr-1" style={{ scrollbarWidth: 'thin', scrollbarColor: '#374151 transparent' }}>
           {Object.entries(EVENT_LABELS).map(([event, label]) => {
             const options = (SOUND_OPTIONS as Record<string, Array<{ id: string; label: string }>>)[event]
@@ -157,7 +158,7 @@ function PerEventSoundLab() {
             )
           })}
         </div>
-      )}
+      </Roll>
     </div>
   )
 }

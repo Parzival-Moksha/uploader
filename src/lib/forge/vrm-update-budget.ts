@@ -38,12 +38,25 @@ export function vrmUpdateMode(input: VrmBudgetInput): VrmUpdateMode {
 /** Collects frame deltas and hands them out in steps of 1 / hz seconds. */
 export class BackgroundStepper {
   private pending = 0
+  private xrTick: number | null = null
+  private static nextPhase = 0
+  // Spread the 100 ms background interval across the XR frame clock, even when many bodies leave view together.
+  private readonly phase = (BackgroundStepper.nextPhase++ % 12) / 12
+
   constructor(private hz = VRM_BACKGROUND_HZ) {}
 
   /** Adds this frame's delta; returns the time to advance by now, or 0 to skip this frame. */
-  add(delta: number): number {
+  add(delta: number, xrTime?: number): number {
     this.pending += delta
-    if (this.pending < 1 / this.hz) return 0
+    if (xrTime === undefined) {
+      this.xrTick = null
+      if (this.pending < 1 / this.hz) return 0
+    } else {
+      const current = Math.floor(xrTime * this.hz + this.phase)
+      const previous = this.xrTick ?? Math.floor((xrTime - delta) * this.hz + this.phase)
+      this.xrTick = current
+      if (current === previous) return 0
+    }
     const step = this.pending
     this.pending = 0
     return step
@@ -51,6 +64,7 @@ export class BackgroundStepper {
 
   /** Time collected but not handed out yet (to flush when the body returns to full rate). */
   take(): number {
+    this.xrTick = null
     const step = this.pending
     this.pending = 0
     return step

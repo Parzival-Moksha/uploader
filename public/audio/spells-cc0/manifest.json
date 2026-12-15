@@ -1,15 +1,14 @@
 {
   "generatedAt": "2026-11-24",
   "purpose": "The sounds every Oasis may ship and plays, the owner's own included (one set everywhere). Each entry carries its own licence line; 'replaces' (optional) names the Mixkit sound it stands in for.",
-  "howToChange": "This file is the whole list (Hipster owns the picks). library: each sound (id, file, licence, source, optional 'replaces' = the Mixkit id it stands in for, optional 'volume' 0-1.5, default 1). picks: key -> library id; a pick plays in every Oasis, the owner's included. Keys the code plays: a spell id (its cast; the spellbook's sound), 'bolt-cast' (any bolt without its own pick), 'impact-fire' / 'impact-lightning' / 'impact-ice' then 'impact' (a bolt landing), 'conjure' (an agent conjuring, keep about 4.8 s), 'portal' (a form portal opening), 'summon', 'sky-change', 'ground-change' (3 s changes), 'ui-confirm' (a menu click), 'brush-start', 'brush-loop' (looped while drawing), 'brush-end', 'place-groundslam', 'place-stonespikes', 'place-tidalnova', 'place-tornado', 'place-waterimpact', 'place-skypillar', 'place-prismshatter', 'place-inkbloom', 'place-fireflies', 'place-confettipop' (the Ground Slam, Stone Spikes, Tidal Nova, Tornado, Water Impact, Sky Pillar, Prism Shatter, Ink Bloom, Fireflies and Confetti Pop conjurations). An entry may list 'variants' (more takes of the same sound): one plays at random each time. A key without a pick keeps its old sound or stays silent. The code (src/lib/spell-sounds.ts) bundles this file; change nothing else. Check: npx vitest run src/lib/__tests__/spell-sounds-shipped.test.ts",
+  "howToChange": "This file is the whole list (Hipster owns the picks). library: each sound (id, file, licence, source, optional 'replaces' = the Mixkit id it stands in for, optional 'volume' 0-1.5, default 1). picks: key -> library id; a pick plays in every Oasis, the owner's included. Keys the code plays: a spell id (its cast; the spellbook's sound), 'bolt-cast' (any bolt without its own pick), 'impact-fire' / 'impact-lightning' / 'impact-ice' then 'impact' (a bolt landing), 'conjure' (an agent conjuring, keep about 4.8 s), 'portal' (a form portal opening), 'summon', 'sky-change', 'ground-change' (3 s changes), 'ui-confirm' (a menu click), 'brush-start', 'brush-loop' (looped while drawing), 'brush-end', 'dash-loop' (held while dashing, a seamless loop), 'place-groundslam', 'place-stonespikes', 'place-tidalnova', 'place-tornado', 'place-waterimpact', 'place-skypillar', 'place-prismshatter', 'place-inkbloom', 'place-fireflies', 'place-confettipop' (the Ground Slam, Stone Spikes, Tidal Nova, Tornado, Water Impact, Sky Pillar, Prism Shatter, Ink Bloom, Fireflies and Confetti Pop conjurations). An entry may list 'variants' (more takes of the same sound): one plays at random each time. A key without a pick keeps its old sound or stays silent. The code (src/lib/spell-sounds.ts) bundles this file; change nothing else. Check: npx vitest run src/lib/__tests__/spell-sounds-shipped.test.ts",
   "format": "OGG Vorbis q3, mono, 44.1 kHz, levelled to the Mixkit sound it replaces (EBU R128). Made by Battlemage with ffmpeg: trimmed, layered, an echo tail on the short ones.",
   "license": "Per entry: each sound's 'licence' says what it is (CC0 from rubberduck on OpenGameArt, or made with ElevenLabs on the owner's paid plan). Files under /audio/spells-cc0/ ship (the folder's name is older than its contents). Files under /audio/spells-own/ do not ('ships': false: the owner's own voice until he says yes); a release plays the entry's 'fallback' for the picks that name them. A 'fallback' on a shipped entry is the CC0 sound to play if its file is missing.",
   "picks": {
-    "brush-wand": "cc0-glitter",
+    "brush-wand": "brush-appear-shimmer",
     "catalog-place": "el-place-object",
     "text-to-3d": "cc0-impact-boom",
     "text-3d": "cc0-impact-boom",
-    "text-to-pic": "cc0-cast-whoosh",
     "text-to-music": "el-music-made",
     "impact": "el-fire-impact",
     "conjure": "conjure-owner",
@@ -29,9 +28,22 @@
     "place-inkbloom": "water-impact",
     "place-fireflies": "cc0-harp-chime",
     "place-confettipop": "cc0-bubbles",
-    "bolt-cast": "el-bolt-cast"
+    "bolt-cast": "el-bolt-cast",
+    "brush-loop": "brush-shimmer-loop",
+    "dash-loop": "dash-wind-loop"
   },
   "library": [
+    {
+      "id": "brush-shimmer-loop",
+      "file": "/audio/spells-cc0/brush-shimmer-loop.wav",
+      "label": "Brush: airy shimmer",
+      "vibe": "brush-loop (while the brush moves)",
+      "source": "Synthesised in code by Battlemage for the Oasis, 2026-12-08 (no samples): soft filtered air with small glints, a seamless 4 s loop at -26 dB RMS; the owner: the brush wand has no sound while drawing",
+      "volume": 1,
+      "licence": "CC0: made in code for the Oasis, no samples, no generation",
+      "ships": true,
+      "fallback": null
+    },
     {
       "id": "click-felt-tap",
       "file": "/audio/spells-cc0/click-felt-tap.wav",
@@ -389,6 +401,39 @@
       "ships": true,
       "fallback": "cc0-cast-whoosh",
       "licence": "Made with ElevenLabs Sound Effects on the owner's paid plan (2026-11-24), used inside the Oasis and shipped with it. Not CC0."
+    },
+    {
+      "id": "dash-wind-loop",
+      "file": "/audio/spells-cc0/dash-wind-loop.wav",
+      "label": "Dash: deep wind drone",
+      "vibe": "dash-loop (held while dashing)",
+      "source": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): low wind with a slow swell over a deep drone, a seamless 4 s loop",
+      "volume": 0.9,
+      "licence": "CC0: made in code for the Oasis, no samples, no generation",
+      "ships": true,
+      "fallback": null
+    },
+    {
+      "id": "brush-appear-shimmer",
+      "file": "/audio/spells-cc0/brush-appear-shimmer.wav",
+      "label": "Brush wand: crisp shimmer",
+      "vibe": "brush-wand (the wand appears)",
+      "source": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): a bright swish with a rising run of glints",
+      "volume": 0.9,
+      "licence": "CC0: made in code for the Oasis, no samples, no generation",
+      "ships": true,
+      "fallback": null
+    },
+    {
+      "id": "level-up-chime",
+      "file": "/audio/spells-cc0/level-up-chime.wav",
+      "label": "Level up: warm chime",
+      "vibe": "level-up (the player steps up a level)",
+      "source": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): four soft bell notes rising C-E-G-C over a warm chord, restrained, 1.9 s",
+      "volume": 0.9,
+      "licence": "CC0: made in code for the Oasis, no samples, no generation",
+      "ships": true,
+      "fallback": null
     }
   ]
 }

@@ -12,12 +12,9 @@ import type { CarbonMission } from '../../lib/village/carbon-missions'
 import { startOwnRun } from './work-vow-client'
 import { CarbonHeader, CarbonRow } from './CarbonRow'
 
-export const NOW_CHANGED = 'oasis:now-changed'
+import { NOW_CHANGED, nowChanged } from '../../lib/village/mission-board-events'
 
-/** Tell every Now list to read again (after an answer, a start, an end). */
-export function nowChanged(): void {
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(NOW_CHANGED))
-}
+export { NOW_CHANGED, nowChanged }
 
 /** The Now missions, read on mount, every minute, and whenever something changed them. */
 export function useNowMissions(): CarbonMission[] | null {

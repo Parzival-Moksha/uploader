@@ -12,9 +12,32 @@ export const VR_FRAMEBUFFER_SCALE = 0.8
  *  recommended size, (0.6/0.8)^2 = 56% of the default's pixels. */
 export const VR_FRAMEBUFFER_SCALE_FAST = 0.6
 
+/** The 'full' VR picture (the owner, 14 Dec): the runtime's recommended size as it is, (1.0/0.8)^2 = 156% of the default's pixels. */
+export const VR_FRAMEBUFFER_SCALE_FULL = 1.0
+
+export type VrPicture = 'faster' | 'sharper' | 'full'
+/** The three pictures in the order the change button steps through them, with the scale each one asks of the runtime. */
+export const VR_PICTURES: ReadonlyArray<{ id: VrPicture; label: string; scale: number }> = [
+  { id: 'faster', label: 'Faster', scale: VR_FRAMEBUFFER_SCALE_FAST },
+  { id: 'sharper', label: 'Sharper', scale: VR_FRAMEBUFFER_SCALE },
+  { id: 'full', label: 'Full', scale: VR_FRAMEBUFFER_SCALE_FULL },
+]
+
+/** The picture after this one (Faster, Sharper, Full, then Faster again); anything unknown counts as the default, Sharper. */
+export function vrNextPicture(current: VrPicture | undefined): VrPicture {
+  const at = VR_PICTURES.findIndex(picture => picture.id === current)
+  return VR_PICTURES[((at < 0 ? 1 : at) + 1) % VR_PICTURES.length].id
+}
+
+/** 'Full (1.0)', 'Sharper (0.8)', 'Faster (0.6)': the name and the scale, as the desktop's Picture chip shows them. */
+export function vrPictureLabel(current: VrPicture | undefined): string {
+  const picture = VR_PICTURES.find(item => item.id === current) ?? VR_PICTURES[1]
+  return `${picture.label} (${picture.scale.toFixed(1)})`
+}
+
 /** The framebuffer scale for the next VR entry (a session's layer keeps the scale it started with). */
-export function vrFramebufferScale(prefs: { vrSharpness?: 'sharper' | 'faster' }): number {
-  return prefs.vrSharpness === 'faster' ? VR_FRAMEBUFFER_SCALE_FAST : VR_FRAMEBUFFER_SCALE
+export function vrFramebufferScale(prefs: { vrSharpness?: VrPicture }): number {
+  return (VR_PICTURES.find(picture => picture.id === prefs.vrSharpness) ?? VR_PICTURES[1]).scale
 }
 
 /** FlopSaver never goes below this level in VR: tier 2 (glow and post effects, world-object shadows, the 4096 shadow
@@ -29,15 +52,10 @@ export const VR_FLOP_CEILING = 2
 /** Village bodies further than this from the head are not drawn in VR (their desks and tags stay). */
 export const VR_BODY_DRAW_M = 25
 
-/** The on-screen frame rate line: shown while the last second averaged under this, hidden again at HIDE or above. */
-export const VR_FPS_WARN = 60
-const VR_FPS_HIDE = 63
-
 /** Frames per second over a sliding one-second window, from per-frame deltas (seconds). */
 export class VrFrameMeter {
   private frames: number[] = []
   private sum = 0
-  private showing = false
 
   /** Feed one frame; returns the average fps over the last second (0 until there is a frame). */
   frame(deltaSeconds: number): number {
@@ -52,24 +70,21 @@ export class VrFrameMeter {
     return this.sum > 0 ? this.frames.length / this.sum : 0
   }
 
-  /** The line to show, or null: shown under VR_FPS_WARN once a full second is measured, hidden at VR_FPS_HIDE. */
-  line(): string | null {
-    const fps = this.fps()
-    if (this.sum < 0.95) return this.showing ? vrFpsText(fps) : null
-    if (this.showing ? fps >= VR_FPS_HIDE : fps >= VR_FPS_WARN) { this.showing = false; return null }
-    this.showing = true
-    return vrFpsText(fps)
-  }
+  line(): string { return vrFpsText(this.fps()) }
 
   reset(): void {
-    this.frames = []; this.sum = 0; this.showing = false
+    this.frames = []; this.sum = 0
   }
 }
 
-/** "52 fps (under 60)"; between 60 and the hide point just "61 fps" (VR visionary, 29 Nov: it said "61 fps (under 60)"). */
+/** Show the same rounded number that selects the band, including at the 45 and 72 Hz boundaries. */
 export function vrFpsText(fps: number): string {
-  const n = Math.round(fps)
-  return n < VR_FPS_WARN ? `${n} fps (under ${VR_FPS_WARN})` : `${n} fps`
+  return fps > 0 ? `${Math.round(fps)} fps` : '— fps'
+}
+
+export function vrFpsColor(fps: number): string {
+  const hz = Math.round(fps)
+  return hz >= 72 ? '#86efac' : hz >= 45 ? '#fbbf24' : '#fca5a5'
 }
 
 /** Is a body at (x, z) drawn for a head at (hx, hz)? */
@@ -109,6 +124,54 @@ export class VrFrameTiming {
     }
     this.cpu = []; this.intervals = []
     return out
+  }
+}
+
+type ShadowMap = Pick<THREE.WebGLRenderer['shadowMap'], 'enabled' | 'autoUpdate' | 'needsUpdate' | 'render'>
+type RenderCounters = { calls: number; triangles: number }
+
+/** Measure CPU time and draws before Three resets its counters for the colour pass. */
+export function profileVrShadowPass(
+  map: ShadowMap,
+  getCounters: () => RenderCounters,
+  shouldMeasure: (scene: THREE.Scene) => boolean,
+  now = () => performance.now(),
+) {
+  const render = map.render
+  let cpu: number[] = []
+  let draws = 0
+  let triangles = 0
+
+  const wrapped: typeof map.render = function (this: ShadowMap, lights, scene, camera) {
+    if (!map.enabled || (!map.autoUpdate && !map.needsUpdate) || !shouldMeasure(scene) ||
+      !lights.some(light => light.shadow && (light.shadow.autoUpdate || light.shadow.needsUpdate))) {
+      return render.call(this, lights, scene, camera)
+    }
+    const counters = getCounters()
+    const beforeCalls = counters.calls
+    const beforeTriangles = counters.triangles
+    const start = now()
+    render.call(this, lights, scene, camera)
+    cpu.push(now() - start)
+    draws += counters.calls - beforeCalls
+    triangles += counters.triangles - beforeTriangles
+  }
+  map.render = wrapped
+  return {
+    report() {
+      const result = {
+        shadowPasses: cpu.length,
+        shadowDraws: draws,
+        shadowTriangles: triangles,
+        shadowCpuAvgMs: stat(cpu, average),
+        shadowCpuP95Ms: stat(cpu, v => percentile(v, 0.95)),
+      }
+      cpu = []; draws = 0; triangles = 0
+      return result
+    },
+    stop() {
+      if (map.render === wrapped) map.render = render
+    },
   }
 }
 

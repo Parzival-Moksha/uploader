@@ -1,0 +1,130 @@
+// /powerpoint stranger-facing door, part 2 (Architect, 13 Dec 2026).
+// POST /api/slides/create { deck, count, style: 'boards' | 'stars', name? } -> { ok, worldUrl, qrUrl, worldName, slideCount }
+// Exists so the public /powerpoint page never needs /api/oasis-tools (which exposes every tool). It can do one thing:
+// turn the slide pictures already uploaded under the slide shelf (this caller's deck) into an unlisted gallery world.
+
+import { NextRequest, NextResponse } from 'next/server'
+
+import { prisma } from '@/lib/db'
+import { callTool } from '@/lib/mcp/oasis-tools'
+import { clientKeyFromRequest, consumeRateLimit } from '@/lib/relay/rate-limit'
+import { getOasisMode, readBrowserSession } from '@/lib/session'
+import { isSlideLayoutKind, isSlideStyle, type SlideLayoutKind } from '@/lib/slide-gallery'
+import { slideOwner } from '@/lib/slide-owner'
+import { SLIDE_WEB_MAX, deckResult, isDeckId, markDeckUsed, maybeSweepSlides, readDeck } from '@/lib/slide-upload'
+
+export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
+
+const PER_CLIENT = { limit: 8, windowMs: 10 * 60_000 }
+const WORLDS_PER_VISITOR = 8
+const GLOBAL = { limit: 60, windowMs: 60 * 60_000 }
+
+function publicBaseUrl(request: NextRequest): string {
+  const proto = (request.headers.get('x-forwarded-proto') || '').split(',')[0]?.trim()
+  const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '').split(',')[0]?.trim()
+  if (!host) return ''
+  const loopback = host.startsWith('127.0.0.1') || host.startsWith('localhost') || host.startsWith('[::1]')
+  return `${proto === 'http' && !loopback ? 'https' : proto || (loopback ? 'http' : 'https')}://${host}`
+}
+
+export async function POST(request: NextRequest) {
+  const mode = getOasisMode()
+  const session = readBrowserSession(request)
+  if (mode === 'hosted' && !session) {
+    return NextResponse.json({ ok: false, message: 'Open the page again to start a session.' }, { status: 401 })
+  }
+
+  const client = consumeRateLimit({ key: `slides-create:${clientKeyFromRequest(request.headers)}`, ...PER_CLIENT })
+  const everyone = client.allowed ? consumeRateLimit({ key: 'slides-create:global', ...GLOBAL }) : client
+  if (!client.allowed || !everyone.allowed) {
+    const retry = Math.max(client.retryAfterSeconds, everyone.retryAfterSeconds, 1)
+    return NextResponse.json({ ok: false, message: 'Lots of presentations being built right now. Try again in a few minutes.' }, { status: 429, headers: { 'Retry-After': String(retry) } })
+  }
+
+  const body = await request.json().catch(() => null) as { deck?: unknown; count?: unknown; style?: unknown; layout?: unknown; name?: unknown } | null
+  const count = Number(body?.count)
+  if (!isDeckId(body?.deck) || !Number.isInteger(count) || count < 1 || count > SLIDE_WEB_MAX) {
+    return NextResponse.json({ ok: false, message: 'Upload your slides first.' }, { status: 400 })
+  }
+  const style = isSlideStyle(body?.style) ? body.style : 'boards'
+  const layout = isSlideLayoutKind(body?.layout) ? body.layout : 'circle'
+  const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : 'Presentation'
+
+  const owner = slideOwner(request)
+  // A retry for a deck that already became a world (the first answer was lost) gets the same link, not a second world.
+  const earlier = await deckResult(body.deck as string, owner)
+  if (earlier) return NextResponse.json({ ok: true, ...earlier })
+
+  // One build per deck at a time: a retry that arrives while the first Create is still building (the page gave up on it)
+  // waits for that build and gets its answer, instead of building a second world.
+  const key = `${owner}|${body.deck}`
+  const running = building.get(key)
+  if (running) return respond(await running)
+  const work = buildWorld({ deck: body.deck as string, count, style, layout, name, owner, session, mode, base: publicBaseUrl(request) })
+  building.set(key, work)
+  try {
+    return respond(await work)
+  } finally {
+    building.delete(key)
+  }
+}
+
+type Outcome = { status: number; body: Record<string, unknown> }
+const building = new Map<string, Promise<Outcome>>()
+
+function respond(outcome: Outcome) {
+  return NextResponse.json(outcome.body, { status: outcome.status })
+}
+
+async function buildWorld(input: {
+  deck: string
+  count: number
+  style: 'boards' | 'stars'
+  layout: SlideLayoutKind
+  name: string
+  owner: string
+  session: ReturnType<typeof readBrowserSession>
+  mode: ReturnType<typeof getOasisMode>
+  base: string
+}): Promise<Outcome> {
+  const { deck, count, style, layout, name, owner, session, mode } = input
+  try {
+    // The first Create may have finished while this one waited its turn at the door.
+    const finished = await deckResult(deck, owner)
+    if (finished) return { status: 200, body: { ok: true, ...finished } }
+    await maybeSweepSlides()
+
+    if (mode === 'hosted' && session) {
+      const owned = await prisma.world.count({ where: { userId: session.browserSessionId } }).catch(() => 0)
+      if (owned >= WORLDS_PER_VISITOR) {
+        return { status: 429, body: { ok: false, message: `You already have ${WORLDS_PER_VISITOR} worlds. Reuse one of your links.` } }
+      }
+    }
+
+    const read = await readDeck(deck, count, owner)
+    if (!read.ok) {
+      return read.reason === 'incomplete'
+        ? { status: 422, body: { ok: false, code: 'incomplete', message: 'Some slides did not arrive. Press Build to send them again.' } }
+        : { status: 410, body: { ok: false, code: 'invalid', message: 'That upload is no longer available. Press Build to start again.' } }
+    }
+    const slides = read.slides
+
+    const result = await callTool('create_world_from_slides', { slides, style, layout, name, publicBaseUrl: input.base }, {
+      source: 'api',
+      userId: session?.browserSessionId || 'local-user',
+      requireExplicitWorld: false,
+    })
+    const data = (result.data || {}) as { worldUrl?: string; qrUrl?: string; worldName?: string; slideCount?: number }
+    if (!result.ok || !data.worldUrl) {
+      // The builder failed; the pictures are fine, so the page keeps the deck and retries Create only.
+      return { status: 502, body: { ok: false, code: 'build', message: result.message || 'Could not build the gallery. Try again.' } }
+    }
+    const made = { worldUrl: data.worldUrl, qrUrl: data.qrUrl, worldName: data.worldName || name, slideCount: data.slideCount ?? slides.length }
+    await markDeckUsed(deck, made)
+    return { status: 200, body: { ok: true, ...made } }
+  } catch (error) {
+    console.error('[slides/create] crashed', error)
+    return { status: 500, body: { ok: false, message: 'Could not build the gallery. Try again.' } }
+  }
+}

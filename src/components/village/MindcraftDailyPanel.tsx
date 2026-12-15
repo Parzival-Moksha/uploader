@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { kitConfirm } from '@/components/ui-kit'
+import { missionMultiplier } from '../../lib/village/mission-xp'
 import {
   formatClock,
   type MindcraftBook,
@@ -45,12 +46,13 @@ function dayLabel(date: string): string {
 /** Legacy narrow popup width (400px); the Stats window is 70% wider (680px) across all tabs. */
 export const LEGACY_POPUP_WIDTH = 400
 export const STATS_POPUP_WIDTH = 680
-export const STATS_POPUP_TOP_DESKTOP = 72
+/** Aligned with the top-left Menu button (`top-4` = 16px) so the Stats window uses the full screen height cleanly. */
+export const STATS_POPUP_TOP_DESKTOP = 16
 export const STATS_POPUP_TOP_MOBILE = 116
 
 /**
  * Pure layout geometry for the bottom-left Stats window:
- * - Fixed top anchor (`top`, never `bottom`), so the header and tabs never jump when height changes.
+ * - Fixed top anchor (`top`, never `bottom`), aligned with the top-left Menu button so the header never jumps.
  * - Consistent 680px target width (+70% over the old 400px popup), clamped to available viewport width.
  */
 export function statsPopupGeometry(viewportWidth: number, left: number): {
@@ -63,7 +65,7 @@ export function statsPopupGeometry(viewportWidth: number, left: number): {
   return {
     width: Math.min(STATS_POPUP_WIDTH, maxAvailable),
     top: narrow ? STATS_POPUP_TOP_MOBILE : STATS_POPUP_TOP_DESKTOP,
-    maxHeight: narrow ? 'calc(100vh - 128px)' : 'calc(100vh - 168px)',
+    maxHeight: narrow ? 'calc(100vh - 128px)' : 'calc(100vh - 120px)',
   }
 }
 
@@ -110,16 +112,31 @@ function DayPip({ day, today, target, liveSeconds }: { day: WorkDayView; today: 
   )
 }
 
+interface DailyMissionPart {
+  label: string
+  seconds: number
+  missionName?: string
+  multiplier?: number
+  xp?: number
+}
+
 /** A day's mission units fold into one "On missions" unit that opens into each mission, next to "With agents" (the owner, 9 Dec). */
 export function groupMissionUnits(units: WorkUnit[]): WorkUnit[] {
   const missions = units.filter(u => u.kind === 'mission' && !u.parts)
   if (!missions.length) return units
+  const parts: DailyMissionPart[] = missions.map(u => ({
+    label: u.xp ? `${u.label} · ${Math.round(u.xp)} XP` : u.label,
+    seconds: u.seconds,
+    missionName: u.label,
+    multiplier: missionMultiplier(u.priority),
+    xp: Math.round(u.xp),
+  }))
   const group: WorkUnit = {
     kind: 'mission',
     label: 'On missions',
     seconds: missions.reduce((sum, u) => sum + u.seconds, 0),
-    xp: Math.round(missions.reduce((sum, u) => sum + u.xp, 0) * 10) / 10,
-    parts: missions.map(u => ({ label: u.xp ? `${u.label} · ${u.xp} XP` : u.label, seconds: u.seconds })),
+    xp: Math.round(missions.reduce((sum, u) => sum + u.xp, 0)),
+    parts,
   }
   return [group, ...units.filter(u => !missions.includes(u))].sort((a, b) => b.seconds - a.seconds)
 }
@@ -175,12 +192,38 @@ function DailyUnitRow({
       {foldable && unit.parts && (
         <SmoothRoll open={open}>
           <div className="ml-4 flex flex-col gap-0.5 border-l border-white/10 pl-2.5 pt-0.5">
-            {unit.parts.map((part, idx) => (
-              <div key={`${part.label}-${idx}`} className="flex items-start gap-2 text-[12px] text-white/75">
-                <span className="shrink-0 whitespace-nowrap font-bold tabular-nums">{formatClock(part.seconds)}</span>
-                <span className="min-w-0 break-words">{part.label}</span>
-              </div>
-            ))}
+            {(unit.parts as DailyMissionPart[]).map((part, idx) =>
+              typeof part.multiplier === 'number' && part.missionName ? (
+                <div
+                  key={`${part.label}-${idx}`}
+                  data-daily-mission-part="1"
+                  className="flex items-baseline justify-between gap-2 text-[12px] text-white/80"
+                >
+                  <span className="min-w-0 flex-1 break-words">{part.missionName}</span>
+                  <span
+                    data-daily-mission-cols="1"
+                    className="inline-grid shrink-0 grid-cols-[auto_3.1rem_4.25rem] items-baseline gap-x-2 tabular-nums"
+                  >
+                    <span className="text-right font-bold">{formatClock(part.seconds)}</span>
+                    <span
+                      data-work-mult="1"
+                      className="text-right font-semibold text-amber-200/80"
+                      title={`Mission XP multiplier: ${part.multiplier.toFixed(1)}×`}
+                    >
+                      {part.multiplier.toFixed(1)}×
+                    </span>
+                    <span className="text-right text-white/55">
+                      {typeof part.xp === 'number' && part.xp > 0 ? `${Math.round(part.xp)} XP` : ''}
+                    </span>
+                  </span>
+                </div>
+              ) : (
+                <div key={`${part.label}-${idx}`} className="flex items-start gap-2 text-[12px] text-white/75">
+                  <span className="shrink-0 whitespace-nowrap font-bold tabular-nums">{formatClock(part.seconds)}</span>
+                  <span className="min-w-0 break-words">{part.label}</span>
+                </div>
+              ),
+            )}
           </div>
         </SmoothRoll>
       )}
@@ -254,19 +297,34 @@ function EarlierDaysList({
   )
 }
 
-function WhereTimeWent({ snapshot }: { snapshot: WorkSnapshot }) {
+function WhereTimeWent({ snapshot, liveSeconds }: { snapshot: WorkSnapshot; liveSeconds: number }) {
   const live = useLiveWork()
   const now = useSecond()
   const day = snapshot.summary
   if (!day) return null
   const agents = day.agentHours.agents.map(a => ({ key: a.key, name: a.name, seconds: a.totalSeconds, xp: a.xp }))
+  const siliconList = siliconRows(agents, live.working, now)
+  const carbonTotal = Math.max(day.seconds, liveSeconds)
+  const siliconTotal = Math.max(day.agentHours.totalSeconds, live.agents)
   return (
     <div className="mt-2">
-      <div className="mc-label mb-0.5">Your time today</div>
+      <div className="mb-0.5 flex items-baseline justify-between gap-2">
+        <div className="mc-label" style={{ color: '#f1dca8' }}>Carbon</div>
+        <div className="text-[12.5px] font-bold tabular-nums" style={{ color: '#f1dca8' }}>
+          Total {formatClock(carbonTotal)}
+          <span className="text-white/45"> · {Math.round(day.xp)} XP</span>
+        </div>
+      </div>
       <WorkRowList rows={carbonRows(day)} tone="carbon" empty="Nothing counted yet today." />
       <div className="my-2 border-t border-white/10" />
-      <div className="mc-label mb-0.5">Your agents&apos; time today</div>
-      <WorkRowList rows={siliconRows(agents, live.working, now)} tone="silicon" empty="No agent has worked yet today." />
+      <div className="mb-0.5 flex items-baseline justify-between gap-2">
+        <div className="mc-label" style={{ color: '#d8b4fe' }}>Silicon</div>
+        <div className="text-[12.5px] font-bold tabular-nums" style={{ color: '#d8b4fe' }}>
+          Total {formatClock(siliconTotal)}
+          <span className="text-white/45"> · {Math.round(day.agentHours.xp)} XP</span>
+        </div>
+      </div>
+      <WorkRowList rows={siliconList} tone="silicon" empty="No agent has worked yet today." />
     </div>
   )
 }
@@ -328,8 +386,8 @@ export function MindcraftDailyPanel({ snapshot, liveSeconds, initialBook, initia
   const row = 'flex items-baseline justify-between gap-3'
   const stake = (date: string, status: string) => {
     const day = snapshot.commitments?.[0]?.days.find(item => item.date === date)
-    if (status === 'hit') return day && day.status === 'hit' ? ` +${day.bonusXp} · hit` : ' · hit'
-    if (status === 'missed') return ` −${day?.penaltyXp ?? 0} · missed`
+    if (status === 'hit') return day && day.status === 'hit' ? ` +${Math.round(day.bonusXp)} · hit` : ' · hit'
+    if (status === 'missed') return ` −${Math.round(day?.penaltyXp ?? 0)} · missed`
     return ' · open'
   }
 
@@ -375,7 +433,7 @@ export function MindcraftDailyPanel({ snapshot, liveSeconds, initialBook, initia
 
         <CommittedList snapshot={snapshot} title="Committed: today and the coming days" />
         <CommitHistory snapshot={snapshot} />
-        <WhereTimeWent snapshot={snapshot} />
+        <WhereTimeWent snapshot={snapshot} liveSeconds={liveSeconds} />
 
         <div className="mt-1 pt-1 border-t border-white/10">
           <ManualTimeForm
@@ -401,13 +459,13 @@ export function MindcraftDailyPanel({ snapshot, liveSeconds, initialBook, initia
               {c.today && (
                 <div>
                   Today: finish the last {formatClock(c.today.remainingSeconds)} for{' '}
-                  <span className="font-bold" style={{ color: GREEN }}>+{c.today.bonusIfHit} XP</span>; stop now and it costs{' '}
-                  <span className="font-bold" style={{ color: RED }}>−{c.today.penaltyIfStopped} XP</span>.
+                  <span className="font-bold" style={{ color: GREEN }}>+{Math.round(c.today.bonusIfHit)} XP</span>; stop now and it costs{' '}
+                  <span className="font-bold" style={{ color: RED }}>−{Math.round(c.today.penaltyIfStopped)} XP</span>.
                 </div>
               )}
               <div className="text-white/70">
-                So far: <span style={{ color: GREEN }}>+{c.bonusXp}</span> earned,{' '}
-                <span style={{ color: RED }}>−{c.penaltyXp}</span> lost.
+                So far: <span style={{ color: GREEN }}>+{Math.round(c.bonusXp)}</span> earned,{' '}
+                <span style={{ color: RED }}>−{Math.round(c.penaltyXp)}</span> lost.
               </div>
             </div>
           ))}
@@ -415,7 +473,7 @@ export function MindcraftDailyPanel({ snapshot, liveSeconds, initialBook, initia
             <div className={`${row} text-[12.5px]`}>
               <span className="text-white/60">The vow so far</span>
               <span className="font-bold tabular-nums">
-                {snapshot.totals.xp} + {snapshot.totals.bonusXp} − {snapshot.totals.penaltyXp} = {snapshot.totals.netXp} XP
+                {Math.round(snapshot.totals.xp)} + {Math.round(snapshot.totals.bonusXp)} − {Math.round(snapshot.totals.penaltyXp)} = {Math.round(snapshot.totals.netXp)} XP
               </span>
             </div>
           )}
@@ -447,7 +505,7 @@ export function MindcraftDailyPanel({ snapshot, liveSeconds, initialBook, initia
                     >
                       <span>{dayLabel(day.date)}</span>
                       <span className="tabular-nums">
-                        {status === 'ahead' ? '–' : `${formatClock(seconds)} · ${day.xp} XP${stake(day.date, status)}`}
+                        {status === 'ahead' ? '–' : `${formatClock(seconds)} · ${Math.round(day.xp)} XP${stake(day.date, status)}`}
                       </span>
                     </div>
                   )

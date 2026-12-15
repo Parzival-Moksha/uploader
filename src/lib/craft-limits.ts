@@ -7,6 +7,7 @@
 
 export const CRAFT_MAX_PIECES = 150
 export const CRAFT_MAX_MS = 150_000
+export const CRAFT_PREMIUM_CAP_CODE = 'premium_craft_budget_exhausted'
 
 export type CraftStop = 'pieces' | 'time' | null
 

@@ -4,9 +4,10 @@
 // no store field is needed for a one-shot hint. The circle and the Agents list open it without "here": as before.
 
 import { openVillagePicker } from './village-actions'
+import type { SUMMON_HARNESSES } from '../../lib/spellbook'
 
-/** The agent kinds the summon menu shows. Codex and phone call have no engine runtime yet (shown greyed). */
-export type SummonKind = 'claude' | 'hermes' | 'codex' | 'grok' | 'gemini' | 'pi' | 'phone'
+/** The summon menu only lists the supported harnesses. */
+export type SummonKind = typeof SUMMON_HARNESSES[number]['kind']
 
 export interface SummonRequest {
   kind: SummonKind | null

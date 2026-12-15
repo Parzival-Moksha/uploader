@@ -26,6 +26,7 @@ import { MediaBubble } from './MediaBubble'
 import { useAgentVoiceInput } from '@/hooks/useAgentVoiceInput'
 import { AgentVoiceInputButton } from './AgentVoiceInputButton'
 import { useAutoresizeTextarea } from '@/hooks/useAutoresizeTextarea'
+import { Roll } from '@/components/ui-kit/Roll'
 
 function joinAnorakPrompt(base: string, addition: string): string {
   if (!addition) return base
@@ -521,7 +522,7 @@ export function AnorakContent({
   return (
     <div className="flex flex-col flex-1 min-h-0">
       {/* ═══ SESSION PICKER (only in showSessionControls mode) ═══ */}
-      {showSessionControls && showSessionPicker && (
+      <Roll open={showSessionControls && showSessionPicker}>{() => (
         <div
           className="border-b border-white/10 max-h-[200px] overflow-y-auto"
           style={{ background: 'rgba(0,0,0,0.4)', scrollbarWidth: 'thin', scrollbarColor: '#1e293b transparent' }}
@@ -569,7 +570,7 @@ export function AnorakContent({
             </>
           )}
         </div>
-      )}
+      )}</Roll>
 
       {/* Loading history overlay */}
       {loadingHistory && (

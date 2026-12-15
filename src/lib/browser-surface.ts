@@ -59,6 +59,57 @@ export function isSameOriginSurface(url: string, here?: { origin: string } | nul
   try { return new URL(url, here.origin).origin === here.origin } catch { return false }
 }
 
+/** What every browser-window frame may do: scripts, forms and popups, never this site's origin (28 Nov 2026). */
+export const BROWSER_FRAME_SANDBOX = 'allow-scripts allow-forms allow-popups'
+
+// Names that only mean something on the visitor's own machine or network: RFC 6761/6762/8375 special-use names
+// (home.arpa is the residential one, Merge Kid 15 Dec) and the suffixes home routers and offices hand out.
+const LOCAL_NAMES = ['localhost', 'local', 'internal', 'home.arpa', 'test', 'invalid', 'example', 'onion', 'lan', 'home', 'localdomain', 'intranet', 'corp', 'private']
+
+// Loopback, private-network and link-local hosts: a world must not open the visitor's own machine or LAN with its
+// real origin (its cookies and storage). Only names on the open web get one.
+function isOpenWebHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (!h || !h.includes('.') && !h.includes(':')) return false
+  if (LOCAL_NAMES.some(name => h === name || h.endsWith(`.${name}`))) return false
+  const v4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/)
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])]
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return false
+    if (a === 169 && b === 254) return false
+    if (a === 172 && b >= 16 && b <= 31) return false
+    if (a === 192 && b === 168) return false
+    if (a === 100 && b >= 64 && b <= 127) return false
+    return true
+  }
+  if (h.includes(':')) {
+    // Unspecified, loopback and every IPv4-in-IPv6 form (::a.b.c.d, ::ffff:, NAT64 64:ff9b::/96; Merge Goat, 15 Dec).
+    if (h.startsWith('::') || /^64:ff9b:/.test(h)) return false
+    if (/^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)) return false
+    return true
+  }
+  return true
+}
+
+/**
+ * The sandbox for a browser window showing `url` (the address the frame loads, after sameOasisPath).
+ * An https page on another site of the open web also gets allow-same-origin: it runs as ITSELF (its own storage,
+ * IndexedDB and cookies, and its own nested frames), which charting pages need (DexScreener's TradingView chart hung
+ * on "Loading chart settings", 15 Dec 2026). It stays another origin, so it still cannot touch the Oasis.
+ * Everything else keeps the opaque sandbox: the welcome page, the Oasis's own paths and origin (an HTML file under
+ * public/ must never run as the Oasis), plain http, and loopback or private-network hosts.
+ * The one way back to the Oasis's origin, the page navigating its own frame to an Oasis address (the sandbox flags
+ * stay with the frame), is refused at the door: src/lib/frame-fence.ts in src/middleware.ts.
+ */
+export function browserFrameSandbox(url: string, here?: { origin: string } | null): string {
+  if (!url || !here || !/^https:\/\//i.test(url)) return BROWSER_FRAME_SANDBOX
+  if (isSameOriginSurface(url, here)) return BROWSER_FRAME_SANDBOX
+  let parsed: URL
+  try { parsed = new URL(url) } catch { return BROWSER_FRAME_SANDBOX }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !isOpenWebHost(parsed.hostname)) return BROWSER_FRAME_SANDBOX
+  return `${BROWSER_FRAME_SANDBOX} allow-same-origin`
+}
+
 type WithBehaviors = { behaviors?: unknown }
 
 /**

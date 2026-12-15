@@ -21,6 +21,7 @@ export const CRAFT_MODEL_OPTIONS: readonly CraftModelOption[] = [
   { id: 'cc-fable-5-2', label: 'Claude Code · Fable 5.2', provider: 'claude-code', cliModel: 'claude-fable-5-2' },
   { id: 'anthropic/claude-opus-5.5', label: 'Claude Opus 5.5', provider: 'openrouter' },
   { id: 'anthropic/claude-fable-5.2', label: 'Claude Fable 5.2', provider: 'openrouter' },
+  { id: 'openai/gpt-6.3-astra', label: 'GPT-6.3 Astra', provider: 'openrouter' },
   { id: 'openai/gpt-6.2-astra', label: 'GPT-6.2 Astra', provider: 'openrouter' },
   { id: 'openai/gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: 'openrouter' },
   { id: 'google/gemini-4-neon', label: 'Gemini 4 Neon', provider: 'openrouter' },

@@ -14,6 +14,8 @@ interface Tip { text: string; x: number; y: number; below: boolean }
 
 const DELAY_MS = 380
 const MAX_WIDTH = 300
+/** The mouse events a finger leaves behind (mouseover after a tap) come within this long of the touch. */
+const TOUCH_ECHO_MS = 1200
 
 function tipHost(target: EventTarget | null): HTMLElement | null {
   let el = target as HTMLElement | null
@@ -29,6 +31,7 @@ export function GameTooltip() {
   useEffect(() => startUiSounds(), [])
   const hostRef = useRef<HTMLElement | null>(null)
   const timerRef = useRef<number | null>(null)
+  const lastTouchRef = useRef(0)
 
   useEffect(() => {
     const clear = () => {
@@ -36,7 +39,12 @@ export function GameTooltip() {
       hostRef.current = null
       setTip(current => (current ? null : current))
     }
+    // A finger does not hover (Citizens, 14 Dec, WebKit iPhone: the Character tip stayed over the Spells plate after a tap, because the
+    // mouse events a tap leaves behind started it). A touch ends any tip, and the mouse echo of a touch starts none; a phone (hover: none) has none.
+    const onTouch = () => { lastTouchRef.current = Date.now(); clear() }
+    const fingerOnly = () => window.matchMedia?.('(hover: none)').matches === true || Date.now() - lastTouchRef.current < TOUCH_ECHO_MS
     const onOver = (event: MouseEvent) => {
+      if (fingerOnly()) return
       const host = tipHost(event.target)
       if (host === hostRef.current) return
       clear()
@@ -67,6 +75,10 @@ export function GameTooltip() {
       if (to && host.contains(to)) return
       clear()
     }
+    document.addEventListener('touchstart', onTouch, { capture: true, passive: true })
+    const onPointerDown = (event: PointerEvent) => { if (event.pointerType === 'touch' || event.pointerType === 'pen') onTouch() }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('click', clear, true)
     document.addEventListener('mouseover', onOver, true)
     document.addEventListener('mouseout', onOut, true)
     document.addEventListener('mousedown', clear, true)
@@ -75,6 +87,9 @@ export function GameTooltip() {
     window.addEventListener('blur', clear)
     return () => {
       clear()
+      document.removeEventListener('touchstart', onTouch, { capture: true })
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('click', clear, true)
       document.removeEventListener('mouseover', onOver, true)
       document.removeEventListener('mouseout', onOut, true)
       document.removeEventListener('mousedown', clear, true)

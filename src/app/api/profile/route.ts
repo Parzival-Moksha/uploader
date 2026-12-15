@@ -10,7 +10,7 @@ import { getRequiredOasisUserId } from '@/lib/session'
 import { levelFromXp, levelProgress, xpToNextLevel, getLevelTitle } from '@/lib/xp'
 import { profileXp } from '@/lib/profile-xp'
 import { FREE_CREDITS } from '@/lib/conjure/types'
-import { DEFAULT_PROFILE_AVATAR_3D_URL, DEFAULT_PROFILE_DISPLAY_NAME, starterAvatar3dUrl } from '@/lib/profile-defaults'
+import { DEFAULT_PROFILE_AVATAR_3D_URL, DEFAULT_PROFILE_DISPLAY_NAME, starterAvatar3dUrl, starterDisplayName } from '@/lib/profile-defaults'
 import { DEFAULT_PLAYER_SKILLS, buildPlayerProgression, withPassiveMana } from '@/lib/player-progression'
 import { getPlayerProgressionState } from '@/lib/player-progression-server'
 import { normalizeProfileAvatarUrl } from '@/lib/profile-avatar-url'
@@ -22,12 +22,12 @@ async function ensureProfile(userId: string) {
     where: { userId },
     create: {
       userId,
-      displayName: DEFAULT_PROFILE_DISPLAY_NAME,
-      avatar3dUrl: starterAvatar3dUrl(await prisma.profile.count()),
+      displayName: starterDisplayName(userId),
+      avatar3dUrl: starterAvatar3dUrl(userId),
     },
     update: {},
   })
-  return profile.avatar3dUrl ? profile : { ...profile, avatar3dUrl: DEFAULT_PROFILE_AVATAR_3D_URL }
+  return profile.avatar3dUrl ? profile : { ...profile, avatar3dUrl: starterAvatar3dUrl(userId) }
 }
 
 async function serializeProfile(p: Awaited<ReturnType<typeof ensureProfile>>) {

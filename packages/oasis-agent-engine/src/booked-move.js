@@ -11,7 +11,7 @@ export function cleanBooking(b) {
     runtime: b.runtime,
     ...(typeof b.model === 'string' && b.model ? { model: b.model.slice(0, 200) } : {}),
     ...(typeof b.effort === 'string' && b.effort ? { effort: b.effort.slice(0, 40) } : {}),
-    ...(ep ? { endpoint: { baseUrl: String(ep.baseUrl || '').slice(0, 300), model: String(ep.model || '').slice(0, 200), api: ep.api === 'anthropic' ? 'anthropic' : 'openai', ...(typeof ep.keyName === 'string' && ep.keyName ? { keyName: ep.keyName.slice(0, 100) } : {}) } } : {}),
+    ...(ep ? { endpoint: { baseUrl: String(ep.baseUrl || '').slice(0, 300), model: String(ep.model || '').slice(0, 200), api: ep.api === 'anthropic' ? 'anthropic' : 'openai', ...(typeof ep.keyName === 'string' && ep.keyName ? { keyName: ep.keyName.slice(0, 100) } : {}), ...(Number.isInteger(ep.contextWindow) && ep.contextWindow >= 1024 ? { contextWindow: ep.contextWindow } : {}), ...(Number.isInteger(ep.sharedPoolTokens) && ep.sharedPoolTokens >= 1024 ? { sharedPoolTokens: ep.sharedPoolTokens } : {}) } } : {}),
     ...(typeof b.mode === 'string' && b.mode ? { mode: b.mode.slice(0, 60) } : {}),
     // The mode the agent had when he booked: if it changed before the move, the move does not start it in another mode than he saw.
     ...('fromMode' in b ? { fromMode: typeof b.fromMode === 'string' ? b.fromMode.slice(0, 60) : null } : {}),

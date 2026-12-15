@@ -2,7 +2,7 @@
 
 import { PartyTile } from './PartyTile'
 import { useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
-import { KitButton, KitChip, useKitStyle } from '@/components/ui-kit'
+import { KitButton, KitChip, KitToggle, useKitStyle } from '@/components/ui-kit'
 import { useMindcraftLook } from '@/components/village/mindcraft-look'
 
 import { useOasisStore } from '@/store/oasisStore'
@@ -18,6 +18,10 @@ import { travelToWorld } from '@/lib/world-travel-exit'
 
 import { GameMenuButton } from './GameMenuButton'
 import { useLayer } from '@/lib/ui-kit/layers'
+import { Roll } from '@/components/ui-kit/Roll'
+
+// A new world's picture is an emoji, never a letter: a plain 'O' read as the digit 0 on a phone (the owner's playtest, 14 Dec).
+const DEFAULT_WORLD_ICON = '🌍'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -188,7 +192,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [newWorldOpen, setNewWorldOpen] = useState(false)
   const [newWorldName, setNewWorldName] = useState('')
-  const [newWorldIcon, setNewWorldIcon] = useState('O')
+  const [newWorldIcon, setNewWorldIcon] = useState(DEFAULT_WORLD_ICON)
   const [likeOverride, setLikeOverride] = useState<{ worldId: string; liked: boolean; likeCount: number } | null>(null)
   const [worldWizards, setWorldWizards] = useState<WorldWizardEntry[]>([])
   const [wizardsLoading, setWizardsLoading] = useState(false)
@@ -242,7 +246,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const meta = isViewMode && viewingWorldMeta ? viewingWorldMeta : ownedMeta
   const worldName = meta?.name || 'Current world'
   const displayWorldName = worldName.length > 100 ? `${worldName.slice(0, 100).trimEnd()}...` : worldName
-  const worldIcon = meta?.icon || 'O'
+  const worldIcon = meta?.icon || DEFAULT_WORLD_ICON
   const visibility = meta?.visibility
   const visibilityLabel = formatVisibility(visibility)
   const isUnlistedVisibility = visibility === 'unlisted' || visibility === 'only-with-link' || visibility === 'unlisted_edit'
@@ -424,7 +428,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
         method: 'PATCH',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: editName.trim(), icon: editIcon.trim() || 'O' }),
+        body: JSON.stringify({ name: editName.trim(), icon: editIcon.trim() || DEFAULT_WORLD_ICON }),
       })
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
       refreshWorldRegistry()
@@ -567,9 +571,9 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
     const name = newWorldName.trim()
     if (!name) return
     playClick()
-    createNewWorld(name, newWorldIcon.trim() || 'O')
+    createNewWorld(name, newWorldIcon.trim() || DEFAULT_WORLD_ICON)
     setNewWorldName('')
-    setNewWorldIcon('O')
+    setNewWorldIcon(DEFAULT_WORLD_ICON)
     setNewWorldOpen(false)
     setIsOpen(false)
   }
@@ -683,30 +687,18 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                       Edit
                     </button>
                   )}
-                  <label className={`flex items-center gap-2 text-[15px] font-black uppercase tracking-[0.08em] ${rp1Locked ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'}`}>
-                    <span className={!settings.rp1Mode ? 'text-emerald-200 drop-shadow-[0_0_8px_rgba(16,185,129,0.95)]' : 'text-white/30'}>
-                      Build
-                    </span>
-                    <input
-                      type="checkbox"
+                  <div className={rp1Locked ? 'opacity-55' : undefined} title={rp1Locked ? undefined : settings.rp1Mode ? 'Play mode: switch to build' : 'Build mode: switch to play'}>
+                    <KitToggle
                       checked={settings.rp1Mode}
+                      onChange={next => updateSetting('rp1Mode', next)}
                       disabled={rp1Locked}
-                      onChange={event => updateSetting('rp1Mode', event.target.checked)}
-                      className="sr-only"
+                      name="Play mode"
+                      label="Play mode"
+                      hint={settings.rp1Mode ? 'playing' : 'building'}
+                      accent="#6ee7b7"
+                      data-world-mode-toggle={settings.rp1Mode ? 'play' : 'build'}
                     />
-                    <span className={`relative h-5 w-10 rounded-full border shadow-inner transition ${settings.rp1Mode ? 'border-emerald-200/65 bg-emerald-950/70 shadow-[0_0_14px_rgba(16,185,129,0.34)]' : 'border-emerald-200/45 bg-stone-950'}`}>
-                      <span
-                        className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full border border-emerald-100/40 bg-stone-700 transition"
-                        style={{
-                          transform: settings.rp1Mode ? 'translateX(20px)' : 'translateX(0)',
-                          background: settings.rp1Mode ? '#6ee7b7' : undefined,
-                        }}
-                      />
-                    </span>
-                    <span className={settings.rp1Mode ? 'text-emerald-200 drop-shadow-[0_0_8px_rgba(16,185,129,0.95)]' : 'text-white/30'}>
-                      Play
-                    </span>
-                  </label>
+                  </div>
                 </div>
               </div>
               {multiplayer && <div className="mt-1 text-[10px] uppercase tracking-[0.14em] text-cyan-100/60">{visibilityLabel}</div>}
@@ -857,7 +849,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                             </span>
                           </span>
                         </span>
-                        {expanded && (
+                        <Roll open={expanded}>{() => (
                           <span className="mt-2 block rounded border border-cyan-300/10 bg-cyan-300/5 px-2 py-1.5 text-[9px] leading-4 text-cyan-50/65">
                             <span className="block truncate">player {wizard.playerId}</span>
                             <span className="block truncate">session {wizard.sessionId}</span>
@@ -865,7 +857,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                               <span className="block">pos {wizard.position.map(value => value.toFixed(1)).join(', ')}</span>
                             )}
                           </span>
-                        )}
+                        )}</Roll>
                       </button>
                     )
                   })}
@@ -959,7 +951,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                             background: active ? 'rgba(34,211,238,0.12)' : 'rgba(0,0,0,0.22)',
                           }}
                         >
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-white/10 bg-white/10 text-sm">{world.icon || 'O'}</span>
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-white/10 bg-white/10 text-sm">{world.icon || DEFAULT_WORLD_ICON}</span>
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-[12px] font-black uppercase tracking-[0.1em] text-white/85">{world.name}</span>
                             {multiplayer && <span className="mt-0.5 block text-[9px] uppercase tracking-[0.1em] text-white/35">{formatVisibility(world.visibility)}</span>}
@@ -1009,7 +1001,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                           background: active ? 'rgba(34,211,238,0.12)' : 'rgba(0,0,0,0.22)',
                         }}
                       >
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-white/10 bg-white/10 text-sm">{world.icon || 'O'}</span>
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-white/10 bg-white/10 text-sm">{world.icon || DEFAULT_WORLD_ICON}</span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[11px] font-black uppercase tracking-[0.1em] text-white/80">{world.name}</span>
                           <span className="mt-0.5 block text-[9px] uppercase tracking-[0.1em] text-white/35">
@@ -1053,62 +1045,38 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               })}
             </div>
             {isUnlistedVisibility && (
-              <button
-                type="button"
-                onClick={() => handleVisibility(unlistedFullAccess ? 'unlisted' : 'unlisted_edit')}
-                disabled={!canEditSettings || Boolean(busyLabel)}
-                className="mt-2 flex w-full items-center justify-between gap-3 rounded-md border px-2 py-2 text-left transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-45"
-                style={{
-                  borderColor: unlistedFullAccess ? 'rgba(74,222,128,0.58)' : 'rgba(255,255,255,0.10)',
-                  background: unlistedFullAccess ? 'rgba(34,197,94,0.35)' : 'rgba(255,255,255,0.08)',
-                }}
+              <div
+                className={`mt-2 rounded-md border px-2 py-1 ${!canEditSettings || busyLabel ? 'opacity-45' : ''}`}
+                style={{ borderColor: unlistedFullAccess ? 'rgba(74,222,128,0.58)' : 'rgba(255,255,255,0.10)', background: unlistedFullAccess ? 'rgba(34,197,94,0.18)' : 'rgba(255,255,255,0.04)' }}
               >
-                <span className="min-w-0">
-                  <span className="block text-[10px] font-black uppercase tracking-[0.12em] text-white/85">Full-access link</span>
-                  <span className="mt-0.5 block text-[9px] text-white/42">anyone with this link can build</span>
-                </span>
-                <span
-                  className="relative h-5 w-9 shrink-0 rounded-full border transition"
-                  style={{
-                    borderColor: unlistedFullAccess ? 'rgba(134,239,172,0.75)' : 'rgba(255,255,255,0.16)',
-                    background: unlistedFullAccess ? 'rgba(34,197,94,0.35)' : 'rgba(255,255,255,0.08)',
-                  }}
-                >
-                  <span
-                    className="absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full bg-white transition"
-                    style={{ left: unlistedFullAccess ? '18px' : '3px' }}
-                  />
-                </span>
-              </button>
+                <KitToggle
+                  checked={unlistedFullAccess}
+                  onChange={next => handleVisibility(next ? 'unlisted_edit' : 'unlisted')}
+                  disabled={!canEditSettings || Boolean(busyLabel)}
+                  name="Full-access link"
+                  label="Full-access link"
+                  hint="anyone with this link can build"
+                  accent="#4ade80"
+                  data-world-full-access={unlistedFullAccess ? '1' : '0'}
+                />
+              </div>
             )}
             {/* ─═̷─ PvP toggle. Sandbox worlds default-on; others default-off. ─═̷─ */}
-            <button
-              type="button"
-              onClick={() => handlePvpToggle(!pvpEnabled)}
-              disabled={!canEditSettings || Boolean(busyLabel)}
-              className="mt-2 flex w-full items-center justify-between gap-3 rounded-md border px-2 py-2 text-left transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-45"
-              style={{
-                borderColor: pvpEnabled ? 'rgba(248,113,113,0.62)' : 'rgba(255,255,255,0.10)',
-                background: pvpEnabled ? 'rgba(220,38,38,0.16)' : 'rgba(255,255,255,0.04)',
-              }}
+            <div
+              className={`mt-2 rounded-md border px-2 py-1 ${!canEditSettings || busyLabel ? 'opacity-45' : ''}`}
+              style={{ borderColor: pvpEnabled ? 'rgba(248,113,113,0.62)' : 'rgba(255,255,255,0.10)', background: pvpEnabled ? 'rgba(220,38,38,0.14)' : 'rgba(255,255,255,0.04)' }}
             >
-              <span className="min-w-0">
-                <span className="block text-[10px] font-black uppercase tracking-[0.12em] text-white/85">PvP combat</span>
-                <span className="mt-0.5 block text-[9px] text-white/42">{pvpEnabled ? 'players can hit each other with bolts' : 'bolts pass through other players'}</span>
-              </span>
-              <span
-                className="relative h-5 w-9 shrink-0 rounded-full border transition"
-                style={{
-                  borderColor: pvpEnabled ? 'rgba(252,165,165,0.78)' : 'rgba(255,255,255,0.16)',
-                  background: pvpEnabled ? 'rgba(220,38,38,0.42)' : 'rgba(255,255,255,0.08)',
-                }}
-              >
-                <span
-                  className="absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full bg-white transition"
-                  style={{ left: pvpEnabled ? '18px' : '3px' }}
-                />
-              </span>
-            </button>
+              <KitToggle
+                checked={pvpEnabled}
+                onChange={next => { void handlePvpToggle(next) }}
+                disabled={!canEditSettings || Boolean(busyLabel)}
+                name="PvP combat"
+                label="PvP combat"
+                hint={pvpEnabled ? 'players can hit each other with bolts' : 'bolts pass through other players'}
+                accent="#f87171"
+                data-world-pvp={pvpEnabled ? '1' : '0'}
+              />
+            </div>
           </div>
 
           <div className="rounded-md border border-cyan-300/15 bg-cyan-300/5 p-2">

@@ -19,7 +19,7 @@ import { CharacterSection } from './CharacterSection'
 import { RenameSection } from './RenameSection'
 import { ScheduleSection } from './ScheduleSection'
 
-import { AGENT_AVATAR_CATALOG } from '../../lib/agent-avatar-catalog'
+import { agentAvatarLabel } from '../../lib/agent-avatar-catalog'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import { getVillageAgentSkin, getVillageMemoryVersion, setVillageAgentSkin, subscribeVillageMemory } from '../../lib/village/village-memory'
 import {
@@ -59,21 +59,7 @@ import {
 } from './village-companion'
 import { agentDisplayName } from './village-status'
 
-const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const HEADING = 'mb-1 truncate text-[10px] font-bold uppercase tracking-[0.14em] text-white/55'
-
-function avatarLabel(path: string | null): { name: string; thumb: string | null } {
-  if (!path) return { name: 'automatic', thumb: null }
-  const entry = AGENT_AVATAR_CATALOG.find(item => item.path === path)
-  if (entry) return { name: entry.name, thumb: `${OASIS_BASE}/avatars/gallery/thumbs/${entry.id.replace(/^av_/, '')}.jpg` }
-  const clean = path.split(/[?#]/)[0]
-  const file = clean.split('/').pop() || clean
-  const id = file.replace(/\.(vrm|glb)$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
-  return {
-    name: file.replace(/\.(vrm|glb)$/i, ''),
-    thumb: id ? `${OASIS_BASE}/avatars/gallery/thumbs/${id}.jpg` : null,
-  }
-}
 
 /** Voice and speed of one agent. */
 function VoiceSection({ agent, agentKey }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'speak' | 'voiceChoice'>; agentKey: string }) {
@@ -192,7 +178,7 @@ export function AgentSettingsSections({ agent }: { agent: Pick<EngineAgentState,
   const look = getPanelLook()
   const accent = getAgentAccent(agentKey)
   const { skin, picked } = getVillageAgentSkin(agentKey)
-  const avatar = avatarLabel(skin)
+  const avatar = agentAvatarLabel(skin)
   const name = agentDisplayName(agent as EngineAgentState)
   return (
     <div data-agent-settings-sections className="text-left text-[11px] font-normal normal-case tracking-normal" onKeyDown={event => event.stopPropagation()}>

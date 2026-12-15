@@ -1,13 +1,18 @@
 'use client'
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { dictationVersion, dictationView, setDraftText, subscribeDictation, takeDraftForSend, toggleDictation } from '../../lib/voice/village-dictation'
 import { missionVoiceKey, rememberMissionTalk } from '../../lib/village/mission-voice'
 import type { MissionLane } from '../../lib/village/mission-list'
 import { VoiceMessageButton } from './VoiceMessage'
-import { refreshVillageMissions } from './village-missions-client'
+import { openMissionVoice } from '../../lib/village/open-mission-voice'
+import { MindcraftWindowScope } from './mindcraft-window-scope'
+import {
+  isMissionSendInFlight, postMissionThreadMessage, sendStateVersion, subscribeSendState, type MissionThreadEntry,
+} from './mission-thread-client'
 
-export interface MissionThreadEntry { at: string; who: string; owner: boolean; text: string }
+export { clearMissionSendStateForTest, isMissionSendInFlight, postMissionThreadMessage } from './mission-thread-client'
+
 export function withoutMissionThread(markdown: string): string {
   const lines = markdown.split('\n')
   const start = lines.findIndex(line => /^##\s+Thread\s*$/i.test(line))
@@ -17,61 +22,6 @@ export function withoutMissionThread(markdown: string): string {
   return [...lines.slice(0, start), ...lines.slice(end)].join('\n')
 }
 
-// Keyed by `${lane}:${file}` across mounts so closing and reopening a mission mid-POST cannot send the same draft twice.
-const inFlightSends = new Set<string>()
-const sendListeners = new Set<() => void>()
-let sendVersion = 0
-function notifySendState() { sendVersion++; sendListeners.forEach(listener => listener()) }
-function subscribeSendState(listener: () => void) { sendListeners.add(listener); return () => { sendListeners.delete(listener) } }
-function sendStateVersion() { return sendVersion }
-export function isMissionSendInFlight(identity: string): boolean { return inFlightSends.has(identity) }
-export function clearMissionSendStateForTest(): void { inFlightSends.clear(); notifySendState() }
-
-export interface MissionSendResult {
-  skipped?: boolean
-  ok?: boolean
-  thread?: MissionThreadEntry[]
-  holder?: 'carbon' | 'silicon'
-  told?: string
-  error?: string
-}
-
-export async function postMissionThreadMessage({
-  lane,
-  file,
-  takeDraft,
-}: {
-  lane: MissionLane
-  file: string
-  takeDraft: () => { text: string; sent: () => void }
-}): Promise<MissionSendResult> {
-  const identity = `${lane}:${file}`
-  if (inFlightSends.has(identity)) return { skipped: true }
-  const take = takeDraft()
-  if (!take.text.trim()) return { skipped: true }
-  if (take.text.length > 50_000) return { ok: false, error: 'Keep this message within 50,000 characters. Your words are still here.' }
-  inFlightSends.add(identity)
-  notifySendState()
-  try {
-    const response = await fetch('/api/village/mission-thread', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ lane, file, text: take.text }),
-    })
-    const data = await response.json()
-    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
-    take.sent()
-    if (lane === 'carbon') void refreshVillageMissions()
-    const holder = data.holder === 'silicon' || data.holder === 'carbon' ? data.holder : undefined
-    return { ok: true, thread: data.thread || [], holder, told: data.told || 'Sent' }
-  } catch (problem) {
-    return { ok: false, error: problem instanceof Error ? problem.message : String(problem) }
-  } finally {
-    inFlightSends.delete(identity)
-    notifySendState()
-  }
-}
-
 /** A Send appends a conversation turn; completion is a separate agent/owner decision. */
 export function MissionThread({ lane, mission, valor = 1, onSent }: { lane: MissionLane; mission: { file: string; title: string; priority: number | null; markdown: string }; valor?: number; onSent?: (holder?: 'carbon' | 'silicon') => void }) {
   const target = lane === 'carbon' ? mission.file : `silicon:${mission.file}`
@@ -79,6 +29,11 @@ export function MissionThread({ lane, mission, valor = 1, onSent }: { lane: Miss
   useSyncExternalStore(subscribeDictation, dictationVersion, () => 0)
   useSyncExternalStore(subscribeSendState, sendStateVersion, () => 0)
   const voice = dictationView(voiceKey)
+  // Open: Mindcraft's voice cards leave this mission's mic and voice message to the thread (closing it shows them there).
+  // Only a thread shown inside the Mindcraft window hides that window's card for its recording (an agent panel's thread
+  // underneath does not: the popup would show neither).
+  const inMindcraftWindow = useContext(MindcraftWindowScope)
+  useEffect(() => (inMindcraftWindow ? openMissionVoice(voiceKey) : undefined), [inMindcraftWindow, voiceKey])
   const [thread, setThread] = useState<MissionThreadEntry[]>([])
   const [holder, setHolder] = useState('')
   const [notice, setNotice] = useState('')
@@ -132,7 +87,7 @@ export function MissionThread({ lane, mission, valor = 1, onSent }: { lane: Miss
     <div className="flex shrink-0 items-center justify-between text-[13px] text-white/60"><span>Conversation{holder === 'silicon' ? ' · with the agents' : holder === 'carbon' ? ' · with you' : ''}</span><button type="button" onClick={() => void load()}>Refresh</button></div>
     {!!thread.length && <div ref={threadBox} data-mindcraft="mission-thread-log" onScroll={event => { const box = event.currentTarget; atBottom.current = box.scrollHeight - box.scrollTop - box.clientHeight < 24 }} className="min-h-0 overflow-y-auto overscroll-contain space-y-2 py-1 text-[15px]" style={{ maxHeight: 'min(16vh,160px)' }}>{thread.map((entry, i) => <div key={`${entry.at}:${i}`} className={entry.owner ? 'border-l-2 border-amber-200/50 pl-2' : 'border-l-2 border-sky-200/40 pl-2'}><div className="text-[12px] text-white/50">{entry.who} · {entry.at}</div><div className="whitespace-pre-wrap break-words">{entry.text}</div></div>)}</div>}
     <div className="flex min-w-0 shrink-0 flex-wrap items-end gap-2">
-      <textarea aria-label="Message this mission" placeholder="Type or voice-type a message" rows={2} value={voice.text} disabled={busy} onChange={event => setDraftText(voiceKey, event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send() } }} className="mc-field min-w-[140px] flex-1 resize-none px-2 py-1.5 text-[16px]" />
+      <textarea aria-label="Message this mission" placeholder="Type or voice-type a message" rows={2} value={voice.text} disabled={busy} onChange={event => setDraftText(voiceKey, event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send() } }} className="mc-field mc-input min-w-[140px] flex-1 resize-none px-2 py-1.5 text-[16px]" />
       {voice.supported && <button type="button" onClick={() => toggleDictation(voiceKey)} className="mc-field shrink-0 px-2 py-2 text-[13px]" aria-label={voice.listening ? 'Stop voice typing' : 'Voice type'}>{voice.listening ? 'Stop mic' : 'Voice type'}</button>}
       <VoiceMessageButton agentId={voiceKey} />
       <button type="button" disabled={busy || !voice.text.trim()} onClick={() => void send()} className="mc-btn shrink-0" style={{ width: 'auto', padding: '10px 16px' }} data-mindcraft="mission-send">{busy ? 'Sending…' : 'Send'}</button>

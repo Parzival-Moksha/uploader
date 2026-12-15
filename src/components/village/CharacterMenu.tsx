@@ -29,6 +29,7 @@ import {
   openCharacter,
   setCharacterTab,
   useCharacterState,
+  type CharacterSection,
 } from './character-store'
 import {
   closeAcademyReader,
@@ -50,13 +51,23 @@ import { showNotice } from '../forge/GlobalNotice'
 import { ClaudeTokenScore } from '../forge/ClaudeTokenScore'
 import { paceText, shownAccounts, windowText } from '../../lib/village/village-accounts'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '../../lib/profile-defaults'
+import {
+  avatarPortraitUrlForAvatar,
+  badgeInitialsForName,
+  getOrCreatePresencePlayerId,
+  readStoredPresenceName,
+  rememberPresenceDisplayName,
+  resolveVisitorDisplayName,
+} from '@/lib/multiplayer-identity'
 import { topmostLayer, useLayer } from '@/lib/ui-kit/layers'
 import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { invalidateCachedJson, persistCachedJson, useCachedJson } from '@/lib/cached-json'
 import { withProfileAvatarBust } from '@/lib/profile-avatar-url'
 import { DEFAULT_PLAYER_SKILLS, PLAYER_SKILL_CAP, PLAYER_SKILL_DEFS, summarizeSkill, type PlayerSkillKey, type PlayerSkillSet } from '@/lib/player-progression'
 import { renderBodyPortrait } from './body-portrait'
+import { HOSTED_PICTURE_MAX_BYTES, LOCAL_PICTURE_MAX_BYTES, pictureUploadPlan, shrinkPicture } from '@/lib/shrink-picture'
 import { BodyShowcase } from './BodyShowcase'
+import { CreditsCard } from './CreditsCard'
 
 const PROFILE_URL = '/api/profile'
 persistCachedJson(PROFILE_URL)
@@ -122,17 +133,29 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
   const [name, setName] = useState('')
   const [bio, setBio] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
+  const hosted = useIsHostedOasis()
   const worn = useOasisStore(s => s.avatar3dUrl)
   const body = worn || profile.avatar_3d_url || DEFAULT_PROFILE_AVATAR_3D_URL
-  const picture = withProfileAvatarBust(profile.avatar_url, version)
+  const shownName = resolveVisitorDisplayName(getOrCreatePresencePlayerId(), {
+    profileName: profile.displayName,
+    storedName: readStoredPresenceName(),
+  })
+  const picture = withProfileAvatarBust(profile.avatar_url, version) || avatarPortraitUrlForAvatar(body)
 
   const done = () => { setVersion(Date.now()); setChoosing(false); profileChanged() }
   const fromFile = async (file: File | undefined) => {
     if (!file) return
     if (!file.type.startsWith('image/')) { setError('That file is not a picture (JPEG, PNG, WebP or GIF).'); return }
-    if (file.size > 6 * 1024 * 1024) { setError(`The picture is ${(file.size / 1024 / 1024).toFixed(1)} MB; at most 6 MB.`); return }
+    const plan = pictureUploadPlan(file.size, hosted)
+    if (plan === 'too-big') { setError(`The picture is ${(file.size / 1024 / 1024).toFixed(1)} MB; at most ${LOCAL_PICTURE_MAX_BYTES / 1024 / 1024} MB.`); return }
     setBusy('file'); setError(null)
-    try { await uploadPicture(file, file.name); done() } catch (err) { setError(errorText(err)) } finally { setBusy(null) }
+    try {
+      // On the deployed Oasis a phone photo is bigger than its door takes in one request (2 MB): made smaller here first.
+      const picture = plan === 'shrink' ? await shrinkPicture(file) : file
+      if (hosted && picture.size > HOSTED_PICTURE_MAX_BYTES) throw new Error(`The picture is ${(picture.size / 1024 / 1024).toFixed(1)} MB and could not be made smaller here; at most ${(HOSTED_PICTURE_MAX_BYTES / 1024 / 1024).toFixed(1)} MB.`)
+      await uploadPicture(picture, picture === file ? file.name : 'picture.jpg')
+      done()
+    } catch (err) { setError(errorText(err)) } finally { setBusy(null) }
   }
   const fromBody = async () => {
     setBusy('body'); setError(null)
@@ -147,6 +170,7 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
         const failed = await response.json().catch(() => ({})) as { error?: string }
         throw new Error(failed.error || `Not saved (HTTP ${response.status})`)
       }
+      rememberPresenceDisplayName(name.trim())
       setEditing(false)
       profileChanged()
     } catch (err) { setError(errorText(err)) } finally { setBusy(null) }
@@ -157,7 +181,7 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
       <div className="flex flex-col items-center gap-3">
         <button type="button" title="Change your picture" data-character-picture onClick={() => setChoosing(value => !value)} className="group relative h-36 w-36 overflow-hidden rounded-full" style={{ boxShadow: '0 0 0 2px var(--kit-accent, rgba(201,162,86,0.7)), 0 0 26px rgba(245,201,106,0.3)' }}>
           {/* The first letter underneath; the picture over it, or gone if it does not load. */}
-          <span className={`${TEXT.title} absolute inset-0 flex items-center justify-center text-[56px]`}>{(profile.displayName || '?').slice(0, 1).toUpperCase()}</span>
+          <span className={`${TEXT.title} absolute inset-0 flex items-center justify-center text-[56px]`}>{badgeInitialsForName(shownName)}</span>
           {picture && (
             // eslint-disable-next-line @next/next/no-img-element
             <img key={picture} src={picture} alt="" className="relative h-full w-full object-cover" onError={event => { event.currentTarget.style.display = 'none' }} />
@@ -183,7 +207,7 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
           </div>
         ) : (
           <div className="text-center">
-            <div className={`${TEXT.title} text-[24px] leading-tight`} data-character-name>{profile.displayName || 'Wanderer'}</div>
+            <div className={`${TEXT.title} text-[24px] leading-tight`} data-character-name>{shownName}</div>
             {/* No level title (the owner, 26 Nov: drop them for now): Level 5 and nothing else. */}
             <div className={`${TEXT.label} mt-1`}>Level {profile.level}</div>
             {profile.bio && <div className={`${TEXT.note} mt-1`}>{profile.bio}</div>}
@@ -191,7 +215,7 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
         )}
         {error && <div className={`${TEXT.note} text-center`} role="alert">{error}</div>}
         <div className="flex flex-wrap justify-center gap-2">
-          {!editing && <KitButton data-character-edit-name onClick={() => { setName(profile.displayName || ''); setBio(profile.bio || ''); setEditing(true) }}>Edit name and bio</KitButton>}
+          {!editing && <KitButton data-character-edit-name onClick={() => { setName(shownName); setBio(profile.bio || ''); setEditing(true) }}>Edit name and bio</KitButton>}
           <KitButton variant="primary" data-character-avatar onClick={onPickAvatar}>
             {profile.avatar_3d_url ? 'Change body' : 'Choose a body'}
           </KitButton>
@@ -258,7 +282,7 @@ function useAcademyHere(): { academy: boolean; hosted: boolean } {
 }
 
 function useNarrowScreen(): boolean {
-  const query = '(max-width: 767px)'
+  const query = '(max-width: 1279px)'
   return useSyncExternalStore(
     fn => { const m = window.matchMedia(query); m.addEventListener('change', fn); return () => m.removeEventListener('change', fn) },
     () => window.matchMedia(query).matches,
@@ -268,14 +292,14 @@ function useNarrowScreen(): boolean {
 
 // ─── the Character tab ──────────────────────────────────────────────────────
 
-function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; onPickAvatar: () => void }) {
+function CharacterTabView({ profile, onPickAvatar, focusSection }: { profile: Profile | null; onPickAvatar: () => void; focusSection: CharacterSection | null }) {
   const subscriptions = shownAccounts(useOasisStore(st => st.agentEngine.connection.server?.accounts || null))
   const keys = useSyncExternalStore(subscribeKeychain, () => getKeychainState().keys, () => getKeychainState().keys)
   const trainees = useSyncExternalStore(subscribeAcademy, () => getAcademyState().trainees, () => getAcademyState().trainees)
   const { academy, hosted } = useAcademyHere()
   const worn = useOasisStore(s => s.avatar3dUrl)
   useEffect(() => { if (!hosted) void refreshKeychainIfOlder() }, [hosted])
-  // The menu is one column under md (768 px): the body is shown in one place only (one 3D view, never two).
+  // Under xl (1280 px) the body sits under the name card; from xl it is the side portrait. Only one place at a time (one 3D view, never two).
   const narrow = useNarrowScreen()
 
   if (!profile) return <div className={`${TEXT.note} p-8 text-center`}>Reading your character…</div>
@@ -294,7 +318,7 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
         {/* One column (a phone): the turning body right under the name card, above Vitals (the owner, 28 Nov). */}
         {narrow && (
           <KitCard className="!p-0 overflow-hidden">
-            <BodyShowcase url={body} className="h-[340px] w-full" />
+            <BodyShowcase url={body} className="h-[min(420px,52dvh)] w-full" />
           </KitCard>
         )}
         <KitCard title="Vitals">
@@ -305,10 +329,12 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
         </KitCard>
         {/* The old quests are not shown: quests are being redesigned with the Academy (the owner, 26 Nov). */}
         <WizardStats profile={profile} />
+        {/* The deployed Oasis's credits: what is left, what each spell costs, what went (nothing elsewhere). The credits chip opens the menu here. */}
+        <CreditsCard focusSection={focusSection} />
       </div>
 
       {/* Level, accounts, agents */}
-      <div className="flex min-w-0 flex-col gap-3">
+      <div className="flex min-h-0 min-w-0 flex-col gap-3">
         {/* Level, compact (the owner, 26 Nov: "level stays, smaller"), so the body can turn under it. */}
         <KitCard data-character-xp>
           <div className="flex items-center gap-4">
@@ -326,13 +352,18 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
             </div>
           </div>
         </KitCard>
-        {/* The body you wear, turning; drag to turn it (the owner: "like in a cool game... a showcase window"). */}
+        {/* The body you wear, turning; drag to turn it (the owner: "like in a cool game... a showcase window").
+            A tall portrait beside the accounts and agents, not a widescreen strip (the owner, 13 Dec: cramped): the camera
+            fits the body's height, so the taller the window the bigger the body. */}
+        <div className="flex min-w-0 flex-col gap-3 xl:min-h-0 xl:max-h-[max(500px,calc(100vh-290px))] xl:flex-1 xl:flex-row xl:items-stretch">
         {!narrow && (
-          <KitCard className="!p-0 overflow-hidden">
-            <BodyShowcase url={body} className="h-[420px] w-full" />
-          </KitCard>
+          <div className="xl:w-[min(42%,420px)] xl:shrink-0" data-character-body>
+            <KitCard className="h-full !p-0 overflow-hidden">
+              <BodyShowcase url={body} className="h-full min-h-[500px] w-full" />
+            </KitCard>
+          </div>
         )}
-
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
         {!hosted && <KitCard>
           <div className="mb-2 flex items-baseline justify-between gap-2">
             <div className={TEXT.label}>Accounts</div>
@@ -381,6 +412,8 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
               : <div className={TEXT.note}>Nobody yet. On the Skills tab, pick one of your agents under Trainee.</div>}
           </KitCard>
         )}
+        </div>
+        </div>
       </div>
     </div>
   )
@@ -389,11 +422,12 @@ function CharacterTabView({ profile, onPickAvatar }: { profile: Profile | null; 
 // ─── the menu ───────────────────────────────────────────────────────────────
 
 function Menu() {
-  const { tab, focusKey, focusNonce } = useCharacterState()
+  const { tab, focusKey, focusNonce, focusSection } = useCharacterState()
   const { academy, hosted } = useAcademyHere()
   // Kept for the page's life (src/lib/cached-json.ts): the menu opens on what is known, refreshed behind it.
   const profile = useCachedJson<Profile>(PROFILE_URL, 30_000) || null
   const [picking, setPicking] = useState(false)
+  const wornAvatar = useOasisStore(s => s.avatar3dUrl)
   const setAvatar3dUrl = useOasisStore(s => s.setAvatar3dUrl)
   const { reader, readerMap, trainees } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
   const sheetContent = useSyncExternalStore(subscribeAcademy, () => readerContent(), () => null)
@@ -429,13 +463,13 @@ function Menu() {
       <style>{'@keyframes characterMenuIn { from { opacity: 0; transform: scale(0.985) } to { opacity: 1; transform: none } }'}</style>
       <KitPanel
         data-ui-panel="character-menu"
-        title={profile?.displayName ? `${profile.displayName} · Level ${profile.level}` : 'Character'}
+        title={profile ? `${resolveVisitorDisplayName(getOrCreatePresencePlayerId(), { profileName: profile.displayName, storedName: readStoredPresenceName() })} · Level ${profile.level}` : 'Character'}
         onClose={closeCharacter}
         headerExtra={<div className="min-w-[280px]" role="tablist"><KitTabs tabs={tabs.map(item => ({ id: item.id, label: item.label, title: item.hint }))} active={shownTab} onChange={setCharacterTab} /></div>}
         className="h-full max-h-[920px] w-full max-w-[1260px]"
       >
         <div className="relative h-full min-h-[60vh]">
-          {shownTab === 'character' && <CharacterTabView profile={profile} onPickAvatar={() => setPicking(true)} />}
+          {shownTab === 'character' && <CharacterTabView profile={profile} onPickAvatar={() => setPicking(true)} focusSection={focusSection} />}
           {shownTab === 'skills' && (
             <KitCard className="relative h-[calc(100%-2px)] min-h-[60vh] overflow-hidden !p-0" data-character-tab="skills">
               <SkillMapBoard />
@@ -453,7 +487,7 @@ function Menu() {
 
       {picking && (
         <AvatarGallery
-          currentAvatarUrl={profile?.avatar_3d_url || null}
+          currentAvatarUrl={wornAvatar || profile?.avatar_3d_url || null}
           onSelect={async avatarUrl => {
             setAvatar3dUrl(avatarUrl || DEFAULT_PROFILE_AVATAR_3D_URL)
             setPicking(false)

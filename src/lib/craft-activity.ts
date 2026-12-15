@@ -6,6 +6,12 @@
 
 import { useOasisStore } from '@/store/oasisStore'
 
+/**
+ * The longest a craft may take (one through Claude Code stops itself at 5 minutes; every other at lib/craft-limits.ts).
+ * One whose window never said it ended by then (a dead connection) is over.
+ */
+export const CRAFT_OVER_MS = 5 * 60_000 + 20_000
+
 let running = 0
 let stoppers: Array<() => void> = []
 const listeners = new Set<() => void>()
@@ -33,12 +39,15 @@ export function beginCraft(prompt: string, position: [number, number, number], s
   useOasisStore.getState().setCraftingState(true, prompt, position)
   announce(false)
   let ended = false
-  return (made: boolean) => {
+  const end = (made: boolean) => {
     if (ended) return
     ended = true
+    clearTimeout(clock)
     running = Math.max(0, running - 1)
     if (stop) stoppers = stoppers.filter(s => s !== stop)
     if (running === 0) useOasisStore.getState().setCraftingState(false)
     announce(made)
   }
+  const clock = setTimeout(() => end(false), CRAFT_OVER_MS)
+  return end
 }

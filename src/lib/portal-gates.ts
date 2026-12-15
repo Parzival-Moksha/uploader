@@ -332,6 +332,20 @@ export function resolvePortalGateAction(gate: PortalGate): PortalAction {
   }
 }
 
+export function resolvePortalAvailability(gate: PortalGate, unavailableWorldIds: ReadonlySet<string>): PortalGate {
+  const action = resolvePortalGateAction(gate)
+  if (action.type !== 'load_world' || !action.worldId || !unavailableWorldIds.has(action.worldId)) return gate
+  return {
+    ...gate,
+    inert: true,
+    label: `${getPortalGateLabel(gate)} (world not found)`,
+    action: {
+      type: 'locked_message',
+      message: 'World not found on this Oasis. This portal will unlock when its destination world exists here.',
+    },
+  }
+}
+
 /** Where a gate to a world made from the menu stands (the owner, 28 Nov: "a portal to open in the original world and
  *  lead to the new world"): `distance` ahead of the maker, on their ground, its face turned back toward them.
  *  `spawn` is derivePlayerCastSpawn's answer (a point ahead and the maker's yaw). */

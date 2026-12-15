@@ -3,6 +3,7 @@
 // The memory of the Oasis
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { isSlideDeckWorld } from '../lib/presentation-mode'
 import { spellSoundFor } from '../lib/spell-sounds'
 import { create } from 'zustand'
 import type { ConjuredAsset, CraftedScene, CatalogPlacement, RealmId, ObjectBehavior, ObjectInteractionAction, WorldLight, WorldLightType, GeneratedImage } from '../lib/conjure/types'
@@ -104,11 +105,14 @@ import {
 } from '../lib/agent-avatar-world-state'
 import { DEFAULT_AGENT_WINDOW_RENDER_MODE } from '../lib/agent-window-renderers'
 import { useAudioManager, type SoundEvent } from '../lib/audio-manager'
+import { formAnswerFormatHint, formReceiptRowsFromFields, missingRequiredLabels, normalizeFormAnswer } from '../lib/form-answer'
 import {
   buildSpatialWebSubmission,
   safeSpatialSubmitEndpoint,
   getNextSpatialWebValue,
-  isAnsweredGoogleFormsTextField,
+  isGoogleFormWorldObjects,
+  isFormsFrontDoorAltar,
+  FORMS_DOOR_OPEN_EVENT,
   resolveSpatialWebObjectPosition,
   spatialObjectBelongsToGoogleFormSubmit,
   summarizeSpatialWebSubmission,
@@ -163,7 +167,8 @@ const SPATIAL_WEB_WORLD_TOOL_ALLOWLIST = new Set([
   'self_craft_scene',
 ])
 const OASIS_BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH || ''
-const DEMO_ROUTER_PATH = `${OASIS_BASE_PATH}/ab12`.replace(/\/{2,}/g, '/')
+// Where a sent form's exit portal leads: the main Oasis play route, so a form-taker walks into the real Oasis.
+const OASIS_PLAY_PATH = `${OASIS_BASE_PATH}/`.replace(/\/{2,}/g, '/')
 
 type SpatialSubmitResponse = {
   ok?: boolean
@@ -900,7 +905,8 @@ interface OasisState {
   removeConjuredAsset: (id: string) => void
   placeConjuredAssetInWorld: (assetId: string) => void
   removeConjuredAssetFromWorld: (assetId: string) => void
-  addCraftedScene: (scene: CraftedScene) => void
+  /** `library: false` keeps a copy of a scene that is already in the library, or ships with the Oasis, out of it. */
+  addCraftedScene: (scene: CraftedScene, options?: { library?: boolean }) => void
   removeCraftedScene: (id: string) => void
   updateCraftedScene: (id: string, updates: Partial<CraftedScene>) => void
   applyRemoteCraftedScene: (scene: CraftedScene) => void
@@ -1109,6 +1115,16 @@ interface OasisState {
   redo: () => void
   beginUndoBatch: (label: string, icon: string) => void
   commitUndoBatch: () => void
+}
+
+/** Forms whose Send is in flight (see interactSpatialWebObject). */
+const sendingFormIds = new Set<string>()
+
+/** A form's answers are frozen while its Send is in flight and once it was sent (Merge Kid, 14 Dec): nothing writes a field then. */
+function formAnswersFrozen(objects: ReadonlyArray<SpatialWebObject>, formId: string | undefined): boolean {
+  if (!formId) return false
+  if (sendingFormIds.has(formId)) return true
+  return objects.some(entry => entry.formId === formId && entry.action?.type === 'submit_form' && Boolean(entry.submittedAt))
 }
 
 export const useOasisStore = create<OasisState>((set, get) => {
@@ -1816,15 +1832,17 @@ export const useOasisStore = create<OasisState>((set, get) => {
     })
     setTimeout(() => get().saveWorldState(), 100)
   },
-  addCraftedScene: (scene) => {
+  addCraftedScene: (scene, options) => {
     // ░▒▓ Spawn at the position already set on the scene (derived from avatar forward) ▓▒░
     withUndo('Add crafted', '🔮', () => {
       runLocalWorldCommand('crafted.add', { scene })
     })
-    // Persist to library — survives deletion from world
-    addToSceneLibrary(scene).then(() =>
-      getSceneLibrary().then(lib => set({ sceneLibrary: lib }))
-    )
+    // Persist to library — survives deletion from world (not a gallery copy: its scene is there already, or ships)
+    if (options?.library !== false) {
+      addToSceneLibrary(scene).then(() =>
+        getSceneLibrary().then(lib => set({ sceneLibrary: lib }))
+      )
+    }
     // ░▒▓ Spell VFX on materialization ▓▒░
     get().spawnPlacementVfx(scene.position)
     worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: scene.position } })
@@ -1994,6 +2012,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
   setSpatialWebObjectValue: (id, value) => {
     const now = new Date().toISOString()
     const existing = get().spatialWebObjects.find(object => object.id === id)
+    if (existing && spatialObjectBelongsToGoogleForm(existing) && existing.type !== 'button' && existing.type !== 'output'
+      && formAnswersFrozen(get().spatialWebObjects, existing.formId)) return
     const interactionCount = (existing?.interactionCount || 0) + 1
     const keepLocal = spatialObjectBelongsToGoogleForm(existing)
     set(state => ({
@@ -2009,7 +2029,11 @@ export const useOasisStore = create<OasisState>((set, get) => {
   interactSpatialWebObject: async (id, event = 'press', requestedValue) => {
     const object = get().spatialWebObjects.find(entry => entry.id === id)
     if (!object) return
-    if (isAnsweredGoogleFormsTextField(object, get().spatialWebObjects)) return
+    // An answered question stays answerable: E or a click reopens it with its current answer, until Send.
+    // A readout plate only shows; and once the form is sent nothing in it changes any more (only its exit button answers).
+    if (object.visualStyle === 'answer-readout') return
+    if (object.formId && spatialObjectBelongsToGoogleForm(object) && object.action?.type !== 'submit_form'
+      && formAnswersFrozen(get().spatialWebObjects, object.formId)) return
 
     const now = new Date().toISOString()
     const effectPosition = resolveSpatialWebObjectPosition(object, get().transforms[id])
@@ -2236,17 +2260,19 @@ export const useOasisStore = create<OasisState>((set, get) => {
       }, delayMs)
     }
 
-    const openLocalPortalToDemoRouter = (delayMs: number) => {
+    const openLocalPortalToOasis = (delayMs: number) => {
       if (typeof window === 'undefined') return
       const sourceWorldId = get().viewingWorldId || get().activeWorldId
       if (!sourceWorldId) return
       const portalPosition: [number, number, number] = [effectPosition[0] + 3, 0, effectPosition[2]]
       const schedule = window.setTimeout || globalThis.setTimeout
       schedule(() => {
+        // The visitor may have travelled on since the Send: the exit belongs to the hall that was sent from.
+        if ((get().viewingWorldId || get().activeWorldId) !== sourceWorldId) return
         const portalGate: PortalGate = {
-          id: `local-portal-${id}-demo-router`,
+          id: `local-portal-${id}-play-oasis`,
           variant: 'stargate-vortex',
-          label: 'Demo Router',
+          label: 'Enter the Oasis',
           position: portalPosition,
           rotationY: portalRotationTowardCenter(portalPosition),
           scale: 1,
@@ -2256,9 +2282,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
           sourceWorldId,
           action: {
             type: 'external_url',
-            url: DEMO_ROUTER_PATH,
-            label: 'Demo Router',
-            returnUrl: 'current',
+            url: OASIS_PLAY_PATH,
+            label: 'Enter the Oasis',
             requiresConfirm: false,
           },
         }
@@ -2292,6 +2317,11 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }
 
     if (object.type === 'text') {
+      if (isFormsFrontDoorAltar(object)) {
+        // The front door's altar: the page's own paste dialog (FormsFrontDoor) takes it from here.
+        if (isBrowser) window.dispatchEvent(new CustomEvent(FORMS_DOOR_OPEN_EVENT))
+        return
+      }
       if (object.action?.type === 'create_world_from_google_form') {
         const isTestAltar = object.action.testMode === true
         const currentValue = Array.isArray(object.value)
@@ -2389,10 +2419,23 @@ export const useOasisStore = create<OasisState>((set, get) => {
         : object.value === null || object.value === undefined
           ? ''
           : String(object.value)
-      const nextText = typeof window !== 'undefined'
-        ? await (await import('@/components/ui-kit')).kitPrompt({ title: object.label || 'Your text', placeholder: object.placeholder, defaultValue: currentValue, confirm: 'OK' })
-        : null
-      if (nextText !== null) {
+      // A date or a time is checked (and asked again with the format) before it becomes the answer.
+      let nextText: string | null = null
+      let ask = object.label || 'Your text'
+      let lastTyped: string | null = null
+      for (let attempt = 0; attempt < 4 && typeof window !== 'undefined'; attempt += 1) {
+        const typed: string | null = await (await import('@/components/ui-kit')).kitPrompt({ title: ask, placeholder: object.placeholder, defaultValue: lastTyped ?? currentValue, confirm: 'OK' })
+        if (typed === null) break
+        // A prompt that answers after the Send began (or after it finished) changes nothing.
+        if (formAnswersFrozen(get().spatialWebObjects, object.formId)) return
+        lastTyped = typed
+        if (typed.trim() === '' && !object.required) { nextText = ''; break } // an optional answer can be cleared
+        const clean = normalizeFormAnswer(object.inputKind, typed)
+        if (clean !== null) { nextText = clean; break }
+        ask = `${object.label || 'Your text'}\n${formAnswerFormatHint(object.inputKind)}`
+        playSpatialWebSound('error')
+      }
+      if (nextText !== null && !formAnswersFrozen(get().spatialWebObjects, object.formId)) {
         playSpatialWebSound('buttonClick')
         markInteraction({ value: nextText }, 'change')
         clearSpatialPromptSelection()
@@ -2554,7 +2597,12 @@ export const useOasisStore = create<OasisState>((set, get) => {
     if (action?.type === 'set_value' && action.targetObjectId) {
       playSpatialWebSound('buttonClick')
       const target = get().spatialWebObjects.find(entry => entry.id === action.targetObjectId)
-      const targetValue = action.value ?? target?.value ?? null
+      let targetValue = action.value ?? target?.value ?? null
+      // A checkbox field: each orb toggles its own choice in the list, so any subset can be picked.
+      if (target?.type === 'multiselect' && typeof action.value === 'string') {
+        const held = Array.isArray(target.value) ? target.value.map(String) : []
+        targetValue = held.includes(action.value) ? held.filter(entry => entry !== action.value) : [...held, action.value]
+      }
       if (target) {
         const targetUpdates: Partial<SpatialWebObject> = {
           value: targetValue,
@@ -2573,15 +2621,38 @@ export const useOasisStore = create<OasisState>((set, get) => {
       if (object.submittedAt) {
         playSpatialWebSound('modeSwitch')
         if (action.destination?.type === 'google_form' || spatialObjectBelongsToGoogleForm(object)) {
-          openLocalPortalToDemoRouter(250)
+          openLocalPortalToOasis(250)
         }
         return
       }
+      // Google refuses a response that leaves a Required question empty: say which ones, before anything is sent.
+      const missing = missingRequiredLabels(get().spatialWebObjects, object.formId)
+      if (missing.length > 0) {
+        playSpatialWebSound('error')
+        const note = `Answer the Required question${missing.length === 1 ? '' : 's'} first:\n${missing.map(label => `- ${label}`).join('\n')}`
+        for (const entry of get().spatialWebObjects.filter(entry => entry.formId === object.formId && entry.type === 'output' && entry.id !== id && entry.visualStyle === 'form-receipt')) {
+          patchSpatialObject(entry.id, { value: note, receiptRows: undefined })
+        }
+        return
+      }
+      // One Send at a time per form: a click plus E, or a double tap, must not post two responses.
+      if (sendingFormIds.has(object.formId)) return
+      sendingFormIds.add(object.formId)
       playSpatialWebSound('buttonClick')
+      const originWorldId = get().viewingWorldId || get().activeWorldId
+      const built = buildSpatialWebSubmission(get().spatialWebObjects, object.formId)
+      // A scale nobody moved has no answer (its slider only starts at the minimum): Google gets nothing for it.
+      const untouchedScales = new Set(get().spatialWebObjects
+        .filter(entry => entry.formId === object.formId && entry.type === 'slider' && (entry.interactionCount ?? 0) === 0)
+        .map(entry => entry.id))
+      const toGoogle = action.destination?.type === 'google_form'
       const payload = {
-        ...buildSpatialWebSubmission(get().spatialWebObjects, object.formId),
+        ...built,
+        fields: toGoogle ? built.fields.filter(field => !untouchedScales.has(field.id)) : built.fields,
         ...(action.destination ? { destination: action.destination } : {}),
       }
+      // The receipt is made from what went out, not from the fields as they stand when the answer comes back.
+      const receiptRows = formReceiptRowsFromFields(built.fields.map(field => toGoogle && untouchedScales.has(field.id) ? { ...field, value: null } : field))
       // Only this Oasis's own form endpoints, judged after ../ and escapes (Merge Goat, 28 Nov).
       const endpoint = safeSpatialSubmitEndpoint(action.endpoint)
       let status = action.successMessage || 'Submitted.'
@@ -2605,7 +2676,12 @@ export const useOasisStore = create<OasisState>((set, get) => {
         }
       } catch (error) {
         status = error instanceof Error ? `Submit failed: ${error.message}` : 'Submit failed.'
+      } finally {
+        sendingFormIds.delete(object.formId)
       }
+      // The visitor travelled to another world while Google answered: what was sent stays sent, but nothing of this
+      // hall (receipt, exit portal, sounds) is written into the world they are standing in now.
+      if ((get().viewingWorldId || get().activeWorldId) !== originWorldId) return
 
       const grade = submitResult?.data?.grade
       const gradeLines = grade?.details?.length
@@ -2620,14 +2696,14 @@ export const useOasisStore = create<OasisState>((set, get) => {
         .filter(entry => entry.formId === object.formId && entry.type === 'output' && entry.id !== id)
         .map(entry => entry.id)
       for (const outputId of outputIds) {
-        patchSpatialObject(outputId, { value: receipt, submittedAt: payload.submittedAt })
+        patchSpatialObject(outputId, { value: receipt, submittedAt: payload.submittedAt, receiptRows, receiptStatus: status })
       }
       markInteraction({ submittedAt: submitSucceeded ? payload.submittedAt : object.submittedAt }, 'submit')
       if (submitSucceeded) {
         playSpatialWebSound('winner')
         get().spawnPlacementVfx(effectPosition)
         if (action.destination?.type === 'google_form' || spatialObjectBelongsToGoogleForm(object)) {
-          openLocalPortalToDemoRouter(2500)
+          openLocalPortalToOasis(2500)
         } else {
           openLocalPortalToPortalZero(5000)
         }
@@ -3515,8 +3591,19 @@ export const useOasisStore = create<OasisState>((set, get) => {
     })
   },
 
-  selectObject: (selectedObjectId) => set({ selectedObjectId }),
-  setInspectedObject: (inspectedObjectId) => set({ inspectedObjectId }),
+  // A Google Form world is static: its arches, panels and orbs are never selected as editable objects, so a click only ever answers the form.
+  // A slide deck is a presentation: its boards cannot be picked up, moved or inspected (lib/presentation-mode.ts).
+  selectObject: (selectedObjectId) => set(state => (
+    selectedObjectId !== null && (isGoogleFormWorldObjects(state.spatialWebObjects) || isSlideDeckWorld(state.placedCatalogAssets))
+      ? (state.selectedObjectId === null ? state : { selectedObjectId: null })
+      : { selectedObjectId }
+  )),
+  // A slide deck's boards open no inspector either (a double-click in Build would otherwise reach it past selectObject).
+  setInspectedObject: (inspectedObjectId) => set(state => (
+    inspectedObjectId !== null && isSlideDeckWorld(state.placedCatalogAssets)
+      ? (state.inspectedObjectId === null ? state : { inspectedObjectId: null })
+      : { inspectedObjectId }
+  )),
   setTransformMode: (transformMode) => set({ transformMode }),
   setCameraLookAt: (cameraLookAt) => set({ cameraLookAt }),
   setObjectBehavior: (id, partial) => {
@@ -4782,7 +4869,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }
 
     // Set view mode flag IMMEDIATELY — prevents initWorlds/loadWorldState from overwriting
-    set({ isViewMode: true, isViewModeEditable: false, viewingWorldId: worldId, viewingWorldMeta: { name: 'Loading...', icon: '⏳' }, _worldLoadedAt: null, _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
+    set({ isViewMode: true, isViewModeEditable: false, viewingWorldId: worldId, viewingWorldMeta: { name: 'Loading...', icon: '⏳' }, worldSpawn: null, _worldLoadedAt: null, _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
 
     loadPublicWorld(worldId).then(result => {
       if (get().viewingWorldId !== worldId) return
@@ -4831,6 +4918,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
         behaviors: state.behaviors || {},
         worldLights: lights,
         worldSkyBackground: state.skyBackgroundId || 'night007',
+        // A previewed world's own spawn (the Forms front door lands him facing its altar); applied by PlayerAvatar.
+        worldSpawn: readWorldSpawn(state.spawn),
         placedAgentWindows: normalizedAgentWorldState.windows,
         placedAgentAvatars: normalizedAgentWorldState.avatars,
         liveAgentAvatarAudio: {},

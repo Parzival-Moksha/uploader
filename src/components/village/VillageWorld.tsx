@@ -25,6 +25,7 @@ import {
   computeFocusPose,
   faceScreenLayout,
   deskWindowDistanceFactor,
+  screenScaleOf,
   plazaCenter,
   rememberVillageAgents,
   resolveVillageOrigin,
@@ -101,7 +102,7 @@ import { getTrackedOwnerStand, ownerStand } from '../../lib/village/owner-stand'
 import { SPACE, createFollowState, pickVisitSpot, stepApart, stepFollow, stepStage, stepVisit, type FollowState, type FollowTarget, type VisitSpot } from '../../lib/village/village-follow'
 import { COUNCIL } from '../../lib/village/village-council'
 import { getCouncilGoal, getCouncilVersion, getStageCast, isCouncilMember, isCouncilOn, reportCouncilSettled, subscribeCouncil } from './village-council'
-import { clickVillageAgent, getSentGoal, getSentGoalSeq, subscribeAgentSelection } from '@/lib/village/agent-selection'
+import { clickVillageAgent, expireSentGoal, getSentGoal, getSentGoalSeq, noteSentArrived, subscribeAgentSelection } from '@/lib/village/agent-selection'
 import {
   getVillageFaceHeight,
   getVillageFollowVersion,
@@ -122,7 +123,7 @@ import {
 } from './village-companion'
 import { SettingsContext } from '../scene-lib/contexts'
 import { CHAIR_SIT, clipForPose, GROUND_SIT, holdSeconds, type AgentPose } from '../../lib/village/agent-idles'
-import { chairOnForBody, playedBodyClip, sitPhaseAfterClip, stepSitPhase, type SitPhase } from '../../lib/village/sit-chair'
+import { chairOnForBody, playedBodyClip, sitPhaseAfterClip, stepSitPhase, typingOnForBody, type SitPhase } from '../../lib/village/sit-chair'
 import { SitChair } from './SitChair'
 import { freeUalClips } from '../../lib/forge/ual-catalog'
 import { CAST_CLIPS, castLoops } from '../../lib/village/agent-cast'
@@ -605,6 +606,8 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       follow.mode = want
       follow.act = 'stand'
       follow.hasGoal = false
+      follow.goalDistance = 0
+      follow.goalArrived = false
       stageSeq.current = -1
     } else if (!want && (follow.mode === 'follow' || follow.mode === 'visit' || follow.mode === 'stage')) follow.mode = 'return'
     if (follow.mode !== 'visit') {
@@ -643,6 +646,8 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       const follow = state.current as FollowState
       if (follow.mode !== 'visit' || follow.act === 'aside') return
       follow.hasGoal = false
+      follow.goalDistance = 0
+      follow.goalArrived = false
       follow.act = 'stand'
     }
     let later = 0
@@ -719,6 +724,8 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       const stage = stepStage(follow, delta, frozenRef.current, goal?.calm ? COUNCIL.walkSpeed : 0, goal ? goal.faceX : follow.x, goal ? goal.faceZ : follow.z)
       if (goal && stage.settled && !stageSettled.current) {
         stageSettled.current = true
+        // A right-click order: the hold before it follows him again starts here (agent-selection.ts SENT_HOLD_MS).
+        noteSentArrived(agentId, goal.seq)
         reportCouncilSettled(agentId, goal.seq)
       }
       result = stage
@@ -756,6 +763,9 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
           // Where it ends up is where it stays: its mark moves with it.
           follow.goalX = follow.x
           follow.goalZ = follow.z
+          if (stand && follow.mode === 'visit') {
+            follow.goalDistance = Math.max(follow.goalDistance, Math.hypot(follow.x - to.x, follow.z - to.z))
+          }
           spot.current.x = follow.x
           spot.current.z = follow.z
           stepped = true
@@ -909,7 +919,15 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   // A video for him to watch (watch-video.ts; the engine chose it to follow): it follows, behind him, until he has
   // watched it or said later, whatever its own Follow switch or a stay-here home says.
   const watching = useOasisStore(s => isWatchFollowing(s.agentEngine.agents[agentId]))
-  const follower = useVillageFollower(agentId, placement, ((isVillageFollowOn(followKey, name) && !staysHere) || watching) && !stone, visiting, staged ? Boolean(combatPose) : focused || Boolean(combatPose) || castPhase !== null, ownerBusy, staged || sent, watching)
+  // Sent somewhere while Follow is on: it holds there 10 s once it has arrived, then follows him again (13 Dec). Follow
+  // off, or a stay-at-home world: it stays where it was sent.
+  const followsHim = isVillageFollowOn(followKey, name) && !staysHere
+  useEffect(() => {
+    if (!sent || !followsHim) return
+    const timer = window.setInterval(() => { expireSentGoal(agentId, true) }, 1000)
+    return () => window.clearInterval(timer)
+  }, [agentId, sent, followsHim, sentSeq])
+  const follower = useVillageFollower(agentId, placement, (followsHim || watching) && !stone, visiting, staged ? Boolean(combatPose) : focused || Boolean(combatPose) || castPhase !== null, ownerBusy, staged || sent, watching)
   // Its voice (village-companion.ts): the clip plays from its head, and it gestures while it talks.
   const speaking = useSyncExternalStore(subscribeVillageSpeech, () => {
     const speech = getVillageSpeech()
@@ -946,8 +964,9 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
     // Marks this station's body group for OasisVR's far-body skip (a flag on its own userData, not a shared object).
     if (avatarGroup.current) avatarGroup.current.userData.oasisVillageBody = true
   }, [])
-  // Typing (its working clip, standing at a keyboard): only while that clip is what its body plays.
-  const typing = poseClip === 'authored-stand-type' && !combatPose && !castPhase && !companionRolling && !follower.walking
+  // Typing (its working clip, standing at a keyboard): only while that clip is what its body actually plays
+  // (never while GroundSit_Exit / Sitting_Exit is still standing the avatar up).
+  const typing = typingOnForBody(activityId, walking)
   const head = useRef<THREE.Group>(null)
   useEffect(() => {
     registerVillageHead(agentId, head.current)
@@ -1008,7 +1027,7 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
         {/* In the F view it turns to look into the camera (its face is left of where the camera looks). */}
         <group ref={avatarGroup} position={STATION.avatar} rotation-y={focused && onScreen && screenLayout ? screenLayout.faceTurn : 0}>
           {/* Typing at work: a floating laptop under its hands (TypingHologram follows its hand bones). */}
-          <TypingHologram active={typing} color={color} bodyRoot={avatarGroup} />
+          <TypingHologram key={avatarUrl} active={typing} color={color} bodyRoot={avatarGroup} />
           {/* Chair sit: scaled to this avatar, while a chair-sit clip is requested and the body is not walking. */}
           <SitChair key={avatarUrl} active={chairOn} bodyKey={avatarUrl} bodyRoot={avatarGroup} />
           <VillageLeaveEffect agentId={agentId}>
@@ -1057,6 +1076,7 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
             <HtmlInScene
               inScene={DESK_WINDOW_IN_SCENE}
               distanceFactor={deskWindowDistanceFactor('screen')}
+              screenScale={screenLayout ? screenScaleOf(screenLayout, viewSize.width) : undefined}
               zIndexRange={overlayZ}
               style={{ pointerEvents: 'auto' }}
             >

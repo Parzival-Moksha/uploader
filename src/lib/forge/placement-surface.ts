@@ -9,6 +9,37 @@ import * as THREE from 'three'
 
 export type Vec3 = [number, number, number]
 
+// Catalog models normally use a cheap selection box. Only placement needs their actual triangles.
+export class PlacementRaycaster extends THREE.Raycaster {}
+
+// A raised surface can be under the cursor even when the ray misses the floor.
+// Take the click on the canvas before scene handlers can select the object under it.
+export function bindPlacementClicks(canvas: HTMLCanvasElement, place: (event: MouseEvent) => void, cancel: () => void) {
+  const click = (event: MouseEvent) => {
+    if (event.button !== 0 || event.defaultPrevented) return
+    event.stopImmediatePropagation()
+    place(event)
+  }
+  const contextMenu = (event: MouseEvent) => {
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    cancel()
+  }
+  const options = { capture: true }
+  canvas.addEventListener('click', click, options)
+  canvas.addEventListener('contextmenu', contextMenu, options)
+  return () => {
+    canvas.removeEventListener('click', click, options)
+    canvas.removeEventListener('contextmenu', contextMenu, options)
+  }
+}
+
+export function placementOnlyRaycast(this: THREE.Mesh, ray: THREE.Raycaster, hits: THREE.Intersection[]) {
+  if (!(ray instanceof PlacementRaycaster)) return
+  if (this instanceof THREE.InstancedMesh) THREE.InstancedMesh.prototype.raycast.call(this, ray, hits)
+  else THREE.Mesh.prototype.raycast.call(this, ray, hits)
+}
+
 /** A face this upright or more counts as a surface (cos of ~70 degrees from up). */
 const MIN_UP = 0.35
 /** Farther than this is not a place to put something. */

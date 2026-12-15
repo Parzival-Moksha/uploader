@@ -10,6 +10,7 @@ import { SettingsContext } from '@/components/scene-lib/contexts'
 import { DEFAULT_SPELL_SOUNDS } from '@/components/scene-lib/constants'
 import { SPELL_IDS, SPELL_DEFS, SPELLBOOK_PAGES, type SpellbookPageId, type SpellId } from '@/lib/spellbook'
 import { SHIPPED_STAND_IN } from '@/lib/spell-sounds'
+import { Roll } from '@/components/ui-kit/Roll'
 
 interface ManifestEntry {
   id: string
@@ -68,7 +69,7 @@ export function SpellSoundsSelector() {
     const byPage: Partial<Record<SpellbookPageId, SpellId[]>> = {}
     for (const id of SPELL_IDS) {
       const def = SPELL_DEFS[id]
-      if (!def) continue
+      if (!def || id === 'text-to-pic') continue // Text to Pic has no sound (the owner, 14 Dec): no row to set
       const page = def.category
       if (!byPage[page]) byPage[page] = []
       byPage[page]!.push(id)
@@ -124,7 +125,7 @@ export function SpellSoundsSelector() {
                 <span className="text-[11px] font-bold text-white/80">{expanded ? '▼' : '▸'} {page?.name || pageId}</span>
                 <span className="text-[9px] text-gray-500">{spellIds.length}</span>
               </button>
-              {expanded && (
+              <Roll open={expanded}>
                 <div className="space-y-1 px-2 pb-2 pt-0.5">
                   {spellIds.map(spellId => {
                     const def = SPELL_DEFS[spellId]
@@ -160,7 +161,7 @@ export function SpellSoundsSelector() {
                     )
                   })}
                 </div>
-              )}
+              </Roll>
             </div>
           )
         })}

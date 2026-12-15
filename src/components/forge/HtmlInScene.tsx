@@ -91,9 +91,17 @@ export interface HtmlInSceneProps {
   zIndexRange?: [number, number]
   /** drei Html's distanceFactor: the element is 400 / distanceFactor CSS px a metre, drawn or not (default 1). */
   distanceFactor?: number
+  /**
+   * Drawn in the scene only: how many screen CSS px one of its CSS px covers where it is seen (the F view knows this
+   * from its layout). Its pixels are then laid out that much larger (CSS zoom) and the panel is nudged onto the
+   * render-pixel grid each frame, so its texture lands on the canvas one texel to one render pixel, at whatever
+   * resolution the renderer runs (FlopSaver's resolution steps lower it below the page's own DPR). Without it a
+   * 1140 px screen stretched over 1400 px of screen was resampled 1.23x, and hinted glyph stems came out unevenly thick and thin (the owner, 12 Dec). Only for a panel that faces the camera square on.
+   */
+  screenScale?: number
 }
 
-export function HtmlInScene({ children, style, inScene = true, zIndexRange, distanceFactor = 1 }: HtmlInSceneProps) {
+export function HtmlInScene({ children, style, inScene = true, zIndexRange, distanceFactor = 1, screenScale }: HtmlInSceneProps) {
   // Settings > Graphics > 'Panels inside the 3D world' (on unless turned off): off, every panel floats on top as before.
   const allowed = useContext(SettingsContext).settings.panelsInScene !== false
   const can = inScene && allowed && htmlInCanvasSupported()
@@ -102,7 +110,7 @@ export function HtmlInScene({ children, style, inScene = true, zIndexRange, dist
   // Anything thrown while drawing it in the scene: the overlay instead, never a broken scene.
   // The panel's own markup renders in a root of its own (createRoot below), out of this boundary's reach: a boundary in
   // that root reports to this one (Merge Goat on 9542be8b).
-  return <InSceneOrOverlay overlay={overlay} render={fail => <DrawnHtml style={style} onFail={fail} pxPerM={HTML_IN_SCENE_PX_PER_M / distanceFactor}>{children}</DrawnHtml>} />
+  return <InSceneOrOverlay overlay={overlay} render={fail => <DrawnHtml style={style} onFail={fail} pxPerM={HTML_IN_SCENE_PX_PER_M / distanceFactor} screenScale={screenScale}>{children}</DrawnHtml>} />
 }
 
 class InSceneOrOverlay extends Component<{ overlay: ReactNode; render: (fail: (error: unknown) => void) => ReactNode }, { failed: boolean }> {
@@ -124,8 +132,14 @@ class DrawnRootBoundary extends Component<{ onFail: (error: unknown) => void; ch
   render() { return this.state.failed ? null : this.props.children }
 }
 
-function DrawnHtml({ children, style, onFail, pxPerM }: { children: ReactNode; style?: CSSProperties; onFail: (error: unknown) => void; pxPerM: number }) {
+function DrawnHtml({ children, style, onFail, pxPerM: basePxPerM, screenScale }: { children: ReactNode; style?: CSSProperties; onFail: (error: unknown) => void; pxPerM: number; screenScale?: number }) {
   const { gl, camera, scene, size } = useThree()
+  // Laid out screenScale times larger, it keeps its size in the world: that many more of its px to the metre.
+  // No DPR term: Chrome sizes the drawn image by the canvas's own backing scale (the renderer's DPR, FlopSaver's
+  // resolution steps included: 1140 CSS px drew 961 px at 75% of 1.125), so it already meets the canvas in render pixels.
+  const zoom = screenScale && Number.isFinite(screenScale) && screenScale > 0 ? screenScale : 1
+  const snap = screenScale !== undefined
+  const pxPerM = basePxPerM * zoom
   const canvas = gl.domElement as DrawableCanvas
   const el = useMemo(() => {
     const div = document.createElement('div')
@@ -156,7 +170,7 @@ function DrawnHtml({ children, style, onFail, pxPerM }: { children: ReactNode; s
   useLayoutEffect(() => {
     Object.assign(el.style, style || {})
     el.style.position = 'absolute'; el.style.left = '0'; el.style.top = '0'
-    root.current?.render(<DrawnRootBoundary onFail={onFail}>{children}</DrawnRootBoundary>)
+    root.current?.render(<DrawnRootBoundary onFail={onFail}>{zoom === 1 ? children : <div style={{ zoom }}>{children}</div>}</DrawnRootBoundary>)
   })
 
   // Its size in the scene follows its laid-out size (400 CSS px a metre, as the overlay was).
@@ -238,7 +252,7 @@ function DrawnHtml({ children, style, onFail, pxPerM }: { children: ReactNode; s
       const mine = raycaster.intersectObject(m, false)[0]
       if (!mine) occluded.current = false
       else {
-        const nearer = raycaster.intersectObjects(scene.children, true).find(hit => hit.distance < mine.distance - 0.01 && hit.object !== m && shownInScene(hit.object))
+        const nearer = raycaster.intersectObjects(scene.children, true).find(hit => hit.distance < mine.distance - 0.01 && hit.object !== m && hitIsDrawn(hit))
         occluded.current = Boolean(nearer)
       }
     }
@@ -248,6 +262,7 @@ function DrawnHtml({ children, style, onFail, pxPerM }: { children: ReactNode; s
       return
     }
     const hw = box.w / pxPerM / 2, hh = box.h / pxPerM / 2
+    if (snap) snapToPixels(m, hw, hh)
     const dst: Array<[number, number]> = []
     for (const [x, y] of [[-hw, hh], [hw, hh], [hw, -hh], [-hw, -hh]] as const) {
       corner.set(x, y, 0); m.localToWorld(corner)
@@ -260,6 +275,25 @@ function DrawnHtml({ children, style, onFail, pxPerM }: { children: ReactNode; s
     try { canvas.updateElementGeometry(el, { canvasTransform: new DOMMatrix(homographyMatrix(h)) }); s.hidden = false } catch { /* not laid out yet */ }
   })
 
+  // Its top-left corner onto a whole device pixel, so each texel sits on one pixel (a half-pixel offset blurs every
+  // stroke by a pixel). Moves only the mesh inside its group: a fraction of a millimetre, never felt.
+  const tl = useMemo(() => new THREE.Vector3(), [])
+  const tr = useMemo(() => new THREE.Vector3(), [])
+  const bl = useMemo(() => new THREE.Vector3(), [])
+  function snapToPixels(m: THREE.Mesh, hw: number, hh: number) {
+    m.position.set(0, 0, 0); m.updateMatrixWorld()
+    const dpr = gl.getPixelRatio()
+    const toDevice = (v: THREE.Vector3, x: number, y: number) => {
+      v.set(x, y, 0); m.localToWorld(v); v.project(camera)
+      v.set(((v.x + 1) / 2) * size.width * dpr, ((1 - v.y) / 2) * size.height * dpr, v.z)
+    }
+    toDevice(tl, -hw, hh); toDevice(tr, hw, hh); toDevice(bl, -hw, -hh)
+    const sx = (tr.x - tl.x) / (2 * hw), sy = (bl.y - tl.y) / (2 * hh)
+    if (!(Math.abs(sx) > 1e-6 && Math.abs(sy) > 1e-6) || tl.z > 1 || tl.z < -1) return
+    m.position.set((Math.round(tl.x) - tl.x) / sx, -(Math.round(tl.y) - tl.y) / sy, 0)
+    m.updateMatrixWorld()
+  }
+
   if (!box) return null
   return (
     <mesh ref={mesh} material={material} name="html-in-scene">
@@ -268,8 +302,18 @@ function DrawnHtml({ children, style, onFail, pxPerM }: { children: ReactNode; s
   )
 }
 
+/** A ray hit on something actually drawn: the object and every parent visible, and the material of the face it met
+ *  visible and not fully transparent (asset hit boxes are meshes with material.visible = false; Merge Kid, 12 Dec). */
+export function hitIsDrawn(hit: THREE.Intersection): boolean {
+  if (!shownInScene(hit.object)) return false
+  const m = (hit.object as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined
+  const mat = Array.isArray(m) ? m[hit.face?.materialIndex ?? 0] : m
+  if (!mat) return true
+  return mat.visible !== false && !(mat.transparent && mat.opacity <= 0.001)
+}
+
 /** Drawn now: it and every parent visible (a raycast also meets hidden objects). */
-function shownInScene(object: THREE.Object3D): boolean {
+export function shownInScene(object: THREE.Object3D): boolean {
   for (let o: THREE.Object3D | null = object; o; o = o.parent) if (!o.visible) return false
   return true
 }

@@ -330,6 +330,51 @@ function rememberLoadedRevision(worldId: string, res: Response): void {
   else loadedRevisions.delete(worldId)
 }
 
+// The public registry leaves out link-only worlds, while a portal with the id can still enter them.
+async function isWorldUnavailable(id: string, signal: AbortSignal): Promise<boolean | null> {
+  try {
+    const res = await fetch(`${API_BASE}/${encodeURIComponent(id)}`, { method: 'HEAD', cache: 'no-store', signal })
+    if (res.ok) return false
+    if (res.status === 404 || res.status === 403 || res.status === 410) return true
+  } catch {
+    // A transient connection failure is no evidence that the world is missing.
+  }
+  return null
+}
+
+export function watchPortalWorldAvailability(
+  ids: readonly string[],
+  onStatus: (id: string, unavailable: boolean) => void,
+): () => void {
+  if (!ids.length) return () => {}
+  let stopped = false
+  const pending = new Map<string, { controller: AbortController; timeout: ReturnType<typeof setTimeout> }>()
+  const check = () => {
+    for (const id of ids) {
+      if (pending.has(id)) continue
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 8_000)
+      pending.set(id, { controller, timeout })
+      void isWorldUnavailable(id, controller.signal).then(unavailable => {
+        clearTimeout(timeout)
+        pending.delete(id)
+        if (!stopped && !controller.signal.aborted && unavailable !== null) onStatus(id, unavailable)
+      })
+    }
+  }
+  check()
+  const timer = setInterval(check, 15_000)
+  return () => {
+    stopped = true
+    clearInterval(timer)
+    for (const { controller, timeout } of pending.values()) {
+      clearTimeout(timeout)
+      controller.abort()
+    }
+    pending.clear()
+  }
+}
+
 export async function loadWorld(worldId?: string): Promise<WorldState | null> {
   const id = worldId || getActiveWorldId()
   try {

@@ -1,7 +1,8 @@
 'use client'
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// GRAPHICS TAB — bloom, post-FX toggles, FOV, grid, sky, opacity, FPS counter
+// GRAPHICS TAB — Performance (flop saver, frame cap, view distance), Effects, Shadows, then FOV, grid, opacity, FPS counter.
+// One home for the saver and what it holds down (docs/missions/flop-saver.md step 4): each setting it lowers says so.
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import { useContext, useEffect, useState } from 'react'
@@ -11,15 +12,30 @@ import { canRequestFullscreen, isFullscreenActive, setOasisFullscreen } from '@/
 import { setGraphicsPref, type FlopSaverMode, type GroundSharpness, type ShadowMode, type ShadowQuality, type ShadowRefresh } from '@/lib/graphics-prefs'
 import { useSavedGraphicsPrefs } from '@/lib/use-graphics-prefs'
 import { useFlopCaps } from '@/lib/use-flop-caps'
+import { flopHeld, flopStatusLine } from '@/lib/flop-held'
+import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { useOasisVR } from '@/lib/vr-state'
 import { restNow } from '@/lib/away-mode'
 import type { ViewDistance } from '@/lib/forge/camera-range'
 import { KitButton, KitSelectField, KitToggle } from '@/components/ui-kit'
 import type { FrameCap } from '@/lib/frame-cap'
 import { htmlInCanvasSupported } from '@/components/forge/HtmlInScene'
 
-function Choice<T extends string | number>({ label, hint, value, options, name, onChange }: {
+/** The small amber word beside a setting the flop saver is holding down right now (docs/missions/flop-saver.md step 4). */
+function HeldTag({ name, at }: { name: string; at: string }) {
+  return <span data-flop-held={name} className="ml-2 rounded bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">held by the saver: {at}</span>
+}
+
+/** A line under a switch the saver holds down. */
+function Held({ id, text = 'held off by the saver' }: { id: string; text?: string }) {
+  return <div data-flop-held={id} className="-mt-0.5 mb-1 pl-1 text-[10px] font-semibold text-amber-300">{text}</div>
+}
+
+function Choice<T extends string | number>({ label, hint, value, options, name, held, onChange }: {
   label: string
   hint: string
+  /** The flop saver is holding this one down: what it is held at (shown beside the label). */
+  held?: string
   value: T
   options: Array<{ value: T; label: string }>
   name: string
@@ -28,7 +44,7 @@ function Choice<T extends string | number>({ label, hint, value, options, name, 
   return (
     <div className="py-1.5">
       <div className="flex items-center justify-between gap-3 mb-1">
-        <span className="text-sm text-gray-300">{label}</span>
+        <span className="text-sm text-gray-300">{label}{held !== undefined && <HeldTag name={name} at={held} />}</span>
         <div className="flex overflow-hidden rounded-md border border-white/15" role="radiogroup" aria-label={label}>
           {options.map(option => (
             <button
@@ -146,6 +162,11 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
   useEffect(() => { setPanelsDrawable(htmlInCanvasSupported()) }, [])
   const graphics = useSavedGraphicsPrefs()
   const flop = useFlopCaps()
+  // Where it is drawn decides what the saver can be blamed for: a phone draws no sun shadows, a headset no post effects.
+  const [phone, setPhone] = useState(false)
+  useEffect(() => { setPhone(isProbablyMobileDevice()) }, [])
+  const xr = useOasisVR(state => state.active)
+  const held = flopHeld(settings, graphics, flop, { phone, xr })
   const [fullscreenActive, setFullscreenActive] = useState(false)
   const [fullscreenAvailable, setFullscreenAvailable] = useState(false)
 
@@ -193,61 +214,19 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
         </div>
       </section>
 
-      <section className="border-t border-white/10 pt-3">
-        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Post-FX</div>
-        <Toggle label="Bloom" active={settings.bloomEnabled} onChange={() => updateSetting('bloomEnabled', !settings.bloomEnabled)} />
-        {settings.bloomEnabled && (
-          <Slider
-            label="Bloom Intensity"
-            value={settings.bloomIntensity ?? 0.4}
-            min={0.05} max={2.0} step={0.05}
-            display={(settings.bloomIntensity ?? 0.4).toFixed(2)}
-            onChange={v => updateSetting('bloomIntensity', v)}
-          />
-        )}
-        <Toggle label="Vignette" active={settings.vignetteEnabled} onChange={() => updateSetting('vignetteEnabled', !settings.vignetteEnabled)} />
-        <Toggle label="Chromatic Aberration" active={settings.chromaticEnabled} onChange={() => updateSetting('chromaticEnabled', !settings.chromaticEnabled)} />
-        <Toggle label="Firebolt smoke trail" active={settings.boltSmoke !== false} onChange={() => updateSetting('boltSmoke', settings.boltSmoke === false)} />
-      </section>
-
-      <section className="border-t border-white/10 pt-3">
-        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">View</div>
-        <Slider
-          label="Field of View"
-          value={settings.fov}
-          min={30} max={120} step={5}
-          display={`${settings.fov}°`}
-          accent="accent-green-500"
-          onChange={v => updateSetting('fov', Math.round(v))}
-        />
-        <Choice
-          label="View distance"
-          name="viewDistance"
-          value={graphics.viewDistance}
-          options={VIEW_DISTANCE_OPTIONS}
-          hint={`${VIEW_DISTANCE_HINT}${flop.level >= 5 ? ' The flop saver holds it at 150 m now.' : ''}`}
-          onChange={value => setGraphicsPref('viewDistance', value)}
-        />
-        <Toggle label="Helper Grid" active={settings.showGrid} onChange={() => updateSetting('showGrid', !settings.showGrid)} />
-        <Toggle label="Show Orbit Pivot" active={settings.showOrbitTarget} onChange={() => updateSetting('showOrbitTarget', !settings.showOrbitTarget)} />
-        <Toggle label="Panels inside the 3D world" active={settings.panelsInScene !== false} onChange={() => updateSetting('panelsInScene', settings.panelsInScene === false)} />
-        <div className="text-[10px] text-gray-500 leading-snug mb-1.5">
-          {panelsDrawable
-            ? 'On: Studio stations and the agent and desk windows sit in the world, hidden behind whatever stands in front. Off: they float on top, always sharp. Browser windows always float.'
-            : 'This browser cannot draw panels into the world (Chrome or Brave 157 and up can), so they float on top.'}
-        </div>
-      </section>
-
-      <section className="border-t border-white/10 pt-3">
-        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">World</div>
+      <section className="border-t border-white/10 pt-3" data-graphics-section="performance">
+        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Performance</div>
         <Choice
           label="Flop saver"
           name="flopSaver"
           value={graphics.flopSaver}
           options={FLOP_OPTIONS}
-          hint={`${FLOP_HINT[graphics.flopSaver]}${flop.level > 0 ? ` Now at tier ${flop.level} of 5: some effects below are held down.` : ''} In VR it stays at tier 2 whatever is chosen here (no glow; tiers 3 and 4 would freeze the headset while every surface recompiles).`}
+          hint={`${FLOP_HINT[graphics.flopSaver]} In VR it stays at tier 2 whatever is chosen here (no glow; tiers 3 and 4 would freeze the headset while every surface recompiles).`}
           onChange={value => setGraphicsPref('flopSaver', value)}
         />
+        <div data-flop-status className={`mb-1.5 rounded-md border px-2 py-1 text-[11px] leading-snug ${flop.level > 0 ? 'border-amber-400/30 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/5 text-gray-400'}`}>
+          {flopStatusLine(flop.level, held)}
+        </div>
         <div className="flex items-end gap-2 py-1.5">
           <div className="flex-1">
             <KitSelectField
@@ -274,19 +253,65 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
           onChange={event => setGraphicsPref('frameCap', Number(event.target.value) as FrameCap)}
         />
         <Choice
+          label="View distance"
+          name="viewDistance"
+          value={graphics.viewDistance}
+          options={VIEW_DISTANCE_OPTIONS}
+          hint={VIEW_DISTANCE_HINT}
+          held={held.viewDistance ? `${flop.drawDistance} m` : undefined}
+          onChange={value => setGraphicsPref('viewDistance', value)}
+        />
+        {held.resolution && <Held id="resolution" text={`Picture sharpness is at ${Math.round(flop.resolution * 100)}% (the saver)`} />}
+      </section>
+
+      <section className="border-t border-white/10 pt-3" data-graphics-section="effects">
+        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Effects</div>
+        <Toggle label="Bloom" active={settings.bloomEnabled} onChange={() => updateSetting('bloomEnabled', !settings.bloomEnabled)} />
+        {held.bloom && <Held id="bloom" />}
+        {settings.bloomEnabled && (
+          <Slider
+            label="Bloom Intensity"
+            value={settings.bloomIntensity ?? 0.4}
+            min={0.05} max={2.0} step={0.05}
+            display={(settings.bloomIntensity ?? 0.4).toFixed(2)}
+            onChange={v => updateSetting('bloomIntensity', v)}
+          />
+        )}
+        <Toggle label="Vignette" active={settings.vignetteEnabled} onChange={() => updateSetting('vignetteEnabled', !settings.vignetteEnabled)} />
+        {held.vignette && <Held id="vignette" />}
+        <Toggle label="Chromatic Aberration" active={settings.chromaticEnabled} onChange={() => updateSetting('chromaticEnabled', !settings.chromaticEnabled)} />
+        {held.chromatic && <Held id="chromatic" />}
+        <Toggle label="Firebolt smoke trail" active={settings.boltSmoke !== false} onChange={() => updateSetting('boltSmoke', settings.boltSmoke === false)} />
+        {held.boltSmoke && <Held id="boltSmoke" text="thinned by the saver (fewer particles)" />}
+        <Choice
+          label="Smooth UI animations"
+          name="smoothUi"
+          value={graphics.smoothUi ? 'on' : 'off'}
+          options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+          hint="Menus, pills and sections roll open and shut. Off: they change at once and cost a little less."
+          held={held.smoothUi ? 'off' : undefined}
+          onChange={value => setGraphicsPref('smoothUi', value === 'on')}
+        />
+        <Choice
           label="Ground sharpness"
           name="groundSharpness"
           value={graphics.groundSharpness}
           options={SHARPNESS_OPTIONS}
           hint={SHARPNESS_HINT[graphics.groundSharpness]}
+          held={held.groundSharpness ? `${flop.maxGroundSharpness === 1 ? 'Standard' : `${flop.maxGroundSharpness}x`}` : undefined}
           onChange={value => setGraphicsPref('groundSharpness', value)}
         />
+      </section>
+
+      <section className="border-t border-white/10 pt-3" data-graphics-section="shadows">
+        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Shadows</div>
         <Choice
           label="Shadows"
           name="shadows"
           value={graphics.shadows}
           options={SHADOW_OPTIONS}
           hint={`${SHADOW_HINT[graphics.shadows]} Needs a directional light in the world (the sun).`}
+          held={held.shadows ? SHADOW_OPTIONS.find(option => option.value === flop.maxShadows)?.label : undefined}
           onChange={value => setGraphicsPref('shadows', value)}
         />
         {graphics.shadows !== 'off' && (
@@ -297,6 +322,7 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
               value={graphics.shadowQuality}
               options={SHADOW_QUALITY_OPTIONS}
               hint={SHADOW_QUALITY_HINT[graphics.shadowQuality]}
+              held={held.shadowQuality ? SHADOW_QUALITY_OPTIONS.find(option => option.value === flop.maxShadowQuality)?.label : undefined}
               onChange={value => setGraphicsPref('shadowQuality', value)}
             />
             <Slider
@@ -319,10 +345,31 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
               value={graphics.shadowRefresh}
               options={SHADOW_REFRESH_OPTIONS}
               hint={SHADOW_REFRESH_HINT[graphics.shadowRefresh]}
+              held={held.shadowRefresh ? SHADOW_REFRESH_OPTIONS.find(option => option.value === flop.maxShadowRefresh)?.label : undefined}
               onChange={value => setGraphicsPref('shadowRefresh', value)}
             />
           </>
         )}
+      </section>
+
+      <section className="border-t border-white/10 pt-3">
+        <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">View</div>
+        <Slider
+          label="Field of View"
+          value={settings.fov}
+          min={30} max={120} step={5}
+          display={`${settings.fov}°`}
+          accent="accent-green-500"
+          onChange={v => updateSetting('fov', Math.round(v))}
+        />
+        <Toggle label="Helper Grid" active={settings.showGrid} onChange={() => updateSetting('showGrid', !settings.showGrid)} />
+        <Toggle label="Show Orbit Pivot" active={settings.showOrbitTarget} onChange={() => updateSetting('showOrbitTarget', !settings.showOrbitTarget)} />
+        <Toggle label="Panels inside the 3D world" active={settings.panelsInScene !== false} onChange={() => updateSetting('panelsInScene', settings.panelsInScene === false)} />
+        <div className="text-[10px] text-gray-500 leading-snug mb-1.5">
+          {panelsDrawable
+            ? 'On: Studio stations and the agent and desk windows sit in the world, hidden behind whatever stands in front. Off: they float on top, always sharp. Browser windows always float.'
+            : 'This browser cannot draw panels into the world (Chrome or Brave 157 and up can), so they float on top.'}
+        </div>
       </section>
 
       <section className="border-t border-white/10 pt-3">

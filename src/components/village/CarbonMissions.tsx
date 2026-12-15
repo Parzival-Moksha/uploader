@@ -11,8 +11,10 @@
 import { dayShort } from './CarbonRow'
 import { MissionList } from './MissionList'
 import { MissionThread, withoutMissionThread } from './MissionThread'
+import { MissionClose } from './MissionClose'
 import { MissionSplitPane } from './MissionSplitPane'
 import { WatchRows } from './WatchRows'
+import { OwnerAskRows, useOwnerAsks } from './OwnerAskCard'
 import { applySavedCarbonScore, carbonListItem } from '../../lib/village/mission-list'
 import { expectedXp } from '../../lib/village/mission-xp'
 import { MissionScoreEditor } from './MissionScoreEditor'
@@ -22,9 +24,10 @@ import { ValorSlider } from './ValorSlider'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { renderMarkdown } from '../../lib/anorak-renderers'
 import { askingAgent, sortCarbon, splitCommands, type CarbonMission, type CarbonSort, type MissionHolder } from '../../lib/village/carbon-missions'
-import { setDraftText } from '../../lib/voice/village-dictation'
+import { appendDraftText, draftText } from '../../lib/voice/village-dictation'
 import { useOasisStore } from '../../store/oasisStore'
 import { focusVillageAgent } from './village-actions'
+import { setAgentPanelTab } from './AgentPanelTabs'
 import { startOwnRun } from './work-vow-client'
 import { NOW_CHANGED, nowChanged } from './NowMissions'
 import { MinutesStepper } from './OwnMissionPanel'
@@ -101,7 +104,7 @@ export function CarbonAnswerBox({ mission, onDone, valor = 1 }: { mission: Carbo
   return <MissionThread key={`carbon:${mission.file}`} lane="carbon" mission={mission} onSent={onDone} valor={valor} />
 }
 
-export function CarbonMissionView({ mission, onBack, onAnswered, onSent, onMission, embedded = false }: { mission: CarbonMission; onBack: () => void; onAnswered: (holder?: MissionHolder) => void; onSent?: (holder?: MissionHolder) => void; onMission: (next: CarbonMission) => void; embedded?: boolean }) {
+export function CarbonMissionView({ mission, onBack, onAnswered, onSent, onMission, embedded = false, ownerPanelOf }: { mission: CarbonMission; onBack: () => void; onAnswered: (holder?: MissionHolder) => void; onSent?: (holder?: MissionHolder) => void; onMission: (next: CarbonMission) => void; embedded?: boolean; ownerPanelOf?: string }) {
   // The whole body, nothing cut; commands stand in their own box with a copy button.
   const body = useMemo(() => splitCommands(withoutMissionThread(mission.body)).map((part, index) => (part.kind === 'command'
     ? <CommandBox key={index} text={part.text} />
@@ -117,7 +120,10 @@ export function CarbonMissionView({ mission, onBack, onAnswered, onSent, onMissi
   // comes back to this same mission (Mindcraft stays open underneath).
   const talk = () => {
     if (!askerId) return
-    setDraftText(askerId, `About the mission “${mission.title}”: `)
+    // Words already in its box stay (12 Dec), and a dictation running there goes on: the mission line goes after them, once.
+    const about = `About the mission “${mission.title}”: `
+    if (!draftText(askerId).includes(about.trim())) appendDraftText(askerId, about)
+    setAgentPanelTab('thread') // its panel may be on its missions page, where there is no box to type in
     focusVillageAgent(askerId)
   }
   const answered = mission.state === 'answered'
@@ -127,16 +133,18 @@ export function CarbonMissionView({ mission, onBack, onAnswered, onSent, onMissi
 
   return (
     <div data-mindcraft="carbon-mission" className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2.5 text-[18px]">
-      <MissionTimerBar mission={mission} valor={valor} className="mc-timer" />
+      <div className="flex shrink-0 items-start gap-2">
+        <MissionTimerBar mission={mission} lane="carbon" valor={valor} className="mc-timer min-w-0 flex-1" start={!(mission.by.trim().toLowerCase() === 'owner' && mission.state !== 'answered')} />
+        <MissionClose onClose={onBack} />
+      </div>
       <div data-mindcraft={embedded ? 'gallery-reading' : 'mission-detail-scroll'} className="mc-card min-h-[72px] flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-2">
       {!(embedded && (mission as { pictureUrl?: string | null }).pictureUrl) && <CarbonMissionPicture file={mission.file} markdown={mission.markdown} />}
       <div className="flex items-start gap-3">
-        <button type="button" onClick={onBack} className="mc-field shrink-0 px-2.5 py-1 text-[13px] font-bold hover:brightness-125">{embedded ? 'Back to the gallery' : '← all missions'}</button>
         <div className="min-w-0 flex-1">
           <div data-mindcraft="mission-kicker" className="text-[11px] text-white/50">{mission.kind === 'task' ? 'A thing to do' : 'A question'} · asked {dayShort(mission.asked)}{mission.by ? ` by ${mission.by}` : ''}</div>
           <div className="mc-strong break-words text-[22px] leading-tight">{mission.title}</div>
         </div>
-        {askerId && (
+        {askerId && askerId !== ownerPanelOf && ( // in that agent's own panel its message box is right below
           <button type="button" data-mindcraft="talk-to-asker" onClick={talk} className="mc-btn shrink-0 px-3 py-1" style={INLINE_BTN} title={`Open ${askerName}'s panel with this mission quoted in its box; close it to come back here`}>
             Talk to {askerName}
           </button>
@@ -197,10 +205,15 @@ export const CarbonMissions = memo(CarbonMissionsList)
 function CarbonMissionsList({ initialFile = null }: { initialFile?: string | null } = {}) {
   const [missions, setMissions] = useState<CarbonMission[] | null>(null)
   const [error, setError] = useState('')
-  const [sort, setSort] = useState<CarbonSort>('priority')
+  const [openSort, setOpenSort] = useState<CarbonSort>('priority')
+  // The answered list keeps its own order: newest done first, his ship log.
+  const [doneSort, setDoneSort] = useState<CarbonSort>('newest')
   const [filter, setFilter] = useState<Filter>('open')
   const [selected, setSelected] = useState<string | null>(initialFile)
+  const sort = filter === 'answered' ? doneSort : openSort
+  const setSort = filter === 'answered' ? setDoneSort : setOpenSort
   const loadVersion = useRef(0)
+  const asks = useOwnerAsks()
 
   const load = useCallback(async () => {
     const version = ++loadVersion.current
@@ -233,16 +246,20 @@ function CarbonMissionsList({ initialFile = null }: { initialFile?: string | nul
     nowChanged()
   }
 
-  if (!missions) return <div className="p-4 text-white/55">{error ? `Can't read the missions: ${error}` : 'Reading the missions…'}</div>
+  if (!missions) return <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2">
+    <OwnerAskRows />
+    <div className="p-4 text-white/55">{error ? `Can't read the missions: ${error}` : 'Reading the missions…'}</div>
+  </div>
 
   const list = <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-[14px]">
-      <button type="button" className="mc-field px-2 py-1" onClick={() => setSelected(null)}>All missions · {open.length} need you</button>
+      <button type="button" className="mc-field px-2 py-1" onClick={() => setSelected(null)}>All missions · {open.length + asks.length} need you</button>
       <div className="flex gap-2">
         <label className="mc-field px-2 py-1">Sort <select aria-label="Sort missions" value={sort} onChange={event => setSort(event.target.value as CarbonSort)} onKeyDown={keepKeys}>{SORTS.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}</select></label>
         <label className="mc-field px-2 py-1">Show <select aria-label="Show missions" value={filter} onChange={event => setFilter(event.target.value as Filter)} onKeyDown={keepKeys}><option value="open">open</option><option value="parked">later</option><option value="mine">mine</option><option value="answered">answered</option><option value="all">all</option></select></label>
       </div>
     </div>
+    <OwnerAskRows />
     {filter === 'open' && <WatchRows />}
     <MissionList items={rows} lane="carbon" selected={selected} onOpen={setSelected} />
   </div>

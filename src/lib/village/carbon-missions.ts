@@ -14,6 +14,7 @@
 //     # Title
 //     ## What it is … ## Options … ## Recommendation …
 
+import { doneKey, missionDoneAt } from './mission-done'
 import type { Mission } from './village-missions'
 import { holderOf, parseThread, withoutThread } from '../../../packages/oasis-agent-engine/src/mission-thread.js'
 
@@ -266,7 +267,7 @@ export function isCarbonFile(name: string): boolean {
 export type CarbonSort = 'priority' | 'oldest' | 'newest' | 'urgency' | 'impact' | 'ease'
 
 /** Open first, then parked, then answered; within each, by `sort` (priority by default), ties by date then name. */
-export function sortCarbon<T extends Pick<CarbonMission, 'file' | 'state' | 'asked' | 'priority' | 'urgency' | 'impact' | 'ease'>>(list: T[], sort: CarbonSort = 'priority'): T[] {
+export function sortCarbon<T extends Pick<CarbonMission, 'file' | 'state' | 'asked' | 'priority' | 'urgency' | 'impact' | 'ease'> & { markdown?: string }>(list: T[], sort: CarbonSort = 'priority'): T[] {
   const stateOrder: Record<CarbonState, number> = { open: 0, parked: 1, answered: 2 }
   // An open mission he couldn't decide sinks below the other open ones until its body changes.
   const rank = (m: T) => stateOrder[m.state] + ((m as { sinking?: boolean }).sinking && m.state === 'open' ? 0.5 : 0)
@@ -277,11 +278,15 @@ export function sortCarbon<T extends Pick<CarbonMission, 'file' | 'state' | 'ask
     if (sort === 'ease') return -(m.ease ?? 0)
     return 0
   }
+  const byDate = sort === 'oldest' || sort === 'newest'
+  // Done ones go by when they were done, the rest by when they were asked; each worked out once.
+  const dates = new Map(byDate ? list.map(m => [m, m.state === 'answered' ? doneKey(missionDoneAt(m.markdown || '')) || m.asked : m.asked] as const) : [])
   return [...list].sort((a, b) => {
     const s = rank(a) - rank(b)
     if (s) return s
     if (sort === 'oldest' || sort === 'newest') {
-      const d = a.asked < b.asked ? -1 : a.asked > b.asked ? 1 : 0
+      const [x, y] = [dates.get(a) || '', dates.get(b) || '']
+      const d = x < y ? -1 : x > y ? 1 : 0
       if (d) return sort === 'oldest' ? d : -d
     } else {
       const k = key(a) - key(b)
@@ -300,6 +305,8 @@ export interface CarbonAnswer {
   took: number | null
   /** The day, `2026-11-20`. */
   date: string
+  /** The time of day, `13:06`: kept as `done-at` for an answered one. */
+  time?: string
 }
 
 /**
@@ -321,6 +328,9 @@ export function answerCarbonMission(text: string, input: CarbonAnswer): string {
   set('state', input.state)
   if (input.state === 'answered') set('answered', input.date)
   else set('parked', input.date)
+  if (input.state === 'answered' && input.time) set('done-at', `${input.date} ${input.time}`)
+  // No time known: an earlier answer's stamp must not stand for this one (Merge Goat).
+  else { const old = header.findIndex(line => line.slice(0, line.indexOf(':')).trim().toLowerCase() === 'done-at'); if (old >= 0) header.splice(old, 1) }
   // A long answer, or one with line breaks (a pasted terminal), keeps the header valid: its first line goes in
   // `answer:`, the whole of it under "## His answer" at the end of the body (replacing an earlier one).
   const full = input.answer.replace(/\r\n?/g, '\n').replace(/\s+$/, '')

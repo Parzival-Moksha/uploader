@@ -7,6 +7,8 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { missionsDir } from '@/lib/oasis-settings'
+import { carbonCoverDirectory } from '@/lib/village/carbon-cover-server'
+import { missionPictureFile, siliconCoverDirectory } from '@/lib/village/silicon-cover-server'
 import { isMissionPicture } from '@/lib/village/village-missions'
 
 export const dynamic = 'force-dynamic'
@@ -19,17 +21,16 @@ export async function GET(request: NextRequest) {
   if (denied) return denied
   const name = new URL(request.url).searchParams.get('name') || ''
   if (!isMissionPicture(name) || name !== path.basename(name)) return NextResponse.json({ error: 'not a picture name' }, { status: 400 })
-  const carbon = new URL(request.url).searchParams.get('kind') === 'carbon'
-  const data = process.env.OASIS_MISSION_ART_DATA || path.join(process.cwd(), 'data', 'mission-art')
-  const directory = carbon ? path.join(data, 'covers', 'carbon') : path.join(missionsDir(), 'pictures')
+  const kind = new URL(request.url).searchParams.get('kind')
+  const carbon = kind === 'carbon'
+  const directories = carbon ? [carbonCoverDirectory()] : kind === 'silicon' ? [siliconCoverDirectory(), path.join(missionsDir(), 'pictures')] : [path.join(missionsDir(), 'pictures')]
   try {
-    const target = path.resolve(directory, name)
-    const actual = await fs.realpath(target)
-    const root = await fs.realpath(directory)
-    const prefix = root.endsWith(path.sep) ? root : root + path.sep
-    const inside = process.platform === 'win32' ? actual.toLowerCase().startsWith(prefix.toLowerCase()) : actual.startsWith(prefix)
-    const stat = await fs.lstat(target)
-    if (!inside || !stat.isFile() || stat.size > 8 * 1024 * 1024) return NextResponse.json({ error: 'no such picture' }, { status: 404 })
+    let target: string | null = null
+    for (const directory of directories) {
+      const found = await missionPictureFile(directory, name)
+      if (found) { target = found.target; break }
+    }
+    if (!target) return NextResponse.json({ error: 'no such picture' }, { status: 404 })
     const bytes = await fs.readFile(target)
     return new NextResponse(new Uint8Array(bytes), {
       headers: { 'content-type': TYPES[path.extname(name).toLowerCase()] || 'application/octet-stream', 'cache-control': 'private, max-age=60' },

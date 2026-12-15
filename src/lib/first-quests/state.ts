@@ -10,6 +10,7 @@
 // Quests 1 to 3 are detected by FirstQuestsLayer. No React, no three here.
 
 import { choiceFromSave, pathFor, type WelcomeChoice } from './welcome'
+import { BASIC_STEPS, type BasicStep } from './basics'
 
 export type QuestId = 'walk-to-light' | 'place-thing' | 'cast-dummy' | 'change-body' | 'see-keys' | 'summon-agent' | 'talk-agent' | 'agent-builds' | 'pick-agent' | 'bring-session'
 export type QuestRuntime = 'claude' | 'codex' | null
@@ -57,13 +58,15 @@ export interface FirstQuests {
   choice: WelcomeChoice | null
   /** The quests this answer leads to, in order. Empty until they answer. */
   path: readonly QuestId[]
+  /** Walk-to-light's small steps already done (move, look, zoom; basics.ts). */
+  basics: readonly BasicStep[]
 }
 
 /** Quests whose things stand in the home world only (Wizard's light and dummy). */
 export const WORLD_BOUND_QUESTS: ReadonlySet<QuestId> = new Set<QuestId>(['walk-to-light', 'cast-dummy'])
 
 /** replay: started by ?quests=1 or Help > Replay (no real data touched: no XP booked), not by a fresh install. */
-interface Stored { v: 1; active: boolean; done: QuestId[]; skipped: QuestId[]; closed: boolean; decided: boolean; replay?: boolean; home?: { id: string; name: string } | null; choice: WelcomeChoice | null }
+interface Stored { v: 1; active: boolean; done: QuestId[]; skipped: QuestId[]; closed: boolean; decided: boolean; replay?: boolean; home?: { id: string; name: string } | null; choice: WelcomeChoice | null; basics?: BasicStep[]; paidBasics?: BasicStep[] }
 const STORAGE_KEY = 'oasis-first-quests-v1'
 const PARAM_KEY = 'oasis-first-quests-param'
 
@@ -77,6 +80,18 @@ let hostedPage = false
 let worldWritable = false
 /** The world the player stands in now (setQuestWorld, from the layer). */
 let here: { id: string; name: string } | null = null
+/**
+ * What the world on screen is, for the chain: 'loading' (its contents, or the world the address links to, have not
+ * arrived yet), 'quiet' (a Google Form or a slide deck, quiet-worlds.ts) or 'open'. Only an open world shows the
+ * chain, counts its steps, and can become its home (Merge Kid, 13 Dec). A page starts 'loading' until the layer
+ * reports the world (a stored chain does not flash up before it); tests (resetFirstQuestsForTests) start 'open'.
+ */
+export type QuestWorldKind = 'loading' | 'quiet' | 'open'
+let worldKind: QuestWorldKind = 'loading'
+/** The world the page's address links to (/w/<id>, a short code), until it has been reached or given up. */
+let linkWorld: string | null = null
+/** The last view the layer reported (giving up the link reads it again). */
+let lastView: QuestWorldView | null = null
 let snapshot: FirstQuests = derive()
 let loaded = false
 const listeners = new Set<() => void>()
@@ -98,7 +113,10 @@ function load(): void {
       // A chain already underway before the welcome existed keeps going (random is the old order). A browser that
       // has not started has no answer yet, so the question shows.
       const choice = choiceFromSave(s.choice, done.length > 0 || skipped.length > 0)
-      stored = { v: 1, active: Boolean(s.active), done, skipped, closed: Boolean(s.closed), decided: Boolean(s.decided), replay: Boolean(s.replay), home, choice }
+      const steps = (a: unknown) => (Array.isArray(a) ? a.filter((x): x is BasicStep => BASIC_STEPS.includes(x as BasicStep)) : [])
+      const basics = steps(s.basics)
+      const paidBasics = steps(s.paidBasics).filter(x => basics.includes(x))
+      stored = { v: 1, active: Boolean(s.active), done, skipped, closed: Boolean(s.closed), decided: Boolean(s.decided), replay: Boolean(s.replay), home, choice, basics, paidBasics }
     }
   } catch { /* a broken entry starts clean */ }
   snapshot = derive()
@@ -109,7 +127,7 @@ function save(): void {
 function derive(): FirstQuests {
   const settled = new Set<QuestId>([...stored.done, ...stored.skipped])
   // The welcome shows on the deployed Oasis too (the owner, 7 Dec). The path there is the short one (pathFor).
-  const on = stored.active && !stored.closed
+  const on = stored.active && !stored.closed && worldKind === 'open'
   const welcoming = on && !stored.choice
   const path = stored.choice ? pathFor(stored.choice, hostedPage, worldWritable) : []
   const current = on && stored.choice ? path.find(id => !settled.has(id)) ?? null : null
@@ -126,6 +144,7 @@ function derive(): FirstQuests {
     welcoming,
     choice: stored.choice,
     path,
+    basics: [...(stored.basics ?? [])],
   }
 }
 function emit(): void {
@@ -139,6 +158,22 @@ function emit(): void {
 
 /** The state; the same object until it changes (for useSyncExternalStore). */
 export function getFirstQuests(): FirstQuests { load(); return snapshot }
+
+/** Quest 1 (walk to the light) is still open: the tracker's top line says so, and nothing else may ask for the screen then (Three Spells waits). */
+export function walkToLightOpen(): boolean {
+  load()
+  return snapshot.active && !snapshot.done.includes('walk-to-light') && !snapshot.skipped.includes('walk-to-light')
+}
+
+/**
+ * The chain is still running: its welcome, a quest, or its closing card is up, or it waits hidden (a form or deck
+ * world, a world loading). Three Spells holds its chooser until it is over, so the two never compete for the hand or
+ * the screen (the owner's phone playtest, 14 Dec: quest 3 said "you are holding a fire spell" with nothing in hand).
+ */
+export function firstQuestsRunning(): boolean {
+  load()
+  return stored.active && !stored.closed
+}
 
 /** The connection screen sits in front of the first-world choices on a fresh local install only. */
 export function welcomeConnectionsApply(): boolean {
@@ -199,7 +234,7 @@ export function decideFirstQuests(input: { hosted: boolean; freshInstall: boolea
   if (input.hosted) hostedPage = true
   if (stored.decided) return stored.active && !stored.closed
   const start = input.hosted || input.freshInstall
-  stored = { ...stored, decided: true, active: start, closed: false, replay: false, home: start ? here : null, choice: null }
+  stored = { ...stored, decided: true, active: start, closed: false, replay: false, home: start && worldKind === 'open' ? here : null, choice: null }
   emit()
   return start
 }
@@ -215,7 +250,7 @@ export function chooseWelcome(choice: WelcomeChoice): void {
 /** From the start: Help > Replay first quests, ?quests=1. Nothing else in the world is touched. */
 export function replayFirstQuests(): void {
   load()
-  stored = { v: 1, active: true, done: [], skipped: [], closed: false, decided: true, replay: true, home: here, choice: null }
+  stored = { v: 1, active: true, done: [], skipped: [], closed: false, decided: true, replay: true, home: worldKind === 'open' ? here : null, choice: null }
   progress = undefined
   emit()
 }
@@ -225,7 +260,8 @@ export function replayFirstQuests(): void {
 /** A quest is done (any time: one done early is ticked off and skipped over when it comes up). */
 export function completeQuest(id: QuestId): void {
   load()
-  if (!stored.active || stored.closed || stored.done.includes(id)) return
+  // Not while the world on screen is loading or is a form or a deck: nothing is counted there.
+  if (!stored.active || stored.closed || stored.done.includes(id) || worldKind !== 'open') return
   const wasCurrent = snapshot.current === id
   stored = { ...stored, done: [...stored.done, id], skipped: stored.skipped.filter(s => s !== id) }
   if (id === 'cast-dummy') progress = undefined
@@ -239,6 +275,64 @@ export function skipQuest(id: QuestId): void {
   stored = { ...stored, skipped: [...stored.skipped, id] }
   emit()
 }
+
+/**
+ * One of the small control steps happened (the owner, 13 Dec: each one turns green with a pop, a sound and XP).
+ * Taught by walk-to-light, but counted while any quest of the chain is up: a player who reaches the light before
+ * turning the camera can still earn it (Merge Kid, 13 Dec). Once per chain. Returns whether it was new; tells the
+ * page (oasis:quest-step { step, payXp }): a replay pays nothing, like the quests themselves.
+ */
+export function completeBasicStep(step: BasicStep): boolean {
+  load()
+  // Also on the closing card (a one-quest path, such as a read-only Build, ends at the light; Merge Kid, 13 Dec).
+  if (!BASIC_STEPS.includes(step) || !snapshot.active || (!snapshot.current && !snapshot.finished)) return false
+  if ((stored.basics ?? []).includes(step)) return false
+  stored = { ...stored, basics: [...(stored.basics ?? []), step] }
+  emit()
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:quest-step', { detail: { step, payXp: !stored.replay } }))
+  return true
+}
+
+/**
+ * The steps done whose award has no answer yet. None on a replay. The server books a step's award once ever per
+ * visitor (POST /api/xp/first-step), so an owed step is simply sent again until an answer comes: a lost answer, a
+ * 429 or a second tab never pays twice (Merge Kid, 13 Dec).
+ */
+export function unpaidBasicSteps(): BasicStep[] {
+  load()
+  if (stored.replay) return []
+  return (stored.basics ?? []).filter(x => !(stored.paidBasics ?? []).includes(x))
+}
+
+/** The server answered for this step (booked now, or already before): no longer owed. */
+export function markBasicStepPaid(step: BasicStep): void {
+  load()
+  if (!(stored.basics ?? []).includes(step) || (stored.paidBasics ?? []).includes(step)) return
+  stored = { ...stored, paidBasics: [...(stored.paidBasics ?? []), step] }
+  emit()
+}
+
+/** One step's answer from the server: `xp` above 0 only for the request that booked it. */
+export type StepAwardAnswer = { ok: true; xp: number } | { ok: false }
+
+/**
+ * Sends every owed step's award, one at a time. No answer (offline, 429, 5xx) stops with 'later': the step stays owed
+ * and is sent again. `onPaid` runs only for the request that booked XP (the "+25").
+ */
+export async function payOwedBasicSteps(send: (step: BasicStep) => Promise<StepAwardAnswer>, onPaid: (step: BasicStep, xp: number) => void): Promise<'done' | 'later'> {
+  for (let step = unpaidBasicSteps()[0]; step; step = unpaidBasicSteps()[0]) {
+    const answer = await send(step)
+    if (!answer.ok) return 'later'
+    if (unpaidBasicSteps().includes(step)) {
+      markBasicStepPaid(step)
+      if (answer.xp > 0) onPaid(step, answer.xp)
+    }
+  }
+  return 'done'
+}
+
+/** Do the small steps (and, on the deployed Oasis, the quests) pay into the visitor's own XP? Not on a replay. */
+export function questStepsPay(): boolean { load(); return !stored.replay }
 
 /** Does a finished quest pay XP? Only on a chain a fresh install started: a replay touches no real data (Merge Goat). */
 export function firstQuestsPayXp(): boolean { load(); return !stored.replay && !hostedPage }
@@ -280,7 +374,69 @@ export function setQuestWorld(world: { id: string; name: string } | null): void 
   load()
   if (here?.id === world?.id && here?.name === world?.name) return
   here = world
-  if (world && stored.active && !stored.closed && !stored.home) stored = { ...stored, home: world }
+  if (world && stored.active && !stored.closed && !stored.home && worldKind === 'open') stored = { ...stored, home: world }
+  emit()
+}
+
+export interface QuestWorldView {
+  /** The world on screen: the one being viewed in view mode, else the active one. */
+  world: { id: string; name: string } | null
+  /** Its contents have arrived (view mode: the public world's answer; one's own: the load finished). */
+  loaded: boolean
+  /** It is a Google Form or a slide-deck world (quiet-worlds.ts isQuietQuestWorld). */
+  quiet: boolean
+}
+
+/** OasisClient, from the page's address: the world it links to (null for none). Until it is on screen, all waits. */
+export function noteQuestLink(worldId: string | null): void {
+  load()
+  linkWorld = worldId || null
+  if (lastView) placeQuestWorld(lastView.world, questWorldKind(lastView, linkWorld))
+}
+
+/** What the chain makes of a view: 'open' only once loaded, and once the linked world (if any) is the one shown. */
+export function questWorldKind(view: QuestWorldView, link: string | null): QuestWorldKind {
+  if (!view.world || !view.loaded) return 'loading'
+  if (link && view.world.id !== link) return 'loading'
+  return view.quiet ? 'quiet' : 'open'
+}
+
+/**
+ * The layer, whenever the world on screen, its loading or its kind changes. A form or slide-deck world shows and
+ * counts nothing and is never the chain's home; neither is a world still loading, nor the world shown before the
+ * linked one arrives (the forge default, Portal Zero behind a /forms link). The chain's home is the first open world.
+ * The linked world reached (or left while still loading: not found, not public) ends the wait for it.
+ */
+export function setQuestWorldView(view: QuestWorldView): void {
+  load()
+  if (linkWorld && view.world && view.loaded && view.world.id === linkWorld) linkWorld = null
+  else if (linkWorld && lastView?.world?.id === linkWorld && !lastView.loaded && view.world?.id !== linkWorld) linkWorld = null
+  lastView = view
+  placeQuestWorld(view.world, questWorldKind(view, linkWorld))
+}
+
+/**
+ * The world on screen as the chain sees it, whether or not the chain is on: 'loading' (still arriving, or the world the
+ * address links to is not on screen yet), 'quiet' (a Google Form or slide-deck world) or 'open'. Three Spells waits on it
+ * too (Merge Kid on cb56c2c1: a held portal load showed the old world's objects, so the quiet test alone said ordinary).
+ */
+export function questWorldKindNow(): QuestWorldKind { load(); return worldKind }
+
+/** The layer, when the linked world never came (no world list to open it from): stop waiting for it. */
+export function giveUpQuestLink(): void {
+  load()
+  if (!linkWorld) return
+  linkWorld = null
+  if (lastView) placeQuestWorld(lastView.world, questWorldKind(lastView, null))
+}
+
+function placeQuestWorld(world: { id: string; name: string } | null, kind: QuestWorldKind): void {
+  if (here?.id === world?.id && here?.name === world?.name && worldKind === kind) return
+  here = world
+  worldKind = kind
+  // A home that has since become a form or a deck world (its contents changed): the light no longer stands there.
+  if (kind === 'quiet' && world && stored.home?.id === world.id) stored = { ...stored, home: null }
+  if (kind === 'open' && world && stored.active && !stored.closed && !stored.home) stored = { ...stored, home: world }
   emit()
 }
 
@@ -307,6 +463,9 @@ export function resetFirstQuestsForTests(): void {
   light = null
   hostedPage = false
   worldWritable = false
+  worldKind = 'open'
+  linkWorld = null
+  lastView = null
   here = null
   loaded = true
   try { storage()?.removeItem(STORAGE_KEY) } catch {}

@@ -40,29 +40,545 @@ export function getPlayerAvatarHeight(): number { return avatarHeight }
 /** The player's height over the reference, clamped: camera heights and offsets are multiplied by it. */
 export function playerHeightScale(): number { return Math.max(0.6, Math.min(1.8, avatarHeight / REFERENCE_AVATAR_HEIGHT)) }
 
-// ── armed ──
-export type ArmedKind = 'bolt' | 'gun' | null
+// ── death animations ──
+/** Default knockout/death animation (Death 02 from UAL1 Pro, owner phone playtest 14 Dec 2026). */
+export const DEFAULT_DEATH_CLIP = 'ualpro-1-Death02'
+/** Alternate death animation (Death 01 from UAL1 Standard, fallback when Pro pack is absent). */
+export const ALT_DEATH_CLIP = 'ual-death'
+export const DEATH_CLIPS = new Set<string>([DEFAULT_DEATH_CLIP, ALT_DEATH_CLIP])
 
-export function armedWeapon(): ArmedKind {
-  const spell = useOasisStore.getState().selectedSpellId
+/** Pick the death clip for a knockout: defaults to Death 02 on first KO and alternates cleanly with Death 01. */
+export function pickDeathClip(koIndex = 0): string {
+  return Math.abs(Math.floor(koIndex)) % 2 === 0 ? DEFAULT_DEATH_CLIP : ALT_DEATH_CLIP
+}
+
+export interface KoClipState {
+  activeClip: string | null
+  koCount: number
+  /** Pinned when DEFAULT_DEATH_CLIP fails to load so subsequent frames of the same KO do not retry it. */
+  fallbackPinned: boolean
+}
+
+export const INITIAL_KO_CLIP_STATE: KoClipState = {
+  activeClip: null,
+  koCount: 0,
+  fallbackPinned: false,
+}
+
+/** Resolve the combat pose clip for this frame, pinning the chosen death clip (or fallback) for the whole KO. */
+export function resolveCombatPoseClip(
+  state: KoClipState,
+  pose: { down: boolean } | null,
+  flinchClip: string,
+): { state: KoClipState; clip: string | null } {
+  if (!pose) {
+    return {
+      state: state.activeClip === null ? state : { ...state, activeClip: null },
+      clip: null,
+    }
+  }
+  if (!pose.down) {
+    return {
+      state: state.activeClip === flinchClip ? state : { ...state, activeClip: flinchClip },
+      clip: flinchClip,
+    }
+  }
+  if (state.activeClip && DEATH_CLIPS.has(state.activeClip)) {
+    return { state, clip: state.activeClip }
+  }
+  const nextClip = state.fallbackPinned ? ALT_DEATH_CLIP : pickDeathClip(state.koCount)
+  return {
+    state: { activeClip: nextClip, koCount: state.koCount + 1, fallbackPinned: state.fallbackPinned },
+    clip: nextClip,
+  }
+}
+
+/** Pin the fallback death clip when DEFAULT_DEATH_CLIP fails to load for a body/build. */
+export function markDeathClipFallback(state: KoClipState): KoClipState {
+  return {
+    ...state,
+    activeClip: state.activeClip === DEFAULT_DEATH_CLIP ? ALT_DEATH_CLIP : state.activeClip,
+    fallbackPinned: true,
+  }
+}
+
+// ── armed & combat stances ──
+export type ArmedKind = 'bolt' | 'melee' | 'gun' | null
+export type StanceFamily = 'single-spell' | 'double-spell' | 'melee'
+export type StancePhase = 'none' | 'entering' | 'holding' | 'exiting'
+
+export interface CombatStanceSpec {
+  family: StanceFamily
+  enter: string
+  /** Looping idle while standing armed (null = hold clamped end pose of `enter`). */
+  idle: string | null
+  exit: string
+  cast: string
+  castLoop: boolean
+}
+
+export interface ArmedStanceState {
+  family: StanceFamily | null
+  phase: StancePhase
+  clip: string | null
+  loop: boolean
+  /** Jump straight to clip.duration (clamped guard end pose) when returning from an attack so hands never drop & re-raise. */
+  startAtEnd: boolean
+  startedAtMs: number
+}
+
+export const INITIAL_ARMED_STANCE: ArmedStanceState = {
+  family: null,
+  phase: 'none',
+  clip: null,
+  loop: false,
+  startAtEnd: false,
+  startedAtMs: 0,
+}
+
+/** Snappy fade-in for fast attack gestures (40 ms) so peak extension hits at 100% weight on every tap. */
+export const GESTURE_FADE_IN_SECONDS = 0.04
+/** Smooth return blend from an attack back into the clamped guard stance (80 ms). */
+export const STANCE_HOLD_FADE_SECONDS = 0.08
+
+/** Compute scaled playback speed and real wall-clock duration for a cast/melee gesture clip. */
+export function computeGestureTiming(
+  clipSeconds: number,
+  requestedMs = 600,
+): { timeScale: number; durationMs: number } {
+  const safeSeconds = Number.isFinite(clipSeconds) && clipSeconds > 0 ? clipSeconds : 1
+  const targetMs = Math.max(150, Number.isFinite(requestedMs) ? requestedMs : 600)
+  const timeScale = Math.max(1, (safeSeconds * 1000) / targetMs)
+  const durationMs = Math.min(2000, (safeSeconds / timeScale) * 1000)
+  return { timeScale, durationMs }
+}
+
+const SINGLE_SPELL_STANCE: CombatStanceSpec = {
+  family: 'single-spell',
+  enter: 'ual-spell-enter',
+  idle: 'ual-spell-idle',
+  exit: 'ual-spell-exit',
+  cast: 'ual-spell-shoot',
+  castLoop: false,
+}
+
+const DOUBLE_SPELL_STANCE: CombatStanceSpec = {
+  family: 'double-spell',
+  enter: 'ualpro-1-Spell_Double_Enter',
+  idle: 'ualpro-1-Spell_Double_Idle_Loop',
+  exit: 'ualpro-1-Spell_Double_Exit',
+  cast: 'ualpro-1-Spell_Double_Shoot_Loop',
+  castLoop: false,
+}
+
+const KICK_STANCE: CombatStanceSpec = {
+  family: 'melee',
+  enter: 'ualpro-1-PunchKick_Enter',
+  idle: null,
+  exit: 'ualpro-1-PunchKick_Exit',
+  cast: 'ualpro-1-Kick',
+  castLoop: false,
+}
+
+const PUNCH_STANCE: CombatStanceSpec = {
+  family: 'melee',
+  enter: 'ualpro-1-PunchKick_Enter',
+  idle: null,
+  exit: 'ualpro-1-PunchKick_Exit',
+  cast: 'ual-punch-jab',
+  castLoop: false,
+}
+
+export function isMeleeSpell(spell: string | null | undefined): boolean {
+  return spell === 'kick' || spell === 'punch' || spell === 'melee-kick' || spell === 'melee-punch'
+}
+
+export function armedWeaponForSpell(spell: string | null | undefined): ArmedKind {
   if (spell === 'machine-gun') return 'gun'
   if (spell === 'firebolt' || spell === 'lightning-bolt' || spell === 'ice-bolt') return 'bolt'
+  if (isMeleeSpell(spell)) return 'melee'
   return null
 }
 
-/** The body's gesture for a cast: a hurled fireball, a lightning thrust, an ice punch; the gun's recoil. */
-export function castGestureFor(spell: string | null): { clip: string; loop: boolean } {
+export function armedWeapon(): ArmedKind {
+  return armedWeaponForSpell(useOasisStore.getState().selectedSpellId)
+}
+
+/** Full stance & cast clip spec for spells with armed stances (null for unarmed or machine-gun). */
+export function combatStanceFor(spell: string | null | undefined): CombatStanceSpec | null {
   switch (spell) {
-    case 'firebolt': return { clip: 'ual-throw', loop: false }
-    case 'ice-bolt': return { clip: 'ual-punch-cross', loop: false }
-    case 'machine-gun': return { clip: 'ual-pistol-shoot', loop: true }
-    default: return { clip: 'ual-spell-shoot', loop: true }
+    case 'firebolt':
+    case 'ice-bolt':
+      return SINGLE_SPELL_STANCE
+    case 'lightning-bolt':
+      return DOUBLE_SPELL_STANCE
+    case 'kick':
+    case 'melee-kick':
+      return KICK_STANCE
+    case 'punch':
+    case 'melee-punch':
+      return PUNCH_STANCE
+    default:
+      return null
   }
 }
+
+export function exitClipForStanceFamily(family: StanceFamily): string {
+  if (family === 'single-spell') return SINGLE_SPELL_STANCE.exit
+  if (family === 'double-spell') return DOUBLE_SPELL_STANCE.exit
+  return KICK_STANCE.exit
+}
+
+/** All clip IDs needed by a spell's stance + cast so PlayerAvatar can preload them immediately on arm. */
+export function stancePreloadClips(spell: string | null | undefined): string[] {
+  const spec = combatStanceFor(spell)
+  if (!spec) {
+    const g = castGestureFor(spell ?? null)
+    return g.clip ? [g.clip] : []
+  }
+  const clips = [spec.enter, spec.cast, spec.exit]
+  if (spec.idle) clips.push(spec.idle)
+  return clips
+}
+
+/** The body's gesture for a cast: single-hand fire/ice shoot, two-hand lightning blast, melee kick/jab, or gun recoil. */
+export function castGestureFor(spell: string | null): { clip: string; loop: boolean } {
+  const spec = combatStanceFor(spell)
+  if (spec) return { clip: spec.cast, loop: spec.castLoop }
+  if (spell === 'machine-gun') return { clip: 'ual-pistol-shoot', loop: true }
+  return { clip: 'ual-spell-shoot', loop: false }
+}
+
 /** The old held aim pose (no longer held: kept so a body still in it is brought back to idle). */
 export const GUN_AIM_CLIP = 'ual-pistol-aim'
-/** Every cast gesture: one that is still playing after its time, with no cast running, hands back to idle. */
-export const CAST_GESTURE_CLIPS = new Set(['ual-throw', 'ual-punch-cross', 'ual-spell-shoot', 'ual-pistol-shoot', GUN_AIM_CLIP])
+
+/** Every cast/attack gesture clip: once its time passes with no cast running, hands back to stance or idle. */
+export const CAST_GESTURE_CLIPS = new Set<string>([
+  'ual-throw',
+  'ual-punch-cross',
+  'ual-punch-jab',
+  'ualpro-1-Kick',
+  'ual-spell-shoot',
+  'ualpro-1-Spell_Double_Shoot_Loop',
+  'ual-pistol-shoot',
+  GUN_AIM_CLIP,
+])
+
+/** Every stance enter/hold/exit clip managed by stepArmedStance(). */
+export const STANCE_CLIPS = new Set<string>([
+  SINGLE_SPELL_STANCE.enter,
+  SINGLE_SPELL_STANCE.idle!,
+  SINGLE_SPELL_STANCE.exit,
+  DOUBLE_SPELL_STANCE.enter,
+  DOUBLE_SPELL_STANCE.idle!,
+  DOUBLE_SPELL_STANCE.exit,
+  KICK_STANCE.enter,
+  KICK_STANCE.exit,
+])
+
+const DEFAULT_ENTER_MS = 550
+const DEFAULT_EXIT_MS = 500
+
+/**
+ * Pure per-frame stance state machine for Fire/Ice single-hand, Lightning two-hand, and Kick/Punch melee spells.
+ * - Standing armed: enter -> hold idle (or clamped enter guard for melee).
+ * - Casting while armed: yields clip to cast gesture, remembers stance family so post-cast returns straight to hold.
+ * - Moving / jumping / rolling / dancing / hit: resets immediately so normal walk/run/jump animations play cleanly.
+ * - Disarming while standing: plays exit clip once -> returns to none (idle).
+ */
+export function stepArmedStance(
+  prev: ArmedStanceState,
+  input: {
+    spellId: string | null
+    standing: boolean
+    inCast: boolean
+    nowMs: number
+    clipDurationMs?: (clipId: string) => number | null
+  },
+): ArmedStanceState {
+  const spec = combatStanceFor(input.spellId)
+
+  // Moving, airborne, rolling, hit, dancing, or sitting: never hold a standing stance.
+  if (!input.standing) {
+    if (prev.phase === 'none' && prev.family === null) return prev
+    return { family: null, phase: 'none', clip: null, loop: false, startAtEnd: false, startedAtMs: input.nowMs }
+  }
+
+  // Actively playing a cast/attack gesture: yield the mixer slot to the cast, remembering our stance family.
+  if (input.inCast) {
+    const family = spec?.family ?? prev.family
+    if (prev.phase === 'none' && prev.family === family && prev.clip === null) return prev
+    return { family, phase: 'none', clip: null, loop: false, startAtEnd: false, startedAtMs: input.nowMs }
+  }
+
+  // Armed with a stance spell while standing still:
+  if (spec) {
+    // Switching stance family or freshly entering from unarmed/moving -> play enter clip once from t=0.
+    if (prev.family !== spec.family || prev.phase === 'exiting') {
+      return {
+        family: spec.family,
+        phase: 'entering',
+        clip: spec.enter,
+        loop: false,
+        startAtEnd: false,
+        startedAtMs: input.nowMs,
+      }
+    }
+    // Just finished a cast/attack while staying armed in the same stance family -> straight back to holding!
+    // For melee (idle === null), jump straight to the clamped raised-guard end pose of PunchKick_Enter so
+    // hands never drop to idle and pop back up between punches or kicks.
+    if (prev.phase === 'none') {
+      return {
+        family: spec.family,
+        phase: 'holding',
+        clip: spec.idle ?? spec.enter,
+        loop: spec.idle !== null,
+        startAtEnd: spec.idle === null,
+        startedAtMs: input.nowMs,
+      }
+    }
+    // Entering -> advance to looping hold idle once enter clip finishes.
+    if (prev.phase === 'entering') {
+      const enterMs = input.clipDurationMs?.(spec.enter) ?? DEFAULT_ENTER_MS
+      if (input.nowMs - prev.startedAtMs >= enterMs) {
+        return {
+          family: spec.family,
+          phase: 'holding',
+          clip: spec.idle ?? spec.enter,
+          loop: spec.idle !== null,
+          startAtEnd: false,
+          startedAtMs: input.nowMs,
+        }
+      }
+    }
+    return prev
+  }
+
+  // Disarmed while standing: play exit clip once, then clear back to normal idle.
+  if (prev.family !== null && prev.phase !== 'exiting') {
+    const exitClip = exitClipForStanceFamily(prev.family)
+    return {
+      family: prev.family,
+      phase: 'exiting',
+      clip: exitClip,
+      loop: false,
+      startAtEnd: false,
+      startedAtMs: input.nowMs,
+    }
+  }
+  if (prev.phase === 'exiting' && prev.clip) {
+    const exitMs = input.clipDurationMs?.(prev.clip) ?? DEFAULT_EXIT_MS
+    if (input.nowMs - prev.startedAtMs >= exitMs) {
+      return { family: null, phase: 'none', clip: null, loop: false, startAtEnd: false, startedAtMs: input.nowMs }
+    }
+  }
+  return prev
+}
+
+/** Minimum normalized clip progress before a repeat melee tap may restart the active swing.
+ *  Punch_Jab peaks at 0.254 and holds full extension through ~0.42; queuing earlier taps preserves full reach under hitches. */
+export const MELEE_RETRIGGER_MIN_PROGRESS = 0.45
+/** Cap on queued follow-up melee swings so accepted rapid taps under frame hitches never drop without unbounded backlog. */
+export const MAX_PENDING_MELEE = 4
+
+export interface PendingMeleeGesture {
+  spell: string
+  clip: string
+  timeScale: number
+  durationMs: number
+}
+
+export interface GestureStanceController {
+  readonly state: string
+  readonly customAnimationId: string | null
+  getClipDuration(animId: string): number | null
+  isCustomOneShot(animId: string): boolean
+  isCustomFinished(animId: string): boolean
+  getCustomProgress(animId: string): number | null
+  preloadClip(animId: string): Promise<boolean>
+  transitionTo(
+    state: 'idle' | 'custom',
+    customAnimId?: string,
+    options?: { loop?: boolean; timeScale?: number; restart?: boolean; fadeDuration?: number; startTime?: number },
+  ): void
+}
+
+export interface GestureStanceRefs {
+  gestureWindow: { clip: string; endsAtMs: number } | null
+  pendingMelee: PendingMeleeGesture[]
+  armedStance: ArmedStanceState
+  stanceClipFailed: Set<string>
+}
+
+export function createGestureStanceRefs(): GestureStanceRefs {
+  return {
+    gestureWindow: null,
+    pendingMelee: [],
+    armedStance: INITIAL_ARMED_STANCE,
+    stanceClipFailed: new Set<string>(),
+  }
+}
+
+/**
+ * Apply an incoming `oasis:cast-gesture` onto `controller`.
+ * Preserves every accepted melee swing even under frame hitches:
+ * - While the active melee clip is still running before peak extension (or already has queued follow-ups),
+ *   appends the new swing to the FIFO queue instead of dropping an earlier accepted follow-up or clipping windup.
+ * - If the active clip is finished and a follow-up is already queued, plays the oldest queued swing now and appends the new one.
+ */
+export function triggerCastGesture(
+  controller: GestureStanceController,
+  refs: GestureStanceRefs,
+  detail: { spell: string; ms?: number },
+  animNowMs: number,
+): 'played' | 'queued' {
+  const { clip } = castGestureFor(detail.spell)
+  const seconds = controller.getClipDuration(clip) ?? 1
+  const { timeScale, durationMs } = computeGestureTiming(seconds, detail.ms ?? 600)
+  if (isMeleeSpell(detail.spell)) {
+    // Discard pending swings from a previous melee spell if the player switched (e.g. Punch -> Kick) before the next frame.
+    if (refs.pendingMelee.length > 0 && (refs.pendingMelee[0].spell !== detail.spell || refs.pendingMelee[0].clip !== clip)) {
+      refs.pendingMelee.length = 0
+    }
+    const incoming: PendingMeleeGesture = { spell: detail.spell, clip, timeScale, durationMs }
+    const progress = controller.getCustomProgress(clip)
+    const unfinished = progress !== null && !controller.isCustomFinished(clip)
+    if (unfinished && (progress < MELEE_RETRIGGER_MIN_PROGRESS || refs.pendingMelee.length > 0)) {
+      if (refs.pendingMelee.length < MAX_PENDING_MELEE) refs.pendingMelee.push(incoming)
+      return 'queued'
+    }
+    if (refs.pendingMelee.length > 0) {
+      const next = refs.pendingMelee.shift()!
+      if (refs.pendingMelee.length < MAX_PENDING_MELEE) refs.pendingMelee.push(incoming)
+      refs.gestureWindow = { clip: next.clip, endsAtMs: animNowMs + next.durationMs }
+      controller.transitionTo('custom', next.clip, {
+        loop: false,
+        timeScale: next.timeScale,
+        restart: true,
+        fadeDuration: GESTURE_FADE_IN_SECONDS,
+      })
+      return 'played'
+    }
+  } else {
+    refs.pendingMelee.length = 0
+  }
+  refs.gestureWindow = { clip, endsAtMs: animNowMs + durationMs }
+  controller.transitionTo('custom', clip, {
+    loop: false,
+    timeScale,
+    restart: true,
+    fadeDuration: GESTURE_FADE_IN_SECONDS,
+  })
+  return 'played'
+}
+
+/**
+ * Per-frame reconciliation of active cast/melee gestures, queued follow-up melee swings, and standing armed stances.
+ * - One-shot gestures expire solely on `controller.isCustomFinished` (mixer clock), never wall time.
+ * - Queued melee swings launch immediately once the active swing completes on the mixer clock.
+ * - `spellCastJustEnded` never transitions to `'idle'` while an unfinished one-shot gesture keeps `stanceInCast` true.
+ */
+export function stepCombatGestureAndStance(
+  controller: GestureStanceController,
+  refs: GestureStanceRefs,
+  input: {
+    selectedSpell: string | null
+    playerSpellCasting: boolean
+    spellCastJustEnded: boolean
+    canStandBase: boolean
+    animNowMs: number
+    isControllerCurrent?: () => boolean
+  },
+): void {
+  const stancePlaying = controller.state === 'custom' ? controller.customAnimationId : null
+  const playingCastGesture = Boolean(stancePlaying && CAST_GESTURE_CLIPS.has(stancePlaying))
+
+  if (refs.pendingMelee.length > 0 && (!input.canStandBase || input.selectedSpell !== refs.pendingMelee[0].spell)) {
+    refs.pendingMelee.length = 0
+  }
+
+  let gestureExpired = false
+  if (!input.playerSpellCasting && playingCastGesture && stancePlaying) {
+    if (controller.isCustomOneShot(stancePlaying)) {
+      gestureExpired = controller.isCustomFinished(stancePlaying)
+    } else {
+      if (refs.gestureWindow?.clip !== stancePlaying) {
+        const fallbackMs = Math.min(2000, ((controller.getClipDuration(stancePlaying) ?? 1.2) * 1000) + 150)
+        refs.gestureWindow = { clip: stancePlaying, endsAtMs: input.animNowMs + fallbackMs }
+      }
+      if (input.animNowMs >= refs.gestureWindow.endsAtMs) {
+        gestureExpired = true
+      }
+    }
+  } else if (!playingCastGesture) {
+    refs.gestureWindow = null
+  }
+
+  if (gestureExpired && refs.pendingMelee.length > 0 && stancePlaying === refs.pendingMelee[0].clip) {
+    const queued = refs.pendingMelee.shift()!
+    refs.gestureWindow = { clip: queued.clip, endsAtMs: input.animNowMs + queued.durationMs }
+    controller.transitionTo('custom', queued.clip, {
+      loop: false,
+      timeScale: queued.timeScale,
+      restart: true,
+      fadeDuration: GESTURE_FADE_IN_SECONDS,
+    })
+    gestureExpired = false
+  }
+
+  const stanceInCast = Boolean(input.playerSpellCasting) || (playingCastGesture && !gestureExpired)
+  const stanceOtherCustom = Boolean(
+    stancePlaying &&
+    !STANCE_CLIPS.has(stancePlaying) &&
+    !CAST_GESTURE_CLIPS.has(stancePlaying),
+  )
+  const stanceStanding = input.canStandBase && !stanceOtherCustom
+  const nextStance = stepArmedStance(refs.armedStance, {
+    spellId: input.selectedSpell,
+    standing: stanceStanding,
+    inCast: stanceInCast,
+    nowMs: input.animNowMs,
+    clipDurationMs: (clipId) => {
+      const s = controller.getClipDuration(clipId)
+      return s !== null ? s * 1000 : null
+    },
+  })
+  refs.armedStance = nextStance
+
+  if (nextStance.clip && !stanceInCast) {
+    if (controller.state !== 'custom' || controller.customAnimationId !== nextStance.clip) {
+      const clipDur = controller.getClipDuration(nextStance.clip)
+      if (clipDur !== null) {
+        refs.gestureWindow = null
+        controller.transitionTo('custom', nextStance.clip, {
+          loop: nextStance.loop,
+          ...(nextStance.startAtEnd ? { startTime: clipDur, fadeDuration: STANCE_HOLD_FADE_SECONDS } : {}),
+        })
+      } else if (refs.stanceClipFailed.has(nextStance.clip)) {
+        if ((gestureExpired && playingCastGesture) || (input.spellCastJustEnded && controller.state === 'custom')) {
+          refs.gestureWindow = null
+          controller.transitionTo('idle')
+        }
+      } else {
+        const clipToLoad = nextStance.clip
+        void controller.preloadClip(clipToLoad).then(ok => {
+          if (!ok && (!input.isControllerCurrent || input.isControllerCurrent())) {
+            refs.stanceClipFailed.add(clipToLoad)
+          }
+        })
+      }
+    }
+  } else if (
+    !stanceInCast && (
+      (nextStance.phase === 'none' && stancePlaying && STANCE_CLIPS.has(stancePlaying)) ||
+      (gestureExpired && playingCastGesture) ||
+      (input.spellCastJustEnded && controller.state === 'custom')
+    )
+  ) {
+    refs.gestureWindow = null
+    controller.transitionTo('idle')
+  }
+}
 
 // ── the gun ──
 const RIFLE_URL = '/models/scifi-essentials/Gun_Rifle.gltf'

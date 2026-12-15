@@ -10,6 +10,7 @@
 // the missions board script.
 
 import { matchesControl } from '@/lib/controls/keybindings'
+import type { SiliconMissionAccounting } from './silicon-accounting'
 import type { Vec3 } from './village-layout'
 
 export type MissionColumn = 'to do' | 'doing' | 'done'
@@ -35,6 +36,8 @@ export interface Mission {
   pictureUrl?: string | null
   /** Latest precisely attributed agent work within 48h; null means none, omitted means unavailable/ambiguous. */
   lastWorkAt?: number | null
+  /** Ledger-backed Silicon agent accounting (elapsed work, separate machine time, reported tokens). */
+  accounting?: SiliconMissionAccounting
   /**
    * How it stands to another mission (Anorak sets it, 2026-11-26): `duplicate of`, `merged into` (the board shows the
    * other one only) or `blocked by`. `target` is the other mission's file name or title, as written.

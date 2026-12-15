@@ -13,6 +13,30 @@ import { useInputManager } from '@/lib/input-manager'
 const DONE_KEY = 'oasis-spells-nudge-done'
 const SPELLS_BUTTON = '[aria-label="Spells menu"]'
 const SPELL_BOOK_OPEN = '[data-spellbook-menu-panel]'
+// The first-quest card (QuestTracker; data-first-quests) hangs right of the button rail on a phone. The full pill is about 150 px wide
+// and would lie on its second line (Innkeeper, 14 Dec, 360x540). On the rail's wide plates (96 px, the Spells plate ends at x 104 and the card starts at
+// x 116) not even the arrow fits: then only the glow stays. Merge Kid, 14 Dec.
+const QUEST_CARD = '[data-first-quests]:not([data-first-quests="welcome"])'
+const FULL_PILL_W = 150
+const ARROW_PILL_W = 44
+const LEAN_PX = 7
+const PILL_HALF_H = 18
+
+type Box = { left: number; right: number; top: number; bottom: number }
+export type PillShape = 'full' | 'arrow' | 'none'
+
+/** What stands beside the Spells button: the full "Cast a spell" pill, only its arrow, or nothing (the glow alone), by what the first-quest card leaves free on that row. */
+export function pillShape(button: Box, card: Box | null): PillShape {
+  if (!card) return 'full'
+  const left = button.right + 12
+  const midY = button.top + (button.bottom - button.top) / 2
+  const onRow = card.top < midY + PILL_HALF_H && card.bottom > midY - PILL_HALF_H
+  if (!onRow || card.right <= left) return 'full'
+  if (left + FULL_PILL_W + LEAN_PX <= card.left) return 'full'
+  if (left + ARROW_PILL_W + LEAN_PX <= card.left) return 'arrow'
+  return 'none'
+}
+
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'])
 
 function alreadyDone(hosted: boolean): boolean {
@@ -32,6 +56,7 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
   const studioOpen = useInputManager(state => state._uiLayerStack.includes('studio-station-panel'))
   const [phase, setPhase] = useState<'waiting' | 'shown' | 'done'>('waiting')
   const [rect, setRect] = useState<DOMRect | null>(null)
+  const [shape, setShape] = useState<PillShape>('full')
 
   // Wait for the first steps or 8 s.
   useEffect(() => {
@@ -56,7 +81,10 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
     const tick = () => {
       if (document.querySelector(SPELL_BOOK_OPEN)) { markDone(); setPhase('done'); return }
       const button = document.querySelector(SPELLS_BUTTON)
-      setRect(button ? button.getBoundingClientRect() : null)
+      const box = button ? button.getBoundingClientRect() : null
+      setRect(box)
+      const card = document.querySelector(QUEST_CARD)
+      setShape(box && card ? pillShape(box, card.getBoundingClientRect()) : 'full')
     }
     tick()
     const interval = window.setInterval(tick, 400)
@@ -79,17 +107,17 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
           borderRadius: 10, animation: 'oasisSpellsNudgeGlow 1.4s ease-in-out infinite',
         }}
       />
-      <div
+      {shape !== 'none' && <div
         style={{
           position: 'fixed', left: rect.right + 12, top: midY, animation: 'oasisSpellsNudgeLean 1.1s ease-in-out infinite',
-          display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px 7px 10px', borderRadius: 999,
+          display: 'flex', alignItems: 'center', gap: 6, padding: shape === 'arrow' ? '7px 8px 7px 9px' : '7px 12px 7px 10px', borderRadius: 999,
           background: 'linear-gradient(180deg, #2b2a2e 0%, #141317 100%)', border: '1px solid #c9a256',
           color: '#f5d68a', font: '800 14px/1 var(--font-cinzel), Georgia, serif', letterSpacing: '0.06em', whiteSpace: 'nowrap',
           boxShadow: '0 4px 14px rgba(0,0,0,0.55), 0 0 18px rgba(255,190,70,0.35)', textShadow: '0 1px 0 rgba(0,0,0,0.8)',
         }}
       >
-        <span style={{ fontSize: 16 }}>◀</span> Cast a spell
-      </div>
+        <span style={{ fontSize: 16 }}>◀</span>{shape === 'full' ? ' Cast a spell' : null}
+      </div>}
     </div>
   )
 }

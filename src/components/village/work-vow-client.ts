@@ -5,7 +5,8 @@
 // tick a second drives it all: no per-frame work.
 
 import { onEngineEvent } from '../../lib/agent-engine-client'
-import { activeMsBetween, isAutomationClient, ownTurnMs, WORK_BEAT_MS, type AgentWorkReport, type WorkSnapshot } from '../../lib/village/work-vow'
+import { spentOn, activeMsBetween, isAutomationClient, ownTurnMs, WORK_BEAT_MS, type AgentWorkReport, type WorkActive, type WorkSnapshot } from '../../lib/village/work-vow'
+import { activeLane, pausedRunCard, activeIsMission, type WorkLane } from '../../lib/village/work-vow'
 import { commitInWindow, commitStateAt, runClock, type RunResult } from '../../lib/village/own-mission'
 import { useOasisStore } from '../../store/oasisStore'
 import { useAudioManager } from '../../lib/audio-manager'
@@ -98,6 +99,8 @@ export interface WorkFocusNow {
   agent: { key: string; name: string } | null
   /** A mission file. */
   mission: string | null
+  /** Which list that card is on, where the caller knows. */
+  lane?: WorkLane
   /** Mindcraft is open in front of him. */
   mindcraft?: boolean
 }
@@ -109,11 +112,26 @@ export function workFocusNow(): WorkFocusNow {
   return focus
 }
 
+/** His time on a mission so far, the same number on every screen: the book's, plus what this page counted for it and
+ *  has not sent yet. Total over every day, so coming back to a mission goes on from where it was. */
+export function missionSpentSeconds(now: Pick<WorkVowState, 'snapshot' | 'pendingSeconds'>, file: string, lane: WorkLane): number {
+  const snapshot = now.snapshot
+  if (!snapshot) return 0
+  const active = snapshot.active
+  // The same rule the book credits by: the started mission, else the open card, never a paused run's own.
+  // A timer from before lists is nobody's here until the next beat names its list.
+  const here = active && !active.run?.pausedAt ? active.file === file && activeLane(active) === lane
+    : !pausedRunCard(active, file, lane) && focus.mission === file && focus.lane === lane
+  return spentOn(snapshot.spent, file, lane) + (here ? now.pendingSeconds : 0)
+}
+
 /** The owner opened or left an agent or a mission card: book the seconds so far under what was open, then switch. */
 export function setWorkFocus(next: WorkFocusNow): void {
-  if ((next.agent?.key || '') === (focus.agent?.key || '') && next.mission === focus.mission) return
+  // A caller that does not say the list keeps the one already known for the same card.
+  const lane = next.lane ?? (next.mission === focus.mission ? focus.lane : undefined)
+  if ((next.agent?.key || '') === (focus.agent?.key || '') && next.mission === focus.mission && lane === focus.lane) return
   if (pendingMs >= 1000) void beat()
-  focus = { ...next, mindcraft: focus.mindcraft }
+  focus = { agent: next.agent, mission: next.mission, ...(next.mission && lane ? { lane } : {}), mindcraft: focus.mindcraft }
 }
 
 /** Pause or go on with the mission he is looking at (the big pause button). Nothing is counted while paused. */
@@ -321,11 +339,60 @@ export async function refreshWorkVow(): Promise<void> {
 }
 
 /** Start working on a mission, or stop (null): the seconds so far are booked under the old kind first. */
-export async function setWorkMission(file: string | null): Promise<boolean> {
+interface WorkMissionGuard {
+  lane?: WorkLane
+  keepRun?: boolean
+  from?: { file: string; lane: WorkLane; startedAt?: number }
+}
+
+async function changeWorkMission(file: string | null, guard: WorkMissionGuard = {}, resume = false): Promise<WorkSnapshot | null> {
   await beat()
-  const answer = await post({ mission: file })
-  if (answer?.snapshot) set({ snapshot: answer.snapshot })
-  return Boolean(answer?.snapshot)
+  const requested = getWorkVowState()
+  const snapshot = (await post({ mission: file, ...guard }))?.snapshot
+  if (!snapshot) return null
+  const current = getWorkVowState()
+  const currentClock = current.snapshot?.active
+  const receivedClock = snapshot.active
+  // Return the request's receipt for guarded Stop even when its view of the book is stale.
+  if (current.snapshot && (
+    current.snapshot.now > snapshot.now
+    || (current.snapshot !== requested.snapshot && !(snapshot.now > current.snapshot.now))
+    || (currentClock && receivedClock && currentClock.startedAt > receivedClock.startedAt)
+  )) return snapshot
+
+  set({ snapshot })
+  const applied = getWorkVowState()
+  if (resume && file && guard.lane && receivedClock && !receivedClock.run
+    && activeIsMission(receivedClock, file, guard.lane)
+    && applied.snapshot === snapshot && applied.paused === requested.paused
+    && (!current.paused || current.snapshot === requested.snapshot)) {
+    setWorkPaused(false)
+  }
+  return snapshot
+}
+
+export async function setWorkMission(file: string | null, guard?: WorkMissionGuard): Promise<boolean> {
+  return Boolean(await changeWorkMission(file, guard))
+}
+
+/** The clock from this Start response, which may arrive after the recording or its successor. */
+export async function startMissionWorkClock(file: string, lane: WorkLane): Promise<WorkActive | null> {
+  const started = (await changeWorkMission(file, { lane, keepRun: true }, true))?.active
+  return started && activeIsMission(started, file, lane) ? started : null
+}
+
+/** Count his time on this mission until Stop (Mindcraft's Start button, or a voice message begun on it). The server
+ * decides on the book as it is: his own timed mission is never ended here, whatever this tab last saw. */
+export async function startMissionWork(file: string, lane: WorkLane): Promise<boolean> {
+  await setWorkMission(file, { lane, keepRun: true })
+  const counted = activeIsMission(state.snapshot?.active, file, lane)
+  if (counted) setWorkPaused(false)
+  return counted
+}
+/** Stop, only if this mission is still the one counted. */
+/** `startedAt`: only the timer that began then (a late Stop must not end one started since). */
+export function stopMissionWork(file: string, lane: WorkLane, startedAt?: number): Promise<boolean> {
+  return setWorkMission(null, { keepRun: true, from: { file, lane, ...(startedAt === undefined ? {} : { startedAt }) } })
 }
 
 // ─── his own missions (Mindcraft's small panel) ─────────────────────────────

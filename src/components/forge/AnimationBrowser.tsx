@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { freeUalClips } from '@/lib/forge/ual-catalog'
 import { AUTHORED_CLIPS } from '@/lib/forge/authored-clips'
 import { ANIMATION_LIBRARY } from '@/lib/forge/animation-library'
+import { isClipOfferedInPicker } from '@/lib/forge/offered-clips'
 import { useUILayer } from '@/lib/input-manager'
 import { useLayer } from '@/lib/ui-kit/layers'
 
@@ -57,7 +58,10 @@ export function AnimationBrowser() {
       .catch(() => { if (live) setProHere(false) })
     return () => { live = false }
   }, [open])
-  const shippedUal = useMemo(() => freeUalClips().filter(c => proHere || !c.file.includes('Pro')), [proHere])
+  const shippedUal = useMemo(
+    () => freeUalClips().filter(c => (proHere || !c.file.includes('Pro')) && isClipOfferedInPicker(c, mixamoHere)),
+    [proHere, mixamoHere],
+  )
   useUILayer('animation-browser', open)
   useEffect(() => {
     const onOpen = () => setOpen(true)

@@ -15,10 +15,14 @@ export interface CharacterState {
   focusKey: string | null
   /** Bumps on every request to focus, so the same key can be asked for twice. */
   focusNonce: number
+  /** A card on the Character tab to scroll to once (the credits chip opens it). Cleared once shown. */
+  focusSection: CharacterSection | null
 }
 
+export type CharacterSection = 'credits'
+
 // It always opens on Character (the owner, 2026-11-22); Skills and Keys are a click away.
-let state: CharacterState = { open: false, tab: 'character', focusKey: null, focusNonce: 0 }
+let state: CharacterState = { open: false, tab: 'character', focusKey: null, focusNonce: 0, focusSection: null }
 const listeners = new Set<() => void>()
 
 function set(patch: Partial<CharacterState>): void {
@@ -40,26 +44,27 @@ export function useCharacterState(): CharacterState {
 }
 
 /** Open the menu, on Character unless `tab` says otherwise; `focusKey`: a keychain key to show on the Keys tab. */
-export function openCharacter(tab?: CharacterTab, options: { focusKey?: string | null } = {}): void {
+export function openCharacter(tab?: CharacterTab, options: { focusKey?: string | null; section?: CharacterSection | null } = {}): void {
   const focusKey = options.focusKey || null
   set({
     open: true,
     tab: focusKey ? 'keys' : tab || 'character',
     focusKey,
+    focusSection: focusKey ? null : options.section || null,
     focusNonce: focusKey ? state.focusNonce + 1 : state.focusNonce,
   })
 }
 
 export function setCharacterTab(tab: CharacterTab): void {
-  if (tab !== state.tab) set({ tab, focusKey: null })
+  if (tab !== state.tab) set({ tab, focusKey: null, focusSection: null })
 }
 
 export function closeCharacter(): void {
-  if (state.open) set({ open: false, focusKey: null })
+  if (state.open) set({ open: false, focusKey: null, focusSection: null })
 }
 
 export function clearCharacterFocus(): void {
-  if (state.focusKey) set({ focusKey: null })
+  if (state.focusKey || state.focusSection) set({ focusKey: null, focusSection: null })
 }
 
 // Dev-only console helpers (playtests): window.__oasisCharacter.

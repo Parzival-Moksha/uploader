@@ -22,6 +22,7 @@ import { useAudioManager } from '@/lib/audio-manager'
 import { useFeatureKey } from '@/lib/feature-keys-client'
 import { openKeychain } from '@/components/village/keychain-store'
 import { KitButton, KitCloseButton, useKitStyle } from '@/components/ui-kit'
+import { Roll } from '@/components/ui-kit/Roll'
 
 const PANEL_MIN_WIDTH = 320
 const PANEL_MIN_HEIGHT = 420
@@ -33,31 +34,39 @@ const MOBILE_BREAKPOINT = 700
 interface PanelPosition { x: number; y: number }
 interface PanelSize { width: number; height: number }
 
-function isMobileViewport(): boolean {
+/** Phones: narrow screens, and any touch screen too short for a floating window (a phone on its side). */
+export function isMobileViewport(): boolean {
   if (typeof window === 'undefined') return false
-  return window.innerWidth <= MOBILE_BREAKPOINT
+  if (window.innerWidth <= MOBILE_BREAKPOINT) return true
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+  return coarse && window.innerHeight <= 500
 }
 
-function clampPanelPosition(position: PanelPosition, size: PanelSize): PanelPosition {
+/**
+ * The whole window stays on screen, its resize corner too (Merge Kid on 1bd448f4: at 1280x360 a window at y 80 with a
+ * fitted height of 336 ended at 416). `size` is the fitted size (clampPanelSize), so it always fits between the margins.
+ */
+export function clampPanelPosition(position: PanelPosition, size: PanelSize): PanelPosition {
   if (typeof window === 'undefined') return position
   return {
     x: Math.max(PANEL_MARGIN, Math.min(window.innerWidth - size.width - PANEL_MARGIN, position.x)),
-    y: Math.max(PANEL_MARGIN, Math.min(window.innerHeight - 96, position.y)),
+    y: Math.max(PANEL_MARGIN, Math.min(window.innerHeight - size.height - PANEL_MARGIN, position.y)),
   }
 }
 
-function clampPanelSize(size: PanelSize): PanelSize {
+export function clampPanelSize(size: PanelSize): PanelSize {
   if (typeof window === 'undefined') return size
   return {
-    width: Math.max(PANEL_MIN_WIDTH, Math.min(window.innerWidth - 2 * PANEL_MARGIN, size.width)),
-    height: Math.max(PANEL_MIN_HEIGHT, Math.min(window.innerHeight - 2 * PANEL_MARGIN, size.height)),
+    // The minimums never exceed the screen, so a short window keeps its resize corner on screen.
+    width: Math.max(Math.min(PANEL_MIN_WIDTH, window.innerWidth - 2 * PANEL_MARGIN), Math.min(window.innerWidth - 2 * PANEL_MARGIN, size.width)),
+    height: Math.max(Math.min(PANEL_MIN_HEIGHT, window.innerHeight - 2 * PANEL_MARGIN), Math.min(window.innerHeight - 2 * PANEL_MARGIN, size.height)),
   }
 }
 
 /** A window's own first place and size (when nothing was saved for it); otherwise the shared default. */
 export type DefaultLayout = () => { x: number; y: number; width: number; height: number }
 
-function readPanelSize(spellId: string, defaultLayout?: DefaultLayout): PanelSize {
+export function readPanelSize(spellId: string, defaultLayout?: DefaultLayout): PanelSize {
   if (typeof window === 'undefined') return { width: DEFAULT_PANEL_WIDTH, height: DEFAULT_PANEL_HEIGHT }
   try {
     const raw = localStorage.getItem(`oasis-spelltab-size-${spellId}`)
@@ -72,7 +81,7 @@ function readPanelSize(spellId: string, defaultLayout?: DefaultLayout): PanelSiz
   return clampPanelSize({ width: DEFAULT_PANEL_WIDTH, height: DEFAULT_PANEL_HEIGHT })
 }
 
-function readPanelPosition(spellId: string, size: PanelSize, defaultLayout?: DefaultLayout): PanelPosition {
+export function readPanelPosition(spellId: string, size: PanelSize, defaultLayout?: DefaultLayout): PanelPosition {
   if (typeof window === 'undefined') return { x: 80, y: 96 }
   try {
     const raw = localStorage.getItem(`oasis-spelltab-pos-${spellId}`)
@@ -138,6 +147,17 @@ export function SpellTabFrame({
   const keyMissing = keyState !== null && !keyState.ready
 
   const [mobile, setMobile] = useState<boolean>(() => isMobileViewport())
+  // Phone strip width: narrow (top-right corner) or wide (whole screen width); remembered per spell.
+  const [mobileWide, setMobileWide] = useState<boolean>(() => {
+    try { return typeof window !== 'undefined' && localStorage.getItem(`oasis-spelltab-wide-${store}`) === '1' } catch { return false }
+  })
+  const toggleMobileWide = useCallback(() => {
+    setMobileWide(current => {
+      const next = !current
+      try { localStorage.setItem(`oasis-spelltab-wide-${store}`, next ? '1' : '0') } catch {}
+      return next
+    })
+  }, [store])
   const [size, setSize] = useState<PanelSize>(() => readPanelSize(store, defaultLayout))
   const [position, setPosition] = useState<PanelPosition>(() => readPanelPosition(store, readPanelSize(store, defaultLayout), defaultLayout))
 
@@ -154,13 +174,14 @@ export function SpellTabFrame({
 
   // ── Audio on open / close transition
   useEffect(() => {
+    if (spellId === 'text-to-pic') { prevOpenRef.current = isOpen; return } // no sound at all for Text to Pic (the owner, 14 Dec)
     if (isOpen && !prevOpenRef.current) {
       useAudioManager.getState().play('panelOpen')
     } else if (!isOpen && prevOpenRef.current) {
       useAudioManager.getState().play('buttonClick')
     }
     prevOpenRef.current = isOpen
-  }, [isOpen])
+  }, [isOpen, spellId])
 
   // ── Track mobile viewport
   useEffect(() => {
@@ -251,14 +272,19 @@ export function SpellTabFrame({
   const handleResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const r = resizeRef.current
     if (!r || r.pointerId !== event.pointerId) return
-    const next = clampPanelSize({
+    const fitted = clampPanelSize({
       width: r.startWidth + (event.clientX - r.startX),
       height: r.startHeight + (event.clientY - r.startY),
     })
+    // Grown no further than the screen's edge from where the window stands (its corner stays under the pointer).
+    const next = {
+      width: Math.max(Math.min(PANEL_MIN_WIDTH, fitted.width), Math.min(fitted.width, window.innerWidth - PANEL_MARGIN - position.x)),
+      height: Math.max(Math.min(PANEL_MIN_HEIGHT, fitted.height), Math.min(fitted.height, window.innerHeight - PANEL_MARGIN - position.y)),
+    }
     setSize(next)
     event.preventDefault()
     event.stopPropagation()
-  }, [])
+  }, [position.x, position.y])
 
   const endResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const r = resizeRef.current
@@ -270,10 +296,14 @@ export function SpellTabFrame({
       persistSize(clamped)
       return clamped
     })
-    setPosition(current => clampPanelPosition(current, size))
+    setPosition(current => {
+      const clamped = clampPanelPosition(current, size)
+      persistPosition(clamped)
+      return clamped
+    })
     event.preventDefault()
     event.stopPropagation()
-  }, [persistSize, size])
+  }, [persistPosition, persistSize, size])
 
   if (!isOpen || typeof document === 'undefined') return null
 
@@ -283,8 +313,10 @@ export function SpellTabFrame({
         position: 'fixed',
         top: 8,
         right: 8,
-        width: 'min(320px, calc(100vw - 16px))',
-        maxHeight: 'calc(100vh - 16px)',
+        width: mobileWide ? 'calc(100vw - 16px)' : 'min(320px, calc(100vw - 16px))',
+        maxHeight: 'calc(100dvh - 16px)',
+        display: 'flex',
+        flexDirection: 'column',
         zIndex: 'calc(var(--z-place) + 50)',
         boxShadow: '0 18px 60px rgba(0,0,0,0.45)',
       }
@@ -302,6 +334,7 @@ export function SpellTabFrame({
     <div
       data-ui-panel
       data-menu-portal={`spelltab-${spellId}`}
+      {...(spellId === 'text-to-pic' ? { 'data-ui-sound': 'off' } : {})}
       data-kit-style={kit}
       data-compact
       className="kit-panel"
@@ -319,11 +352,24 @@ export function SpellTabFrame({
       >
         <span className="text-base" aria-hidden>{accentColorIcon(spellId)}</span>
         <div className="kit-panel-title">{title}</div>
+        {mobile && (
+          <button
+            type="button"
+            data-spelltab-wide
+            data-kit-style={kit}
+            className="kit-close mr-1"
+            onPointerDown={event => event.stopPropagation()}
+            onClick={toggleMobileWide}
+            aria-pressed={mobileWide}
+            aria-label={mobileWide ? `Narrow ${title}` : `Widen ${title}`}
+            title={mobileWide ? 'Narrow' : 'Widen'}
+          >{mobileWide ? '⇥' : '⇤'}</button>
+        )}
         <span onPointerDown={event => event.stopPropagation()}><KitCloseButton onClick={onClose} title={`Close ${title}`} /></span>
       </div>
 
       {/* ── Scrollable body */}
-      <div className="kit-panel-body">
+      <div className="kit-panel-body" style={mobile ? { minHeight: 0, overflowY: 'auto', flex: '1 1 auto' } : undefined}>
         {/* No key for this feature on this machine: one plain line, and the controls greyed out. */}
         {keyMissing && (
           <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300/40 bg-amber-500/10 px-3 py-2 text-[12px] leading-5 text-amber-100">
@@ -411,11 +457,12 @@ export function CollapsibleSection({
           <span className="text-[9px] text-gray-400 font-mono">{rightSlot}</span>
         ) : null}
       </button>
-      {expanded && (
+      {/* A press rolls the section down and up (Roll), it never snaps (the owner, 14 Dec: New Image / Gallery). */}
+      <Roll open={expanded}>
         <div className="px-2.5 py-2 space-y-2" style={{ background: 'rgba(20, 20, 20, 0.3)' }}>
           {children}
         </div>
-      )}
+      </Roll>
     </div>
   )
 }

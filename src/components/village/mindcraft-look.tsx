@@ -52,27 +52,28 @@ const CSS = `
 .mc-scope.mc-stats-type [class*="text-[17px"],
 .mc-scope[data-work-detail] [class*="text-[17px]"] { font-size: ${STATS_FONT_SIZE_PX}px; line-height: 1.4; }
 
-/* Tabs and buttons: a painted plate each. They grow towards you on hover, in place. */
-.mc-scope .mc-tab, .mc-scope .mc-btn { border: 0; border-radius: 0; background: url(/ui/rail/plate-silver.png) center / 100% 100% no-repeat; color: #efe6d2; text-align: center; cursor: pointer; filter: drop-shadow(0 4px 5px rgba(0,0,0,0.5)); transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 150ms ease-out; }
+/* Tabs and buttons: a painted plate each. They light up on hover and never change size: a plate grown at the edge of a
+   scrolling panel made scrollbars, which moved it off the pointer, over and over (the owner, 10 Dec, on Send). */
+.mc-scope .mc-tab, .mc-scope .mc-btn { border: 0; border-radius: 0; background: url(/ui/rail/plate-silver.png) center / 100% 100% no-repeat; color: #efe6d2; text-align: center; cursor: pointer; filter: drop-shadow(0 4px 5px rgba(0,0,0,0.5)); transition: filter 150ms ease-out; }
 .mc-scope .mc-tab { min-width: 128px; padding: 13px 24px 12px; }
 .mc-scope .mc-tab > :first-child { font-family: ${MC_BODY}; font-size: 16px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: #f6e7b8; text-shadow: 0 1px 0 #000; white-space: nowrap; }
 .mc-scope .mc-tab > :last-child { font-family: ${MC_BODY}; font-size: 16px; color: rgba(246,241,230,0.9); white-space: nowrap; }
-.mc-scope .mc-chip { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 0; background: url(/ui/rail/plate-silver.png) center / 100% 100% no-repeat; color: rgba(239,230,210,0.78); font-family: ${MC_BODY}; font-size: 16px; font-weight: 650; letter-spacing: 0.02em; line-height: 1.2; padding: 8px 18px 7px; text-shadow: 0 1px 0 #000; white-space: nowrap; cursor: pointer; filter: drop-shadow(0 3px 4px rgba(0,0,0,0.5)); transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 150ms ease-out; }
-.mc-scope .mc-chip:hover { transform: scale(1.05); filter: drop-shadow(0 5px 7px rgba(0,0,0,0.55)) brightness(1.2); }
-.mc-scope .mc-chip:active { transform: scale(0.97); }
+.mc-scope .mc-chip { display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 0; background: url(/ui/rail/plate-silver.png) center / 100% 100% no-repeat; color: rgba(239,230,210,0.78); font-family: ${MC_BODY}; font-size: 16px; font-weight: 650; letter-spacing: 0.02em; line-height: 1.2; padding: 8px 18px 7px; text-shadow: 0 1px 0 #000; white-space: nowrap; cursor: pointer; filter: drop-shadow(0 3px 4px rgba(0,0,0,0.5)); transition: filter 150ms ease-out; }
+.mc-scope .mc-chip:hover { filter: drop-shadow(0 3px 4px rgba(0,0,0,0.5)) drop-shadow(0 0 7px rgba(245,201,106,0.85)) brightness(1.25); }
+.mc-scope .mc-chip:active { filter: brightness(0.9); }
 .mc-scope .mc-chip[data-on="1"] { background-image: url(/ui/rail/plate-gold.png); color: #fff3cf; filter: drop-shadow(0 4px 5px rgba(0,0,0,0.55)) drop-shadow(0 0 8px rgba(245,201,106,0.6)) brightness(1.1); }
 .mc-scope .mc-chip:focus-visible { outline: 2px solid #f0d78a; outline-offset: 2px; }
 .mc-scope .mc-chip > i { width: 9px; height: 9px; border-radius: 999px; background: rgba(255,255,255,0.3); flex: none; }
 .mc-scope .mc-chip[data-on="1"] > i { background: var(--chip-dot, #f1dca8); box-shadow: 0 0 6px var(--chip-dot, #f1dca8); }
 @media (prefers-reduced-motion: reduce) { .mc-scope .mc-chip { transition: none; } }
-.mc-scope .mc-tab:hover, .mc-scope .mc-btn:hover { transform: scale(1.07); filter: drop-shadow(0 6px 8px rgba(0,0,0,0.55)) brightness(1.22); }
-.mc-scope .mc-tab:active, .mc-scope .mc-btn:active { transform: scale(0.97); }
+.mc-scope .mc-tab:hover, .mc-scope .mc-btn:hover:not(:disabled) { filter: drop-shadow(0 4px 5px rgba(0,0,0,0.5)) drop-shadow(0 0 8px rgba(245,201,106,0.85)) brightness(1.28); }
+.mc-scope .mc-tab:active, .mc-scope .mc-btn:active:not(:disabled) { filter: brightness(0.9); }
 .mc-scope .mc-tab[data-on="1"] { background-image: url(/ui/rail/plate-gold.png); filter: drop-shadow(0 5px 7px rgba(0,0,0,0.55)) drop-shadow(0 0 9px rgba(245,201,106,0.75)) brightness(1.18); }
 .mc-scope .mc-btn { display: block; width: 100%; padding: 12px 22px 11px; font-family: ${MC_BODY}; font-size: 16px; font-weight: 650; letter-spacing: 0.04em; color: #f6e7b8; text-shadow: 0 1px 0 #000; }
 .mc-scope .mc-btn[data-tone="go"] { background-image: url(/ui/rail/plate-green.png); }
 .mc-scope .mc-btn[data-tone="stop"] { background-image: url(/ui/rail/plate-ember.png); }
-.mc-scope .mc-close { width: 40px; height: 32px; padding: 0; border: 0; border-radius: 0; background: url(/ui/rail/plate-red.png) center / 100% 100% no-repeat; font-family: ${MC_DISPLAY}; font-size: 12px; font-weight: 700; color: #ffe2c2; text-shadow: 0 1px 0 #000; cursor: pointer; transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 150ms ease-out; }
-.mc-scope .mc-close:hover { transform: scale(1.12); filter: brightness(1.3); background-color: transparent; }
+.mc-scope .mc-close { width: 40px; height: 32px; padding: 0; border: 0; border-radius: 0; background: url(/ui/rail/plate-red.png) center / 100% 100% no-repeat; font-family: ${MC_DISPLAY}; font-size: 12px; font-weight: 700; color: #ffe2c2; text-shadow: 0 1px 0 #000; cursor: pointer; transition: filter 150ms ease-out; }
+.mc-scope .mc-close:hover { filter: drop-shadow(0 0 7px rgba(255,170,120,0.9)) brightness(1.3); background-color: transparent; }
 
 /* Rows and boxes: an inlaid panel, bronze hairline, a lit top edge. */
 .mc-scope .mc-card { border: 1px solid rgba(201,162,86,0.4); border-radius: 5px; background: linear-gradient(180deg, rgba(52,43,29,0.62) 0%, rgba(22,18,13,0.66) 100%); box-shadow: inset 0 1px 0 rgba(255,225,160,0.14), inset 0 0 0 1px rgba(0,0,0,0.55), 0 2px 6px rgba(0,0,0,0.4); }
@@ -83,10 +84,13 @@ const CSS = `
 .mc-scope .mc-track > *::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(255,255,255,0.5) 0%, rgba(255,255,255,0) 45%, rgba(0,0,0,0.3) 100%); }
 .mc-scope .mc-field { border: 1px solid rgba(201,162,86,0.45); border-radius: 5px; background: rgba(12,10,7,0.6); box-shadow: inset 0 1px 0 rgba(255,225,160,0.1); color: #f6f1e6; font-size: 16px; }
 .mc-scope .mc-field select { border: 1px solid rgba(201,162,86,0.6); border-radius: 3px; background: #15110b; color: #f6e7b8; font-family: ${MC_BODY}; font-size: 16px; font-weight: 650; }
+/* The chat boxes: dark gray with light letters, inside Mindcraft or not (the owner, 10 Dec: a white box with butter text). */
+textarea.mc-input, .mc-scope textarea.mc-input.mc-field { background: #2b2b31; color: #f7f7f9; caret-color: #f7f7f9; }
+textarea.mc-input::placeholder { color: rgba(247,247,249,0.62); }
 .mc-scope .mc-foot { border-top: 1px solid rgba(201,162,86,0.3); font-style: normal; font-size: 16px; line-height: 1.45; color: rgba(246,241,230,0.9); }
 
 /* The counter in the HUD: a stone plate, studded along its edges (the plate's edge is tiled, not stretched). */
-.mc-hud { border: 14px solid transparent !important; border-image: url(/ui/rail/plate-silver.png) 46 fill / 14px / 3px round !important; background: none !important; border-radius: 0 !important; box-shadow: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; padding: 0 6px 0 2px !important; filter: drop-shadow(0 6px 9px rgba(0,0,0,0.55)); transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 150ms ease-out; transform-origin: center center; font-family: ${MC_BODY}; }
+.mc-hud { border: 14px solid transparent !important; border-image: url(/ui/rail/plate-silver.png) 46 fill / 14px / 3px round !important; background: none !important; border-radius: 0 !important; box-shadow: none !important; -webkit-backdrop-filter: none !important; backdrop-filter: none !important; padding: 0 6px 0 2px !important; min-height: var(--mc-plate-h); filter: drop-shadow(0 6px 9px rgba(0,0,0,0.55)); transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 150ms ease-out; transform-origin: center center; font-family: ${MC_BODY}; }
 @media (max-width: 700px) {
   .mc-hud { left: 18px !important; }
 }
@@ -96,10 +100,17 @@ const CSS = `
 .kit-panel[data-kit-style="parchment"] > div.mc-scope { background: linear-gradient(180deg, rgba(34,24,12,0.92) 0%, rgba(24,17,9,0.94) 100%); border-radius: 6px; padding: 0 10px 6px; box-shadow: inset 0 0 0 1px rgba(110,74,34,0.6); }
 
 /* The mission counter: bigger than the work plate, one plate per kit style, one icon on that plate. The XP is the number that stands out. */
-.mc-counter { position: fixed; left: 314px; bottom: 12px; z-index: calc(var(--z-hud) + 10); display: flex; flex-direction: row; align-items: center; gap: 14px; min-width: 260px; min-height: 96px; padding: 14px 20px 12px; border: 0; cursor: pointer; text-align: left; transform-origin: center center; transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 150ms ease-out; }
+/* The two plates bottom left stand the same height and sit close (the owner, 12 Dec: a few pixels apart, a fifth of each empty). */
+.mc-hud, .mc-counter { --mc-plate-h: 58px; }
+.mc-counter { position: fixed; left: 260px; bottom: 12px; z-index: calc(var(--z-hud) + 10); display: flex; flex-direction: row; align-items: center; gap: 14px; min-width: 260px; min-height: 96px; padding: 14px 20px 12px; border: 0; cursor: pointer; text-align: left; transform-origin: center center; transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 150ms ease-out; }
 .mc-counter:hover { transform: scale(1.06); }
 .mc-counter:active { transform: scale(0.98); }
 .mc-counter-copy { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; min-width: 0; }
+/* The mission he pressed Start on, named on the counter, on a green plate while it counts. */
+.mc-counter-active { display: block; max-width: 184px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: ${MC_BODY}; font-size: 13px; font-weight: 700; line-height: 1.25; color: #8ff0b8; }
+.mc-counter[data-active="1"] { filter: drop-shadow(0 0 10px rgba(110,231,168,0.7)); }
+.mc-counter[data-kit-style="forged"][data-active="1"] { border-image-source: url(/ui/rail/plate-green.png); filter: drop-shadow(0 6px 9px rgba(0,0,0,0.55)) drop-shadow(0 0 9px rgba(110,231,168,0.75)); }
+.mc-counter[data-kit-style="parchment"] .mc-counter-active { color: #14532d; }
 .mc-counter-icon { width: 52px; height: 52px; flex: none; }
 .mc-counter-icon .mc-icon { display: none; width: 52px; height: 52px; }
 .mc-counter[data-kit-style="glass"] .mc-icon-glass,
@@ -110,12 +121,22 @@ const CSS = `
 .mc-counter-xp { font-family: ${MC_DISPLAY}; font-size: 40px; font-weight: 700; line-height: 0.95; letter-spacing: 0.02em; }
 .mc-counter[data-kit-style="glass"] { color: #f4fbff; background: rgba(18, 28, 40, 0.42); border: 1px solid rgba(143, 211, 255, 0.55); border-radius: 16px; box-shadow: 0 16px 40px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.28); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 .mc-counter[data-kit-style="glass"] .mc-counter-xp { color: #d7f3ff; text-shadow: 0 0 18px rgba(143,211,255,0.45); }
-.mc-counter[data-kit-style="forged"] { color: #e9cf8f; background: none; border: 14px solid transparent; border-image: url(/ui/rail/plate-silver.png) 46 fill / 14px / 3px round; border-radius: 0; box-shadow: none; min-width: 200px; min-height: 0; gap: 8px; padding: 0 10px 0 6px; filter: drop-shadow(0 6px 9px rgba(0,0,0,0.55)); text-shadow: 0 1px 0 #000; }
+.mc-counter[data-kit-style="forged"] { color: #e9cf8f; background: none; border: 14px solid transparent; border-image: url(/ui/rail/plate-silver.png) 46 fill / 14px / 3px round; border-radius: 0; box-shadow: none; min-width: 160px; min-height: var(--mc-plate-h); gap: 8px; padding: 0 10px 0 6px; filter: drop-shadow(0 6px 9px rgba(0,0,0,0.55)); text-shadow: 0 1px 0 #000; }
 .mc-counter[data-kit-style="forged"]:hover { filter: drop-shadow(0 8px 12px rgba(0,0,0,0.6)) brightness(1.18); }
 .mc-counter[data-kit-style="forged"] .mc-counter-copy { gap: 1px; }
 .mc-counter[data-kit-style="forged"] .mc-counter-icon { display: none; }
 .mc-counter[data-kit-style="forged"] .mc-counter-open { font-family: ${MC_BODY}; font-size: 11px; letter-spacing: 0.12em; line-height: 1; }
 .mc-counter[data-kit-style="forged"] .mc-counter-xp { color: #fff3cf; font-family: ${MC_BODY}; font-size: 18px; line-height: 1; }
+/* Equal height, always (Merge Kid, 12 Dec: a tracked mission, a daily goal, a save warning or a countdown can each add a row to one plate): the two
+   plates stand in one row and the row stretches them to the taller one, so whichever grows, both grow together. Desktop only: on a phone the row
+   dissolves and each plate keeps its own place. */
+@media (min-width: 701px) {
+  .mc-plates { position: fixed; left: 12px; bottom: 12px; z-index: calc(var(--z-hud) + 10); display: flex; flex-direction: row; align-items: stretch; gap: 12px; pointer-events: none; }
+  .mc-plates > .mc-hud, .mc-plates > .mc-counter, .mc-plates > [data-work-vow] { position: static; pointer-events: auto; }
+}
+/* A phone or any touch screen has no room for them (Citizens' iPhone shots, 13 Dec: stacked unreadably under the rail in portrait, over the move joystick
+   and Esc in landscape): the clock plate and the open/XP plate are not shown there (the same check as the spell dock and the room chip). */
+@media (max-width: 700px), (pointer: coarse) { .mc-plates { display: none; } }
 .mc-counter[data-kit-style="parchment"] { color: #3f270c; background: linear-gradient(180deg, #f3e4c2 0%, #d8bc86 100%); border: 1px solid #6e4a22; border-radius: 4px; box-shadow: inset 0 1px 0 rgba(255,248,224,0.8), 0 8px 18px rgba(60,35,10,0.35); text-shadow: none; }
 .mc-counter[data-kit-style="parchment"] .mc-counter-xp { color: #6b3a08; }
 .mc-counter[data-kit-style="rune"] { color: #f0d199; background: #1b130b; border: 1px solid #b89358; border-radius: 6px; box-shadow: inset 0 0 0 1px rgba(214,178,116,0.22), 0 10px 24px rgba(0,0,0,0.55); font-variant: small-caps; }
@@ -141,6 +162,21 @@ const CSS = `
 .mc-stat { font-family: ${MC_DISPLAY}; font-size: 22px; font-weight: 700; letter-spacing: 0.04em; color: #efe6d2; }
 .mc-timer { display: flex; align-items: center; gap: 16px; padding: 10px 14px; border-radius: 8px; background: linear-gradient(180deg, rgba(42,32,18,0.72), rgba(12,10,8,0.82)); box-shadow: inset 0 0 0 1px rgba(227,194,122,0.45), 0 8px 18px rgba(0,0,0,0.35); }
 .mc-valor { display: flex; align-items: center; gap: 12px; }
+
+/* In a narrow box (an agent's panel, the divider pulled in) the rows and the open mission are the same, folded: the
+   title gets its own line with the numbers under their headings, the timer and Close shrink, the message box takes a row. */
+.mc-scope [data-mindcraft="mission-list"], .mc-scope [data-mindcraft="carbon-mission"], .mc-scope [data-mindcraft="silicon-detail"], .mc-scope [data-mindcraft="gallery-sheet"] { container-type: inline-size; }
+@container (max-width: 560px) {
+  .mc-scope [data-mindcraft="mission-list-header"], .mc-scope [data-mindcraft="mission-row"] { grid-template-columns: repeat(5, minmax(0, 1fr)) !important; }
+  .mc-scope [data-mindcraft="mission-list-header"] > :first-child { display: none; }
+  .mc-scope [data-mindcraft="mission-row"] > :first-child { grid-column: 1 / -1; }
+  .mc-scope [data-mindcraft="mission-row-title"] { display: -webkit-box; white-space: normal; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .mc-scope .mc-timer { gap: 8px; padding: 8px 10px; }
+  .mc-scope .mc-timer [data-mindcraft="multiplier"] { font-size: 26px; }
+  .mc-scope .mc-timer [data-mindcraft="timer"] { font-size: 20px; }
+  .mc-scope [data-mindcraft="mission-close"] { padding: 9px 14px !important; font-size: 16px !important; }
+  .mc-scope [data-mindcraft="mission-thread"] textarea.mc-input { flex-basis: 100%; }
+}
 .mc-valor input[type="range"] { -webkit-appearance: none; appearance: none; width: 11rem; height: 28px; margin: 0; background: transparent; cursor: pointer; }
 .mc-valor input[type="range"]:focus { outline: none; }
 .mc-valor input[type="range"]:focus-visible { outline: 2px solid #f0d78a; outline-offset: 3px; }

@@ -17,6 +17,7 @@ import { SettingsContext } from '../scene-lib'
 import { useOasisStore } from '../../store/oasisStore'
 import { Mindcraft2 } from './Mindcraft2'
 import { useUILayer } from '@/lib/input-manager'
+import { Roll } from '@/components/ui-kit/Roll'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -670,7 +671,7 @@ export function ParzivalPanel({ isOpen, onClose }: { isOpen: boolean; onClose: (
                     )}
                     {mod.content && <span style={{ fontSize: 9, color: '#666' }}>{mod.content.length} chars</span>}
                   </div>
-                  {isExpanded && mod.content && (
+                  <Roll open={isExpanded}>{() => mod.content && (
                     <div style={{
                       padding: '8px 12px', borderTop: '1px solid rgba(255,255,255,0.06)',
                       fontSize: 11, color: '#999', whiteSpace: 'pre-wrap', lineHeight: 1.4,
@@ -678,7 +679,7 @@ export function ParzivalPanel({ isOpen, onClose }: { isOpen: boolean; onClose: (
                     }}>
                       {mod.content}
                     </div>
-                  )}
+                  )}</Roll>
                 </div>
               )
             })}

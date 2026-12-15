@@ -119,13 +119,14 @@ export interface TalkTurn {
  * A thread cut into what he sees (Anorak, 5 Dec 18:28; the owner: "the agent's reply to that agent lands in my thread as
  * if spoken to me"): `shown` (his lane: his words, the agent's words to him, the tool calls between, and a line an agent
  * marked for him) and `talk` groups (the 'between agents' lane: one exchange per turn another agent, a script or a
- * schedule started, with everything that turn did and said). By TURN, not by message: a message arrives in the log
+ * schedule started: its message and the replies). The tool calls and permission cards of such a turn are not inside it
+ * (the owner, 10 Dec): they follow it as `work`, which the thread bundles into a pill of its own. By TURN, not by message: a message arrives in the log
  * when it is sent, often in the middle of a turn he started; it starts its own turn later (state 'taken', sent while a
  * turn ran) and moves to that turn, or the running turn took it in (state 'folded') and it stays a one-line exchange
  * there. Who started a turn: its end's `from` (Citizens' c9b30e6e), else its first message. mode 'open': nothing folds;
  * 'hidden': the lane is left out, marked lines stay.
  */
-export type TalkPiece = { kind: 'shown'; entry: AgentLogEntry } | { kind: 'talk'; key: string; turns: TalkTurn[] }
+export type TalkPiece = { kind: 'shown'; entry: AgentLogEntry; work?: string } | { kind: 'talk'; key: string; turns: TalkTurn[] }
 
 type TurnEntry = Extract<AgentLogEntry, { type: 'turn' }>
 
@@ -263,23 +264,34 @@ function splitRun(entries: readonly AgentLogEntry[], mode: TalkMode): TalkPiece[
     // A turn whose end says the reply is his (forOwner: marked, or he was owed an answer) is his after its first message,
     // and so is the one still running while he waits. When he joined it, only from there on.
     const wholeIsHis = segment.end ? segment.end.forOwner === true && (!joined || owedBefore) : owedBefore
+    // Its tool calls and permission cards, waiting to be put right after the exchange.
+    let work: AgentLogEntry[] = []
+    const flush = () => {
+      if (turn.entries.length) addTurn(turn)
+      if (!work.length) return
+      closeGroup()
+      for (const entry of work) pieces.push({ kind: 'shown', entry, work: turn.key })
+      work = []
+    }
     for (const [index, entry] of segment.entries.entries()) {
       const toHim = entry.type === 'user' && isHisMessage(entry)
       if (toHim || (wholeIsHis && afterStarter) || his.some(message => writtenAfterTake(segment.entries, index, message))) {
         // Another agent's message taken in on the way is still a one-line exchange in the lane.
         if (entry.type === 'user' && !isOwnerTurn(entry)) addTurn({ key: entry.key, from: turnFrom(entry), firstLine: firstLineOf(entry), entries: [entry] })
-        else { if (turn.entries.length) addTurn(turn); show(entry) }
+        else { flush(); show(entry) }
         continue
       }
       if (entry === starter) afterStarter = true
-      if (entry.type === 'text' && !entry.parentToolUseId && hasForOwner(entry.text)) { addTurn(turn); show(entry); continue }
+      if (entry.type === 'tool' || entry.type === 'decision') { work.push(entry); continue }
+      if (entry.type === 'text' && !entry.parentToolUseId && hasForOwner(entry.text)) { flush(); show(entry); continue }
       if (entry.type === 'text' && !entry.parentToolUseId) {
         forOwnerBlocks(entry.text).forEach((block, i) => lifted.push({ ...entry, key: `${entry.key}:for-owner:${i}`, text: block } as AgentLogEntry))
       }
       turn.entries.push(entry)
     }
-    if (segment.end) { if (joined || wholeIsHis) show(segment.end); else turn.entries.push(segment.end) }
-    if (turn.entries.length) addTurn(turn)
+    if (segment.end && !joined && !wholeIsHis) turn.entries.push(segment.end)
+    flush()
+    if (segment.end && (joined || wholeIsHis)) show(segment.end)
     for (const entry of lifted) show(entry)
     // The engine's line for him (turn.end forOwnerLine), when the text in the log had none: after the exchange.
     const line = segment.end?.forOwnerLine

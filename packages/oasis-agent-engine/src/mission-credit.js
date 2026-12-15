@@ -3,8 +3,10 @@
 // (Morrow; Citizens read it). Two small parts:
 //   MissionState: the mission each agent is on now, by agent id (never by name), kept in a small file so an engine restart
 //     does not drop it. It is set by the mission a message carries (the page, say.mjs --mission), inherited from the
-//     sending agent through the chain ('chain'), or declared by the agent itself (me.mjs mission: 'said'). A message
-//     with no mission never clears it; `none` does.
+//     sending agent through the chain ('chain'), or declared by the agent itself (me.mjs mission: 'said'). Since 14 Dec
+//     (the owner's yes, mindcraft-direct-work-credit) a mission is no longer sticky: each message the agent takes in
+//     decides (take(), creditIntent()), and an order or an agent's message with no link to a mission is Direct work
+//     (mission null). A mission whose file is gone or finished credits no new work.
 //   Ledger: one JSON line per credited span in data/work-ledger/YYYY-MM-DD.jsonl (local day of the span's end), append
 //     only. Sums are reads, never recounts.
 import fs from 'node:fs';
@@ -20,6 +22,11 @@ const OK_STEM = /^[A-Za-z0-9][A-Za-z0-9._-]{0,150}$/;
 export const validStem = (s) => typeof s === 'string' && OK_STEM.test(s);
 /** Changes of mission kept per agent for the mid-turn split. */
 const MAX_CHANGES = 32;
+/** How long an agent's question to another stays open for the answer to count as a reply (MissionState.noteAsked). */
+const ASKED_MS = 24 * 3600 * 1000;
+const ASKED_MAX = 1000;
+/** A change this close after a turn's start counts from its start (MissionState.between). */
+const START_EDGE_MS = 250;
 
 /**
  * The mid-turn split (Morrow, 8 Dec): a span whose mission changed partway becomes one line per piece. Time and
@@ -76,9 +83,15 @@ export function splitSpan(line, pieces, calls = null) {
 }
 
 export class MissionState {
-  /** @param {{ file?: string | null }} o */
+  /**
+   * @param {{ file?: string | null, fileStatus?: ((stem: string) => 'live' | 'done' | 'missing') | null }} o
+   * fileStatus: what the mission's file says (mission-wake.js missionFileStatus); without it every mission is live.
+   */
   constructor(o = {}) {
     this.file = o.file || null;
+    this.fileStatus = typeof o.fileStatus === 'function' ? o.fileStatus : null;
+    /** `${from}>${to}` -> { mission, at }: the mission an agent was on when it last wrote to another (in memory). */
+    this.asked = new Map();
     /** agentId -> { mission, how, at } */
     this.byAgent = new Map();
     /**
@@ -113,11 +126,14 @@ export class MissionState {
    * piece when nothing changed in between; a change at either edge does not cut.
    */
   between(agentId, from, to) {
-    const inside = (this.changes.get(agentId) || []).filter((c) => c.at > from && c.at < to);
+    // A message taken in when its turn starts can be noted a moment after the turn's own start (the CLI starts the next
+    // turn before the engine has read the last one's end): a change within its first quarter second is the turn's own.
+    const edge = Math.min(START_EDGE_MS, Math.max(0, (to - from) / 2));
+    const inside = (this.changes.get(agentId) || []).filter((c) => c.at > from + edge && c.at < to);
     const piece = (v, a, b) => ({ mission: v?.mission ?? null, how: v?.mission ? (v.how || 'none') : 'none', from: a, to: b });
     if (!inside.length) return [piece(this.at(agentId, to), from, to)];
     const out = [];
-    let cur = this.at(agentId, from);
+    let cur = this.at(agentId, from + edge);
     let start = from;
     for (const c of inside) {
       out.push(piece(cur, start, c.at));
@@ -131,9 +147,22 @@ export class MissionState {
   load() {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      for (const [id, v] of Object.entries(raw || {})) if (v && validStem(v.mission)) this.byAgent.set(id, { mission: v.mission, how: v.how || 'said', at: v.at || 0 });
+      let dropped = 0;
+      for (const [id, v] of Object.entries(raw || {})) {
+        if (!v || !validStem(v.mission)) continue;
+        // A restart does not bring back a mission that is finished or gone (14 Dec): its next work would book there.
+        if (!this.live(v.mission)) { dropped += 1; continue; }
+        this.byAgent.set(id, { mission: v.mission, how: v.how || 'said', at: v.at || 0 });
+      }
+      if (dropped) this.save();
     } catch { /* none yet */ }
   }
+  /** 'live' | 'done' | 'missing' for a stem; 'live' when nobody can tell. Never throws. */
+  statusOf(stem) {
+    if (!this.fileStatus) return 'live';
+    try { const v = this.fileStatus(stem); return v === 'done' || v === 'missing' ? v : 'live'; } catch { return 'live'; }
+  }
+  live(stem) { return validStem(stem) && this.statusOf(stem) === 'live'; }
   save() {
     if (!this.file) return;
     try {
@@ -151,6 +180,7 @@ export class MissionState {
   set(agentId, mission, how = 'said', at = Date.now(), noteAt = at) {
     if (!agentId) return null;
     const prev = this.get(agentId);
+    if ((mission === null || mission === 'none') && !prev) return null;
     if (mission === null || mission === 'none') { this.byAgent.delete(agentId); this.noteChange(agentId, prev, null, noteAt); this.save(); return null; }
     const stem = missionStem(mission);
     if (!validStem(stem)) return null;
@@ -161,34 +191,76 @@ export class MissionState {
     return v;
   }
   /**
-   * A message reaches an agent. `carried`: the mission it carries (a stem, 'none', or undefined). `sender`: the sending
-   * agent's id when an agent wrote it. Order: carried wins; else the sender's current mission is inherited ('chain');
-   * else nothing changes.
+   * The agent took a message in (the CLI echoed it, or its turn ended with it; agent.js takeMessage): what it was sent
+   * as (creditIntent) decides what the work from here counts on (the owner's yes of 14 Dec, mindcraft-direct-work-credit).
+   * - It carries a mission: that one ('message'), if its file is there; a link to no file is Direct. 'none' is Direct.
+   * - From the owner with no link: a new order, Direct.
+   * - From an agent with no link: on the target's own mission, or a reply to what the target asked it on its mission
+   *   (noteAsked), a continuation (no change); else the sender's mission
+   *   as it was when it wrote, one hop ('chain', marked as inferred) when the sender said it or was sent it and it is
+   *   still live; else Direct. (The old brake, an agent on its own mission is not moved, is gone: that brake is what
+   *   kept a stale mission collecting a review it never asked for.)
+   * - A named sender's notice (a watcher) continues what the agent is on.
+   * A mission whose file is finished or gone never stays on through any of these. `noteAt`: when the change takes
+   * effect for the mid-turn split (the start of the turn that takes it, or the moment a running turn took it in).
+   * Returns the stored value.
    */
-  onMessage(agentId, { carried, sender } = {}, at = Date.now()) {
-    if (carried !== undefined && carried !== null && carried !== '') return this.set(agentId, carried, carried === 'none' ? 'said' : 'message', at);
-    // The chain hands a mission on only to an agent on none, or on one it was itself handed (Citizens' brake: an ack to
-    // Merge Goat must not move Merge Goat's own work onto the sender's mission). One hop only: a sender hands on a mission
-    // it said or was sent, never one it was itself handed (8 Dec: Harness Parity's runtime-panel reached 13 agents through
-    // Elon and the rest, and the mission waker woke them all on it).
-    if (sender && sender !== agentId) {
-      const from = this.get(sender);
-      const mine = this.get(agentId);
-      if (from && from.how !== 'chain' && (!mine || mine.how === 'chain')) return this.set(agentId, from.mission, 'chain', at);
+  /**
+   * An agent on a mission writes to another (index.js send): the answer that comes back is a reply on that mission, even
+   * from an agent that is on Direct or on another mission by then (Merge Goat on 85ed3d98: a HOLD from a reviewer that
+   * juggles many senders must not move the author's fix work to Direct). `carried`: the mission the message carries.
+   */
+  noteAsked(fromId, toId, carried, at = Date.now()) {
+    if (!fromId || !toId || fromId === toId) return;
+    const link = typeof carried === 'string' && carried && carried !== 'none' ? missionStem(carried) : null;
+    const m = link && validStem(link) ? link : this.get(fromId)?.mission;
+    const key = `${fromId}>${toId}`;
+    this.asked.delete(key);
+    if (!m) return;
+    this.asked.set(key, { mission: m, at });
+    if (this.asked.size > ASKED_MAX) this.asked.delete(this.asked.keys().next().value);
+  }
+  take(agentId, intent, at = Date.now(), noteAt = at) {
+    if (!agentId || !intent || typeof intent !== 'object') return this.get(agentId);
+    const now = this.get(agentId);
+    const mine = now && this.live(now.mission) ? now : null;
+    const direct = () => this.set(agentId, null, 'none', at, noteAt);
+    if (typeof intent.carried === 'string' && intent.carried) {
+      if (intent.carried === 'none') return direct();
+      const stem = missionStem(intent.carried);
+      if (!validStem(stem) || this.statusOf(stem) === 'missing') return direct();
+      return this.set(agentId, stem, 'message', at, noteAt);
     }
-    return this.get(agentId);
+    if (intent.from === 'agent') {
+      const s = intent.sender && validStem(intent.sender.mission) ? intent.sender : null;
+      if (s && mine && s.mission === mine.mission) return mine;
+      // A reply to what it asked on its own mission continues it, whatever the replier is on now.
+      const asked = intent.id ? this.asked.get(`${agentId}>${intent.id}`) : null;
+      if (mine && asked && asked.mission === mine.mission && at - asked.at <= ASKED_MS) return mine;
+      if (s && s.how !== 'chain' && this.live(s.mission)) return this.set(agentId, s.mission, 'chain', at, noteAt);
+      return direct();
+    }
+    if (intent.from === 'sender') return mine || direct();
+    return direct();
   }
 }
 
 /**
- * What a message may do to the target's credit, by who sent it. Owner, a verified agent and a named sender may carry a
- * mission; only a verified agent hands its own on (the chain). An unverified sender does nothing. Returns the
- * onMessage input, or null for nothing.
+ * What a message means for its target's credit, fixed when it is sent and kept with it (in the journal, so a restart
+ * keeps it) until the target takes it in (MissionState.take). Plain data. `senderState`: the sending agent's mission
+ * now ({ mission, how } or null). Returns null (no change: the schedule, the engine's own notices, an unverified post)
+ * or { carried } | { from: 'owner' | 'sender' } | { from: 'agent', sender }.
+ * @param {{ kind?: string, id?: string, [k: string]: unknown } | null | undefined} origin
+ * @param {string | null | undefined} carried
+ * @param {{ mission: string, how?: string, at?: number } | null} [senderState]
  */
-export function missionFromOrigin(origin, carried) {
+export function creditIntent(origin, carried, senderState = null) {
   const kind = origin?.kind;
   if (kind !== 'owner' && kind !== 'agent' && kind !== 'sender') return null;
-  return { carried: typeof carried === 'string' ? carried : undefined, sender: kind === 'agent' ? origin.id || null : null };
+  const link = typeof carried === 'string' && carried.trim() ? carried.trim() : null;
+  if (link) return { carried: link === 'none' ? 'none' : missionStem(link), from: kind };
+  if (kind === 'agent') return { from: 'agent', ...(origin?.id ? { id: String(origin.id) } : {}), sender: senderState && validStem(senderState.mission) ? { mission: senderState.mission, how: senderState.how || 'said' } : null };
+  return { from: kind };
 }
 
 const two = (n) => String(n).padStart(2, '0');

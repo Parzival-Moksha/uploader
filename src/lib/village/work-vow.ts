@@ -2,11 +2,12 @@
 // Pure: no fs, no DOM. The server keeps the file (work-vow-server.ts), the page reports in small
 // steps (work-vow-client.ts).
 //
-// The rule (the owner, 2026-11-16: "one minute equals one XP, with valor equals one"):
-//   the owner earns minutes × valor: valor 1 with an agent or a mission card open, 0.7 just being in the Oasis;
-//   an agent earns its working minutes × the priority (0 to 1) of the mission it is on.
-// The missions' priority is the agents' multiplier, not the owner's: "I don't even do them. You do the missions."
+// The rule (updated 2026-12-10, owner):
+//   the owner earns minutes × valor × missionMultiplier(priority) on missions (10× priority, at least 1×),
+//   minutes × 1 with an agent or in Mindcraft, and minutes × 0.7 just being in the Oasis;
+//   an agent earns its working minutes at 1 XP a minute.
 
+import { missionMultiplier } from './mission-xp'
 import { commitInWindow, commitStateAt, endRun, runIsDue, type Commitment, type RunResult, type RunState } from './own-mission'
 
 export const WORK_VALOR = { mission: 1, agent: 1, mindcraft: 1, free: 0.7 }
@@ -16,9 +17,9 @@ export const WORK_IDLE_MS = 3 * 60 * 1000
 export const WORK_BEAT_MS = 15_000
 /** A tab that hasn't reported for this long has gone: another tab may count. */
 export const WORK_HOLDER_STALE_MS = 50_000
-export const WORK_RULE = 'XP is time: 1 XP a minute of work, for you and for every agent. Your time with an agent, a mission or Mindcraft open counts at 1, time in the Oasis with nothing in focus at 0.7. A mission’s priority only decides what is done next. A committed day that is hit counts double; a committed day that is missed costs 7 XP for every missing minute.'
+export const WORK_RULE = 'Your time on a mission counts at its multiplier (10× priority, at least 1×), with an agent or in Mindcraft at 1×, and in the Oasis with nothing in focus at 0.7×. A committed day that is hit counts double; a committed day that is missed costs 7 XP for every missing minute.'
 /** The same rule for someone who made no vow: no stakes. */
-export const WORK_RULE_NO_VOW = 'XP is time: 1 XP a minute of work, for you and for every agent. Your time with an agent, a mission or Mindcraft open counts at 1, time in the Oasis with nothing in focus at 0.7.'
+export const WORK_RULE_NO_VOW = 'Your time on a mission counts at its multiplier (10× priority, at least 1×), with an agent or in Mindcraft at 1×, and in the Oasis with nothing in focus at 0.7×.'
 
 /**
  * A commitment, the first Mindcraft's way (v0.1, 2025): what you commit to counts double, and what
@@ -51,6 +52,9 @@ export interface WorkMissionTime {
   priority: number
   seconds: number
   xp: number
+  /** Of those seconds, the ones counted while he had pressed Start on this lane's mission. `seconds` is by file name, so two
+   *  same-named files share it; what was counted with no lane is in neither. */
+  lanes?: { carbon?: number; silicon?: number }
 }
 
 /** The owner's time with one agent open (whatever it earned: mission time or agent time). */
@@ -132,7 +136,48 @@ export interface WorkManualEntry {
   at: number
 }
 
+/** Which list a mission is in: a question for him (docs/questions) or the agents' (docs/missions). Two files may share a name. */
+export type WorkLane = 'carbon' | 'silicon'
+/** The owner's seconds on each mission over every day; `carbon` / `silicon` are the ones a Start counted for that list. */
+export type MissionSpent = Record<string, { seconds: number; carbon?: number; silicon?: number }>
+export function missionSpent(file: WorkFile, twins: ReadonlySet<string> = new Set()): MissionSpent {
+  const out: MissionSpent = {}
+  for (const day of Object.values(file.days)) {
+    for (const [key, mission] of Object.entries(day.missions)) {
+      const total = out[key] || (out[key] = { seconds: 0 })
+      total.seconds += mission.seconds
+      if (mission.lanes?.carbon) total.carbon = (total.carbon || 0) + mission.lanes.carbon
+      if (mission.lanes?.silicon) total.silicon = (total.silicon || 0) + mission.lanes.silicon
+    }
+  }
+  // A name that is a mission in both lists keeps only what is marked: unmarked old time cannot be told apart.
+  for (const [key, total] of Object.entries(out)) if (twins.has(key)) total.seconds = (total.carbon || 0) + (total.silicon || 0)
+  return out
+}
+/** One list's mission. The total by file name, unless time is marked for a same-named one of the other list: then only
+ *  this list's marked time, so unmarked time is never counted twice (Merge Goat on c6c3f07d). Old unmarked time cannot
+ *  be assigned: for a name the server knows is in both lists (missionSpent's `twins`) neither list shows it. */
+export function spentOn(spent: MissionSpent | undefined, file: string, lane: WorkLane): number {
+  const entry = spent?.[file]
+  if (!entry) return 0
+  return (lane === 'carbon' ? entry.silicon : entry.carbon) ? entry[lane] || 0 : entry.seconds
+}
+/** The lane of the mission being counted: its own, an own run's (always a question for him), else not known. */
+export function activeLane(active: WorkActive | null | undefined): WorkLane | null {
+  return active?.lane ?? (active?.run ? 'carbon' : null)
+}
+/** Do his seconds go to a mission other than this one? (A paused own run takes none, so then they do not.) */
+export function creditedElsewhere(active: WorkActive | null | undefined, file: string, lane: WorkLane): boolean {
+  return Boolean(active && !active.run?.pausedAt && !activeIsMission(active, file, lane))
+}
+/** Is this the mission being counted? An own run is always a question for him; a record with no lane is taken as asked. */
+export function activeIsMission(active: WorkActive | null | undefined, file: string, lane: WorkLane): boolean {
+  if (!active || active.file !== file) return false
+  return (active.lane ?? (active.run ? 'carbon' : lane)) === lane
+}
+
 export interface WorkActive {
+  lane?: WorkLane
   file: string
   title: string
   priority: number
@@ -227,6 +272,7 @@ export function parseWorkFile(value: unknown): WorkFile {
     const missions: Record<string, WorkMissionTime> = {}
     for (const [key, m] of Object.entries(day.missions || {})) {
       if (m && typeof m === 'object') missions[key] = { title: String(m.title || key), priority: num(m.priority), seconds: num(m.seconds), xp: num(m.xp) }
+      if (m?.lanes && typeof m.lanes === 'object') missions[key].lanes = { carbon: num(m.lanes.carbon), silicon: num(m.lanes.silicon) }
     }
     const parsed: WorkDay = { freeSeconds: num(day.freeSeconds), freeXp: num(day.freeXp), missions }
     if (num(day.agentSeconds)) {
@@ -260,6 +306,7 @@ export function parseWorkFile(value: unknown): WorkFile {
   }
   if (raw.active && typeof raw.active.file === 'string') {
     file.active = { file: raw.active.file, title: String(raw.active.title || raw.active.file), priority: num(raw.active.priority), startedAt: num(raw.active.startedAt) }
+    if (raw.active.lane === 'carbon' || raw.active.lane === 'silicon') file.active.lane = raw.active.lane
     const run = raw.active.run as Partial<RunState> | undefined
     if (run && typeof run === 'object') {
       file.active.run = {
@@ -344,14 +391,15 @@ export function addQuestXp(input: WorkFile, entry: { date: string; id: string; t
   return { file, awarded: true }
 }
 
-export function addManualTime(input: WorkFile, entry: { date: string; seconds: number; reason: string; valor?: number }, now: number): WorkFile {
+export function addManualTime(input: WorkFile, entry: { date: string; seconds: number; reason: string; valor?: number; multiplier?: number }, now: number): WorkFile {
   const seconds = Math.floor(entry.seconds)
   const reason = entry.reason.replace(/\s+/g, ' ').trim()
   if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date) || !(seconds > 0) || seconds > 86_400 || !reason) return input
   const valor = typeof entry.valor === 'number' && entry.valor >= 0 && entry.valor <= 2 ? entry.valor : 1
+  const mult = typeof entry.multiplier === 'number' && Number.isFinite(entry.multiplier) && entry.multiplier >= 1 && entry.multiplier <= 100 ? entry.multiplier : 1
   const file: WorkFile = JSON.parse(JSON.stringify(input))
   const day = file.days[entry.date] || (file.days[entry.date] = { freeSeconds: 0, freeXp: 0, missions: {} })
-  ;(day.manual ||= []).push({ seconds, xp: xpFor(seconds, valor, 0), reason: reason.slice(0, 200), at: now })
+  ;(day.manual ||= []).push({ seconds, xp: xpFor(seconds, valor, 0) * mult, reason: reason.slice(0, 200), at: now })
   return file
 }
 
@@ -419,7 +467,7 @@ export interface WorkBeat {
 
 export interface WorkFocus {
   agent?: { key: string; name: string } | null
-  mission?: { file: string; title: string; priority: number } | null
+  mission?: { file: string; title: string; priority: number; lane?: WorkLane } | null
   /** Mindcraft is open in front of him (answering missions, planning): full work, valor 1. */
   mindcraft?: boolean
 }
@@ -439,6 +487,17 @@ export interface WorkBeatResult {
   other?: { client?: string; since: number }
 }
 
+/** Is this card the paused own run's own mission? Same file and the run's list; a card with no known list, by name. */
+export function pausedRunCard(active: WorkActive | null | undefined, file: string, lane?: WorkLane): boolean {
+  if (!active?.run?.pausedAt || active.file !== file) return false
+  return lane ? activeIsMission(active, file, lane) : true
+}
+/** The open card his seconds may land on: not the mission of his own run while that run is paused. */
+export function lookedMission(active: WorkActive | null | undefined, focus: WorkFocus | undefined): NonNullable<WorkFocus['mission']> | null {
+  const looked = focus?.mission || null
+  return looked && !pausedRunCard(active, looked.file, looked.lane) ? looked : null
+}
+
 /**
  * Where seconds go. A mission wins (the one started with "work on this", else the card that is open):
  * valor 1 and its priority. Else an open agent: valor 1. Else free time at 0.7. Time with an agent
@@ -450,16 +509,19 @@ function addSeconds(file: WorkFile, date: string, seconds: number, focus?: WorkF
   // A paused own mission takes no seconds (he stepped away from it); a running one counts what the Oasis saw.
   const active = file.active && !file.active.run?.pausedAt ? file.active : null
   if (active?.run) active.run.counted += seconds
-  const on = active || focus?.mission || (focus?.mindcraft ? MINDCRAFT_UNIT : null)
+  const looked = lookedMission(file.active, focus)
+  const on = active || looked || (focus?.mindcraft ? MINDCRAFT_UNIT : null)
   let xp: number
   if (on) {
     const mission = day.missions[on.file] || (day.missions[on.file] = { title: on.title, priority: on.priority, seconds: 0, xp: 0 })
-    // The mission's priority multiplies the agents' minutes, not the owner's.
-    xp = xpFor(seconds, WORK_VALOR.mission, 0)
+    // Carbon mission minutes multiply by the mission's multiplier (10× priority, min 1×; owner, 10 Dec).
+    xp = (seconds / 60) * WORK_VALOR.mission * missionMultiplier(on.priority)
     mission.title = on.title
     mission.priority = on.priority
     mission.seconds += seconds
     mission.xp += xp
+    const lane = active ? activeLane(active) : looked?.lane
+    if (lane) mission.lanes = { ...mission.lanes, [lane]: (mission.lanes?.[lane] || 0) + seconds }
   } else if (focus?.agent) {
     xp = xpFor(seconds, WORK_VALOR.agent, 0)
     day.agentSeconds = (day.agentSeconds || 0) + seconds
@@ -575,7 +637,7 @@ export function releaseWorkHolder(input: WorkFile, tab: string): WorkFile {
 }
 
 /** Start working on a mission (stops the one before), or stop: `mission` null. */
-export function setWorkMission(input: WorkFile, mission: { file: string; title: string; priority: number; run?: RunState } | null, now: number): WorkFile {
+export function setWorkMission(input: WorkFile, mission: { file: string; title: string; priority: number; lane?: WorkLane; run?: RunState } | null, now: number): WorkFile {
   const file: WorkFile = JSON.parse(JSON.stringify(input))
   file.active = mission ? { ...mission, startedAt: now } : null
   return file
@@ -620,7 +682,7 @@ export function finishRunInBook(input: WorkFile, now: number, startedAt?: number
   if (!active?.run || (startedAt !== undefined && active.startedAt !== startedAt)) return null
   // A page's own clock asked for the end: only if the book agrees the time is up (a stale page must not end a paused run).
   if (onlyIfDue && !runIsDue(active.startedAt, active.run, now)) return null
-  const ended = endRun({ file: active.file, title: active.title, startedAt: active.startedAt, run: active.run }, now, done)
+  const ended = endRun({ file: active.file, title: active.title, priority: active.priority, startedAt: active.startedAt, run: active.run }, now, done)
   let file = setWorkMission(input, null, now)
   // A committed mission: kept, it earns its bonus on its day; ended early, it is missed (what that costs is his to say).
   const commit = active.run.commit
@@ -637,13 +699,14 @@ export function finishRunInBook(input: WorkFile, now: number, startedAt?: number
     day.commitBonusXp = (day.commitBonusXp || 0) + bonusXp
   }
   if (result.away >= 60) {
-    // The outside time, spread over the run's wall time: a run across 04:20 gives each day its share.
+    // The outside time, spread over the run's wall time: a run across 04:20 gives each day its share, at the mission's multiplier.
     const reason = `${active.title}: time outside the Oasis tab (your own mission's timer)`
+    const mult = missionMultiplier(active.priority)
     const boundary = localMidnight(result.endedAt, localOffsetMinutes(result.endedAt))
     const span = Math.max(1, result.endedAt - result.startedAt)
     const before = result.startedAt < boundary ? Math.round(result.away * Math.min(1, (boundary - result.startedAt) / span)) : 0
-    if (before >= 60) file = addManualTime(file, { date: localDay(boundary - 1, localOffsetMinutes(boundary - 1)), seconds: before, reason }, now)
-    if (result.away - before >= 60) file = addManualTime(file, { date: localDay(result.endedAt, localOffsetMinutes(result.endedAt)), seconds: result.away - before, reason }, now)
+    if (before >= 60) file = addManualTime(file, { date: localDay(boundary - 1, localOffsetMinutes(boundary - 1)), seconds: before, reason, multiplier: mult }, now)
+    if (result.away - before >= 60) file = addManualTime(file, { date: localDay(result.endedAt, localOffsetMinutes(result.endedAt)), seconds: result.away - before, reason, multiplier: mult }, now)
   }
   return { file, result }
 }
@@ -1075,7 +1138,7 @@ export function mindcraftBook(
   for (const date of dates) {
     const day = file.days[date]
     const units: WorkUnit[] = [
-      ...Object.values(day.missions).map(m => ({ kind: 'mission' as const, label: m.title, seconds: m.seconds, xp: round1(m.xp) })),
+      ...Object.values(day.missions).map(m => ({ kind: 'mission' as const, label: m.title, seconds: m.seconds, xp: round1(m.xp), ...(m.priority > 0 ? { priority: m.priority } : {}) })),
       // Time with agents and no mission, one unit per agent would double the seconds: the agents' split is in the summary.
       ...(day.agentSeconds ? [{ kind: 'agent' as const, label: 'With agents', seconds: day.agentSeconds, xp: round1(day.agentXp || 0), parts: Object.values(day.agents || {}).sort((a, b) => b.seconds - a.seconds).map(agent => ({ label: agent.name, seconds: agent.seconds })) }] : []),
       ...(day.freeSeconds ? [{ kind: 'free' as const, label: `In the Oasis ×${valor}`, seconds: day.freeSeconds, xp: round1(day.freeXp) }] : []),
@@ -1211,7 +1274,7 @@ export interface WorkDaySummary {
   /** The owner's time by agent, most first; `share` of all time with agents. */
   agents: Array<WorkAgentTime & { key: string; share: number }>
   /** Where the XP came from, most first: each mission, "With agents", "In the Oasis". */
-  topXp: Array<{ label: string; xp: number; seconds: number; kind: 'mission' | 'agents' | 'free' | 'manual' }>
+  topXp: Array<{ label: string; xp: number; seconds: number; kind: 'mission' | 'agents' | 'free' | 'manual'; priority?: number }>
   /** Time added by hand this day (already inside `seconds` and `xp`), with each reason. */
   manualSeconds: number
   manual: WorkManualEntry[]
@@ -1240,7 +1303,7 @@ export function daySummary(file: WorkFile, date: string, today: string): WorkDay
     .map(([key, agent]) => ({ key, name: agent.name, seconds: agent.seconds, xp: round1(agent.xp), share: withAgents ? Math.round((agent.seconds / withAgents) * 1000) / 1000 : 0 }))
     .sort((a, b) => b.seconds - a.seconds)
   const topXp: WorkDaySummary['topXp'] = [
-    ...missions.map(mission => ({ label: mission.title, xp: mission.xp, seconds: mission.seconds, kind: 'mission' as const })),
+    ...missions.map(mission => ({ label: mission.title, xp: mission.xp, seconds: mission.seconds, kind: 'mission' as const, priority: mission.priority })),
     { label: 'With agents', xp: round1(day?.agentXp || 0), seconds: day?.agentSeconds || 0, kind: 'agents' as const },
     { label: 'In the Oasis', xp: round1(day?.freeXp || 0), seconds: day?.freeSeconds || 0, kind: 'free' as const },
     ...(day?.manual || []).map(m => ({ label: `Added by hand: ${m.reason}`, xp: round1(m.xp), seconds: m.seconds, kind: 'manual' as const })),
@@ -1288,6 +1351,8 @@ export interface WorkSnapshot {
   commitments: CommitmentView[]
   /** Over the vow's days: XP from time, plus bonuses, minus penalties. */
   totals: { xp: number; bonusXp: number; penaltyXp: number; netXp: number }
+  /** His time on every mission so far: the one number every screen shows for it. */
+  spent?: MissionSpent
   /** The mission being worked on; null: just being in the Oasis. */
   active: WorkActive | null
   /** A page reported within the last minute. */
@@ -1308,7 +1373,7 @@ export interface WorkSnapshot {
   rule: string
 }
 
-export function workSnapshot(file: WorkFile, now: number, offsetMinutes = localOffsetMinutes(now)): WorkSnapshot {
+export function workSnapshot(file: WorkFile, now: number, offsetMinutes = localOffsetMinutes(now), twins?: ReadonlySet<string>): WorkSnapshot {
   const date = localDay(now, offsetMinutes)
   // Only a vow that covers today sets a goal: once it has ended (or before it begins) the counter shows the time
   // with no goal, countdown or stakes, as for someone who made none. Its days keep their record in Mindcraft.
@@ -1348,6 +1413,7 @@ export function workSnapshot(file: WorkFile, now: number, offsetMinutes = localO
     vow,
     commitments,
     totals: { xp: baseXp, bonusXp, penaltyXp, netXp: round1(baseXp + bonusXp - penaltyXp) },
+    spent: missionSpent(file, twins),
     active: file.active,
     counting: Boolean(file.holder && now - file.holder.at < 60_000),
     runs: day?.runs || [],

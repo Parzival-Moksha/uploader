@@ -51,6 +51,7 @@ import { createWLipSyncLegacyController } from '@/lib/wlipsync-driver'
 import { getNpcDefinition, type OasisNpcDefinition } from '@/lib/npcs'
 import { AvatarGallery } from './AvatarGallery'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { Roll } from '@/components/ui-kit/Roll'
 
 interface RealtimePanelProps {
   isOpen: boolean
@@ -2229,7 +2230,7 @@ export function RealtimePanel({
                         ))}
                       </div>
                     )}
-                    {expanded && (
+                    <Roll open={expanded}>{() => (
                       <div className="mt-3 space-y-3">
                         <div>
                           <div className="mb-1 text-[10px] uppercase tracking-[0.16em] text-violet-100/50">input</div>
@@ -2244,7 +2245,7 @@ export function RealtimePanel({
                           </pre>
                         </div>
                       </div>
-                    )}
+                    )}</Roll>
                   </button>
                 )
               }

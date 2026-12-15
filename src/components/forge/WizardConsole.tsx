@@ -11,7 +11,8 @@ import { useState, useRef, useCallback, useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { useConjure } from '../../hooks/useConjure'
 import { useOasisStore } from '../../store/oasisStore'
-import { defaultModelLabel, usePicturePlan } from '../../lib/picture-plan-client'
+import { pictureChoiceLabel } from '../../lib/picture-providers'
+import { PicturePicker, usePicturePick } from './PicturePicker'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { PROVIDERS, REMESH_PRESETS, LIGHT_INTENSITY_MAX, LIGHT_INTENSITY_STEP, type ProviderName, type ConjuredAsset, type ConjureStatus, type CraftedScene, type RemeshQuality, type WorldLightType, type GeneratedImage } from '../../lib/conjure/types'
 import type { PlacementPending, PlacementVfxType } from '../../lib/forge/placement-types'
@@ -30,6 +31,7 @@ import { extractPartialCraftData } from '../../lib/craft-stream'
 import { beginCraft } from '../../lib/craft-activity'
 import { addToSceneLibrary, getSceneLibrary } from '../../lib/forge/scene-library'
 import { derivePlayerCastSpawn } from '../../lib/player-avatar-runtime'
+import { CRAFT_SPAWN_DISTANCE, craftPlacement } from '../../lib/forge/craft-spawn'
 import { findMissingLocalGeneratedImageIds, localGeneratedImageExists } from '../../lib/generated-images'
 import { useUILayer } from '@/lib/input-manager'
 import { AssetCard, RegenAllButton } from './AssetCard'
@@ -41,7 +43,7 @@ import { PORTAL_GATE_VARIANT_DEFS, type PortalGateVariant } from '../../lib/port
 import { portalThumbPath } from '../../lib/portal-thumbnails'
 import { EnvironmentTab } from './wizard/EnvironmentTab'
 import { CatalogCategories } from './wizard/CatalogCategories'
-import { KitButton, KitPanel, KitTabs, kitConfirm } from '@/components/ui-kit'
+import { KitButton, KitPanel, KitTabs, KitTileButton, kitConfirm } from '@/components/ui-kit'
 import { WIZARD_DOCK_MARGIN, getWizardDockWidth, setWizardDockOpen, setWizardDockWidth, useWizardDockVersion, wizardDockGeometry } from '@/lib/forge/wizard-dock'
 import { requestCatalogThumbnails } from '../../hooks/useUnifiedThumbnailQueue'
 import {
@@ -61,6 +63,10 @@ import { VideoBody } from './spelltabs/bodies/VideoBody'
 import { FUNCTIONAL_THUMBNAIL_URL, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
 import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
 import { CRAFT_MODEL_OPTIONS } from '../../lib/craft-models'
+import { LEGACY_LOCAL_NOT_IN_BUILD, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, spellTileSrc, type SpellId } from '../../lib/spellbook'
+import { useFeatureKey } from '../../lib/feature-keys-client'
+import { isVillageProfileClient } from '../../lib/oasis-profile'
+import { Roll } from '@/components/ui-kit/Roll'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const DEMO_ROUTER_PATH = `${OASIS_BASE}/ab12`.replace(/\/{2,}/g, '/')
@@ -443,13 +449,7 @@ function GalleryItem({ asset, onDelete, onRequestDelete, onPreview, isInWorld, o
 // IMAGINE TAB — Text-to-image via Gemini, ground textures, gallery
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const IMAGINE_MODELS = [
-  // 'gemini-flash' = the route's default for this page: the machine's own ChatGPT plan where it may be used, else Nano Banana 2 (src/lib/picture-plan.ts).
-  { key: 'gemini-flash', label: 'Nano Banana 2', desc: 'The default (Nano Banana 2, or your own ChatGPT plan where this Oasis may use it)' },
-  { key: 'riverflow', label: 'Riverflow v2', desc: 'Sourceful — fast diffusion' },
-  { key: 'flux-klein', label: 'FLUX Klein', desc: 'Black Forest Labs — 4B param' },
-  { key: 'seedream', label: 'Seedream 4.5', desc: 'ByteDance — high quality' },
-] as const
+// The picture models and who pays for each: src/lib/picture-providers.ts; the menus: ./PicturePicker.tsx.
 
 interface InFlightImage {
   id: string
@@ -461,8 +461,9 @@ interface InFlightImage {
 
 function ImagineTab({ cols, setLightboxUrl, onRequestDelete }: { cols: number; setLightboxUrl: (url: string | null) => void; onRequestDelete: (image: GeneratedImage, placedCount: number) => void }) {
   const [prompt, setPrompt] = useState('')
-  const [selectedModel, setSelectedModel] = useState<string>('gemini-flash')
-  const picturePlan = usePicturePlan()
+  const picturePick = usePicturePick()
+  // Only a model shown with who pays for it is sent, never the route's unnamed default (Merge Kid, 14 Dec).
+  const selectedModel = picturePick.pick.model
   const [inFlight, setInFlight] = useState<InFlightImage[]>([])
   const [error, setError] = useState<string | null>(null)
   const generatedImages = useOasisStore(s => s.generatedImages)
@@ -473,8 +474,6 @@ function ImagineTab({ cols, setLightboxUrl, onRequestDelete }: { cols: number; s
   const enterPaintMode = useOasisStore(s => s.enterPaintMode)
   const enterPlacementMode = useOasisStore(s => s.enterPlacementMode)
   const placedCatalogAssets = useOasisStore(s => s.placedCatalogAssets)
-  const { pricing } = usePricing()
-  const imagineCost = pricing['imagine'] ?? 0.05
 
   useEffect(() => {
     let cancelled = false
@@ -494,7 +493,7 @@ function ImagineTab({ cols, setLightboxUrl, onRequestDelete }: { cols: number; s
   }, [generatedImages, removeGeneratedImage])
 
   const handleGenerate = useCallback(async () => {
-    if (!prompt.trim()) return
+    if (!prompt.trim() || !selectedModel) return
     const flightId = `flight_${Date.now()}`
     const capturedPrompt = prompt.trim()
     const capturedModel = selectedModel
@@ -558,16 +557,8 @@ function ImagineTab({ cols, setLightboxUrl, onRequestDelete }: { cols: number; s
             <div className="text-[10px] text-pink-400/60 uppercase tracking-widest font-mono">
               Text to Image
             </div>
-            <div className="flex items-center gap-2 ml-auto">
-              <select
-                value={selectedModel}
-                onChange={e => setSelectedModel(e.target.value)}
-                className="text-[10px] bg-black/60 border border-pink-500/20 rounded px-1.5 py-0.5 text-pink-300 font-mono focus:outline-none focus:border-pink-500/50 cursor-pointer"
-              >
-                {IMAGINE_MODELS.map(m => (
-                  <option key={m.key} value={m.key}>{m.key === 'gemini-flash' ? defaultModelLabel(picturePlan) : m.label}</option>
-                ))}
-              </select>
+            <div className="ml-auto">
+              <PicturePicker state={picturePick} />
             </div>
           </div>
           <div className="flex gap-2">
@@ -579,22 +570,15 @@ function ImagineTab({ cols, setLightboxUrl, onRequestDelete }: { cols: number; s
               placeholder="Describe what you see..."
               className="flex-1 bg-black/60 border border-pink-500/20 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-pink-500/50 font-mono"
             />
-            <button
+            <KitButton
+              variant="primary"
+              className="self-end"
               onClick={handleGenerate}
-              disabled={!prompt.trim()}
-              className="px-4 py-2 rounded-lg text-xs font-bold transition-all disabled:opacity-30"
-              style={{
-                background: 'linear-gradient(135deg, rgba(236, 72, 153, 0.3), rgba(168, 85, 247, 0.3))',
-                color: '#F9A8D4',
-                border: '1px solid rgba(236, 72, 153, 0.3)',
-              }}
+              disabled={!prompt.trim() || !selectedModel}
               title="Generate image"
             >
               {inFlight.length > 0 ? `Imagine (${inFlight.length})` : 'Imagine'}
-              {imagineCost > 0 && (
-                <span className="ml-1 opacity-60 text-[9px]">{imagineCost}cr</span>
-              )}
-            </button>
+            </KitButton>
           </div>
           {error && (
             <div className="mt-1 text-[10px] text-red-400 font-mono">{error}</div>
@@ -625,7 +609,7 @@ function ImagineTab({ cols, setLightboxUrl, onRequestDelete }: { cols: number; s
                         <div className="text-2xl mb-2 animate-pulse">{'\u{1F3A8}'}</div>
                         <div className="text-[9px] text-pink-300 font-mono text-center line-clamp-2">{f.prompt}</div>
                         <div className="text-[8px] text-gray-500 font-mono mt-1">
-                          {f.model === 'gemini-flash' ? defaultModelLabel(picturePlan) : IMAGINE_MODELS.find(m => m.key === f.model)?.label || f.model}
+                          {pictureChoiceLabel(f.model)}
                         </div>
                         {/* Pulsing progress bar */}
                         <div className="w-full mt-2 h-1 bg-gray-800 rounded-full overflow-hidden">
@@ -851,7 +835,7 @@ function MediaTab({ cols, onRequestDelete }: { cols: number; onRequestDelete: (t
       {/* Made by spells: the pictures the spell book generated. Making more is the spell book's job. */}
       {subTab === 'generated' && (
         <>
-          <KitButton variant="primary" className="w-full" onClick={() => window.dispatchEvent(new CustomEvent('oasis:open-spelltab', { detail: { spellId: 'text-to-pic' } }))} title="Opens the spell book's picture spell">
+          <KitButton variant="primary" className="w-full" data-ui-sound="off" onClick={() => window.dispatchEvent(new CustomEvent('oasis:open-spelltab', { detail: { spellId: 'text-to-pic' } }))} title="Opens the spell book's picture spell">
             ✨ Make a picture with a spell
           </KitButton>
           {generatedImages.length === 0 ? (
@@ -970,6 +954,17 @@ function MediaTab({ cols, onRequestDelete }: { cols: number; onRequestDelete: (t
 
 // Note: settings has been moved to the global Config menu
 // (src/components/forge/config/ConfigMenu.tsx). Do not re-add 'settings' here.
+/** The console's inner controls in the kit's Forged look: fields, the hand-made buttons and their "on" colours (one scoped
+ *  rule set, so each tab keeps its markup; the shell and the main actions are kit parts already). */
+const WIZARD_INNER_CSS = `
+[data-menu-portal="wizard-console"][data-kit-style="forged"] input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not(.kit-field input), [data-menu-portal="wizard-console"][data-kit-style="forged"] select:not(.kit-field select), [data-menu-portal="wizard-console"][data-kit-style="forged"] textarea:not(.kit-field textarea) { background: #0e0d10 !important; border: 1px solid #6b4a1e !important; border-radius: 3px !important; color: #efe6d2 !important; outline: 0; }
+[data-menu-portal="wizard-console"][data-kit-style="forged"] input:focus:not([type="range"]):not(.kit-field input), [data-menu-portal="wizard-console"][data-kit-style="forged"] select:focus:not(.kit-field select), [data-menu-portal="wizard-console"][data-kit-style="forged"] textarea:focus:not(.kit-field textarea) { border-color: #ecc978 !important; }
+[data-menu-portal="wizard-console"][data-kit-style="forged"] input[type="range"]:not(.kit-slider input) { accent-color: #ecc978; }
+[data-menu-portal="wizard-console"][data-kit-style="forged"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]) { border: 1px solid #6b4a1e; border-radius: 3px; background: linear-gradient(180deg, #2b2a2e 0%, #17161a 55%, #0e0d10 100%); color: #e9cf8f; }
+[data-menu-portal="wizard-console"][data-kit-style="forged"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"]):hover { border-color: #b98a3a; color: #fff3cf; filter: brightness(1.15); }
+[data-menu-portal="wizard-console"][data-kit-style="forged"] button:not(.kit-btn):not(.kit-chip):not(.kit-tab):not(.kit-close):not(.kit-tile):not(.kit-pick):not(.kit-toggle):not([class*="text-red-"]):not([class*="absolute"]):not([class*="w-full"])[aria-pressed="true"] { border-color: #ecc978; background: linear-gradient(180deg, #4a3a1c 0%, #2a1f0e 60%, #1a1309 100%); color: #fff3cf; box-shadow: inset 0 1px 0 rgba(255,236,190,0.3), 0 0 10px rgba(236,201,120,0.35); }
+`
+
 export type WizardMode = 'conjure' | 'craft' | 'world' | 'assets' | 'placed' | 'agents' | 'media' | 'music' | 'video'
 type WizardAssetSubTab = 'catalog' | 'portals' | 'spatial' | 'conjured' | 'crafted' | 'images'
 
@@ -1021,6 +1016,10 @@ const HOSTED_WIZARD_MODES = new Set<WizardMode>(['world', 'assets', 'placed'])
 const ADMIN_WIZARD_MODES = new Set<WizardMode>(['media', 'music', 'video', 'agents', 'craft', 'conjure'])
 
 export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }: WizardConsoleProps) {
+  const castSpell = (spellId: SpellId) => {
+    onClose()
+    window.dispatchEvent(new CustomEvent('oasis:cast-spell', { detail: { spellId } }))
+  }
   useUILayer('wizard-console', isOpen)
   const capabilities = useOasisCapabilities()
   const hostedVariant = variant === 'hosted'
@@ -1479,10 +1478,14 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
     setPrompt('')
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
-    const spawn = derivePlayerCastSpawn(4)
+    const spawn = derivePlayerCastSpawn(CRAFT_SPAWN_DISTANCE)
     const endCraft = beginCraft(craftPrompt, spawn.position)
     // ░▒▓ WORLD ISOLATION — capture origin world at craft start ▓▒░
     const originWorldId = useOasisStore.getState().activeWorldId
+    // Pieces that reach back toward the player push the whole scene further on, checked from where he stood and from
+    // where he stands now while he is in this world (craft-spawn.ts): never on him or round him.
+    const placement = craftPlacement(spawn.position, derivePlayerCastSpawn(0).position,
+      () => useOasisStore.getState().activeWorldId === originWorldId ? derivePlayerCastSpawn(0).position : null)
 
     // Build iterative context — include previous scene if exists
     const lastScene = craftedScenes[craftedScenes.length - 1]
@@ -1548,7 +1551,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
 
         // New objects found — update the scene so they materialize in the 3D view
         if (partial.objects.length > lastObjectCount) {
-          updateCraftedScene(sceneId, { objects: [...partial.objects] })
+          updateCraftedScene(sceneId, { objects: [...partial.objects], position: placement.place(partial.objects) })
           lastObjectCount = partial.objects.length
         }
       }
@@ -1560,7 +1563,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
         name: finalParsed.name || 'Unnamed Scene',
         prompt: craftPrompt,
         objects: finalParsed.objects,
-        position: spawn.position,
+        position: placement.place(finalParsed.objects),
         createdAt: placeholderScene.createdAt,
         model: craftModel,
       }
@@ -1572,7 +1575,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
       }
 
       // Final update with cleaned data
-      updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects })
+      updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects, position: finalScene.position })
 
       // ░▒▓ WORLD ISOLATION — if user switched worlds mid-craft ▓▒░
       const currentWorldId = useOasisStore.getState().activeWorldId
@@ -1761,6 +1764,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >
+      <style>{WIZARD_INNER_CSS}</style>
       {/* The left edge: drag sideways to make the console wider or narrower (remembered). */}
       {dock.side === 'right' && (
         <div
@@ -1821,7 +1825,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 {selectedProvider.displayName} / {selectedTier.name}
               </span>
             </button>
-            {conjureExpanded === 'text' && (
+            <Roll open={conjureExpanded === 'text'}>{() => (
               <div className="px-3 pb-2 space-y-2" style={{ background: 'rgba(20, 20, 20, 0.3)' }}>
                 {/* Provider + Tier row */}
                 <div className="flex items-center gap-2 pt-1">
@@ -1840,11 +1844,13 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 <div className="flex items-center gap-2 flex-wrap">
                   <div className="flex rounded overflow-hidden border border-gray-700/40">
                     <button onClick={() => { setCharacterMode(false); setAutoRig(false) }}
+                      aria-pressed={!characterMode}
                       className={`text-[10px] px-2 py-0.5 font-mono transition-colors ${!characterMode ? 'bg-orange-500/20 text-orange-300' : 'text-gray-400 hover:text-gray-300 bg-black/30'}`}
                       title="Object/stuff mode — standard 3D model">
                       {'\uD83D\uDCE6'} Stuff
                     </button>
                     <button onClick={() => setCharacterMode(true)}
+                      aria-pressed={characterMode}
                       className={`text-[10px] px-2 py-0.5 font-mono transition-colors ${characterMode ? 'bg-amber-500/20 text-amber-300' : 'text-gray-400 hover:text-gray-300 bg-black/30'}`}
                       title="Character mode: A-pose, quad topology, symmetric mesh (riggable)">
                       {'\uD83E\uDDCD'} Character
@@ -1867,15 +1873,13 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                     disabled={isCasting} rows={2}
                     placeholder="a crystal dragon perched on a floating rock..."
                     className="flex-1 text-xs bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-600 resize-none focus:outline-none focus:border-orange-500/50 disabled:opacity-50" />
-                  <button onClick={handleCast} disabled={!prompt.trim() || isCasting}
-                    className="px-3 py-2 rounded-lg text-sm font-bold transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed self-end"
-                    style={{ background: `${forgeColor}33`, color: forgeColor, border: `1px solid ${forgeColor}55` }}
+                  <KitButton variant="primary" className="self-end" onClick={handleCast} disabled={!prompt.trim() || isCasting}
                     title={`Costs ${conjurePrice(provider, tier)}${autoRig ? ` + ${p('post_rig', 0.75)} rig` : ''} credits`}>
                     {isCasting ? '...' : characterMode ? (autoRig ? '\uD83E\uDDCD\u2192\u2699' : 'Cast \uD83E\uDDCD') : 'Cast \u2728'}
-                  </button>
+                  </KitButton>
                 </div>
               </div>
-            )}
+            )}</Roll>
           </div>
 
           {/* ░▒▓ IMAGE-TO-3D SECTION ▓▒░ */}
@@ -1894,7 +1898,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 {imgSelectedProvider.displayName} / {imgSelectedTier.name}
               </span>
             </button>
-            {conjureExpanded === 'image' && (
+            <Roll open={conjureExpanded === 'image'}>{() => (
               <div className="px-3 pb-2 space-y-2" style={{ background: 'rgba(20, 20, 20, 0.3)' }}>
                 {/* Drop zone / file picker */}
                 <div
@@ -1943,11 +1947,13 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 <div className="flex items-center gap-2 flex-wrap">
                   <div className="flex rounded overflow-hidden border border-gray-700/40">
                     <button onClick={() => { setImgCharacterMode(false); setImgAutoRig(false) }}
+                      aria-pressed={!imgCharacterMode}
                       className={`text-[10px] px-2 py-0.5 font-mono transition-colors ${!imgCharacterMode ? 'bg-pink-500/20 text-pink-300' : 'text-gray-400 hover:text-gray-300 bg-black/30'}`}
                       title="Object/stuff mode — standard 3D model">
                       {'\uD83D\uDCE6'} Stuff
                     </button>
                     <button onClick={() => setImgCharacterMode(true)}
+                      aria-pressed={imgCharacterMode}
                       className={`text-[10px] px-2 py-0.5 font-mono transition-colors ${imgCharacterMode ? 'bg-amber-500/20 text-amber-300' : 'text-gray-400 hover:text-gray-300 bg-black/30'}`}
                       title="Character mode: A-pose, quad topology, symmetric mesh (riggable)">
                       {'\uD83E\uDDCD'} Character
@@ -1970,15 +1976,13 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                     onKeyDown={handleImageKeyDown}
                     placeholder="optional: describe the object..."
                     className="flex-1 text-xs bg-black/60 border border-gray-700 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-600 focus:outline-none focus:border-pink-500/50" />
-                  <button onClick={handleImageCast} disabled={!imageUrl.trim() || isCasting}
-                    className="px-3 py-2 rounded-lg text-sm font-bold transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed self-end"
-                    style={{ background: '#EC489933', color: '#EC4899', border: '1px solid #EC489955' }}
+                  <KitButton variant="primary" className="self-end" onClick={handleImageCast} disabled={!imageUrl.trim() || isCasting}
                     title={`Costs ${conjurePrice(imgProvider, imgTier)}${imgAutoRig ? ` + ${p('post_rig', 0.75)} rig` : ''} credits`}>
                     {isCasting ? '...' : imgCharacterMode ? (imgAutoRig ? '\uD83D\uDCF7\u2192\u2699' : 'Cast \uD83D\uDCF7\uD83E\uDDCD') : 'Cast \uD83D\uDCF7'}
-                  </button>
+                  </KitButton>
                 </div>
               </div>
-            )}
+            )}</Roll>
           </div>
 
         </div>
@@ -2024,15 +2028,15 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
           placeholder="craft a red house with a blue door and chimney..."
           className="flex-1 text-xs bg-black/60 border border-blue-700/40 rounded-lg px-3 py-2 text-gray-200 placeholder-gray-600 resize-none focus:outline-none focus:border-blue-500/50"
         />
-        <button
+        <KitButton
+          variant="primary"
+          className="self-end"
           onClick={handleCraft}
           disabled={!prompt.trim()}
-          className="px-3 py-2 rounded-lg text-sm font-bold transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed self-end"
-          style={{ background: '#3B82F633', color: '#3B82F6', border: '1px solid #3B82F655' }}
           title="Craft scene from description"
         >
           {activeCrafts > 0 ? `Craft \u2699 (${activeCrafts})` : 'Craft \u2699'}
-        </button>
+        </KitButton>
       </div>
       )}
 
@@ -2082,7 +2086,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 Export world
               </button>
               <label
-                className="text-[10px] text-blue-400/70 hover:text-blue-300 font-mono border border-blue-500/20 rounded px-2 py-0.5 cursor-pointer"
+                className="text-[10px] text-amber-200/80 hover:text-amber-100 font-mono border border-amber-700/50 rounded-[3px] px-2 py-0.5 cursor-pointer"
               >
                 Import world
                 <input
@@ -2715,7 +2719,8 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                         </button>
                         <button
                           onClick={(e) => { e.stopPropagation(); updatePaintStroke(stroke.id, { playbackLoop: !stroke.playbackLoop }) }}
-                          className={`rounded border px-1 text-[8px] font-mono uppercase transition-colors ${stroke.playbackLoop ? 'border-fuchsia-300/70 text-fuchsia-100' : 'border-white/10 text-gray-500 hover:text-fuchsia-200'}`}
+                          aria-pressed={!!stroke.playbackLoop}
+                      className={`rounded border px-1 text-[8px] font-mono uppercase transition-colors ${stroke.playbackLoop ? 'border-fuchsia-300/70 text-fuchsia-100' : 'border-white/10 text-gray-500 hover:text-fuchsia-200'}`}
                           title="Toggle looping playback"
                         >
                           Loop
@@ -2863,6 +2868,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
         ) : mode === 'agents' ? (
           <AgentsTabContent
             enterPlacementMode={enterPlacementMode}
+            onCastSpell={castSpell}
             selectObject={selectObject}
             setInspectedObject={setInspectedObject}
             setCameraLookAt={setCameraLookAt}
@@ -2874,17 +2880,20 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
            absorbed it. See src/components/forge/config/ConfigMenu.tsx. */
 
         ) : mode === 'media' ? (
-          <MediaTab
-            cols={colsMedia}
-            onRequestDelete={(target, onConfirm) => {
-              requestPermanentDelete({
-                itemName: target.name,
-                placedCount: target.placedCount,
-                usageUrl: `${OASIS_BASE}/api/worlds/asset-usage?url=${encodeURIComponent(target.url)}&currentWorldId=${encodeURIComponent(activeWorldId)}&type=media`,
-                onConfirm,
-              })
-            }}
-          />
+          <>
+            {!hostedVariant && <KitTileButton className="mb-3 w-full" picture={spellTileSrc('browser')} label="Browser" sub="Place a live web page" onClick={() => castSpell('browser')} />}
+            <MediaTab
+              cols={colsMedia}
+              onRequestDelete={(target, onConfirm) => {
+                requestPermanentDelete({
+                  itemName: target.name,
+                  placedCount: target.placedCount,
+                  usageUrl: `${OASIS_BASE}/api/worlds/asset-usage?url=${encodeURIComponent(target.url)}&currentWorldId=${encodeURIComponent(activeWorldId)}&type=media`,
+                  onConfirm,
+                })
+              }}
+            />
+          </>
 
         ) : mode === 'music' ? (
           <MusicBody />
@@ -3141,27 +3150,27 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
 // AGENTS TAB — 3D agent windows management + placement
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// Metadata for saved windows, including kinds the current deploy menu no longer offers.
 const AGENT_TYPES = [
   { type: 'browser' as const, label: 'Browser', icon: 'WWW', color: '#f97316', desc: 'Live 3D browser surface with real typing and selection' },
   { type: 'openclaw' as const, label: 'OpenClaw', icon: '🦞', color: '#22d3ee', desc: 'Gateway-native peer — local first, MCP-ready, transport next' },
-  { type: 'anorak' as const, label: 'Anorak', icon: '💻', color: '#38bdf8', desc: 'Claude Code agent — full multi-turn sessions' },
+  { type: 'anorak' as const, label: 'Claude Code', icon: '💻', color: '#38bdf8', desc: 'Claude Code agent — full multi-turn sessions' },
+  { type: 'codex' as const, label: 'Codex', icon: '⌘', color: '#10b981', desc: 'OpenAI coding agent — local exec threads inside the Oasis' },
+  { type: 'gemini' as const, label: 'Gemini', icon: '✧', color: '#67e8f9', desc: 'Gemini voice window' },
   { type: 'anorak-pro' as const, label: 'Anorak Pro', icon: '🔮', color: '#14b8a6', desc: 'Autonomous dev pipeline — curator, coder, reviewer, tester' },
   { type: 'hermes' as const, label: 'Hermes', icon: '☤', color: '#fb7185', desc: 'Embodied co-builder — remote tool agent inside the Oasis' },
   { type: 'merlin' as const, label: 'Merlin', icon: '🧙', color: '#a855f7', desc: 'World-builder agent — place objects, set sky' },
-  { type: 'realtime' as const, label: 'Realtime', icon: '🗣️', color: '#c084fc', desc: 'Voice sandbox — WebRTC speech, transcript, lipsync' },
+  { type: 'realtime' as const, label: 'Real-time', icon: '🗣️', color: '#c084fc', desc: 'Live voice through your OpenAI API key' },
   { type: 'npc' as const, label: 'Fire Guardian', icon: 'NPC', color: '#fb923c', desc: 'Quest NPC - realtime voice, gated tools, progression hooks' },
   { type: 'devcraft' as const, label: 'DevCraft', icon: '⚡', color: '#22c55e', desc: 'Mission management + gamification' },
   { type: 'parzival' as const, label: 'Parzival', icon: '🧿', color: '#c084fc', desc: 'Autonomous brain — modes, missions, thought stream' },
 ] as const
 
-const DEPLOYABLE_AGENT_TYPES = [
-  ...AGENT_TYPES.slice(0, 3),
-  { type: 'codex' as const, label: 'Codex', icon: '⌘', color: '#10b981', desc: 'OpenAI coding agent — local exec threads inside the Oasis' },
-  ...AGENT_TYPES.slice(3),
-] as const
+const OTHER_WINDOWS = AGENT_TYPES.filter(agent => ['openclaw', 'anorak-pro', 'npc', 'parzival'].includes(agent.type))
 
-function AgentsTabContent({ enterPlacementMode, selectObject, setInspectedObject, setCameraLookAt, selectedObjectId, transforms }: {
+function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setInspectedObject, setCameraLookAt, selectedObjectId, transforms }: {
   enterPlacementMode: (pending: PlacementPending) => void
+  onCastSpell: (id: SpellId) => void
   selectObject: (id: string | null) => void
   setInspectedObject: (id: string | null) => void
   setCameraLookAt: (pos: [number, number, number]) => void
@@ -3176,6 +3185,8 @@ function AgentsTabContent({ enterPlacementMode, selectObject, setInspectedObject
   const assignAvatarToAgentWindow = useOasisStore(s => s.assignAvatarToAgentWindow)
   const focusedAgentWindowId = useOasisStore(s => s.focusedAgentWindowId)
   const [avatarPickerWindowId, setAvatarPickerWindowId] = useState<string | null>(null)
+  const realtimeKey = useFeatureKey(REALTIME_SPELL_ID)
+  const village = isVillageProfileClient()
 
   const activeAvatar = avatarPickerWindowId
     ? placedAgentAvatars.find(entry => entry.linkedWindowId === avatarPickerWindowId) || null
@@ -3189,7 +3200,25 @@ function AgentsTabContent({ enterPlacementMode, selectObject, setInspectedObject
           ── Deploy Agent ──
         </span>
         <div className="grid grid-cols-3 gap-1.5 mt-2">
-          {DEPLOYABLE_AGENT_TYPES.map(agent => (
+          {SUMMON_HARNESSES.map(harness => (
+            <KitTileButton key={harness.kind} label={harness.name} picture={spellTileSrc(harness.spellId)}
+              sub={harness.kind === 'pi' ? 'Any model · through Pi' : undefined}
+              title={village ? harness.summary : LEGACY_LOCAL_NOT_IN_BUILD[harness.spellId] || harness.summary}
+              className={!village && !harness.legacyWindow ? 'opacity-55' : undefined}
+              onClick={() => onCastSpell(harness.spellId)} />
+          ))}
+          <KitTileButton label="Real-time" picture={spellTileSrc(REALTIME_SPELL_ID)}
+            sub={realtimeKey?.ready === false ? 'Needs an OpenAI API key' : 'Live voice'}
+            title={realtimeKey?.line || SPELL_DEFS[REALTIME_SPELL_ID].summary}
+            className={realtimeKey?.ready === false ? 'opacity-55' : undefined}
+            onClick={() => onCastSpell(REALTIME_SPELL_ID)} />
+        </div>
+      </div>
+
+      <details className="mb-3">
+        <summary className="cursor-pointer text-xs text-gray-300">Other windows</summary>
+        <div className="grid grid-cols-3 gap-1.5 mt-2">
+          {OTHER_WINDOWS.map(agent => (
             <button
               key={agent.type}
               onClick={() => enterPlacementMode({
@@ -3208,7 +3237,7 @@ function AgentsTabContent({ enterPlacementMode, selectObject, setInspectedObject
             </button>
           ))}
         </div>
-      </div>
+      </details>
 
       {/* ░▒▓ PLACED AGENTS ▓▒░ */}
       <div className="flex items-center justify-between mb-2">
@@ -3221,14 +3250,14 @@ function AgentsTabContent({ enterPlacementMode, selectObject, setInspectedObject
         <div className="flex flex-col items-center justify-center py-8 text-gray-400">
           <div className="text-3xl mb-2">💻</div>
           <div className="text-xs">No agents deployed</div>
-          <div className="text-[10px] mt-1 text-gray-500">Click an agent above, then click the ground to place</div>
         </div>
       ) : (
         <div className="space-y-1.5">
           {placedAgentWindows.map(win => {
             const isSelected = selectedObjectId === win.id
             const isFocused = focusedAgentWindowId === win.id
-            const agent = DEPLOYABLE_AGENT_TYPES.find(a => a.type === win.agentType) || DEPLOYABLE_AGENT_TYPES.find(a => a.type === 'anorak') || DEPLOYABLE_AGENT_TYPES[0]
+            const agent = AGENT_TYPES.find(a => a.type === win.agentType)
+            const accent = agent?.color || '#a78bfa'
             const rendererMeta = getAgentWindowRendererMeta(win.renderMode)
             const assignedAvatar = win.linkedAvatarId
               ? placedAgentAvatars.find(entry => entry.id === win.linkedAvatarId) || null
@@ -3255,9 +3284,9 @@ function AgentsTabContent({ enterPlacementMode, selectObject, setInspectedObject
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm">{agent.icon}</span>
+                    <span className="text-sm">{agent?.icon || '💻'}</span>
                     <div>
-                      <span className="text-[11px] font-bold" style={{ color: agent.color }}>{win.label || agent.label}</span>
+                      <span className="text-[11px] font-bold" style={{ color: accent }}>{win.label || agent?.label || win.agentType}</span>
                       {win.sessionId && <span className="text-[8px] text-gray-600 font-mono ml-1.5">{win.sessionId.slice(0, 8)}</span>}
                       <span className="text-[8px] text-gray-500 font-mono ml-1.5">{rendererMeta.shortLabel}</span>
                     </div>
@@ -3284,7 +3313,7 @@ function AgentsTabContent({ enterPlacementMode, selectObject, setInspectedObject
                         focusAgentWindow(isFocused ? null : win.id)
                       }}
                       className="text-[9px] px-1.5 py-0.5 rounded font-mono border transition-colors hover:bg-purple-500/20"
-                      style={{ color: agent.color, borderColor: `${agent.color}33` }}
+                      style={{ color: accent, borderColor: `${accent}33` }}
                       title="Focus — fly camera to this window"
                     >
                       {isFocused ? 'unfollow' : 'follow'}
@@ -3309,6 +3338,7 @@ function AgentsTabContent({ enterPlacementMode, selectObject, setInspectedObject
                             e.stopPropagation()
                             setAgentWindowAnchorMode(win.id, mode)
                           }}
+                          aria-pressed={isActive}
                           className={`text-[8px] px-1.5 py-0.5 rounded font-mono border transition-colors ${
                             isActive
                               ? 'border-cyan-400/40 bg-cyan-500/10 text-cyan-200'

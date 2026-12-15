@@ -18,7 +18,11 @@ import { payerFor } from './claude.js';
 
 const WIN = process.platform === 'win32';
 const HOME = os.homedir();
-export const CODEX_ACP_VERSION = '2.12.1'; // the adapter tested with the Oasis (26-28 Nov); its Codex is ^0.172.0
+export const CODEX_ACP_VERSION = '2.12.1'; // the adapter tested with the Oasis (26-28 Nov); it asks for Codex ^0.172.0
+// The Codex the adapter runs on (12 Dec): 0.172 never lists GPT-6.3 Astra, 0.177.3 does (with its new 'persistent' effort).
+// The adapter's own newer releases are no way there: 2.14.0 needs a Node with zlib.createZstdDecompress (22.15+), this
+// machine's 22.14 cannot even load it. So the adapter stays and npm's overrides swap its Codex (checked on session/new).
+export const CODEX_VERSION = '0.177.3';
 export const CODEX_ACP_DIR = path.join(HOME, '.oasis', 'runtimes', 'codex-acp');
 export const CODEX_ACP_MAIN = path.join(CODEX_ACP_DIR, 'node_modules', '@agentclientprotocol', 'codex-acp', 'dist', 'index.js');
 // Pi, the harness of the any-model runtime (Anorak, 6 Dec): installed once into ~/.oasis/runtimes/pi at the first
@@ -460,11 +464,125 @@ function remove(p) {
   return !exists(p);
 }
 
+/** The Codex pin as an npm override, written only into a folder with no package.json (true when written). */
+export function writeCodexOverride(dir) {
+  const file = path.join(dir, 'package.json');
+  if (exists(file)) return false;
+  fs.writeFileSync(file, JSON.stringify({ name: 'oasis-codex-acp', private: true, overrides: { '@openai/codex': CODEX_VERSION } }, null, 2));
+  return true;
+}
+
+// Codex upgrade (12 Dec): an install made before CODEX_VERSION keeps the Codex it has (0.172: no GPT-6.3 Astra). The newer one
+// is installed NEXT TO it (codex-acp.next, the live folder never touched by npm: a failed or offline install removes only
+// the staging folder), and swapped in by two renames only when NO process on the machine runs from the folder (13 Dec: the
+// first version asked only this engine's own agents, and a second engine on the same PC renamed the folder under the live
+// engine's 10 Codex agents, then blocked its own loop for 6.5 min deleting the old folder). So: only the main engine
+// upgrades (index.js), the OS is asked for processes, and the old folder is deleted asynchronously, never while in use.
+export const CODEX_NEXT_DIR = CODEX_ACP_DIR + '.next';
+const codexOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', '@openai', 'codex', 'package.json'), 'utf8')).version || null; } catch { return null; } };
+export const installedCodexVersion = (dir = CODEX_ACP_DIR) => codexOf(dir);
+const nextEntry = (dir) => path.join(dir, 'node_modules', '@agentclientprotocol', 'codex-acp', 'dist', 'index.js');
+const oldDirsOf = (live) => { try { const base = path.basename(live) + '.old'; return fs.readdirSync(path.dirname(live)).filter((n) => n === base || n.startsWith(base + '-')).map((n) => path.join(path.dirname(live), n)); } catch { return []; } };
+
+/** Pids (not ours) of processes whose program or command line names this folder. Rejects when the machine cannot be asked. */
+export function processesUsing(dir) {
+  const full = path.resolve(dir);
+  return new Promise((resolve, reject) => {
+    const done = (err, out) => {
+      if (err) return reject(err);
+      resolve(String(out).split(/\r?\n/).map((l) => Number(l.trim().split(/\s+/)[0])).filter((n) => Number.isInteger(n) && n > 0 && n !== process.pid));
+    };
+    if (WIN) {
+      const ps = '$a=$env:OASIS_CHK_A; $b=$env:OASIS_CHK_B; $o=[StringComparison]::OrdinalIgnoreCase; Get-CimInstance Win32_Process | Where-Object { $t = ([string]$_.ExecutablePath) + \' \' + ([string]$_.CommandLine); $t.IndexOf($a,$o) -ge 0 -or $t.IndexOf($b,$o) -ge 0 } | ForEach-Object { $_.ProcessId }';
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 30000, env: { ...process.env, OASIS_CHK_A: full, OASIS_CHK_B: full.replace(/\\/g, '/') } }, (err, out) => done(err, out));
+    } else {
+      execFile('ps', ['-axo', 'pid=,args='], { timeout: 30000, maxBuffer: 16e6 }, (err, out) => done(err, err ? '' : String(out).split('\n').filter((l) => l.includes(full)).join('\n')));
+    }
+  });
+}
+
+/** Swap the staged folder in (two renames, nothing deleted). {ok:true, swapped, old} or {ok:false, why}; live is whole or untouched after any answer. */
+export function swapCodexUpgrade({ busy = () => /** @type {boolean} */ (false), log = () => {}, live = CODEX_ACP_DIR, next = CODEX_NEXT_DIR } = {}) {
+  const old = live + '.old-' + Date.now();
+  if (codexOf(next) !== CODEX_VERSION || !exists(nextEntry(next)) || exists(path.join(next, UNFINISHED))) return { ok: false, why: 'nothing staged' };
+  if (busy()) return { ok: false, why: 'a Codex agent is running' };
+  try { fs.renameSync(live, old); } catch (e) { return { ok: false, why: 'the live folder is in use (' + (e.code || e.message) + ')' }; }
+  try { fs.renameSync(next, live); } catch (e) {
+    try { fs.renameSync(old, live); } catch { /* both names still hold the folders; the next start puts it back */ }
+    return { ok: false, why: 'could not move the new one in (' + (e.code || e.message) + ')' };
+  }
+  cachedAt = 0;
+  log(`Codex for the Oasis upgraded to ${CODEX_VERSION} (new models such as GPT-6.3 Astra show up for Codex agents from their next start)`);
+  return { ok: true, swapped: true, old };
+}
+
+/** Swap only when this engine has no Codex agent AND the OS shows no process running from the folder. */
+async function swapWhenIdle({ busy, log }) {
+  if (busy()) return { ok: false, why: 'a Codex agent is running' };
+  let users;
+  try { users = await processesUsing(CODEX_ACP_DIR); } catch (e) { return { ok: false, why: 'in use or unchecked (the machine could not be asked: ' + e.message + ')' }; }
+  if (users.length) return { ok: false, why: `in use by ${users.length} process(es) on this machine` };
+  const r = swapCodexUpgrade({ busy, log });
+  if (r.ok) void cleanOldCodex(log);
+  return r;
+}
+
+/** Delete earlier folders left by a swap: asynchronous, one at a time, and only a folder no process runs from. Never throws. */
+export async function cleanOldCodex(log = () => {}, live = CODEX_ACP_DIR) {
+  for (const dir of oldDirsOf(live)) {
+    try {
+      if ((await processesUsing(dir)).length) continue; // still in use: left for a later start
+      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch (e) { log(`Codex: an old folder stays for now (${e.code || e.message})`); }
+  }
+}
+
+let upgrading = null;
+const waitable = (r) => !r.ok && /Codex agent|in use/.test(r.why);
+/**
+ * At the main engine's start, before agents come back. Stage the newer Codex when the installed one is older, swap it in
+ * when nothing runs from the folder; else try again every few minutes. Never throws, never leaves the install in use
+ * broken: offline or a failed npm only logs one line. OASIS_SKIP_RUNTIME_UPGRADE=1 turns it off.
+ */
+export async function upgradeCodex({ busy = () => false, log = () => {}, retryMs = 5 * 60 * 1000 } = {}) {
+  if (upgrading) return upgrading;
+  if (process.env.OASIS_SKIP_RUNTIME_UPGRADE === '1') return { ok: false, why: 'switched off (OASIS_SKIP_RUNTIME_UPGRADE=1)' };
+  if (process.env.OASIS_CODEX_BIN || setups.has('codex')) return { ok: false, why: 'not ours to upgrade' };
+  // A swap whose rollback also failed leaves the good copy in an .old folder and no live folder: put it back before anything looks.
+  if (!exists(CODEX_ACP_DIR)) {
+    const back = oldDirsOf(CODEX_ACP_DIR).filter((d) => exists(nextEntry(d))).sort().pop();
+    if (back) { try { fs.renameSync(back, CODEX_ACP_DIR); } catch { /* looked at again next start */ } }
+  }
+  void cleanOldCodex(log);
+  const spec = SETUPS.codex();
+  if (!whole(spec)) return { ok: false, why: 'not installed yet (a first install already gets the new one)' };
+  const have = codexOf(CODEX_ACP_DIR);
+  if (!have || compareVersions(have, CODEX_VERSION) >= 0) { fs.promises.rm(CODEX_NEXT_DIR, { recursive: true, force: true }).catch(() => {}); return { ok: true, current: have }; }
+  const again = (r) => {
+    if (!waitable(r)) return r;
+    const t = setTimeout(async () => { const n = await swapWhenIdle({ busy, log }); if (waitable(n)) again(n); }, retryMs); t.unref?.();
+    return r;
+  };
+  if (codexOf(CODEX_NEXT_DIR) === CODEX_VERSION && exists(nextEntry(CODEX_NEXT_DIR))) return again(await swapWhenIdle({ busy, log })); // staged earlier
+  log(`Codex ${have} is installed; fetching ${CODEX_VERSION} next to it (the one in use keeps working)`);
+  try { fs.rmSync(CODEX_NEXT_DIR, { recursive: true, force: true }); } catch { /* a stale staging folder: the install below reuses it */ }
+  upgrading = installPackages('codex', { label: 'Codex', dir: CODEX_NEXT_DIR, main: nextEntry(CODEX_NEXT_DIR), spec: spec.spec, quiet: true }, log)
+    .then(async (r) => {
+      if (!r.ok) { log('Codex upgrade skipped, the install in use is kept: ' + String(r.error).split('. By hand')[0]); return { ok: false, why: 'download failed' }; }
+      return again(await swapWhenIdle({ busy, log }));
+    })
+    .catch((e) => ({ ok: false, why: e.message }))
+    .finally(() => { upgrading = null; });
+  return upgrading;
+}
+
 /** npm into the runtime's folder (from our lockfile for Pi). */
 function installPackages(runtime, spec, log) {
   return new Promise((resolve) => {
     fs.mkdirSync(spec.dir, { recursive: true });
     const npm = WIN ? 'npm.cmd' : 'npm';
+    // Codex: the pinned Codex goes in as an npm override of the adapter's own range. An existing package.json is kept.
+    if (runtime === 'codex') writeCodexOverride(spec.dir);
     if (spec.lockfrom) for (const f of ['package.json', 'package-lock.json']) fs.copyFileSync(path.join(spec.lockfrom, f), path.join(spec.dir, f));
     const args = spec.lockfrom
       ? ['ci', '--prefix', spec.dir, '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error']
@@ -497,14 +615,14 @@ function installPackages(runtime, spec, log) {
         resolve({ ok: false, error: piSetupError });
       } else if (done && !unmarked) {
         const e = `${spec.label} was downloaded, but Windows would not let go of ${mark}: delete that file, then try again`;
-        if (runtime === 'codex') setupError = e; else piSetupError = e;
+        if (spec.quiet) { /* a background upgrade: the install in use is fine, its page shows no error */ } else if (runtime === 'codex') setupError = e; else piSetupError = e;
         resolve({ ok: false, error: e });
       } else if (done) { log(`${spec.label} for the Oasis is set up (${Math.round((Date.now() - t0) / 1000)} s)`); resolve({ ok: true, data: { path: spec.main } }); }
       else {
         // npm's first error lines say what went wrong (code, network); its last ones are boilerplate (proxy, log file).
         const why = err.split('\n').map((l) => l.replace(/^npm (error|ERR!)\s*/i, '').trim()).filter((l) => l && !/complete log|behind a proxy|npm help config|^see:/i.test(l)).slice(0, 2).join(' ');
         const e = `could not set up ${spec.label} for the Oasis (npm exit ${code}): ${why || 'no message'}. By hand: npm install --prefix "${spec.dir}" ${spec.spec}`;
-        if (runtime === 'codex') setupError = e; else piSetupError = e;
+        if (spec.quiet) { /* a background upgrade: the install in use is fine, its page shows no error */ } else if (runtime === 'codex') setupError = e; else piSetupError = e;
         resolve({ ok: false, error: e });
       }
     });

@@ -42,11 +42,10 @@ export function buildImagePlacementPending(args: {
 }
 
 export function buildOwnPicturePlacementPending(name: string, imageUrl: string): PlacementPending {
-  const picture = buildImagePlacementPending({ name, imageUrl, frameStyle: 'gilded' })
   return {
-    ...picture,
-    // At 2.5 m the gilded border extends 10 cm below the image plane.
-    imagePlacement: { scale: 2.5, lift: 0.6 },
+    ...buildImagePlacementPending({ name, imageUrl, frameStyle: 'gilded' }),
+    // The gilded rail extends 8 cm below a 2 m picture, leaving 18 cm of clearance.
+    imagePlacement: { scale: 2, lift: 0.26 },
   }
 }
 

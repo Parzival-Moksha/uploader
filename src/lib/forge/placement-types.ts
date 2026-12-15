@@ -67,6 +67,8 @@ export function normalizePlacementVfx(raw: unknown): PlacementVfxType | undefine
 export interface PlacementPending {
   type: 'catalog' | 'conjured' | 'crafted' | 'library' | 'image' | 'video' | 'agent' | 'light' | 'portal' | 'spatialWeb'
   catalogId?: string
+  /** Which spell's placement this is (three spells' random object): only that exact pending counts as its cast. */
+  spellToken?: string
   name: string
   path?: string
   defaultScale?: number

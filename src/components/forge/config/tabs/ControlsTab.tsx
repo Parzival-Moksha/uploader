@@ -151,6 +151,15 @@ export function ControlsTab() {
           hint="Holding a combat spell, your body faces where you aim and walks sideways and backwards. Off: you move and turn the same as without a spell."
         />
       </KitCard>
+      <KitCard title="On screen">
+        <KitToggle
+          data-setting-show-key-hints=""
+          checked={settings.showKeyHints === true}
+          onChange={next => updateSetting('showKeyHints', next)}
+          label="Show keyboard shortcuts"
+          hint="The key list at the top right (Camera, Back, Talk, Map...). Off keeps the screen clean, for recording."
+        />
+      </KitCard>
       <KitTabs tabs={[{ id: 'keyboard', label: 'Keyboard and mouse' }, { id: 'touch', label: 'Touch' }]} active={device} onChange={setDevice} />
       {device === 'keyboard' ? <KeyboardControls /> : <TouchControls />}
     </div>

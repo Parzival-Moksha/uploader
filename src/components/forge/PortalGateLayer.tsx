@@ -17,6 +17,7 @@ import {
   layoutPortalAreaGates,
   markPortalTriggered,
   portalRotationTowardCenter,
+  resolvePortalAvailability,
   resolvePortalGateAction,
   shouldTriggerPortal,
   type PortalGate,
@@ -26,7 +27,7 @@ import {
   PORTAL_ZERO_RETURN_GATE_ID,
   upsertPortalZeroReturnGate,
 } from '../../lib/portal-zero-return-gate'
-import { createWorld, loadWorld, saveWorld } from '../../lib/forge/world-persistence'
+import { createWorld, loadWorld, saveWorld, watchPortalWorldAvailability } from '../../lib/forge/world-persistence'
 import {
   PORTAL_TRANSITION_READY_EVENT,
   PORTAL_TRANSITION_START_EVENT,
@@ -165,28 +166,6 @@ function applyPortalTransform(
     scale,
     width: gate.width * scale,
     height: gate.height * scale,
-  }
-}
-
-function isMissingPortalTarget(gate: PortalGate, worldRegistry: Array<{ id?: string }>): boolean {
-  if (worldRegistry.length === 0) return false
-  const action = resolvePortalGateAction(gate)
-  return action.type === 'load_world'
-    && Boolean(action.worldId)
-    && !worldRegistry.some(world => world.id === action.worldId)
-}
-
-function resolvePortalAvailability(gate: PortalGate, worldRegistry: Array<{ id?: string }>): PortalGate {
-  if (!isMissingPortalTarget(gate, worldRegistry)) return gate
-  const label = getPortalGateLabel(gate)
-  return {
-    ...gate,
-    inert: true,
-    label: `${label} (world not found)`,
-    action: {
-      type: 'locked_message',
-      message: 'World not found on this Oasis. This portal will unlock when its destination world exists here.',
-    },
   }
 }
 
@@ -522,7 +501,7 @@ export function PortalGateLayer() {
   const triggerStatesRef = useRef<Record<string, PortalTriggerState>>({})
   const xrTriggerStatesRef = useRef<Record<string, PortalTriggerState>>({})
   const activePortalActionRef = useRef<string | null>(null)
-  const missingTargetRefreshKeyRef = useRef<string | null>(null)
+  const [unavailableTargets, setUnavailableTargets] = useState<{ worldId: string; key: string; ids: ReadonlySet<string> } | null>(null)
   const gatesRef = useRef<PortalGate[]>([])
   const [, setRuntimeRevealVersion] = useState(0)
   const [revealBursts, setRevealBursts] = useState<PortalRevealBurst[]>([])
@@ -573,29 +552,37 @@ export function PortalGateLayer() {
     return () => window.removeEventListener(PORTAL_GATE_REVEAL_EVENT, onReveal)
   }, [])
 
-  useEffect(() => {
-    if (worldRegistry.length === 0 || portalGates.length === 0) return
-    const knownWorldIds = new Set(worldRegistry.map(world => world.id).filter(Boolean))
-    const missingTargetIds = portalGates
-      .map(gate => resolvePortalGateAction(gate))
-      .flatMap(action => action.type === 'load_world' && action.worldId && !knownWorldIds.has(action.worldId)
-        ? [action.worldId]
-        : [])
-      .sort()
-    const refreshKey = missingTargetIds.join('|')
-    if (!refreshKey) {
-      missingTargetRefreshKeyRef.current = null
-      return
+  const unknownTargetKey = useMemo(() => {
+    const known = new Set(worldRegistry.map(world => world.id))
+    const unknown = new Set<string>()
+    for (const gate of portalGates) {
+      const action = resolvePortalGateAction(gate)
+      if (action.type === 'load_world' && action.worldId && !known.has(action.worldId)) unknown.add(action.worldId)
     }
-    if (missingTargetRefreshKeyRef.current === refreshKey) return
-    missingTargetRefreshKeyRef.current = refreshKey
-    refreshWorldRegistry()
-  }, [portalGates, refreshWorldRegistry, worldRegistry])
+    return JSON.stringify([...unknown].sort())
+  }, [portalGates, worldRegistry])
 
-  const gates = useMemo(
-    () => portalGates.map(gate => resolvePortalAvailability(applyPortalTransform(gate, transforms[gate.id]), worldRegistry)),
-    [portalGates, transforms, worldRegistry],
-  )
+  // A registry refresh also rechecks links whose ids stay outside the discovery list.
+  useEffect(() => {
+    const ids: string[] = JSON.parse(unknownTargetKey)
+    return watchPortalWorldAvailability(ids, (id, missing) => {
+      setUnavailableTargets(current => {
+        const previous = current?.key === unknownTargetKey && current.worldId === activeWorldId ? current.ids : undefined
+        if ((previous?.has(id) ?? false) === missing) return current
+        const confirmed = new Set(previous)
+        if (missing) confirmed.add(id)
+        else confirmed.delete(id)
+        return { key: unknownTargetKey, worldId: activeWorldId, ids: confirmed }
+      })
+    })
+  }, [activeWorldId, unknownTargetKey, worldRegistry])
+
+  const gates = useMemo(() => {
+    const unavailable = unavailableTargets?.key === unknownTargetKey && unavailableTargets.worldId === activeWorldId
+      ? unavailableTargets.ids
+      : new Set<string>()
+    return portalGates.map(gate => resolvePortalAvailability(applyPortalTransform(gate, transforms[gate.id]), unavailable))
+  }, [activeWorldId, portalGates, transforms, unavailableTargets, unknownTargetKey])
 
   useEffect(() => {
     gatesRef.current = gates

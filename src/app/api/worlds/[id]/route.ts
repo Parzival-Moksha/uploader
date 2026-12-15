@@ -22,6 +22,8 @@ import {
 import { WorldAccessError } from '@/lib/forge/world-access'
 import { withWorldMutationLock } from '@/lib/world-mutation-lock'
 import { getRoomSigningKey } from '@/lib/room-join-claim'
+import { FORMS_LOBBY_ID } from '@/lib/forms-front-door'
+import { ensureFormsLobby } from '@/lib/forms-lobby-server'
 
 type RouteContext = { params: Promise<{ id: string }> }
 
@@ -64,6 +66,8 @@ export async function GET(request: Request, context: RouteContext) {
     const userId = internalActorId || await getOasisUserId(request)
 
     const { id } = await context.params
+    // The Forms front door's lobby is made on its first visit (it is not in any seed; the nightly reset leaves it alone).
+    if (id === FORMS_LOBBY_ID) await ensureFormsLobby().catch(err => console.error('[Worlds] forms lobby:', err instanceof Error ? err.message : err))
     // Every reader gets the revision it loaded: the page passes it to the room when it joins, and the room then sends
     // no second copy of the world (packages/oasis-room-server/src/join-snapshot.ts; Perf, 28 Nov). Read BEFORE the
     // world: a save landing between the two reads then makes the number too low (costing a copy), never too high (which

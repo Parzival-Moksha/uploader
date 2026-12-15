@@ -1,5 +1,7 @@
 .panel {
   box-sizing: border-box;
+  width: min(720px, calc(100vw - 32px));
+  height: min(760px, calc(100dvh - 72px));
   padding: 18px;
   overflow: auto;
   overscroll-behavior: contain;

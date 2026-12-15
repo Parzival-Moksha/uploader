@@ -216,6 +216,7 @@ export interface CraftedPrimitive {
   speed?: number                 // animation speed override for shader primitives, default 1
   particleCount?: number         // particle_emitter: number of particles (10-500, default 80)
   particleType?: 'spark' | 'ember' | 'snow' | 'bubble' | 'firefly' | 'dust'  // particle style
+  particleSize?: number          // particle_emitter: multiplier on the type's size in metres (0.25-8, default 1)
   seed?: number                  // random seed for variation (0-100, auto-assigned if omitted)
   // Texture mapping — preset-based (safe for remote agents)
   texturePresetId?: string       // references CraftTexturePreset.id from craft-textures.ts

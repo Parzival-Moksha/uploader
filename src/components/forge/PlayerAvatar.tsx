@@ -16,8 +16,9 @@
 import { useRef, useEffect, useState, useContext, useMemo, useSyncExternalStore, type MutableRefObject } from 'react'
 import { geometryVersion, groundHeightAt, groundUnder, guardStep } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
-import { bodyStep, isAirborne, type Body } from '../../lib/forge/jump'
+import { bodyStep, isAirborne, jumpPressedNow, type Body } from '../../lib/forge/jump'
 import { floorAt, moveWithSolids, solidsOn } from '../../lib/forge/solids'
+import { phoneShoulderWeight } from '../../lib/forge/phone-camera'
 import { worldSolidIndex } from '../../lib/forge/world-solids'
 import { bodySolids, withBodySolids } from '../../lib/forge/body-solids'
 import { getVillageAnchors, isTypingTarget } from '../village/village-actions'
@@ -51,14 +52,17 @@ import { startDanceMusic, stopDanceMusic, currentDanceMusic } from '../../lib/da
 import { freeUalClips } from '../../lib/forge/ual-catalog'
 import { ANIMATION_LIBRARY } from '../../lib/forge/animation-library'
 import { packagedView } from '../../lib/only-what-ships'
-import { getMobileInputSnapshot } from '../../lib/mobile-controls'
+import { getMobileInputSnapshot, takeMobileJumpTap, useMobileControls } from '../../lib/mobile-controls'
 import { getLipSync } from '../../lib/lip-sync'
 import { sprintRef } from '../CameraController'
+import { dashShake } from '../../lib/forge/dash-feedback'
+import { dashLoopSet } from '../../lib/sound-moments'
 import { SettingsContext } from '../scene-lib'
 import {
   PLAYER_AVATAR_LIPSYNC_ID,
   consumeThirdPersonCameraRestored,
   getPlayerAvatarPose,
+  LOCAL_PLAYER_OBJECT_NAME,
   getPlayerManaRecharging,
   getPlayerSpellCasting,
   requestPlayerAvatarTeleport,
@@ -80,7 +84,32 @@ import { hasTerrainRelief, sampleTerrainHeightAt, terrainVertexIndex, TERRAIN_GR
 import { useOasisStore } from '../../store/oasisStore'
 import { getCachedJson, loadCachedJson, subscribeCachedJson } from '../../lib/cached-json'
 import { clipSideForStick, moveSideFor, stickWorldMove } from '../../lib/forge/move-side'
-import { CAST_GESTURE_CLIPS, GUN_AIM_CLIP, REFERENCE_AVATAR_HEIGHT, armedWeapon, castGestureFor, createHeldGun, getPlayerAvatarHeight, gunAimPoint, measureAvatarHeight, setPlayerAvatarHeight } from './combat-stance'
+import {
+  ALT_DEATH_CLIP,
+  DEATH_CLIPS,
+  DEFAULT_DEATH_CLIP,
+  GUN_AIM_CLIP,
+  INITIAL_ARMED_STANCE,
+  INITIAL_KO_CLIP_STATE,
+  REFERENCE_AVATAR_HEIGHT,
+  STANCE_CLIPS,
+  armedWeapon,
+  castGestureFor,
+  createGestureStanceRefs,
+  createHeldGun,
+  getPlayerAvatarHeight,
+  gunAimPoint,
+  markDeathClipFallback,
+  measureAvatarHeight,
+  resolveCombatPoseClip,
+  setPlayerAvatarHeight,
+  stancePreloadClips,
+  stepCombatGestureAndStance,
+  triggerCastGesture,
+  type GestureStanceRefs,
+  type KoClipState,
+} from './combat-stance'
+import { IDLE_DANCE_FLAGS, reconcileDancePlayback, type DancePlaybackFlags } from '../../lib/forge/emote-presets'
 import { aimDirection, cursorAimNdc } from '@/lib/cursor-aim'
 import { getLocalSessionId } from '../../lib/pvp-bridge'
 import { getVillageCombatVersion, getVillageVitals, isFlinching, subscribeVillageCombat } from '../../lib/village/village-combat'
@@ -89,7 +118,7 @@ import { capMaterialTextures, PHONE_OWN_BODY_TEXTURE_MAX } from '../../lib/forge
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 import { PLAYER_PRESS_EVENT } from './station-panel-control'
 import { cameraNeverPlaced, landingCameraOrbit } from '../../lib/landing-camera'
-import { spawnApplies, spawnPose } from '../../lib/world-spawn'
+import { spawnApplies, spawnPose, spawnWorldIdFor } from '../../lib/world-spawn'
 import { RESUME_DONE_FLAG, RESUME_KEY, RESUME_PLACED_FLAG, readResume } from '../../lib/reload-resume'
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -291,6 +320,10 @@ export function PlayerAvatar({
   const terrainHasRelief = useMemo(() => hasTerrainRelief(terrainHeights), [terrainHeights])
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const worldReady = useOasisStore(s => s._worldReady)
+  // A previewed (view-only) world is never "ready" for saves, but its own spawn still places him once it has loaded.
+  const isViewMode = useOasisStore(s => s.isViewMode)
+  const viewingWorldId = useOasisStore(s => s.viewingWorldId)
+  const viewingMeta = useOasisStore(s => s.viewingWorldMeta)
   // ─═̷─ Third-person camera logic also runs during transient placement / paint
   // when the base camera was third-person — otherwise CameraController would
   // hijack and the player feels like they got teleported to noclip mid-spell.
@@ -320,12 +353,15 @@ export function PlayerAvatar({
   const cameraAzimuth = useRef(Math.PI) // Start behind avatar (facing +Z)
   const cameraElevation = useRef(0.3)   // Slightly above horizontal
   const cameraZoomTarget = useRef(DEFAULT_TPS_CAMERA_ZOOM)
+  const phoneCamera = useMemo(() => isProbablyMobileDevice(), [])
   const cameraZoom = useRef(DEFAULT_TPS_CAMERA_ZOOM)
   const _fpFeet = useRef(new THREE.Vector3())
   const _fpPos = useRef(new THREE.Vector3())
   const _fpLook = useRef(new THREE.Vector3())
   const frameCameraRef = useRef<THREE.Camera | null>(null)
   const wasThirdPersonActiveRef = useRef(false)
+  const wasDashing = useRef(false)
+  const dashOffset = useRef(new THREE.Vector3())
   // ─═̷─ When TPS yields to a frozen state ('ui-focused'), the camera position
   // stays exactly where PlayerAvatar last placed it. On return, re-deriving
   // azimuth/elevation from the camera-vs-avatar offset is lossy because the
@@ -363,26 +399,82 @@ export function PlayerAvatar({
   const pendingSitRef = useRef<AnimationController | null>(null)
   // Leaning into a turn while jogging: how fast the body turns (rad/s, smoothed), and the side it leans to now.
   const turnRef = useRef({ last: null as number | null, rate: 0, side: null as 'left' | 'right' | null })
-  /** A dance started with the dance key is playing (not the same clip used for the mana recharge or a spell). */
-  const danceByKeyRef = useRef(false)
+  /** Dance playback flags (music vs root-motion hip travel kept independent, sharing the same interruption guards). */
+  const dancePlaybackRef = useRef<DancePlaybackFlags>(IDLE_DANCE_FLAGS)
   const rootFacingRef = useRef<number | null>(null)
-  useEffect(() => () => stopDanceMusic(), [])
-  // The animation browser (Settings > Experiments): play any clip on this avatar, turned to face the camera.
+  const previewSeqRef = useRef(0)
+  const previewOneShotTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    stopDanceMusic()
+    if (previewOneShotTimerRef.current !== null) {
+      window.clearTimeout(previewOneShotTimerRef.current)
+      previewOneShotTimerRef.current = null
+    }
+  }, [])
+  // The animation browser (Settings > Experiments) & quick Emote/Dance menu:
+  // play any clip on this avatar, optionally turning to face the camera, with optional dance music or one-shot return.
   useEffect(() => {
+    const clearOneShot = () => {
+      if (previewOneShotTimerRef.current !== null) {
+        window.clearTimeout(previewOneShotTimerRef.current)
+        previewOneShotTimerRef.current = null
+      }
+    }
     const onPreview = (event: Event) => {
-      const detail = (event as CustomEvent<{ animId: string | null; faceCamera?: boolean }>).detail
+      const detail = (event as CustomEvent<{
+        animId: string | null
+        faceCamera?: boolean
+        music?: boolean
+        rootMotion?: boolean
+        oneShot?: boolean
+      }>).detail
       const controller = animControllerRef.current
       if (!controller) return
-      controller.rootMotionEnabled = false
-      if (!detail?.animId) { controller.transitionTo('idle'); return }
+      const seq = ++previewSeqRef.current
+      clearOneShot()
+      pendingSitRef.current = null
+      gestureStanceRefs.current.armedStance = INITIAL_ARMED_STANCE
+      gestureStanceRefs.current.pendingMelee.length = 0
+      if (!detail?.animId) {
+        dancePlaybackRef.current = IDLE_DANCE_FLAGS
+        controller.rootMotionEnabled = false
+        stopDanceMusic()
+        controller.transitionTo('idle')
+        return
+      }
       if (detail.faceCamera) facingAngle.current = cameraAzimuth.current
       const id = detail.animId
-      void controller.preloadClip(id).then(ok => { if (ok) animControllerRef.current?.transitionTo('custom', id) })
+      const wantsMusic = Boolean(detail.music)
+      const wantsRoot = Boolean(detail.rootMotion)
+      const isOneShot = Boolean(detail.oneShot)
+      void controller.preloadClip(id).then(ok => {
+        if (!ok || seq !== previewSeqRef.current) return
+        const now = animControllerRef.current
+        if (!now || now !== controller) return
+        gestureStanceRefs.current.armedStance = INITIAL_ARMED_STANCE
+        gestureStanceRefs.current.pendingMelee.length = 0
+        now.rootMotionEnabled = wantsRoot
+        dancePlaybackRef.current = { music: wantsMusic, rootMotion: wantsRoot }
+        now.transitionTo('custom', id, isOneShot ? { loop: false, restart: true } : { restart: true })
+        if (isOneShot) {
+          const ms = Math.max(400, (now.getClipDuration(id) ?? 1.8) * 1000)
+          previewOneShotTimerRef.current = window.setTimeout(() => {
+            previewOneShotTimerRef.current = null
+            const c = animControllerRef.current
+            if (c && c.state === 'custom' && c.customAnimationId === id) {
+              dancePlaybackRef.current = IDLE_DANCE_FLAGS
+              c.rootMotionEnabled = false
+              c.transitionTo('idle')
+            }
+          }, ms)
+        }
+      })
     }
     const onLocomotion = () => animControllerRef.current?.reloadClips(['walk', 'run', 'sprint'])
     window.addEventListener('oasis:player-preview-animation', onPreview)
     window.addEventListener('oasis:locomotion-set-changed', onLocomotion)
     return () => {
+      clearOneShot()
       window.removeEventListener('oasis:player-preview-animation', onPreview)
       window.removeEventListener('oasis:locomotion-set-changed', onLocomotion)
     }
@@ -403,33 +495,43 @@ export function PlayerAvatar({
   const aimBlendRef = useRef(0)
   const heldGunRef = useRef<ReturnType<typeof createHeldGun> | null>(null)
   const lastArmedRef = useRef<string | null>(null)
+  const lastSpellIdRef = useRef<string | null>(null)
+  const gestureStanceRefs = useRef<GestureStanceRefs>(createGestureStanceRefs())
+  const koClipStateRef = useRef<KoClipState>(INITIAL_KO_CLIP_STATE)
+  const animClockMsRef = useRef(0)
   useEffect(() => {
     if (!vrm) return
     const gun = createHeldGun(vrm)
     heldGunRef.current = gun
     lastArmedRef.current = null
+    lastSpellIdRef.current = null
+    gestureStanceRefs.current = createGestureStanceRefs()
+    koClipStateRef.current = { ...koClipStateRef.current, fallbackPinned: false }
     return () => { gun.dispose(); if (heldGunRef.current === gun) heldGunRef.current = null }
   }, [vrm])
-  // One throw per bolt, squeezed into the bolt's cast time and started from its beginning each cast (the owner, 5 Dec:
-  // firing fast, "the throwing animation starts from the beginning"). CombatBoltLayer sends oasis:cast-gesture.
+  // One throw/swing per cast, squeezed into its cast/recovery time and started from t=0 at full weight
+  // (snappy 40 ms fade-in so fast punches hit full extension on every tap; repeat melee taps during windup
+  // queue instead of clipping the active punch; completion follows the mixer's own clock).
   useEffect(() => {
     const onGesture = (event: Event) => {
       const detail = (event as CustomEvent<{ spell?: string; ms?: number }>).detail
       const controller = animControllerRef.current
       if (!controller || !detail?.spell) return
-      const { clip } = castGestureFor(detail.spell)
+      const spell = detail.spell
+      const { clip } = castGestureFor(spell)
+      if (controller.getClipDuration(clip) !== null) {
+        triggerCastGesture(controller, gestureStanceRefs.current, { spell, ms: detail.ms }, animClockMsRef.current)
+        return
+      }
       void controller.preloadClip(clip).then(ok => {
         if (!ok || animControllerRef.current !== controller) return
-        const seconds = controller.getClipDuration(clip) ?? 1
-        const timeScale = Math.max(1, (seconds * 1000) / Math.max(150, detail.ms ?? 600))
-        controller.transitionTo('custom', clip, { loop: false, timeScale, restart: true })
+        triggerCastGesture(controller, gestureStanceRefs.current, { spell, ms: detail.ms }, animClockMsRef.current)
       })
     }
     window.addEventListener('oasis:cast-gesture', onGesture)
     return () => window.removeEventListener('oasis:cast-gesture', onGesture)
   }, [])
   const combatClipRef = useRef<string | null>(null)
-  const gestureSeenRef = useRef<{ clip: string; at: number } | null>(null)
   const manaRechargeAnimationActiveRef = useRef(false)
   const portalRollTimeoutRef = useRef<number | null>(null)
   // Reveal-roll forward motion: avatar slides 3m in its facing direction during
@@ -479,20 +581,21 @@ export function PlayerAvatar({
   const worldSpawn = useOasisStore(s => s.worldSpawn)
   const spawnAppliedForRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!worldReady) { spawnAppliedForRef.current = null; return }
+    const spawnWorldId = spawnWorldIdFor({ isViewMode, viewingWorldId, viewingMeta, spawn: worldSpawn, worldReady, activeWorldId })
+    if (!spawnWorldId) { spawnAppliedForRef.current = null; return }
     let resumePending = false
     const flags = globalThis as unknown as Record<string, unknown>
     // A reload's resume put him back in a world: there its spawn waits until he has been somewhere else.
-    if (flags[RESUME_PLACED_FLAG] && flags[RESUME_PLACED_FLAG] !== activeWorldId) delete flags[RESUME_PLACED_FLAG]
-    const resumedHere = flags[RESUME_PLACED_FLAG] === activeWorldId
+    if (flags[RESUME_PLACED_FLAG] && flags[RESUME_PLACED_FLAG] !== spawnWorldId) delete flags[RESUME_PLACED_FLAG]
+    const resumedHere = flags[RESUME_PLACED_FLAG] === spawnWorldId
     try {
       const done = Boolean(flags[RESUME_DONE_FLAG])
-      resumePending = !done && readResume(window.sessionStorage.getItem(RESUME_KEY), Date.now(), activeWorldId) !== null
+      resumePending = !done && readResume(window.sessionStorage.getItem(RESUME_KEY), Date.now(), spawnWorldId) !== null
     } catch { /* no storage */ }
-    if (!spawnApplies({ worldReady, worldId: activeWorldId, spawn: worldSpawn, appliedFor: spawnAppliedForRef.current, resumePending, resumedHere })) return
-    spawnAppliedForRef.current = activeWorldId
+    if (!spawnApplies({ worldReady: true, worldId: spawnWorldId, spawn: worldSpawn, appliedFor: spawnAppliedForRef.current, resumePending, resumedHere })) return
+    spawnAppliedForRef.current = spawnWorldId
     requestPlayerAvatarTeleport(spawnPose(worldSpawn!))
-  }, [activeWorldId, worldReady, worldSpawn])
+  }, [activeWorldId, worldReady, worldSpawn, isViewMode, viewingWorldId, viewingMeta])
 
   useEffect(() => {
     if (activeWorldId !== ROOKIE_WIZARD_WORLD_ID && activeWorldId !== QUEST_ZERO_WORLD_ID) {
@@ -831,21 +934,32 @@ export function PlayerAvatar({
 
   // E at a Studio station whose panel is off his screen (lib/studio/station-turn.ts; Anorak, 4 Dec): him and the view
   // to it, eased over a third of a second; his right button held (now or during it) leaves it to his hand.
-  const stationTurnRef = useRef<{ fromFacing: number; dFacing: number; fromAz: number; dAz: number; start: number; ms: number } | null>(null)
-  useEffect(() => subscribePlayerTurnToSee((target, ms) => {
+  const cameraShoulder = useRef(0)
+  const stationTurnRef = useRef<{
+    fromFacing: number; dFacing: number; fromAz: number; dAz: number; start: number; ms: number
+    placement?: { elevation: number; endElevation: number; world: string | null; elapsed: number }
+  } | null>(null)
+  useEffect(() => subscribePlayerTurnToSee((target, ms, source) => {
     const camera = frameCameraRef.current as THREE.PerspectiveCamera | null
     if (!camera || useInputManager.getState().inputState !== 'third-person') return false
     if (isFreeMouseHeld() || isFreeMouseTurning() || getPlayerCinematic()) return false
     camera.updateMatrixWorld()
     const view = new THREE.Vector3(target[0], target[1], target[2]).applyMatrix4(camera.matrixWorldInverse)
-    if (!offScreen(view, camera.fov || 60, camera.aspect || 16 / 9)) return false
+    if (source !== 'craft' && !offScreen(view, camera.fov || 60, camera.aspect || 16 / 9)) return false
     const at = positionRef.current
     const toFacing = yawToward([at.x, at.z], [target[0], target[2]])
+    // The view ray runs parallel to the user's facing, displaced by the shoulder.
+    const distance = Math.hypot(target[0] - at.x, target[2] - at.z)
+    const correction = source && distance > Math.abs(cameraShoulder.current) ? Math.asin(cameraShoulder.current / distance) : 0
+    const endElevation = source === 'words' && firstPersonBodyHidden(firstPersonBlend(cameraZoom.current))
+      ? Math.atan2(camera.position.y - target[1], Math.hypot(camera.position.x - target[0], camera.position.z - target[2]))
+      : 0
     stationTurnRef.current = {
       fromFacing: facingAngle.current,
       dFacing: angleDelta(facingAngle.current, toFacing),
       fromAz: cameraAzimuth.current,
-      dAz: angleDelta(cameraAzimuth.current, toFacing + Math.PI),
+      dAz: angleDelta(cameraAzimuth.current, toFacing + Math.PI + correction),
+      placement: source ? { elevation: cameraElevation.current, endElevation, world: useOasisStore.getState().activeWorldId, elapsed: 0 } : undefined,
       start: performance.now(),
       ms: Math.max(1, ms),
     }
@@ -904,6 +1018,7 @@ export function PlayerAvatar({
     frameCameraRef.current = state.camera
     const group = groupRef.current
     if (group) group.visible = !state.gl.xr.isPresenting
+    if (!isThirdPersonActive || state.gl.xr.isPresenting) { if (wasDashing.current) dashLoopSet(false); wasDashing.current = false }
     if (state.gl.xr.isPresenting) {
       sitKeyPressedRef.current = false
       pendingSitRef.current = null
@@ -959,6 +1074,7 @@ export function PlayerAvatar({
 
     // ── Animation mixer first, THEN VRM (spring bones react to new pose) ──
     animControllerRef.current?.update(delta)
+    animClockMsRef.current += delta * 1000
     // Root motion: a dance carries the character, and a dance cut short leaves it where it stands.
     const rootMotion = animControllerRef.current?.consumeRootMotion(delta)
     if (rootMotion && (rootMotion.x !== 0 || rootMotion.z !== 0)) {
@@ -972,7 +1088,7 @@ export function PlayerAvatar({
       }
     }
     // The camera's aim eases towards where the body is: the character's place plus where a dance holds the hips.
-    const held = danceByKeyRef.current || rootMotion?.shiftX || rootMotion?.shiftZ ? animControllerRef.current?.getRootResidual() : null
+    const held = dancePlaybackRef.current.rootMotion || rootMotion?.shiftX || rootMotion?.shiftZ ? animControllerRef.current?.getRootResidual() : null
     const aim = held ? localToWorldXZ(held.x, held.z, facingAngle.current) : null
     const ease = 1 - Math.exp(-delta / 0.45)
     cameraLagRef.current.x += ((aim ? aim.x : 0) - cameraLagRef.current.x) * ease
@@ -1057,6 +1173,7 @@ export function PlayerAvatar({
       const mouseDelta = consumeMouseLookDelta()
       // A cinematic (world travel) holds the camera: the look input is dropped, not saved for later.
       if (!getPlayerCinematic() && (mouseDelta.x !== 0 || mouseDelta.y !== 0)) {
+        if (stationTurnRef.current?.placement) stationTurnRef.current = null
         const sens = mouseSensitivity * 0.003
         cameraAzimuth.current = normalizeAngle(cameraAzimuth.current - mouseDelta.x * sens)
         cameraElevation.current = Math.max(
@@ -1069,13 +1186,17 @@ export function PlayerAvatar({
     // E's turn to a station (above): eased; his right button or a cinematic ends it where it is.
     const stationTurn = stationTurnRef.current
     if (stationTurn) {
-      if (!isThirdPersonActive || isFreeMouseHeld() || isFreeMouseTurning() || getPlayerCinematic()) {
+      if (!isThirdPersonActive || isFreeMouseHeld() || isFreeMouseTurning() || getPlayerCinematic()
+        || (stationTurn.placement && (stationTurn.placement.world !== activeWorldId || mobile.lookActive))) {
         stationTurnRef.current = null
       } else {
-        const k = Math.min(1, (performance.now() - stationTurn.start) / stationTurn.ms)
+        // A slow frame while the craft starts must not skip the entire camera turn.
+        if (stationTurn.placement) stationTurn.placement.elapsed += Math.min(90, rawDelta * 1000)
+        const k = Math.min(1, (stationTurn.placement?.elapsed ?? (performance.now() - stationTurn.start)) / stationTurn.ms)
         const e = easeTurn(k)
         facingAngle.current = normalizeAngle(stationTurn.fromFacing + stationTurn.dFacing * e)
         cameraAzimuth.current = normalizeAngle(stationTurn.fromAz + stationTurn.dAz * e)
+        if (stationTurn.placement) cameraElevation.current = THREE.MathUtils.lerp(stationTurn.placement.elevation, stationTurn.placement.endElevation, e)
         if (k >= 1) stationTurnRef.current = null
       }
     }
@@ -1114,6 +1235,7 @@ export function PlayerAvatar({
     // ── Third-person movement + camera ───────────────────────────
     // Zero velocity when not in TPS (prevents stale run animation on view switch)
     if (!isThirdPersonActive) {
+      useMobileControls.getState().clearJumpQueue() // a tap made where nothing jumps must not fire on coming back
       velocityRef.current.set(0, 0, 0)
       isMovingRef.current = false
     }
@@ -1170,11 +1292,6 @@ export function PlayerAvatar({
       const speedMult = sprint || mobileSprint ? TPS_SPRINT_MULT : slow ? TPS_WALK_MULT : 1
       const currentSpeed = cinematic ? cinematic.speed : playerBaseSpeed() * speedMult * moveSpeedMulRef.current
 
-      // Sprint VFX — same speed lines + chromatic aberration as noclip
-      const targetIntensity = sprint || mobileSprint ? (TPS_SPRINT_MULT - 1) / 3 : 0
-      sprintRef.current.intensity += (targetIntensity - sprintRef.current.intensity) * (1 - Math.exp(-5 * delta))
-      sprintRef.current.multiplier = speedMult
-
       // Camera forward, and the move, from the same basis the clip choice uses (move-side.ts).
       const az = cameraAzimuth.current
       const moveZ = (forward ? 1 : 0) - (backward ? 1 : 0) + mobileMoveZ
@@ -1191,6 +1308,14 @@ export function PlayerAvatar({
       }
 
       const wantsToMove = moveDir.lengthSq() > 0.001
+      const dashing = wantsToMove && (sprint || mobileSprint)
+      if (dashing !== wasDashing.current) dashLoopSet(dashing)
+      // The first quests' Dash step listens (FirstQuestsLayer): a dash begun, moving with Dash or Shift held.
+      if (dashing && !wasDashing.current) window.dispatchEvent(new Event('oasis:player-dash'))
+      wasDashing.current = dashing
+      const targetIntensity = dashing ? (TPS_SPRINT_MULT - 1) / 3 : 0
+      sprintRef.current.intensity += (targetIntensity - sprintRef.current.intensity) * (1 - Math.exp(-5 * delta))
+      sprintRef.current.multiplier = speedMult
       // Armed, the body keeps facing the aim and its legs go the way it moves (backwards on S, sideways on A and D:
       // move-side.ts). The owner, 30 Nov, Firebolt in hand: holding S the walk and the aim turned the body opposite
       // ways every frame and it settled sideways, "walking left... even though it's actually coming towards the
@@ -1305,9 +1430,13 @@ export function PlayerAvatar({
       // The jump (Space by default): one press, off the ground only when standing on it; not in a cinematic, knocked
       // down or mid-roll. The body keeps its run in the air and lands on whatever is under it (lib/forge/jump.ts).
       const jumpHeld = Boolean(keys.jump)
-      const jumpPressed = jumpHeld && !jumpKeyDownRef.current && !cinematic && !localCombatPose()?.down && !rollMotionRef.current
+      const jumpTap = takeMobileJumpTap() // the touch Jump button: taken every walking frame, so a press that cannot jump is dropped, not saved
+      const jumpPressed = jumpPressedNow(jumpHeld, jumpKeyDownRef.current, jumpTap) && !cinematic && !localCombatPose()?.down && !rollMotionRef.current
       jumpKeyDownRef.current = jumpHeld
-      bodyRef.current = bodyStep(bodyRef.current, groundRef.current, delta, jumpPressed).body
+      const jumpStep = bodyStep(bodyRef.current, groundRef.current, delta, jumpPressed)
+      bodyRef.current = jumpStep.body
+      // The first quests' Jump step listens (FirstQuestsLayer): only a real take-off, not a press that could not jump.
+      if (jumpStep.tookOff) window.dispatchEvent(new Event('oasis:player-jump'))
       positionRef.current.y = bodyRef.current.y
 
       // ── Position camera behind avatar using spherical coords ───
@@ -1328,7 +1457,8 @@ export function PlayerAvatar({
       const aim = aimBlendRef.current
       const dist = tpsZoomToDistance(cameraZoom.current) * THREE.MathUtils.lerp(1, 0.82, aim * zoomFraming)
       const heightOffset = THREE.MathUtils.lerp(TPS_CLOSE_CAMERA_HEIGHT_OFFSET, CAMERA_HEIGHT_OFFSET, zoomFraming) * k
-      const shoulderOffset = THREE.MathUtils.lerp(TPS_CLOSE_SHOULDER_OFFSET, CAMERA_SHOULDER_OFFSET, zoomFraming) + 0.95 * k * aim * zoomFraming
+      const shoulderWeight = phoneCamera ? zoomFraming * phoneShoulderWeight(dist) : zoomFraming
+      const shoulderOffset = THREE.MathUtils.lerp(TPS_CLOSE_SHOULDER_OFFSET, CAMERA_SHOULDER_OFFSET, shoulderWeight) + 0.95 * k * aim * shoulderWeight
       const lookAhead = THREE.MathUtils.lerp(TPS_CLOSE_LOOK_AHEAD, CAMERA_LOOK_AHEAD, zoomFraming)
       const lookTargetHeight = THREE.MathUtils.lerp(
         THREE.MathUtils.lerp(TPS_CLOSE_LOOK_TARGET_HEIGHT, CAMERA_LOOK_TARGET_HEIGHT, zoomFraming) * k,
@@ -1340,6 +1470,7 @@ export function PlayerAvatar({
         Math.sin(el) * dist + heightOffset,
         Math.cos(az) * Math.cos(el) * dist,
       )
+      cameraShoulder.current = shoulderOffset
       offset.addScaledVector(camRight, shoulderOffset)
 
       const lookTarget = _lookTarget.current.copy(positionRef.current).add(cameraLagRef.current)
@@ -1370,12 +1501,8 @@ export function PlayerAvatar({
         cam.fov += (targetFov - cam.fov) * (1 - Math.exp(-3 * delta))
         cam.updateProjectionMatrix()
 
-        // Camera shake during sprint
-        if (si > 0.05) {
-          const t = state.clock.elapsedTime
-          const shakeAmt = si * 0.018
-          cam.position.x += Math.sin(t * 23.1) * Math.sin(t * 17.3) * shakeAmt
-          cam.position.y += Math.sin(t * 19.7) * Math.cos(t * 13.1) * shakeAmt * 0.5
+        if (wantsToMove && si > 0.05) {
+          cam.position.add(dashShake(dashOffset.current, state.clock.elapsedTime, si))
         }
       }
 
@@ -1453,15 +1580,28 @@ export function PlayerAvatar({
       const side = Math.abs(turn.rate) > (turn.side ? 0.6 : 1.2) ? (turn.rate > 0 ? 'left' : 'right') : null
       if (side !== turn.side) { turn.side = side; animControllerRef.current.setLean(side) }
 
-      // Party combat: a hit from another player flinches you, a lethal one knocks you down (once, held).
+      // Party combat: a hit from another player flinches you, a lethal one knocks you down (Death 02 default, alternating with Death 01).
       const combatPose = localCombatPose()
-      const combatClip = combatPose ? (combatPose.down ? COMBAT_DOWN_CLIP : COMBAT_FLINCH_CLIP) : null
+      const resolvedPose = resolveCombatPoseClip(koClipStateRef.current, combatPose, COMBAT_FLINCH_CLIP)
+      koClipStateRef.current = resolvedPose.state
+      const combatClip = resolvedPose.clip
       if (combatClip !== combatClipRef.current) {
         combatClipRef.current = combatClip
         const controller = animControllerRef.current
         if (combatClip) {
           void controller.preloadClip(combatClip).then(ok => {
-            if (ok && combatClipRef.current === combatClip) animControllerRef.current?.transitionTo('custom', combatClip, { loop: false })
+            if (ok && combatClipRef.current === combatClip) {
+              animControllerRef.current?.transitionTo('custom', combatClip, { loop: false })
+            } else if (!ok && combatClip === DEFAULT_DEATH_CLIP && combatClipRef.current === combatClip) {
+              // Pin fallback for this KO (and body) so subsequent frames never re-request Death 02 or re-transition.
+              koClipStateRef.current = markDeathClipFallback(koClipStateRef.current)
+              combatClipRef.current = ALT_DEATH_CLIP
+              void controller.preloadClip(ALT_DEATH_CLIP).then(altOk => {
+                if (altOk && combatClipRef.current === ALT_DEATH_CLIP) {
+                  animControllerRef.current?.transitionTo('custom', ALT_DEATH_CLIP, { loop: false })
+                }
+              })
+            }
           })
         } else if (controller.state === 'custom') {
           controller.transitionTo('idle')
@@ -1471,9 +1611,10 @@ export function PlayerAvatar({
       // loading late, a pose set elsewhere): stand up. (The owner, 28 Nov: lay there until his next cast.)
       if (!combatClip && animControllerRef.current.state === 'custom') {
         const playing = animControllerRef.current.customAnimationId
-        if (playing === COMBAT_DOWN_CLIP || playing === COMBAT_FLINCH_CLIP) animControllerRef.current.transitionTo('idle')
+        if ((playing && DEATH_CLIPS.has(playing)) || playing === COMBAT_FLINCH_CLIP) animControllerRef.current.transitionTo('idle')
       }
 
+      let spellCastJustEnded = false
       if (playerSpellCasting) {
         if (!spellAnimationActiveRef.current) {
           spellAnimationActiveRef.current = true
@@ -1492,24 +1633,7 @@ export function PlayerAvatar({
         }
       } else if (spellAnimationActiveRef.current) {
         spellAnimationActiveRef.current = false
-        // The cast is over: back to idle whether standing or not (moving, the next frame picks the walk). Only
-        // standing used to: a cast that ended mid-step left its last frame held (the owner, 28 Nov: "stuck in
-        // this boxing position, it doesn't do the animation to run").
-        if (animControllerRef.current.state === 'custom') animControllerRef.current.transitionTo('idle')
-      }
-      // Never stuck in a cast gesture: once its clip has had its time and no cast runs, hand back to idle.
-      if (!playerSpellCasting && animControllerRef.current.state === 'custom') {
-        const playing = animControllerRef.current.customAnimationId
-        if (playing && CAST_GESTURE_CLIPS.has(playing)) {
-          if (gestureSeenRef.current?.clip !== playing) gestureSeenRef.current = { clip: playing, at: performance.now() }
-          const length = (animControllerRef.current.getClipDuration(playing) ?? 1.2) * 1000
-          if (performance.now() - gestureSeenRef.current.at > Math.min(2000, length + 150)) {
-            animControllerRef.current.transitionTo('idle')
-            gestureSeenRef.current = null
-          }
-        } else {
-          gestureSeenRef.current = null
-        }
+        spellCastJustEnded = true
       }
 
       // Mana recharge borrows the capoeira clip until we have a bespoke ritual animation.
@@ -1529,9 +1653,8 @@ export function PlayerAvatar({
         }
       }
 
-      // ── Armed with the machine gun: the rifle in the hand. Standing and walking stay normal (the owner, 28 Nov:
-      // the held aim pose read as "stuck holding the gun position instead of idle or walking"); the aim and recoil
-      // play only while firing (castGestureFor('machine-gun')). ──
+      // ── Armed weapon & combat stances (Fire/Ice single-hand, Lightning two-hand, Kick/Punch melee, Machine Gun) ──
+      const selectedSpell = useOasisStore.getState().selectedSpellId
       const armedNow = armedWeapon()
       if (armedNow !== lastArmedRef.current) {
         heldGunRef.current?.set(armedNow === 'gun')
@@ -1540,25 +1663,41 @@ export function PlayerAvatar({
         // The held frame is the shot's first one (ual-pistol-shoot), so holding and firing look alike; the rifle's
         // own orientation in the hand is combat-stance.ts's MODEL_FIX (measured in this pose, 30 Nov).
         animControllerRef.current.setUpperHold(armedNow === 'gun' ? 'ual-pistol-shoot' : null, 0.05)
-        // Load the cast gesture now: loaded on the first cast it arrived after a short cast had ended, so the
-        // first bolt after arming had no gesture.
-        if (armedNow) void animControllerRef.current.preloadClip(castGestureFor(useOasisStore.getState().selectedSpellId).clip)
         if (animControllerRef.current.state === 'custom' && animControllerRef.current.customAnimationId === GUN_AIM_CLIP) {
           animControllerRef.current.transitionTo('idle')
         }
         lastArmedRef.current = armedNow
       }
+      if (selectedSpell !== lastSpellIdRef.current) {
+        lastSpellIdRef.current = selectedSpell
+        for (const clipId of stancePreloadClips(selectedSpell)) {
+          void animControllerRef.current.preloadClip(clipId)
+        }
+      }
+
+      // Standing armed stance & cast/melee gesture lifecycle (combat-stance.ts: stepCombatGestureAndStance).
+      const stanceCtrl = animControllerRef.current
+      stepCombatGestureAndStance(stanceCtrl, gestureStanceRefs.current, {
+        selectedSpell,
+        playerSpellCasting: Boolean(playerSpellCasting),
+        spellCastJustEnded,
+        canStandBase: !airborne && speed <= 0.1 && !isMovingRef.current && !rollMotionRef.current
+          && !combatPose && !playerManaRecharging && !getPlayerCinematic(),
+        animNowMs: animClockMsRef.current,
+        isControllerCurrent: () => animControllerRef.current === stanceCtrl,
+      })
 
       // A seated player keeps the pose while opening a conversation. Movement, a jump or another pose ends it.
       const controller = animControllerRef.current
       const current = controller.customAnimationId
       const sitting = current === GROUND_SIT_CLIP
       const dancing = current !== null && DANCE_CLIPS.includes(current)
+      const inArmedStance = current !== null && STANCE_CLIPS.has(current)
       const sitPressed = sitKeyPressedRef.current
       sitKeyPressedRef.current = false
       const canSit = !airborne && !isMovingRef.current && !getPlayerCinematic() && !rollMotionRef.current
         && !combatPose && !playerSpellCasting && !playerManaRecharging
-      const readyToSit = inputState === 'third-person' && canSit && (current === null || dancing)
+      const readyToSit = inputState === 'third-person' && canSit && (current === null || dancing || inArmedStance)
       if (!readyToSit) pendingSitRef.current = null
       if (sitting && (!canSit || sitPressed)) controller.transitionTo('idle')
       if (sitPressed && readyToSit) {
@@ -1573,6 +1712,8 @@ export function PlayerAvatar({
       }
       if (pendingSitRef.current === controller && controller.getClipDuration(GROUND_SIT_CLIP) !== null) {
         pendingSitRef.current = null
+        gestureStanceRefs.current.armedStance = INITIAL_ARMED_STANCE
+        gestureStanceRefs.current.pendingMelee.length = 0
         controller.transitionTo('custom', GROUND_SIT_CLIP)
       }
 
@@ -1582,7 +1723,7 @@ export function PlayerAvatar({
         // Press again while dancing to pick another clip.
         const pressed = Boolean(dance) && !danceKeyDownRef.current
         danceKeyDownRef.current = Boolean(dance)
-        if (pressed && !sitPressed && !pendingSitRef.current && !playerSpellCasting && !playerManaRecharging && (current === null || dancing || sitting)) {
+        if (pressed && !sitPressed && !pendingSitRef.current && !playerSpellCasting && !playerManaRecharging && (current === null || dancing || sitting || inArmedStance)) {
           // In a random order; one that cannot load (a Mixamo file not on this machine) gives its turn to the next.
           const choices = danceChoices().filter(id => id !== current).sort(() => Math.random() - 0.5)
           const tryDance = (index: number): void => {
@@ -1594,10 +1735,12 @@ export function PlayerAvatar({
               const now = animControllerRef.current
               if (now !== controller || pendingSitRef.current || (now.customAnimationId === GROUND_SIT_CLIP && !sitting)) return
               // Enabled before the switch, so a dance already playing hands its place over.
+              gestureStanceRefs.current.armedStance = INITIAL_ARMED_STANCE
+              gestureStanceRefs.current.pendingMelee.length = 0
               now.rootMotionEnabled = true
               const once = ONE_SHOT_MOVES.has(move)
               now.transitionTo('custom', move, once ? { loop: false } : undefined)
-              danceByKeyRef.current = true
+              dancePlaybackRef.current = { music: !once, rootMotion: true }
               // The flip lands, then it stands again (unless something else has taken over meanwhile).
               if (once) {
                 const ms = (now.getClipDuration(move) ?? 1.9) * 1000
@@ -1612,12 +1755,18 @@ export function PlayerAvatar({
         }
       }
 
-      // Music for the dance, for as long as it lasts.
+      // Music & hip root-motion travel for dances/flips, kept independent with the same interruption guards.
       const dancingNow = animControllerRef.current.state === 'custom' ? animControllerRef.current.customAnimationId : null
-      // The mana recharge plays a dance clip too: no music and no travel for that, nor for a spell cast.
-      if (!dancingNow || !DANCE_CLIPS.includes(dancingNow) || manaRechargeAnimationActiveRef.current || playerSpellCasting) danceByKeyRef.current = false
-      animControllerRef.current.rootMotionEnabled = danceByKeyRef.current
-      const musicFor = danceByKeyRef.current && dancingNow && !ONE_SHOT_MOVES.has(dancingNow) ? dancingNow : null
+      const danceStep = reconcileDancePlayback(dancePlaybackRef.current, {
+        playingClip: dancingNow,
+        isDanceClip: Boolean(dancingNow && DANCE_CLIPS.includes(dancingNow)),
+        isOneShot: Boolean(dancingNow && ONE_SHOT_MOVES.has(dancingNow)),
+        manaRecharging: manaRechargeAnimationActiveRef.current,
+        spellCasting: Boolean(playerSpellCasting),
+      })
+      dancePlaybackRef.current = danceStep.flags
+      animControllerRef.current.rootMotionEnabled = danceStep.rootMotionEnabled
+      const musicFor = danceStep.musicFor
       if (musicFor !== currentDanceMusic()) {
         if (musicFor) startDanceMusic(musicFor)
         else stopDanceMusic()
@@ -1677,7 +1826,7 @@ export function PlayerAvatar({
   const showRealVrm = Boolean(vrm && avatarPoseReady)
 
   return (
-    <group ref={groupRef}>
+    <group ref={groupRef} name={LOCAL_PLAYER_OBJECT_NAME}>
       <LocalCorpseDrop>
         {showRealVrm && vrm ? (
           <primitive object={vrm.scene} scale={1} />
@@ -1787,7 +1936,6 @@ function PlainPlayerBody({
 }
 
 // ─── party combat: this player's own flinch and knock-down (the room decides; PartyCombatLayer shows) ───
-const COMBAT_DOWN_CLIP = 'ual-death'
 const COMBAT_FLINCH_CLIP = 'ual-hit-knockback'
 
 /** This player's combat pose right now, or null (no room, no hit). */

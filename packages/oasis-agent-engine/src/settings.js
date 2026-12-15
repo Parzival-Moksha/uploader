@@ -14,6 +14,8 @@
 //                                         messageModelDefault): cohere-nano on a machine where it is set up and proven
 //   cohereDevice   OASIS_COHERE_DEVICE    cpu or cuda: where Cohere Nano runs (unset: the graphics card when there is an
 //                                         NVIDIA one, else the processor)
+//   agyFallback      OASIS_AGY_FALLBACK     "off": a Gemini agent over Antigravity's usage limit only waits (its
+//                                           messages are kept); no stand-in model, no move to Claude or Codex
 //   voiceMessagesEngine OASIS_VOICE_MESSAGES_ENGINE  local: voice messages are heard on this machine when the page
 //                                         names no choice (scribe.js messageEngineDefault); unset: the cloud
 import fs from 'node:fs';
@@ -37,6 +39,7 @@ const ENV = {
   earsMessageModel: 'OASIS_EARS_MESSAGE_MODEL',
   cohereDevice: 'OASIS_COHERE_DEVICE',
   voiceMessagesEngine: 'OASIS_VOICE_MESSAGES_ENGINE',
+  agyFallback: 'OASIS_AGY_FALLBACK',
 };
 
 let cache = { mtime: -1, value: {} };

@@ -9,7 +9,7 @@ import { SpellTabFrame } from './SpellTabFrame'
 import { ConjureSpellBody, type ConjureSource } from './bodies/ConjureSpellBody'
 
 const SPELLS: Record<'meshy-object' | 'pic-to-3d', { title: string; source: ConjureSource; accent: string }> = {
-  'meshy-object': { title: 'Text to 3D Level 2', source: 'text', accent: '#F97316' },
+  'meshy-object': { title: 'Text to 3D Diffusion', source: 'text', accent: '#F97316' },
   'pic-to-3d': { title: 'Pic to 3D', source: 'image', accent: '#F472B6' },
 }
 

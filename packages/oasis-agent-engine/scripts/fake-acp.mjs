@@ -8,7 +8,8 @@
 // <dir> keeps sessions.json and prompts.jsonl (every prompt as received, for the test to read). What a prompt does
 // depends on its text: SLOW streams 20 ticks over 6 s (stops early on session/cancel); PERMIT asks permission for
 // `rm -rf x` and says which option came back; TOOL makes one tool call; WORLD uses the session's HTTP MCP server for
-// real (lists its tools, calls get_world_info, tries clear_world); anything else is echoed.
+// real (lists its tools, calls get_world_info, tries clear_world); AGY_LIMIT answers as agy does over its usage limit;
+// anything else is echoed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -72,7 +73,9 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     await sleep(100);
     return send({ id, error: { code: -32603, message: 'Internal error' } });
   }
-  if (/SLOW/.test(text)) {
+  if (/AGY_LIMIT/.test(text)) {
+    say('\n⚠ 5-hour usage limit reached. Wait for your limit to reset. Resets in 51m32s.\n');
+  } else if (/SLOW/.test(text)) {
     for (let i = 1; i <= 20; i++) {
       if (cancelled.has(sessionId)) return send({ id, result: { stopReason: 'cancelled' } }); // nothing saved, like Hermes
       say(`tick ${i}\n`);

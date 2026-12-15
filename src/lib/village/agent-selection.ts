@@ -147,7 +147,17 @@ export interface SentGoal {
   faceZ: number
   calm: boolean
   seq: number
+  /** The world it was given in: an order never carries into another world (13 Dec: stuck at an old spot in the Studio). */
+  world: string | null
+  /** When it got there (ms), once it has: an agent that follows him holds SENT_HOLD_MS from here, then follows again. */
+  arrivedAt: number | null
 }
+
+/**
+ * An agent with Follow on that he sends somewhere (right-click while selected) walks there, holds this long, then
+ * follows him again (the owner, 13 Dec: it parked for good). Follow off: it stays where it was sent.
+ */
+export const SENT_HOLD_MS = 10_000
 
 const sentGoals = new Map<string, SentGoal>()
 /** Far above any Council sequence number, so the two never look like the same mark. */
@@ -166,17 +176,82 @@ export function getSentGoalSeq(agentId: string): number {
  * Send an agent to a point on the ground. It ends up looking the way it walked: `fromX`, `fromZ`
  * is where it stands now.
  */
-export function sendVillageAgentTo(agentId: string, x: number, z: number, fromX: number, fromZ: number): SentGoal | null {
+export function sendVillageAgentTo(agentId: string, x: number, z: number, fromX: number, fromZ: number, world: string | null = null): SentGoal | null {
   if (!Number.isFinite(x + z + fromX + fromZ)) return null
   let dx = x - fromX
   let dz = z - fromZ
   const length = Math.hypot(dx, dz)
   if (length < 1e-3) { dx = 0; dz = 1 } else { dx /= length; dz /= length }
   sentSeq += 1
-  const goal: SentGoal = { x, z, faceX: x + dx * 4, faceZ: z + dz * 4, calm: false, seq: sentSeq }
+  // A new order always starts the hold again: arrivedAt is empty until it gets there.
+  const goal: SentGoal = { x, z, faceX: x + dx * 4, faceZ: z + dz * 4, calm: false, seq: sentSeq, world, arrivedAt: null }
   sentGoals.set(agentId, goal)
   emit()
   return goal
+}
+
+/** It has arrived at the goal with this `seq` (an older order's arrival is ignored). */
+export function noteSentArrived(agentId: string, seq: number, now = Date.now()): void {
+  const goal = sentGoals.get(agentId)
+  if (!goal || goal.seq !== seq || goal.arrivedAt !== null) return
+  goal.arrivedAt = now
+}
+
+/** Is the hold over: it arrived, and (when it follows him) SENT_HOLD_MS have passed? Follow off: never, it stays. */
+export function sentHoldOver(goal: Pick<SentGoal, 'arrivedAt'> | null, follows: boolean, now: number): boolean {
+  return Boolean(goal && follows && goal.arrivedAt !== null && now - goal.arrivedAt >= SENT_HOLD_MS)
+}
+
+/** An agent's order ends when its hold is over (called while it is parked and follows him). True when it ended. */
+export function expireSentGoal(agentId: string, follows: boolean, now = Date.now()): boolean {
+  if (!sentHoldOver(sentGoals.get(agentId) ?? null, follows, now)) return false
+  clearSentGoal(agentId)
+  return true
+}
+
+/**
+ * The world he is in once it has loaded, or null while one is loading. A preview (enterViewMode) sets viewingWorldId
+ * with a placeholder meta (no id) and may fail, leaving the active world as it was; a switch (switchWorld) sets
+ * activeWorldId before its load and may fall back. Orders are pruned only for a settled world (Merge Kid, 13 Dec).
+ */
+export function settledWorldId(s: {
+  isViewMode: boolean
+  viewingWorldId: string | null
+  viewingWorldMeta: { id?: string; name?: string; icon?: string } | null
+  activeWorldId: string | null
+  _worldReady: boolean
+}): string | null {
+  if (s.isViewMode && s.viewingWorldId) {
+    // Loaded: the public meta that replaced the placeholder carries this world's id (the placeholder has none, and a
+    // world may well be named "Loading..."). Still loading: nothing settles, so nothing is pruned: with a preview A
+    // loaded and B on its way, _worldReady is still A's, and a prune now would drop A's orders before B arrives.
+    return s.viewingWorldMeta?.id === s.viewingWorldId ? s.viewingWorldId : null
+  }
+  return s._worldReady ? s.activeWorldId || null : null
+}
+
+/** In this world now: every order given in another world is dropped (an order with no world is dropped too). */
+export function clearSentGoalsOutside(world: string | null, alsoKeep: string | null = null): void {
+  let any = false
+  for (const [id, goal] of sentGoals) {
+    // `alsoKeep`: the world he is heading for while it loads; an order already tagged with it survives the prune.
+    if (goal.world !== world && !(alsoKeep && goal.world === alsoKeep)) { sentGoals.delete(id); any = true }
+  }
+  if (any) emit()
+}
+
+/**
+ * The selection layer's two world-change effects, here so the wiring can be tested as it runs (Merge Kid, 13 Dec).
+ * Leaving the active world (its cleanup): the selection goes; orders are NOT touched here, because a switch writes the
+ * new activeWorldId before it has loaded and may fall back (settled-world effect below owns them).
+ */
+export function onActiveWorldLeft(): void {
+  selectVillageAgent(null)
+}
+
+/** The world he is in has settled (loaded): orders from any other world go, except ones for the world he is heading for. */
+export function pruneOrdersForSettledWorld(settled: string | null, heading: string | null): void {
+  if (settled) clearSentGoalsOutside(settled, heading)
 }
 
 /** Back to its desk. */

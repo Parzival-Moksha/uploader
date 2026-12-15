@@ -15,7 +15,7 @@
 
 'use client'
 
-import { brushStrokeEnded, brushStrokeStarted } from '../../lib/sound-moments'
+import { brushStrokeEnded, brushStrokeMoved, brushStrokeStarted } from '../../lib/sound-moments'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
@@ -59,6 +59,7 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
 
   // Mutable per-stroke state — refs so we don't trigger re-renders mid-drag.
   const strokeIdRef = useRef<string | null>(null)
+  const owner = useRef<number | null>(null)
   const lastSampleAtRef = useRef(0)
   const lastSampleRef = useRef<[number, number, number] | null>(null)
   const pointCountRef = useRef(0)
@@ -141,8 +142,11 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
     if (!id || !active) return
     const point = projectPointerToWorld(lastPointerRef.current.x, lastPointerRef.current.y)
     if (!point) return
+    const from = lastSampleRef.current
     const sampled = sampleIfDue(point)
     if (sampled) {
+      // The sound follows real movement, not the tiny drift of a still hand and an idle camera.
+      if (from && distanceBetween(point, from) > 0.004) brushStrokeMoved()
       setCursorWorldPos(point)
       appendLiveStrokePoint(id, point)
       worldMutationBus.broadcast({ kind: 'stroke_pointed', payload: { strokeId: id, point } })
@@ -162,8 +166,8 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
     const dom = gl.domElement
 
     const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) return
-      const hitStrokeId = findPaintStrokeHit(event.clientX, event.clientY)
+      if (event.button !== 0 || owner.current !== null) return
+      const hitStrokeId = event.pointerType === 'touch' ? null : findPaintStrokeHit(event.clientX, event.clientY)
       if (hitStrokeId) {
         event.preventDefault()
         event.stopPropagation()
@@ -178,6 +182,7 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
       if (!startPoint) return
       event.preventDefault()
       event.stopPropagation()
+      owner.current = event.pointerId
       try { dom.setPointerCapture(event.pointerId) } catch { /* not all platforms */ }
 
       const strokeId = makeStrokeId()
@@ -207,59 +212,49 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
     }
 
     const onPointerMove = (event: PointerEvent) => {
-      // Just cache the latest pointer for the unlocked case. Sampling is
-      // useFrame's job. While locked the cached coords are ignored anyway.
+      if (owner.current !== event.pointerId) return
       lastPointerRef.current = { x: event.clientX, y: event.clientY }
-      if (strokeIdRef.current) {
-        event.preventDefault()
-        event.stopPropagation()
+      event.preventDefault()
+      event.stopPropagation()
+    }
+
+    const onEnd = (event: PointerEvent) => {
+      if (owner.current !== event.pointerId) return
+      if (event.type === 'pointerup') {
+        // A fast swipe can finish before the next animation frame.
+        lastPointerRef.current = { x: event.clientX, y: event.clientY }
       }
+      finishStroke()
     }
-
-    const onPointerUp = (event: PointerEvent) => {
-      if (event.button !== 0) return
-      if (!strokeIdRef.current) return
+    const onBlur = () => finishStroke()
+    const blockPick = (event: MouseEvent) => {
       event.preventDefault()
-      event.stopPropagation()
-      try { dom.releasePointerCapture(event.pointerId) } catch { /* */ }
-      finishStroke()
+      event.stopImmediatePropagation()
     }
-
-    // pointercancel reports button === -1, so the up-handler's button guard
-    // would skip it and orphan the stroke. Always finalize on cancel.
-    const onPointerCancel = (event: PointerEvent) => {
-      if (!strokeIdRef.current) return
-      event.preventDefault()
-      event.stopPropagation()
-      try { dom.releasePointerCapture(event.pointerId) } catch { /* */ }
-      finishStroke()
-    }
-    const onGlobalPointerUp = () => {
-      if (!strokeIdRef.current) return
-      finishStroke()
-    }
-    const onWindowBlur = () => {
-      if (!strokeIdRef.current) return
-      finishStroke()
-    }
-
-    dom.addEventListener('pointerdown', onPointerDown, { capture: true })
-    dom.addEventListener('pointermove', onPointerMove, { capture: true })
-    dom.addEventListener('pointerup', onPointerUp, { capture: true })
-    dom.addEventListener('pointercancel', onPointerCancel, { capture: true })
-    window.addEventListener('pointerup', onGlobalPointerUp, true)
-    window.addEventListener('pointercancel', onGlobalPointerUp, true)
-    window.addEventListener('blur', onWindowBlur)
+    // Own the actual canvas, including on landscape phones that otherwise
+    // start a page pan and cancel the pointer after a few centimetres.
+    const previousTouchAction = dom.style.touchAction
+    dom.style.touchAction = 'none'
+    dom.addEventListener('pointerdown', onPointerDown, true)
+    dom.addEventListener('pointermove', onPointerMove, true)
+    dom.addEventListener('lostpointercapture', onEnd, true)
+    dom.addEventListener('click', blockPick, true)
+    dom.addEventListener('dblclick', blockPick, true)
+    window.addEventListener('pointerup', onEnd, true)
+    window.addEventListener('pointercancel', onEnd, true)
+    window.addEventListener('blur', onBlur)
 
     return () => {
-      if (strokeIdRef.current) finishStroke()
-      dom.removeEventListener('pointerdown', onPointerDown, { capture: true } as EventListenerOptions)
-      dom.removeEventListener('pointermove', onPointerMove, { capture: true } as EventListenerOptions)
-      dom.removeEventListener('pointerup', onPointerUp, { capture: true } as EventListenerOptions)
-      dom.removeEventListener('pointercancel', onPointerCancel, { capture: true } as EventListenerOptions)
-      window.removeEventListener('pointerup', onGlobalPointerUp, true)
-      window.removeEventListener('pointercancel', onGlobalPointerUp, true)
-      window.removeEventListener('blur', onWindowBlur)
+      finishStroke()
+      dom.style.touchAction = previousTouchAction
+      dom.removeEventListener('pointerdown', onPointerDown, true)
+      dom.removeEventListener('pointermove', onPointerMove, true)
+      dom.removeEventListener('lostpointercapture', onEnd, true)
+      dom.removeEventListener('click', blockPick, true)
+      dom.removeEventListener('dblclick', blockPick, true)
+      window.removeEventListener('pointerup', onEnd, true)
+      window.removeEventListener('pointercancel', onEnd, true)
+      window.removeEventListener('blur', onBlur)
     }
     // `settings` is intentionally NOT in the dep array — read via the
     // liveSettingsRef inside handlers. Otherwise we'd retear down every
@@ -270,10 +265,13 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
   function finishStroke() {
     const strokeId = strokeIdRef.current
     if (!strokeId) return
+    owner.current = null
+    strokeIdRef.current = null
+    endLiveStroke(strokeId)
+    setCursorWorldPos(null)
     brushStrokeEnded()
     const finalPoint = projectPointerToWorld(lastPointerRef.current.x, lastPointerRef.current.y)
     if (finalPoint) sampleIfDue(finalPoint)
-    strokeIdRef.current = null
     const points = allPointsRef.current
     const style = styleRef.current
     const finalStroke: PaintStroke = {
@@ -291,13 +289,12 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
     }
     if (points.length >= 6) {
       addPaintStroke(finalStroke)
+      window.dispatchEvent(new CustomEvent('oasis:own-stroke', { detail: { id: strokeId } }))
     }
     worldMutationBus.broadcast({ kind: 'stroke_ended', payload: { strokeId, finalStroke } })
-    endLiveStroke(strokeId)
     allPointsRef.current = []
     pointCountRef.current = 0
     lastSampleRef.current = null
-    setCursorWorldPos(null)
   }
 
   if (!active) return null

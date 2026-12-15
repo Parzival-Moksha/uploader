@@ -37,13 +37,17 @@
     "pic-to-3d": { "gpt2": "/ui/spellbook/tiles/pic-to-3d.gpt2.webp" },
     "summon-claude-code": { "gpt2": "/ui/spellbook/tiles/summon-claude-code.gpt2.webp" },
     "summon-codex": { "gpt2": "/ui/spellbook/tiles/summon-codex.gpt2.webp" },
+    "summon-gemini": { "gpt2": "/ui/spellbook/tiles/summon-custom-npc.gpt2.webp" },
+    "summon-grok": { "gpt2": "/ui/spellbook/tiles/summon-custom-npc.gpt2.webp" },
     "summon-any-model": { "gpt2": "/ui/spellbook/tiles/summon-any-model.gpt2.webp" },
     "summon-djinn": { "gpt2": "/ui/spellbook/tiles/summon-djinn.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-djinn.nano2.webp" },
     "summon-custom-npc": { "gpt2": "/ui/spellbook/tiles/summon-custom-npc.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-custom-npc.nano2.webp" },
     "summon-fighter-npc": { "gpt2": "/ui/spellbook/tiles/summon-fighter-npc.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-fighter-npc.nano2.webp" },
     "summon-openclaw": { "gpt2": "/ui/spellbook/tiles/summon-openclaw.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-openclaw.nano2.webp" },
     "summon-hermes": { "gpt2": "/ui/spellbook/tiles/summon-hermes.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-hermes.nano2.webp" },
-    "browser": { "gpt2": "/ui/spellbook/tiles/browser.gpt2.webp" }
+    "browser": { "gpt2": "/ui/spellbook/tiles/browser-media.gpt2.webp" },
+    "kick": { "gpt2": "/ui/spellbook/tiles/kick.gpt2.webp" },
+    "punch": { "gpt2": "/ui/spellbook/tiles/punch.gpt2.webp" }
   },
   "frame": {
     "corners": {

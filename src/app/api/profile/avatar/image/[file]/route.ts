@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import fs from 'fs/promises'
 import path from 'path'
 import sharp from 'sharp'
+import { profilePictureDir } from '@/lib/profile-picture-dir'
 
 const SAFE_AVATAR_FILE = /^([a-zA-Z0-9_-]+(?:-wide)?)\.(jpg|jpeg|png|webp|gif)$/i
 const CONTENT_TYPE: Record<string, string> = {
@@ -29,7 +30,7 @@ export async function GET(_request: Request, { params }: { params: { file: strin
     return NextResponse.json({ error: 'Invalid avatar file' }, { status: 400 })
   }
 
-  const avatarDir = path.join(process.cwd(), 'public', 'avatars')
+  const avatarDir = profilePictureDir()
   const [, stem, extRaw] = match
   const ext = extRaw.toLowerCase()
   const requestedPath = path.join(avatarDir, file)

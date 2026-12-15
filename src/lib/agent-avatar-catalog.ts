@@ -187,3 +187,16 @@ export function sanitizeAgentAvatarList<T extends { avatar3dUrl: string }>(entri
   })
   return { entries: sanitized, changed }
 }
+
+export function agentAvatarLabel(path: string | null | undefined): { name: string; thumb: string | null } {
+  if (!path) return { name: 'automatic', thumb: null }
+  const clean = path.split(/[?#]/)[0]
+  const entry = AGENT_AVATAR_CATALOG.find(item => item.path === clean)
+  if (entry) return { name: entry.name, thumb: `${(process.env.NEXT_PUBLIC_BASE_PATH || '')}/avatars/gallery/thumbs/${entry.id.replace(/^av_/, '')}.jpg` }
+  const file = clean.split('/').pop() || clean
+  const id = file.replace(/\.(vrm|glb)$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+  return {
+    name: file.replace(/\.(vrm|glb)$/i, ''),
+    thumb: id ? `${(process.env.NEXT_PUBLIC_BASE_PATH || '')}/avatars/gallery/thumbs/${id}.jpg` : null,
+  }
+}

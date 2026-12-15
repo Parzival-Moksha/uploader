@@ -8,6 +8,7 @@
 
 import { useState } from 'react'
 import creditsData from '../../../data/credits.json'
+import { Roll } from '@/components/ui-kit/Roll'
 
 type CategoryKey =
   | 'libraries'
@@ -102,11 +103,11 @@ function CategoryBlock({ label, entries }: { label: string; entries: CreditEntry
         </span>
         <span className="text-[9px] text-gray-500">{entries.length}</span>
       </button>
-      {open && (
+      <Roll open={open}>
         <ul className="space-y-1.5 px-2 pb-2 pt-1">
           {entries.map(entry => <CreditRow key={entry.id} entry={entry} />)}
         </ul>
-      )}
+      </Roll>
     </section>
   )
 }

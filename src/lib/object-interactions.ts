@@ -107,3 +107,25 @@ export function findNearestObjectInteraction(args: {
 
   return nearest
 }
+
+/** Desktop F and the touch button must use the same targets, transforms and ranges. */
+export function nearbyObjectAction(
+  state: ReturnType<typeof import('../store/oasisStore').useOasisStore.getState>,
+  actorPosition: [number, number, number] | null,
+) {
+  return findNearestObjectInteraction({
+    actorPosition,
+    behaviors: state.behaviors,
+    transforms: state.transforms,
+    catalogPlacements: state.placedCatalogAssets,
+    craftedScenes: state.craftedScenes,
+    conjuredAssets: state.conjuredAssets,
+    worldConjuredAssetIds: state.worldConjuredAssetIds,
+    portalGates: state.portalGates,
+    spatialWebObjects: state.spatialWebObjects,
+    text3dObjects: state.text3dObjects,
+    agentWindows: state.placedAgentWindows,
+    agentAvatars: state.placedAgentAvatars,
+    worldLights: state.worldLights,
+  })
+}

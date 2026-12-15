@@ -239,15 +239,19 @@ export function buildAuthoredClip(id: string, vrm: VRM): THREE.AnimationClip | n
       tracks.push(new THREE.QuaternionKeyframeTrack(`${node.name}.quaternion`, times, values))
     }
   }
-  // Seated: hips down (to chair height, or to the knees when kneeling) and a little back. Standing: where the rest
-  // pose has them.
+  // Seated: hips down (to chair height, or to the knees when kneeling) and a little back. Standing: hold the rest
+  // hips position explicitly so blending in from a seated clip (or after a mixer remount) always brings hips upright.
   const hips = vrm.humanoid.getNormalizedBoneNode('hips' as Parameters<typeof vrm.humanoid.getNormalizedBoneNode>[0])
   const rest = (vrm.humanoid as unknown as { normalizedRestPose?: { hips?: { position?: number[] } } }).normalizedRestPose?.hips?.position
-  if (spec.seated !== false && hips && rest) {
+  if (hips && rest) {
     const sign = vrm0 ? -1 : 1
     const values: number[] = []
-    const back = spec.seated === 0.56 ? 0.12 : 0.02 // a chair is behind; a kneeling body stays over its knees
-    for (let i = 0; i < keys; i++) values.push(rest[0], rest[1] * spec.seated, rest[2] - sign * rest[1] * back)
+    if (spec.seated !== false) {
+      const back = spec.seated === 0.56 ? 0.12 : 0.02 // a chair is behind; a kneeling body stays over its knees
+      for (let i = 0; i < keys; i++) values.push(rest[0], rest[1] * spec.seated, rest[2] - sign * rest[1] * back)
+    } else {
+      for (let i = 0; i < keys; i++) values.push(rest[0], rest[1], rest[2])
+    }
     tracks.push(new THREE.VectorKeyframeTrack(`${hips.name}.position`, times, values))
   }
   return new THREE.AnimationClip(id, duration, tracks)

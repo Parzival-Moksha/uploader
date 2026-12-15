@@ -8,6 +8,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 
 import {
   FIRST_MINUTE_CASTS,
+  FIRST_MINUTE_TAP_MS,
   finishFirstMinute,
   firstMinuteEnabled,
   getFirstMinuteState,
@@ -17,7 +18,6 @@ import {
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { freeMouseCasting } from '@/lib/cursor-aim'
 
-const TAP_MAX_MS = 350
 const TAP_MAX_MOVE_PX = 12
 
 export function FirstMinuteOverlay() {
@@ -49,10 +49,9 @@ export function FirstMinuteOverlay() {
   useEffect(() => {
     if (!enabled) return
     let down: { x: number; y: number; at: number; id: number } | null = null
-    // The 3D view, or the phone's look surface lying over it (MobileOasisControls).
-    const onCanvas = (target: EventTarget | null) => target instanceof HTMLCanvasElement || (target instanceof HTMLElement && target.hasAttribute('data-look-surface'))
+    // MobileOasisControls owns the phone's look surface, including its guided taps.
     const onDown = (e: PointerEvent) => {
-      if (!onCanvas(e.target) || (e.pointerType === 'mouse' && e.button !== 0)) return
+      if (!(e.target instanceof HTMLCanvasElement) || (e.pointerType === 'mouse' && e.button !== 0)) return
       down = { x: e.clientX, y: e.clientY, at: performance.now(), id: e.pointerId }
     }
     const onUp = (e: PointerEvent) => {
@@ -62,7 +61,7 @@ export function FirstMinuteOverlay() {
       const st = getFirstMinuteState()
       // Third person, free mouse: the bolt layer casts on the click itself, at the cursor (lib/cursor-aim.ts): not twice.
       if (st.done || !st.dummy || document.pointerLockElement || freeMouseCasting()) return
-      if (performance.now() - d.at > TAP_MAX_MS || Math.hypot(e.clientX - d.x, e.clientY - d.y) > TAP_MAX_MOVE_PX) return
+      if (performance.now() - d.at > FIRST_MINUTE_TAP_MS || Math.hypot(e.clientX - d.x, e.clientY - d.y) > TAP_MAX_MOVE_PX) return
       window.dispatchEvent(new CustomEvent('oasis:cast-firebolt'))
     }
     window.addEventListener('pointerdown', onDown, { capture: true })

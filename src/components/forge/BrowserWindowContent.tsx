@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react'
 import type { AgentWindow } from '../../lib/agent-window-types'
 import { useOasisStore } from '../../store/oasisStore'
-import { normalizeBrowserSurfaceUrl } from '../../lib/browser-surface'
+import { browserFrameSandbox, normalizeBrowserSurfaceUrl } from '../../lib/browser-surface'
 import { sameOasisPath } from '../../lib/browser-window-focus'
 import { BROWSER_ADDRESS_FOCUS_EVENT, takePlacedBrowserWindow } from '../../lib/browser-window-arrival'
 
@@ -74,6 +74,7 @@ export function BrowserWindowContent({ win }: { win: AgentWindow }) {
   const normalizedUrl = useMemo(() => normalizeBrowserSurfaceUrl(win.surfaceUrl), [win.surfaceUrl])
   // This Oasis under another local name (localhost vs 127.0.0.1) loads as a path: same origin, so its Esc is heard.
   const frameUrl = useMemo(() => (normalizedUrl && typeof window !== 'undefined' ? sameOasisPath(normalizedUrl, window.location) : normalizedUrl), [normalizedUrl])
+  const frameSandbox = useMemo(() => browserFrameSandbox(frameUrl, typeof window !== 'undefined' ? window.location : null), [frameUrl])
 
   useEffect(() => {
     setUrlDraft(win.surfaceUrl ?? '')
@@ -260,8 +261,9 @@ export function BrowserWindowContent({ win }: { win: AgentWindow }) {
           referrerPolicy="no-referrer"
           // Every frame a window shows runs sandboxed: scripts, forms and popups, never this site's origin, the
           // Oasis's own paths and the welcome page included, so an HTML file dropped under public/ cannot run as the
-          // owner (Merge Goat and Anorak, 28 Nov).
-          sandbox="allow-scripts allow-forms allow-popups"
+          // owner (Merge Goat and Anorak, 28 Nov). An https site on the open web runs as itself (its own storage),
+          // never as the Oasis: browserFrameSandbox in src/lib/browser-surface.ts.
+          sandbox={frameSandbox}
           className="h-full w-full border-0 bg-slate-950"
         />
       </div>

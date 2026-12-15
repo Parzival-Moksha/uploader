@@ -8,13 +8,27 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useFrameOnClose } from '../useFrameOnClose'
+import { showNotice } from '../GlobalNotice'
 import { SpellTabFrame } from './SpellTabFrame'
-import { CraftSpellBody } from './bodies/CraftSpellBody'
+import { useCraftSpellContent } from './bodies/CraftSpellBody'
 
 const SPELL_ID = 'text-to-3d'
 
 export function CraftSpellTab() {
   const [isOpen, setIsOpen] = useState(false)
+  const frameOnClose = useFrameOnClose(isOpen, 'craft')
+  const content = useCraftSpellContent({
+    active: isOpen,
+    onCraftStarted([x, y, z]) {
+      frameOnClose([x, y + 1.5, z])
+      setIsOpen(false)
+    },
+    onCraftFailed(message) {
+      frameOnClose(null)
+      showNotice(message, 'warn', { from: 'Text to 3D LLM' })
+    },
+  })
 
   useEffect(() => {
     const onOpen = (event: Event) => {
@@ -35,12 +49,12 @@ export function CraftSpellTab() {
   return (
     <SpellTabFrame
       isOpen={isOpen}
-      title="Text to 3D"
+      title="Text to 3D LLM"
       spellId={SPELL_ID}
       accentColor="#60A5FA"
       onClose={() => setIsOpen(false)}
     >
-      <CraftSpellBody />
+      {content}
     </SpellTabFrame>
   )
 }

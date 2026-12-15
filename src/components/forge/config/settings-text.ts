@@ -65,3 +65,14 @@ export function parchmentInkCss(scope: string): string {
   ].map(c => `:not([class*="${c}"])`).join('') + ':not(select):not(option):not(input):not(textarea)'
   return `${pale.map(c => `[data-kit-style="parchment"] ${scope} ${c}${own}`).join(', ')} { color: #3b2410 !important; opacity: 1 !important; }`
 }
+
+/**
+ * A dropdown the settings dress with a dark Tailwind background (Camera Mode's bg-gray-900) is drawn dark in WebKit too
+ * (Citizens, 14 Dec, iPhone: the native control painted it white under pale grey text, unreadable). `appearance: none`
+ * hands the box to our own background and colour, `color-scheme: dark` makes the open list dark, and a small caret
+ * stands in for the native arrow. The kit's own fields (.kit-field) keep their per-style look.
+ */
+export function settingsSelectCss(scope: string): string {
+  const caret = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23d1d5db' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\")"
+  return `${scope} select[class*="bg-"] { -webkit-appearance: none; appearance: none; color-scheme: dark; background-color: #111827; color: #d1d5db; background-image: ${caret}; background-repeat: no-repeat; background-position: right 10px center; background-size: 12px 8px; padding-right: 30px; }`
+}

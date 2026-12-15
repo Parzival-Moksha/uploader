@@ -11,6 +11,7 @@ import type { WorldLightType } from '../../../lib/conjure/types'
 import { LIGHT_INTENSITY_MAX, LIGHT_INTENSITY_STEP } from '../../../lib/conjure/types'
 import { SKY_BACKGROUNDS } from '../../scene-lib/constants'
 import { LightTooltipWrap } from './shared'
+import { Roll } from '@/components/ui-kit/Roll'
 
 interface WorldTabProps {
   setError: (error: string | null) => void
@@ -101,7 +102,7 @@ export function WorldTab({ setError }: WorldTabProps) {
             {SKY_BACKGROUNDS.find(s => s.id === worldSkyBackground)?.name || 'Procedural Stars'}
           </span>
         </button>
-        {!collapsedSections.has('sky') && (
+        <Roll open={!collapsedSections.has('sky')}>{() => (
           <div className="grid grid-cols-2 gap-1.5">
             {SKY_BACKGROUNDS.map(sky => {
               const isActive = worldSkyBackground === sky.id
@@ -125,7 +126,7 @@ export function WorldTab({ setError }: WorldTabProps) {
               )
             })}
           </div>
-        )}
+        )}</Roll>
       </div>
 
 
@@ -140,7 +141,7 @@ export function WorldTab({ setError }: WorldTabProps) {
             {terrainParams ? terrainParams.name : 'none'}
           </span>
         </button>
-        {!collapsedSections.has('terrain') && (<>
+        <Roll open={!collapsedSections.has('terrain')}>{() => (<>
           {/* Generate from prompt */}
           <div className="flex gap-1.5 mb-2">
             <input type="text" value={terrainPrompt} onChange={e => setTerrainPrompt(e.target.value)}
@@ -206,7 +207,7 @@ export function WorldTab({ setError }: WorldTabProps) {
               </div>
             </div>
           )}
-        </>)}
+        </>)}</Roll>
       </div>
 
       {/* ░▒▓█ LIGHTS — World illumination controls █▓▒░ */}
@@ -220,7 +221,7 @@ export function WorldTab({ setError }: WorldTabProps) {
             {worldLights.length} source{worldLights.length !== 1 ? 's' : ''}
           </span>
         </button>
-        {!collapsedSections.has('lights') && (<>
+        <Roll open={!collapsedSections.has('lights')}>{() => (<>
 
         {/* ── Scene lights: ambient / hemisphere / directional / environment (inline controls) ── */}
         {worldLights.filter(l => l.type === 'ambient' || l.type === 'hemisphere' || l.type === 'directional' || l.type === 'environment').map(light => {
@@ -524,7 +525,7 @@ export function WorldTab({ setError }: WorldTabProps) {
           </div>
           </LightTooltipWrap>
         ))}
-        </>)}
+        </>)}</Roll>
       </div>
 
 

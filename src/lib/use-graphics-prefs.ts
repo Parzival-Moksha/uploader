@@ -14,3 +14,8 @@ export function useGraphicsPrefs(): GraphicsPrefs {
   const level = useSyncExternalStore(subscribeFlopLevel, getFlopLevel, () => 0)
   return useMemo(() => capGraphicsPrefs(saved, capsForLevel(level)), [saved, level])
 }
+
+/** Whether folds roll (Settings > Graphics > Smooth UI animations, held off by the flop saver from tier 3). */
+export function useSmoothUi(): boolean {
+  return useGraphicsPrefs().smoothUi
+}

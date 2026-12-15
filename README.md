@@ -101,6 +101,12 @@ Then type `/oasis` in a new session (the first time it downloads the release and
 - You can talk instead of typing (T next to an agent): on this machine with the local helper above, or with your browser's speech recognition until it is ready.
 - Optional: an ElevenLabs voice with your own key (`ELEVENLABS_API_KEY` in `.env`). Then the text to be spoken goes to ElevenLabs under your account.
 
+## VR (Meta Quest)
+
+- The Oasis listens on this computer only (127.0.0.1), so a Quest's own browser cannot open it.
+- Connect the Quest to this computer with Meta Quest Link (cable) or Air Link (Wi-Fi), open the Oasis in desktop Chrome, and press Enter VR.
+- The headset then shows the Oasis that this computer draws; nothing is opened to your network.
+
 ## About this repository
 
 This is the packaged Oasis: the village, the agent engine, the Claude Code plugin and a Hermes skill, with only assets that may be passed on. A script makes it from the authors' main repository; pull requests here are welcome all the same and are carried over by hand (see CONTRIBUTING.md).
@@ -110,7 +116,7 @@ This is the packaged Oasis: the village, the agent engine, the Claude Code plugi
 - Your own body and every agent stand, idle, walk, jog, sprint, roll, talk with moving hands, cast, flinch and fall. These come from the Quaternius Universal Animation Library (CC0).
 - They do not dance, sit, wave or emote yet. The dances and some walks in the authors' own Oasis are Mixamo files, which Adobe does not allow to be passed on as files, so they are not in this package. A free set is being added.
 - With an ElevenLabs voice, an agent's mouth follows its words. With the browser's built-in voice it speaks, but the mouth does not move yet.
-- 44 avatars: 42 CC0, each saying so in its own file, and two of ours, the founder's own bodies, free to wear inside the Oasis.
+- 58 avatars: 56 CC0, each saying so in its own file, and two of ours, the founder's own bodies, free to wear inside the Oasis.
 
 ## Something broke?
 

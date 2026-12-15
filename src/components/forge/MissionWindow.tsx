@@ -9,6 +9,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { MATURITY_ACCENTS, type MissionData } from './MissionCard3D'
+import { Roll } from '@/components/ui-kit/Roll'
 
 const POS_KEY = 'oasis-mission-window-pos'
 const SIZE_KEY = 'oasis-mission-window-size'
@@ -187,7 +188,7 @@ export function MissionWindow({ mission, onClose, onRefetch }: {
         <div style={{ fontSize: 10, color: accent, marginBottom: 4, fontWeight: 600, cursor: 'pointer', userSelect: 'none' }} onClick={() => setShowDesc(!showDesc)}>
           {showDesc ? '▼' : '▶'} Descriptions
         </div>
-        {showDesc && (
+        <Roll open={showDesc}>{() => (
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 12 }}>
             <div>
               <div style={{ fontSize: 9, color: '#888', marginBottom: 2 }}>📋 Carbon (description)</div>
@@ -198,7 +199,7 @@ export function MissionWindow({ mission, onClose, onRefetch }: {
               <div style={{ fontSize: 11, color: '#999', whiteSpace: 'pre-wrap', lineHeight: 1.4, maxHeight: 150, overflowY: 'auto', fontFamily: 'monospace' }}>{mission.technicalSpec || '(none)'}</div>
             </div>
           </div>
-        )}
+        )}</Roll>
 
         {historyEntries.length > 0 && (
           <div style={{ marginTop: 10, maxHeight: 250, overflowY: 'auto', padding: '8px 10px', borderRadius: 6, background: 'rgba(255,255,255,0.02)' }}>

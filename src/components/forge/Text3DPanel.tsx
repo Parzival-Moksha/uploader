@@ -5,15 +5,16 @@
 
 'use client'
 
-import { useCallback, useContext, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import * as THREE from 'three'
+import { KitButton, KitPanel, KitSlider, KitTextField } from '@/components/ui-kit'
+import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
+import { useFrameOnClose } from './useFrameOnClose'
+import { wordsInView } from '@/lib/forge/words-in-view'
 
-import { useUILayer } from '@/lib/input-manager'
-import { SettingsContext } from '../scene-lib/contexts'
+import { useInputManager, useUILayer } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import {
-  TEXT3D_FONT_OPTIONS,
   TEXT3D_MAX_LENGTH,
   clampText3DInput,
   makeText3DId,
@@ -22,7 +23,11 @@ import {
 } from '@/lib/forge/text-3d-object'
 import { getCameraSnapshot } from '@/lib/camera-bridge'
 
-const PANEL_WIDTH = 300
+const PANEL_WIDTH = 320
+/** The one font Words uses (the owner's phone playtest, 14 Dec: no native font list). The one that ships with the page, so it works offline too. */
+const WORDS_FONT_ID: Text3DFontId = 'helvetiker_regular'
+/** The panel's width: 320 px, or the screen less its margins on a narrower one (the same number the drag clamp uses). */
+const panelWidth = () => typeof window === 'undefined' ? PANEL_WIDTH : Math.min(PANEL_WIDTH, Math.max(0, window.innerWidth - 2 * PANEL_MARGIN))
 const PANEL_MARGIN = 12
 const PANEL_POSITION_KEY = 'oasis-text3d-panel-position'
 
@@ -31,7 +36,7 @@ interface PanelPosition { x: number; y: number }
 function clampPanelPosition(position: PanelPosition): PanelPosition {
   if (typeof window === 'undefined') return position
   return {
-    x: Math.max(PANEL_MARGIN, Math.min(window.innerWidth - PANEL_WIDTH - PANEL_MARGIN, position.x)),
+    x: Math.max(PANEL_MARGIN, Math.min(window.innerWidth - panelWidth() - PANEL_MARGIN, position.x)),
     y: Math.max(PANEL_MARGIN, Math.min(window.innerHeight - 96, position.y)),
   }
 }
@@ -51,7 +56,6 @@ export function Text3DPanel() {
   const settings = useOasisStore(s => s.text3dSettings)
   const updateSettings = useOasisStore(s => s.updateText3dSettings)
   const addText3dObject = useOasisStore(s => s.addText3dObject)
-  const { settings: uiSettings } = useContext(SettingsContext)
 
   const [panelPosition, setPanelPosition] = useState<PanelPosition>(getInitialPanelPosition)
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
@@ -59,6 +63,7 @@ export function Text3DPanel() {
   const panelZIndex = useOasisStore(s => s.getPanelZIndex('text3d-panel', 9996))
 
   useUILayer('text3d-panel', isOpen)
+  const frameOnClose = useFrameOnClose(isOpen, 'words')
 
   useEffect(() => {
     if (!isOpen) return
@@ -116,23 +121,15 @@ export function Text3DPanel() {
   const handlePlace = useCallback(() => {
     const text = clampText3DInput(settings.text || '').trim()
     if (!text) return
-    const cam = getCameraSnapshot()
-    let position: [number, number, number] = [0, 1.5, -3]
-    let rotation: [number, number, number] = [0, 0, 0]
-    if (cam) {
-      // Place 3 metres in front of the camera at eye height; face the camera.
-      const fwd = new THREE.Vector3(cam.forward[0], cam.forward[1], cam.forward[2]).normalize()
-      const center = new THREE.Vector3(cam.position[0], cam.position[1], cam.position[2])
-      const drop = center.clone().addScaledVector(fwd, 3)
-      position = [drop.x, drop.y, drop.z]
-      const yaw = Math.atan2(fwd.x, fwd.z)
-      rotation = [0, yaw + Math.PI, 0]
-    }
+    const input = useInputManager.getState()
+    const mode = input.inputState === 'ui-focused' ? input._previousCameraState : input.inputState
+    const feet = mode === 'third-person' ? getPlayerAvatarPose()?.position : null
+    const { position, rotation, floorLimited } = wordsInView(getCameraSnapshot(), feet ?? null)
     const object: Text3DObject = {
       id: makeText3DId(),
       type: 'text_3d',
       text,
-      fontId: settings.fontId as Text3DFontId,
+      fontId: WORDS_FONT_ID,
       size: settings.size,
       depth: settings.depth,
       color: settings.color,
@@ -142,132 +139,66 @@ export function Text3DPanel() {
       rotation,
       createdAt: Date.now(),
     }
+    frameOnClose(floorLimited ? position : null)
     addText3dObject(object)
-  }, [settings, addText3dObject])
+    // Placed: the panel goes (Wizard's frameOnClose above then looks at the words), no second tap to get it out of the way.
+    close()
+  }, [settings, addText3dObject, frameOnClose, close])
 
   if (!isOpen || typeof document === 'undefined') return null
 
+  // The Forged kit panel (the owner, 13 Dec: no more glass box with its own font). Dragged by its title row; the kit's
+  // own plates, fields, sliders and a big Place button.
+  const onlyHead = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement
+    return Boolean(target.closest('.kit-panel-head')) && !target.closest('.kit-close')
+  }
   return createPortal(
     <div
       data-ui-panel
       data-menu-portal="text3d-panel"
-      className="fixed w-[300px] overflow-hidden rounded-lg border border-amber-400/30 shadow-2xl"
-      style={{
-        left: panelPosition.x,
-        top: panelPosition.y,
-        zIndex: panelZIndex,
-        background: `rgba(18, 13, 6, ${Math.max(0.72, uiSettings.uiOpacity ?? 0.85)})`,
-        color: '#fff3d6',
-        backdropFilter: 'blur(16px)',
-        boxShadow: '0 18px 60px rgba(0,0,0,0.45), 0 0 28px rgba(245,158,11,0.18)',
-      }}
+      className="fixed overflow-hidden"
+      style={{ left: panelPosition.x, top: panelPosition.y, width: panelWidth(), zIndex: panelZIndex, maxHeight: `calc(100vh - ${panelPosition.y}px - 12px)`, overflowY: 'auto' }}
       onMouseDown={() => bringPanelToFront('text3d-panel')}
-      onPointerDown={event => event.stopPropagation()}
+      onPointerDown={event => { if (onlyHead(event)) beginPanelDrag(event); event.stopPropagation() }}
+      onPointerMove={dragPanel}
+      onPointerUp={endPanelDrag}
+      onPointerCancel={endPanelDrag}
       onClick={event => event.stopPropagation()}
     >
-      <div
-        className="flex cursor-move select-none items-center justify-between border-b border-amber-400/15 px-3 py-2"
-        onPointerDown={beginPanelDrag}
-        onPointerMove={dragPanel}
-        onPointerUp={endPanelDrag}
-        onPointerCancel={endPanelDrag}
-      >
-        <div className="min-w-0">
-          <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-amber-200">Text 3D</div>
-          <div className="text-[9px] font-mono text-amber-300/55">extruded · shiny · placeable</div>
-        </div>
-        <button
-          onClick={close}
-          onPointerDown={event => event.stopPropagation()}
-          className="flex h-7 w-7 items-center justify-center rounded-md border border-white/10 text-lg leading-none text-amber-100/70 hover:border-red-400/40 hover:text-red-200"
-          aria-label="Close text 3d panel"
-        >
-          ×
-        </button>
-      </div>
-
-      <div className="space-y-3 p-3">
-        <textarea
-          value={settings.text}
-          onChange={e => updateSettings({ text: clampText3DInput(e.target.value) })}
-          rows={3}
-          maxLength={TEXT3D_MAX_LENGTH}
-          placeholder="Type your manifestation"
-          className="w-full resize-none rounded border border-white/10 bg-black/40 px-2 py-1.5 text-[12px] text-amber-50 placeholder-amber-100/30 focus:border-amber-300/40 focus:outline-none"
-        />
-
-        <div className="flex items-center gap-2">
-          <label className="w-16 text-[10px] font-mono text-amber-100/65">font</label>
-          <select
-            value={settings.fontId}
-            onChange={e => updateSettings({ fontId: e.target.value })}
-            className="flex-1 rounded border border-white/10 bg-black/40 px-2 py-1 text-[11px] text-amber-100"
-          >
-            {TEXT3D_FONT_OPTIONS.map(font => (
-              <option key={font.id} value={font.id}>{font.label}</option>
-            ))}
-          </select>
-        </div>
-
-        <Slider label="size"  value={settings.size}  min={0.05} max={3} step={0.05} format={v => `${v.toFixed(2)}m`} onChange={v => updateSettings({ size: v })} />
-        <Slider label="depth" value={settings.depth} min={0.01} max={1} step={0.01} format={v => `${(v * 100).toFixed(0)}cm`} onChange={v => updateSettings({ depth: v })} />
-        <Slider label="shine" value={settings.shininess} min={0} max={1} step={0.05} format={v => `${(v * 100).toFixed(0)}%`} onChange={v => updateSettings({ shininess: v })} />
-        <Slider
-          label="tone"
-          value={settings.toneBias}
-          min={-1}
-          max={1}
-          step={0.05}
-          format={v => v < -0.05 ? `B${Math.round(Math.abs(v) * 100)}` : v > 0.05 ? `W${Math.round(v * 100)}` : 'pick'}
-          onChange={v => updateSettings({ toneBias: v })}
-        />
-
-        <div className="flex items-center gap-2">
-          <label className="w-16 text-[10px] font-mono text-amber-100/65">color</label>
-          <input
-            type="color"
-            value={settings.color}
-            onChange={e => updateSettings({ color: e.target.value })}
-            className="h-7 flex-1 cursor-pointer rounded border border-white/10 bg-black/30"
+      <KitPanel title="Words in 3D" onClose={close}>
+        {/* Only the title row is a drag handle: it moves and cannot be selected; the text box stays selectable. */}
+        <style>{`[data-menu-portal="text3d-panel"] .kit-panel-head { cursor: move; user-select: none; -webkit-user-select: none; }`}</style>
+        <div className="flex flex-col gap-2">
+          <KitTextField
+            multiline
+            rows={2}
+            value={settings.text}
+            onChange={e => updateSettings({ text: clampText3DInput(e.target.value) })}
+            maxLength={TEXT3D_MAX_LENGTH}
+            placeholder="Type your manifestation"
           />
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1">
+            <KitSlider label="Size" value={settings.size} min={0.05} max={3} step={0.05} format={v => `${v.toFixed(2)}m`} onChange={v => updateSettings({ size: v })} />
+            <KitSlider label="Depth" value={settings.depth} min={0.01} max={1} step={0.01} format={v => `${(v * 100).toFixed(0)}cm`} onChange={v => updateSettings({ depth: v })} />
+            <KitSlider label="Shine" value={settings.shininess} min={0} max={1} step={0.05} format={v => `${(v * 100).toFixed(0)}%`} onChange={v => updateSettings({ shininess: v })} />
+            <KitSlider
+              label="Tone"
+              value={settings.toneBias}
+              min={-1}
+              max={1}
+              step={0.05}
+              format={v => v < -0.05 ? `B${Math.round(Math.abs(v) * 100)}` : v > 0.05 ? `W${Math.round(v * 100)}` : 'pick'}
+              onChange={v => updateSettings({ toneBias: v })}
+            />
+          </div>
+          <KitTextField label="Colour" type="color" value={settings.color} onChange={e => updateSettings({ color: e.target.value })} style={{ height: 36, padding: 2, cursor: 'pointer' }} />
+          <KitButton variant="primary" onClick={handlePlace} disabled={!settings.text.trim()} style={{ width: '100%', minHeight: 52, fontSize: 15, marginTop: 4 }}>
+            Place
+          </KitButton>
         </div>
-
-        <button
-          onClick={handlePlace}
-          disabled={!settings.text.trim()}
-          className="w-full rounded-md border border-amber-300/60 bg-amber-400/25 px-3 py-2 text-[11px] font-bold uppercase tracking-wide text-amber-50 transition-colors hover:bg-amber-400/40 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          Place 3m in front
-        </button>
-
-        <p className="text-[9px] leading-snug text-amber-200/40">
-          Drops in front of your view. Drag with the Joystick after placement to fine-tune.
-        </p>
-      </div>
+      </KitPanel>
     </div>,
     document.body,
-  )
-}
-
-function Slider({ label, value, min, max, step, format, onChange }: {
-  label: string
-  value: number
-  min: number
-  max: number
-  step: number
-  format: (v: number) => string
-  onChange: (v: number) => void
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <label className="w-16 text-[10px] font-mono text-amber-100/65">{label}</label>
-      <input
-        type="range" min={min} max={max} step={step}
-        value={value}
-        onChange={e => onChange(parseFloat(e.target.value))}
-        className="flex-1 h-1 cursor-pointer accent-amber-400"
-      />
-      <span className="w-14 text-right text-[9px] font-mono text-amber-100/55">{format(value)}</span>
-    </div>
   )
 }

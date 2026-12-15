@@ -148,7 +148,7 @@ export function setupBobbyroe(scene: THREE.Scene, camera: THREE.PerspectiveCamer
 // Procedural seamless texture so we don't need a remote asset.
 // ─────────────────────────────────────────────────────────────────────────────
 
-function makeInfiniteTubeTexture(): THREE.CanvasTexture {
+export function makeInfiniteTubeTexture(): THREE.CanvasTexture {
   // Holographic-grid seamless tile. 256×256 fits nicely on a tube.
   const c = makeCanvas()
   c.width = c.height = 256

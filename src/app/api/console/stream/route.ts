@@ -4,14 +4,19 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { patchConsole, patchStdio, getLines, subscribe, type ConsoleLine } from '@/lib/console-buffer'
+import { isHostedOasis } from '@/lib/oasis-profile'
 
 // Ensure console + stdout/stderr are patched on first import
-patchConsole()
-patchStdio()
+if (!isHostedOasis()) {
+  patchConsole()
+  patchStdio()
+}
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
+  if (isHostedOasis()) return new Response(null, { status: 404 })
+
   const encoder = new TextEncoder()
   let unsub: (() => void) | null = null
 

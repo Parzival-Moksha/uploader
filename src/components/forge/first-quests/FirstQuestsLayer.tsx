@@ -16,27 +16,46 @@ import * as THREE from 'three'
 import {
   DUMMY_HITS_FOR_QUEST,
   applyFirstQuestsParam,
-  setQuestWorld,
+  giveUpQuestLink,
+  setQuestWorldView,
   setQuestWorldWritable,
   firstQuestsPayXp,
+  questStepsPay,
+  completeBasicStep,
+  payOwedBasicSteps,
+  unpaidBasicSteps,
   completeQuest,
   decideFirstQuests,
+  firstQuestsRunning,
   getFirstQuests,
   getQuestLight,
   setQuestProgress,
   subscribeFirstQuests,
   takeQuestSignal,
 } from '@/lib/first-quests/state'
-import { finishFirstMinute, getFirstMinuteState, resetFirstMinute, startFirstMinute, subscribeFirstMinute } from '@/lib/first-minute'
+import { finishFirstMinute, firstMinuteEnabled, getFirstMinuteState, resetFirstMinute, startFirstMinute, subscribeFirstMinute } from '@/lib/first-minute'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { freshInstallInputs } from '@/lib/village/quest-signals'
 import { refreshCachedJson } from '@/lib/cached-json'
 import { worldCanBeWritten } from '@/lib/first-quests/welcome'
+import { isQuietQuestWorld, questWorldIdOf, questWorldLoaded } from '@/lib/first-quests/quiet-worlds'
 import { useOasisStore } from '@/store/oasisStore'
+import { awardXp, sendFirstStepXp } from '@/hooks/useXp'
+import { LOOK_STEP_RAD, MOVE_STEP_M, headingOf, turnBetween } from '@/lib/first-quests/basics'
 
 const WALK_FALLBACK_M = 6
 const DUMMY_WAIT_MS = 2000
 const DUMMY_CLEAR_MS = 2500
+/** A step whose XP did not go through (429, offline) is tried again after this long. */
+const STEP_RETRY_MS = 30_000
+/** The look step counts turns only after a quest has been up this long (the intro's camera settle is not a look). */
+const LOOK_GRACE_MS = 1500
+/** One sample (250 ms) further than this is a spawn or a world load, not a step: not counted. */
+const MOVE_JUMP_M = 3
+/** One sample's turn bigger than this is the camera snapping (a spawn, a respawn), not a look: not counted. */
+const LOOK_JUMP_RAD = 1.2
+/** The world the address links to has not opened after this long (no world list, say): the chain stops waiting. */
+const LINK_WAIT_MS = 30_000
 
 /** Objects of the player's in this world (catalog things, crafted scenes, conjured assets). */
 function worldObjectCount(): number {
@@ -50,10 +69,21 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
   // A world-bound quest in another world (the light and the dummy stand in the chain's home world): nothing to detect.
   const current = quests.elsewhere ? null : quests.current
 
-  // ── which world the player stands in (the chain's home is the first it is seen in) ──
-  const activeWorldId = useOasisStore(s => s.activeWorldId)
-  const worldName = useOasisStore(s => s.worldRegistry.find(w => w.id === s.activeWorldId)?.name ?? null)
-  useEffect(() => { setQuestWorld(activeWorldId ? { id: activeWorldId, name: worldName || 'the first world' } : null) }, [activeWorldId, worldName])
+  // ── which world is on screen (the viewed one in view mode), whether it has loaded, and whether it is a Google Form
+  // or slide-deck world (the visitor came for the form or the deck: the chain hides there). Nothing shows, counts or
+  // becomes the chain's home until the world, and the one the address links to, has arrived (Merge Kid, 13 Dec). ──
+  const worldId = useOasisStore(questWorldIdOf)
+  const worldName = useOasisStore(s => (s.isViewMode ? (questWorldLoaded(s) ? s.viewingWorldMeta?.name : null) : s.worldRegistry.find(w => w.id === s.activeWorldId)?.name) ?? null)
+  const worldLoaded = useOasisStore(questWorldLoaded)
+  const quietWorld = useOasisStore(isQuietQuestWorld)
+  useEffect(() => {
+    setQuestWorldView({ world: worldId ? { id: worldId, name: worldName || 'the first world' } : null, loaded: worldLoaded, quiet: quietWorld })
+  }, [worldId, worldName, worldLoaded, quietWorld])
+  // A link whose world never opens (no world list to open it from): the chain stops waiting for it.
+  useEffect(() => {
+    const timer = window.setTimeout(giveUpQuestLink, LINK_WAIT_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   // A read-only hosted world cannot finish place-thing, so that quest leaves the path until the world can be written.
   const writable = useOasisStore(s => {
@@ -96,6 +126,69 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
   // ── XP for a finished quest (not a skipped one): booked by the page server into Mindcraft's one total, then told to
   // the page (oasis:quest-xp, Hipster's strike) and the profile read again (the level). Not on the deployed Oasis. ──
   useEffect(() => {
+    if (!hosted) return
+    // The deployed Oasis: the same strike, paid from the visitor's own XP (their session's /api/xp; the owner, 13 Dec:
+    // placing an object there gave no reward at all). A replay pays nothing there either.
+    const onComplete = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id
+      if (!id) return
+      if (!questStepsPay()) { window.dispatchEvent(new CustomEvent('oasis:quest-xp', { detail: { id, xp: 0, replay: true } })); return }
+      void awardXp('QUEST_STEP_COMPLETE').then(result => {
+        if (!result) return
+        window.dispatchEvent(new CustomEvent('oasis:quest-xp', { detail: { id, xp: result.xp, total: result.totalXp, level: result.level, leveledUp: result.leveledUp } }))
+      })
+    }
+    window.addEventListener('oasis:quest-complete', onComplete)
+    return () => window.removeEventListener('oasis:quest-complete', onComplete)
+  }, [hosted])
+
+  // ── the small steps: each pays a little XP into the visitor's own total (the bar moves, "+25"), on an install and
+  // on the deployed Oasis; a replay pays nothing (the step still turns green). The server books each step once ever
+  // per visitor (/api/xp/first-step), so a step without an answer (offline, 429, 5xx) is simply sent again later, and
+  // two tabs pay once. "+25" shows only in the tab whose request booked it (oasis:quest-step-paid; Merge Kid, 13 Dec). ──
+  const paying = useRef(false)
+  const retryAt = useRef(0)
+  useEffect(() => {
+    const payOwed = async () => {
+      if (paying.current) return
+      paying.current = true
+      try {
+        const outcome = await payOwedBasicSteps(
+          sendFirstStepXp,
+          (step, xp) => window.dispatchEvent(new CustomEvent('oasis:quest-step-paid', { detail: { step, xp } })),
+        )
+        if (outcome === 'later') retryAt.current = Date.now() + STEP_RETRY_MS
+      } finally { paying.current = false }
+    }
+    const onStep = (event: Event) => {
+      if ((event as CustomEvent<{ payXp?: boolean }>).detail?.payXp === true) void payOwed()
+    }
+    window.addEventListener('oasis:quest-step', onStep)
+    void payOwed()
+    const timer = window.setInterval(() => { if (Date.now() >= retryAt.current && unpaidBasicSteps().length) void payOwed() }, STEP_RETRY_MS / 3)
+    return () => { window.removeEventListener('oasis:quest-step', onStep); window.clearInterval(timer) }
+  }, [])
+
+  // ── pinch to zoom (a phone's step): the joystick layer's pinch says so on the window (the state counts it only
+  // while the chain runs) ──
+  useEffect(() => {
+    const onZoom = () => { completeBasicStep('zoom') }
+    window.addEventListener('oasis:tps-zoom-delta', onZoom)
+    return () => window.removeEventListener('oasis:tps-zoom-delta', onZoom)
+  }, [])
+
+  // ── Jump and Dash (Anorakdev, 14 Dec): the walking avatar says when it takes off and when a dash begins. Counted
+  // like the others only while the chain runs in an open world, so a jump in a form hall waits for the world after
+  // its portal (state.ts completeBasicStep). ──
+  useEffect(() => {
+    const onJump = () => { completeBasicStep('jump') }
+    const onDash = () => { completeBasicStep('dash') }
+    window.addEventListener('oasis:player-jump', onJump)
+    window.addEventListener('oasis:player-dash', onDash)
+    return () => { window.removeEventListener('oasis:player-jump', onJump); window.removeEventListener('oasis:player-dash', onDash) }
+  }, [])
+
+  useEffect(() => {
     if (hosted) return
     const onComplete = (event: Event) => {
       const id = (event as CustomEvent<{ id?: string }>).detail?.id
@@ -129,10 +222,35 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
   useEffect(() => {
     if (current !== 'cast-dummy') return
     // Firebolt in hand unless a bolt is already: the place quest just before leaves its own spell selected (the first
-    // recording, 30 Nov: ten casts, nothing in hand, no hits).
-    const store = useOasisStore.getState()
-    const bolt = store.selectedSpellId === 'firebolt' || store.selectedSpellId === 'lightning-bolt' || store.selectedSpellId === 'ice-bolt'
-    if (!bolt) store.setSelectedSpellId('firebolt')
+    // recording, 30 Nov: ten casts, nothing in hand, no hits). Armed through the spell book's own path (play mode on,
+    // a pending placement dropped), and armed again whenever the hand empties while the quest is up: its words say
+    // "you are holding a fire spell" (the owner's phone playtest, 14 Dec: quest 3 with nothing in hand).
+    const holdsBolt = () => {
+      const id = useOasisStore.getState().selectedSpellId
+      return id === 'firebolt' || id === 'lightning-bolt' || id === 'ice-bolt'
+    }
+    const arm = () => window.dispatchEvent(new CustomEvent('oasis:cast-spell', { detail: { spellId: 'firebolt' } }))
+    // Every arm, the first one too, asks the live quest when it runs, never this render's `current`: a world switch
+    // empties the hand, and a view just classified as loading pauses the quest before React re-renders; Fire Bolt must
+    // not land in the next or loading world nor cancel a placement there (Merge Kid, 14 Dec).
+    const homeWorld = questWorldIdOf(useOasisStore.getState())
+    let live = true
+    let rearm: number | null = null
+    const mayArm = (): boolean => {
+      if (!live || !firstQuestsRunning()) return false
+      const q = getFirstQuests() // null current while the quest world is loading or quiet
+      if (q.current !== 'cast-dummy' || q.elsewhere) return false
+      const now = useOasisStore.getState()
+      if (questWorldIdOf(now) !== homeWorld || !questWorldLoaded(now)) return false
+      return !holdsBolt() // another spell in hand (the place quest's own) is swapped for Fire Bolt
+    }
+    if (mayArm()) arm()
+    // The re-arm waits a tick (the hand empties inside other store writes).
+    const offHand = useOasisStore.subscribe((s, prev) => {
+      if (!prev.selectedSpellId || s.selectedSpellId) return
+      if (rearm !== null) window.clearTimeout(rearm)
+      rearm = window.setTimeout(() => { rearm = null; if (!useOasisStore.getState().selectedSpellId && mayArm()) arm() }, 0)
+    })
     // Wizard places the dummy; if none stands after 2 s, one goes where the camera looks.
     const timer = window.setTimeout(() => {
       if (getFirstMinuteState().dummy) return
@@ -151,7 +269,7 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
     }
     onDummy()
     const off = subscribeFirstMinute(onDummy)
-    return () => { window.clearTimeout(timer); off() }
+    return () => { live = false; if (rearm !== null) window.clearTimeout(rearm); window.clearTimeout(timer); off(); offHand() }
   }, [current, camera])
 
   // The quest done: the dummy goes a moment later (a layer, never saved into the world).
@@ -160,6 +278,12 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
     const timer = window.setTimeout(() => resetFirstMinute(), DUMMY_CLEAR_MS)
     return () => window.clearTimeout(timer)
   }, [quests.done])
+
+  // The quest skipped: the dummy goes at once (no death to show; Merge Kid, 13 Dec: it stood on until the chain closed).
+  useEffect(() => {
+    if (!quests.skipped.includes('cast-dummy') || !getFirstMinuteState().dummy || firstMinuteEnabled()) return
+    resetFirstMinute()
+  }, [quests.skipped])
 
   // ── quest 3: one more object than when it came up ──
   useEffect(() => {
@@ -171,14 +295,45 @@ export function FirstQuestsLayer({ hosted }: { hosted: boolean }) {
   // ── quest 1: reach the light (or walk a little, if no light stands) ──
   const walkStart = useRef<[number, number, number] | null>(null)
   const lastCheck = useRef(0)
-  useEffect(() => { walkStart.current = null }, [current])
+  // The small steps: the path walked (small samples only) and the turns added up since the quest came up.
+  const steps = useRef<{ since: number; last: [number, number, number] | null; walked: number; heading: number | null; turned: number }>({ since: 0, last: null, walked: 0, heading: null, turned: 0 })
+  const lookDir = useRef(new THREE.Vector3())
+  useEffect(() => {
+    walkStart.current = null
+    steps.current = { since: performance.now(), last: null, walked: 0, heading: null, turned: 0 }
+  }, [current])
   useFrame(() => {
-    if (current !== 'walk-to-light') return
+    // The small steps count under any quest of the chain (one reached the light early: look and pinch stay open).
+    // The closing card too: a one-quest path ends at the light (Merge Kid, 13 Dec).
+    const basics = quests.basics
+    if ((!current && !quests.finished) || (current !== 'walk-to-light' && basics.includes('move') && basics.includes('look'))) return
     const now = performance.now()
     if (now - lastCheck.current < 250) return
     lastCheck.current = now
     const pose = getPlayerAvatarPose()
     if (!pose) return
+    const st = steps.current
+    if (!basics.includes('move')) {
+      if (st.last) {
+        const d = Math.hypot(pose.position[0] - st.last[0], pose.position[2] - st.last[2])
+        if (d < MOVE_JUMP_M) st.walked += d
+      }
+      st.last = pose.position
+      if (st.walked >= MOVE_STEP_M) completeBasicStep('move')
+    }
+    if (!basics.includes('look')) {
+      const dir = camera.getWorldDirection(lookDir.current)
+      const heading = Math.hypot(dir.x, dir.z) > 0.15 ? headingOf(dir.x, dir.z) : null
+      if (heading !== null && now - st.since >= LOOK_GRACE_MS) {
+        if (st.heading !== null) {
+          const turn = Math.abs(turnBetween(st.heading, heading))
+          if (turn < LOOK_JUMP_RAD) st.turned += turn
+        }
+        if (st.turned >= LOOK_STEP_RAD) completeBasicStep('look')
+      }
+      st.heading = heading
+    }
+    if (current !== 'walk-to-light') return
     const [x, , z] = pose.position
     const light = getQuestLight()
     if (light) {

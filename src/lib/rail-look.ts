@@ -52,7 +52,7 @@ export function useRailLook(): RailLookId {
 }
 
 /** Which small picture a rail button gets, from its label. */
-export type RailIcon = 'menu' | 'world' | 'spells' | 'agents' | 'profile' | 'settings' | 'help' | 'none'
+export type RailIcon = 'menu' | 'world' | 'spells' | 'agents' | 'chat' | 'profile' | 'settings' | 'help' | 'none'
 
 export function railIconFor(label: string): RailIcon {
   const key = label.trim().toLowerCase()
@@ -60,6 +60,7 @@ export function railIconFor(label: string): RailIcon {
   if (key === 'world' || key === 'worlds') return 'world'
   if (key === 'spells') return 'spells'
   if (key === 'agents') return 'agents'
+  if (key === 'chat') return 'chat'
   if (key === 'settings' || key === 'config') return 'settings'
   if (key === 'help') return 'help'
   if (key === 'profile' || key === 'character') return 'profile'
@@ -73,6 +74,7 @@ export function railPlateFor(icon: RailIcon): { plate: string; plaque: string } 
     case 'world': return { plate: 'blue', plaque: 'stone' }
     case 'spells': return { plate: 'gold', plaque: 'gold' }
     case 'agents': return { plate: 'green', plaque: 'vine' }
+    case 'chat': return { plate: 'green', plaque: 'vine' }
     case 'profile': return { plate: 'violet', plaque: 'wood' }
     case 'settings': return { plate: 'silver', plaque: 'slate' }
     case 'help': return { plate: 'blue', plaque: 'stone' }

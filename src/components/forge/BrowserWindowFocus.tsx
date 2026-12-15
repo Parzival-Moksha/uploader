@@ -31,7 +31,8 @@ import {
 } from '../../lib/browser-window-focus'
 import { addVillageProximityRival, isInVillagePlaza } from '../village/village-actions'
 import { getAudioElement } from './WorldObjects'
-import { VIDEO_BUTTON_EVENT, arrowsStepVideo, isWalkingKey, mediaSpots, mediaStepDelta, musicYieldsTo, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys, type MediaObject, type PlayState, type VideoSpot } from '../../lib/video-keys'
+import { VIDEO_BUTTON_EVENT, arrowsStepVideo, isWalkingKey, mediaStepDelta, musicYieldsTo, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys } from '../../lib/video-keys'
+import { mediaSpotsNow, videoPlayState } from '../../lib/media-spots-now'
 import { findNearestObjectInteraction } from '../../lib/object-interactions'
 import { getSelectedVillageAgent } from '../../lib/village/agent-selection'
 import { WELCOME_HUB_WORLD_ID } from '../../lib/portal-gates'
@@ -135,34 +136,6 @@ export function nearestFunctionalObject(actor: Vec3 | null = actorNow()): { id: 
 
 // ── video and music in reach: F plays and pauses, E steps 5 s back, G 15 s forward (lib/video-keys.ts) ──
 
-function mediaSpotsNow(): VideoSpot[] {
-  const s = useOasisStore.getState()
-  const inWorld = new Set(s.worldConjuredAssetIds)
-  const objects: MediaObject[] = []
-  for (const placed of s.placedCatalogAssets) {
-    objects.push({
-      id: placed.id,
-      position: (s.transforms[placed.id]?.position ?? placed.position) as Vec3,
-      scale: placed.scale,
-      videoUrl: placed.videoUrl,
-      placedAudioUrl: placed.audioUrl,
-      behaviorAudioUrl: s.behaviors[placed.id]?.audioUrl,
-      player: true,
-    })
-  }
-  for (const asset of s.conjuredAssets) {
-    if (!inWorld.has(asset.id) || asset.status !== 'ready' || !asset.glbPath) continue
-    objects.push({
-      id: asset.id,
-      position: (s.transforms[asset.id]?.position ?? asset.position) as Vec3,
-      scale: asset.scale,
-      behaviorAudioUrl: s.behaviors[asset.id]?.audioUrl,
-      player: true,
-    })
-  }
-  return mediaSpots(objects, STUDIO_PREVIEW_PREFIX)
-}
-
 /** Where he stands for an interaction or the Portal Zero export, matching those handlers. */
 function bodyNow(): Vec3 | null {
   const pose = getPlayerAvatarPose()
@@ -213,13 +186,6 @@ export function videoUnderKeysNow(actor: Vec3 | null = actorNow()): { id: string
   const video = videoUnderKeys(spots.filter(spot => spot.kind !== 'music'), actor, selected)
   if (video) return video
   return videoUnderKeys(spots.filter(spot => spot.kind === 'music'), actor, selected)
-}
-
-/** Its play state as the screen shows it (this viewer's own when he took local control, as VideoPlaneRenderer reads). */
-function videoPlayState(id: string): PlayState | undefined {
-  const s = useOasisStore.getState()
-  const shared = s.behaviors[id]?.audioState as PlayState | undefined
-  return (s.audioPlaybackScopes[id] || 'shared') === 'local' ? (s.localAudioBehaviors[id]?.audioState as PlayState | undefined) ?? shared : shared
 }
 
 /** The video or music holding the keys. Talk, a station, and a functional object go first for both.

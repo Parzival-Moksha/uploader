@@ -4,11 +4,11 @@
 // map covers a square around what the camera looks at. Costs are kept down three ways:
 //   - the map follows the view in whole texels of the map, so shadow edges do not swim;
 //   - it is redrawn when needed (see shadowRefreshDue): on every frame while a caster in range
-//     moves, 60 times a second otherwise, or as often as the owner set. Moving or turning the
-//     camera alone never redraws it: the map lives in the world;
+//     moves, 60 times a second otherwise, or as often as the owner set. The map stays in place
+//     until the camera crosses a centre step, which requests an immediate redraw;
 //   - "avatars only" keeps world objects out of the shadow pass altogether.
 
-import { Matrix4, Vector3 } from 'three'
+import { Matrix4, Vector3, type Object3D } from 'three'
 
 /** Half the side of the square the shadow map covers, metres. */
 export const SUN_SHADOW_HALF_SIZE = 32
@@ -79,6 +79,32 @@ export function snapShadowCenter(wanted: Vector3, toSun: Vector3, texelMetres: n
   return out.copy(_point).applyMatrix4(_view)
 }
 
+function hasShadowCaster(root: Object3D): boolean {
+  return root.castShadow || root.children.some(hasShadowCaster)
+}
+
+/** Movement promotes the map to full refresh only if the moving root can cast into it. */
+export function shadowCastersMoved(movers: readonly Object3D[], last: { places: Float32Array; count: number }): boolean {
+  if (last.places.length < movers.length * 3) last.places = new Float32Array(movers.length * 3 + 96)
+  let moved = last.count !== movers.length
+  last.count = movers.length
+  const places = last.places
+  for (let i = 0; i < movers.length; i++) {
+    const root = movers[i]
+    const e = root.matrixWorld.elements
+    const o = i * 3
+    if (!moved && (
+      Math.abs(places[o] - e[12]) > 0.001 ||
+      Math.abs(places[o + 1] - e[13]) > 0.001 ||
+      Math.abs(places[o + 2] - e[14]) > 0.001
+    )) {
+      moved = hasShadowCaster(root)
+    }
+    places[o] = e[12]; places[o + 1] = e[13]; places[o + 2] = e[14]
+  }
+  return moved
+}
+
 export interface ShadowRefreshInput {
   /** The owner's setting: 'auto', every 'frame', or at most '60' / '30' times a second. */
   refresh: 'auto' | 'frame' | '60' | '30'
@@ -125,15 +151,39 @@ export function wantedShadowCenter(camera: { x: number; z: number }, forward: { 
 /** Name of the uniform that carries the ambient dim (0: none) into every lit material. */
 export const SUN_SHADOW_DIM_UNIFORM = 'oasisSunShadowDim'
 
+const SUN_SHADOW_SAMPLE = 'getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] )'
+const THREE_DIRECT_SUN_SHADOW = `directLight.color *= ( directLight.visible && receiveShadow ) ? ${SUN_SHADOW_SAMPLE} : 1.0;`
+const SUN_SHADOW_SAMPLE_MARK = '/* oasis-sun-shadow-first-light */'
+
+function reuseDirectSunShadow(chunk: string): string {
+  if (chunk.startsWith(SUN_SHADOW_SAMPLE_MARK) || !chunk.includes(THREE_DIRECT_SUN_SHADOW)) return chunk
+
+  return /* glsl */ `${SUN_SHADOW_SAMPLE_MARK}
+#if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0 && defined( RE_Direct )
+  #define OASIS_DIRECT_SUN_SHADOW
+  float oasisSunLit = 1.0;
+#endif
+${chunk.replace(THREE_DIRECT_SUN_SHADOW, /* glsl */ `
+    #if UNROLLED_LOOP_INDEX == 0
+      oasisSunLit = receiveShadow ? ${SUN_SHADOW_SAMPLE} : 1.0;
+      directLight.color *= directLight.visible ? oasisSunLit : 1.0;
+    #else
+      ${THREE_DIRECT_SUN_SHADOW}
+    #endif
+`)}
+`
+}
+
 /**
  * GLSL for three's shader chunks, so that a sun shadow also takes away part of the ambient and
  * sky light (Oasis worlds are lit mostly by those; a shadow that only blocks the sun's own share
  * barely shows). `declare` goes after `shadowmap_pars_fragment`, `apply` after
- * `lights_fragment_end`. Both only do anything in a shader compiled with a directional shadow
- * map, and with the uniform at 0 (its value when nobody sets it) nothing changes.
+ * `lights_fragment_end`. The direct chunk saves the first light's sample for reuse by the
+ * ambient code. With the uniform at 0 (its value when nobody sets it), there is no ambient dim.
  */
-export function sunShadowAmbientChunks(): { declare: string; apply: string } {
+export function sunShadowAmbientChunks(direct: string): { declare: string; direct: string; apply: string } {
   return {
+    direct: reuseDirectSunShadow(direct),
     declare: /* glsl */ `
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
   uniform float ${SUN_SHADOW_DIM_UNIFORM};
@@ -142,8 +192,11 @@ export function sunShadowAmbientChunks(): { declare: string; apply: string } {
     apply: /* glsl */ `
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
   {
+    // Preserve ambient shadows if a material or Three revision has no reusable sample.
+    #ifndef OASIS_DIRECT_SUN_SHADOW
     DirectionalLightShadow oasisSunShadow = directionalLightShadows[ 0 ];
     float oasisSunLit = receiveShadow ? getShadow( directionalShadowMap[ 0 ], oasisSunShadow.shadowMapSize, oasisSunShadow.shadowBias, oasisSunShadow.shadowRadius, vDirectionalShadowCoord[ 0 ] ) : 1.0;
+    #endif
     float oasisAmbientKept = mix( 1.0 - ${SUN_SHADOW_DIM_UNIFORM}, 1.0, oasisSunLit );
     reflectedLight.indirectDiffuse *= oasisAmbientKept;
     reflectedLight.indirectSpecular *= oasisAmbientKept;

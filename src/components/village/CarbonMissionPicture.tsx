@@ -1,21 +1,8 @@
 'use client'
 import { useEffect, useState } from 'react'
+import { openVillageImages } from './village-actions'
 
-const coverUrl = (name: string) => `/api/village/missions/picture?kind=carbon&name=${encodeURIComponent(name)}`
-
-export function carbonCoverCandidates(file: string, picture = '') {
-  const generated = file.replace(/\.md$/i, '') + '.png'
-  return [...new Set([picture.trim(), generated].filter(Boolean))].map(full => ({
-    full,
-    // A WebP override must not borrow a generated PNG's same-stem JPEG.
-    preview: /\.png$/i.test(full) ? full.replace(/\.png$/i, '.jpg') : /\.jpe?g$/i.test(full) ? full : full + '.preview.jpg',
-  }))
-}
-
-export function carbonCoverPicture(picture: string, markdown: string) {
-  const head = markdown.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split(/\n\s*\n/, 1)[0]
-  return picture.trim() || /^picture:[ \t]*([^\n]+)$/im.exec(head)?.[1]?.trim() || ''
-}
+import { carbonCoverCandidates, carbonCoverPicture, carbonCoverUrl as coverUrl } from '@/lib/village/carbon-cover'
 
 export async function resolveCarbonCoverIndex(file: string, picture: string, exists: (name: string) => Promise<boolean>) {
   if (!picture.trim()) return 0
@@ -39,7 +26,7 @@ function Picture({ file, picture }: { file: string; picture: string }) {
   const candidate = carbonCoverCandidates(file, picture)[index]
   if (!checked || !candidate) return null
   const url = coverUrl
-  return <a data-mindcraft="mission-cover" href={url(candidate.full)} target="_blank" rel="noreferrer" aria-label="Open full mission cover" className="block shrink-0">
+  return <button type="button" data-mindcraft="mission-cover" onClick={() => openVillageImages([{ url: url(candidate.full), name: candidate.full }], 0)} aria-label="Open full mission cover" className="block w-full shrink-0 text-left">
     {state.missingPreview ? <span>Open mission picture</span> : <>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img key={candidate.preview} src={url(candidate.preview)} alt="" className="max-h-56 w-full rounded object-cover" onError={() => {
@@ -49,7 +36,7 @@ function Picture({ file, picture }: { file: string; picture: string }) {
         else failed(false)
       }} />
     </>}
-  </a>
+  </button>
 }
 
 /** Existing local cover only. Reading a mission never requests image generation. */

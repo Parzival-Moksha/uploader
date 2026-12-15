@@ -1,15 +1,14 @@
-import { vrRightStickLook, vrRunStep, type VrRunState, type VrTurnMode } from './vr-controls'
+import { vrRunStep, vrSmoothYaw, vrSnapTurn, vrTurnAxis, type VrRunState, type VrTurnMode } from './vr-controls'
 
 type Button = { pressed: boolean; touched?: boolean }
 type Log = (event: string, data: Record<string, unknown>) => void
 
 /** XR owns its input focus; window blur and desktop recording state do not own locomotion. */
 export class VrInputSession {
-  walking = true
+  alwaysSprint = false
+  showFps = true
   /** Smooth is the standing turn. Snap is the comfort option. It survives a new entry. */
   turnMode: VrTurnMode = 'smooth'
-  /** Absolute stick pitch, radians. 0 is level. The headset's own neck pitch is separate. */
-  pitch = 0
   snapLatched = false
   visibility = 'hidden'
   tracked = false
@@ -22,8 +21,9 @@ export class VrInputSession {
   constructor(private log: Log = () => {}) {}
 
   start(visibility: string) {
-    this.walking = true
-    this.pitch = 0
+    // Keep the choice in this headset browser, independent of desktop movement.
+    try { this.alwaysSprint = localStorage.getItem('oasis.vr.alwaysSprint') === '1' } catch { /* session only */ }
+    try { this.showFps = localStorage.getItem('oasis.vr.showFps') !== '0' } catch { /* session only */ }
     this.visibility = visibility
     this.tracked = false
     this.recovered = false
@@ -57,11 +57,16 @@ export class VrInputSession {
     return true
   }
 
-  setWalking(walking: boolean) {
-    this.walking = walking
-    // Walking off ends a run, so switching it back on cannot bring back an earlier one (VR visionary, 6 Dec).
-    if (!walking) this.run = { running: false, moved: false }
-    this.log('walking-toggle', this.snapshot())
+  setAlwaysSprint(enabled: boolean) {
+    this.alwaysSprint = enabled
+    this.run = { running: false, moved: false }
+    try { localStorage.setItem('oasis.vr.alwaysSprint', enabled ? '1' : '0') } catch { /* session only */ }
+    this.log('always-sprint', this.snapshot())
+  }
+
+  setShowFps(enabled: boolean) {
+    this.showFps = enabled
+    try { localStorage.setItem('oasis.vr.showFps', enabled ? '1' : '0') } catch { /* session only */ }
   }
 
   setTurnMode(mode: VrTurnMode) {
@@ -70,19 +75,19 @@ export class VrInputSession {
     this.log('turn-mode', { mode: this.turnMode })
   }
 
-  /**
-   * One frame of the right stick. No look while the input is not ours (Meta menu up, tracking lost).
-   * `yaw` is a delta to add the way a snap turn already moves the rig. `pitch` is absolute:
-   * set the rig's pitch offset to it, do not add it again.
-   */
-  lookStep(x: number, y: number, delta: number, stickScrolls = false): { yaw: number; pitch: number } {
-    if (!this.canInteract) return { yaw: 0, pitch: this.pitch }
-    const look = vrRightStickLook({
-      x, y, delta, mode: this.turnMode, snapLatched: this.snapLatched, pitch: this.pitch, stickScrolls,
-    })
-    this.snapLatched = look.snapLatched
-    this.pitch = look.pitch
-    return { yaw: look.yaw, pitch: look.pitch }
+  /** Return yaw only. Headset tracking owns pitch, regardless of turn mode. */
+  turnStep(axes: readonly number[], delta: number, scrolling = false): number {
+    if (!this.canInteract) return 0
+    const x = vrTurnAxis(axes)
+    // Scrolling can release an existing snap at the normal threshold, never trigger a new one.
+    if (scrolling) {
+      if (this.snapLatched) this.snapLatched = vrSnapTurn(x, true).latched
+      return 0
+    }
+    if (this.turnMode === 'smooth') return vrSmoothYaw(x, delta)
+    const turn = vrSnapTurn(x, this.snapLatched)
+    this.snapLatched = turn.latched
+    return turn.radians
   }
 
   sourceChanged(hand: string) {
@@ -93,7 +98,7 @@ export class VrInputSession {
     this.log('controller-source-reset', { hand })
   }
 
-  /** Running now (the left stick was clicked and has not come back to centre). */
+  /** Sprinting by preference or a left stick click. */
   get running() { return this.run.running }
 
   /**
@@ -101,16 +106,19 @@ export class VrInputSession {
    * rising edge from buttons()), `stickActive` the left stick out of its dead zone. No run while the input is not ours
    * (Meta menu up, tracking lost). Returns whether to run this frame (then move at vrRunSpeed).
    */
-  runStep(clickRising: boolean, stickActive: boolean): boolean {
+  runStep(clickRising: boolean, stickActive: boolean, gripHeld = false): boolean {
     if (!this.canWalk) { this.run = { running: false, moved: false }; return false }
     const before = this.run.running
-    this.run = vrRunStep(this.run, clickRising, stickActive)
+    this.run = this.alwaysSprint
+      ? { running: stickActive, moved: stickActive }
+      : vrRunStep(this.run, clickRising, stickActive)
     if (this.run.running !== before) this.log('running', { running: this.run.running })
-    return this.run.running
+    // Grip is momentary. Releasing it must neither latch a sprint nor cancel a stick click.
+    return this.run.running || (gripHeld && stickActive)
   }
 
   get canInteract() { return this.visibility === 'visible' && this.tracked }
-  get canWalk() { return this.canInteract && this.walking }
+  get canWalk() { return this.canInteract }
   armSelect(hand: string) { if (this.canInteract) this.selects.add(hand) }
   selectAllowed(hand: string) {
     const armed = this.selects.delete(hand)
@@ -120,7 +128,7 @@ export class VrInputSession {
     if (this.visibility !== 'visible') return 'Meta menu has the controls. Return to the Oasis to move.'
     if (!this.tracked) return 'Waiting for head tracking. Controls resume when tracking returns.'
     const ready = this.recovered ? 'Controls are back.' : 'Controls ready.'
-    return `${ready} ${this.walking ? 'Left stick walks; right stick turns.' : 'Walking is off. Choose Walking: on to resume.'}`
+    return `${ready} ${this.alwaysSprint ? 'Left stick sprints.' : 'Sprint with left grip or stick click.'}`
   }
 
   /** Baseline held buttons after focus/source changes; never turn that held press into a new UI action. */
@@ -141,7 +149,7 @@ export class VrInputSession {
     return rising
   }
 
-  snapshot() { return { walking: this.walking, visibility: this.visibility, tracked: this.tracked, snapLatched: this.snapLatched } }
+  snapshot() { return { alwaysSprint: this.alwaysSprint, visibility: this.visibility, tracked: this.tracked, snapLatched: this.snapLatched } }
 }
 
 /** A two-sided UI plane must not accept button clicks from inside or behind it. */

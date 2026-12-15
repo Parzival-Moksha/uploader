@@ -201,6 +201,32 @@ export function missionStatus(head) {
   return { kind: 'active' };
 }
 
+/**
+ * What a mission's file says, for the credit (mission-credit.js MissionState): 'live' when a file of that stem is in
+ * either folder and not finished, 'done' when every one there is finished, 'missing' when there is none. Only a file
+ * that is surely not there is missing (ENOENT in a folder that exists): a file held by an editor or a virus scan, or a
+ * folder that cannot be reached, is 'live', so a start at that moment drops nothing (Merge Goat on 85ed3d98). With
+ * neither folder known, 'live'.
+ */
+export function missionFileStatus(stem, missionsDir, questionsDir) {
+  const s = missionStem(stem);
+  if (!validStem(s)) return 'missing';
+  const dirs = [missionsDir, questionsDir].filter(Boolean);
+  if (!dirs.length) return 'live';
+  let found = false;
+  for (const dir of dirs) {
+    let text;
+    try { text = fs.readFileSync(path.join(dir, `${s}.md`), 'utf8'); } catch (e) {
+      if (e?.code !== 'ENOENT') return 'live';
+      try { if (!fs.statSync(dir).isDirectory()) return 'live'; } catch { return 'live'; }
+      continue;
+    }
+    found = true;
+    if (missionStatus(missionHead(text).head).kind !== 'done') return 'live';
+  }
+  return found ? 'done' : 'missing';
+}
+
 /** Stems on `needs:` and `blocked by:` that name a file (exists(stem)); "nothing" and prose are not needs. */
 export function needsOf(head, exists) {
   const raw = [head.needs || '', head['blocked by'] || ''].join(',');

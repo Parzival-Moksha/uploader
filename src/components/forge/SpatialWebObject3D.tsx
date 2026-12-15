@@ -12,12 +12,17 @@ import { PORTAL_ZERO_SPELLBOOK_PICKUP_ID } from '@/lib/spatial-web-presets'
 import {
   SPATIAL_WEB_OPTION_WRAP_CHARS,
   getSpatialWebOptionLetter,
-  isAnsweredGoogleFormsTextField,
+  isGoogleFormWorldObjects,
+  isFormsFrontDoorAltar,
   type SpatialWebObject,
   type SpatialWebValue,
 } from '@/lib/spatial-web'
 import { SettingsContext } from '@/components/scene-lib'
+import { isProbablyMobileDevice } from '@/lib/mobile-controls'
 import { SpatialDial3D } from './SpatialDial3D'
+import { SpatialFormField3D, isFormFieldPanel } from './SpatialFormField3D'
+import { SpatialFormReceipt3D, isFormReceipt } from './SpatialFormReceipt3D'
+import { SpatialAnswerOrb3D, SpatialAnswerReadout3D, isAnswerOrb, isAnswerReadout } from './SpatialAnswerOrb3D'
 import { SpatialStation3D } from './SpatialStation3D'
 import { SpatialDrum3D } from './SpatialDrum3D'
 import { ShowSwitch3D, StationPanelPair } from './StationPanel3D'
@@ -368,8 +373,11 @@ function GoogleFormsAltar({
   const streamARef = useRef<THREE.Mesh>(null)
   const streamBRef = useRef<THREE.Mesh>(null)
   const hasWorld = Boolean(object.generatedWorldUrl && object.generatedWorldId)
-  const actionText = busy ? 'BUILDING WORLD' : hasWorld ? 'HIT E TO COPY URL' : 'HIT E TO CREATE'
-  const statusText = busy
+  const frontDoor = isFormsFrontDoorAltar(object)
+  const actionText = frontDoor ? 'TAP OR PRESS F' : busy ? 'BUILDING WORLD' : hasWorld ? 'HIT E TO COPY URL' : 'HIT E TO CREATE'
+  const statusText = frontDoor
+    ? 'Paste a Google Forms link'
+    : busy
     ? 'BUILDING WORLD'
     : object.errorMessage
       ? object.errorMessage
@@ -521,6 +529,10 @@ function GoogleFormsAltar({
   )
 }
 
+/** What a sent Google Form gate says (Forms v3): the word, then the reassurance. */
+const SENT_GATE_LABEL = 'SENT'
+const SENT_GATE_NOTE = 'Your answer has been sent'
+
 function SpellbookPickup3D({
   object,
   accent,
@@ -640,9 +652,12 @@ export function SpatialWebObject3D({
   const setSpatialWebObjectValue = useOasisStore(s => s.setSpatialWebObjectValue)
   const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
   const spatialWebObjects = useOasisStore(s => s.spatialWebObjects)
-  const canClickInteract = effectiveRp1Mode || isReadOnly
-  const suppressAnsweredFormTextMeshClick = isAnsweredGoogleFormsTextField(object, spatialWebObjects)
-  const canRunDirectMeshInteraction = canClickInteract && !suppressAnsweredFormTextMeshClick
+  // In a Google Form world every click answers the form, so a click works with no free-mouse mode needed.
+  const inFormWorld = isGoogleFormWorldObjects(spatialWebObjects)
+  const canClickInteract = effectiveRp1Mode || isReadOnly || inFormWorld
+  const canRunDirectMeshInteraction = canClickInteract
+  // A phone has no E or F key: its Interact button is the prompt, so the key plates stay off there.
+  const showKeyPlate = interactionHint && !isProbablyMobileDevice()
 
   const accent = normalizeHex(object.accentColor, '#38bdf8')
   const isSelectorPanel = object.type === 'select' || object.type === 'multiselect'
@@ -794,6 +809,20 @@ export function SpatialWebObject3D({
     return <SpatialDrum3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} interactionHint={interactionHint} keyLabel={keyShort(controlCode('focus'))} />
   }
 
+  // Forms v2 (Hall of Questions): a choice as an orb on a pedestal, and the slim plate that shows the chosen answer.
+  if (isAnswerOrb(object)) {
+    return <SpatialAnswerOrb3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} interactionHint={interactionHint} />
+  }
+  if (isAnswerReadout(object)) {
+    return <SpatialAnswerReadout3D object={object} accent={accent} />
+  }
+  if (isFormReceipt(object)) {
+    return <SpatialFormReceipt3D object={object} />
+  }
+  if (isFormFieldPanel(object)) {
+    return <SpatialFormField3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} interactionHint={interactionHint} />
+  }
+
   if (object.type === 'select' && visualStyle === 'dial') {
     return <SpatialDial3D object={object} accent={accent} canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} />
   }
@@ -807,7 +836,8 @@ export function SpatialWebObject3D({
       <group
         ref={groupRef}
         onClick={(event) => {
-          if (!canRunDirectMeshInteraction) return
+          // Sent is sent: a click on a sent gate does nothing (no second send, no prompt).
+          if (!canRunDirectMeshInteraction || isSubmittedButton) return
           event.stopPropagation()
           runInteraction()
         }}
@@ -840,14 +870,18 @@ export function SpatialWebObject3D({
           color="#fff7ed"
           sideColor="#3b1020"
         >
-          {busy ? 'Sending...' : object.label}
+          {busy ? 'Sending...' : isSubmittedButton ? SENT_GATE_LABEL : object.label}
         </EmbossedText>
-        {object.description && (
+        {isSubmittedButton ? (
+          <EmbossedText position={[0, 0.34, 0.42]} fontSize={0.09} maxChars={24} maxLines={2} color="#bbf7d0" sideColor="#052e16">
+            {SENT_GATE_NOTE}
+          </EmbossedText>
+        ) : object.description && (
           <EmbossedText position={[0, 0.34, 0.42]} fontSize={0.07} maxChars={24} maxLines={2} color="#fecdd3" sideColor="#451a1f">
             {object.description}
           </EmbossedText>
         )}
-        {interactionHint && (
+        {showKeyPlate && !isSubmittedButton && (
           <EmbossedText position={[0, 1.02, 0.38]} fontSize={0.12} maxChars={3} color="#ffffff" sideColor="#111827">
             F
           </EmbossedText>
@@ -1032,7 +1066,7 @@ export function SpatialWebObject3D({
         </EmbossedText>
       )}
 
-      {interactionHint && (
+      {showKeyPlate && (
         <>
           <mesh position={[0, height / 2 + 0.62 + labelLines.length * 0.12, depth * 0.9]}>
             <boxGeometry args={[0.54, 0.24, 0.05]} />

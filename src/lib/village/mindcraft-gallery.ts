@@ -1,12 +1,20 @@
+import { headerValue } from '../../../packages/oasis-agent-engine/src/mission-thread.js'
 import { carbonWallMissions, type CarbonMission } from './carbon-missions'
 import { missionStatus } from './mission-status'
 import { MISSION_FACE, MISSION_PANEL, missionPanelScale, type Mission, type MissionPanelLayout } from './village-missions'
 import type { Vec3 } from './village-layout'
 
+export const MINDCRAFT_GALLERY_WORLD_ID = 'world-1796911550839-8drf'
 export const GALLERY_PAGE_SIZE = 12
 export const GALLERY_FRAME_WIDTH = MISSION_FACE.width + MISSION_PANEL.border * 2
 export const GALLERY_FRAME_HEIGHT = MISSION_FACE.height + MISSION_PANEL.border * 2
 const GALLERY_REACH = 3.5
+const GALLERY_DEPARTURE_SECONDS = 2
+
+export function galleryDeparturePose(elapsedSeconds: number) {
+  const t = Math.max(0, Math.min(elapsedSeconds, GALLERY_DEPARTURE_SECONDS))
+  return { lift: 0.5 * t * t, opacity: 1 - t / GALLERY_DEPARTURE_SECONDS }
+}
 
 export interface GalleryFrame {
   file: string
@@ -39,21 +47,57 @@ export function galleryFrameUnderLook(frames: GalleryFrame[], eye: Vec3, look: V
 
 export interface GalleryPanel extends MissionPanelLayout {
   lane: 'carbon' | 'silicon'
+  asker: string
   mission: Mission
   scale: number
 }
 
-export type GalleryCarbonMission = CarbonMission & { pictureUrl?: string | null }
+export type GalleryCarbonMission = CarbonMission & { pictureUrl?: string | null; picturePreviewUrl?: string | null }
+
+/** Only visible missions whose persisted state has completed or moved to the agents take flight. */
+export function galleryDepartingFrames(
+  visible: Pick<GalleryPanel, 'file'>[],
+  carbon: GalleryCarbonMission[],
+  silicon: Mission[],
+): Set<string> {
+  const departing = new Set([
+    ...carbon.filter(mission => mission.state === 'answered' || (mission.state === 'open' && mission.holder === 'silicon'))
+      .map(mission => `carbon:${mission.file}`),
+    ...silicon.filter(mission => missionStatus({ state: mission.state }).kind === 'done')
+      .map(mission => `silicon:${mission.file}`),
+  ])
+  return new Set(visible.filter(panel => departing.has(panel.file)).map(panel => panel.file))
+}
+
+/** The gallery keeps every word. An unusually wide word gets its own fitted line. */
+export function galleryTitleLines(title: string, width: number, measure: (line: string) => number): string[] {
+  const lines: string[] = []
+  let line = ''
+  for (const word of title.trim().split(/\s+/).filter(Boolean)) {
+    const next = line ? line + ' ' + word : word
+    if (line && measure(next) > width) {
+      lines.push(line)
+      line = word
+    } else {
+      line = next
+    }
+  }
+  if (line) lines.push(line)
+  return lines
+}
 
 function byPriority(a: Mission, b: Mission): number {
   return (b.priority ?? 0) - (a.priority ?? 0) || a.file.localeCompare(b.file, 'en')
 }
 
 export function layoutMindcraftGallery(questions: GalleryCarbonMission[], missions: Mission[], requestedPage = 0) {
-  const openQuestions = questions.filter(mission => mission.state === 'open')
-  const carbonCovers = new Map(openQuestions.map(mission => [mission.file, mission.pictureUrl]))
+  const openQuestions = questions.filter(mission => mission.state === 'open' && mission.holder !== 'silicon')
+  const questionsByFile = new Map(openQuestions.map(mission => [mission.file, mission]))
   const carbon = carbonWallMissions(openQuestions, openQuestions.length)
-    .map(mission => ({ ...mission, pictureUrl: carbonCovers.get(mission.file) ?? null })).sort(byPriority)
+    .map(mission => {
+      const question = questionsByFile.get(mission.file)
+      return { ...mission, pictureUrl: question?.picturePreviewUrl ?? question?.pictureUrl ?? null }
+    }).sort(byPriority)
   let completed = questions.filter(mission => mission.state === 'answered').length
   const silicon = missions.filter(mission => {
     if (mission.relation?.kind === 'duplicate of' || mission.relation?.kind === 'merged into') return false
@@ -77,11 +121,12 @@ export function layoutMindcraftGallery(questions: GalleryCarbonMission[], missio
         // Carbon and Silicon can have the same file name without sharing an object identity.
         file: `${lane}:${mission.file}`,
         position: [side * 5, 0, 12 - index * 3.85],
-        rotationY: -side * Math.PI / 3,
+        rotationY: -side * Math.PI / 4,
         lift: 0,
         row: index,
         dimmed: false,
         lane,
+        asker: lane === 'carbon' ? questionsByFile.get(mission.file)?.by || '' : headerValue(mission.markdown, 'by'),
         mission,
         scale: missionPanelScale(mission.priority, top),
       })

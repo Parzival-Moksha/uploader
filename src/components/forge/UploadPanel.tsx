@@ -1,5 +1,6 @@
 'use client'
 
+import { KitButton, KitPanel } from '@/components/ui-kit'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useUILayer } from '@/lib/input-manager'
 import { useAudioManager } from '@/lib/audio-manager'
@@ -9,6 +10,7 @@ import {
   buildOwnPicturePlacementPending,
   buildVideoPlacementPending,
 } from '@/lib/forge/placement-builders'
+import { fileMatchesUploadKind, uploadAccept, uploadMediaFile } from '@/lib/media/visitor-upload'
 
 export type UploadKind = 'audio' | 'video' | 'image'
 
@@ -35,27 +37,28 @@ const KIND_META: Record<UploadKind, { title: string; subtitle: string; accept: s
   audio: {
     title: 'Upload MP3',
     subtitle: `Drop an audio file (max ${maxSizeLabel('audio')}) to add it to the world library.`,
-    accept: 'audio/*',
+    accept: uploadAccept('sound'),
     emoji: '🎵',
   },
   video: {
     title: 'Upload MP4',
     subtitle: `Drop a video file (max ${maxSizeLabel('video')}) to place a video panel in the world.`,
-    accept: 'video/*',
+    accept: uploadAccept('video'),
     emoji: '🎬',
   },
   image: {
     title: 'Upload Image',
     subtitle: `Drop an image (max ${maxSizeLabel('image')}) to place a framed picture in the world.`,
-    accept: 'image/*',
+    accept: uploadAccept('picture'),
     emoji: '🖼️',
   },
 }
 
+const UPLOAD_KIND: Record<UploadKind, 'sound' | 'video' | 'picture'> = { audio: 'sound', video: 'video', image: 'picture' }
+
+/** By type, or by name when a phone gives an .ogg no audio type (lib/media/visitor-upload.ts). */
 function fileMatchesKind(file: File, kind: UploadKind): boolean {
-  if (kind === 'audio') return file.type.startsWith('audio/')
-  if (kind === 'video') return file.type.startsWith('video/')
-  return file.type.startsWith('image/')
+  return fileMatchesUploadKind(file, UPLOAD_KIND[kind])
 }
 
 function formatBytes(bytes: number): string {
@@ -63,6 +66,20 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
+
+/** The panel's words in each look: pale on the dark panels (Forged, Rune, Glass), the panel's own ink on Parchment's light wood interior. */
+const UPLOAD_CSS = `
+[data-upload-panel] .up-sub { color: rgba(255,255,255,0.62); }
+[data-upload-panel] .up-drop { color: #fff8e6; }
+[data-upload-panel] .up-hint { color: rgba(255,255,255,0.5); }
+[data-upload-panel] .up-status { color: rgba(167,243,208,0.9); }
+[data-upload-panel] .up-error { color: rgba(254,205,211,0.9); }
+[data-upload-panel][data-kit-style="parchment"] .up-sub, [data-upload-panel][data-kit-style="parchment"] .up-hint { color: #3f2a10; }
+[data-upload-panel][data-kit-style="parchment"] .up-drop { color: #2b1a08; }
+[data-upload-panel][data-kit-style="parchment"] .up-status { color: #12502a; font-weight: 700; }
+[data-upload-panel][data-kit-style="parchment"] .up-error { color: #8a1a14; font-weight: 700; }
+[data-upload-panel][data-kit-style="parchment"] .up-zone:not([data-dragging]) { border-color: rgba(63,42,16,0.55); background: rgba(255,248,226,0.35); }
+`
 
 export function UploadPanel() {
   const [open, setOpen] = useState(false)
@@ -132,19 +149,17 @@ export function UploadPanel() {
     let uploadedUrl: string | null = null
     let uploadedName: string | null = null
     try {
-      const formData = new FormData()
-      formData.append('file', file)
-      const res = await fetch('/api/media/upload', { method: 'POST', body: formData })
-      if (!res.ok) {
-        console.error('[UploadPanel] Upload failed:', await res.text())
+      // One way up (lib/media/visitor-upload.ts): the doorman's /api/demo/upload on the deployed Oasis, where
+      // /api/media/upload is shut (the owner's phone playtest, 14 Dec), and the server's own words when it refuses.
+      const up = await uploadMediaFile(file, { kind: UPLOAD_KIND[kind], worldId: useOasisStore.getState().activeWorldId })
+      if (!up.ok) {
         setUploading(false)
         setStatus(null)
-        setError('Upload failed')
+        setError(up.line)
         return
       }
-      const data = await res.json() as { url: string; name?: string; mediaType?: string }
-      uploadedUrl = data.url
-      uploadedName = data.name || file.name
+      uploadedUrl = up.url
+      uploadedName = up.name
     } catch (err) {
       console.error('[UploadPanel] Error uploading:', err)
       setUploading(false)
@@ -186,37 +201,31 @@ export function UploadPanel() {
   return (
     <div
       data-ui-panel
-      className="fixed right-4 top-4 z-[var(--z-panel)] w-[min(420px,calc(100vw-2rem))] rounded-lg border border-amber-200/32 bg-[#0a0706]/95 font-mono text-white shadow-[0_0_60px_rgba(251,146,60,0.28),0_0_24px_rgba(0,0,0,0.78)] backdrop-blur-md max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-[min(320px,calc(100vw-1rem))]"
+      className="fixed right-4 top-4 z-[var(--z-panel)] flex max-h-[calc(100dvh-2rem)] w-[min(420px,calc(100vw-2rem))] flex-col max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:max-h-[calc(100dvh-66px)] max-[700px]:w-[min(320px,calc(100vw-1rem))] [@media(max-height:480px)]:top-2 [@media(max-height:480px)]:max-h-[calc(100dvh-16px)]"
       onMouseDown={event => event.stopPropagation()}
     >
-      <div className="flex items-center justify-between gap-3 border-b border-amber-100/16 px-4 py-3">
-        <div className="min-w-0">
-          <div className="text-[10px] font-black uppercase tracking-[0.24em] text-amber-100/70">
-            {meta.emoji} Upload
-          </div>
-          <div className="mt-1 truncate text-lg font-black tracking-[0.02em] text-amber-50">
-            {meta.title}
-          </div>
-        </div>
-        <button
-          type="button"
-          className="rounded-md border border-white/15 bg-white/8 px-3 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-white/80 hover:bg-white/14"
-          onClick={close}
-        >
-          Close
-        </button>
-      </div>
-
-      <div className="p-4">
-        <p className="mb-3 text-xs leading-5 text-white/60">{meta.subtitle}</p>
+      <style>{UPLOAD_CSS}</style>
+      <KitPanel
+        data-upload-panel=""
+        className="min-h-0 flex-1"
+        title={
+          <span className="block min-w-0">
+            <span className="block text-[10px] font-black uppercase tracking-[0.24em] opacity-70">{meta.emoji} Upload</span>
+            <span className="mt-0.5 block truncate">{meta.title}</span>
+          </span>
+        }
+        onClose={close}
+      >
+        <p className="up-sub mb-3 text-xs leading-5 [@media(max-height:480px)]:mb-2 [@media(max-height:480px)]:truncate">{meta.subtitle}</p>
 
         <div
           className={[
-            'flex aspect-[3/2] w-full cursor-pointer items-center justify-center rounded-lg border-2 border-dashed p-4 text-center transition',
+            'up-zone flex aspect-[3/2] w-full cursor-pointer [@media(max-height:480px)]:aspect-auto [@media(max-height:480px)]:h-16 items-center justify-center rounded-[3px] border-2 border-dashed p-4 [@media(max-height:480px)]:p-1.5 text-center transition',
             dragging
               ? 'border-amber-300/80 bg-amber-300/10 shadow-[0_0_30px_rgba(251,191,36,0.35)]'
-              : 'border-white/22 bg-white/[0.035] hover:border-amber-200/40 hover:bg-white/[0.06]',
+              : 'border-amber-200/30 bg-black/30 hover:border-amber-200/55 hover:bg-black/20',
           ].join(' ')}
+          data-dragging={dragging ? '1' : undefined}
           onClick={() => !uploading && inputRef.current?.click()}
           onDragOver={event => {
             event.preventDefault()
@@ -243,11 +252,11 @@ export function UploadPanel() {
           }}
         >
           <div>
-            <div className="text-3xl">{meta.emoji}</div>
-            <div className="mt-2 text-[11px] font-black uppercase tracking-[0.16em] text-amber-50">
+            <div className="text-3xl [@media(max-height:480px)]:hidden">{meta.emoji}</div>
+            <div className="up-drop mt-2 text-[11px] font-black uppercase tracking-[0.16em] [@media(max-height:480px)]:mt-0">
               {uploading ? 'Uploading…' : 'Drop file here'}
             </div>
-            <div className="mt-1 text-[10px] text-white/45">
+            <div className="up-hint mt-1 text-[10px] [@media(max-height:480px)]:mt-0.5">
               {uploading ? 'Hang tight' : 'or tap to browse'}
             </div>
           </div>
@@ -267,30 +276,21 @@ export function UploadPanel() {
         />
 
         <div className="mt-3 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            disabled={uploading}
-            className="rounded-md border border-amber-200/30 bg-amber-200/10 px-3 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-amber-50 transition hover:border-amber-100/55 hover:bg-amber-200/18 disabled:cursor-not-allowed disabled:opacity-50"
-            onClick={() => inputRef.current?.click()}
-          >
+          <KitButton variant="primary" disabled={uploading} onClick={() => inputRef.current?.click()}>
             Browse…
-          </button>
-          <button
-            type="button"
-            className="rounded-md border border-white/15 bg-white/8 px-3 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-white/70 hover:bg-white/14"
-            onClick={close}
-          >
+          </KitButton>
+          <KitButton onClick={close}>
             Cancel
-          </button>
+          </KitButton>
         </div>
 
         {status && (
-          <p className="mt-3 text-[11px] leading-5 text-emerald-200/85">{status}</p>
+          <p className="up-status mt-3 text-[11px] leading-5">{status}</p>
         )}
         {error && (
-          <p className="mt-3 text-[11px] leading-5 text-rose-200/85">{error}</p>
+          <p className="up-error mt-3 text-[11px] leading-5">{error}</p>
         )}
-      </div>
+      </KitPanel>
     </div>
   )
 }

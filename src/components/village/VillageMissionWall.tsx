@@ -11,13 +11,18 @@
 
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useFrame, useLoader, useThree } from '@react-three/fiber'
+import { Html } from '@react-three/drei'
 import * as THREE from 'three'
 import { FontLoader, type Font } from 'three/examples/jsm/loaders/FontLoader.js'
 import { TextGeometry } from 'three/examples/jsm/geometries/TextGeometry.js'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { useOasisStore } from '../../store/oasisStore'
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
-import { plazaCenter, type Vec3, type VillageOrigin, type VillageRosterAgent } from '../../lib/village/village-layout'
+import { agentAvatarLabel } from '../../lib/agent-avatar-catalog'
+import { galleryArrowGlyphs } from '../../lib/village/mindcraft-title-glyphs'
+import { resolveAsker } from '../../lib/village/carbon-missions'
+import { getVillageIdentity, subscribeVillageIdentity } from '../../lib/village/village-identity-client'
+import { plazaCenter, villageAgentKey, type Vec3, type VillageOrigin, type VillageRosterAgent } from '../../lib/village/village-layout'
 import {
   MISSION_COLUMN_COLOR,
   MISSION_FACE,
@@ -36,23 +41,25 @@ import {
 import type { VillageStationPlacement } from './village-actions'
 import { cancelMissionEditing, getMissionState, setMissionPanels, subscribeMissions, type MissionPanelPlacement } from './village-mission-store'
 import { WorkVowClock3D } from './WorkVowClock3D'
-import { isTypingTarget } from './village-actions'
-import { GALLERY_FRAME_HEIGHT, GALLERY_FRAME_WIDTH, galleryFrameUnderLook, layoutMindcraftGallery, type GalleryCarbonMission, type GalleryFrame } from '../../lib/village/mindcraft-gallery'
+import { getVillageAvatar, isTypingTarget } from './village-actions'
+import { GALLERY_FRAME_HEIGHT, GALLERY_FRAME_WIDTH, galleryDeparturePose, galleryDepartingFrames, galleryFrameUnderLook, galleryTitleLines, layoutMindcraftGallery, type GalleryFrame, type GalleryPanel } from '../../lib/village/mindcraft-gallery'
 import { useInputManager } from '../../lib/input-manager'
 import { matchesControl } from '../../lib/controls/keybindings'
 import { getPlayerAvatarPose, getPlayerCinematic } from '../../lib/player-avatar-runtime'
-import { HtmlInScene, HTML_IN_SCENE_PX_PER_M } from '../forge/HtmlInScene'
 import { CarbonMissionView } from './CarbonMissions'
-import { applySavedCarbonScore } from '../../lib/village/mission-list'
+import { applySavedCarbonScore, primaryMissionAgent } from '../../lib/village/mission-list'
 import { MissionSheet } from './VillageMissionSheet'
-import { nowChanged } from './NowMissions'
+import { NOW_CHANGED, nowChanged } from './NowMissions'
+import { watchGalleryMissions, type GalleryMissionLists } from '../../lib/village/mindcraft-gallery-data'
 import galleryDetailStyles from './MindcraftGalleryDetail.module.css'
 
 const TITLE_FONT = '/fonts/helvetiker_regular.typeface.json'
+const TITLE_FALLBACK_FONT = '/fonts/gentilis_bold.typeface.json'
 const TITLE_SIZE = 0.16
 const TITLE_DEPTH = 0.05
 const TITLE_MAX_WIDTH = 2.4
 const TITLE_LINE = TITLE_SIZE * 1.45
+const GALLERY_TITLE_MAX_HEIGHT = 0.58
 const FRAME_COLOR = '#1b2230'
 const CARD_TINT: Record<MissionColumn, string> = { doing: '#2a1c06', 'to do': '#071c2c', done: '#161b24' }
 const FRAME_HEIGHT = MISSION_FACE.height + MISSION_PANEL.border * 2
@@ -72,6 +79,7 @@ interface WallPanel extends MissionPanelLayout {
   ground: Vec3
   /** Bigger for a higher priority (missionPanelScale). */
   scale: number
+  galleryPerson?: { name: string; portrait: string | null; label: 'Asked by' | 'Assigned to' }
 }
 
 const SCALE = new THREE.Vector3()
@@ -113,7 +121,7 @@ function loadPicture(url: string): Promise<void> {
   })
 }
 
-function drawPicture(ctx: CanvasRenderingContext2D, panel: WallPanel, x: number, y: number, width: number, height: number, m: number): void {
+function drawPicture(ctx: CanvasRenderingContext2D, panel: WallPanel, x: number, y: number, width: number, height: number): void {
   const { mission, dimmed } = panel
   const image = mission.pictureUrl ? pictureCache.get(mission.pictureUrl) : null
   ctx.save()
@@ -121,8 +129,9 @@ function drawPicture(ctx: CanvasRenderingContext2D, panel: WallPanel, x: number,
   ctx.rect(x, y, width, height)
   ctx.clip()
   if (image) {
-    // Cover the 16:9 slot, centred.
-    const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight)
+    const scale = panel.galleryPerson
+      ? Math.min(width / image.naturalWidth, height / image.naturalHeight)
+      : Math.max(width / image.naturalWidth, height / image.naturalHeight)
     const w = image.naturalWidth * scale
     const h = image.naturalHeight * scale
     ctx.fillStyle = '#05070d'
@@ -136,6 +145,15 @@ function drawPicture(ctx: CanvasRenderingContext2D, panel: WallPanel, x: number,
     fill.addColorStop(1, '#05070d')
     ctx.fillStyle = fill
     ctx.fillRect(x, y, width, height)
+    if (panel.galleryPerson) {
+      ctx.fillStyle = '#b7c8db'
+      ctx.font = '600 ' + Math.round(width * 0.06) + 'px ' + FONT_DISPLAY
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('Cover pending', x + width / 2, y + height / 2)
+      ctx.restore()
+      return
+    }
     const words = missionPosterWords(mission.title)
     const lines = words.length === 3 ? [words[0], `${words[1]} ${words[2]}`] : words.length === 2 ? words : [words[0] || '?']
     ctx.textAlign = 'center'
@@ -152,7 +170,31 @@ function drawPicture(ctx: CanvasRenderingContext2D, panel: WallPanel, x: number,
     lines.forEach((line, index) => ctx.fillText(line, x + width / 2, top + index * size * 1.02 + size * 0.04))
   }
   ctx.restore()
-  void m
+}
+
+function drawGalleryPerson(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, m: number, person: NonNullable<WallPanel['galleryPerson']>) {
+  if (!person.name) return
+  const diameter = m * 0.24
+  const inset = m * 0.12
+  const left = x + inset
+  const portrait = person.portrait ? pictureCache.get(person.portrait) : null
+  let labelX = left
+  if (portrait) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(left + diameter / 2, y, diameter / 2, 0, Math.PI * 2)
+    ctx.clip()
+    const scale = Math.max(diameter / portrait.naturalWidth, diameter / portrait.naturalHeight)
+    const w = portrait.naturalWidth * scale
+    const h = portrait.naturalHeight * scale
+    ctx.drawImage(portrait, left + (diameter - w) / 2, y - h / 2, w, h)
+    ctx.restore()
+    labelX += diameter + inset
+  }
+  ctx.textAlign = 'left'
+  ctx.font = '600 ' + Math.round(m * 0.086) + 'px ' + FONT_DISPLAY
+  ctx.fillStyle = '#e2e8f0'
+  ctx.fillText(fitText(ctx, person.label + ' ' + person.name, x + width - inset - labelX), labelX, y)
 }
 
 /** One panel's face at (x, y) in the texture: the picture, the card with the numbers, the TL;DR caption. */
@@ -171,9 +213,11 @@ function drawFace(ctx: CanvasRenderingContext2D, panel: WallPanel, x: number, y:
   ctx.fillRect(x, y, width, grid.tileHeight)
 
   // The picture: what you recognise from across the plaza. No picture yet: the title's big words.
-  const pictureHeight = Math.round(MISSION_PANEL.pictureHeight * m)
+  const pictureHeight = panel.galleryPerson
+    ? grid.tileHeight - cardHeight - gap
+    : Math.round(MISSION_PANEL.pictureHeight * m)
   const tileBottom = y + grid.tileHeight
-  drawPicture(ctx, panel, x, y, width, pictureHeight, m)
+  drawPicture(ctx, panel, x, y, width, pictureHeight)
   y += pictureHeight + gap
 
   // The card: the numbers.
@@ -196,7 +240,7 @@ function drawFace(ctx: CanvasRenderingContext2D, panel: WallPanel, x: number, y:
   ctx.textAlign = 'center'
   ctx.globalAlpha = dimmed ? 0.5 : 1
   ctx.fillStyle = color
-  ctx.font = `700 ${Math.round(0.36 * m)}px ${FONT_DISPLAY}`
+  ctx.font = `700 ${Math.round((panel.galleryPerson ? 0.30 : 0.36) * m)}px ${FONT_DISPLAY}`
   ctx.fillText(mission.priority === null ? '–' : mission.priority.toFixed(2), x + width / 2, y + strip + 0.2 * m)
   ctx.fillStyle = '#e2e8f0'
   ctx.globalAlpha = dimmed ? 0.45 : 0.85
@@ -204,7 +248,13 @@ function drawFace(ctx: CanvasRenderingContext2D, panel: WallPanel, x: number, y:
   const score = mission.ease !== null && mission.impact !== null && mission.urgency !== null
     ? `ease ${mission.ease}  ·  impact ${mission.impact}  ·  urgency ${mission.urgency}`
     : 'no score yet'
-  ctx.fillText(score, x + width / 2, y + cardHeight - 0.2 * m)
+  ctx.fillText(score, x + width / 2, y + cardHeight - (panel.galleryPerson ? 0.3 : 0.2) * m)
+  if (panel.galleryPerson) {
+    ctx.globalAlpha = 1
+    drawGalleryPerson(ctx, x, y + cardHeight - 0.14 * m, width, m, panel.galleryPerson)
+    ctx.restore()
+    return
+  }
   ctx.globalAlpha = dimmed ? 0.4 : 0.65
   ctx.font = `500 ${Math.round(0.072 * m)}px ${body}`
   ctx.fillText(fitText(ctx, mission.who || 'nobody yet', width - 0.2 * m), x + width / 2, y + cardHeight - 0.08 * m)
@@ -240,10 +290,12 @@ function faceGeometry(panels: WallPanel[], grid: MissionAtlasGrid): THREE.Buffer
   panels.forEach((panel, index) => {
     panelMatrix(panel, matrix)
     const tile = missionAtlasTile(grid, index)
-    const u0 = tile.x / grid.width
-    const u1 = (tile.x + grid.tileWidth) / grid.width
-    const v1 = 1 - tile.y / grid.height
-    const v0 = 1 - (tile.y + grid.tileHeight) / grid.height
+    // Keep the gallery's solid cover colour out of neighbouring atlas tiles at walking distance.
+    const inset = panel.galleryPerson ? 2 : 0
+    const u0 = (tile.x + inset) / grid.width
+    const u1 = (tile.x + grid.tileWidth - inset) / grid.width
+    const v1 = 1 - (tile.y + inset) / grid.height
+    const v0 = 1 - (tile.y + grid.tileHeight - inset) / grid.height
     const corners: Array<[number, number, number, number]> = [[-halfWidth, y0, u0, v0], [halfWidth, y0, u1, v0], [halfWidth, y1, u1, v1], [-halfWidth, y1, u0, v1]]
     corners.forEach(([cx, cy, u, v], i) => {
       corner.set(cx, cy, FACE_Z).applyMatrix4(matrix)
@@ -261,7 +313,7 @@ function faceGeometry(panels: WallPanel[], grid: MissionAtlasGrid): THREE.Buffer
   return geometry
 }
 
-function WallFaces({ panels }: { panels: WallPanel[] }) {
+function WallFaces({ panels, fading = false }: { panels: WallPanel[]; fading?: boolean }) {
   const maxTextureSize = useThree(s => s.gl.capabilities.maxTextureSize)
   const anisotropy = useThree(s => s.gl.capabilities.getMaxAnisotropy())
   const invalidate = useThree(s => s.invalidate)
@@ -273,9 +325,9 @@ function WallFaces({ panels }: { panels: WallPanel[] }) {
     const texture = new THREE.CanvasTexture(canvas)
     texture.colorSpace = THREE.SRGBColorSpace
     texture.anisotropy = Math.min(8, anisotropy)
-    const material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false })
+    const material = new THREE.MeshBasicMaterial({ map: texture, toneMapped: false, transparent: fading, depthWrite: !fading })
     return { canvas, texture, material }
-  }, [grid, anisotropy])
+  }, [grid, anisotropy, fading])
   useEffect(() => () => {
     atlas.texture.dispose()
     atlas.material.dispose()
@@ -296,8 +348,9 @@ function WallFaces({ panels }: { panels: WallPanel[] }) {
       invalidate()
     }
     // Pictures arrive later: one more print when all of them are in (or failed).
-    const urls = panels.map(panel => panel.mission.pictureUrl).filter((url): url is string => Boolean(url) && !pictureCache.has(url as string))
-    if (urls.length) void Promise.all(urls.map(loadPicture)).then(print)
+    const urls = new Set(panels.flatMap(panel => [panel.mission.pictureUrl, panel.galleryPerson?.portrait])
+      .filter((url): url is string => Boolean(url) && !pictureCache.has(url as string)))
+    if (urls.size) void Promise.all([...urls].map(loadPicture)).then(print)
     const fonts = document.fonts
     const wanted = [`500 32px ${body}`, `700 32px ${FONT_DISPLAY}`]
     let ready = true
@@ -317,7 +370,7 @@ function WallFaces({ panels }: { panels: WallPanel[] }) {
 
 // ─── the frames: one instanced mesh ─────────────────────────────────────────
 
-function WallFrames({ panels }: { panels: WallPanel[] }) {
+function WallFrames({ panels, fading = false }: { panels: WallPanel[]; fading?: boolean }) {
   const frames = useRef<THREE.InstancedMesh>(null)
   useLayoutEffect(() => {
     const mesh = frames.current
@@ -331,15 +384,17 @@ function WallFrames({ panels }: { panels: WallPanel[] }) {
   return (
     <instancedMesh key={panels.length} ref={frames} args={[undefined, undefined, panels.length]} raycast={NO_RAYCAST}>
       <boxGeometry args={[MISSION_FACE.width + MISSION_PANEL.border * 2, FRAME_HEIGHT, MISSION_PANEL.depth]} />
-      <meshStandardMaterial color={FRAME_COLOR} roughness={0.45} metalness={0.55} />
+      <meshStandardMaterial color={FRAME_COLOR} roughness={0.45} metalness={0.55} transparent={fading} depthWrite={!fading} />
     </instancedMesh>
   )
 }
 
 // ─── the titles, spelled out in 3D letters: one merged mesh per look ────────
 
-function titleGeometry(font: Font, title: string): THREE.BufferGeometry | null {
-  const data = font.data as unknown as { glyphs: Record<string, { ha: number }>; resolution: number }
+type BoardFontData = { glyphs: Record<string, { ha: number }>; resolution: number }
+
+function titleGeometry(font: Font, title: string, gallery: boolean): THREE.BufferGeometry | null {
+  const data = font.data as unknown as BoardFontData
   const known = title
     .replace(/[‘’]/g, "'")
     .replace(/[“”]/g, '"')
@@ -349,8 +404,13 @@ function titleGeometry(font: Font, title: string): THREE.BufferGeometry | null {
     .filter(ch => ch === ' ' || data.glyphs[ch])
     .join('')
   const scale = TITLE_SIZE / data.resolution
-  const measure = (text: string) => text.replace(/…/g, '...').split('').reduce((sum, ch) => sum + (data.glyphs[ch]?.ha || 0), 0) * scale
-  const lines = wrapByWidth(known, TITLE_MAX_WIDTH, 2, measure).map(line => line.replace(/…/g, '...'))
+  const measure = (text: string) => [...text].reduce((sum, ch) => sum + (data.glyphs[ch]?.ha ?? data.glyphs['?']?.ha ?? 0), 0) * scale
+  const atDefaultSize = gallery
+    ? galleryTitleLines(title, GALLERY_FRAME_WIDTH, measure)
+    : wrapByWidth(known, TITLE_MAX_WIDTH, 2, text => measure(text.replace(/\u2026/g, '...'))).map(line => line.replace(/\u2026/g, '...'))
+  const fit = gallery && atDefaultSize.length > 3 ? Math.sqrt(3 / atDefaultSize.length) : 1
+  const lines = fit < 1 ? galleryTitleLines(title, GALLERY_FRAME_WIDTH, line => measure(line) * fit) : atDefaultSize
+  const zoom = gallery ? Math.min(fit, GALLERY_TITLE_MAX_HEIGHT / (TITLE_SIZE + TITLE_LINE * (Math.max(1, lines.length) - 1))) : 1
   const parts: THREE.BufferGeometry[] = []
   lines.forEach((line, index) => {
     const geometry = new TextGeometry(line, { font, size: TITLE_SIZE, height: TITLE_DEPTH, curveSegments: 3, bevelEnabled: false })
@@ -362,6 +422,19 @@ function titleGeometry(font: Font, title: string): THREE.BufferGeometry | null {
     }
     // Centred; the last line's baseline at y = 0, earlier lines above it.
     geometry.translate(-(box.min.x + box.max.x) / 2, (lines.length - 1 - index) * TITLE_LINE, -TITLE_DEPTH / 2)
+    if (gallery) {
+      const width = box.max.x - box.min.x
+      geometry.scale(Math.min(zoom, GALLERY_FRAME_WIDTH / width), zoom, zoom)
+      const face = new THREE.Color('#fff0cc')
+      const side = new THREE.Color('#63503d')
+      const colors = new Float32Array(geometry.attributes.position.count * 3)
+      // TextGeometry's material group 0 holds the faces. Group 1 holds the extruded edges.
+      for (const group of geometry.groups) {
+        const color = group.materialIndex === 0 ? face : side
+        for (let vertex = group.start; vertex < group.start + group.count; vertex++) color.toArray(colors, vertex * 3)
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+    }
     parts.push(geometry)
   })
   if (!parts.length) return null
@@ -372,12 +445,12 @@ function titleGeometry(font: Font, title: string): THREE.BufferGeometry | null {
 }
 
 /** Every title of one look (open or done), in world space, as one geometry. */
-function mergedTitles(font: Font, panels: WallPanel[]): THREE.BufferGeometry | null {
+function mergedTitles(font: Font, panels: WallPanel[], gallery: boolean): THREE.BufferGeometry | null {
   const matrix = new THREE.Matrix4()
   const lift = new THREE.Matrix4().makeTranslation(0, MISSION_PANEL.bottomY + FRAME_HEIGHT + 0.09, 0)
   const parts: THREE.BufferGeometry[] = []
   for (const panel of panels) {
-    const geometry = titleGeometry(font, panel.mission.title)
+    const geometry = titleGeometry(font, panel.mission.title, gallery)
     if (geometry) parts.push(geometry.applyMatrix4(panelMatrix(panel, matrix).multiply(lift)))
   }
   if (!parts.length) return null
@@ -387,16 +460,24 @@ function mergedTitles(font: Font, panels: WallPanel[]): THREE.BufferGeometry | n
   return merged
 }
 
-function WallTitles({ panels, dimmed }: { panels: WallPanel[]; dimmed: boolean }) {
-  const font = useLoader(FontLoader, TITLE_FONT)
-  const geometry = useMemo(() => mergedTitles(font, panels.filter(panel => panel.dimmed === dimmed)), [font, panels, dimmed])
+function WallTitles({ panels, dimmed, fading = false, gallery = false }: { panels: WallPanel[]; dimmed: boolean; fading?: boolean; gallery?: boolean }) {
+  const [base, fallback] = useLoader(FontLoader, [TITLE_FONT, TITLE_FALLBACK_FONT])
+  const font = useMemo(() => {
+    if (!gallery) return base
+    const baseData = base.data as unknown as BoardFontData
+    const fallbackData = fallback.data as unknown as BoardFontData
+    return new FontLoader().parse({ ...baseData, glyphs: { ...galleryArrowGlyphs, ...fallbackData.glyphs, ...baseData.glyphs } })
+  }, [base, fallback, gallery])
+  const geometry = useMemo(() => mergedTitles(font, panels.filter(panel => panel.dimmed === dimmed), gallery), [font, panels, dimmed, gallery])
   useEffect(() => () => geometry?.dispose(), [geometry])
   if (!geometry) return null
   return (
     <mesh geometry={geometry} raycast={NO_RAYCAST}>
-      {dimmed
+      {gallery
+        ? <meshBasicMaterial vertexColors toneMapped={false} transparent={fading} depthWrite={!fading} />
+        : dimmed
         ? <meshStandardMaterial color="#64748b" roughness={0.7} metalness={0.1} />
-        : <meshStandardMaterial color="#f8fafc" emissive="#e2e8f0" emissiveIntensity={0.45} roughness={0.4} metalness={0.15} />}
+        : <meshStandardMaterial color="#f8fafc" emissive="#e2e8f0" emissiveIntensity={0.45} roughness={0.4} metalness={0.15} transparent={fading} depthWrite={!fading} />}
     </mesh>
   )
 }
@@ -536,6 +617,7 @@ function GalleryFrameFocus({ frames, detailId, setDetailId, renderDetail }: {
   renderDetail: (id: string, close: () => void) => ReactNode
 }) {
   const { camera, gl } = useThree()
+  const panelPortal = useMemo(() => typeof document === 'undefined' ? undefined : { current: document.body }, [])
   const focus = useRef<{
     frame: GalleryFrame
     savedPosition: THREE.Vector3
@@ -651,79 +733,138 @@ function GalleryFrameFocus({ frames, detailId, setDetailId, renderDetail }: {
         <meshBasicMaterial visible={false} />
       </mesh>
     ))}
-    {selected && <group position={selected.center} rotation={[0, selected.rotationY, 0]}>
-      <group position={[0, 0, DETAIL_OFFSET]} scale={selected.scale}>
-        <HtmlInScene distanceFactor={DETAIL_HEIGHT * HTML_IN_SCENE_PX_PER_M / DETAIL_PX.height} style={{ pointerEvents: 'auto' }}>
-          <section data-ui-panel="" data-mindcraft-gallery-detail={selected.file} className={`mc-scope ${galleryDetailStyles.panel}`}
-            style={{ width: DETAIL_PX.width, height: DETAIL_PX.height }}
-            onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-            {renderDetail(selected.file, close)}
-          </section>
-        </HtmlInScene>
-      </group>
-    </group>}
+    {selected && <Html center position={selected.center} portal={panelPortal} zIndexRange={[2000, 2000]} style={{ pointerEvents: 'auto' }}>
+      <section data-ui-panel="" data-mindcraft-gallery-detail={selected.file} className={`mc-scope ${galleryDetailStyles.panel}`}
+        onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+        {renderDetail(selected.file, close)}
+      </section>
+    </Html>}
   </>
+}
+
+type GalleryWallPanel = WallPanel & Pick<GalleryPanel, 'lane'>
+
+interface GalleryDeparture {
+  panel: GalleryWallPanel
+  startedAt: number
+}
+
+/** Only an exiting panel gets its own fading meshes. The resting wall stays batched. */
+function DepartingGalleryPanel({ departure, onFinished }: { departure: GalleryDeparture; onFinished: (file: string) => void }) {
+  const group = useRef<THREE.Group>(null)
+  const panels = useMemo(() => [departure.panel], [departure.panel])
+  const invalidate = useThree(state => state.invalidate)
+  useFrame(() => {
+    const body = group.current
+    if (!body?.visible) return
+    const pose = galleryDeparturePose((performance.now() - departure.startedAt) / 1000)
+    body.position.y = pose.lift
+    if (pose.opacity <= 0) {
+      body.visible = false
+      onFinished(departure.panel.file)
+      return
+    }
+    body.traverse(child => {
+      if (child instanceof THREE.Mesh && child.material instanceof THREE.Material) {
+        child.material.opacity = pose.opacity
+      }
+    })
+    invalidate()
+  })
+  return <group ref={group} name={`departing:${departure.panel.file}`}>
+    <WallFrames panels={panels} fading />
+    <WallFaces panels={panels} fading />
+    <Suspense fallback={null}><WallTitles panels={panels} dimmed={false} fading gallery /></Suspense>
+  </group>
 }
 
 /** A desktop gallery of the real Carbon and Silicon missions, using the existing pooled wall faces. */
 export function MindcraftGallery() {
-  const [data, setData] = useState<{ carbon: GalleryCarbonMission[]; silicon: Mission[] } | null>(null)
-  const galleryVersion = useRef('')
+  const [data, setData] = useState<GalleryMissionLists | null>(null)
   const [requestedPage, setPage] = useState(0)
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [departureView, setDepartureView] = useState<{ remaining: GalleryWallPanel[]; leaving: GalleryDeparture[] } | null>(null)
+  const lastView = useRef<{ data: typeof data; page: number; panels: GalleryWallPanel[] } | null>(null)
   const refreshAfterSave = useRef<() => void>(() => {})
   const terrainHeights = useOasisStore(s => s.terrainHeights)
   const archGround = useMemo(() => GALLERY_ARCHES.map(z => sampleTerrainHeightAt(terrainHeights, 0, z)), [terrainHeights])
   useEffect(() => {
-    let request: AbortController | null = null
-    const refresh = async (afterSave = false) => {
-      if ((!afterSave && request) || document.hidden) return
-      request?.abort()
-      const current = new AbortController()
-      request = current
-      try {
-        const options = { cache: 'no-store' as const, signal: current.signal }
-        const [carbon, silicon] = await Promise.all([
-          fetch('/api/village/questions', options), fetch('/api/village/missions', options),
-        ])
-        if (!carbon.ok || !silicon.ok) return
-        const [q, m] = await Promise.all([carbon.json(), silicon.json()]) as [{ missions?: GalleryCarbonMission[] }, { missions?: Mission[] }]
-        if (request === current && Array.isArray(q.missions) && Array.isArray(m.missions)) {
-          const version = JSON.stringify([q.missions, m.missions])
-          if (version === galleryVersion.current) return
-          galleryVersion.current = version
-          setData({ carbon: q.missions, silicon: m.missions })
-        }
-      } catch { /* retain the last complete pair when the local page reloads */ }
-      finally { if (request === current) request = null }
-    }
-    const refreshVisible = () => { void refresh() }
-    refreshAfterSave.current = () => { void refresh(true) }
-    refreshVisible()
-    const timer = window.setInterval(refreshVisible, 30_000)
-    window.addEventListener('focus', refreshVisible)
+    const watcher = watchGalleryMissions(NOW_CHANGED, setData)
+    refreshAfterSave.current = watcher.refreshAfterSave
     return () => {
-      request?.abort()
-      request = null
       refreshAfterSave.current = () => {}
-      window.clearInterval(timer)
-      window.removeEventListener('focus', refreshVisible)
+      watcher.dispose()
     }
   }, [])
+  const rosterKey = useOasisStore(s => s.agentEngine.order.flatMap(id => {
+    const agent = s.agentEngine.agents[id]
+    return agent ? [[id, agent.name, villageAgentKey(agent)].join('\u0001')] : []
+  }).join('\u0002'))
+  const identity = useSyncExternalStore(subscribeVillageIdentity, getVillageIdentity, () => null)
+  const ownerAvatar = useOasisStore(s => s.avatar3dUrl)
+  const portraits = useMemo(() => {
+    const roster = rosterKey ? rosterKey.split('\u0002').map(entry => {
+      const [id, name, key] = entry.split('\u0001')
+      return { id, name, key }
+    }) : []
+    const names = roster.map(agent => agent.name)
+    return (panel: GalleryPanel): NonNullable<GalleryWallPanel['galleryPerson']> => {
+      const carbon = panel.lane === 'carbon'
+      const assignee = carbon ? '' : primaryMissionAgent(panel.mission.who, names)
+      const name = carbon ? panel.asker : assignee === 'Unassigned' ? panel.mission.who.trim() : assignee
+      const agent = carbon
+        ? resolveAsker(name, roster).agent
+        : roster.find(entry => entry.name.toLowerCase() === name.toLowerCase())
+      const avatar = carbon && /^owner$/i.test(name)
+        ? ownerAvatar
+        : agent && (identity?.agents[agent.key]?.skin || getVillageAvatar(agent.id))
+      return { name, portrait: agentAvatarLabel(avatar || null).thumb, label: carbon ? 'Asked by' : 'Assigned to' }
+    }
+  }, [rosterKey, identity, ownerAvatar])
   const layout = useMemo(() => layoutMindcraftGallery(data?.carbon || [], data?.silicon || [], requestedPage), [data, requestedPage])
-  const panels = useMemo<WallPanel[]>(() => layout.panels.map(panel => {
+  const panels = useMemo<GalleryWallPanel[]>(() => layout.panels.map(panel => {
     const [x, , z] = panel.position
-    return { ...panel, ground: [x, sampleTerrainHeightAt(terrainHeights, x, z), z] }
-  }), [layout, terrainHeights])
-  const frames = useMemo<GalleryFrame[]>(() => panels.map(panel => ({
+    return {
+      ...panel,
+      ground: [x, sampleTerrainHeightAt(terrainHeights, x, z), z],
+      galleryPerson: portraits(panel),
+    }
+  }), [layout, terrainHeights, portraits])
+  const visiblePanels = departureView?.remaining ?? panels
+  useLayoutEffect(() => {
+    const previous = lastView.current
+    lastView.current = { data, page: requestedPage, panels: visiblePanels }
+    if (!data || !previous?.data || previous.data === data || previous.page !== requestedPage) return
+    const departing = galleryDepartingFrames(previous.panels, data.carbon, data.silicon)
+    if (!departing.size) return
+    const startedAt = performance.now()
+    const leaving = previous.panels.filter(panel => departing.has(panel.file)).map(panel => ({ panel, startedAt }))
+    // Keep the remaining slots in place until the exiting frames are gone.
+    setDepartureView(current => ({
+      remaining: previous.panels.filter(panel => !departing.has(panel.file)),
+      leaving: [...(current?.leaving ?? []), ...leaving],
+    }))
+  }, [data, requestedPage, visiblePanels])
+  const finishDeparture = useCallback((file: string) => {
+    setDepartureView(current => {
+      if (!current) return null
+      const leaving = current.leaving.filter(departure => departure.panel.file !== file)
+      return leaving.length ? { ...current, leaving } : null
+    })
+  }, [])
+  const goToPage = (page: number) => {
+    setDepartureView(null)
+    setPage(page)
+  }
+  const frames = useMemo<GalleryFrame[]>(() => visiblePanels.map(panel => ({
     file: panel.file, rotationY: panel.rotationY, scale: panel.scale,
     center: [panel.ground[0] + Math.sin(panel.rotationY) * FACE_Z * panel.scale,
       panel.ground[1] + panel.lift + FRAME_CENTER_Y * panel.scale,
       panel.ground[2] + Math.cos(panel.rotationY) * FACE_Z * panel.scale],
-  })), [panels])
-  const titledPanels = useMemo(() => detailId ? panels.filter(panel => panel.file !== detailId) : panels, [detailId, panels])
+  })), [visiblePanels])
+  const titledPanels = useMemo(() => detailId ? visiblePanels.filter(panel => panel.file !== detailId) : visiblePanels, [detailId, visiblePanels])
   const renderDetail = (id: string, close: () => void) => {
-    const panel = layout.panels.find(candidate => candidate.file === id)
+    const panel = visiblePanels.find(candidate => candidate.file === id)
     if (!data || !panel) return null
     const file = panel.mission.file
     const onSaved = () => refreshAfterSave.current()
@@ -735,8 +876,8 @@ export function MindcraftGallery() {
           <img src={mission.pictureUrl} alt="" className={galleryDetailStyles.cover} />
         )}
         <CarbonMissionView mission={mission} embedded onBack={close}
-          onAnswered={() => { close(); onSaved(); nowChanged() }}
-          onSent={() => { onSaved(); nowChanged() }}
+          onAnswered={() => { close(); nowChanged() }}
+          onSent={nowChanged}
           onMission={next => setData(current => current && ({ ...current, carbon: applySavedCarbonScore(current.carbon, mission.markdown, next) }))} />
       </div>
     }
@@ -746,7 +887,10 @@ export function MindcraftGallery() {
   return (
     <group name="mindcraft-gallery">
       <GalleryArches ground={archGround} />
-      {panels.length > 0 && <><WallFrames panels={panels} /><WallFaces panels={panels} /></>}
+      {visiblePanels.length > 0 && <><WallFrames panels={visiblePanels} /><WallFaces panels={visiblePanels} /></>}
+      {departureView?.leaving.map(departure => (
+        <DepartingGalleryPanel key={departure.panel.file} departure={departure} onFinished={finishDeparture} />
+      ))}
       <GalleryFrameFocus frames={frames} detailId={detailId} setDetailId={setDetailId} renderDetail={renderDetail} />
       <Suspense fallback={null}>
         <GallerySign text="Mindcraft" position={[0, 6.1, 13]} size={1.15} color="#ffe3a3" />
@@ -755,10 +899,10 @@ export function MindcraftGallery() {
         {data && <>
           <GallerySign text={`${layout.completed} completed`} position={[0, 4.6, 13]} size={0.29} color="#b9dfff" />
           {layout.pages > 1 && <GallerySign text={`${layout.page + 1} / ${layout.pages}`} position={[0, 1.65, 15.5]} size={0.22} color="#fff5da" />}
-          {layout.page > 0 && <GalleryPageButton side={-1} onClick={() => setPage(layout.page - 1)} />}
-          {layout.page + 1 < layout.pages && <GalleryPageButton side={1} onClick={() => setPage(layout.page + 1)} />}
+          {layout.page > 0 && <GalleryPageButton side={-1} onClick={() => goToPage(layout.page - 1)} />}
+          {layout.page + 1 < layout.pages && <GalleryPageButton side={1} onClick={() => goToPage(layout.page + 1)} />}
         </>}
-        {titledPanels.length > 0 && <WallTitles panels={titledPanels} dimmed={false} />}
+        {titledPanels.length > 0 && <WallTitles panels={titledPanels} dimmed={false} gallery />}
       </Suspense>
     </group>
   )

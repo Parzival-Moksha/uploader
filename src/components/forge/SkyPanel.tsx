@@ -16,6 +16,7 @@ import { useUILayer } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import { useAudioManager } from '@/lib/audio-manager'
 import { SKY_BACKGROUNDS } from '@/components/scene-lib/constants'
+import { SKY_GROUPS, skyThumbPath } from '@/lib/sky-backgrounds'
 import { SettingsContext } from '../scene-lib'
 
 const PANEL_MIN_WIDTH = 280
@@ -274,29 +275,52 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
         className="overflow-y-auto p-3"
         style={{ height: `calc(100% - 40px - 16px)` }}
       >
-        <div className="grid grid-cols-2 gap-1.5">
-          {SKY_BACKGROUNDS.map(sky => {
-            const isActive = worldSkyBackground === sky.id
-            return (
-              <button
-                key={sky.id}
-                onClick={() => setWorldSkyBackground(sky.id)}
-                className={`rounded-lg border px-2 py-1.5 transition-all duration-200 text-left ${
-                  isActive
-                    ? 'border-indigo-500/60 bg-indigo-500/10'
-                    : 'border-gray-700/30 bg-black/40 hover:border-indigo-500/30 hover:bg-indigo-500/5'
-                }`}
-              >
-                <div className="flex items-center gap-1.5">
-                  <span className="text-sm">{sky.path ? (sky.path.endsWith('.exr') ? '\u{1F30C}' : '\u{1F303}') : '✨'}</span>
-                  <span className={`text-[10px] font-medium ${isActive ? 'text-indigo-300' : 'text-gray-400'}`}>
-                    {sky.name}
-                  </span>
-                </div>
-              </button>
-            )
-          })}
-        </div>
+        {SKY_GROUPS.map(group => (
+          <section key={group.title} className="mb-3 last:mb-0" data-sky-group={group.title}>
+            <div className="mb-1.5 text-[9px] font-bold uppercase tracking-[0.16em] text-indigo-300/60">{group.title}</div>
+            <div className="grid grid-cols-2 gap-2">
+              {group.ids.map(id => {
+                const sky = SKY_BACKGROUNDS.find(entry => entry.id === id)
+                if (!sky) return null
+                const isActive = worldSkyBackground === sky.id
+                return (
+                  <button
+                    key={sky.id}
+                    type="button"
+                    data-sky-id={sky.id}
+                    aria-pressed={isActive}
+                    onClick={() => setWorldSkyBackground(sky.id)}
+                    className={`group overflow-hidden rounded-lg border text-left transition-all duration-200 ${
+                      isActive
+                        ? 'border-indigo-400/80 bg-indigo-500/15 ring-1 ring-indigo-400/60'
+                        : 'border-gray-700/40 bg-black/40 hover:border-indigo-400/50'
+                    }`}
+                  >
+                    <div className="relative w-full bg-black/60" style={{ aspectRatio: '2 / 1' }}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={skyThumbPath(sky.id)}
+                        alt=""
+                        width={400}
+                        height={200}
+                        loading="lazy"
+                        decoding="async"
+                        draggable={false}
+                        className="absolute inset-0 h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      />
+                      {isActive && (
+                        <span className="absolute right-1 top-1 rounded bg-indigo-500/90 px-1 text-[8px] font-bold uppercase tracking-wider text-white">On</span>
+                      )}
+                    </div>
+                    <div className={`px-1.5 py-1 text-[10px] font-medium leading-tight ${isActive ? 'text-indigo-200' : 'text-gray-300'}`} style={{ minHeight: 26 }}>
+                      {sky.name}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+        ))}
       </div>
 
       {/* ─═̷─ Resize handle (bottom-right) ─═̷─ */}

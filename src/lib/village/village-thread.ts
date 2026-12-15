@@ -38,6 +38,8 @@ export function groupThread(entries: readonly AgentLogEntry[], talk: TalkMode = 
     items.push({ kind: 'tools', key: `run:${run[0].key}`, entries: run, summary, failed })
     run = []
   }
+  // Whose calls the run holds: another agent's turn (its key), else his lane. A pill never spans two.
+  let owner: string | undefined
   pieces.forEach((piece, index) => {
     if (piece.kind === 'talk') {
       flush()
@@ -45,7 +47,11 @@ export function groupThread(entries: readonly AgentLogEntry[], talk: TalkMode = 
       return
     }
     const entry = piece.entry
-    if (index < lastText && entry.type === 'tool' && !standsAlone(entry)) {
+    if (piece.work !== owner) flush()
+    owner = piece.work
+    // The calls of another agent's turn are one pill as they finish, with or without words after them; a running one stays.
+    const done = piece.work ? entry.type === 'tool' && entry.status !== 'running' : index < lastText
+    if (done && entry.type === 'tool' && !standsAlone(entry)) {
       run.push(entry)
       return
     }

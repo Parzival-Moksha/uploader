@@ -155,6 +155,8 @@ export function characterNote(card, { file = '', tools = '', showFiles = true, m
     parts.push(`In a shell, node "${tools}" look saves a front picture of your avatar, around saves four pictures of what is around you (read the files it prints), card prints this card${card.who ? '' : ', and who "<a few sentences>" writes your own who-you-are (nobody has yet)'}.`);
     // Come when done (the owner, 25 Nov: "come to me when you're finished with X, and they would come").
     parts.push(`With it: asked to come to the owner when something is done, your next turn end walks you to him (not done yet? run come later first); come "<why>" walks you there yourself: only with what he asked for or what blocks him.`);
+    // His day view in Mindcraft shows these lines under each name; nobody was told the command (Quentin, 10 Dec).
+    if (!allows || allows.command(`node "${tools}" shipped "x"`)) parts.push(`Made something he can use now? shipped "<one line a player understands>" puts it under your name in his Mindcraft.`);
   }
   // Not for a session in another window: it may not have the tool, so the mod says it there only when it does.
   if (showFiles === true) parts.push(SHOW_FILES);

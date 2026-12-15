@@ -1,35 +1,51 @@
+import {
+  VISITOR_STARTER_AVATARS,
+  visitorAvatarForSeed,
+  visitorDisplayNameForSeed,
+} from './multiplayer-identity'
+
 export const DEFAULT_PROFILE_DISPLAY_NAME = 'Player 1'
 
-// A hosted visitor's first body is the small CC0 Cool Alien (1.75 MB; the local default is 5.4 MB). The server reads
-// OASIS_MODE; the browser NEXT_PUBLIC_OASIS_MODE, set from it at build time (next.config.mjs).
-const HOSTED = process.env.OASIS_MODE === 'hosted' || process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
-export const HOSTED_PROFILE_AVATAR_3D_URL = '/avatars/gallery/CoolAlien.vrm'
-export const DEFAULT_PROFILE_AVATAR_3D_URL = HOSTED ? HOSTED_PROFILE_AVATAR_3D_URL : '/avatars/gallery/UnicornPerson.vrm'
+/** Runtime check so tests and server envs both reflect OASIS_MODE accurately. */
+export function isHostedProfileDefaults(): boolean {
+  return process.env.OASIS_MODE === 'hosted' || process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+}
 
-// A hosted visitor's first body is dealt in turn from small bodies the package ships (each under 1.9 MB, so the
-// first load stays small), so a room of strangers is not a room of identical aliens (the owner, 27 Nov). They can
-// change it in the Character menu. Locally every new profile keeps the default.
-export const HOSTED_STARTER_BODIES = [
-  '/avatars/gallery/CoolAlien.vrm',
-  '/avatars/gallery/UnicornPerson.vrm',
-  '/avatars/gallery/Hacker.vrm',
-  '/avatars/gallery/EYEWizard.vrm',
-  '/avatars/gallery/Witch.vrm',
-  '/avatars/gallery/CoolCow.vrm',
-  '/avatars/gallery/CuteMoth.vrm',
-  '/avatars/gallery/CoolGuitar.vrm',
-  '/avatars/gallery/Mushy.vrm',
-  '/avatars/gallery/HodlerKing.vrm',
-] as const
+// A hosted visitor's fallback body is the small CC0 Cool Alien (1.67 MB; the local default is 5.15 MB).
+// The server reads OASIS_MODE; the browser reads NEXT_PUBLIC_OASIS_MODE, set from it at build time (next.config.mjs).
+const HOSTED = isHostedProfileDefaults()
+export const HOSTED_PROFILE_AVATAR_3D_URL = '/avatars/gallery/CoolAlien.vrm'
+// A local profile's first body: the one place that names it (the package's cut swaps it for a CC0 body it ships).
+export const LOCAL_PROFILE_AVATAR_3D_URL = '/avatars/gallery/UnicornPerson.vrm'
+export const DEFAULT_PROFILE_AVATAR_3D_URL = HOSTED ? HOSTED_PROFILE_AVATAR_3D_URL : LOCAL_PROFILE_AVATAR_3D_URL
+
+// Curated pool of 16 small CC0 bodies shipped in the public package (each <= 2.05 MB so first load stays fast
+// on phones, including the owner's 10 Dec picks), so a room of strangers is never a room of identical aliens.
+export const HOSTED_STARTER_BODIES = VISITOR_STARTER_AVATARS
 
 /**
- * The body a new profile starts with. On the hosted Oasis the bodies are dealt in turn (the owner, 28 Nov: "the next
- * guy is going to spawn with a different avatar, otherwise you don't know who you are"): pass how many profiles
- * exist already. Locally it is the default.
+ * The default display name a new profile starts with. Hosted visitors get a fun
+ * Adjective + Animal name (e.g. "Neon Fox", "Solar Otter"); local keeps Player 1.
  */
-export function starterAvatar3dUrl(profilesSoFar = 0): string {
-  if (!HOSTED) return DEFAULT_PROFILE_AVATAR_3D_URL
+export function starterDisplayName(seed?: string, hosted = isHostedProfileDefaults()): string {
+  if (!hosted) return DEFAULT_PROFILE_DISPLAY_NAME
+  return visitorDisplayNameForSeed(seed || 'oasis-visitor')
+}
+
+/**
+ * The body a new profile starts with. On the hosted Oasis each new visitor is dealt
+ * deterministically from the 16-body small CC0 pool (by userId seed, or by count
+ * modulo pool length for legacy numeric callers). Locally it is the default.
+ */
+export function starterAvatar3dUrl(
+  seedOrCount: number | string = 0,
+  hosted = isHostedProfileDefaults(),
+): string {
+  if (!hosted) return LOCAL_PROFILE_AVATAR_3D_URL
+  if (typeof seedOrCount === 'string' && seedOrCount.trim()) {
+    return visitorAvatarForSeed(seedOrCount)
+  }
   const n = HOSTED_STARTER_BODIES.length
-  const i = ((Math.floor(Number(profilesSoFar) || 0) % n) + n) % n
+  const i = ((Math.floor(Number(seedOrCount) || 0) % n) + n) % n
   return HOSTED_STARTER_BODIES[i]
 }

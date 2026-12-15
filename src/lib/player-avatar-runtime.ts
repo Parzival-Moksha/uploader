@@ -26,6 +26,8 @@ export interface CastSpawn {
 }
 
 export const PLAYER_AVATAR_LIPSYNC_ID = 'player-avatar'
+/** The name of the local player's own avatar group in the scene: a check that must look past his own body finds it by this. */
+export const LOCAL_PLAYER_OBJECT_NAME = 'oasis-local-player'
 
 const DEFAULT_CAST_DISTANCE = 3
 const DEFAULT_GROUND_Y = 0
@@ -36,6 +38,7 @@ let playerManaRecharging = false
 let playerAnimationState = 'idle'
 const spellListeners = new Set<() => void>()
 const manaRechargeListeners = new Set<() => void>()
+const animationStateListeners = new Set<(state: string) => void>()
 const teleportListeners = new Set<(pose: PlayerAvatarPose) => void>()
 
 function cloneVec3(value: [number, number, number]): [number, number, number] {
@@ -125,7 +128,19 @@ export function getPlayerAnimationState(): string {
 }
 
 export function setPlayerAnimationState(state: string): void {
-  playerAnimationState = state || 'idle'
+  const next = state || 'idle'
+  if (next === playerAnimationState) return
+  playerAnimationState = next
+  for (const listener of animationStateListeners) {
+    listener(next)
+  }
+}
+
+export function subscribePlayerAnimationState(listener: (state: string) => void): () => void {
+  animationStateListeners.add(listener)
+  return () => {
+    animationStateListeners.delete(listener)
+  }
 }
 
 export function subscribePlayerManaRecharging(listener: () => void): () => void {
@@ -167,17 +182,18 @@ export function requestPlayerAvatarTeleport(pose: PlayerAvatarPose): void {
   }
 }
 
-type TurnToSeeListener = (target: [number, number, number], ms: number) => boolean
+type TurnToSeeListener = (target: [number, number, number], ms: number, source?: 'craft' | 'words') => boolean
 const turnToSeeListeners = new Set<TurnToSeeListener>()
 
 /**
  * E at a Studio station whose panel he cannot see (lib/studio/station-turn.ts): PlayerAvatar turns him and the view to
  * `target` over `ms`, eased. True when it does: walking in third person, the point off his screen, the right button not
- * held, no cinematic. A point already in view: false, nothing turns.
+ * held, no cinematic. A station already in view stays put. Craft asks to frame
+ * the build site even if it is just inside the edge of the current view.
  */
-export function requestPlayerTurnToSee(target: [number, number, number], ms: number): boolean {
+export function requestPlayerTurnToSee(target: [number, number, number], ms: number, source?: 'craft' | 'words'): boolean {
   let started = false
-  for (const listener of turnToSeeListeners) started = listener(target, ms) || started
+  for (const listener of turnToSeeListeners) started = listener(target, ms, source) || started
   return started
 }
 

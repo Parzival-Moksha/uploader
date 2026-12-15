@@ -56,3 +56,22 @@ export function missionTalkXp(ms: number, talk: MissionTalk | null): number {
   const minutes = Math.max(0, Number.isFinite(ms) ? ms : 0) / 60_000
   return Math.round(xpForMinutes(minutes, talk?.priority ?? null, talk?.valor ?? 1) * 10) / 10
 }
+
+/** The list a mission voice key belongs to (a target with no prefix is one for him). */
+export function missionLaneOf(key: string): 'carbon' | 'silicon' {
+  return missionTargetOf(key)?.startsWith('silicon:') ? 'silicon' : 'carbon'
+}
+
+export interface VoiceFocus { file: string; lane: 'carbon' | 'silicon' }
+/** One step of the voice box's hold on his focus: it takes the card he talks into when nothing else holds the focus,
+ *  and lets go only of what it took, the same file in the same list. `set`: undefined leaves it, null lets it go. */
+export function voiceFocusStep(held: { agent: unknown; mission: string | null; lane?: string }, took: VoiceFocus | null, talking: VoiceFocus | null): { set: VoiceFocus | null | undefined; took: VoiceFocus | null } {
+  let set: VoiceFocus | null | undefined
+  let free = !held.agent && !held.mission
+  if (took && (talking?.file !== took.file || talking.lane !== took.lane)) {
+    if (!held.agent && held.mission === took.file && held.lane === took.lane) { set = null; free = true }
+    took = null
+  }
+  if (talking && free) { set = talking; took = talking }
+  return { set, took }
+}

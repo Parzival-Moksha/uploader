@@ -14,6 +14,11 @@
 import { useEffect, useRef } from 'react'
 import { useOasisStore } from '@/store/oasisStore'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '@/lib/profile-defaults'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import {
+  getOrCreatePresencePlayerId,
+  resolveClientAvatarUrl,
+} from '@/lib/multiplayer-identity'
 import { openCharacter } from '@/components/village/character-store'
 import { readProfile } from '@/lib/profile-client'
 
@@ -28,17 +33,27 @@ interface ProfileStart {
 /** Mounted once in the Scene. `hideRailButton` is kept for the Scene's call; there is no button any more. */
 export function ProfileButton(_props: { hideRailButton?: boolean } = {}) {
   const setAvatar3dUrl = useOasisStore(s => s.setAvatar3dUrl)
+  const hosted = useIsHostedOasis() || process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
   const started = useRef(false)
 
   useEffect(() => {
     if (started.current) return
     started.current = true
+    const seed = getOrCreatePresencePlayerId()
+    const beforeReadAvatar = useOasisStore.getState().avatar3dUrl
     // Through the shared profile read (src/lib/profile-client.ts). The body is set on every mount; the daily login is
     // asked once per page, not per mount (Perf, 28 Nov: three DAILY_LOGIN posts in 10 ms on one demo visit).
     readProfile<ProfileStart>()
       .then(data => {
         if (!data) return
-        if ('avatar_3d_url' in data) setAvatar3dUrl(data.avatar_3d_url || DEFAULT_PROFILE_AVATAR_3D_URL)
+        if ('avatar_3d_url' in data && useOasisStore.getState().avatar3dUrl === beforeReadAvatar) {
+          setAvatar3dUrl(resolveClientAvatarUrl({
+            hosted,
+            seed,
+            profileAvatarUrl: data.avatar_3d_url,
+            defaultAvatarUrl: DEFAULT_PROFILE_AVATAR_3D_URL,
+          }))
+        }
         // The daily login XP, at a low amount; the HUD shows the small gain.
         const today = new Date().toISOString().split('T')[0]
         if (data.lastLoginDate === today || dailyLoginAsked) return
@@ -53,7 +68,7 @@ export function ProfileButton(_props: { hideRailButton?: boolean } = {}) {
           })
       })
       .catch(() => {})
-  }, [setAvatar3dUrl])
+  }, [hosted, setAvatar3dUrl])
 
   // The main menu's Profile tile (and anything else that asks for the profile): the Character menu.
   useEffect(() => {

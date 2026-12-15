@@ -1,66 +1,59 @@
 'use client'
 
-// ░▒▓ AN AGENT'S MISSIONS — the "Mindcraft" page of its panel: what it asked the owner, answerable right there ▓▒░
-// The owner (2026-11-22): "this agent wants two things from me... it'd be interesting to have it here in the same
-// agent panel: if you've got questions I want to see them. The only way now is to go to Mindcraft and then scroll."
-// Each of its open missions (docs/questions, by: this agent) in full, with Mission Wall's own answer box
-// (CarbonAnswerBox: quick answers, voice typing, the file written, the asker told). The number on the "?" over its
-// head is the number of missions here.
+// ░▒▓ AGENT MISSIONS — the "Mindcraft" page of an agent's panel ▓▒░
+// The owner, 22 Nov 2026: "if you've got questions I want to see them". And 9 Dec: the panel still drew them the old way
+// while Mindcraft had moved on. So this page draws nothing of its own: it is Mindcraft's list and mission detail,
+// holding this agent's open missions. The panel is narrow, so it shows one or the other: Close brings the list back. A change to how a mission looks in Mindcraft shows here by itself.
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { renderMarkdown } from '../../lib/anorak-renderers'
-import { splitCommands, type CarbonMission } from '../../lib/village/carbon-missions'
-import { CarbonAnswerBox, CommandBox } from './CarbonMissions'
-import { withoutMissionThread } from './MissionThread'
-import { getVillageMissions, openMissionsOf, refreshVillageMissions, subscribeVillageMissions } from './village-missions-client'
+import { carbonListItem } from '../../lib/village/mission-list'
+import type { CarbonMission } from '../../lib/village/carbon-missions'
+import { CarbonMissionView } from './CarbonMissions'
+import { MissionList } from './MissionList'
+import { useMindcraftLook } from './mindcraft-look'
+import { nowChanged } from './NowMissions'
+import { applyVillageMissionScore, getVillageMissions, openMissionsOf, refreshVillageMissions, subscribeVillageMissions } from './village-missions-client'
 
-function MissionCard({ mission, onAnswered }: { mission: CarbonMission; onAnswered: () => void }) {
-  const body = useMemo(() => splitCommands(withoutMissionThread(mission.body)).map((part, index) => (part.kind === 'command'
-    ? <CommandBox key={index} text={part.text} />
-    : <div key={index}>{renderMarkdown(part.text)}</div>)), [mission.body])
-  return (
-    <div data-agent-mission={mission.file} className="flex flex-col gap-2 rounded-lg border border-white/10 bg-black/20 p-2.5">
-      <div>
-        <div className="text-[10px] uppercase tracking-[0.18em] text-white/50">
-          {mission.kind === 'task' ? 'A thing to do' : 'A question'} · asked {mission.asked}{mission.minutes !== null ? ` · ~${mission.minutes} min` : ''}
-        </div>
-        <div className="break-words text-[15px] font-bold leading-tight text-white">{mission.title}</div>
-        {mission.blocks && <div className="mt-0.5 text-[11.5px] text-white/70"><span className="text-white/45">waits on it: </span>{mission.blocks}</div>}
-      </div>
-      <div className="text-[12.5px] leading-relaxed text-white/90">
-        {body}
-        {mission.recommend && <div className="mt-1.5 border-t border-white/10 pt-1.5"><span className="text-[10px] uppercase tracking-[0.14em] text-white/50">recommended </span><b>{mission.recommend}</b></div>}
-      </div>
-      <CarbonAnswerBox mission={mission} onDone={onAnswered} />
-    </div>
-  )
-}
+const NONE: CarbonMission[] = []
 
 export function AgentMissionsPage({ agentId, name }: { agentId: string; name: string }) {
+  // Keyed: another agent's panel starts with nothing open.
+  return <AgentMissions key={agentId} agentId={agentId} name={name} />
+}
+
+function AgentMissions({ agentId, name }: { agentId: string; name: string }) {
+  useMindcraftLook() // the panel can be open before Mindcraft ever was: bring the look with it
+  const missions = useSyncExternalStore(subscribeVillageMissions, getVillageMissions, () => NONE)
+  const [selected, setSelected] = useState<string | null>(null)
   const [loaded, setLoaded] = useState(false)
-  useSyncExternalStore(subscribeVillageMissions, getVillageMissions, getVillageMissions)
-  // Fresh when the page opens (the village's count may be up to 30 s old).
-  useEffect(() => {
-    let live = true
-    void refreshVillageMissions().then(() => { if (live) setLoaded(true) })
-    return () => { live = false }
-  }, [agentId])
-  const missions = openMissionsOf(agentId)
+  useEffect(() => { void refreshVillageMissions().then(() => setLoaded(true)) }, [])
+  const rows = useMemo(() => openMissionsOf(agentId, missions).map(carbonListItem), [agentId, missions])
+  // From every mission, not only the open ones: an answered one stays on screen until he closes it, as in Mindcraft.
+  const current = selected ? missions.find(mission => mission.file === selected) ?? null : null
+  const changed = () => {
+    void refreshVillageMissions()
+    nowChanged()
+  }
+
   return (
-    <div data-agent-missions-page className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1" onKeyDown={event => event.stopPropagation()}>
-      {missions.length === 0 ? (
-        <div className="px-1 py-2 text-[12px] text-white/65">
-          {loaded ? `${name} has no open mission for you.` : 'Reading the missions…'}
-        </div>
+    <div data-agent-missions-page className="mc-scope flex min-h-0 flex-1 flex-col" onKeyDown={e => e.stopPropagation()}>
+      {current ? (
+        <CarbonMissionView
+          key={current.file}
+          mission={current}
+          ownerPanelOf={agentId}
+          onBack={() => setSelected(null)}
+          onAnswered={changed}
+          onSent={changed}
+          onMission={next => {
+            applyVillageMissionScore(current.markdown, next)
+            void refreshVillageMissions()
+          }}
+        />
+      ) : rows.length ? (
+        <MissionList items={rows} lane="carbon" selected={null} onOpen={setSelected} />
       ) : (
-        <>
-          <div className="px-0.5 text-[11px] text-white/60">
-            {missions.length === 1 ? `One mission with ${name}.` : `${missions.length} missions with ${name}.`} Send a message to continue its conversation; {name} is told.
-          </div>
-          {missions.map(mission => (
-            <MissionCard key={mission.file} mission={mission} onAnswered={() => { void refreshVillageMissions() }} />
-          ))}
-        </>
+        <div className="px-1 text-white/55">{loaded ? `${name} has no open mission for you.` : 'Reading the missions…'}</div>
       )}
     </div>
   )

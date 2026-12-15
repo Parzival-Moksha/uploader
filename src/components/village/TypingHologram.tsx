@@ -10,10 +10,11 @@
 // Cost: the deck and the screen are drawn once into two canvas textures shared by every laptop; geometries and
 // materials are shared too. No lights: the glow is an additive plane.
 
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
 import { useFrameWhen } from '../../lib/use-frame-when'
+import { INITIAL_TYPING_FLOOR, stepTypingFloor, type TypingFloorState } from '../../lib/village/sit-chair'
 import { textCells, textHeight, textWidth } from '../forge/splash/intro-overlay'
 
 const LEFT_HAND = /(^|[^a-z])(l|left)[^a-z]*hand$|lefthand$|hand[._ ]?l$/i
@@ -185,29 +186,44 @@ function laptopParts(): LaptopParts {
   return parts
 }
 
+function isDescendant(root: THREE.Object3D, node: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = node
+  while (cur) {
+    if (cur === root) return true
+    cur = cur.parent
+  }
+  return false
+}
+
 export function TypingHologram({ active, bodyRoot }: { active: boolean; color?: string; bodyRoot: React.RefObject<THREE.Object3D> }) {
   const group = useRef<THREE.Group>(null)
   const hands = useRef<[THREE.Object3D, THREE.Object3D] | null>(null)
   const fingers = useRef<THREE.Object3D[]>([])
-  /** The lowest the fingertips have come lately (in the laptop's parent's frame); it rises back slowly. */
-  const floor = useRef<number | null>(null)
+  /** The tracked keyboard plane under the fingertips (in the laptop's parent's frame); resets on deactivate and catches up if hands rise from a lower pose. */
+  const floor = useRef<TypingFloorState>(INITIAL_TYPING_FLOOR)
   const searched = useRef<THREE.Object3D | null>(null)
   const lastSearch = useRef(0)
   const a = useMemo(() => new THREE.Vector3(), [])
   const b = useMemo(() => new THREE.Vector3(), [])
 
+  useEffect(() => {
+    if (!active) floor.current = INITIAL_TYPING_FLOOR
+  }, [active])
+
   useFrameWhen(active, (_state, delta) => {
     const g = group.current
     const root = bodyRoot.current
     if (!g || !root || !g.parent) return
-    // The body may load (or change) after this mounts: look for its hands, again at most once a second until found.
+    // The body may load (or change) after this mounts: look for its hands, again at most once a second until found,
+    // or immediately if previously cached hand bones were detached when a new body mounted under the same group.
     const now = performance.now()
-    if (searched.current !== root || (!hands.current && now - lastSearch.current > 1000)) {
+    const staleHands = hands.current !== null && (!isDescendant(root, hands.current[0]) || !isDescendant(root, hands.current[1]))
+    if (searched.current !== root || staleHands || (!hands.current && now - lastSearch.current > 1000)) {
       searched.current = root
       lastSearch.current = now
       hands.current = findHands(root)
       fingers.current = hands.current ? fingerBones(hands.current) : []
-      floor.current = null
+      floor.current = INITIAL_TYPING_FLOOR
     }
     const pair = hands.current
     if (!pair) { g.visible = false; return }
@@ -227,8 +243,9 @@ export function TypingHologram({ active, bodyRoot }: { active: boolean; color?: 
       }
       low -= TIP_REACH
     }
-    floor.current = floor.current === null ? low : Math.min(low, floor.current + Math.min(0.05, delta) * 0.03)
-    g.position.set(a.x, floor.current - BASE.h / 2 - HOVER, a.z + 0.02)
+    floor.current = stepTypingFloor(floor.current, low, delta)
+    if (floor.current.floor === null) { g.visible = false; return }
+    g.position.set(a.x, floor.current.floor - BASE.h / 2 - HOVER, a.z + 0.02)
     g.visible = true
   })
 

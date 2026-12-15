@@ -192,8 +192,10 @@ export function KitProgress({ label, value, max, format, accent }: { label?: Rea
 /** Show switches in a design other than the one in use (the samples in Settings > Experiments). */
 export const KitToggleOverride = createContext<ToggleLookId | null>(null)
 
-export function KitToggle({ checked, onChange, label, hint, disabled, accent, ...data }: {
+export function KitToggle({ checked, onChange, label, hint, disabled, accent, name, ...data }: {
   checked: boolean; onChange: (next: boolean) => void; label: ReactNode; hint?: ReactNode; disabled?: boolean; accent?: string
+  /** The switch's stable accessible name, when the visible label changes with its state (a Build/Play switch is named "Play mode", on = Play). The hint is then its description. */
+  name?: string
   /** data-* attributes (what tests and agents find the switch by) go on the row. */
   [attr: `data-${string}`]: string | undefined
 }) {
@@ -201,11 +203,12 @@ export function KitToggle({ checked, onChange, label, hint, disabled, accent, ..
   const override = useContext(KitToggleOverride)
   const look = useMenuLook()
   const design = override ?? look.toggle
+  const hintId = useId()
   return (
     <label {...data} data-kit-style={kit} data-toggle={design} data-on={checked ? '1' : '0'} className="kit-toggle" style={accent ? { ['--kit-accent' as string]: accent } : undefined}>
-      <input type="checkbox" role="switch" aria-checked={checked} checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} className="sr-only" />
+      <input type="checkbox" role="switch" aria-checked={checked} aria-label={name} aria-describedby={name && hint ? hintId : undefined} checked={checked} disabled={disabled} onChange={event => onChange(event.target.checked)} className="sr-only" />
       <span className="kit-toggle-track"><span className="kit-toggle-knob" /></span>
-      <span className="kit-toggle-text">{label}{hint && <span className="kit-hint">{hint}</span>}</span>
+      <span className="kit-toggle-text">{label}{hint && <span id={hintId} className="kit-hint">{hint}</span>}</span>
     </label>
   )
 }
@@ -270,6 +273,90 @@ export function KitSelectField({ label, hint, size, options, children, ...rest }
 
 // ── dialog ─────────────────────────────────────────────────────────────────────────────────────
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Where Tab goes inside a modal dialog: the element to focus instead of the browser's pick, or null to let it go. The
+ *  dialog is modal, so Tab from the last item wraps to the first (Shift+Tab the other way), and focus that is outside
+ *  it comes back in, never out to the menus underneath. */
+export function dialogTabTarget<T>(items: readonly T[], active: T | null, shift: boolean): T | null {
+  if (items.length === 0) return null
+  const index = active === null ? -1 : items.indexOf(active)
+  if (index === -1) return shift ? items[items.length - 1] : items[0]
+  if (shift && index === 0) return items[items.length - 1]
+  if (!shift && index === items.length - 1) return items[0]
+  return null
+}
+
+/** Where the focus goes when a dialog closes. `own` is its opener, `base` the first opener of the whole stack of dialogs,
+ *  `top` the dialog still open above (its box). Another dialog is open: the focus stays inside it (the opener behind it must
+ *  not take the focus back). Nothing open: the dialog's own opener, or the stack's first one if that is gone. */
+export function dialogCloseFocus<T>(own: T | null, base: T | null, topRemaining: T | null, alive: (item: T) => boolean): { to: T | null; kind: 'top' | 'own' | 'base' | 'none' } {
+  if (topRemaining) return { to: topRemaining, kind: 'top' }
+  if (own && alive(own)) return { to: own, kind: 'own' }
+  if (base && alive(base)) return { to: base, kind: 'base' }
+  return { to: null, kind: 'none' }
+}
+
+// The open dialogs, oldest first; the last one opened is the top. One guard on the document keeps the focus
+// inside it for as long as any is open: Tab from outside is pulled in (the helper above), and a focus that lands outside
+// (a closing dialog's opener behind a higher one) is sent back.
+type OpenDialog = { id: string; box: () => HTMLElement | null }
+const openDialogs: OpenDialog[] = []
+let baseOpener: HTMLElement | null = null
+
+function topDialogBox(): HTMLElement | null {
+  // The last one opened is the top (the dialog layer stacks by opening order; a layer's z is only set a tick after it opens).
+  for (let i = openDialogs.length - 1; i >= 0; i--) {
+    const box = openDialogs[i].box()
+    if (box) return box
+  }
+  return null
+}
+
+function dialogItems(box: HTMLElement): HTMLElement[] {
+  return Array.from(box.querySelectorAll<HTMLElement>(FOCUSABLE))
+}
+
+function dialogGuardKey(event: KeyboardEvent) {
+  if (event.key !== 'Tab') return
+  const box = topDialogBox()
+  if (!box) return
+  const active = document.activeElement
+  if (active instanceof HTMLElement && box.contains(active)) return // the dialog's own handler wraps inside it
+  const target = dialogTabTarget(dialogItems(box), null, event.shiftKey)
+  event.preventDefault()
+  event.stopPropagation()
+  target?.focus()
+}
+
+function dialogGuardFocus(event: FocusEvent) {
+  const box = topDialogBox()
+  if (!box || !(event.target instanceof Node) || box.contains(event.target)) return
+  // Anything outside the top dialog is sent back: the page behind it, and a lower dialog too (it is not modal any more).
+  const items = dialogItems(box)
+  ;(box.querySelector<HTMLElement>('[data-kit-autofocus], button[data-variant="primary"], button[data-variant="danger"]') ?? items[0])?.focus()
+}
+
+function registerDialog(entry: OpenDialog) {
+  if (openDialogs.length === 0) {
+    baseOpener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    document.addEventListener('keydown', dialogGuardKey, true)
+    document.addEventListener('focusin', dialogGuardFocus, true)
+  }
+  openDialogs.push(entry)
+}
+
+function unregisterDialog(id: string): HTMLElement | null {
+  const index = openDialogs.findIndex(entry => entry.id === id)
+  if (index !== -1) openDialogs.splice(index, 1)
+  const top = topDialogBox()
+  if (openDialogs.length === 0) {
+    document.removeEventListener('keydown', dialogGuardKey, true)
+    document.removeEventListener('focusin', dialogGuardFocus, true)
+  }
+  return top
+}
+
 export function KitDialog({ open, title, children, actions, onClose, danger }: {
   open: boolean; title: ReactNode; children?: ReactNode
   /** Buttons along the bottom (KitButton). */
@@ -282,17 +369,45 @@ export function KitDialog({ open, title, children, actions, onClose, danger }: {
   const kit = useKitStyle()
   const boxRef = useRef<HTMLDivElement>(null)
   // The dialog layer (src/lib/ui-kit/layers.ts): above every menu and window; Esc closes it first, even from a field.
-  const id = `kit-dialog-${useId()}`
+  const reactId = useId()
+  const id = `kit-dialog-${reactId}`
+  const titleId = `${id}-title`
   const z = useLayer(id, 'dialog', open, onClose)
+  // Who had the focus when it opened gets it back on close, if still on the page, and only when no other dialog is open.
+  const openerRef = useRef<HTMLElement | null>(null)
   useEffect(() => {
     if (!open) return
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    registerDialog({ id, box: () => boxRef.current })
     boxRef.current?.querySelector<HTMLElement>('[data-kit-autofocus], button[data-variant="primary"], button[data-variant="danger"]')?.focus()
-  }, [open])
+    return () => {
+      const own = openerRef.current
+      openerRef.current = null
+      const base = baseOpener
+      const top = unregisterDialog(id)
+      if (!top) baseOpener = null
+      const { to, kind } = dialogCloseFocus<HTMLElement>(own, base, top, item => item.isConnected)
+      if (kind === 'top') {
+        // Another dialog is still open: the focus stays in it (its own control, or its first if the focus was lost).
+        if (!(document.activeElement instanceof HTMLElement && to!.contains(document.activeElement))) {
+          (to!.querySelector<HTMLElement>('[data-kit-autofocus], button[data-variant="primary"], button[data-variant="danger"]') ?? dialogItems(to!)[0])?.focus()
+        }
+      } else to?.focus()
+    }
+  }, [open, id])
+  const trapTab = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    event.stopPropagation()
+    if (event.key !== 'Tab' || !boxRef.current) return
+    const items = Array.from(boxRef.current.querySelectorAll<HTMLElement>(FOCUSABLE))
+    const active = document.activeElement instanceof HTMLElement && boxRef.current.contains(document.activeElement) ? document.activeElement : null
+    const target = dialogTabTarget(items, active, event.shiftKey)
+    if (target) { event.preventDefault(); target.focus() } else if (items.length === 0) event.preventDefault()
+  }
   if (!open || typeof document === 'undefined') return null
   return createPortal(
     <div className="kit-dialog-backdrop" style={{ zIndex: z }} data-kit-dialog onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
-      <div ref={boxRef} role="dialog" aria-modal="true" data-kit-style={kit} data-danger={danger ? '1' : '0'} className="kit-dialog kit-panel" onKeyDown={event => event.stopPropagation()}>
-        <div className="kit-panel-head"><div className="kit-panel-title">{title}</div><KitCloseButton onClick={onClose} /></div>
+      <div ref={boxRef} role="dialog" aria-modal="true" aria-labelledby={titleId} data-kit-style={kit} data-danger={danger ? '1' : '0'} className="kit-dialog kit-panel" onKeyDown={trapTab}>
+        <div className="kit-panel-head"><div id={titleId} className="kit-panel-title">{title}</div><KitCloseButton onClick={onClose} /></div>
         <div className="kit-dialog-body">{children}</div>
         {actions && <div className="kit-dialog-actions">{actions}</div>}
       </div>
@@ -424,7 +539,7 @@ export function KitLookControls({ showStyle = true }: { showStyle?: boolean }) {
   }, [open])
   const label = 'mb-0.5 text-[9px] font-bold uppercase tracking-[0.12em] opacity-60'
   return (
-    <div className="ml-auto flex shrink-0 items-end gap-3 max-[700px]:hidden" data-kit-look-controls data-settings-look-controls>
+    <div className="ml-auto flex shrink-0 items-end gap-3 [@media(max-width:700px)_and_(min-height:481px)]:order-4 [@media(max-width:700px)_and_(min-height:481px)]:ml-0 [@media(max-height:480px)_and_(pointer:coarse)]:hidden" data-kit-look-controls data-settings-look-controls>
       {showStyle && (
         <label className="flex flex-col" data-settings-look="style">
           <span className={label}>Menus</span>
@@ -433,14 +548,15 @@ export function KitLookControls({ showStyle = true }: { showStyle?: boolean }) {
           </select>
         </label>
       )}
-      <label className="flex flex-col" data-settings-look="cursor">
+      {/* Not on a touch screen: there is no mouse cursor to pick (Hipster, 14 Dec). */}
+      <label className="flex flex-col [@media(pointer:coarse)]:hidden" data-settings-look="cursor">
         <span className={label}>Cursor</span>
         <select value={look.cursor} onChange={event => setMenuLook({ cursor: event.target.value as CursorSetId })} className="h-[20px] rounded border border-white/25 bg-black/50 px-1 text-[11px] text-white" title="The mouse cursors (all of them side by side in Experiments)">
           {CURSOR_SETS.map(set => <option key={set.id} value={set.id}>{set.label}</option>)}
         </select>
       </label>
       {look.style === 'glass' && (
-        <>
+        <div className="flex items-end gap-3 max-[700px]:hidden" data-settings-look-glass>
           <label className="flex flex-col gap-0.5" data-settings-look="blur">
             <span className={`${label} flex justify-between gap-2`}><span>Blur</span><span className="tabular-nums">{look.blur}</span></span>
             <input type="range" min={0} max={MENU_BLUR_MAX} step={1} value={look.blur} onChange={event => setMenuLook({ blur: Number(event.target.value) })} className="h-3 w-[100px] cursor-pointer accent-violet-300" aria-label="Blur" />
@@ -469,7 +585,7 @@ export function KitLookControls({ showStyle = true }: { showStyle?: boolean }) {
               </div>
             )}
           </div>
-        </>
+        </div>
       )}
     </div>
   )

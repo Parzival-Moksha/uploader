@@ -12,9 +12,10 @@ import { extractPartialCraftData } from '../../../lib/craft-stream'
 import { beginCraft } from '../../../lib/craft-activity'
 import { addToSceneLibrary, getSceneLibrary } from '../../../lib/forge/scene-library'
 import { generateSingleCraftedThumbnail } from '../../../hooks/useThumbnailGenerator'
-import { CraftedGallery, galleryScenes } from '../CraftedGallery'
+import { CraftedGallery, useCraftedGalleryCount } from '../CraftedGallery'
 import { awardXp } from '../../../hooks/useXp'
 import { derivePlayerCastSpawn } from '../../../lib/player-avatar-runtime'
+import { CRAFT_SPAWN_DISTANCE, craftPlacement } from '../../../lib/forge/craft-spawn'
 import { CRAFT_MODEL_OPTIONS } from '../../../lib/craft-models'
 import { OASIS_BASE } from './shared'
 
@@ -41,9 +42,13 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
     setCraftPromptInput('')
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
-    const spawn = derivePlayerCastSpawn(4)
+    const spawn = derivePlayerCastSpawn(CRAFT_SPAWN_DISTANCE)
     const endCraft = beginCraft(craftPrompt, spawn.position)
     const originWorldId = useOasisStore.getState().activeWorldId
+    // Pieces that reach back toward the player push the whole scene further on, checked from where he stood and from
+    // where he stands now while he is in this world (craft-spawn.ts): never on him or round him.
+    const placement = craftPlacement(spawn.position, derivePlayerCastSpawn(0).position,
+      () => useOasisStore.getState().activeWorldId === originWorldId ? derivePlayerCastSpawn(0).position : null)
 
     const currentCraftedScenes = useOasisStore.getState().craftedScenes
     const lastScene = currentCraftedScenes[currentCraftedScenes.length - 1]
@@ -98,7 +103,7 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
         }
 
         if (partial.objects.length > lastObjectCount) {
-          updateCraftedScene(sceneId, { objects: [...partial.objects] })
+          updateCraftedScene(sceneId, { objects: [...partial.objects], position: placement.place(partial.objects) })
           lastObjectCount = partial.objects.length
         }
       }
@@ -109,7 +114,7 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
         name: finalParsed.name || 'Unnamed Scene',
         prompt: craftPrompt,
         objects: finalParsed.objects,
-        position: spawn.position,
+        position: placement.place(finalParsed.objects),
         createdAt: placeholderScene.createdAt,
         model: craftModel,
       }
@@ -119,7 +124,7 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
         throw new Error('LLM returned no valid objects')
       }
 
-      updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects })
+      updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects, position: finalScene.position })
 
       const currentWorldId = useOasisStore.getState().activeWorldId
       if (currentWorldId !== originWorldId) {
@@ -220,11 +225,9 @@ export function CraftTabHeader({ setError }: CraftTabProps) {
 }
 
 export function CraftTabContent() {
-  const craftedScenes = useOasisStore(s => s.craftedScenes)
-  const sceneLibrary = useOasisStore(s => s.sceneLibrary)
-  const count = galleryScenes(craftedScenes, sceneLibrary).length
+  const count = useCraftedGalleryCount()
 
-  // Thumbnails, not names: click places a copy, ⓘ opens the rotating preview, × removes / deletes (CraftedGallery).
+  // Thumbnails, not names: a tap places a copy in front of the player, ⓘ opens the rotating preview, × deletes a library scene (CraftedGallery).
   return (
     <>
       <div className="flex items-center justify-between mb-2">

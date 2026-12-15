@@ -21,7 +21,30 @@ const ALIVE_HOURS = 24
 export type ChartSeries = 'carbon' | 'silicon' | 'both'
 type Series = ChartSeries
 
-export interface ChartDay { date: string; carbon: number; silicon: number; rebuilt?: boolean }
+/** Single-provenance Silicon ledger bucket for a day (`YYYY-MM-DD`) or clock hour (`YYYY-MM-DDTHH`). */
+export interface SiliconLedgerBucket {
+  /** Ledger gross seconds for this exact bucket (paired provenance with `netSeconds`). */
+  grossSeconds: number
+  /** Ledger net inference seconds for this exact bucket. */
+  netSeconds: number
+  /** True when any span in this bucket had estimated inference (`inferEstimated: true`). */
+  estimated?: boolean
+  /** True when any model span in this bucket missed an inference sample (`inferMissingLines > 0`). */
+  incomplete?: boolean
+}
+
+export interface ChartDay {
+  date: string
+  carbon: number
+  silicon: number
+  /** Ledger-provenance net inference hours for this bucket (undefined when gross-only / no ledger sample). */
+  siliconNet?: number
+  /** Ledger-provenance gross hours when strictly smaller than booked gross (partial ledger coverage). */
+  siliconLedgerGross?: number
+  siliconNetEstimated?: boolean
+  siliconNetIncomplete?: boolean
+  rebuilt?: boolean
+}
 
 /** The last 24 clock hours (seconds), from the book's hourly record or rebuilt before it began. */
 export type HourBar = { hour: string; carbon: number; silicon: number; rebuilt: boolean }
@@ -81,6 +104,7 @@ export function HoursChart({
   liveToday,
   rebuilt = null,
   hours = [],
+  siliconLedger,
   onPickDay,
   picked = null,
   onPickHour,
@@ -98,6 +122,8 @@ export function HoursChart({
   liveToday?: { carbon: number; silicon: number }
   rebuilt?: RebuiltDays
   hours?: HourBar[]
+  /** Optional single-provenance Silicon ledger buckets keyed by day (`YYYY-MM-DD`) or clock hour (`YYYY-MM-DDTHH`). */
+  siliconLedger?: Record<string, SiliconLedgerBucket>
   /** A click on a day bar (7/28d views). */
   onPickDay?: (date: string | null) => void
   picked?: string | null
@@ -124,7 +150,7 @@ export function HoursChart({
   useLayoutEffect(() => {
     const el = box.current
     if (!el) return
-    const measure = () => setWidth(Math.max(280, Math.floor(el.clientWidth)))
+    const measure = () => setWidth(Math.max(200, Math.floor(el.clientWidth)))
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
@@ -135,8 +161,51 @@ export function HoursChart({
   const byHour = range === 24
   // The hour running now gets the seconds the page knows and the book has not booked yet.
   const bookToday = { carbon: owner.find(d => d.date === today)?.seconds || 0, silicon: oasis.find(d => d.date === today)?.seconds || 0 }
-  const hourDays: ChartDay[] = hours.map((h, i) => ({ date: h.hour, rebuilt: h.rebuilt, carbon: (h.carbon + (i === hours.length - 1 && liveToday ? Math.max(0, liveToday.carbon - bookToday.carbon) : 0)) / 3600, silicon: (h.silicon + (i === hours.length - 1 && liveToday ? Math.max(0, liveToday.silicon - bookToday.silicon) : 0)) / 3600 }))
-  const days = byHour ? hourDays : chartDays(owner, oasis, today, range, rebuilt).map(d => (d.date === today && liveToday ? { ...d, carbon: Math.max(d.carbon, liveToday.carbon / 3600), silicon: Math.max(d.silicon, liveToday.silicon / 3600) } : d))
+  // Pair Gross and Net from the same ledger bucket whenever available so independent book/ledger reads
+  // never silently truncate ledger Net down to a smaller book Gross AND never drop booked Gross time
+  // when a completed or live bucket has unledgered work beyond ledger Gross.
+  const applySiliconLedger = (key: string, bookSiliconHours: number): Pick<ChartDay, 'silicon' | 'siliconNet' | 'siliconLedgerGross' | 'siliconNetEstimated' | 'siliconNetIncomplete'> => {
+    if (!siliconLedger || !Object.prototype.hasOwnProperty.call(siliconLedger, key)) {
+      return { silicon: bookSiliconHours }
+    }
+    const bucket = siliconLedger[key]
+    if (!bucket || !Number.isFinite(bucket.grossSeconds) || !Number.isFinite(bucket.netSeconds) || bucket.grossSeconds < 0 || bucket.netSeconds < 0) {
+      return { silicon: bookSiliconHours }
+    }
+    const ledgerGross = bucket.grossSeconds / 3600
+    const ledgerNet = Math.min(ledgerGross, bucket.netSeconds / 3600)
+    const hasBookedRemainder = bookSiliconHours > ledgerGross + 1 / 60
+    const gross = Math.max(ledgerGross, bookSiliconHours)
+    return {
+      silicon: gross,
+      siliconNet: ledgerNet,
+      ...(hasBookedRemainder ? { siliconLedgerGross: ledgerGross } : {}),
+      ...(bucket.estimated ? { siliconNetEstimated: true } : {}),
+      ...(bucket.incomplete || hasBookedRemainder ? { siliconNetIncomplete: true } : {}),
+    }
+  }
+  const hourDays: ChartDay[] = hours.map((h, i) => {
+    const isCurrentHour = i === hours.length - 1
+    const bookSilicon = (h.silicon + (isCurrentHour && liveToday ? Math.max(0, liveToday.silicon - bookToday.silicon) : 0)) / 3600
+    return {
+      date: h.hour,
+      rebuilt: h.rebuilt,
+      carbon: (h.carbon + (isCurrentHour && liveToday ? Math.max(0, liveToday.carbon - bookToday.carbon) : 0)) / 3600,
+      ...applySiliconLedger(h.hour, bookSilicon),
+    }
+  })
+  const days = byHour
+    ? hourDays
+    : chartDays(owner, oasis, today, range, rebuilt).map(d => {
+        const isTodayBar = d.date === today
+        const bookCarbon = isTodayBar && liveToday ? Math.max(d.carbon, liveToday.carbon / 3600) : d.carbon
+        const bookSilicon = isTodayBar && liveToday ? Math.max(d.silicon, liveToday.silicon / 3600) : d.silicon
+        return {
+          ...d,
+          carbon: bookCarbon,
+          ...applySiliconLedger(d.date, bookSilicon),
+        }
+      })
   const showCarbon = series !== 'silicon'
   const showSilicon = series !== 'carbon'
   // The alive mark: 24 agent-hours a day, so 1 an hour.
@@ -148,12 +217,24 @@ export function HoursChart({
   const pad = { left: 38, right: 10, top: 10, bottom: range === 7 ? 40 : 24 }
   const plotW = width - pad.left - pad.right
   const plotH = height - pad.top - pad.bottom
-  const band = plotW / days.length
+  const band = plotW / Math.max(1, days.length)
   const y = (hours: number) => pad.top + plotH - (hours / yMax) * plotH
   const groups = (showCarbon ? 1 : 0) + (showSilicon ? 1 : 0)
   const barW = Math.max(2, Math.min(28, (band * 0.72 - (groups - 1) * 2) / groups))
   const groupW = barW * groups + (groups - 1) * 2
-  const totals = days.reduce((sum, d) => ({ carbon: sum.carbon + d.carbon, silicon: sum.silicon + d.silicon }), { carbon: 0, silicon: 0 })
+  const totals = days.reduce(
+    (sum, d) => ({
+      carbon: sum.carbon + d.carbon,
+      silicon: sum.silicon + d.silicon,
+      siliconNet: sum.siliconNet + (d.siliconNet ?? 0),
+      hasNet: sum.hasNet || d.siliconNet !== undefined,
+      siliconBars: sum.siliconBars + (d.silicon > 0 ? 1 : 0),
+      netBars: sum.netBars + (d.siliconNet !== undefined && d.silicon > 0 ? 1 : 0),
+      netEstimated: sum.netEstimated || Boolean(d.siliconNetEstimated),
+      netIncomplete: sum.netIncomplete || Boolean(d.siliconNetIncomplete) || (d.silicon > 0 && d.siliconNet === undefined),
+    }),
+    { carbon: 0, silicon: 0, siliconNet: 0, hasNet: false, siliconBars: 0, netBars: 0, netEstimated: false, netIncomplete: false },
+  )
   const shown = hover !== null ? days[hover] : null
   const label = (date: string) => (byHour ? `${date.slice(11, 13)}h` : (range === 7 ? WEEKDAY_DAY : DAY_ONLY).format(new Date(`${date}T12:00:00Z`)))
 
@@ -163,7 +244,7 @@ export function HoursChart({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="mc-strong text-[14px]">{byHour ? 'The last 24 hours, hour by hour' : 'Hours a day'}</div>
         <div className="flex flex-wrap items-center gap-1.5">
-          {([24, 7, 28] as const).map(n => <button key={n} type="button" data-chart-range={n} style={toggle(range === n)} onClick={() => setRange(n)}>{n === 24 ? '24 h' : `${n} days`}</button>)}
+          {([24, 7, 28] as const).map(n => <button key={n} type="button" data-chart-range={n} aria-pressed={range === n} style={toggle(range === n)} onClick={() => setRange(n)}>{n === 24 ? '24 h' : `${n} days`}</button>)}
           {!hideSeriesButtons && (
             <>
               <span className="w-1" />
@@ -174,11 +255,42 @@ export function HoursChart({
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[12.5px] text-white/75">
         {showCarbon && <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ background: CARBON_COLOR }} />you (carbon) {hm(totals.carbon)}</span>}
-        {showSilicon && <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ background: SILICON_COLOR }} />agents (silicon) {hm(totals.silicon)}</span>}
+        {showSilicon && !totals.hasNet && <span className="flex items-center gap-1.5"><span className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ background: SILICON_COLOR }} />agents (silicon) {hm(totals.silicon)}</span>}
+        {showSilicon && totals.hasNet && (
+          <>
+            <span className="flex items-center gap-1.5" data-chart-legend="silicon-gross">
+              <span className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ background: SILICON_COLOR, opacity: 0.42 }} />
+              agents gross {hm(totals.silicon)}
+            </span>
+            <span
+              className="flex items-center gap-1.5"
+              data-chart-legend="silicon-net"
+              data-net-coverage={totals.netIncomplete ? 'partial' : 'full'}
+              data-net-estimated={totals.netEstimated ? '1' : '0'}
+              title={
+                totals.netIncomplete
+                  ? `Net thinking covers ${totals.netBars}/${totals.siliconBars} active ${byHour ? 'hours' : 'days'} (translucent bars without solid fill are gross-only)`
+                  : totals.netEstimated
+                    ? 'Includes estimated inference spans'
+                    : 'Measured net model thinking across all active bars'
+              }
+            >
+              <span className="inline-block h-2.5 w-2.5 rounded-[2px]" style={{ background: SILICON_COLOR }} />
+              net {totals.netEstimated ? '~' : ''}{hm(totals.siliconNet)}
+              {totals.netIncomplete && (
+                <span className="text-[11px] text-white/50">
+                  {totals.netBars < totals.siliconBars
+                    ? `(partial · ${totals.netBars}/${totals.siliconBars} ${byHour ? 'h' : 'd'})`
+                    : '(partial)'}
+                </span>
+              )}
+            </span>
+          </>
+        )}
         {series === 'both' && totals.carbon > 0 && <span title="Agent hours for every hour of yours">{ratioLabel(totals.carbon, totals.silicon)} over {byHour ? '24 hours' : `${range} days`}</span>}
       </div>
       <div ref={box} className="relative w-full" onMouseLeave={() => setHover(null)}>
-        <svg width={width} height={height} role="img" aria-label={`Hours per day, last ${range} days`}>
+        <svg width={width} height={height} role="img" aria-label={byHour ? 'Hours per hour, last 24 hours' : `Hours per day, last ${range} days`}>
           {Array.from({ length: Math.floor(yMax / step) + 1 }, (_, i) => i * step).map(h => (
             <g key={h}>
               <line x1={pad.left} x2={width - pad.right} y1={y(h)} y2={y(h)} stroke="rgba(255,255,255,0.08)" />
@@ -187,11 +299,39 @@ export function HoursChart({
           ))}
           {days.map((d, i) => {
             const x0 = pad.left + band * i + (band - groupW) / 2
-            const bars: Array<{ hours: number; color: string }> = [...(showCarbon ? [{ hours: d.carbon, color: CARBON_COLOR }] : []), ...(showSilicon ? [{ hours: d.silicon, color: SILICON_COLOR }] : [])]
+            const bars: Array<{ kind: 'carbon' | 'silicon'; hours: number; netHours?: number; color: string }> = [
+              ...(showCarbon ? [{ kind: 'carbon' as const, hours: d.carbon, color: CARBON_COLOR }] : []),
+              ...(showSilicon ? [{ kind: 'silicon' as const, hours: d.silicon, netHours: d.siliconNet, color: SILICON_COLOR }] : []),
+            ]
             return (
               <g key={d.date} opacity={(hover === null || hover === i ? 1 : 0.55) * (d.rebuilt ? 0.5 : 1)}>
-                {/* A rebuilt day (before the counter began): lighter, with a dashed edge. */}
-                {bars.map((bar, j) => <path key={j} d={barPath(x0 + j * (barW + 2), y(bar.hours), barW, y(0) - y(bar.hours))} fill={bar.color} stroke={d.rebuilt ? '#fff' : 'none'} strokeDasharray={d.rebuilt ? '3 2' : undefined} strokeWidth={d.rebuilt ? 1 : 0} />)}
+                {/* When any Silicon bar has ledger net data, EVERY Silicon Gross bar uses translucent fill (gross-only bars never masquerade as solid Net). */}
+                {bars.map((bar, j) => {
+                  const bx = x0 + j * (barW + 2)
+                  const isSiliconSplitMode = bar.kind === 'silicon' && totals.hasNet
+                  const hasNet = bar.kind === 'silicon' && bar.netHours !== undefined
+                  return (
+                    <g key={j}>
+                      <path
+                        data-chart-gross={bar.kind === 'silicon' ? d.date : undefined}
+                        data-gross-only={isSiliconSplitMode && !hasNet && bar.hours > 0 ? '1' : undefined}
+                        d={barPath(bx, y(bar.hours), barW, y(0) - y(bar.hours))}
+                        fill={bar.color}
+                        fillOpacity={isSiliconSplitMode ? 0.38 : 1}
+                        stroke={d.rebuilt ? '#fff' : 'none'}
+                        strokeDasharray={d.rebuilt ? '3 2' : undefined}
+                        strokeWidth={d.rebuilt ? 1 : 0}
+                      />
+                      {hasNet && bar.netHours! > 0 && (
+                        <path
+                          data-chart-net={d.date}
+                          d={barPath(bx, y(bar.netHours!), barW, y(0) - y(bar.netHours!))}
+                          fill={bar.color}
+                        />
+                      )}
+                    </g>
+                  )
+                })}
                 {(range === 7 || (byHour ? i % 3 === 2 : i % 4 === 3) || i === days.length - 1) && (
                   <text x={pad.left + band * i + band / 2} y={height - pad.bottom + 15} textAnchor="middle" fontSize={band < 52 ? 10 : 11.5} fill={(byHour ? i === days.length - 1 : d.date === today) ? '#fff' : 'rgba(255,255,255,0.55)'} fontWeight={(byHour ? i === days.length - 1 : d.date === today) ? 700 : 400}>{label(d.date)}</text>
                 )}
@@ -233,7 +373,18 @@ export function HoursChart({
           <div className="pointer-events-none absolute top-1 rounded border border-white/15 bg-black/85 px-2 py-1 text-[12.5px] leading-snug text-white shadow-lg" style={{ left: Math.min(width - 170, Math.max(0, pad.left + band * hover + band / 2 - 80)), width: 165 }}>
             <div className="font-bold">{byHour ? `${new Date(`${shown.date.slice(0, 10)}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' })}, ${shown.date.slice(11, 13)}:00 to ${String((Number(shown.date.slice(11, 13)) + 1) % 24).padStart(2, '0')}:00` : new Date(`${shown.date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })}</div>
             <div><span style={{ color: CARBON_COLOR }}>■</span> you {hm(shown.carbon)}</div>
-            <div><span style={{ color: SILICON_COLOR }}>■</span> agents {hm(shown.silicon)}</div>
+            <div>
+              <span style={{ color: SILICON_COLOR }}>■</span> agents {hm(shown.silicon)}
+              {shown.siliconNet !== undefined ? (
+                <span className="text-violet-200/80">
+                  {' '}(net {shown.siliconNetEstimated ? '~' : ''}{hm(shown.siliconNet)}
+                  {shown.siliconLedgerGross !== undefined ? ` of ${hm(shown.siliconLedgerGross)} ledger` : ''}
+                  {shown.siliconNetIncomplete ? ', partial' : ''})
+                </span>
+              ) : totals.hasNet && shown.silicon > 0 ? (
+                <span className="text-white/55"> (gross only)</span>
+              ) : null}
+            </div>
             {shown.carbon > 0 && <div className="text-white/65">{ratioLabel(shown.carbon, shown.silicon)}</div>}
             {shown.rebuilt && <div className="text-white/55">rebuilt from the transcripts{byHour ? '' : ' (before the counter began)'}; yours is a lower bound</div>}
           </div>

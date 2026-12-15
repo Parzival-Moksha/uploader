@@ -15,8 +15,10 @@ export const WELCOME = {
   choices: [
     { id: 'build' as const, label: 'Build', note: 'Make something and put it in the world.' },
     { id: 'shoot' as const, label: 'Shoot', note: 'A fire spell, and something to hit.' },
-    { id: 'random' as const, label: 'Something random', note: 'A little of each. Skip any you do not want.' },
+    { id: 'random' as const, label: 'Random', note: 'A little of each. Skip any you do not want.' },
   ],
+  /** The painted tile on each answer's button (the owner, 13 Dec: short textured buttons, no reading). */
+  pictures: { build: '/ui/spellbook/tiles/catalog-place.gpt2.webp', shoot: '/ui/spellbook/tiles/firebolt.gpt2.webp', random: '/ui/spellbook/tiles/portal-create.gpt2.webp' } as const,
 }
 
 const FULL: readonly QuestId[] = [

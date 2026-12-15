@@ -8,10 +8,11 @@
 
 'use client'
 
-import { useRef, useMemo } from 'react'
+import { useCallback, useRef, useMemo } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import type { CraftedPrimitive } from '../../lib/conjure/types'
+import { particleMetres, particlePointScale } from '../../lib/forge/craft-particles'
 
 // Hard cap on intensity to prevent GPU blowout regardless of LLM output
 const clampIntensity = (v: number) => Math.min(v, 2.0)
@@ -55,6 +56,8 @@ uniform float uTime;
 uniform float uSpeed;
 varying vec2 vUv;
 varying float vNoise;
+varying vec3 vFlameNormal;
+varying vec3 vFlameView;
 ${GLSL_FBM}
 void main() {
   vUv = uv;
@@ -67,11 +70,15 @@ void main() {
   pos.z += sway3;
   float n = fbm(vec2(pos.x * 1.8 + uTime * uSpeed * 0.8, pos.y * 1.4 - uTime * uSpeed * 2.1));
   vNoise = n;
-  float taper = 1.0 - t * 0.3;
+  // Narrow where it leaves the wood, widest low down, then drawn out to a tip: a flame, not a cone.
+  float taper = mix(0.7, 1.5, smoothstep(0.0, 0.5, t));
   pos.x *= taper;
   pos.z *= taper;
   pos.x += (n - 0.5) * 0.2 * t;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  vFlameNormal = normalMatrix * normal;
+  vFlameView = -mvPosition.xyz;
+  gl_Position = projectionMatrix * mvPosition;
 }
 `
 
@@ -84,15 +91,23 @@ uniform float uSpeed;
 uniform float uIntensity;
 varying vec2 vUv;
 varying float vNoise;
+varying vec3 vFlameNormal;
+varying vec3 vFlameView;
 void main() {
   float t = vUv.y;
   vec3 col = mix(uColor1, uColor2, smoothstep(0.0, 0.45, t));
   col = mix(col, uColor3, smoothstep(0.45, 1.0, t));
-  col += vNoise * 0.1;
+  col *= 0.8 + vNoise * 0.4;
   float flicker = sin(uTime * uSpeed * 8.0 + t * 3.0) * 0.08 + 0.92;
-  float radial = 1.0 - abs(vUv.x - 0.5) * 2.0;
-  float alpha = (1.0 - t) * 0.7 * flicker * radial;
+  // Soft edges as seen by the viewer. This went by the place around the cone
+  // before, so a flame was bright from one side and see-through from the other.
+  float facing = abs(dot(normalize(vFlameNormal), normalize(vFlameView)));
+  float edge = smoothstep(0.1, 0.75, facing);
+  float body = smoothstep(0.0, 0.12, t) * smoothstep(0.0, 0.45, 0.5 + vNoise - t);
+  float alpha = (1.0 - t * t) * 0.6 * flicker * edge * body;
   gl_FragColor = clamp(vec4(col * uIntensity, alpha), 0.0, 1.0);
+  // Without this the page drew the colours unconverted: orange came out dark red.
+  #include <colorspace_fragment>
 }
 `
 
@@ -332,6 +347,8 @@ export function WaterShader({ primitive }: { primitive: CraftedPrimitive }) {
 const PARTICLE_VERT = /* glsl */ `
 uniform float uTime;
 uniform float uSpeed;
+uniform float uMetres;
+uniform float uPointScale;
 attribute float aSeed;
 attribute float aScale;
 varying float vAlpha;
@@ -345,7 +362,10 @@ void main() {
   pos.z += cos(aSeed * 37.0 + uTime * uSpeed * 0.9) * life * 0.8;
   vAlpha = smoothstep(0.0, 0.1, life) * smoothstep(1.0, 0.4, life);
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-  gl_PointSize = mix(6.0, 1.5, life) * aScale * (150.0 / max(1.0, -mvPosition.z));
+  // A real size in metres (uPointScale: pixels a metre takes at 1 m). It was 900 pixels over the distance, whatever the
+  // window: about a metre across, so a campfire's 80 sparks stood over it as one fireball (the owner, 9 Dec).
+  float metres = uMetres * aScale * mix(1.0, 0.35, life);
+  gl_PointSize = max(1.5, metres * uPointScale / max(0.2, -mvPosition.z));
   gl_Position = projectionMatrix * mvPosition;
 }
 `
@@ -385,6 +405,8 @@ export function ParticleEmitterShader({ primitive }: { primitive: CraftedPrimiti
   const uniforms = useMemo(() => ({
     uTime: { value: 0 },
     uSpeed: { value: primitive.speed ?? 1 },
+    uMetres: { value: particleMetres(primitive.particleType, primitive.particleSize) },
+    uPointScale: { value: 900 },
     uIntensity: { value: clampIntensity(primitive.intensity ?? 1.0) },
     uColor1: { value: new THREE.Color(primitive.color || '#FFAA00') },
     uColor2: { value: new THREE.Color(primitive.color2 || '#FF4400') },
@@ -392,8 +414,15 @@ export function ParticleEmitterShader({ primitive }: { primitive: CraftedPrimiti
 
   useFrame((state) => { uniforms.uTime.value = state.clock.elapsedTime })
 
+  // Read from the picture being drawn (the window, a headset's eye, a thumbnail), so the size is right in each.
+  const viewport = useMemo(() => new THREE.Vector4(), [])
+  const measure = useCallback((renderer: THREE.WebGLRenderer, _scene: THREE.Scene, camera: THREE.Camera) => {
+    renderer.getCurrentViewport(viewport)
+    uniforms.uPointScale.value = particlePointScale(viewport.w, camera.projectionMatrix.elements[5])
+  }, [uniforms, viewport])
+
   return (
-    <points ref={pointsRef} position={primitive.position} rotation={primitive.rotation || [0, 0, 0]} scale={primitive.scale}>
+    <points ref={pointsRef} position={primitive.position} rotation={primitive.rotation || [0, 0, 0]} scale={primitive.scale} onBeforeRender={measure}>
       <bufferGeometry>
         <bufferAttribute attach="attributes-position" args={[positions, 3]} />
         <bufferAttribute attach="attributes-aSeed" args={[seeds, 1]} />

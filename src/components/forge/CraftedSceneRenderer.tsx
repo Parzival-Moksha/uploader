@@ -412,7 +412,7 @@ export function CraftedSceneRenderer({ scene, onDelete: _onDelete }: CraftedScen
 
       {/* Hover glow base */}
       {hovered && (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]}>
+        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.01, 0]} userData={{ noPlacementSurface: true }}>
           <ringGeometry args={[3, 3.5, 32]} />
           <meshBasicMaterial color="#3B82F6" transparent opacity={0.2} />
         </mesh>

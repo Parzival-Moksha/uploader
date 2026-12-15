@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findLineBack, linesInRange, readOlderHistory } from './history.js';
 import { attachmentRecord, restoreAttachment } from './files.js';
+import { picturesOutOfText } from './pictures.js';
 
 /** The kinds that make up a thread (what history.js gives for a Claude transcript). Process state and live-only signs are not kept. */
 export const THREAD_KINDS = new Set(['user', 'text', 'tool.start', 'tool.end', 'turn.end', 'notice', 'error', 'todo', 'subagent.start', 'subagent.progress', 'subagent.end', 'permission.denied']);
@@ -69,16 +70,39 @@ export function sentAsUserRow(event) {
 /**
  * An event's attachments with the file each one is served from (files.js attachmentRecord): the id alone dies with
  * the engine (an in-memory table), so after a restart every picture an ACP agent had sent was a dead link (Gina, 9 Dec).
+ * The pictures sent TO it (`images`, under `fileId`) the same.
  */
 export function withAttachmentFiles(event, recordOf = attachmentRecord) {
-  if (!Array.isArray(event?.attachments) || !event.attachments.length) return event;
-  return { ...event, attachments: event.attachments.map((a) => { const file = a?.id ? recordOf(a.id) : null; return file ? { ...a, file } : a; }) };
+  let e = event;
+  for (const [list, id] of FILE_LISTS) {
+    if (!Array.isArray(e?.[list]) || !e[list].length) continue;
+    e = { ...e, [list]: e[list].map((a) => { const file = a?.[id] ? recordOf(a[id]) : null; return file ? { ...a, file } : a; }) };
+  }
+  return e;
 }
+
+const FILE_LISTS = [['attachments', 'id'], ['images', 'fileId']];
 
 /** A row read back: each attachment that kept its file is served again under its id, and the file is not passed on. */
 export function restoreAttachmentFiles(event, restore = restoreAttachment) {
-  if (!Array.isArray(event?.attachments) || !event.attachments.some((a) => a?.file)) return event;
-  return { ...event, attachments: event.attachments.map((a) => { if (!a?.file) return a; const { file, ...shown } = a; restore(a.id, file); return shown; }) };
+  let e = event;
+  for (const [list, id] of FILE_LISTS) {
+    if (!Array.isArray(e?.[list]) || !e[list].some((a) => a?.file)) continue;
+    e = { ...e, [list]: e[list].map((a) => { if (!a?.file) return a; const { file, ...shown } = a; restore(a[id], file); return shown; }) };
+  }
+  return e;
+}
+
+/**
+ * A replayed row written before 10 Dec, when a picture Codex replayed went into the log as its letters (Wizard's: one
+ * of 1.6 MB): shown as the picture, from whoever sent the row just before it (hermes.js replayUser does it now).
+ */
+function writtenPicturesShown(event, before) {
+  if (event.kind !== 'user' || !event.replay) return event;
+  const { text, images } = picturesOutOfText(event.text);
+  if (text === event.text) return event;
+  const rode = images.length && !text && before?.kind === 'user' ? before : null;
+  return { ...event, text, ...(images.length ? { images } : {}), ...(rode?.from ? { from: rode.from } : {}), ...(rode?.origin ? { origin: rode.origin } : {}) };
 }
 
 /** The line written for an event: without the fields a read gives back (`at`, `history`). */
@@ -104,7 +128,7 @@ export function logLinesToEvents(agentId, lines) {
     let e;
     try { e = JSON.parse(line.text); } catch { continue; }
     if (!e || typeof e.kind !== 'string') continue;
-    events.push({ ...restoreAttachmentFiles(e), agentId, history: true, at: line.at });
+    events.push({ ...writtenPicturesShown(restoreAttachmentFiles(e), events[events.length - 1]), agentId, history: true, at: line.at });
   }
   return events;
 }

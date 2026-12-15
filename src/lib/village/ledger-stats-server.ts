@@ -14,6 +14,10 @@ import path from 'node:path'
 import { isTestRun } from '../work-book-guard'
 import { addDays, localOffsetMinutes } from './work-vow'
 import {
+  foldSiliconMissionAccounting,
+  type SiliconMissionAccounting,
+} from './silicon-accounting'
+import {
   combineFoldedDays,
   foldDayLedger,
   LEDGER_REFRESH,
@@ -42,16 +46,30 @@ export interface LedgerStatsResponse extends LedgerStatsBook {
   generatedAt: number
 }
 
+interface CachedSiliconRollup {
+  signature: string
+  result: Record<string, SiliconMissionAccounting>
+}
+
 // Renamed v2 cache key so Next.js dev hot reload never serves an older CachedDay shape.
-const cacheHolder = globalThis as unknown as { __oasisLedgerFileCacheV2?: Map<string, CachedLedgerFile> }
+const cacheHolder = globalThis as unknown as {
+  __oasisLedgerFileCacheV2?: Map<string, CachedLedgerFile>
+  __oasisSiliconRollupCacheV1?: Map<string, CachedSiliconRollup>
+}
 
 function fileCache(): Map<string, CachedLedgerFile> {
   if (!cacheHolder.__oasisLedgerFileCacheV2) cacheHolder.__oasisLedgerFileCacheV2 = new Map()
   return cacheHolder.__oasisLedgerFileCacheV2
 }
 
+function siliconRollupCache(): Map<string, CachedSiliconRollup> {
+  if (!cacheHolder.__oasisSiliconRollupCacheV1) cacheHolder.__oasisSiliconRollupCacheV1 = new Map()
+  return cacheHolder.__oasisSiliconRollupCacheV1
+}
+
 export function clearLedgerCache(): void {
   cacheHolder.__oasisLedgerFileCacheV2?.clear()
+  cacheHolder.__oasisSiliconRollupCacheV1?.clear()
 }
 
 export function workLedgerDir(): string {
@@ -85,6 +103,7 @@ export interface OwnerLedgerSpanInput {
   seconds: number
   mission?: string | null
   rate: number
+  mult?: number
   kind?: 'look' | 'voice'
 }
 
@@ -107,8 +126,9 @@ export async function appendOwnerLedgerSpan(
 
   const ms = Math.min(86_400_000, Math.round(span.seconds * 1000))
   const rate = Math.round(Math.max(0, Math.min(3, Number.isFinite(span.rate) ? span.rate : 1)) * 1000) / 1000
+  const mult = Math.round(Math.max(1, Math.min(100, Number.isFinite(span.mult) ? (span.mult as number) : 1)) * 100) / 100
   const stem = ownerMissionStem(span.mission)
-  const xp = Math.round((ms / 60_000) * rate * 1000) / 1000
+  const xp = Math.round((ms / 60_000) * rate * mult * 1000) / 1000
 
   const line: LedgerLine = {
     v: 1,
@@ -122,7 +142,7 @@ export async function appendOwnerLedgerSpan(
     ms,
     inferMs: 0,
     tokens: null,
-    mult: 1,
+    mult,
     valor: 1,
     rate,
     xp,
@@ -215,6 +235,52 @@ export async function readRecentMissionWork(now = Date.now(), ledgerDir = workLe
     }
   }
   return out
+}
+
+/**
+ * Cumulative Silicon mission accounting across all ledger day files in `ledgerDir`.
+ * Caches both parsed files and the folded per-mission map keyed on (file mtime+size, Carbon stems),
+ * excludes owner/Carbon/ambiguous bare-stem spans, and keeps machine time separate from agent work.
+ */
+export async function readSiliconMissionAccounting(
+  ledgerDir = workLedgerDir(),
+  ambiguousBareStems: ReadonlySet<string> = new Set(),
+): Promise<Record<string, SiliconMissionAccounting>> {
+  const files = await listDayFiles(ledgerDir)
+  const fileSigParts: string[] = []
+  const presentFiles: string[] = []
+  for (const file of files) {
+    let stat
+    try {
+      stat = await fs.stat(file.filePath)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw error
+    }
+    presentFiles.push(file.filePath)
+    fileSigParts.push(`${file.date}:${stat.mtimeMs}:${stat.size}`)
+  }
+  const stemSig = ambiguousBareStems.size > 0 ? Array.from(ambiguousBareStems).sort().join('\0') : ''
+  const signature = `${fileSigParts.join(';')}\n${stemSig}`
+  const cacheKey = path.resolve(ledgerDir)
+  const cache = siliconRollupCache()
+  const cached = cache.get(cacheKey)
+  if (cached && cached.signature === signature) {
+    return cached.result
+  }
+
+  const allLines: LedgerLine[] = []
+  for (const filePath of presentFiles) {
+    const groups = await readCachedFile(filePath)
+    if (!groups) continue
+    for (const lines of groups.values()) {
+      for (const line of lines) allLines.push(line)
+    }
+  }
+  const result = foldSiliconMissionAccounting(allLines, ambiguousBareStems)
+  if (cache.size >= 32) cache.clear()
+  cache.set(cacheKey, { signature, result })
+  return result
 }
 
 export async function readLedgerStats(options: ReadLedgerOptions = {}): Promise<LedgerStatsResponse> {

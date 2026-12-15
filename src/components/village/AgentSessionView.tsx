@@ -10,6 +10,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import { useOasisStore } from '../../store/oasisStore'
 import { effectiveStatus, selectHistoryCursor, type AgentLogEntry, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { DecisionCard } from './DecisionCards'
+import { OwnerAskShort, OwnerAskThread } from './OwnerAskCard'
 import { ToolCallCard, renderMarkdown } from '../../lib/anorak-renderers'
 import { TOOL_ICONS_MAP } from '../../lib/anorak-engine'
 import {
@@ -30,7 +31,7 @@ import { hasBuildView } from '../../lib/village/village-build-figures'
 import { ParkedBanner } from './ParkedBanner'
 import { agentEngineFileUrl, getAgentEngineClient } from '../../lib/agent-engine-client'
 import { groupThread, threadImages, toolRunShape, type ThreadItem } from '../../lib/village/village-thread'
-import { exchangeLabel, talkBody, turnSentAt, type TalkTurn } from '../../lib/village/village-talk'
+import { exchangeLabel, talkBody, turnFrom, turnSentAt, type TalkTurn } from '../../lib/village/village-talk'
 import { useTalkMode } from '../../lib/village/village-talk-setting'
 import { hasInjectedText, parseInjectedUserText, type TaskNotice } from '../../lib/village/village-injected'
 import { getOlderHistoryState, loadOlderHistory, noteThreadScroll, retryOlderHistory, subscribeOlderHistory } from './village-history'
@@ -39,12 +40,14 @@ import { groupsByEntry, pinKeyOf, threadWindowFor, threadWindowGrown, threadWind
 import { formatMessageTime, fullMessageTime } from '../../lib/village/message-time'
 import { waitsLabel } from '../../lib/village/message-waits'
 import { hideSpokenLive, splitSpoken } from '../../lib/village/village-spoken'
+import { withoutRawData } from '../../lib/village/raw-data'
 import { SpokenAgentContext, SpokenReply } from './CompanionToggles'
 import { VoiceClip } from './VoiceMessage'
 import { attachmentKind, downloadInPlace, isSentPage } from '../../lib/village/attachment-kind'
 import { openMdReader } from '../../lib/village/md-reader'
 import { showNotice as noticeForFiles } from '../forge/GlobalNotice'
 import { isAcpRuntime } from '../../lib/agent-engine-types'
+import { Roll } from '@/components/ui-kit/Roll'
 
 /** 2d: the side panel · 3d: the desk window (recent lines) · screen: the desk window zoomed in with F */
 
@@ -181,11 +184,11 @@ function TaskPill({ task }: { task: TaskNotice }) {
         <span aria-hidden>{task.failed ? '✗' : '✓'}</span>
         <span className="min-w-0 flex-1 break-words font-semibold">{task.label}</span>
       </button>
-      {open && task.body && (
+      <Roll open={open && Boolean(task.body)}>
         <div className="border-t border-white/10 px-2.5 py-2 text-[12.5px] leading-relaxed text-slate-100">
           <Markdown text={task.body} />
         </div>
-      )}
+      </Roll>
     </div>
   )
 }
@@ -198,9 +201,11 @@ function ReminderPill({ reminders }: { reminders: string[] }) {
       <button type="button" onClick={() => setOpen(value => !value)} className="hover:text-white/80">
         {open ? '▼' : '▶'} {reminders.length === 1 ? 'a system note' : `${reminders.length} system notes`} came with this message
       </button>
-      {open && reminders.map((reminder, i) => (
-        <pre key={i} className="mt-1 max-h-[240px] overflow-y-auto whitespace-pre-wrap break-words rounded bg-black/30 px-2 py-1 text-[10.5px] text-white/70">{reminder}</pre>
-      ))}
+      <Roll open={open}>
+        {reminders.map((reminder, i) => (
+          <pre key={i} className="mt-1 max-h-[240px] overflow-y-auto whitespace-pre-wrap break-words rounded bg-black/30 px-2 py-1 text-[10.5px] text-white/70">{reminder}</pre>
+        ))}
+      </Roll>
     </div>
   )
 }
@@ -436,7 +441,7 @@ function UseApiKeyNotice({ text, agentId, className }: { text: string; agentId: 
 }
 
 // mute: a build's read-only session (buildOf): its lines are never voiced, not even on a click (Citizens, 2 Dec).
-const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false }: { entry: AgentLogEntry; compact: boolean; mute?: boolean }) {
+const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false, dormant = false }: { entry: AgentLogEntry; compact: boolean; mute?: boolean; dormant?: boolean }) {
   const dim = entry.history ? 'opacity-90' : ''
   switch (entry.type) {
     case 'session':
@@ -470,7 +475,10 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false }
               </div>
               {entry.voice && !compact && <VoiceClip fileId={entry.voice.fileId} durationMs={entry.voice.durationMs} />}
               {entry.images && entry.images.length > 0 && <UserPictures images={entry.images} compact={compact} />}
-              {text && <RichText text={compact && text.length > 280 ? `${text.slice(0, 280)}…` : text} className="text-[12.5px] text-slate-50" />}
+              {/* Another agent's message is markdown like any reply (headings, `code`); the owner's own words stay as typed. */}
+              {text && (!dormant && sentAsMarkdown(entry)
+                ? <Markdown text={compact && text.length > 280 ? `${text.slice(0, 280)}…` : text} className="text-[12.5px] text-slate-50" />
+                : <RichText text={compact && text.length > 280 ? `${text.slice(0, 280)}…` : text} className="text-[12.5px] text-slate-50" />)}
             </div>
           )}
           {injected && injected.reminders.length > 0 && <div className="ml-6"><ReminderPill reminders={injected.reminders} /></div>}
@@ -649,27 +657,52 @@ export interface AgentSessionViewProps {
  * words and, on the right, when it was sent (the owner, 7 Dec: already folded; the desk screens stay clean like the
  * bubbles); a click opens that exchange: the message and everything the turn did and said. Never his bubble, never voiced.
  */
+/** Another agent's, a script's or a schedule's message is markdown like any reply (headings, `code`); his own words and an unverified sender's stay as typed. */
+function sentAsMarkdown(entry: Parameters<typeof turnFrom>[0]): boolean {
+  const kind = turnFrom(entry).kind
+  return kind !== 'owner' && kind !== 'unverified'
+}
+
+/** A Between-agents exchange's first message: markdown once opened, plain text (nothing that loads) before. */
+export function ExchangeOpenerText({ text, markdown }: { text: string; markdown: boolean }) {
+  return markdown
+    ? <Markdown text={text} className="text-[12px] text-slate-300" />
+    : <div className="whitespace-pre-wrap break-words text-[12px] text-slate-300">{text}</div>
+}
+
 const TalkExchange = memo(function TalkExchange({ turn, agentName, compact }: { turn: TalkTurn; agentName: string; compact: boolean }) {
   const [open, setOpen] = useState(false)
+  // Its opener's markdown mounts on the first open only: folded (inert blocks input, not loads), a link to a sound or a
+  // picture in it would fetch for every exchange in the lane (Merge Kid, 12 Dec). Kept after, so folding it shows no jump.
+  const [opened, setOpened] = useState(false)
   const label = exchangeLabel(turn, agentName)
   const message = turn.entries[0]
   return (
     <div className={open ? 'flex flex-col gap-1 rounded-lg border border-white/10 bg-white/[0.03] p-1.5' : ''}>
-      <button type="button" data-village-talk onClick={() => setOpen(!open)} title={open ? 'Fold it' : 'Talk between agents: click to read it'} className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-1 text-left text-[11.5px] transition ${open ? 'text-slate-300 hover:bg-white/5' : 'border border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/25 hover:text-slate-200'}`}>
-        <span aria-hidden className="text-[9px] text-white/50">{open ? '▼' : '▶'}</span>
+      <button type="button" data-village-talk aria-expanded={open} onClick={() => { if (!open) setOpened(true); setOpen(!open) }} title={open ? 'Fold it' : 'Talk between agents: click to read it'} className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-1 text-left text-[11.5px] transition ${open ? 'text-slate-300 hover:bg-white/5' : 'border border-white/10 bg-slate-900/50 text-slate-400 hover:border-white/25 hover:text-slate-200'}`}>
+        <span aria-hidden data-fold-anim className={`text-[9px] text-white/50 transition-transform duration-[250ms] ease-out motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}>▶</span>
         <span className="min-w-0 flex-1 truncate"><span className="font-semibold">{label}</span>{turn.firstLine ? <span className="text-slate-500"> · {turn.firstLine}</span> : null}</span>
         {!compact && <MessageTime ts={turnSentAt(turn)} />}
       </button>
-      {open && (
-        <div className="flex flex-col gap-1 border-l border-white/15 pl-2">
-          {message?.type === 'user' && <div className="whitespace-pre-wrap break-words text-[12px] text-slate-300">{talkBody(message.text)}</div>}
-          {groupThread(message?.type === 'user' ? turn.entries.slice(1) : turn.entries).map(sub => (
-            <div key={sub.key}>
-              {sub.kind === 'tools' ? <ToolRunRow item={sub} compact={compact} /> : sub.kind === 'entry' ? <LogEntryView entry={sub.entry} compact={compact} mute /> : null}
-            </div>
-          ))}
+      <div
+        className={`grid transition-[grid-template-rows] duration-[250ms] ease-out motion-reduce:transition-none ${open ? '' : 'pointer-events-none'}`}
+        style={{ gridTemplateRows: open ? '1fr' : '0fr' }}
+        // Folded, its links take no focus either (React 18 has no typed `inert`).
+        {...(open ? {} : ({ inert: '' } as object))}
+      >
+        <div className="overflow-hidden">
+          <div className="flex flex-col gap-1 border-l border-white/15 pl-2">
+            {/* The exchange's first message is drawn here, not by LogEntryView: its pictures too. */}
+            {message?.type === 'user' && message.images && message.images.length > 0 && <UserPictures images={message.images} compact={compact} />}
+            {message?.type === 'user' && <ExchangeOpenerText text={talkBody(message.text)} markdown={opened && sentAsMarkdown(message)} />}
+            {groupThread(message?.type === 'user' ? turn.entries.slice(1) : turn.entries).map(sub => (
+              <div key={sub.key}>
+                {sub.kind === 'tools' ? <ToolRunRow item={sub} compact={compact} /> : sub.kind === 'entry' ? <LogEntryView entry={sub.entry} compact={compact} mute dormant={!opened} /> : null}
+              </div>
+            ))}
+          </div>
         </div>
-      )}
+      </div>
     </div>
   )
 })
@@ -683,61 +716,59 @@ const VillageTalkRow = memo(function VillageTalkRow({ item, agentName, compact }
   )
 })
 
-const ToolRunRow = memo(function ToolRunRow({ item, compact }: { item: Extract<ThreadItem, { kind: 'tools' }>; compact: boolean }) {
+export const ToolRunRow = memo(function ToolRunRow({ item, compact }: { item: Extract<ThreadItem, { kind: 'tools' }>; compact: boolean }) {
   const [open, setOpen] = useState(false)
   const calls = item.entries.length
   const failedNote = item.failed ? <span className="shrink-0 text-rose-300">· {item.failed} failed</span> : null
-  if (open) {
-    return (
-      <div className="flex flex-col gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] p-1.5">
-        <button
-          type="button"
-          onClick={() => setOpen(false)}
-          className="flex items-center gap-2 rounded px-1 text-left text-[11.5px] text-slate-100 hover:bg-white/5"
-        >
-          <span aria-hidden className="text-[9px] text-white/60">▼</span>
-          <span className="min-w-0 flex-1 break-words font-semibold">{item.summary}</span>
-          {failedNote}
-        </button>
-        {item.entries.map(entry => <LogEntryView key={entry.key} entry={entry} compact={compact} />)}
-      </div>
-    )
-  }
   const shape = toolRunShape(calls)
   const preview = shape.previewLines ? item.entries.slice(-shape.previewLines) : []
-  const dim = item.entries.every(entry => entry.history) ? 'opacity-90' : ''
+  const dim = !open && item.entries.every(entry => entry.history) ? 'opacity-90' : ''
+  // One element for both states (the owner, 14 Dec: "used 1 tool" snapped while the exchanges rolled): the stack of cards
+  // flattens, the preview lines roll away and the calls roll down, in the same 280 ms the other folds use.
   return (
-    <button
-      type="button"
-      onClick={() => setOpen(true)}
-      title={`${calls} tool call${calls === 1 ? '' : 's'}: click to see them`}
-      className={`relative block w-full text-left ${dim}`}
-      style={{ paddingTop: shape.stackLayers * 4 }}
-    >
-      {Array.from({ length: shape.stackLayers }, (_, i) => {
-        const depth = shape.stackLayers - i // the farthest card peeks out the most
-        return (
-          <span
-            key={depth}
-            aria-hidden
-            className="absolute h-6 rounded-lg border border-white/10 bg-slate-800/60"
-            style={{ top: i * 4, left: depth * 6, right: depth * 6 }}
-          />
-        )
-      })}
-      <span className="relative block rounded-lg border border-white/15 bg-slate-900/85 px-2.5 py-1.5 transition hover:border-white/30 hover:bg-slate-800/90">
-        <span className="flex items-start gap-2 text-[11.5px]">
-          <span aria-hidden className="text-[9px] text-white/60">▶</span>
-          <span className="min-w-0 flex-1 break-words font-semibold text-slate-100">{item.summary}</span>
-          {failedNote}
-        </span>
-        {preview.map(entry => (
-          <span key={entry.key} className="mt-0.5 block truncate pl-4 font-mono text-[10.5px] leading-[14px] text-white/65">
-            {entry.summary || entry.name}
+    <div data-fold-anim className={`flex flex-col gap-1.5 rounded-lg border transition-[background-color,border-color,padding] duration-[280ms] motion-reduce:transition-none ${open ? 'border-white/10 bg-white/[0.03] p-1.5' : 'border-transparent bg-transparent p-0'} ${dim}`}>
+      <button
+        type="button"
+        data-fold-anim
+        aria-expanded={open}
+        onClick={() => setOpen(value => !value)}
+        title={open ? 'Fold the calls' : `${calls} tool call${calls === 1 ? '' : 's'}: click to see them`}
+        className="relative block w-full text-left transition-[padding-top] duration-[280ms] motion-reduce:transition-none"
+        style={{ paddingTop: open ? 0 : shape.stackLayers * 4 }}
+      >
+        {Array.from({ length: shape.stackLayers }, (_, i) => {
+          const depth = shape.stackLayers - i // the farthest card peeks out the most
+          return (
+            <span
+              key={depth}
+              aria-hidden
+              data-fold-anim
+              className={`absolute h-6 rounded-lg border border-white/10 bg-slate-800/60 transition-opacity duration-[280ms] motion-reduce:transition-none ${open ? 'opacity-0' : 'opacity-100'}`}
+              style={{ top: i * 4, left: depth * 6, right: depth * 6 }}
+            />
+          )
+        })}
+        <span data-fold-anim className={`relative block rounded-lg border transition-[background-color,border-color,padding] duration-[280ms] motion-reduce:transition-none ${open ? 'border-transparent bg-transparent px-1 py-0 hover:bg-white/5' : 'border-white/15 bg-slate-900/85 px-2.5 py-1.5 hover:border-white/30 hover:bg-slate-800/90'}`}>
+          <span className={`flex gap-2 text-[11.5px] ${open ? 'items-center' : 'items-start'}`}>
+            <span aria-hidden data-fold-anim className={`text-[9px] text-white/60 transition-transform duration-[250ms] ease-out motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}>▶</span>
+            <span className={`min-w-0 flex-1 break-words font-semibold ${open ? 'text-slate-100' : 'text-slate-100'}`}>{item.summary}</span>
+            {failedNote}
           </span>
-        ))}
-      </span>
-    </button>
+          {preview.length > 0 && (
+            <Roll open={!open}>
+              {preview.map(entry => (
+                <span key={entry.key} className="mt-0.5 block truncate pl-4 font-mono text-[10.5px] leading-[14px] text-white/65">
+                  {entry.summary || entry.name}
+                </span>
+              ))}
+            </Roll>
+          )}
+        </span>
+      </button>
+      <Roll open={open}>
+        <div className="flex flex-col gap-1.5">{item.entries.map(entry => <LogEntryView key={entry.key} entry={entry} compact={compact} />)}</div>
+      </Roll>
+    </div>
   )
 }, (a, b) => a.compact === b.compact && a.item.key === b.item.key && a.item.summary === b.item.summary && a.item.failed === b.item.failed
   && a.item.entries.length === b.item.entries.length && a.item.entries.every((entry, i) => entry === b.item.entries[i]))
@@ -939,6 +970,8 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
 
   if (!agent) return null
   const decisions = agent.owned ? agent.decisions : []
+  // Shortened as it is drawn, never in the store: the next piece is joined to the text as it came.
+  const liveText = !subagent && agent.live?.text ? hideSpokenLive(withoutRawData(agent.live.text)) : ''
 
   return (
     <ThreadImagesContext.Provider value={openImage}>
@@ -948,6 +981,8 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
       {/* Every Claude account is out of usage: said large and plain, with when it goes on (engine accounts.js). */}
       <ParkedBanner agent={agent} compact={compact} />
       {subagent && <SubagentHeader agent={agent} subagent={subagent} />}
+      {agent.owned && !subagent && compact && (agent.asks || []).map(ask => <OwnerAskShort key={ask.id} agentId={agent.id} ask={ask} />)}
+      {agent.owned && !subagent && !compact && <OwnerAskThread asks={agent.asks || []} />}
       {compact && decisions[0] && <DecisionCard agentId={agent.id} decision={decisions[0]} compact />}
       <div className="flex shrink-0 flex-col gap-1.5">
         {/* The context, and on the same line the model, the mode and the thinking, as words (the owner, 2026-11-23:
@@ -980,7 +1015,12 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
       >
       <div className="flex flex-col gap-1.5">
         {!compact && !subagent && (
-          <HistoryTop agentId={agent.id} start={agent.historyStart && windowStart === 0} more={windowStart > 0 || canLoadOlder} onMore={() => maybeLoadOlder(true)} />
+          // Never what the browser holds the view to (scroll anchoring): an older piece lands between this line and the
+          // oldest message, so with the top in view it kept THIS line still and threw him to the top of the piece, past
+          // all of it (10 Dec: 50 pages, over a picture written out as text).
+          <div className="flex flex-col" style={{ overflowAnchor: 'none' }}>
+            <HistoryTop agentId={agent.id} start={agent.historyStart && windowStart === 0} more={windowStart > 0 || canLoadOlder} onMore={() => maybeLoadOlder(true)} />
+          </div>
         )}
         {items.length === 0 && (subagent || !agent.live) && (
           <div className="py-3 text-center text-[11px] text-white/60">
@@ -994,7 +1034,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
         ))}
         {!subagent && agent.live?.text && (
           <div className="text-[12.5px] leading-relaxed text-slate-100">
-            <Markdown text={compact && agent.live.text.length > 600 ? `…${hideSpokenLive(agent.live.text).slice(-600)}` : hideSpokenLive(agent.live.text)} />
+            <Markdown text={compact && liveText.length > 600 ? `…${liveText.slice(-600)}` : liveText} />
             <span className="ml-0.5 inline-block h-3 w-1.5 animate-pulse bg-emerald-300/80 align-middle" />
           </div>
         )}

@@ -6,11 +6,10 @@
 // No generation wait. No API polling. Pure silicon imagination.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import { craftReasoningFields } from '@/lib/craft-reasoning'
+import { premiumCraftBudgetResponse, prepareCraftRequest } from '@/lib/demo-craft-budget'
 import { NextRequest, NextResponse } from 'next/server'
 import type { CraftedScene, CraftedPrimitive, PrimitiveType, CraftAnimation, CraftAnimationType } from '../../../lib/conjure/types'
-import { CRAFT_SYSTEM_PROMPT } from '../../../lib/craft-prompt'
-import { normalizeCraftModelId } from '../../../lib/craft-models'
+import { extractPartialCraftData, readCraftScale } from '../../../lib/craft-stream'
 
 // System prompt is now shared — see src/lib/craft-prompt.ts
 
@@ -58,9 +57,7 @@ function validateScene(raw: unknown): { valid: boolean; scene?: { name: string; 
       ? o.position.map(Number) as [number, number, number]
       : [0, 0.5, 0] as [number, number, number]
 
-    const scale = Array.isArray(o.scale) && o.scale.length === 3
-      ? o.scale.map(Number) as [number, number, number]
-      : [1, 1, 1] as [number, number, number]
+    const scale = readCraftScale(type as PrimitiveType, o.scale)
 
     const rotation = Array.isArray(o.rotation) && o.rotation.length === 3
       ? o.rotation.map(Number) as [number, number, number]
@@ -135,12 +132,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Prompt too long (2000 char max)' }, { status: 400 })
     }
 
-    // Local mode — no credits. Bring your own API keys.
+    // The local Oasis brings its own key. The demo doorman handles visitor credits.
 
     const apiKey = process.env.OPENROUTER_API_KEY
     if (!apiKey) {
       return NextResponse.json({ error: 'LLM provider not configured' }, { status: 500 })
     }
+
+    const craft = prepareCraftRequest(prompt, requestedModel, request.signal)
+    if (!craft) return premiumCraftBudgetResponse()
 
     const llmResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -150,17 +150,8 @@ export async function POST(request: NextRequest) {
         'HTTP-Referer': 'https://parzival.dev',
         'X-Title': 'Oasis Craft',
       },
-      body: JSON.stringify({
-        model: normalizeCraftModelId(requestedModel),
-        messages: [
-          { role: 'system', content: CRAFT_SYSTEM_PROMPT },
-          { role: 'user', content: `Design a 3D scene for: ${prompt.trim()}` },
-        ],
-        temperature: 0.7,
-        response_format: { type: 'json_object' },
-        // Hosted: no thinking before building (the first piece in ~2 s, not 30-100 s; lib/craft-reasoning.ts).
-        ...craftReasoningFields(),
-      }),
+      signal: craft.signal,
+      body: JSON.stringify(craft.body),
     })
 
     if (!llmResponse.ok) {
@@ -170,25 +161,31 @@ export async function POST(request: NextRequest) {
     }
 
     const llmData = await llmResponse.json()
-    const content = llmData.choices?.[0]?.message?.content
+    const choice = llmData.choices?.[0]
+    const content = choice?.message?.content
 
-    if (!content) {
+    if (typeof content !== 'string' || !content) {
       return NextResponse.json({ error: 'Empty LLM response' }, { status: 502 })
     }
 
-    // Parse the JSON response
-    let parsed: unknown
+    let validation: ReturnType<typeof validateScene>
     try {
-      // Strip markdown fences if the LLM wrapped it (they sometimes do despite instructions)
+      // Strip Markdown fences if the model wrapped the JSON.
       const cleaned = content.replace(/^```(?:json)?\s*/m, '').replace(/\s*```$/m, '').trim()
-      parsed = JSON.parse(cleaned)
+      validation = validateScene(JSON.parse(cleaned))
     } catch {
-      console.error('[Craft] Failed to parse LLM JSON:', content.slice(0, 200))
-      return NextResponse.json({ error: 'LLM returned invalid JSON' }, { status: 502 })
+      // A demo premium craft may hit the provider's token limit in the middle of a piece.
+      // Keep the complete validated pieces, as the streaming route does.
+      const partial = 'max_tokens' in craft.body && choice.finish_reason === 'length'
+        ? extractPartialCraftData(content)
+        : null
+      if (!partial?.objects.length) {
+        console.error('[Craft] Failed to parse LLM JSON:', content.slice(0, 200))
+        return NextResponse.json({ error: 'LLM returned invalid JSON' }, { status: 502 })
+      }
+      validation = { valid: true, scene: { name: partial.name || 'Unnamed Scene', objects: partial.objects } }
     }
 
-    // Validate the scene
-    const validation = validateScene(parsed)
     if (!validation.valid || !validation.scene) {
       console.error('[Craft] Invalid scene:', validation.error)
       return NextResponse.json({ error: `Invalid scene: ${validation.error}` }, { status: 502 })

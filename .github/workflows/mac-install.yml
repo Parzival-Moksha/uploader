@@ -64,7 +64,7 @@ jobs:
           // The page's own words are the verdict, printed first; the picture is a keepsake (1 Dec: on 0.7.3 a screenshot under
           // software rendering took longer than 30 s after the text was read, and the job failed without saying what it saw).
           const text = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ')
-          const village = /Summon a guide|THE VILLAGE IS EMPTY/i.test(text)
+          const village = /Start with a guide|Summon a guide|THE VILLAGE IS EMPTY/i.test(text)
           const wrong = /OFFLINE|HAS NOT GOT THIS OASIS/i.test(text)
           console.log(`village: ${village}, warnings: ${wrong}`)
           console.log(text.slice(0, 400))
@@ -131,7 +131,7 @@ jobs:
           // The page's own words are the verdict, printed first; the picture is a keepsake (1 Dec: on 0.7.3 a screenshot under
           // software rendering took longer than 30 s after the text was read, and the job failed without saying what it saw).
           const text = (await page.evaluate(() => document.body.innerText)).replace(/\s+/g, ' ')
-          const village = /Summon a guide|THE VILLAGE IS EMPTY/i.test(text)
+          const village = /Start with a guide|Summon a guide|THE VILLAGE IS EMPTY/i.test(text)
           const wrong = /OFFLINE|HAS NOT GOT THIS OASIS/i.test(text)
           console.log(`village: ${village}, warnings: ${wrong}`)
           console.log(text.slice(0, 400))

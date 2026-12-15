@@ -7,6 +7,9 @@
 //   - with no Telegram (every stranger's install): a native dialog raised by the engine process itself (Windows: a
 //     PowerShell message box; macOS: osascript; Linux: zenity or kdialog when one is installed, else no channel and
 //     the widening is refused).
+//   - on his own Oasis page (a request given with `page`: a build list, 10 Dec; the owner: 'why a Telegram message? isn't
+//     it good enough that I'm talking to you here?'): a Yes and a No on the agent and in Mindcraft, answered only through
+//     his page's socket (index.js answerAsk, fromOwnersPage: the same rule as an agent's mode). It stays until he answers.
 // And notices (B): every 'Always allow' answered on a card, every mode raise, every agent summoned in bypass, one line
 // each, grouped when several come within a minute, to his Telegram, else as lines in the page that only his click
 // there hides.
@@ -15,21 +18,29 @@
 // including clicking a dialog or editing the roster; these confirmations guard agents in default mode from being
 // widened by another agent's command.
 import { spawn } from 'node:child_process';
-import { randomInt } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 
 export const CODE_TTL_MS = 10 * 60_000;
 export const NOTICE_GROUP_MS = 60_000;
+/** A request on his page he never answered leaves after this long. */
+export const ASK_TTL_MS = 7 * 24 * 3600_000;
 
 /** The modes that widen when an existing agent is switched up to them. */
 // auto: Claude Code's classifier approves commands it thinks safe, with no card: wider than accepting edits.
-const RANK = { plan: 0, default: 1, dontAsk: 1, acceptEdits: 2, auto: 2.5, bypassPermissions: 3 };
+// The other runtimes' own ids too: Gemini's accept-edits, Hermes's accept_edits and dont_ask ("Asks nothing"), Codex's.
+const RANK = { plan: 0, 'read-only': 1, default: 1, dontAsk: 1, acceptEdits: 2, 'accept-edits': 2, accept_edits: 2, agent: 2.5, auto: 2.5, bypassPermissions: 3, dont_ask: 3, 'agent-full-access': 3 };
+// Claude's dontAsk refuses what it would ask about; Hermes takes the same name as its own "Asks nothing".
+const rank = (mode, runtime) => RANK[runtime === 'hermes' && mode === 'dontAsk' ? 'dont_ask' : mode];
+/** Does this mode ask for nothing at all? The confirmation says so in those words. */
+export const asksNothing = (mode, runtime) => rank(mode, runtime) === 3;
 /**
  * Does going from `from` to `to` widen? (null/unknown = default.) Anything above default counts, auto included
  * (Anorak 2 Dec 10:23: 'auto' slipping past Strict was a plain bug).
  */
-export function isModeRaise(from, to) {
-  if (!(to in RANK)) return false;
-  return RANK[to] > (RANK[from] ?? 1) && RANK[to] > 1;
+export function isModeRaise(from, to, runtime) {
+  const next = rank(to, runtime);
+  if (next === undefined) return false;
+  return next > (rank(from, runtime) ?? 1) && next > 1;
 }
 
 /**
@@ -58,7 +69,8 @@ export function parseYes(text) {
 export class Confirmations {
   /**
    * @param {{ telegram?: () => ({ say: (t: string) => any } | null), dialog?: (text: string) => Promise<boolean>,
-   *           log?: (...a: any[]) => void, now?: () => number, page?: (lines: string[]) => void }} o
+   *           log?: (...a: any[]) => void, now?: () => number, page?: (lines: string[]) => void, onAsks?: () => void }} o
+   * onAsks: the requests on his page changed (index.js keeps them and sends them out).
    */
   constructor(o = {}) {
     this.telegram = o.telegram || (() => null);
@@ -68,8 +80,11 @@ export class Confirmations {
     this.page = o.page || (() => {});
     /** code -> { what, lines, apply, expires } */
     this.pending = new Map();
-    /** key (agent and kind) -> until when an ask is open (Infinity while a dialog is up) */
+    /** key (agent and kind) -> { until }: until when an ask is open (Infinity while a dialog is up) */
     this.open = new Map();
+    /** id -> { id, key, agentId, what, lines, by, at, data, apply }: what waits for his Yes or No on his page. */
+    this.asks = new Map();
+    this.onAsks = o.onAsks || (() => {});
     this.notices = [];
     this.noticeTimer = null;
   }
@@ -78,28 +93,42 @@ export class Confirmations {
    * Ask the owner to confirm a widening. `what`: one line naming the agent and the change; `lines`: the exact rules or
    * the mode; `apply`: what happens on his YES. -> { via: 'telegram' | 'dialog', expiresAt? } (the dialog answers by
    * itself; a refusal or no channel is logged and nothing is applied).
+   * page: { agentId, by?, data?, at?, quiet? }: the request also stands on his page (asksOf) until he answers there or
+   * here. Asked again after the key is free, the new one takes the old one's place under a new id, so a Yes always
+   * belongs to the words he read. quiet: on the page only (put back after an engine restart).
    */
-  request({ what, lines = [], apply, key = null }) {
+  request({ what, lines = [], apply, key = null, page = null }) {
     // One open ask per agent and kind (Merge Goat): nobody can pile asks up to tire him into a Yes.
     this.sweep();
-    if (key && this.open.has(key)) throw new Error('the owner is already being asked about this; wait for his answer');
+    if (key && this.open.has(key)) throw new Error('the owner is already being asked about this, or just said no; wait for his answer');
+    const ask = page ? this.addAsk({ what, lines, apply, key, page }) : null;
+    if (page?.quiet) return { via: 'page' };
     const tg = this.telegram();
     if (tg) {
       let code;
       do { code = String(randomInt(0, 1_000_000)).padStart(6, '0'); } while (this.pending.has(code));
       const expires = this.now() + CODE_TTL_MS;
-      this.pending.set(code, { what, lines, apply, expires, key });
-      if (key) this.open.set(key, expires);
-      tg.say(`${what}\n${lines.map((l) => `• ${l}`).join('\n')}\n\nTo allow it, reply: YES ${code}\n(Good for 10 minutes, once. Ignore it to refuse.)`);
+      this.pending.set(code, { what, lines, apply, expires, key, askId: ask?.id || null });
+      if (key) this.open.set(key, { until: expires });
+      tg.say(`${what}\n${lines.map((l) => `• ${l}`).join('\n')}\n\n${ask ? `Press Yes or No in the Oasis (it stands there until you do), or reply here: YES ${code}\n(The reply works for 10 minutes, once.)` : `To allow it, reply: YES ${code}\n(Good for 10 minutes, once. Ignore it to refuse.)`}`);
       this.log(`confirm: asked the owner on Telegram: ${what}`);
       return { via: 'telegram', expiresAt: expires };
     }
     const text = `${what}\n\n${lines.map((l) => `• ${l}`).join('\n')}\n\nAllow it?`;
-    if (key) this.open.set(key, Infinity);
-    void this.dialog(text).finally(() => { if (key) this.open.delete(key); }).then((yes) => {
+    // Only this dialog's own hold on the key ends with it: his No on the page has set another one meanwhile (Merge Goat).
+    const hold = { until: Infinity };
+    if (key) this.open.set(key, hold);
+    const free = (later) => { if (key && this.open.get(key) === hold) { if (later) hold.until = this.now() + CODE_TTL_MS; else this.open.delete(key); } };
+    void Promise.resolve().then(() => this.dialog(text)).then((yes) => {
+      free(ask && !yes); // a No here keeps it away for ten minutes, as a No on his page does
+      if (ask && !this.asks.has(ask.id)) return; // answered on his page meanwhile
+      if (ask) { this.dropAsk(ask.id); this.onAsks(); }
       if (yes) { this.log(`confirm: the owner allowed it in the dialog: ${what}`); void Promise.resolve().then(apply).catch((e) => this.log(`confirm: applying failed: ${e.message}`)); }
       else this.log(`confirm: not allowed (dialog): ${what}`);
-    }).catch((e) => this.log(`confirm: no dialog (${e.message}); not applied: ${what}`));
+    }, (e) => {
+      free(ask); // it stands on his page: nobody puts another in its place for ten minutes
+      this.log(`confirm: no dialog (${e.message}); ${ask ? 'it waits on his page' : 'not applied'}: ${what}`);
+    });
     return { via: 'dialog' };
   }
 
@@ -113,6 +142,7 @@ export class Confirmations {
     if (!p) { tg?.say(`No pending request with code ${code} (expired, used, or never sent).`); return true; }
     this.pending.delete(code);
     if (p.key) this.open.delete(p.key);
+    if (p.askId && this.asks.delete(p.askId)) this.onAsks();
     try {
       const r = p.apply();
       void Promise.resolve(r).then(() => tg?.say(`Done: ${p.what}`)).catch((e) => tg?.say(`Could not apply it: ${e.message}`));
@@ -121,10 +151,60 @@ export class Confirmations {
     return true;
   }
 
+  addAsk({ what, lines, apply, key, page }) {
+    for (const [id, a] of this.asks) if (key && a.key === key) this.dropAsk(id);
+    const ask = { id: `ask-${randomBytes(9).toString('hex')}`, key, agentId: page.agentId || null, what, lines, by: page.by || null, at: page.at || this.now(), data: page.data || null, apply };
+    this.asks.set(ask.id, ask);
+    this.onAsks();
+    return ask;
+  }
+
+  /** Off his page, and its Telegram code with it. */
+  dropAsk(id) {
+    this.asks.delete(id);
+    for (const [c, p] of this.pending) if (p.askId === id) this.pending.delete(c);
+  }
+
+  /** What waits for him on this agent, as his page shows it. */
+  asksOf(agentId) {
+    return [...this.asks.values()].filter((a) => a.agentId === agentId).map(({ id, what, lines, at }) => ({ id, what, lines, at }));
+  }
+
+  /** The agent is gone: so is what it asked for. */
+  dropAgent(agentId) {
+    const mine = [...this.asks.values()].filter((a) => a.agentId === agentId);
+    for (const a of mine) this.dropAsk(a.id);
+    if (mine.length) this.onAsks();
+  }
+
+  /**
+   * His Yes or No on his page (the caller has checked that it is his page). One answer per request. A No keeps the same
+   * ask away for ten minutes, so nobody can put it straight back.
+   */
+  async answerPage(id, yes) {
+    this.sweep();
+    const ask = this.asks.get(id);
+    if (!ask) throw new Error('this request is not open any more: it was answered, or asked again in other words');
+    this.dropAsk(id);
+    this.onAsks();
+    if (!yes) {
+      if (ask.key) this.open.set(ask.key, { until: this.now() + CODE_TTL_MS });
+      this.log(`confirm: the owner said no, in the Oasis: ${ask.what}`);
+      return { yes: false };
+    }
+    if (ask.key) this.open.delete(ask.key);
+    this.log(`confirm: the owner said YES, in the Oasis: ${ask.what}`);
+    await ask.apply();
+    return { yes: true };
+  }
+
   sweep() {
     const t = this.now();
+    const old = [...this.asks.values()].filter((a) => a.at + ASK_TTL_MS <= t);
+    for (const a of old) this.dropAsk(a.id);
+    if (old.length) this.onAsks();
     for (const [c, p] of this.pending) if (p.expires <= t) this.pending.delete(c);
-    for (const [k, until] of this.open) if (until <= t) this.open.delete(k);
+    for (const [k, { until }] of this.open) if (until <= t) this.open.delete(k);
   }
 
   /** A widening that happened (B): grouped for a minute, then one message (or the page's lines). */

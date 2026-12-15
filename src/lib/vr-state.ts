@@ -8,12 +8,14 @@ interface VRState {
   checking: boolean
   message: string
   enter: (() => Promise<void>) | null
+  /** Ends the running immersive session from the desktop page (the owner had to put the headset back on to press Exit VR). */
+  exit: (() => Promise<void>) | null
   check: (() => Promise<void>) | null
 }
 
 export const useOasisVR = create<VRState>(() => ({
   active: false, available: false, checking: true,
-  message: 'Checking for a VR headset…', enter: null, check: null,
+  message: 'Checking for a VR headset…', enter: null, exit: null, check: null,
 }))
 
 /**

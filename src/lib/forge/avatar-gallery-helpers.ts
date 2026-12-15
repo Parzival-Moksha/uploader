@@ -136,3 +136,44 @@ export function createThumbBatchRunner<T extends ThumbBatchCandidate>(
     },
   }
 }
+
+// ── which picture a card shows ──
+
+const normThumb = (value: string): string => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/**
+ * The gallery picture of each avatar: `<id>.jpg` when there is one, else the picture named after the avatar's own
+ * file (`Crustybutt_da_king.vrm` -> `crustybuttdaking`-like names). The package and the deployed Oasis ship a
+ * portrait by its body's file name, the gallery made them by catalog id; either one counts, so a shipped picture is
+ * never shown as missing (the owner's phone playtest, 14 Dec: Gary Grifter, Crustybutt and Grifter Squaddie blank).
+ * Returns avatar id -> thumb id (the file name without .jpg) for the avatars that have one.
+ */
+export function thumbIdsByAvatar(
+  avatars: readonly { id: string; file: string }[],
+  thumbIds: ReadonlySet<string>,
+): Map<string, string> {
+  const byStem = new Map<string, string>()
+  for (const t of thumbIds) if (!byStem.has(normThumb(t))) byStem.set(normThumb(t), t)
+  const out = new Map<string, string>()
+  for (const avatar of avatars) {
+    if (thumbIds.has(avatar.id)) { out.set(avatar.id, avatar.id); continue }
+    const stem = normThumb(avatar.file.replace(/\.[^.]+$/, ''))
+    const hit = stem ? byStem.get(stem) : undefined
+    if (hit) out.set(avatar.id, hit)
+  }
+  return out
+}
+
+/** One showing of a body in Change Body's preview: a new one each time a body is chosen, even one shown before. */
+export interface PreviewRequest { readonly id: string }
+
+/** A fresh request for the chosen body (null when none). Never reuse one across choices: picking A, then B, then A
+ *  again must wait for A's new load (Merge Kid on 95b532d6: an old "A is ready" hid A's picture over an empty stage). */
+export function previewRequestFor(id: string | null | undefined): PreviewRequest | null {
+  return id ? { id } : null
+}
+
+/** The live body of this very request has drawn: the picture standing in for it may go. */
+export function previewReady(loaded: PreviewRequest | null, current: PreviewRequest | null): boolean {
+  return current !== null && loaded === current
+}

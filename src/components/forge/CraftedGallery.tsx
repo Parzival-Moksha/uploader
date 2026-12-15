@@ -1,12 +1,16 @@
 'use client'
 
 // ░▒▓ CRAFTED GALLERY — every crafted scene as a thumbnail, not a list of names ▓▒░
-// The Text to 3D tab and the wizard's Craft tab show this: the scenes in this world and the library, newest
-// first, as a grid of thumbnails with a column count (− / +, remembered). A scene without a thumbnail gets one
-// rendered once and cached (useCraftedThumbnailGenerator, /crafted-thumbs); one whose saved thumbnail file is gone
-// (made on another machine, or cleaned out) is rendered again (repairMissingThumbnails). Click a tile to place it (a copy,
-// click-to-place); the ⓘ on a tile opens the preview: rotating, with triangles, size and data size. × removes a
-// scene from this world, or deletes a library-only one.
+// The Text to 3D tab and the wizard's Craft tab show this: the crafts in the library, newest first, then the starter
+// crafts that ship with the Oasis (public/crafted-starter/, scripts/crafted-starter/build.mjs), as a grid of thumbnails
+// with a column count (− / +, remembered). A library scene without a thumbnail gets one rendered once and cached
+// (useCraftedThumbnailGenerator, /crafted-thumbs); one whose saved thumbnail file is gone (made on another machine, or
+// cleaned out) is rendered again (repairMissingThumbnails). One tap on a tile places a copy in front of the player, where a
+// fresh craft stands (craft-spawn.ts); the ⓘ on a tile opens the preview: rotating, with triangles, size and data size.
+// × deletes a library scene; starter crafts have none.
+// Anorakdev's phone playtest brief (14 Dec): the tab showed the parts already standing in the world, most without a
+// picture (a visitor of the deployed Oasis has an empty library), their always-visible × took a palm tree out of the
+// world, and placing went through a separate aim-and-place step. Parts in the world are not offered here any more.
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 
@@ -16,6 +20,9 @@ import { generateSingleCraftedThumbnail, useCraftedThumbnailGenerator } from '..
 import { AssetCard } from './AssetCard'
 import { CraftedPreviewPanel } from './ModelPreview'
 import { hasLocalCraftedThumb, localCraftedThumb, localCraftedThumbsVersion, subscribeLocalCraftedThumbs } from '../../lib/forge/crafted-thumb-local'
+import { derivePlayerCastSpawn } from '../../lib/player-avatar-runtime'
+import { CRAFT_SPAWN_DISTANCE, craftPlacement } from '../../lib/forge/craft-spawn'
+import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 
 const COLUMNS_KEY = 'oasis.craftedGallery.columns'
 const MIN_COLUMNS = 2
@@ -71,29 +78,113 @@ export async function repairMissingThumbnails(scenes: readonly CraftedScene[]): 
   return repaired
 }
 
-/** In this world first, then the library; newest first; each scene once. */
-export function galleryScenes(inWorld: readonly CraftedScene[], library: readonly CraftedScene[]): Array<{ scene: CraftedScene; inWorld: boolean }> {
+// ─── the starter crafts, read from public/crafted-starter/scenes.json the first time the gallery is open ───
+let starter: CraftedScene[] = []
+let starterLoaded = false
+let starterReading: Promise<void> | null = null
+const starterListeners = new Set<() => void>()
+/** How long one read of the starter crafts may take, body included, before the next opening may ask again. */
+export const STARTER_READ_MS = 10_000
+
+function acceptStarter(data: { scenes?: unknown } | null): void {
+  if (!Array.isArray(data?.scenes)) throw new Error('starter crafts: no scenes')
+  if (starterLoaded) return // an earlier read's late answer: the same file, already shown
+  starter = (data!.scenes as CraftedScene[]).filter(scene => typeof scene?.id === 'string' && Array.isArray(scene.objects)).map(scene => ({ ...scene, prompt: scene.prompt ?? '' }))
+  starterLoaded = true
+  starterListeners.forEach(listener => listener())
+}
+
+/**
+ * Reads the starter crafts once a page. A read that fails (no answer, an error status such as a 503, a broken file) or
+ * has not finished, body included, within STARTER_READ_MS is let go: the next opening asks again (Merge Kid on 1bd448f4
+ * and 6b8e6e9b: a 200 whose body never came kept the gallery empty). A let-go read that still answers later fills it.
+ */
+export function loadStarterCrafts(fetcher: typeof fetch = fetch, timeoutMs = STARTER_READ_MS): Promise<void> {
+  if (starterLoaded) return Promise.resolve()
+  if (starterReading) return starterReading
+  const controller = typeof AbortController === 'function' ? new AbortController() : null
+  const read = fetcher(`${OASIS_BASE}/crafted-starter/scenes.json`, controller ? { signal: controller.signal } : undefined)
+    .then(res => {
+      if (!res.ok) throw new Error(`starter crafts: ${res.status}`)
+      return res.json()
+    })
+    .then(acceptStarter)
+  read.catch(() => {}) // a let-go read's late failure is nobody's business
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<void>((_, reject) => {
+    timer = setTimeout(() => { controller?.abort(); reject(new Error('starter crafts: too slow')) }, timeoutMs)
+  })
+  const attempt: Promise<void> = Promise.race([read, timeout])
+    .catch(() => {})
+    .finally(() => {
+      clearTimeout(timer)
+      if (starterReading === attempt) starterReading = null
+    })
+  starterReading = attempt
+  return attempt
+}
+
+/** The starter crafts read so far (empty until a read has worked). */
+export function getStarterCrafts(): CraftedScene[] { return starter }
+
+/** Only for tests: forget the read starter crafts. */
+export function resetStarterCraftsForTests(): void {
+  starter = []
+  starterLoaded = false
+  starterReading = null
+}
+
+/** The starter crafts; read (or read again after a failure) only while `open`, so a closed Craft tab costs nothing. */
+export function useStarterCrafts(open = true): CraftedScene[] {
+  useEffect(() => { if (open) void loadStarterCrafts() }, [open])
+  return useSyncExternalStore(
+    listener => { starterListeners.add(listener); return () => { starterListeners.delete(listener) } },
+    () => starter,
+    () => starter,
+  )
+}
+
+/** The library first, newest first, then the starter crafts in their own order; each scene once, none empty. */
+export function galleryScenes(library: readonly CraftedScene[], starterScenes: readonly CraftedScene[]): Array<{ scene: CraftedScene; starter: boolean }> {
   const seen = new Set<string>()
-  const out: Array<{ scene: CraftedScene; inWorld: boolean }> = []
+  const out: Array<{ scene: CraftedScene; starter: boolean }> = []
   const newest = (a: CraftedScene, b: CraftedScene) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-  for (const scene of [...inWorld].sort(newest)) {
-    if (seen.has(scene.id) || !scene.objects?.length) continue
-    seen.add(scene.id)
-    out.push({ scene, inWorld: true })
-  }
   for (const scene of [...library].sort(newest)) {
     if (seen.has(scene.id) || !scene.objects?.length) continue
     seen.add(scene.id)
-    out.push({ scene, inWorld: false })
+    out.push({ scene, starter: false })
+  }
+  for (const scene of starterScenes) {
+    if (seen.has(scene.id) || !scene.objects?.length) continue
+    seen.add(scene.id)
+    out.push({ scene, starter: true })
   }
   return out
 }
 
-export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', previewHeight = 320 }: { defaultColumns?: number; accentColor?: string; previewHeight?: number }) {
-  const craftedScenes = useOasisStore(s => s.craftedScenes)
+/** How many tiles the gallery shows (its tab's label). */
+export function useCraftedGalleryCount(open = true): number {
   const sceneLibrary = useOasisStore(s => s.sceneLibrary)
-  const enterPlacementMode = useOasisStore(s => s.enterPlacementMode)
-  const removeCraftedScene = useOasisStore(s => s.removeCraftedScene)
+  const starterScenes = useStarterCrafts(open)
+  return useMemo(() => galleryScenes(sceneLibrary, starterScenes).length, [sceneLibrary, starterScenes])
+}
+
+/**
+ * A copy of `scene` stands in this world in front of the player, where a fresh craft starts, pushed on until no piece
+ * is on him (craft-spawn.ts). It is not added to the library again. Returns the copy.
+ */
+export function placeCraftedCopy(scene: CraftedScene, add: (scene: CraftedScene, options?: { library?: boolean }) => void, at = Date.now()): CraftedScene {
+  const spawn = derivePlayerCastSpawn(CRAFT_SPAWN_DISTANCE)
+  const position = craftPlacement(spawn.position, derivePlayerCastSpawn(0).position, () => null).place(scene.objects)
+  const copy: CraftedScene = { ...scene, id: `${scene.id}-${at.toString(36)}`, position, createdAt: new Date(at).toISOString() }
+  add(copy, { library: false })
+  return copy
+}
+
+export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', previewHeight = 320 }: { defaultColumns?: number; accentColor?: string; previewHeight?: number }) {
+  const sceneLibrary = useOasisStore(s => s.sceneLibrary)
+  const addCraftedScene = useOasisStore(s => s.addCraftedScene)
+  const starterScenes = useStarterCrafts()
   const deleteFromLibrary = useOasisStore(s => s.deleteFromLibrary)
   const [preview, setPreview] = useState<CraftedScene | null>(null)
   const columns = useSyncExternalStore(
@@ -111,9 +202,13 @@ export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', pr
   // Re-draw when a thumbnail the server would not keep arrives in this page.
   useSyncExternalStore(subscribeLocalCraftedThumbs, localCraftedThumbsVersion, () => 0)
 
-  const items = useMemo(() => galleryScenes(craftedScenes, sceneLibrary), [craftedScenes, sceneLibrary])
-  useEffect(() => { void repairMissingThumbnails(items.map(item => item.scene)) }, [items])
-  const place = (scene: CraftedScene) => enterPlacementMode({ type: 'crafted', sceneId: scene.id, name: scene.name })
+  const items = useMemo(() => galleryScenes(sceneLibrary, starterScenes), [sceneLibrary, starterScenes])
+  useEffect(() => { void repairMissingThumbnails(items.filter(item => !item.starter).map(item => item.scene)) }, [items])
+  // One tap places it (the brief: direct 1-tap place). A phone then shows the world: the tab closes, as other spells do.
+  const place = (scene: CraftedScene) => {
+    placeCraftedCopy(scene, addCraftedScene)
+    if (isProbablyMobileDevice()) window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
+  }
 
   if (preview) {
     return (
@@ -142,7 +237,7 @@ export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', pr
   return (
     <div className="space-y-1.5" data-crafted-gallery>
       <div className="flex items-center justify-between text-[9px] font-mono uppercase tracking-widest text-gray-500">
-        <span>click to place · ⓘ details</span>
+        <span>tap to place · ⓘ details</span>
         <span className="flex items-center gap-1">
           <button type="button" aria-label="Fewer columns" disabled={columns <= MIN_COLUMNS} onClick={() => writeColumns(columns - 1)} className="h-4 w-4 rounded border border-white/15 leading-none text-gray-300 hover:bg-white/10 disabled:opacity-30">−</button>
           <span className="w-10 text-center normal-case tracking-normal">{columns} cols</span>
@@ -150,7 +245,7 @@ export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', pr
         </span>
       </div>
       <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-        {items.map(({ scene, inWorld }) => {
+        {items.map(({ scene, starter: shipped }) => {
           const version = thumbVersions.get(scene.id)
           // A thumbnail the server would not keep (the deployed Oasis) is kept by this page (crafted-thumb-local.ts).
           const local = localCraftedThumb(scene.id)
@@ -162,14 +257,13 @@ export function CraftedGallery({ defaultColumns = 3, accentColor = '#3B82F6', pr
             name={scene.name}
             type="crafted"
             thumbnailUrl={version && !local ? `${thumb.split('?')[0]}?v=${version}` : thumb}
-            isInWorld={inWorld}
             accentColor={accentColor}
             subtitle={`${scene.objects.length} primitives`}
             compact={columns >= 4}
             onClick={() => place(scene)}
             onInfo={() => setPreview(scene)}
-            onDelete={() => (inWorld ? removeCraftedScene(scene.id) : deleteFromLibrary(scene.id))}
-            deleteTitle={inWorld ? `Remove ${scene.name} from this world (stays in the library)` : `Delete ${scene.name} from the library`}
+            onDelete={shipped ? undefined : () => deleteFromLibrary(scene.id)}
+            deleteTitle={`Delete ${scene.name} from the library`}
           />
           )
         })}

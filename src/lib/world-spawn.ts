@@ -34,3 +34,21 @@ export function spawnPose(spawn: WorldSpawn): { position: [number, number, numbe
 export function spawnApplies(s: { worldReady: boolean; worldId: string | null; spawn: WorldSpawn | null; appliedFor: string | null; resumePending: boolean; resumedHere?: boolean }): boolean {
   return Boolean(s.worldReady && s.worldId && s.spawn && s.appliedFor !== s.worldId && !s.resumePending && !s.resumedHere)
 }
+
+/** The world whose spawn may place him now: a settled preview (its meta arrived: the pending placeholder has no id, so a matching id is the gate, whatever the world is named; its own spawn read:
+ *  also while a home world stays "ready" under an editable preview), else the active world once it is ready, else none.
+ *  The resume checks use this same id, so a home resume never speaks for a preview. */
+export function spawnWorldIdFor(s: {
+  isViewMode: boolean
+  viewingWorldId: string | null
+  viewingMeta: { id?: string; name?: string } | null
+  spawn: WorldSpawn | null
+  worldReady: boolean
+  activeWorldId: string | null
+}): string | null {
+  if (s.isViewMode && s.viewingWorldId) {
+    const settled = Boolean(s.spawn && s.viewingMeta && s.viewingMeta.id === s.viewingWorldId)
+    return settled ? s.viewingWorldId : null
+  }
+  return s.worldReady ? s.activeWorldId : null
+}

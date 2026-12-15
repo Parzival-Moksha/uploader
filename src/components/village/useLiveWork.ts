@@ -36,11 +36,11 @@ export function runningHelperStarts(subagents: Array<{ status: string; startedAt
 
 export function useLiveWork(): { mine: number; agents: number; date: string | null; working: WorkingAgent[] } {
   const state = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
-  // When each working agent's turn began (its status has been "working" since then); for an agent between turns
+  // When each working agent's running turn began (not its status: a queued message waits as "working" too); for an agent between turns
   // with helpers still running, when each of them began.
   const working = useOasisStore(s => s.agentEngine.order.map(id => s.agentEngine.agents[id]).flatMap(a => {
     if (!a) return []
-    if (a.status === 'working' && a.statusSince > 0) return [`${a.id}${a.name || a.id}${a.statusSince}${a.sessionId || ''}${a.statusSince}`]
+    if (a.status === 'working' && a.turnSince) return [`${a.id}${a.name || a.id}${a.turnSince}${a.sessionId || ''}${a.turnSince}`]
     const helpers = runningHelperStarts(a.subagents, Date.now())
     return helpers.length ? [`${a.id}${a.name || a.id}${Math.min(...helpers)}${a.sessionId || ''}${helpers.join(',')}h`] : []
   }).join(''))

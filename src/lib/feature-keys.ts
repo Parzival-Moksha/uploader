@@ -14,14 +14,17 @@ export interface FeatureKeyRule {
   keychainKey: string
 }
 
+export const REALTIME_KEYCHAIN_ID = 'openai-realtime'
+
 /** By spell id (src/lib/spellbook.ts). A spell not listed here needs no key. */
 export const FEATURE_KEY_RULES: Record<string, FeatureKeyRule> = {
   'text-to-music': { name: 'Text to Music', anyOf: ['ELEVENLABS_API_KEY'], service: 'ElevenLabs', keychainKey: 'elevenlabs' },
   'text-to-video': { name: 'Text to Video', anyOf: ['FAL_KEY'], service: 'fal.ai', keychainKey: 'fal' },
   // Text to 3D (crafting) runs on Claude Code or OpenRouter: its window shows which models this machine can use.
-  'meshy-object': { name: 'Text to 3D Level 2', anyOf: ['MESHY_API_KEY', 'TRIPO_API_KEY'], service: 'Meshy or Tripo', keychainKey: 'meshy' },
+  'meshy-object': { name: 'Text to 3D Diffusion', anyOf: ['MESHY_API_KEY', 'TRIPO_API_KEY'], service: 'Meshy or Tripo', keychainKey: 'meshy' },
   'pic-to-3d': { name: 'Pic to 3D', anyOf: ['MESHY_API_KEY', 'TRIPO_API_KEY'], service: 'Meshy or Tripo', keychainKey: 'meshy' },
   'text-to-pic': { name: 'Text to Pic', anyOf: ['OPENROUTER_API_KEY'], service: 'OpenRouter', keychainKey: 'openrouter' },
+  'summon-custom-npc': { name: 'Real-time', anyOf: ['OPENAI_REALTIME_API_KEY', 'OPENAI_API_KEY'], service: 'OpenAI', keychainKey: REALTIME_KEYCHAIN_ID },
   // Studio stations (Anorak 6 Dec, from the owner's take: "please don't give me soon"): a station is locked only for a
   // person without its key, and its panel says which. Diarization needs none (it runs on this machine).
   'studio-voice': { name: 'AI voice', anyOf: ['ELEVENLABS_API_KEY'], service: 'ElevenLabs', keychainKey: 'elevenlabs' },
@@ -33,6 +36,7 @@ export const FEATURE_KEY_RULES: Record<string, FeatureKeyRule> = {
  * (keychain-server.ts), so every "needs a key" has a place to go. Same shape as a key in keys.json.
  */
 export const OASIS_FEATURE_KEYS: Array<{ id: string; name: string; short: string; kind: 'api'; cost: string; link: string; note: string; env: string[] }> = [
+  { id: REALTIME_KEYCHAIN_ID, name: 'OpenAI Realtime API', short: 'OpenAI Realtime', kind: 'api', cost: 'Pay by API usage', link: 'https://platform.openai.com/api-keys', note: 'Used by the Real-time voice spell.', env: ['OPENAI_REALTIME_API_KEY'] },
   { id: 'openrouter', name: 'OpenRouter', short: 'OpenRouter', kind: 'api', cost: 'Prepaid credits, priced per model. You can cap each key.', link: 'https://openrouter.ai/settings/keys', note: 'One key for many models. The Oasis uses it for Text to Pic.', env: ['OPENROUTER_API_KEY'] },
   { id: 'elevenlabs', name: 'ElevenLabs', short: 'ElevenLabs', kind: 'api', cost: 'Free plan, then from $6 a month', link: 'https://elevenlabs.io/app/settings/api-keys', note: 'Voices, speech to text and music. The Oasis uses it for Text to Music and the agents’ voices.', env: ['ELEVENLABS_API_KEY'] },
   { id: 'fal', name: 'fal.ai', short: 'fal', kind: 'api', cost: 'Pay as you go, prepaid credits', link: 'https://fal.ai/dashboard/keys', note: 'Video, pictures and sound from many models through one key. The Oasis uses it for Text to Video.', env: ['FAL_KEY'] },

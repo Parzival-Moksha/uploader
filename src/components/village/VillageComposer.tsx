@@ -299,7 +299,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
           onKeyDown={onKeyDown}
           placeholder={working ? `Talk to it while it works: folds into the running turn… (${kT} talks, click to type)` : `Press ${kT} and talk, or click here to type…`}
           style={{ minHeight }}
-          className={`block w-full resize-none overflow-y-auto rounded-lg border bg-black/45 px-2.5 py-2 pr-11 leading-snug text-slate-50 [scrollbar-width:thin] placeholder:text-white/45 focus:outline-none ${large ? 'text-[15px]' : 'text-[13.5px]'} ${voice.listening ? 'border-rose-300/60' : 'border-white/20 focus:border-emerald-300/50'}`}
+          className={`mc-input block w-full resize-none overflow-y-auto rounded-lg border bg-black/45 px-2.5 py-2 pr-11 leading-snug text-slate-50 [scrollbar-width:thin] placeholder:text-white/45 focus:outline-none ${large ? 'text-[15px]' : 'text-[13.5px]'} ${voice.listening ? 'border-rose-300/60' : 'border-white/20 focus:border-emerald-300/50'}`}
         />
         <button
           type="button"

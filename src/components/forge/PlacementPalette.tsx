@@ -14,6 +14,8 @@ import type { AssetDefinition } from '@/components/scene-lib/types'
 import { FUNCTIONAL_THUMBNAIL_URL, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
 import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
 
+import { KitChip, KitSelectField, KitTabs, KitTextField } from '@/components/ui-kit'
+
 import { AssetCard } from './AssetCard'
 import { showNotice } from './GlobalNotice'
 import { CraftedPreviewPanel, ModelPreviewPanel } from './ModelPreview'
@@ -62,16 +64,8 @@ function CategoryChip({
   const thumbnailUrl = coverAsset ? catalogThumbUrl(coverAsset.id) : (catalogFallbackThumbnail(category) || '')
 
   return (
-    <button
-      onClick={onClick}
-      className="flex items-center gap-1.5 rounded border px-1.5 py-1 text-[10px] font-mono uppercase tracking-[0.08em] transition max-[700px]:px-1 max-[700px]:py-0.5 max-[700px]:text-[8px]"
-      style={{
-        borderColor: active ? 'rgba(250,204,21,0.48)' : 'rgba(255,255,255,0.10)',
-        background: active ? 'rgba(250,204,21,0.14)' : 'rgba(255,255,255,0.04)',
-        color: active ? '#FDE047' : 'rgba(255,255,255,0.58)',
-      }}
-    >
-      <span className="relative h-6 w-6 shrink-0 overflow-hidden rounded border border-white/10 bg-white/5 max-[700px]:h-5 max-[700px]:w-5">
+    <KitChip pressed={active} onClick={onClick} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 10px 4px 5px', textTransform: 'capitalize' }}>
+      <span className="relative h-6 w-6 shrink-0 overflow-hidden rounded border border-white/10 bg-white/5">
         {thumbnailUrl && !imageFailed ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -88,7 +82,7 @@ function CategoryChip({
         )}
       </span>
       <span className="max-w-28 truncate">{label}</span>
-    </button>
+    </KitChip>
   )
 }
 
@@ -126,12 +120,12 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
     [conjuredAssets],
   )
   const availableTabs = useMemo(() => ([
-    { key: 'catalog' as const, label: 'Catalog', count: ASSET_CATALOG.length, color: '#FDE047' },
-    { key: 'portal' as const, label: 'Portal', count: PORTAL_GATE_VARIANT_DEFS.length, color: '#67E8F9' },
-    { key: 'spatial' as const, label: 'Functional', count: SPATIAL_WEB_ASSET_TEMPLATES.length, color: '#A5F3FC' },
-    ...(showConjured ? [{ key: 'conjured' as const, label: 'Conjured', count: readyConjured.length, color: '#FB923C' }] : []),
-    { key: 'crafted' as const, label: 'Crafted', count: sceneLibrary.length, color: '#93C5FD' },
-    { key: 'media' as const, label: 'Media', count: mediaItems.length, color: '#F9A8D4' },
+    { key: 'catalog' as const, label: 'Catalog', count: ASSET_CATALOG.length },
+    { key: 'portal' as const, label: 'Portal', count: PORTAL_GATE_VARIANT_DEFS.length },
+    { key: 'spatial' as const, label: 'Functional', count: SPATIAL_WEB_ASSET_TEMPLATES.length },
+    ...(showConjured ? [{ key: 'conjured' as const, label: 'Conjured', count: readyConjured.length }] : []),
+    { key: 'crafted' as const, label: 'Crafted', count: sceneLibrary.length },
+    { key: 'media' as const, label: 'Media', count: mediaItems.length },
   ]), [mediaItems.length, readyConjured.length, sceneLibrary.length, showConjured])
 
   useEffect(() => {
@@ -293,30 +287,15 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
 
   return (
     <div className="space-y-3 max-[700px]:space-y-1.5">
-      <div className="grid grid-cols-3 gap-1.5 max-[700px]:gap-1">
-        {availableTabs.map(item => {
-          const active = tab === item.key
-          return (
-            <button
-              key={item.key}
-              onClick={() => setTab(item.key)}
-              className="rounded-md border px-2 py-2 text-left font-mono transition max-[700px]:px-1.5 max-[700px]:py-1.5"
-              style={{
-                borderColor: active ? `${item.color}99` : 'rgba(255,255,255,0.12)',
-                background: active ? `${item.color}1f` : 'rgba(255,255,255,0.045)',
-                color: active ? '#fff' : 'rgba(255,255,255,0.62)',
-              }}
-            >
-              <span className="block text-[10px] font-black uppercase tracking-[0.12em] max-[700px]:text-[8px] max-[700px]:tracking-[0.08em]">{item.label}</span>
-              <span className="mt-0.5 block text-[9px] text-white/36 max-[700px]:hidden">{item.count} ready</span>
-            </button>
-          )
-        })}
-      </div>
+      <KitTabs
+        tabs={availableTabs.map(item => ({ id: item.key, label: item.count > 0 ? `${item.label} ${item.count}` : item.label }))}
+        active={tab}
+        onChange={setTab}
+      />
 
       {tab === 'catalog' && (
         <>
-          <div className="flex flex-wrap items-center gap-1 max-[700px]:max-h-16 max-[700px]:overflow-y-auto">
+          <div className="flex flex-wrap items-center gap-1 max-[700px]:max-h-24 max-[700px]:overflow-y-auto">
             {(() => {
               // ─═̷─ Preferred display order. Stylized-nature + fantasy-props
               // get the front of the rail because they're the highest-velocity
@@ -370,49 +349,32 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
 
       {tab === 'portal' && (
         <>
-          <div className="space-y-2 rounded-md border border-cyan-300/15 bg-cyan-300/5 p-2 max-[700px]:space-y-1 max-[700px]:p-1.5">
-            <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="text-[10px] font-black uppercase tracking-[0.14em] text-cyan-100 max-[700px]:text-[8px]">Portal actions</div>
-                <div className="text-[9px] text-white/36 max-[700px]:hidden">World gates, creation gates, external gates.</div>
-              </div>
-              <select
-                value={portalActionPreset}
-                onChange={event => setPortalActionPreset(event.target.value as typeof portalActionPreset)}
-                className="max-w-[160px] rounded border border-cyan-300/25 bg-black/70 px-2 py-1 text-[10px] text-cyan-100 outline-none"
-              >
-                <option value="load_world">Existing world</option>
-                <option value="demo_router">Demo router</option>
-                <option value="create_private">Create private</option>
-                <option value="create_public">Create public</option>
-                <option value="create_ffa">Create FFA</option>
-                <option value="external_url">External URL</option>
-                <option value="locked_message">Locked message</option>
-              </select>
-            </div>
+          <div className="grid gap-2 md:grid-cols-2">
+            <KitSelectField
+              label="What the portal does"
+              value={portalActionPreset}
+              onChange={event => setPortalActionPreset(event.target.value as typeof portalActionPreset)}
+              options={[
+                { value: 'load_world', label: 'Existing world' },
+                { value: 'demo_router', label: 'Demo router' },
+                { value: 'create_private', label: 'Create private' },
+                { value: 'create_public', label: 'Create public' },
+                { value: 'create_ffa', label: 'Create FFA' },
+                { value: 'external_url', label: 'External URL' },
+                { value: 'locked_message', label: 'Locked message' },
+              ]}
+            />
             {portalActionPreset === 'load_world' && (
-              <select
-                value={selectedTarget?.id || ''}
-                onChange={event => setPortalTargetWorldId(event.target.value)}
-                className="w-full rounded border border-cyan-300/25 bg-black/70 px-2 py-1 text-[10px] text-cyan-100 outline-none"
-              >
+              <KitSelectField label="Target world" value={selectedTarget?.id || ''} onChange={event => setPortalTargetWorldId(event.target.value)}>
                 <option value="">{targetWorlds.length === 0 ? 'No target worlds' : 'Choose target world'}</option>
                 {targetWorlds.map(world => <option key={world.id} value={world.id}>{world.name}</option>)}
-              </select>
+              </KitSelectField>
             )}
             {portalActionPreset === 'external_url' && (
-              <input
-                value={portalExternalUrl}
-                onChange={event => setPortalExternalUrl(event.target.value)}
-                className="w-full rounded border border-cyan-300/25 bg-black/70 px-2 py-1 text-[10px] text-cyan-100 outline-none"
-              />
+              <KitTextField label="Address" value={portalExternalUrl} onChange={event => setPortalExternalUrl(event.target.value)} />
             )}
             {portalActionPreset === 'locked_message' && (
-              <input
-                value={portalLockedMessage}
-                onChange={event => setPortalLockedMessage(event.target.value)}
-                className="w-full rounded border border-cyan-300/25 bg-black/70 px-2 py-1 text-[10px] text-cyan-100 outline-none"
-              />
+              <KitTextField label="Message" value={portalLockedMessage} onChange={event => setPortalLockedMessage(event.target.value)} />
             )}
           </div>
           <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
@@ -459,12 +421,7 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
 
       {tab === 'spatial' && (
         <>
-          <div className="flex items-center gap-2 rounded-md border border-cyan-300/15 bg-cyan-300/5 p-2 max-[700px]:p-1.5">
-            <div className="min-w-0 flex-1">
-              <div className="text-[10px] font-black uppercase tracking-[0.14em] text-cyan-100 max-[700px]:text-[8px]">Functional controls</div>
-              <div className="text-[9px] text-white/36 max-[700px]:hidden">Buttons, sliders, fields, selectors, output panels.</div>
-            </div>
-          </div>
+          <div className="text-[11px] opacity-70">Functional controls: buttons, sliders, fields, selectors, output panels.</div>
           <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
             {SPATIAL_WEB_ASSET_TEMPLATES.map(template => (
               <AssetCard
@@ -541,30 +498,19 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-1">
             {(['image', 'video', 'audio'] as const).map(kind => (
-              <button
-                key={kind}
-                onClick={() => setMediaKind(kind)}
-                className="rounded border px-2 py-1 text-[10px] font-mono uppercase tracking-[0.1em]"
-                style={{
-                  borderColor: mediaKind === kind ? 'rgba(249,168,212,0.56)' : 'rgba(255,255,255,0.10)',
-                  background: mediaKind === kind ? 'rgba(236,72,153,0.16)' : 'rgba(255,255,255,0.04)',
-                  color: mediaKind === kind ? '#F9A8D4' : 'rgba(255,255,255,0.54)',
-                }}
-              >
+              <KitChip key={kind} pressed={mediaKind === kind} onClick={() => setMediaKind(kind)} style={{ textTransform: 'capitalize' }}>
                 {kind}
-              </button>
+              </KitChip>
             ))}
-            <label className="ml-auto cursor-pointer rounded border border-sky-300/25 bg-sky-300/10 px-2 py-1 text-[10px] font-black uppercase tracking-[0.12em] text-sky-100">
-              Upload
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,video/*,audio/*"
-                multiple
-                className="hidden"
-                onChange={event => { void handleUpload(event.target.files) }}
-              />
-            </label>
+            <KitChip className="ml-auto" onClick={() => fileInputRef.current?.click()}>Upload</KitChip>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,video/*,audio/*"
+              multiple
+              className="hidden"
+              onChange={event => { void handleUpload(event.target.files) }}
+            />
           </div>
           {mediaLoading ? (
             <div className="py-10 text-center text-xs text-white/40">Loading media...</div>

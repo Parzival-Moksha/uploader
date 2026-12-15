@@ -268,7 +268,7 @@ try {
   } else if (action === 'mission') {
     need();
     const which = args[1];
-    if (!which) throw new Error('node me.mjs mission <file or stem> | none  (the mission your work counts on from now)');
+    if (!which) throw new Error('node me.mjs mission <file or stem> | none  (the mission your work counts on from now, until a message with no link to it)');
     const r = await cmd({ cmd: 'mission', agent, mission: which });
     console.log(r.mission ? `Your work now counts on ${r.mission}.` : 'Your work counts on no mission now.');
   } else if (action === 'valor') {

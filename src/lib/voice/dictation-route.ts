@@ -6,7 +6,7 @@
 
 import { getAgentEngineClient } from '../agent-engine-client'
 import { isBrowserDictationSupported, startBrowserDictation, browserRecognizerOwner } from './browser-dictation'
-import { startLiveDictation, type LiveDictation, type LiveDictationHandlers } from './live-dictation'
+import { dictationStartStopped, startLiveDictation, type LiveDictation, type LiveDictationHandlers } from './live-dictation'
 
 export type DictationRoute = 'engine' | 'browser'
 
@@ -91,6 +91,7 @@ export async function startVillageDictation(handlers: LiveDictationHandlers): Pr
     const setup = await getAgentEngineClient().earsSetup().catch(() => null) // an older engine has no earsSetup
     if (setup?.state === 'unsupported') throw new Error(setup.error || 'The local voice-typing helper cannot run on this computer')
   }
+  if (handlers.signal?.aborted) throw dictationStartStopped()
   if (route === 'engine') return startLiveDictation(handlers)
   noticeOnce()
   return startBrowserDictation(handlers)

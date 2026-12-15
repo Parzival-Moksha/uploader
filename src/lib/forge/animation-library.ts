@@ -17,7 +17,7 @@ import { worldWalkable } from '../world-walkable'
 import * as THREE from 'three'
 import ualCoreClips from './ual-core-clips.json'
 import type { VRM } from '@pixiv/three-vrm'
-import { captureHipsDeltas, detrendTravel, hipsTrackValues, recenterStart, travelVelocity, type HipsMotion } from './hips-motion'
+import { captureHipsDeltas, hipsTrackValues, prepareHipsMotion, travelVelocity, ualSharedOriginFamily, type HipsMotion } from './hips-motion'
 
 const OASIS_BASE = typeof window !== 'undefined'
   ? (process.env.NEXT_PUBLIC_BASE_PATH || '')
@@ -101,6 +101,7 @@ export const ANIMATION_LIBRARY: LocalAnimation[] = [
 
   // ░▒▓ UAL1 Dance ▓▒░
   { id: 'ual-dance',          filename: 'ual/UAL1_Standard.glb', glbClipName: 'Dance_Loop',         label: 'UAL Dance',      category: 'dance' },
+  { id: 'ualpro-1-Celebration', filename: 'ual/UAL1_Pro.glb',    glbClipName: 'Celebration',        label: 'Celebration',    category: 'dance' },
 
   // ░▒▓ UAL1 Combat ▓▒░
   { id: 'ual-pistol-idle',    filename: 'ual/UAL1_Standard.glb', glbClipName: 'Pistol_Idle_Loop',   label: 'Pistol Idle',    category: 'combat' },
@@ -109,15 +110,23 @@ export const ANIMATION_LIBRARY: LocalAnimation[] = [
   { id: 'ual-pistol-reload',  filename: 'ual/UAL1_Standard.glb', glbClipName: 'Pistol_Reload',     label: 'Pistol Reload',  category: 'combat' },
   { id: 'ual-punch-cross',    filename: 'ual/UAL1_Standard.glb', glbClipName: 'Punch_Cross',       label: 'Punch Cross',    category: 'combat' },
   { id: 'ual-punch-jab',      filename: 'ual/UAL1_Standard.glb', glbClipName: 'Punch_Jab',         label: 'Punch Jab',      category: 'combat' },
+  { id: 'ualpro-1-Kick',      filename: 'ual/UAL1_Pro.glb',      glbClipName: 'Kick',              label: 'Kick',           category: 'combat' },
+  { id: 'ualpro-1-PunchKick_Enter', filename: 'ual/UAL1_Pro.glb', glbClipName: 'PunchKick_Enter',  label: 'Fight Stance In', category: 'combat' },
+  { id: 'ualpro-1-PunchKick_Exit',  filename: 'ual/UAL1_Pro.glb', glbClipName: 'PunchKick_Exit',   label: 'Fight Stance Out', category: 'combat' },
   { id: 'ual-sword-attack',   filename: 'ual/UAL1_Standard.glb', glbClipName: 'Sword_Attack',      label: 'Sword Attack',   category: 'combat' },
   { id: 'ual-sword-idle',     filename: 'ual/UAL1_Standard.glb', glbClipName: 'Sword_Idle',        label: 'Sword Idle',     category: 'combat' },
   { id: 'ual-spell-idle',     filename: 'ual/UAL1_Standard.glb', glbClipName: 'Spell_Simple_Idle_Loop', label: 'Spell Idle', category: 'combat' },
   { id: 'ual-spell-shoot',    filename: 'ual/UAL1_Standard.glb', glbClipName: 'Spell_Simple_Shoot', label: 'Spell Shoot',   category: 'combat' },
   { id: 'ual-spell-enter',    filename: 'ual/UAL1_Standard.glb', glbClipName: 'Spell_Simple_Enter', label: 'Spell Enter',   category: 'combat' },
   { id: 'ual-spell-exit',     filename: 'ual/UAL1_Standard.glb', glbClipName: 'Spell_Simple_Exit',  label: 'Spell Exit',    category: 'combat' },
+  { id: 'ualpro-1-Spell_Double_Enter',      filename: 'ual/UAL1_Pro.glb', glbClipName: 'Spell_Double_Enter',      label: 'Double Spell In',   category: 'combat' },
+  { id: 'ualpro-1-Spell_Double_Idle_Loop',  filename: 'ual/UAL1_Pro.glb', glbClipName: 'Spell_Double_Idle_Loop',  label: 'Double Spell Hold', category: 'combat' },
+  { id: 'ualpro-1-Spell_Double_Shoot_Loop', filename: 'ual/UAL1_Pro.glb', glbClipName: 'Spell_Double_Shoot_Loop', label: 'Double Spell Cast', category: 'combat' },
+  { id: 'ualpro-1-Spell_Double_Exit',       filename: 'ual/UAL1_Pro.glb', glbClipName: 'Spell_Double_Exit',       label: 'Double Spell Out',  category: 'combat' },
   { id: 'ual-hit-chest',      filename: 'ual/UAL1_Standard.glb', glbClipName: 'Hit_Chest',         label: 'Hit Chest',      category: 'combat' },
   { id: 'ual-hit-head',       filename: 'ual/UAL1_Standard.glb', glbClipName: 'Hit_Head',          label: 'Hit Head',       category: 'combat' },
-  { id: 'ual-death',          filename: 'ual/UAL1_Standard.glb', glbClipName: 'Death01',           label: 'Death',          category: 'combat' },
+  { id: 'ual-death',          filename: 'ual/UAL1_Standard.glb', glbClipName: 'Death01',           label: 'Death 01',       category: 'combat' },
+  { id: 'ualpro-1-Death02',   filename: 'ual/UAL1_Pro.glb',      glbClipName: 'Death02',           label: 'Death 02',       category: 'combat' },
 
   // ░▒▓ UAL2 Combat ▓▒░
   { id: 'ual-melee-hook',     filename: 'ual/UAL2_Standard.glb', glbClipName: 'Melee_Hook',        label: 'Melee Hook',     category: 'combat' },
@@ -137,6 +146,8 @@ export const ANIMATION_LIBRARY: LocalAnimation[] = [
   { id: 'ual-sit-enter',      filename: 'ual/UAL1_Standard.glb', glbClipName: 'Sitting_Enter',     label: 'Sit Down',       category: 'emote' },
   { id: 'ual-sit-idle',       filename: 'ual/UAL1_Standard.glb', glbClipName: 'Sitting_Idle_Loop', label: 'Sitting',        category: 'emote' },
   { id: 'ual-sit-talk',       filename: 'ual/UAL1_Standard.glb', glbClipName: 'Sitting_Talking_Loop', label: 'Sit Talk',    category: 'emote' },
+  { id: 'ualpro-1-Crying',    filename: 'ual/UAL1_Pro.glb',      glbClipName: 'Crying',            label: 'Crying',         category: 'emote' },
+  { id: 'ualpro-1-Drink',     filename: 'ual/UAL1_Pro.glb',      glbClipName: 'Drink',             label: 'Drink',          category: 'emote' },
 
   // ░▒▓ UAL2 Emote ▓▒░
   { id: 'ual-yes',            filename: 'ual/UAL2_Standard.glb', glbClipName: 'Yes',               label: 'Yes',            category: 'emote' },
@@ -156,6 +167,7 @@ export const ANIMATION_LIBRARY: LocalAnimation[] = [
   // ░▒▓ UAL1 Idle Variants ▓▒░
   { id: 'ual-idle',           filename: 'ual/UAL1_Standard.glb', glbClipName: 'Idle_Loop',         label: 'UAL Idle',       category: 'idle-var' },
   { id: 'ual-idle-torch',     filename: 'ual/UAL1_Standard.glb', glbClipName: 'Idle_Torch_Loop',   label: 'Torch Idle',     category: 'idle-var' },
+  { id: 'ualpro-1-Idle_LookAround_Loop', filename: 'ual/UAL1_Pro.glb', glbClipName: 'Idle_LookAround_Loop', label: 'Look Around', category: 'idle-var' },
 
   // ░▒▓ UAL2 Idle Variants ▓▒░
   { id: 'ual-idle-lantern',   filename: 'ual/UAL2_Standard.glb', glbClipName: 'Idle_Lantern_Loop', label: 'Lantern Idle',   category: 'idle-var' },
@@ -166,6 +178,7 @@ export const ANIMATION_LIBRARY: LocalAnimation[] = [
   { id: 'ual-ninja-idle',     filename: 'ual/UAL2_Standard.glb', glbClipName: 'NinjaJump_Idle_Loop', label: 'Ninja Idle',   category: 'idle-var' },
 
   // ░▒▓ UAL1 Acrobatics ▓▒░
+  { id: 'ualpro-1-BackFlip',  filename: 'ual/UAL1_Pro.glb',      glbClipName: 'BackFlip',          label: 'Back Flip',      category: 'acrobatics' },
   { id: 'ual-jump-start',     filename: 'ual/UAL1_Standard.glb', glbClipName: 'Jump_Start',        label: 'Jump Start',     category: 'acrobatics' },
   { id: 'ual-jump-loop',      filename: 'ual/UAL1_Standard.glb', glbClipName: 'Jump_Loop',         label: 'Jump Air',       category: 'acrobatics' },
   { id: 'ual-jump-land',      filename: 'ual/UAL1_Standard.glb', glbClipName: 'Jump_Land',         label: 'Jump Land',      category: 'acrobatics' },
@@ -575,25 +588,49 @@ export function getClipTravel(clip: THREE.AnimationClip): { x: number; z: number
 /**
  * `loops`: the clip is played round and round, so its steady travel is taken out (the loop closes) and kept as a
  * speed. A one-shot (a fall, a roll, sitting down) keeps its true path: detrending it would make the body slide.
+ * `anchorTrack`: optional reference hips position track whose frame 0 defines the shared standing origin for a
+ * multi-clip UAL sit family (`GroundSit_*`, `Sitting_*`). Standalone clips pass no anchor and stay recentered
+ * to their own frame 0.
  */
-function rememberHipsMotion(animId: string, track: THREE.KeyframeTrack, bone: THREE.Object3D | null, duration: number, loops = true): void {
+function rememberHipsMotion(
+  animId: string,
+  track: THREE.KeyframeTrack,
+  bone: THREE.Object3D | null,
+  duration: number,
+  loops = true,
+  anchorTrack?: THREE.KeyframeTrack | null,
+): void {
   if (!bone || hipsMotionCache.has(animId)) return
   try {
     bone.updateWorldMatrix(true, false)
     const basis = bone.parent ? new THREE.Matrix3().setFromMatrix4(bone.parent.matrixWorld).elements : [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    const restLocal: [number, number, number] = [bone.position.x, bone.position.y, bone.position.z]
     const restHeight = bone.getWorldPosition(new THREE.Vector3()).y
-    const captured = captureHipsDeltas(track.times, track.values, [bone.position.x, bone.position.y, bone.position.z], basis, restHeight)
-    if (!captured) return
-    const detrended = loops ? detrendTravel(captured.times, captured.deltas) : { deltas: captured.deltas, travel: { x: 0, z: 0 } }
-    const deltas = recenterStart(detrended.deltas)
-    const travel = detrended.travel
-    for (let i = 0; i < deltas.length; i++) {
-      if (Math.abs(deltas[i]) > HIPS_SANITY_LIMIT) {
-        if (ANIMLIB_DEBUG) console.warn(`[AnimLib] ${animId}: hips offsets out of range, hips stay at rest`)
-        return
-      }
+    let anchorXZ: [number, number] | undefined
+    if (anchorTrack && anchorTrack.times.length > 0 && anchorTrack.values.length >= 3) {
+      const anchor = captureHipsDeltas(
+        [anchorTrack.times[0]],
+        [anchorTrack.values[0], anchorTrack.values[1], anchorTrack.values[2]],
+        restLocal,
+        basis,
+        restHeight,
+      )
+      if (anchor) anchorXZ = [anchor.deltas[0], anchor.deltas[2]]
     }
-    hipsMotionCache.set(animId, { times: captured.times, deltas, travel, duration })
+    const motion = prepareHipsMotion(
+      track.times,
+      track.values,
+      restLocal,
+      basis,
+      restHeight,
+      duration,
+      { loops, recenter: !anchorXZ, anchorXZ, sanityLimit: HIPS_SANITY_LIMIT },
+    )
+    if (!motion) {
+      if (ANIMLIB_DEBUG) console.warn(`[AnimLib] ${animId}: hips offsets out of range or unreadable, hips stay at rest`)
+      return
+    }
+    hipsMotionCache.set(animId, motion)
   } catch (err) {
     if (ANIMLIB_DEBUG) console.warn(`[AnimLib] ${animId}: could not read hips movement`, err)
   }
@@ -884,7 +921,13 @@ async function loadUALClip(entry: LocalAnimation): Promise<THREE.AnimationClip |
       // Strip pelvis/root position tracks (the movement is kept beside the clip for VRM avatars)
       if (boneName === 'pelvis' && property === '.position') {
         // In the UAL packs a looping clip says so in its name (Idle_Loop, Dance_Loop); the rest are one-shots.
-        rememberHipsMotion(entry.id, track, pack.scene.getObjectByName('pelvis') ?? null, rawClip.duration, /_Loop$/i.test(entry.glbClipName ?? ''))
+        // Shared-origin sit families (GroundSit/Sitting) anchor to their matching *_Enter clip's standing
+        // frame 0 so Enter → Loop → Exit → Stand transitions have zero ~25–33 cm seam slide, while all other
+        // UAL clips (Roll, Idle_Rail_Loop, standalone Crouch/Crawl loops, dances, etc.) stay recentered to frame 0.
+        const family = ualSharedOriginFamily(entry.glbClipName)
+        const enterClip = family ? pack.animations.find(a => a.name.toLowerCase() === `${family.toLowerCase()}_enter`) : undefined
+        const anchorTrack = enterClip?.tracks.find(t => t.name === 'pelvis.position') ?? null
+        rememberHipsMotion(entry.id, track, pack.scene.getObjectByName('pelvis') ?? null, rawClip.duration, /_Loop$/i.test(entry.glbClipName ?? ''), anchorTrack)
         continue
       }
 

@@ -24,7 +24,7 @@ import {
 import { IntroOverlay } from '@/components/forge/splash/IntroOverlay'
 import { firstMinuteEnabled } from '@/lib/first-minute'
 import { threeSpellsEnabled } from '@/lib/three-spells'
-import { noteFirstQuestsParam } from '@/lib/first-quests/state'
+import { noteFirstQuestsParam, noteQuestLink } from '@/lib/first-quests/state'
 
 const Scene = dynamic(() => import('@/components/Scene'), {
   ssr: false,
@@ -57,6 +57,8 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
     deepLinkCompletedRef.current = false
     if (initialWorldId) window.__oasisPreferredWorldId = initialWorldId
     else delete window.__oasisPreferredWorldId
+    // The first quests wait until this world is on screen (a /forms or /powerpoint link is never their home).
+    noteQuestLink(initialWorldId || null)
     const shortCode = new URLSearchParams(window.location.search).get('short')
     if (initialWorldId && shortCode && /^\d{4,6}$/.test(shortCode)) window.__oasisPreferredShortCode = shortCode
     else delete window.__oasisPreferredShortCode

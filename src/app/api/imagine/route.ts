@@ -13,7 +13,8 @@ import { join } from 'path'
 import { deriveImageTitle } from '@/lib/conjure/derive-image-title'
 import { emitWorldEvent } from '@/lib/mcp/world-events'
 import { isHostedOasis } from '@/lib/oasis-profile'
-import { defaultPictureModel, planForRequest, planPicture, OPENROUTER_DEFAULT_KEY, PLAN_LABEL, PLAN_MODEL_KEY } from '@/lib/picture-plan'
+import { AntigravityImageError, antigravityForRequest, antigravityPicture, defaultModelForProviders, planForRequest, planPicture, providersForRequest, OPENROUTER_DEFAULT_KEY, PLAN_LABEL, PLAN_MODEL_KEY } from '@/lib/picture-plan'
+import { ANTIGRAVITY_MODEL_KEY, LEGACY_DEFAULT_KEY, providerOfModel } from '@/lib/picture-providers'
 
 // 2026-11-11, the owner: his pictures go through his ChatGPT plan ("the same trick" as cb_video's codex_image.py), not
 // Nano Banana on OpenRouter (6 cents a picture). Fenced since 27 Nov (Anorak): the plan answers only this machine's
@@ -22,6 +23,11 @@ import { defaultPictureModel, planForRequest, planPicture, OPENROUTER_DEFAULT_KE
 // to it; everywhere else (hosted, a party, the package) the default and 'gemini-flash' are Nano Banana 2, and asking
 // for the plan by name is refused. Nano Banana 2 is the automatic fallback when Codex fails (logged out, quota).
 // Models with image options go to OpenRouter's dedicated Images API.
+// 14 Dec (the owner: Provider and Model menus, "so every user always knows whether they are spending OpenRouter money
+// or their own subscription"): Antigravity, the person's own Google subscription through agy, is a third provider behind
+// the same fence. A model the request NAMED is never swapped for a paid one: when the plan or Antigravity fails, the
+// answer says why. Only a request that named no model (the agents' tools, the legacy key) still falls back to Nano
+// Banana 2, as before. GET also lists every provider with whether this request may use it.
 type ImagesOptions = {
   size?: '1024x1024'
   aspect_ratio?: '1:1'
@@ -30,6 +36,7 @@ type ImagesOptions = {
 }
 const IMAGINE_MODELS: Record<string, { id: string; label: string; images?: ImagesOptions }> = {
   [PLAN_MODEL_KEY]:  { id: 'codex', label: PLAN_LABEL },
+  [ANTIGRAVITY_MODEL_KEY]: { id: 'antigravity', label: 'Antigravity (Nano Banana 3)' },
   'nano-banana-2':   { id: 'google/gemini-3.1-flash-image-preview', label: 'Nano Banana 2' },
   'google/gemini-nano-banana-3': {
     id: 'google/gemini-nano-banana-3', label: 'Nano Banana 3', images: { aspect_ratio: '1:1', resolution: '1K' },
@@ -46,16 +53,15 @@ const IMAGINE_MODELS: Record<string, { id: string; label: string; images?: Image
   'flux-klein':      { id: 'black-forest-labs/flux.2-klein-4b',     label: 'FLUX Klein' },
   'seedream':        { id: 'bytedance-seed/seedream-4.5',           label: 'Seedream 4.5' },
 }
-// Legacy key ('gemini-flash', sent by older clients and the agents' tools): whatever the default is for this request.
-const LEGACY_DEFAULT_KEY = 'gemini-flash'
 const FALLBACK_MODEL = OPENROUTER_DEFAULT_KEY
 const IMAGE_DIR = 'generated-images'
 
-// GET /api/imagine — what the picture panels may offer this request: { plan, planLabel, defaultModel }.
+// GET /api/imagine — what the picture panels may offer this request: { plan, planLabel, defaultModel, providers }.
 export async function GET(request: NextRequest) {
   const verdict = planForRequest(request)
+  const providers = await providersForRequest(request)
   return NextResponse.json(
-    { plan: verdict.available, planLabel: PLAN_LABEL, defaultModel: defaultPictureModel(verdict), ...(verdict.reason ? { planReason: verdict.reason } : {}) },
+    { plan: verdict.available, planLabel: PLAN_LABEL, defaultModel: defaultModelForProviders(providers), providers, ...(verdict.reason ? { planReason: verdict.reason } : {}) },
     { headers: { 'cache-control': 'no-store' } },
   )
 }
@@ -69,9 +75,15 @@ export async function POST(request: NextRequest) {
     const body = await request.json()
     const { prompt, model: modelKey } = body
     const plan = planForRequest(request)
-    const askedKey = typeof modelKey === 'string' && modelKey !== LEGACY_DEFAULT_KEY && IMAGINE_MODELS[modelKey] ? modelKey : defaultPictureModel(plan)
+    const named = typeof modelKey === 'string' && modelKey !== LEGACY_DEFAULT_KEY && !!IMAGINE_MODELS[modelKey]
+    const providers = named ? null : await providersForRequest(request)
+    const askedKey = named ? modelKey as string : defaultModelForProviders(providers ?? [])
     if (askedKey === PLAN_MODEL_KEY && !plan.available) {
       return NextResponse.json({ error: plan.reason || 'The ChatGPT plan is not available here.' }, { status: 403 })
+    }
+    if (askedKey === ANTIGRAVITY_MODEL_KEY) {
+      const agy = await antigravityForRequest(request)
+      if (!agy.available) return NextResponse.json({ error: agy.reason || 'Antigravity is not available here.' }, { status: 403 })
     }
     const selectedModel = IMAGINE_MODELS[askedKey]
 
@@ -82,16 +94,53 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Prompt too long (2000 char max)' }, { status: 400 })
     }
 
-    // ░▒▓ THE CHATGPT PLAN (default): Codex's built-in image tool, free per picture ▓▒░
+    // ░▒▓ THE PERSON'S OWN SUBSCRIPTIONS: Codex's image tool (ChatGPT plan) or agy's image generator (Antigravity) ▓▒░
     let codexPng: Buffer | null = null
+    let ownMime = 'image/png'
     let usedModel = selectedModel
-    if (selectedModel.id === 'codex') {
+    let usedKey = askedKey
+    const aspect = typeof body.aspect === 'string' && /^\d+:\d+$/.test(body.aspect) ? body.aspect : '1:1'
+    if (selectedModel.id === 'codex' || selectedModel.id === 'antigravity') {
+      const who = selectedModel.id === 'codex' ? 'Codex (ChatGPT plan)' : 'Antigravity'
       try {
-        const aspect = typeof body.aspect === 'string' && /^\d+:\d+$/.test(body.aspect) ? body.aspect : '1:1'
-        codexPng = await planPicture(prompt.trim(), aspect)
+        if (selectedModel.id === 'codex') {
+          codexPng = await planPicture(prompt.trim(), aspect)
+        } else {
+          const picture = await antigravityPicture(prompt.trim(), aspect)
+          codexPng = picture.bytes
+          ownMime = picture.mime
+        }
       } catch (e) {
-        console.warn('[Imagine] Codex (ChatGPT plan) failed, falling back to OpenRouter:', (e as Error).message)
-        usedModel = IMAGINE_MODELS[FALLBACK_MODEL]
+        const message = (e as Error).message
+        if (named) {
+          // Chosen by name: never swapped for a paid picture. Say why instead.
+          console.warn(`[Imagine] ${who} failed (named, no paid fallback):`, message)
+          const status = e instanceof AntigravityImageError
+            ? (e.kind === 'quota' ? 429 : e.kind === 'busy' ? 503 : e.kind === 'signed-out' || e.kind === 'missing' ? 403 : 502)
+            : 502
+          return NextResponse.json({ error: message || `${who} made no picture.` }, { status })
+        }
+        // Antigravity failed on a picture nobody named: the next free default (the ChatGPT plan, where it is this
+        // request's next pick) before a paid one (Merge Goat, 15 Dec: keep more of his pictures free).
+        const nextKey = selectedModel.id === 'antigravity' && providers
+          ? defaultModelForProviders(providers.map(p => (p.key === 'antigravity' ? { ...p, available: false } : p)))
+          : FALLBACK_MODEL
+        if (nextKey === PLAN_MODEL_KEY && plan.available) {
+          console.warn(`[Imagine] ${who} failed, trying the ChatGPT plan:`, message)
+          try {
+            codexPng = await planPicture(prompt.trim(), aspect)
+            ownMime = 'image/png'
+            usedModel = IMAGINE_MODELS[PLAN_MODEL_KEY]
+            usedKey = PLAN_MODEL_KEY
+          } catch (planError) {
+            console.warn('[Imagine] Codex (ChatGPT plan) failed too, falling back to OpenRouter:', (planError as Error).message)
+          }
+        }
+        if (!codexPng) {
+          if (nextKey !== PLAN_MODEL_KEY) console.warn(`[Imagine] ${who} failed, falling back to OpenRouter:`, message)
+          usedModel = IMAGINE_MODELS[FALLBACK_MODEL]
+          usedKey = FALLBACK_MODEL
+        }
       }
     }
     let imageBase64: string | null = null
@@ -163,7 +212,7 @@ export async function POST(request: NextRequest) {
     let mimeType: string
     if (codexPng) {
       buffer = codexPng
-      mimeType = 'image/png'
+      mimeType = ownMime
     } else if (!imageBase64) {
       return NextResponse.json({ error: 'No image in model response' }, { status: 502 })
     } else if (imageBase64.startsWith('http://') || imageBase64.startsWith('https://')) {
@@ -184,7 +233,7 @@ export async function POST(request: NextRequest) {
     const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg'
     const filename = `${imageId}.${ext}`
     writeFileSync(join(dir, filename), buffer)
-    console.log(`[Imagine] Saved full image: ${filename} (${(buffer.length / 1024).toFixed(1)}KB) model=${codexPng ? 'chatgpt-plan (codex)' : usedModel.id}`)
+    console.log(`[Imagine] Saved full image: ${filename} (${(buffer.length / 1024).toFixed(1)}KB) model=${codexPng ? usedKey : usedModel.id}`)
 
     // ░▒▓ TILE VERSION — 256×256 JPEG for ground textures (~8-15KB) ▓▒░
     let tileFilename = filename // fallback: same as full
@@ -226,6 +275,8 @@ export async function POST(request: NextRequest) {
       prompt: trimmedPrompt,
       title,
       createdAt,
+      model: usedKey,
+      provider: providerOfModel(usedKey),
     }, { status: 201 })
 
   } catch (err) {

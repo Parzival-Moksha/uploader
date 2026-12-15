@@ -4,6 +4,7 @@
 // animation or sound the package leaves out gets its shipped stand-in or a 404, as in a stranger's.
 import { NextResponse, type NextRequest } from 'next/server'
 
+import { FRAME_FENCE_MESSAGE, refusedInFrame } from '@/lib/frame-fence'
 import { LOCAL_TOKEN_COOKIE, localGate, localhostRedirect } from '@/lib/local-token'
 import { gateVerdict, isGatedPath, prepareGate, type GateList, type PreparedGate } from '@/lib/only-what-ships-gate'
 
@@ -49,6 +50,10 @@ export const config = {
 }
 
 export async function middleware(request: NextRequest) {
+  // Never inside another site's frame: a browser window's own page sending its frame here (src/lib/frame-fence.ts).
+  if (refusedInFrame({ dest: request.headers.get('sec-fetch-dest'), site: request.headers.get('sec-fetch-site') })) {
+    return new NextResponse(FRAME_FENCE_MESSAGE, { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8', 'x-frame-options': 'DENY' } })
+  }
   const required = (process.env.OASIS_LOCAL_TOKEN || '').trim()
   if (!required) return onlyWhatShips(request, '')
   // 127.0.0.1 has no key cookie (it lives on localhost): a page visit there goes to localhost instead.

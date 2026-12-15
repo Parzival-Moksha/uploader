@@ -1,16 +1,9 @@
-// ░▒▓ THE SPELLS PAGE IN VR: the bolts the controller already casts (Hipster, 7 Dec) ▓▒░
-// The rail's Spells said "Not in VR yet". Casting is already there (OasisVR: the right trigger fires firebolt,
-// lightning, ice, or the machine gun while it is the selected spell). Picking one was not. This page is that pick.
-// A row's press is `spell:<id>`: the caller puts that spell in hand (selectedSpellId). Locked, and not-in-this-build,
-// press nothing. The other six chapters of the book stay on the desktop until the headset look says otherwise.
-// Draw only: rows from vrSpellRows (pure, tested), drawing from the shared list page (vr-list-page-draw.ts).
-// Wizard wires the rail. Battlemage owns which ids are locked.
-
+// The first row returns to the ordinary controller pointer. Hand is not a spellbook id.
 import { SPELL_DEFS, SPELL_IDS, type SpellId } from '@/lib/spellbook'
 import { loadForgedKit } from '@/lib/ui-kit/forged-canvas'
 import { drawVrListPage, vrListScroll, type VrListRow } from '@/lib/vr/vr-list-page-draw'
 
-export type VrSpellsHitId = 'menu-back' | 'exit-vr' | 'agent-panel' | 'spells-up' | 'spells-down' | `spell:${string}`
+export type VrSpellsHitId = 'menu-back' | 'exit-vr' | 'agent-panel' | 'spells-up' | 'spells-down' | 'hand' | `shelf:${string}` | `pick:${string}` | `spell:${string}`
 export interface VrSpellsHit { id: VrSpellsHitId; x: number; y: number; w: number; h: number }
 
 /** A mark in the row's square. A new combat spell falls back to its initial. */
@@ -34,7 +27,13 @@ export function vrSpellRows(options: {
   notInBuild?: Partial<Record<SpellId, string>>
 } = {}): VrListRow[] {
   const locked = new Set(options.locked ?? [])
-  return SPELL_IDS.filter(id => SPELL_DEFS[id].category === 'combat').map(id => {
+  const hand: VrListRow = {
+    hit: 'hand', name: 'Hand · Select / Interact', icon: '✋',
+    sub: 'Right grip to move. Stick ?? depth, ?? size.',
+    current: !options.selectedId, disabled: false,
+    ...(!options.selectedId ? { tag: 'IN HAND', tagColor: '#67e8f9' } : {}),
+  }
+  const spells = SPELL_IDS.filter(id => SPELL_DEFS[id].category === 'combat').map(id => {
     const def = SPELL_DEFS[id]
     const reason = options.notInBuild?.[id]
     const held = !reason && locked.has(id)
@@ -53,9 +52,15 @@ export function vrSpellRows(options: {
       disabled: Boolean(reason) || held,
     }
   })
+  const brush: VrListRow = {
+    hit: 'spell:brush-wand', name: 'Brush Wand', icon: '✎', sub: 'Choose a colour and thickness, then draw in the air.',
+    current: options.selectedId === 'brush-wand', disabled: locked.has('brush-wand') || !!options.notInBuild?.['brush-wand'],
+  }
+  return [hand, brush, ...spells]
 }
 
 export interface VrSpellsPageState {
+  title?: string
   rows: VrListRow[]
   offset?: number
   notice?: string
@@ -76,11 +81,11 @@ export function loadVrSpellsPageLook(onReady?: () => void): void {
 export function drawVrSpellsPage(ctx: CanvasRenderingContext2D, state: VrSpellsPageState): { hits: VrSpellsHit[] } {
   const inHand = state.rows.some(row => row.current)
   const { hits } = drawVrListPage(ctx, {
-    title: 'Spells',
+    title: state.title ?? 'Spells',
     rows: state.rows,
     offset: state.offset,
     notice: state.notice ?? (inHand ? undefined : 'Point at one. The right trigger casts it.'),
-    empty: 'No combat spells in this build.',
+    empty: 'Nothing available here.',
     hosted: state.hosted,
     hover: state.hover,
     pressed: state.pressed,

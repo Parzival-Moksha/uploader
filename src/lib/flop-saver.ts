@@ -36,6 +36,7 @@ export const FLOP_EFFECTS = [
   { id: 'groundSharpness', tier: 3, name: 'Sharper ground (detail layer, extra repeats)', cost: 'main 0.3 ms; GPU under 0.1 ms' },
   { id: 'particles', tier: 3, name: 'Particles: spell effects keep 40% of theirs (impact-fx); decorative ones (portal sparks, swarms, motes) go', cost: 'not measurable in ghi9 (two point clouds)' },
   { id: 'labels3d', tier: 3, name: '3D letters: name tags, signs and every crafted word, the Stones of reasons included (plain letters: no bevel, 2 curve points)', cost: 'main 0.6 ms for the 14 name-tag words in ghi9; the Stones of reasons were 1 ms a frame in view before their own plain letters' },
+  { id: 'smoothUi', tier: 3, name: 'Smooth folding of menus, pills and sections (they open and close at once instead)', cost: 'not measured; a short layout transition per press' },
   { id: 'leaveEffects', tier: 3, name: 'Full leaving effects when an agent is dismissed (a short fade instead)', cost: 'only while one plays' },
   { id: 'shadows', tier: 4, name: 'All shadows', cost: 'tier 4 together: main 0.4 ms, GPU 0.6 ms' },
   { id: 'resolution75', tier: 4, name: 'Full resolution (75% instead)', cost: 'in tier 4 above (44% fewer pixels)' },
@@ -63,6 +64,7 @@ export interface FlopCaps {
   labels3d: boolean
   leaveEffects: boolean
   skyTransition: boolean
+  smoothUi: boolean
   maxShadows: ShadowMode
   maxShadowQuality: ShadowQuality
   /** The fastest shadow refresh allowed. */
@@ -86,6 +88,7 @@ export function capsForLevel(level: number): FlopCaps {
     labels3d: on('labels3d'),
     leaveEffects: on('leaveEffects'),
     skyTransition: on('skyTransition'),
+    smoothUi: on('smoothUi'),
     maxShadows: !on('shadows') ? 'off' : !on('shadowsAll') ? 'avatars' : 'all',
     maxShadowQuality: on('shadowQuality') ? 'high' : 'medium',
     maxShadowRefresh: on('shadowRefresh') ? 'frame' : '60',
@@ -112,6 +115,7 @@ export function capGraphicsPrefs(prefs: GraphicsPrefs, caps: FlopCaps): Graphics
     shadowQuality: lower(QUALITY_ORDER, prefs.shadowQuality, caps.maxShadowQuality),
     shadowRefresh: lower(REFRESH_ORDER, prefs.shadowRefresh, caps.maxShadowRefresh),
     groundSharpness: Math.min(prefs.groundSharpness, caps.maxGroundSharpness) as GroundSharpness,
+    smoothUi: prefs.smoothUi && caps.smoothUi,
   }
 }
 

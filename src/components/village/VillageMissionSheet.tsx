@@ -26,9 +26,11 @@ import {
 import { VILLAGE_FONT_BODY, VILLAGE_FONT_DISPLAY, VILLAGE_TYPE_CLASS } from './village-status'
 import { formatClock } from '../../lib/village/work-vow'
 import { getVillageSettings } from '../../lib/village/village-settings-client'
-import { getWorkVowState, setWorkMission, subscribeWorkVow } from './work-vow-client'
-import { kitConfirm } from '@/components/ui-kit'
+import { MissionStartButton } from './MissionStartButton'
+import { MissionClose } from './MissionClose'
 import { MissionTimerBar } from './MissionTimerBar'
+import { MissionThread, withoutMissionThread } from './MissionThread'
+import { getWorkVowState, missionSpentSeconds, subscribeWorkVow } from './work-vow-client'
 
 const FIELD = 'rounded border border-white/15 bg-black/50 px-1 py-0.5 text-[11.5px] text-white outline-none focus:border-sky-300/70'
 
@@ -107,8 +109,8 @@ export function MissionSheet({ mission, mode, embedded }: {
       .catch(() => {})
     return () => { gone = true }
   }, [mission.file])
+  const youSpent = useSyncExternalStore(subscribeWorkVow, () => missionSpentSeconds(getWorkVowState(), mission.file, 'silicon'), () => 0)
   // The work counter: is this the mission being worked on?
-  const working = useSyncExternalStore(subscribeWorkVow, () => getWorkVowState().snapshot?.active?.file === mission.file, () => false)
 
   useEffect(() => {
     const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
@@ -132,7 +134,11 @@ export function MissionSheet({ mission, mode, embedded }: {
     return () => setMissionEditing(null)
   }, [raw])
 
-  const text = useMemo(() => renderMarkdown(missionText(mission)), [mission])
+  const inGallery = Boolean(embedded)
+  const text = useMemo(() => {
+    const body = missionText(mission)
+    return renderMarkdown(inGallery ? withoutMissionThread(body) : body)
+  }, [mission, inGallery])
   const entries = useMemo(() => parseMissionLog(mission.markdown), [mission])
   // A new entry: keep the end of the thread in view.
   useEffect(() => {
@@ -221,38 +227,30 @@ export function MissionSheet({ mission, mode, embedded }: {
       {full && !embedded && <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm" style={{ zIndex }} onClick={closeMissionReader} />}
       <div
         data-ui-panel="village-mission"
+        data-mindcraft={embedded ? 'gallery-sheet' : undefined}
         className={embedded
           ? `flex h-full min-h-0 flex-col gap-2.5 text-white ${VILLAGE_TYPE_CLASS}`
           : `fixed flex flex-col gap-2.5 rounded-xl border bg-slate-950/95 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)] backdrop-blur-xl ${full ? 'p-6' : 'p-3.5'} ${VILLAGE_TYPE_CLASS}`}
         style={{ ...(embedded ? {} : { ...style, zIndex, borderColor: `${color}88` }), fontFamily: VILLAGE_FONT_BODY }}
       >
-        {embedded && <MissionTimerBar mission={mission} className="mc-timer shrink-0" />}
+        {embedded && <div className="flex shrink-0 items-start gap-2">
+          <MissionTimerBar mission={mission} lane="silicon" className="mc-timer min-w-0 flex-1" />
+          <MissionClose onClose={embedded.onClose} />
+        </div>}
         <div className="flex shrink-0 items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-[9.5px] uppercase tracking-[0.26em]" style={{ color }}>Mindcraft · {mission.column}</div>
             <div className={`break-words font-bold leading-tight tracking-wide ${full ? 'text-[26px]' : 'text-[18px]'}`} style={{ fontFamily: VILLAGE_FONT_DISPLAY }}>{mission.title}</div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              className={`${button} ${working ? 'border-amber-300/50 bg-amber-400/20 text-amber-50' : 'border-emerald-300/45 bg-emerald-400/20 text-emerald-50'}`}
-              title={working ? 'Stop: your time is counted on what you have open again' : 'Keep counting your time on this mission after you close the card, until you stop'}
-              onClick={async () => {
-                // His own mission is running: starting this one ends it (not kept if its time is not up), so ask first.
-                const own = getWorkVowState().snapshot?.active
-                if (!working && own?.run && !(await kitConfirm({ title: `End "${own.title}" now?`, body: 'This mission is counted instead.', confirm: 'End it' }))) return
-                void setWorkMission(working ? null : mission.file)
-              }}
-            >
-              {working ? '■ stop work' : '▶ work on this'}
-            </button>
+            {!embedded && <MissionStartButton file={mission.file} lane="silicon" />}
             <button type="button" className={button} disabled={busy} title="Edit the whole file as text" onClick={() => setRaw(raw ? null : { expected: mission.markdown, text: mission.markdown })}>
               {raw ? 'cancel edit' : 'edit text'}
             </button>
             {!embedded && <button type="button" className={`${button} font-mono`} onClick={toggleMissionReaderMode} title={full ? 'Back beside the world (F)' : 'Over the whole screen (F)'}>
               {full ? 'F side' : 'F full screen'}
             </button>}
-            <button type="button" className={`${button} text-[12px]`} onClick={embedded?.onClose ?? closeMissionReader} aria-label="Back to the world" title="Back to the world (Esc)">✕</button>
+            {!embedded && <button type="button" className={`${button} text-[12px]`} onClick={closeMissionReader} aria-label="Back to the world" title="Back to the world (Esc)">✕</button>}
           </div>
         </div>
 
@@ -295,7 +293,7 @@ export function MissionSheet({ mission, mode, embedded }: {
               {timer && (
                 <span className="flex items-baseline gap-1.5 rounded-md border border-white/10 bg-white/5 px-2 py-0.5" title="Time counted on this mission, over every day: yours (the card open, or 'work on this'), and the agents' working time booked on it">
                   <span className="text-[9.5px] uppercase tracking-[0.14em] text-white/50">time</span>
-                  <span className="font-bold">you {formatClock(timer.ownerSeconds)} · agents {formatClock(timer.agentSeconds)}</span>
+                  <span className="font-bold">you {formatClock(youSpent)} · agents {formatClock(timer.agentSeconds)}</span>
                 </span>
               )}
               {scoreSelect('ease')}
@@ -349,34 +347,36 @@ export function MissionSheet({ mission, mode, embedded }: {
               </div>
               <LogThread entries={entries} large={full} />
             </div>
-            <div className="flex shrink-0 items-end gap-2 border-t border-white/10 pt-2">
-              <textarea
-                value={draft}
-                rows={2}
-                disabled={busy}
-                onChange={event => setDraft(event.target.value)}
-                onKeyDown={event => {
-                  keepKeys(event)
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault()
-                    void send()
-                  }
-                }}
-                placeholder="Say or type a note: it goes into the log and to an agent, who starts on it (Enter sends)"
-                className="min-w-0 flex-1 resize-none rounded-lg border border-white/15 bg-black/40 px-2.5 py-1.5 text-[12.5px] text-white outline-none placeholder:text-white/35 focus:border-emerald-300/60"
-              />
-              {voice.supported && (
-                <button
-                  type="button"
-                  className={`${button} px-2.5 py-2 ${voice.listening ? 'border-rose-300/60 bg-rose-500/30 text-rose-50' : ''}`}
-                  title={voice.listening ? 'Stop the mic' : 'Talk: your words appear in the box'}
-                  onClick={() => voice.toggle()}
-                >
-                  {voice.listening ? '■ mic' : '🎙'}
-                </button>
-              )}
-              <button type="button" className={`${button} border-emerald-300/45 bg-emerald-400/20 px-3 py-2 text-emerald-50`} disabled={busy || !draft.trim()} onClick={() => { void send() }}>{embedded ? 'Send' : 'log it'}</button>
-            </div>
+            {embedded
+              ? <MissionThread key={mission.file} lane="silicon" mission={mission} onSent={embedded.onSaved} />
+              : <div className="flex shrink-0 items-end gap-2 border-t border-white/10 pt-2">
+                <textarea
+                  value={draft}
+                  rows={2}
+                  disabled={busy}
+                  onChange={event => setDraft(event.target.value)}
+                  onKeyDown={event => {
+                    keepKeys(event)
+                    if (event.key === 'Enter' && !event.shiftKey) {
+                      event.preventDefault()
+                      void send()
+                    }
+                  }}
+                  placeholder="Say or type a note: it goes into the log and to an agent, who starts on it (Enter sends)"
+                  className="min-w-0 flex-1 resize-none rounded-lg border border-white/15 bg-black/40 px-2.5 py-1.5 text-[12.5px] text-white outline-none placeholder:text-white/35 focus:border-emerald-300/60"
+                />
+                {voice.supported && (
+                  <button
+                    type="button"
+                    className={`${button} px-2.5 py-2 ${voice.listening ? 'border-rose-300/60 bg-rose-500/30 text-rose-50' : ''}`}
+                    title={voice.listening ? 'Stop the mic' : 'Talk: your words appear in the box'}
+                    onClick={() => voice.toggle()}
+                  >
+                    {voice.listening ? '■ mic' : '🎙'}
+                  </button>
+                )}
+                <button type="button" className={`${button} border-emerald-300/45 bg-emerald-400/20 px-3 py-2 text-emerald-50`} disabled={busy || !draft.trim()} onClick={() => { void send() }}>log it</button>
+              </div>}
           </>
         )}
         <div className="shrink-0 text-[10px] text-white/40">{mission.file} · saved to the markdown file; a change on disk shows here within half a minute</div>

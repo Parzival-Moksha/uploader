@@ -16,9 +16,12 @@ import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
 import { getLiveObjectTransform } from '@/lib/live-object-transforms'
 import { villageAgentKey } from '@/lib/village/village-layout'
 import { getVillageStation } from './village-actions'
+import { currentVillageWorld } from './village-homes'
 import {
   AGENT_CLICK_WINDOW_MS,
-  clearAllSentGoals,
+  onActiveWorldLeft,
+  pruneOrdersForSettledWorld,
+  settledWorldId,
   clearSentGoal,
   clickLetsAgentGo,
   getLastAgentClickAt,
@@ -284,7 +287,12 @@ export function AgentSelectionLayer() {
   useEffect(() => { if (villageId && useOasisStore.getState().selectedObjectId) useOasisStore.getState().selectObject(null) }, [villageId])
   // Leaving the world leaves the selection behind.
   const worldId = useOasisStore(s => s.activeWorldId)
-  useEffect(() => () => { selectVillageAgent(null); clearAllSentGoals() }, [worldId])
+  useEffect(() => () => onActiveWorldLeft(), [worldId])
+  // An order is for the world it was given in: arriving in another one (the Studio, 13 Dec) drops every old order, so an
+  // agent that follows him follows at once instead of standing at a spot of the last world. Only once the world has
+  // loaded: a preview that is still loading, or fails, leaves him where he was and his orders with him.
+  const settledWorld = useOasisStore(s => settledWorldId(s))
+  useEffect(() => { pruneOrdersForSettledWorld(settledWorld, currentVillageWorld()) }, [settledWorld])
 
   const place = (): boolean => {
     const g = group.current
@@ -385,7 +393,7 @@ export function AgentSelectionLayer() {
         (x, z) => sampleTerrainHeightAt(heights, x, z),
       )
       if (!hit) return
-      if (sendVillageAgentTo(agentId, hit.x, hit.z, station.anchor[0], station.anchor[2])) {
+      if (sendVillageAgentTo(agentId, hit.x, hit.z, station.anchor[0], station.anchor[2], currentVillageWorld())) {
         useOasisStore.getState().spawnMarchOrderVfx([hit.x, hit.y, hit.z])
       }
     }

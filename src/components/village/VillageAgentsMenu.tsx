@@ -266,6 +266,12 @@ export function VillageAgentsMenu() {
   const screenAgentId = useSyncExternalStore(subscribeVillageScreen, getVillageScreen, () => null)
   const viewport = useViewport()
   const railBottom = useRailBottom()
+  // The rail's plate fit counts this plate while it is drawn (GameMenuButton.tsx RailPlateFit); tell it when it comes and goes, including when a fullscreen agent hides it without unmounting (Merge Kid, 0651e53f).
+  const plateDrawn = !screenAgentId
+  useEffect(() => {
+    window.dispatchEvent(new Event('oasis:rail-changed'))
+    return () => { window.dispatchEvent(new Event('oasis:rail-changed')) }
+  }, [plateDrawn])
   const railWidth = useRailButtonWidth()
   const phone = viewport.width < 700
   // Until the newcomer opens or closes it himself: open only while the village is empty (it holds the one invitation),
@@ -330,10 +336,12 @@ export function VillageAgentsMenu() {
   const lift = phone || !naturalHeight ? 0 : Math.max(0, Math.min(naturalHeight - maxHeight, top - MARGIN))
   const listMaxHeight = maxHeight + lift
   // Desktop: the tab is as wide as the rail's buttons above it and the list opens to its right.
-  // A phone's rail is too narrow for that: tab and list stack under it, full width.
-  const width = phone ? Math.min(WIDTH, viewport.width - MARGIN * 2) : railWidth
+  // A phone's rail is too narrow for that: the list stacks under the tab, full width; the tab itself stays as wide as the
+  // rail's buttons above it (Citizens' iPhone shot, 13 Dec: it stretched to 280 px under five narrow buttons).
+  const phoneSheetWidth = Math.min(WIDTH, viewport.width - MARGIN * 2)
+  const width = railWidth
   const left = phone ? 8 : MARGIN
-  const listWidth = phone ? width : Math.min(LIST_WIDTH, viewport.width - left - railWidth - LIST_GAP - MARGIN)
+  const listWidth = phone ? phoneSheetWidth : Math.min(LIST_WIDTH, viewport.width - left - railWidth - LIST_GAP - MARGIN)
   const summary = [
     `${rows.length} in the village`,
     attention.size ? `${attention.size} need${attention.size === 1 ? 's' : ''} you` : '',
@@ -344,7 +352,7 @@ export function VillageAgentsMenu() {
     <div
       data-ui-panel="village-agents"
       className={`pointer-events-none fixed z-[calc(var(--z-hud)_+_15)] flex select-none ${phone ? 'flex-col gap-2' : 'flex-row items-start'}`}
-      style={{ left, top, width: phone ? width : undefined, maxHeight: collapsed ? undefined : maxHeight, gap: phone ? undefined : LIST_GAP }}
+      style={{ left, top, width: phone ? phoneSheetWidth : undefined, maxHeight: collapsed ? undefined : maxHeight, gap: phone ? undefined : LIST_GAP }}
       onPointerDown={event => event.stopPropagation()}
       onWheel={event => event.stopPropagation()}
     >
@@ -379,7 +387,7 @@ export function VillageAgentsMenu() {
 
       {!collapsed && (
         <div
-          className="pointer-events-auto min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border border-white/10 bg-black/[0.92] p-1.5 text-white shadow-[0_0_54px_rgba(0,0,0,0.65),0_0_38px_rgba(52,211,153,0.14)] backdrop-blur-md [scrollbar-width:thin]"
+          className="oasis-unroll pointer-events-auto min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border border-white/10 bg-black/[0.92] p-1.5 text-white shadow-[0_0_54px_rgba(0,0,0,0.65),0_0_38px_rgba(52,211,153,0.14)] backdrop-blur-md [scrollbar-width:thin]"
           style={{ width: listWidth, maxHeight: listMaxHeight, marginTop: lift ? -lift : undefined, flex: phone ? undefined : '0 0 auto' }}
           data-agents-list
         >

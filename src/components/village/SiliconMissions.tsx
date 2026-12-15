@@ -2,13 +2,23 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { renderMarkdown } from '../../lib/anorak-renderers'
-import { missionLastWorkedLabel, missionStatusFor, missionStatusText, primaryMissionAgent, siliconListItem } from '../../lib/village/mission-list'
+import { useLedgerPush } from '../../lib/village/ledger-push'
+import { missionAsked, missionLastWorkedLabel, missionStatusFor, missionStatusText, primaryMissionAgent, siliconListItem } from '../../lib/village/mission-list'
+import {
+  formatAssignedAgents,
+  formatCompactAgentDuration,
+  formatSiliconSpent,
+  formatSiliconTokens,
+  unknownSiliconAccounting,
+} from '../../lib/village/silicon-accounting'
 import { headOf, missionStatus } from '../../lib/village/mission-status'
 import type { Mission } from '../../lib/village/village-missions'
 import { useOasisStore } from '../../store/oasisStore'
 import { MindcraftRoll } from './mindcraft-look'
 import { focusVillageAgent } from './village-actions'
+import { doneKey, missionDoneAt } from '../../lib/village/mission-done'
 import { MissionList } from './MissionList'
+import { MissionClose } from './MissionClose'
 import { MissionSplitPane } from './MissionSplitPane'
 import { MissionTimerBar } from './MissionTimerBar'
 import { ValorSlider } from './ValorSlider'
@@ -32,12 +42,13 @@ function TodayByAgentDrawer({ children, help }: { children: ReactNode; help?: st
   )
 }
 
-export function SiliconMissions({ todayByAgent, todayByAgentHelp }: { todayByAgent?: ReactNode; todayByAgentHelp?: string }) {
+export function SiliconMissions({ todayByAgent, todayByAgentHelp, initialFile = null }: { todayByAgent?: ReactNode; todayByAgentHelp?: string; initialFile?: string | null }) {
   const [missions, setMissions] = useState<Mission[] | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
-  const [view, setView] = useState<'priority' | 'agent'>('priority')
+  const [selected, setSelected] = useState<string | null>(initialFile)
+  const [view, setView] = useState<'priority' | 'agent' | 'done-new' | 'done-old'>('priority')
   const [showDone, setShowDone] = useState(false)
   const [error, setError] = useState('')
+  const [readFailed, setReadFailed] = useState(false)
   const loadVersion = useRef(0)
   const roster = useOasisStore(s => s.agentEngine.order.map(id => s.agentEngine.agents[id]?.name || '').filter(Boolean).join('\n'))
   const names = useMemo(() => roster.split('\n').filter(Boolean), [roster])
@@ -50,11 +61,36 @@ export function SiliconMissions({ todayByAgent, todayByAgentHelp }: { todayByAge
       if (version !== loadVersion.current) return
       setMissions(data.missions || [])
       setError('')
-    } catch (problem) { if (version === loadVersion.current) setError(problem instanceof Error ? problem.message : String(problem)) }
+      setReadFailed(false)
+    } catch (problem) {
+      if (version === loadVersion.current) {
+        setError(problem instanceof Error ? problem.message : String(problem))
+        // Never keep stale accounting precision after a read failure; show unknown instead.
+        setReadFailed(true)
+      }
+    }
   }, [])
   useEffect(() => { void load(); const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void load() }, 30_000); return () => { loadVersion.current++; window.clearInterval(timer) } }, [load])
-  const items = useMemo(() => (missions || []).filter(m => (showDone || missionStatus(headOf(m.markdown)).kind !== 'done') && m.relation?.kind !== 'duplicate of' && m.relation?.kind !== 'merged into').map(m => { return { ...siliconListItem(m), who: primaryMissionAgent(m.who, names), status: missionStatusFor(m, names) } }).sort((a, b) => (view === 'agent' ? (a.who || 'Unassigned').localeCompare(b.who || 'Unassigned') : 0) || (b.priority ?? -1) - (a.priority ?? -1) || a.title.localeCompare(b.title)), [missions, view, showDone, names])
-  const current = missions?.find(m => m.file === selected) || null
+  // Refresh Silicon mission accounting through the existing ledger SSE update path.
+  useLedgerPush(load, true)
+  const items = useMemo(() => {
+    const finished = view === 'done-new' || view === 'done-old'
+    const kept = (missions || []).filter(m => m.relation?.kind !== 'duplicate of' && m.relation?.kind !== 'merged into'
+      && (finished ? missionStatus(headOf(m.markdown)).kind === 'done' : showDone || missionStatus(headOf(m.markdown)).kind !== 'done'))
+    const rows = kept.map(m => ({
+      ...siliconListItem(readFailed ? { ...m, accounting: unknownSiliconAccounting() } : m, names),
+      who: primaryMissionAgent(m.who, names),
+      status: missionStatusFor(m, names),
+      done: finished ? doneKey(missionDoneAt(m.markdown)) : '',
+    }))
+    if (finished) return rows.sort((a, b) => (view === 'done-new' ? b.done.localeCompare(a.done) : a.done.localeCompare(b.done)) || a.title.localeCompare(b.title))
+    return rows.sort((a, b) => (view === 'agent' ? (a.who || 'Unassigned').localeCompare(b.who || 'Unassigned') : 0) || (b.priority ?? -1) - (a.priority ?? -1) || a.title.localeCompare(b.title))
+  }, [missions, view, showDone, names, readFailed])
+  const current = useMemo(() => {
+    const found = missions?.find(m => m.file === selected) || null
+    if (!found) return null
+    return readFailed ? { ...found, accounting: unknownSiliconAccounting() } : found
+  }, [missions, selected, readFailed])
   const openAgent = (name: string) => {
     const state = useOasisStore.getState().agentEngine
     const agent = state.order.map(id => state.agents[id]).find(a => a && a.name.toLowerCase() === name.toLowerCase())
@@ -64,10 +100,10 @@ export function SiliconMissions({ todayByAgent, todayByAgentHelp }: { todayByAge
   const list = <div className="flex h-full min-h-0 min-w-0 flex-col gap-2">
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-[14px]">
       <button type="button" className="mc-field px-2 py-1" onClick={() => setSelected(null)}>All missions · {items.length}</button>
-      <label className="mc-field px-2 py-1">View <select aria-label="Agent mission view" value={view} onChange={event => setView(event.target.value as typeof view)}><option value="priority">by priority</option><option value="agent">by agent</option></select></label>
+      <label className="mc-field px-2 py-1">View <select aria-label="Agent mission view" value={view} onChange={event => setView(event.target.value as typeof view)}><option value="priority">by priority</option><option value="agent">by agent</option><option value="done-new">done, newest</option><option value="done-old">done, oldest</option></select></label>
       <label className="flex items-center gap-1"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> Include done</label>
     </div>
-    <p className="shrink-0 text-[12px] leading-tight text-white/60">Doing = the file says doing. Next = queued with an agent. Open = queued, nobody yet. Waiting = blocked, with its reason. The state line in the file decides, not how recently someone worked.</p>
+    <p className="shrink-0 text-[12px] leading-tight text-white/60">Doing = file says doing · Next = queued with an agent · Open = unassigned · Waiting = blocked. Spent = agent ledger work (excludes owner review &amp; machine); Tokens = reported (0 zero, n/a missing, ~ est, * partial, ? unknown).</p>
     <MissionList items={items} lane="silicon" selected={selected} onOpen={setSelected} byAgent={view === 'agent'} onAgent={openAgent} />
     {todayByAgent && <TodayByAgentDrawer help={todayByAgentHelp}>{todayByAgent}</TodayByAgentDrawer>}
     {error && <span role="alert" className="text-[13px] text-rose-200">{error}</span>}
@@ -83,14 +119,53 @@ export function SiliconMissionDetail({ mission, names = [], onBack, onSent }: { 
   const now = Date.now()
   const status = missionStatusFor(mission, names)
   const lastWorked = missionLastWorkedLabel(mission.lastWorkAt, now)
+  const askedRaw = siliconListItem(mission, names).asked
+  const askedLabel = askedRaw ? missionAsked(askedRaw) : ''
+  const owners = formatAssignedAgents(mission.who, names)
+  const acc = mission.accounting
+  const spent = formatSiliconSpent(acc)
+  const tokens = formatSiliconTokens(acc)
+  const activeAgents = (acc?.agents || []).filter(a => a.agentMs > 0)
   return <div data-mindcraft="silicon-detail" className="flex h-full min-h-0 min-w-0 flex-col gap-2">
-    <MissionTimerBar mission={mission} valor={valor} className="mc-timer" />
+    <div className="flex shrink-0 items-start gap-2">
+      <MissionTimerBar mission={mission} lane="silicon" valor={valor} className="mc-timer min-w-0 flex-1" />
+      <MissionClose onClose={onBack} />
+    </div>
     <div data-mindcraft="mission-detail-scroll" className="mc-card min-h-[72px] flex-1 space-y-2 overflow-y-auto overscroll-contain px-3 py-2">
-    <button type="button" className="mc-field self-start px-2 py-1 text-[13px]" onClick={onBack}>← All missions</button>
     <h2 className="break-words text-[22px] font-bold leading-tight">{mission.title}</h2>
     <div className="shrink-0 text-[14px] text-white/75">Urgency {mission.urgency ?? '—'} · Impact {mission.impact ?? '—'} · Ease {mission.ease ?? '—'}</div>
     <ValorSlider mission={mission} onChange={setValor} className="mc-valor" />
-    <div data-mindcraft="silicon-activity" className="shrink-0 text-[13px] text-white/60">{mission.who || 'Unassigned'} · {missionStatusText(status)}{lastWorked ? ` · last worked ${lastWorked}` : ''}</div>
+    <div data-mindcraft="silicon-activity" className="shrink-0 text-[13px] text-white/60">
+      {mission.who || 'Unassigned'} · {missionStatusText(status)}
+      {askedLabel ? <span data-mindcraft="silicon-asked">{` · asked ${askedLabel}`}</span> : null}
+      {lastWorked ? ` · last worked ${lastWorked}` : ''}
+    </div>
+    {acc && (
+      <div data-mindcraft="silicon-accounting" className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded border border-white/10 bg-black/25 px-2.5 py-1.5 text-[12.5px] tabular-nums text-white/80">
+        <span><span className="text-white/45">Assigned</span> <strong className="text-violet-200">{owners}</strong></span>
+        <span title={spent.title}><span className="text-white/45">Agent work</span> <strong className={spent.tag === 'unknown' || spent.tag === 'ambiguous' ? 'text-amber-300' : 'text-violet-200'}>{spent.text}</strong></span>
+        {acc.machineMs > 0 && (
+          <span data-mindcraft="silicon-machine-time" title="Machine job time (kept distinct from agent elapsed work)">
+            <span className="text-white/45">Machine</span> <strong className="text-sky-200">{formatCompactAgentDuration(acc.machineMs)}</strong>
+          </span>
+        )}
+        <span title={tokens.title}><span className="text-white/45">Tokens</span> <strong className={tokens.tag === 'partial' || tokens.tag === 'unknown' || tokens.tag === 'ambiguous' ? 'text-amber-200' : 'text-white/90'}>{tokens.text}</strong></span>
+        {activeAgents.length > 1 && (
+          <span data-mindcraft="silicon-agent-breakdown" className="text-[11.5px] text-white/55">
+            ({activeAgents.map(a => `${a.name} ${formatCompactAgentDuration(a.agentMs)}`).join(' · ')})
+          </span>
+        )}
+        {acc.status === 'unknown' && (
+          <span className="text-[11.5px] text-amber-200/85">Ledger unavailable</span>
+        )}
+        {acc.status === 'ambiguous' && (
+          <span className="text-[11.5px] text-amber-200/85">Bare filename shared with Carbon — legacy spans excluded</span>
+        )}
+        {acc.status === 'ok' && Boolean(acc.skippedAmbiguousCount) && (
+          <span className="text-[11.5px] text-amber-200/75">({acc.skippedAmbiguousCount} ambiguous bare span(s) excluded)</span>
+        )}
+      </div>
+    )}
     {mission.pictureUrl && <img src={mission.pictureUrl} alt="" className="h-24 w-full shrink-0 object-cover" />}
     <div className="text-[17px] leading-relaxed">{renderMarkdown(body)}</div>
     </div>

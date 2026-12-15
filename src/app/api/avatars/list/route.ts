@@ -10,6 +10,7 @@ import path from 'path'
 
 import { browserChoiceOf, shippedView, shipsFilter } from '@/lib/only-what-ships-server'
 import { SAFE_CONJURED_GLB_RE, conjuredAvatarDisplayName } from '@/lib/forge/conjured-avatar-list'
+import { CATALOG_HIDDEN_PATHS } from '@/components/scene-lib/constants'
 
 // Read on every request: Next 14 prerendered this list at build time (the Innkeeper, 28 Nov): avatars added later never showed.
 export const dynamic = 'force-dynamic'
@@ -192,7 +193,9 @@ export async function GET(request: Request) {
       const dirents = await fs.promises.readdir(GALLERY_DIR, { withFileTypes: true })
       // Reject symlinks — static file serving would follow them and leak adjacent files.
       const entries = await Promise.all(dirents
-        .filter(d => d.isFile() && !d.isSymbolicLink() && d.name.toLowerCase().endsWith('.vrm') && ships(`/avatars/gallery/${d.name}`))
+        // A body whose catalog entry was taken out is not offered either: on the deployed Oasis that is a licence-refused
+        // body kept at its address with a stand-in's bytes (VIPE Hero 2723 gave Cool Alien; the phone playtest, 14 Dec).
+        .filter(d => d.isFile() && !d.isSymbolicLink() && d.name.toLowerCase().endsWith('.vrm') && ships(`/avatars/gallery/${d.name}`) && !CATALOG_HIDDEN_PATHS.has(`/avatars/gallery/${d.name}`))
         .map(async d => ({
           id: fileToId(d.name),
           file: d.name,

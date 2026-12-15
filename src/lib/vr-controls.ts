@@ -26,12 +26,23 @@ export const VR_STICK_CLICK = 3
 export const VR_FACE_PRIMARY = 4
 export const VR_FACE_SECONDARY = 5
 
-/** Radians per second at a full right-stick deflection. The stick scales it; vrStick already applies the dead zone. */
+/** Independent dead zones. Scrolling cannot amplify sideways drift or vice versa. */
+function stickAxis(axes: readonly number[], axis: 0 | 1): number {
+  const x = axes[(axes.length >= 4 ? 2 : 0) + axis] ?? 0
+  if (!Number.isFinite(x) || Math.abs(x) <= 0.18) return 0
+  return Math.sign(x) * Math.min(1, (Math.abs(x) - 0.18) / 0.82)
+}
+
+export function vrTurnAxis(axes: readonly number[]): number {
+  return stickAxis(axes, 0)
+}
+
+export function vrScrollAxis(axes: readonly number[]): number {
+  return stickAxis(axes, 1)
+}
+
+/** Radians per second at full horizontal deflection. */
 export const VR_SMOOTH_YAW_RATE = 2.4
-/** Radians per second at a full up or down deflection. */
-export const VR_FREE_LOOK_RATE = 1.8
-/** Stick pitch stays inside this, so the horizon cannot flip. About 70 degrees. */
-export const VR_PITCH_LIMIT = 70 * Math.PI / 180
 
 export type VrTurnMode = 'smooth' | 'snap'
 
@@ -46,83 +57,28 @@ export function vrSmoothYaw(x: number, delta: number): number {
   return -x * VR_SMOOTH_YAW_RATE * dt
 }
 
-/**
- * Absolute stick pitch after one frame. 0 is level. Stick up is negative y (the walk uses the same axis),
- * and that raises the view: positive pitch looks down. Clamp it; do not add the headset's own neck pitch here.
- * Apply the result as the rig's rotation.x with Euler order YXZ, pivoted about the head the way yaw already is.
- */
-export function vrFreeLookPitch(pitch: number, y: number, delta: number): number {
-  const current = Number.isFinite(pitch) ? pitch : 0
-  const dt = frameDt(delta)
-  const stick = Number.isFinite(y) ? y : 0
-  const next = dt === 0 || stick === 0 ? current : current + stick * VR_FREE_LOOK_RATE * dt
-  return Math.max(-VR_PITCH_LIMIT, Math.min(VR_PITCH_LIMIT, next))
-}
-
-/**
- * One frame of the right stick. Smooth yaw is the default; snap is the comfort option.
- * When the ray is scrolling a panel, up and down do not pitch.
- * `yaw` is a delta. `pitch` is absolute.
- */
-export function vrRightStickLook(input: {
-  x: number
-  y: number
-  delta: number
-  mode: VrTurnMode
-  snapLatched: boolean
-  pitch: number
-  stickScrolls?: boolean
-}): { yaw: number; pitch: number; snapLatched: boolean } {
-  let yaw = 0
-  let snapLatched = input.snapLatched
-  if (input.mode === 'snap') {
-    const turn = vrSnapTurn(input.x, snapLatched)
-    yaw = turn.radians
-    snapLatched = turn.latched
-  } else {
-    yaw = vrSmoothYaw(input.x, input.delta)
-    if (!Number.isFinite(input.x) || Math.abs(input.x) < 0.3) snapLatched = false
-  }
-  const pitch = input.stickScrolls
-    ? vrFreeLookPitch(input.pitch, 0, 0)
-    : vrFreeLookPitch(input.pitch, input.y, input.delta)
-  return { yaw, pitch, snapLatched }
-}
-
-/** An open panel is taking the right stick's up and down, so this frame does not pitch. */
+/** Paged lists need a firm push. The thread below has continuous, variable-speed scrolling. */
 export function vrStickScrollsPanel(panelOpen: boolean, y: number): boolean {
   return panelOpen === true && Number.isFinite(y) && Math.abs(y) > 0.5
 }
 
-/**
- * Branch note. OasisVR.tsx stays closed. Elon names who edits it. This file does not.
- *
- * Sprint stays the left stick click (VR_STICK_CLICK). It does not move to the grip or the trigger.
- * Smooth turn is the default (vrRightStickLook). Up and down look, short of flipping the horizon.
- * Snap remains a comfort option, not the default.
- * Right-hand A is the voice panel. When the headset file is opened for it, that edge calls
- * vrVoicePanelPressA on branch vr-panel/voice-seconds with the selected agent. Do not import it from main.
- * Right-hand B never opens the panel. It keeps a recording, or steps back when a take or the menu is open.
- * Left-hand Y stays the menu (vrMenuShortcut). This function returns null for it.
- * The left grip keeps recording in the live loop until A's live typing is wired and is the path.
- * Do not remove that hold-to-talk first. After that path exists, the grip stops starting a recording.
- */
+/** Fractional lines above the latest reply. Stick up (negative Y) reads older messages. */
+export function vrThreadScroll(offset: number, limit: number, y: number, delta: number): number {
+  return Math.max(0, Math.min(limit, offset - y * frameDt(delta) * 14))
+}
+
+/** Neither squeeze button is a voice or panel shortcut. */
 export const VR_GRIP = 1
 
 export function vrFaceAction(
   hand: string,
   button: number,
   ctx: { recording?: boolean; takeOpen?: boolean; menuOpen?: boolean } = {},
-): 'voice-panel' | 'back' | 'next' | null {
-  if (hand === 'left' && button === VR_FACE_PRIMARY) return 'next'
-  if (hand === 'right' && button === VR_FACE_PRIMARY) return 'voice-panel'
-  if (hand === 'right' && button === VR_FACE_SECONDARY && (ctx.recording || ctx.takeOpen || ctx.menuOpen)) return 'back'
+): 'jump' | 'back' | 'next' | null {
+  if (hand === 'left' && button === VR_FACE_PRIMARY && !ctx.recording) return 'next'
+  if (hand === 'right' && button === VR_FACE_PRIMARY) return 'jump'
+  if (hand === 'right' && button === VR_FACE_SECONDARY && (ctx.takeOpen || ctx.menuOpen)) return 'back'
   return null
-}
-
-/** The live loop still records on the left grip. Leave it until A's live typing is the path. */
-export function vrGripRecordsUntilVoiceWired(): true {
-  return true
 }
 
 /** The VR walk, metres a second (the desktop's default plain walk). */
@@ -190,7 +146,7 @@ export function vrFeetOnSpot(solids: SolidQuery | null, feetY: number, x: number
 }
 
 /**
- * Rig origin y after one walk step while the stick pitch is held.
+ * Rig origin y after one walk step with an existing height offset.
  * Pitch pivots the rig about the head, so the origin is not on the ground: the head sits
  * h*cos(pitch) above it. Add the ground's change under the head. Do not put the origin back on the ground.
  */
@@ -209,10 +165,13 @@ export function vrTeleportRigY(ground: number, headsetHeight: number, headAboveR
   return ground + headsetHeight - headAboveRig
 }
 
+/** The visible left-hand beam, ray query and final landing all use the same reach. */
+export const VR_TELEPORT_MAX_M = 8
+
 /** Teleports stay near the player and on upward-facing ground, never roofs or walls. */
 export function vrTeleportAllowed(distance: number, normalY: number, hitY: number, terrainY: number): boolean {
   return [distance, normalY, hitY, terrainY].every(Number.isFinite)
-    && distance >= 0.25 && distance <= 12 && normalY >= 0.8 && Math.abs(hitY - terrainY) < 0.25
+    && distance >= 0.25 && distance <= VR_TELEPORT_MAX_M && normalY >= 0.8 && Math.abs(hitY - terrainY) < 0.25
 }
 
 /** Word wrapping for a real WebGL panel (DOM/Html overlays do not appear in immersive VR). */

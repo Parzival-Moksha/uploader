@@ -16,7 +16,7 @@ import { useFrameWhen } from '../../lib/use-frame-when'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 import type { ShadowMode } from '../../lib/graphics-prefs'
 import {
-  shadowAmbientDim, shadowRadiusTexels, shadowRefreshDue, shadowTexelMetres, snapShadowCenter, sunDirection, sunShadowAmbientChunks,
+  shadowAmbientDim, shadowCastersMoved, shadowRadiusTexels, shadowRefreshDue, shadowTexelMetres, snapShadowCenter, sunDirection, sunShadowAmbientChunks,
   wantedShadowCenter, SUN_SHADOW_DIM_UNIFORM, SUN_SHADOW_DISTANCE, SUN_SHADOW_HALF_SIZE, SUN_SHADOW_MAP_SIZES, SUN_SHADOW_MOVING_HOLD_MS,
 } from '../../lib/forge/sun-shadow'
 
@@ -35,7 +35,8 @@ function patchChunk(name: 'shadowmap_pars_fragment' | 'lights_fragment_end', gls
   const legacy = current.indexOf('/* oasis-sun-shadow')
   THREE.ShaderChunk[name] = `${legacy >= 0 ? current.slice(0, legacy).trimEnd() : current}\n${CHUNK_MARK}${glsl}`
 }
-const chunks = sunShadowAmbientChunks()
+const chunks = sunShadowAmbientChunks(THREE.ShaderChunk.lights_fragment_begin)
+THREE.ShaderChunk.lights_fragment_begin = chunks.direct
 patchChunk('shadowmap_pars_fragment', chunks.declare)
 patchChunk('lights_fragment_end', chunks.apply)
 
@@ -129,21 +130,6 @@ function releaseSun(sun: THREE.DirectionalLight | null): void {
   sun.target.position.set(0, 0, 0)
   sun.target.updateMatrixWorld()
   sun.target.removeFromParent()
-}
-
-/** Whether any of `movers` changed place since the last call (their world positions, to a millimetre). */
-function anyMoved(movers: readonly THREE.Object3D[], last: { places: Float32Array; count: number }): boolean {
-  if (last.places.length < movers.length * 3) last.places = new Float32Array(movers.length * 3 + 96)
-  let moved = last.count !== movers.length
-  last.count = movers.length
-  const places = last.places
-  for (let i = 0; i < movers.length; i++) {
-    const e = movers[i].matrixWorld.elements
-    const o = i * 3
-    if (Math.abs(places[o] - e[12]) > 0.001 || Math.abs(places[o + 1] - e[13]) > 0.001 || Math.abs(places[o + 2] - e[14]) > 0.001) moved = true
-    places[o] = e[12]; places[o + 1] = e[13]; places[o + 2] = e[14]
-  }
-  return moved
 }
 
 /** No sun shadows on a phone (Perf, 28 Nov: on the owner's phone the only caster left, his own body, threw a long
@@ -298,7 +284,7 @@ export function SunShadows() {
       sun.updateMatrixWorld()
     }
 
-    if (anyMoved(s.movers, s.places)) s.movedAt = now
+    if (shadowCastersMoved(s.movers, s.places)) s.movedAt = now
     const moving = now - s.movedAt < SUN_SHADOW_MOVING_HOLD_MS
     if (shadowRefreshDue({ refresh: shadowRefresh, msSinceDraw: now - s.drawnAt, recentred, moving })) {
       gl.shadowMap.needsUpdate = true

@@ -62,6 +62,7 @@ export function createGoogleFormsAltarObject(
     position: overrides.position || [0, 1.15, 0],
     rotation: overrides.rotation,
     scale: overrides.scale,
+    ...(overrides.interactionRadius !== undefined ? { interactionRadius: overrides.interactionRadius } : {}),
     width: overrides.width ?? 4.8,
     height: overrides.height ?? 1.65,
     accentColor: overrides.accentColor || '#22d3ee',

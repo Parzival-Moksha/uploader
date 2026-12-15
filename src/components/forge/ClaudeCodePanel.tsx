@@ -13,6 +13,7 @@ import { useState, useRef, useEffect, useCallback, useContext } from 'react'
 import { createPortal } from 'react-dom'
 import { SettingsContext } from '../scene-lib'
 import { useUILayer } from '@/lib/input-manager'
+import { Roll } from '@/components/ui-kit/Roll'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES — Claude Code SSE event shapes
@@ -135,7 +136,7 @@ function CollapsibleBlock({
           <span className="ml-auto text-[9px] text-gray-600">{content.length} chars</span>
         )}
       </button>
-      {open && (
+      <Roll open={open}>{() => (
         <div
           className="px-3 py-2 text-[11px] font-mono whitespace-pre-wrap break-all border-t max-h-[300px] overflow-y-auto"
           style={{
@@ -148,7 +149,7 @@ function CollapsibleBlock({
         >
           {content}
         </div>
-      )}
+      )}</Roll>
     </div>
   )
 }
@@ -205,7 +206,7 @@ function ToolCallCard({
       </button>
 
       {/* Expanded input */}
-      {expanded && hasDetails && (
+      <Roll open={expanded}>{() => hasDetails && (
         <div className="px-3 py-2 text-[10px] font-mono text-gray-400 border-t border-white/5 max-h-[200px] overflow-y-auto whitespace-pre-wrap"
           style={{ background: 'rgba(0,0,0,0.3)', scrollbarWidth: 'thin', scrollbarColor: '#374151 transparent' }}
         >
@@ -220,10 +221,10 @@ function ToolCallCard({
             JSON.stringify(input, null, 2)
           )}
         </div>
-      )}
+      )}</Roll>
 
       {/* Tool result */}
-      {expanded && result && result.preview && (
+      <Roll open={expanded}>{() => result && result.preview && (
         <div
           className="px-3 py-2 text-[10px] font-mono border-t border-white/5 max-h-[200px] overflow-y-auto whitespace-pre-wrap"
           style={{
@@ -238,7 +239,7 @@ function ToolCallCard({
             <span className="text-gray-600"> ... ({result.length} chars total)</span>
           )}
         </div>
-      )}
+      )}</Roll>
     </div>
   )
 }

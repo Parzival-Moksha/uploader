@@ -46,7 +46,10 @@ const tilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id === 'feedback' ? '
 import { ServicesLights } from '@/components/village/ServicesLights'
 import { requestConfigTab } from '@/components/forge/config/config-tab-request'
 import { useLayer } from '@/lib/ui-kit/layers'
-import { INVITE_TEXT } from '@/lib/game-menu/invite-text'
+import { KitButton, KitPanel, KitTextField } from '@/components/ui-kit'
+import { INVITE_AGENT_LINE, INVITE_LINK } from '@/lib/game-menu/invite-text'
+import { sheetFrame } from '@/lib/game-menu/sheet-frame'
+import { useKeyboardInset } from '@/lib/keyboard-inset'
 
 export const OPEN_PROFILE_EVENT = 'oasis:open-profile'
 export const OPEN_CONFIG_EVENT = 'oasis:open-config'
@@ -288,7 +291,17 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
   const tiles = hosted ? HOSTED_MENU_TILES : MENU_TILES
   const layout = useMemo(() => menuLayout(size.w, size.h, tiles.length), [size.w, size.h, tiles.length])
   const [view, setView] = useState<'tiles' | 'invite' | 'feedback'>('tiles')
-  const [copied, setCopied] = useState(false)
+  // Which line of the invite was copied last ('agent' or 'link'), for the one-tap Copy buttons.
+  const [copied, setCopied] = useState<'agent' | 'link' | null>(null)
+  // A phone: narrow, or short on a touch screen. Its Feedback and Invite sheets are 80% wide, hang from the top and stay above the keyboard (sheet-frame.ts).
+  const [touch, setTouch] = useState(false)
+  useEffect(() => { setTouch(window.matchMedia('(pointer: coarse)').matches) }, [])
+  const short = touch && size.h <= 480
+  const compact = size.w <= 700 || short
+  const keyboard = useKeyboardInset(compact && view !== 'tiles')
+  const sheetInput = { viewW: size.w, viewH: size.h, region: layout.region, compact, short, keyboardOpen: keyboard.open, visibleHeight: keyboard.visibleHeight, offsetTop: keyboard.offsetTop }
+  const frame = sheetFrame(sheetInput)
+  const inviteFrame = sheetFrame({ ...sheetInput, full: true })
 
   const tileEls = useRef<Array<HTMLButtonElement | null>>([])
   /** The visible slabs, which the motion turns (the buttons over them stay flat: a <button> flattens 3D children). */
@@ -373,7 +386,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
 
   const run = useCallback((id: MenuTileId) => {
     const menu = useGameMenu.getState()
-    if (id === 'invite') { setView('invite'); setCopied(false); return }
+    if (id === 'invite') { setView('invite'); setCopied(null); return }
     if (id === 'feedback') { setView('feedback'); return }
     // Continue from mouse-look gives the mouse back to the camera once the menu is gone.
     menu.closeMenu({ relock: id === 'continue' && menu.openedFromMouseLook })
@@ -453,19 +466,20 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
     tileEls.current[next]?.focus()
   }
 
-  const copyInvite = async () => {
+  const copyInvite = async (which: 'agent' | 'link') => {
+    const text = which === 'agent' ? INVITE_AGENT_LINE : INVITE_LINK
     let ok = false
-    try { await navigator.clipboard.writeText(INVITE_TEXT); ok = true } catch { /* fall through */ }
+    try { await navigator.clipboard.writeText(text); ok = true } catch { /* fall through */ }
     if (!ok) {
       const area = document.createElement('textarea')
-      area.value = INVITE_TEXT
+      area.value = text
       area.style.cssText = 'position:fixed;left:-9999px;top:0'
       document.body.appendChild(area)
       area.select()
       try { ok = document.execCommand('copy') } catch { ok = false }
       area.remove()
     }
-    setCopied(ok)
+    setCopied(ok ? which : null)
     playMenuSound(prefsRef.current.sound, 'click')
   }
 
@@ -543,27 +557,38 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
           <div
             className="ogm-invite"
             data-ui-panel="game-menu-invite"
-            style={{ left: layout.region.x, top: layout.region.y, width: layout.region.w, maxHeight: layout.region.h }}
+            data-compact={compact ? '' : undefined}
+            style={{ left: inviteFrame.left, top: inviteFrame.top, width: inviteFrame.width, maxHeight: inviteFrame.maxHeight }}
           >
             <div className="ogm-invite-title">Invite a friend</div>
-            <p className="ogm-invite-hint">Send them this. Their Claude Code does the rest.</p>
-            <pre className="ogm-invite-text">{INVITE_TEXT}</pre>
-            <div className="ogm-invite-row">
-              <button type="button" className="ogm-btn ogm-btn-main" data-menu-action="copy-invite" onClick={copyInvite}>
-                {copied ? 'Copied' : 'Copy'}
+            <p className="ogm-invite-hint">Tap one, then paste it to them.</p>
+            {/* Two one-tap copies: the line for a friend's agent, and the address. Nothing to scroll in a phone held sideways. */}
+            <div className="ogm-copy-row">
+              <span className="ogm-copy-text" data-invite-line="agent">{INVITE_AGENT_LINE}</span>
+              <button type="button" className="ogm-btn ogm-btn-main" data-menu-action="copy-invite-agent" aria-label="Copy the line for their agent" onClick={() => void copyInvite('agent')}>
+                {copied === 'agent' ? 'Copied' : 'Copy'}
               </button>
+            </div>
+            <div className="ogm-copy-row">
+              <span className="ogm-copy-text" data-invite-line="link">{INVITE_LINK}</span>
+              <button type="button" className="ogm-btn ogm-btn-main" data-menu-action="copy-invite-link" aria-label="Copy the address" onClick={() => void copyInvite('link')}>
+                {copied === 'link' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <div className="ogm-invite-row">
               <button type="button" className="ogm-btn" data-menu-action="invite-back" onClick={() => { playMenuSound(prefsRef.current.sound, 'hover'); setView('tiles') }}>
                 Back
               </button>
             </div>
           </div>
         )}
-        {view === 'feedback' && <FeedbackView region={layout.region} onBack={() => setView('tiles')} />}
-        <div className="ogm-foot" style={{ top: size.h * 0.94 }}>
-          <kbd>M</kbd> or <kbd>Esc</kbd> back to the world
-          {/* The deployed Oasis counts returning visits with visitor-rid.ts (the owner and Anorak, 1 Dec): said plainly. */}
-          {hosted && <div data-menu-privacy="" style={{ marginTop: 4, fontSize: '0.8em', opacity: 0.7 }}>This site counts visits with a random number kept in your browser, and what happens here (steps, spells, time), never who you are.</div>}
-        </div>
+        {view === 'feedback' && <FeedbackView frame={frame} compact={compact} short={short} keyboardOpen={keyboard.open} onBack={() => setView('tiles')} />}
+        {/* The keys line is for a keyboard: not on the deployed Oasis or a touch screen. (The visit-counting sentence is gone: the owner, 14 Dec.) */}
+        {!hosted && !touch && (
+          <div className="ogm-foot" style={{ top: size.h * 0.94 }}>
+            <kbd>M</kbd> or <kbd>Esc</kbd> back to the world
+          </div>
+        )}
       </div>
     </div>
   )
@@ -574,7 +599,7 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
  * tsunami reach us"). One box, one Send. It posts to the doorman's /api/demo/feedback (the Innkeeper's: a file per
  * message, no address or agent string, 6 per visitor per 10 min, 2000 characters). No sound before the request.
  */
-function FeedbackView({ region, onBack }: { region: { x: number; y: number; w: number; h: number }; onBack: () => void }) {
+export function FeedbackView({ frame, compact, short, keyboardOpen, onBack }: { frame: { left: number; top: number; width: number; maxHeight: number }; compact: boolean; short: boolean; keyboardOpen: boolean; onBack: () => void }) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [line, setLine] = useState<{ ok: boolean; text: string } | null>(null)
@@ -605,28 +630,32 @@ function FeedbackView({ region, onBack }: { region: { x: number; y: number; w: n
       setSending(false)
     }
   }
+  // A kit panel (the Forged frame), narrower than the menu's region and centred in it (the owner, 13 Dec: the old glass box was too wide
+  // and its ✕ off centre). Send is the primary plate, Back the plain one, both 44 px.
   return (
-    <div className="ogm-invite ogm-feedback" data-ui-panel="game-menu-feedback" style={{ left: region.x, top: region.y, width: region.w, maxHeight: region.h }}>
-      <button type="button" className="ogm-feedback-x" aria-label="Close feedback" onClick={onBack}>✕</button>
-      <div className="ogm-invite-title">Feedback</div>
-      <p className="ogm-invite-hint">What broke, what you loved, anything. It goes straight to the people building this.</p>
-      <textarea
-        className="ogm-feedback-text"
-        value={text}
-        maxLength={2000}
-        rows={5}
-        autoFocus
-        placeholder="What broke, what you loved, anything"
-        onChange={event => setText(event.target.value)}
-        onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) void send() }}
-      />
-      <div className="ogm-invite-row">
-        <button type="button" className="ogm-btn ogm-btn-main ogm-feedback-send" data-menu-action="send-feedback" disabled={!text.trim() || sending} onClick={() => void send()}>
-          {sending ? 'Sending…' : 'Send'}
-        </button>
-        <button type="button" className="ogm-btn ogm-feedback-back" data-menu-action="feedback-back" onClick={onBack}>Back</button>
-      </div>
-      {line && <p className="ogm-invite-hint" role="status" style={{ color: line.ok ? '#9ef0b8' : '#ffb4a4', opacity: 1 }}>{line.text}</p>}
+    <div data-ui-panel="game-menu-feedback" className="ogm-feedback-wrap" data-compact={compact ? '' : undefined} data-keyboard={short && keyboardOpen ? '' : undefined} style={{ left: frame.left, top: frame.top, width: frame.width, maxHeight: frame.maxHeight }}>
+      <KitPanel title="Feedback" onClose={onBack} style={{ maxHeight: frame.maxHeight }}>
+        <p className="kit-hint" style={{ marginTop: 0, marginBottom: 8, display: compact && keyboardOpen ? 'none' : undefined }}>What broke, what you loved, anything. It goes straight to the people building this.</p>
+        <KitTextField
+          multiline
+          rows={keyboardOpen ? 2 : short ? 3 : 5}
+          value={text}
+          maxLength={2000}
+          autoFocus={!compact}
+          placeholder="What broke, what you loved, anything"
+          // 16 px so iPhone Safari does not zoom on focus; selectable inside the menu's user-select: none
+          style={{ fontSize: 16, userSelect: 'text', WebkitUserSelect: 'text' }}
+          onChange={event => setText(event.target.value)}
+          onKeyDown={event => { event.stopPropagation(); if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) void send() }}
+        />
+        <div className="ogm-invite-row">
+          <KitButton variant="primary" data-menu-action="send-feedback" disabled={!text.trim() || sending} onClick={() => void send()} style={{ flex: 1, minHeight: 44 }}>
+            {sending ? 'Sending…' : 'Send'}
+          </KitButton>
+          <KitButton data-menu-action="feedback-back" onClick={onBack} style={{ minHeight: 44 }}>Back</KitButton>
+        </div>
+        {line && <p className="kit-hint" role="status" style={{ marginTop: 10, fontSize: 12.5, opacity: 1, color: line.ok ? '#9ef0b8' : '#ffb4a4' }}>{line.text}</p>}
+      </KitPanel>
     </div>
   )
 }
@@ -736,14 +765,17 @@ const MENU_CSS = `
 .ogm-invite-hint { margin: 6px 0 12px; font-size: 12.5px; color: rgba(255, 255, 255, 0.65); }
 .ogm-invite-text { margin: 0; padding: 14px 16px; white-space: pre-wrap; font-family: inherit; font-size: 14px; line-height: 1.55; color: rgba(255, 255, 255, 0.92); background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 10px; }
 .ogm-invite-row { display: flex; gap: 10px; margin-top: 14px; }
-/* Feedback (the deployed Oasis): a big box, Send and Back at least 44 px, a ✕ always on screen. */
-.ogm-feedback { border-color: rgba(255, 122, 184, 0.55); }
-.ogm-feedback-text { display: block; width: 100%; box-sizing: border-box; margin-top: 10px; min-height: 120px; resize: vertical; padding: 12px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.25); background: rgba(0, 0, 0, 0.45); color: #fff; font: 16px/1.4 var(--font-space-grotesk), system-ui, sans-serif; user-select: text; }
-.ogm-feedback-text:focus { outline: 2px solid rgba(255, 122, 184, 0.7); outline-offset: 1px; }
-.ogm-feedback-send, .ogm-feedback-back { min-height: 44px; }
-.ogm-feedback-send { flex: 1; font-size: 14px; }
-.ogm-feedback-send:disabled { opacity: 0.45; cursor: default; }
-.ogm-feedback-x { position: absolute; top: 8px; right: 8px; width: 44px; height: 44px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.08); color: #fff; font-size: 18px; font-weight: 800; cursor: pointer; }
+.ogm-copy-row { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.1); }
+.ogm-copy-text { flex: 1; min-width: 0; font-size: 14px; line-height: 1.4; color: rgba(255, 255, 255, 0.92); overflow-wrap: anywhere; }
+.ogm-copy-row .ogm-btn { flex: none; min-height: 44px; }
+.ogm-invite[data-compact] { padding: 14px 16px; overflow: auto; }
+.ogm-invite[data-compact] .ogm-invite-hint { margin: 4px 0 4px; }
+.ogm-invite[data-compact] .ogm-invite-row { margin-top: 10px; }
+.ogm-feedback-wrap[data-compact] .ogm-invite-row { margin-top: 8px; }
+/* A phone held sideways with the keyboard up: the title row gives way (Back is on the row below) so Send stays in the little height left. */
+.ogm-feedback-wrap[data-keyboard] .kit-panel-head { display: none; }
+/* Feedback (the deployed Oasis): a kit panel, centred; Send and Back at least 44 px, a ✕ always on screen. */
+.ogm-feedback-wrap { position: absolute; pointer-events: auto; box-sizing: border-box; overflow: auto; animation: ogmTileIn 300ms ease-out both; }
 .ogm-btn { cursor: pointer; padding: 9px 20px; border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.06); color: #fff; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; font-size: 12px; transition: transform 120ms ease-out, background 120ms ease-out; }
 .ogm-btn:hover { background: rgba(255, 255, 255, 0.14); transform: scale(1.05); }
 .ogm-btn:active { transform: scale(0.96); }

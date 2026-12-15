@@ -2,12 +2,14 @@
 
 // The HUD mission button. The count and the XP come from mission-xp. This file only draws them.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { useKitStyle } from '@/components/ui-kit'
 import { playMenuSound } from '@/lib/game-menu/menu-sounds'
 import { useGameMenu } from '@/lib/game-menu/menu-store'
 import type { CarbonMission } from '@/lib/village/carbon-missions'
 import { openMissionCount, totalOpenXp } from '@/lib/village/mission-xp'
+import { activeLane, formatClock } from '@/lib/village/work-vow'
+import { getWorkVowState, missionSpentSeconds, subscribeWorkVow } from './work-vow-client'
 import { openMindcraft } from './MindcraftView'
 import { counterCopy, useMindcraftLook } from './mindcraft-look'
 import { NOW_CHANGED } from './NowMissions'
@@ -36,11 +38,20 @@ export function MindcraftCounter() {
     return () => { window.clearInterval(timer); window.removeEventListener(NOW_CHANGED, reload) }
   }, [load])
 
+  const work = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
+  // The mission being counted (Start): named here, with all his time on it so far.
+  const active = work.snapshot?.active || null
+  const lane = activeLane(active)
+  // The same number as the mission's own page. A record with no list is from before lists: an agents' mission.
+  const spent = active ? missionSpentSeconds(work, active.file, lane ?? 'silicon') : 0
+  const held = Boolean(active?.run?.pausedAt || work.paused)
   const ready = missions !== null
   const copy = counterCopy(ready ? openMissionCount(missions) : 0, ready ? totalOpenXp(missions) : 0)
   const open = () => {
     playMenuSound(useGameMenu.getState().prefs.sound, 'click')
-    openMindcraft()
+    // While a mission is counted the button goes straight to it (the owner, 10 Dec).
+    if (active) openMindcraft(active.file, lane ?? 'silicon')
+    else openMindcraft()
   }
 
   return (
@@ -49,8 +60,9 @@ export function MindcraftCounter() {
       data-mindcraft="counter"
       data-kit-style={kit}
       className="mc-counter"
+      data-active={active ? '1' : '0'}
       onClick={open}
-      title="Open missions, and the XP they add up to. Click to open the list."
+      title={active ? `Counting on: ${active.title}. Click to open it.` : 'Open missions, and the XP they add up to. Click to open the list.'}
     >
       <span className="mc-counter-icon" aria-hidden="true">
         <svg className="mc-icon mc-icon-glass" viewBox="0 0 48 48">
@@ -76,6 +88,7 @@ export function MindcraftCounter() {
       <span className="mc-counter-copy">
         <span className="mc-counter-open">{ready ? copy.openLabel : 'reading'}</span>
         <span className="mc-counter-xp">{ready ? copy.xpLabel : '…'}</span>
+        {active && <span className="mc-counter-active" data-mindcraft="counter-active">{held ? '❙❙' : '▶'} {formatClock(spent)} · {active.title}</span>}
       </span>
     </button>
   )

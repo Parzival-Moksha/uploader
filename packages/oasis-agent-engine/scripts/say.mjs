@@ -21,7 +21,7 @@ const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null
 const me = process.env.OASIS_AGENT_ID || '';
 const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '');
 const file = flag('--file');
-const mission = flag('--mission'); // <stem> or none: the mission this message is about (it is credited there; none breaks the chain)
+const mission = flag('--mission'); // <stem> or none: the mission this message is about (the work it starts is credited there; without it, the target's work is Direct unless it is on your mission or you are on one you said or were sent)
 const [to, ...rest] = args;
 const fromStdin = rest.length === 1 && rest[0] === '-';
 const readStdin = async () => { const chunks = []; for await (const c of process.stdin) chunks.push(c); return Buffer.concat(chunks).toString('utf8'); };

@@ -12,7 +12,7 @@
 
 'use client'
 
-import { KitButton } from '@/components/ui-kit'
+import { KitButton, KitChip } from '@/components/ui-kit'
 import { useState, useRef, useCallback, useEffect, useMemo, Suspense } from 'react'
 import { Canvas, useThree, useFrame } from '@react-three/fiber'
 import { OrbitControls, useGLTF } from '@react-three/drei'
@@ -565,21 +565,9 @@ export function ModelPreviewPanel({ asset, onBack, onPlace, accentColor = '#38BD
       <div className="flex items-center gap-2 px-2 py-1.5 border-b border-white/5 flex-shrink-0"
         style={{ background: 'rgba(20, 20, 20, 0.4)' }}
       >
-        <button
-          onClick={onBack}
-          className="text-gray-300 hover:text-white transition-all duration-150 hover:scale-110 shrink-0"
-          style={{
-            fontSize: '22px',
-            lineHeight: 1,
-            padding: '4px 8px',
-            borderRadius: '6px',
-            background: `${accentColor}15`,
-            border: `1px solid ${accentColor}30`,
-          }}
-          title="Back to catalog"
-        >
-          &#8592;
-        </button>
+        <KitChip onClick={onBack} title="Back to catalog" className="shrink-0" style={{ minHeight: 32, minWidth: 56, justifyContent: 'center', fontSize: 12 }}>
+          Back
+        </KitChip>
         <span className="text-[11px] text-gray-200 font-mono truncate flex-1">{asset.name}</span>
         <span className="text-[8px] font-mono px-1.5 py-0.5 rounded shrink-0"
           style={{ color: accentColor, background: `${accentColor}12`, border: `1px solid ${accentColor}30` }}

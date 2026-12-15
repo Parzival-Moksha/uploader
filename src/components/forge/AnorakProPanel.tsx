@@ -34,7 +34,8 @@ import {
   type ClientAgentSessionCacheRecord,
 } from '@/lib/agent-session-cache-client'
 import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage'
-import { kitConfirm } from '@/components/ui-kit'
+import { KitButton, KitPanel, KitTabs, kitConfirm, useKitStyle } from '@/components/ui-kit'
+import { Roll } from '@/components/ui-kit/Roll'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // CONSTANTS
@@ -280,6 +281,15 @@ const DEFAULT_TELEGRAM_CONFIG: TelegramPanelConfig = {
 
 // See HermesPanel.tsx — translateZ/backfaceVisibility nuke inner content when
 // stacked inside drei's CSS3D <Html transform>. Removed for the embedded case.
+/** Anorak Pro in the kit: the body becomes the flex column the tabs fill; in Forged the fields wear the Forged field look
+ *  (the stream's meaning colours stay, shared kit fields keep their own style). */
+const ANORAK_PRO_CSS = `
+.ap-root .ap-kit .kit-panel-body { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.ap-root .ap-kit[data-kit-style="forged"] input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not([type="file"]):not(.kit-field input), .ap-root .ap-kit[data-kit-style="forged"] select:not(.kit-field select), .ap-root .ap-kit[data-kit-style="forged"] textarea:not(.kit-field textarea) { background: #0e0d10 !important; border: 1px solid #6b4a1e !important; border-radius: 3px !important; color: #efe6d2 !important; outline: 0; }
+.ap-root .ap-kit[data-kit-style="forged"] input:focus:not([type="range"]):not(.kit-field input), .ap-root .ap-kit[data-kit-style="forged"] select:focus:not(.kit-field select), .ap-root .ap-kit[data-kit-style="forged"] textarea:focus:not(.kit-field textarea) { border-color: #ecc978 !important; }
+.ap-root .ap-kit[data-kit-style="forged"] input[type="range"]:not(.kit-slider input) { accent-color: #ecc978; }
+`
+
 const EMBEDDED_SCROLL_SURFACE_STYLE = {
   overscrollBehavior: 'contain' as const,
   WebkitOverflowScrolling: 'touch' as const,
@@ -1708,7 +1718,7 @@ function LobeEditor({ lobe }: { lobe: string }) {
         <div className="font-bold">Sysprompt</div>
         <div className="text-[9px] text-[#7dd3fc]">.claude/agents/{lobe}.md {dirty && <span className="text-[#f59e0b] ml-1">●</span>}</div>
       </button>
-      {expanded && (
+      <Roll open={expanded} className="col-span-3">{() => (
         <div className="col-span-3 mt-2 rounded border border-[#14b8a6]/25 bg-black/50 p-2">
           {loading ? (
             <div className="text-[#c0ffee] text-[10px] py-2">Loading...</div>
@@ -1734,7 +1744,7 @@ function LobeEditor({ lobe }: { lobe: string }) {
             </>
           )}
         </div>
-      )}
+      )}</Roll>
     </>
   )
 }
@@ -2121,7 +2131,7 @@ function CEHQTab({ config, onUpdate }: { config: AnorakProConfig; onUpdate: (p: 
               </div>
 
               {/* ── Expanded content ── */}
-              {isExpanded && (
+              <Roll open={isExpanded}>{() => (
                 <div className="px-2 pb-2 pt-1 border-t" style={{ borderColor: `${LOBE_COLORS[lobe]}20` }}>
                   {/* Model selector + Add button */}
                   <div className="flex items-center justify-between mb-2">
@@ -2213,7 +2223,7 @@ function CEHQTab({ config, onUpdate }: { config: AnorakProConfig; onUpdate: (p: 
                     )}
                   </div>
                 </div>
-              )}
+              )}</Roll>
             </div>
           )
         })}
@@ -2237,7 +2247,7 @@ function CEHQTab({ config, onUpdate }: { config: AnorakProConfig; onUpdate: (p: 
                 </div>
                 <span className="text-[9px] text-[#c0ffee]">{attached.length + anorakProRuntimeModules.length + 1} modules</span>
               </div>
-              {isExpanded && (
+              <Roll open={isExpanded}>{() => (
                 <div className="px-2 pb-2 pt-1 border-t border-[#14b8a6]/20">
                   <div className="mb-2 text-[10px] text-[#ccfbf1]">Prefrontal cortex: connects north loop (curator) and south loop (coder → reviewer → tester → gamer). Heartbeat wakes it periodically to assess pipeline and create missions.</div>
 
@@ -2321,7 +2331,7 @@ function CEHQTab({ config, onUpdate }: { config: AnorakProConfig; onUpdate: (p: 
                     )}
                   </div>
                 </div>
-              )}
+              )}</Roll>
             </div>
           )
         })()}
@@ -3062,7 +3072,7 @@ export function AnorakProPanel({
     // Skip if target has text content (user might be trying to select text)
     if (target.closest('.overflow-y-auto, .overflow-auto, .overflow-x-auto')) return
     // Only drag from header bar, tab bar, or panel border areas
-    if (!target.closest('[data-drag-handle]')) return
+    if (!target.closest('[data-drag-handle], .kit-panel-head')) return
     setIsDragging(true)
     dragStart.current = { x: e.clientX - position.x, y: e.clientY - position.y }
   }, [position])
@@ -3453,80 +3463,60 @@ export function AnorakProPanel({
     }
   }, [embedded, config.heartbeat, config.heartbeatFirstPingDelayMin, config.heartbeatFrequencyMin])
 
+  const kitLook = useKitStyle()
   const isVisible = embedded || isOpen
   if (!isVisible || typeof document === 'undefined') return null
 
-  // Compute background with settings
+  // The panel-settings background (colour / opacity / blur) still counts: in Glass it is the panel's own background as before;
+  // in the framed looks (opaque art) the opacity fades the panel between 75% and fully solid.
   const bgRgb = panelSettings.bgColor.match(/[0-9a-f]{2}/gi)?.map(h => parseInt(h, 16)) || [8, 10, 15]
-  const bgStyle = panelSettings.blur > 0 && panelSettings.opacity < 1
-    ? { backgroundColor: `rgba(${bgRgb[0]},${bgRgb[1]},${bgRgb[2]},${panelSettings.opacity})`, backdropFilter: `blur(${panelSettings.blur}px)` }
-    : { backgroundColor: `rgba(${bgRgb[0]},${bgRgb[1]},${bgRgb[2]},${panelSettings.opacity})` }
+  const panelLookStyle: React.CSSProperties = kitLook === 'glass'
+    ? ({ ['--kit-glass-bg']: `rgba(${bgRgb[0]},${bgRgb[1]},${bgRgb[2]},${panelSettings.opacity})`, ['--kit-glass-blur']: panelSettings.blur > 0 && panelSettings.opacity < 1 ? `blur(${panelSettings.blur}px)` : 'none' } as React.CSSProperties)
+    : { opacity: 0.75 + 0.25 * Math.max(0, Math.min(1, panelSettings.opacity)) }
 
   const panelBody = (
     <div
       data-menu-portal={embedded ? undefined : 'anorak-pro-panel'}
       data-ui-panel={embedded ? '' : undefined}
-      className={`${embedded ? 'relative w-full h-full' : 'fixed'} rounded-xl flex flex-col overflow-hidden`}
+      className={`ap-root ${embedded ? 'relative w-full h-full' : 'fixed'} flex flex-col`}
       style={{
         ...(embedded ? {} : { zIndex: panelZIndex, left: position.x, top: position.y }),
         width: embedded ? '100%' : size.w,
         height: embedded ? '100%' : size.h,
-        ...bgStyle,
-        border: `1px solid ${isAgentRunning ? 'rgba(20,184,166,0.6)' : 'rgba(20,184,166,0.2)'}`,
-        boxShadow: isAgentRunning
-          ? '0 0 40px rgba(20,184,166,0.2), inset 0 0 60px rgba(20,184,166,0.03)'
-          : '0 8px 40px rgba(0,0,0,0.8)',
-        transition: 'box-shadow 0.5s, border-color 0.5s',
+        filter: isAgentRunning ? 'drop-shadow(0 0 14px rgba(20,184,166,0.55))' : undefined,
+        transition: 'filter 0.5s',
         ...(embedded ? EMBEDDED_SCROLL_SURFACE_STYLE : {}),
       }}
       onMouseDown={embedded ? undefined : e => { e.stopPropagation(); useOasisStore.getState().bringPanelToFront('anorak-pro'); handleDragStart(e) }}
       onPointerDown={e => e.stopPropagation()}
     >
-      {/* ═══ HEADER ═══ */}
-      <div data-drag-handle
-        className={`flex items-center justify-between px-3 py-2 border-b border-white/10 select-none ${embedded ? '' : 'cursor-grab active:cursor-grabbing'}`}
-        style={{ background: isAgentRunning ? 'linear-gradient(135deg, rgba(20,184,166,0.1) 0%, rgba(0,0,0,0) 100%)' : 'rgba(20,20,30,0.5)' }}
-      >
-        <div className="flex items-center gap-2">
-          <span className={`text-base ${isAgentRunning ? 'animate-pulse' : ''}`}>🔮</span>
-          <span className="text-teal-400 font-bold text-sm tracking-wide">Anorak Pro</span>
-          {isAgentRunning && <span className="text-[10px] text-teal-300 animate-pulse font-mono">● running</span>}
-        </div>
-        <div className="flex items-center gap-1.5">
-          {/* Settings */}
+      <style>{ANORAK_PRO_CSS}</style>
+      <KitPanel
+        className="ap-kit min-h-0 flex-1"
+        style={panelLookStyle}
+        icon={<span className={`text-base ${isAgentRunning ? 'animate-pulse' : ''}`}>🔮</span>}
+        title={<span>Anorak Pro{isAgentRunning && <span className="ml-2 text-[10px] text-teal-300 animate-pulse font-mono">● running</span>}</span>}
+        headerExtra={(
           <div className="relative">
-            <button
+            <KitButton
               onClick={() => setShowSettings(p => !p)}
-              className="text-[10px] text-[#c0ffee]/70 hover:text-teal-400 px-1.5 py-0.5 rounded border border-gray-800 hover:border-teal-500/30 transition-all cursor-pointer"
+              title="Panel settings"
+              aria-pressed={showSettings}
             >
               ⚙
-            </button>
+            </KitButton>
             {showSettings && <SettingsDropdown settings={panelSettings} onChange={updateSettings} />}
           </div>
-
-          {/* Close */}
-          {!hideCloseButton && (
-            <button onClick={onClose} className="text-[#c0ffee]/70 hover:text-white transition-colors text-lg leading-none cursor-pointer">×</button>
-          )}
-        </div>
-      </div>
-
+        )}
+        onClose={hideCloseButton ? undefined : onClose}
+      >
       {/* ═══ TABS ═══ */}
-      <div data-drag-handle className="flex border-b border-white/5">
-        {TABS.map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className="flex-1 py-1.5 text-[10px] font-mono tracking-wide transition-all cursor-pointer"
-            style={{
-              color: activeTab === tab.id ? '#14b8a6' : '#666',
-              borderBottom: activeTab === tab.id ? '2px solid #14b8a6' : '2px solid transparent',
-              background: activeTab === tab.id ? 'rgba(20,184,166,0.05)' : 'transparent',
-            }}
-          >
-            {tab.icon} {tab.label}
-          </button>
-        ))}
+      <div data-drag-handle className="px-3 pt-1 pb-1.5 flex-shrink-0">
+        <KitTabs
+          tabs={TABS.map(tab => ({ id: tab.id, title: tab.label, label: <span className="whitespace-nowrap"><span aria-hidden="true">{tab.icon}</span><span className={tab.id === activeTab ? 'ml-1' : 'sr-only'}>{tab.label}</span></span> }))}
+          active={activeTab}
+          onChange={id => setActiveTab(id)}
+        />
       </div>
 
       {/* ═══ TAB CONTENT ═══ */}
@@ -3842,12 +3832,13 @@ export function AnorakProPanel({
         />
       )}
 
+      </KitPanel>
       {/* ═══ RESIZE HANDLE ═══ */}
       {!embedded && (
         <div
           onMouseDown={handleResizeStart}
-          className="absolute bottom-0 right-0 w-4 h-4 cursor-se-resize"
-          style={{ background: 'linear-gradient(135deg, transparent 50%, rgba(20,184,166,0.3) 50%)' }}
+          className="absolute bottom-1 right-1 w-4 h-4 cursor-se-resize"
+          style={{ background: 'linear-gradient(135deg, transparent 50%, rgba(236,201,120,0.5) 50%)' }}
         />
       )}
     </div>

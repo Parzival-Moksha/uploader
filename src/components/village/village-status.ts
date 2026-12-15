@@ -45,11 +45,12 @@ export function statusLabel(agent: Pick<EngineAgentState, 'status' | 'unseen'> &
  * Why it needs the owner, in a few words (after "needs you" over its head and in the Agents menu), or null when it
  * doesn't: a card (permission, question, plan), a turn that ended on one, an error, or the missions it wrote.
  */
-export function needsReason(agent: Pick<EngineAgentState, 'status' | 'decisions'> & { statusReason?: string | null; openMissions?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): string | null {
+export function needsReason(agent: Pick<EngineAgentState, 'status' | 'decisions'> & { asks?: EngineAgentState['asks']; statusReason?: string | null; openMissions?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): string | null {
   if (hasOpenDecision(agent)) {
     const card = agent.decisions[0]
     return card?.requestKind === 'question' ? 'a question' : card?.requestKind === 'plan' ? 'a plan to approve' : `permission${card?.toolName ? ` for ${card.toolName}` : ''}`
   }
+  if (agent.asks?.length) return 'your Yes or No'
   if (agent.status === 'error' && !agent.parked && !agent.offline) return agent.statusReason ? tagReason(agent.statusReason) : 'stopped'
   return null
 }
@@ -87,7 +88,7 @@ export function buildLabel(build: EngineAgentState['build'] | null | undefined):
   return build.step ? `building · ${build.step.length > 40 ? `${build.step.slice(0, 39)}…` : build.step}` : 'building'
 }
 
-export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions' | 'subagents' | 'lastEventAt'> & { statusReason?: string | null; openMissions?: number; resumedAt?: number | null; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; build?: EngineAgentState['build']; watch?: EngineAgentState['watch']; building?: EngineAgentState['building']; lastTurn?: { forOwner?: boolean } | null }, now?: number): VillageAgentLook {
+export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions' | 'subagents' | 'lastEventAt'> & { asks?: EngineAgentState['asks']; statusReason?: string | null; openMissions?: number; resumedAt?: number | null; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; build?: EngineAgentState['build']; watch?: EngineAgentState['watch']; building?: EngineAgentState['building']; lastTurn?: { forOwner?: boolean } | null }, now?: number): VillageAgentLook {
   const status = effectiveStatus(agent)
   const helpers = runningSubagentCount(agent, now)
   // Its build runs: the sign says so for the whole build (a card for him still wins, below).
@@ -105,6 +106,8 @@ export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unsee
   // Waiting on his click: the sign says what it needs, in a few plain words ("needs your yes: delete files"), from its
   // oldest open card (the owner, 26 Nov: blocked agents walk to him with it; blocked-walk.ts).
   const oldest = (agent.decisions || []).reduce<EngineAgentState['decisions'][number] | null>((first, card) => (!first || card.receivedAt < first.receivedAt ? card : first), null)
+  // A request standing on it that only his Yes or No answers: said as plainly, after a card that stops it.
+  if (!oldest && agent.asks?.length) return { status, color: statusColor(status), label: `needs your Yes or No${missionsNote(agent)}`, helpers }
   if (oldest) return { status, color: statusColor(status), label: `${permissionSign(oldest)}${missionsNote(agent)}`, helpers }
   // The engine restarted while it worked and told it to carry on: say so while that turn runs.
   const resumed = status === 'working' && agent.resumedAt ? ' · resumed' : ''

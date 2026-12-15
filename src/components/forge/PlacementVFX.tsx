@@ -80,7 +80,7 @@ export function PlacementVFXRenderer() {
   const removePlacementVfx = useOasisStore(s => s.removePlacementVfx)
 
   return (
-    <group>
+    <group userData={{ noPlacementSurface: true }}>
       {activePlacementVfx.map(vfx => (
         <PlacementVFX key={vfx.id} vfx={vfx} onComplete={removePlacementVfx} />
       ))}

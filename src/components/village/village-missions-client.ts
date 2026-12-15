@@ -5,6 +5,7 @@
 
 import { openMissionCounts, missionAsker } from '../../lib/village/mission-attention'
 import type { CarbonMission } from '../../lib/village/carbon-missions'
+import { applySavedCarbonScore } from '../../lib/village/mission-list'
 import { useOasisStore } from '../../store/oasisStore'
 
 let latest: CarbonMission[] = []
@@ -40,6 +41,13 @@ export async function refreshVillageMissions(): Promise<CarbonMission[]> {
 
 export function getVillageMissions(): CarbonMission[] {
   return latest
+}
+
+/** A score just saved shows at once; a list read that was already on its way is older, so it is dropped. */
+export function applyVillageMissionScore(expectedMarkdown: string, saved: CarbonMission): void {
+  refreshVersion++
+  latest = applySavedCarbonScore(latest, expectedMarkdown, saved)
+  listeners.forEach(listener => listener())
 }
 
 export function subscribeVillageMissions(listener: () => void): () => void {

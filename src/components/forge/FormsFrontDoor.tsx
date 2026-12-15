@@ -1,0 +1,198 @@
+'use client'
+
+// ░▒▓ FORMS FRONT DOOR — the lobby's one nudge and its paste dialog (Architect, 15 Dec 2026) ▓▒░
+// forms.04515.xyz opens in a clean 3D lobby (src/lib/forms-front-door.ts). This is the only DOM on top of it:
+//   - a pill that says what to do (walk to the glowing altar; then, in reach, paste your link). It is a button too, so a
+//     phone user can skip the walk;
+//   - the paste dialog (the Oasis's stock KitDialog, so it follows the menu look and the Forged polish): one field, one
+//     button; then the result: Walk in, Copy link, Share, and the QR.
+// The altar (E, the action button, a click or a tap on it) asks for the dialog with the FORMS_DOOR_OPEN_EVENT window event.
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { KitButton, KitDialog, KitTextField } from '@/components/ui-kit'
+import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
+import { getCameraSnapshot } from '@/lib/camera-bridge'
+import { FORMS_DOOR_OPEN_EVENT, isFormsFrontDoorAltar } from '@/lib/spatial-web'
+import { isPublicGoogleFormUrl } from '@/lib/forms-url'
+import { formsDoorHint, formsDoorInReach } from '@/lib/forms-front-door-hint'
+import { useOasisStore } from '@/store/oasisStore'
+
+type Made = { worldUrl: string; qrUrl?: string; worldName: string; fieldCount: number }
+
+export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
+  const altar = useOasisStore(s => s.spatialWebObjects.find(isFormsFrontDoorAltar) ?? null)
+  const altarId = altar?.id ?? null
+  const [open, setOpen] = useState(false)
+  const [url, setUrl] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [made, setMade] = useState<Made | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [near, setNear] = useState(false)
+  const altarRef = useRef(altar)
+  altarRef.current = altar
+
+  useEffect(() => {
+    if (!altarId) return
+    const show = () => setOpen(true)
+    window.addEventListener(FORMS_DOOR_OPEN_EVENT, show)
+    return () => window.removeEventListener(FORMS_DOOR_OPEN_EVENT, show)
+  }, [altarId])
+
+  // Near the altar or not: twice a second is plenty for a label.
+  useEffect(() => {
+    if (!altarId) return
+    const tick = () => {
+      const target = altarRef.current
+      const actor = getPlayerAvatarPose()?.position ?? getCameraSnapshot()?.position ?? null
+      setNear(Boolean(target && formsDoorInReach(actor, target, useOasisStore.getState().transforms)))
+    }
+    tick()
+    const timer = window.setInterval(tick, 400)
+    return () => window.clearInterval(timer)
+  }, [altarId])
+
+  const close = useCallback(() => { if (!busy) setOpen(false) }, [busy])
+
+  const build = useCallback(async (event?: React.FormEvent) => {
+    event?.preventDefault()
+    const formUrl = url.trim()
+    if (busy) return
+    if (!isPublicGoogleFormUrl(formUrl)) {
+      setError('Paste a public Google Forms link: docs.google.com/forms/... or forms.gle/...')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await fetch('/api/session/init', { credentials: 'same-origin' }).catch(() => null)
+      const response = await fetch('/api/forms/create', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ formUrl }),
+      })
+      const result = await response.json().catch(() => null) as { ok?: boolean; message?: string; worldUrl?: string; qrUrl?: string; worldName?: string; fieldCount?: number } | null
+      if (!response.ok || !result?.ok || !result.worldUrl) {
+        setError(result?.message || 'Could not build the hall. Is the form public?')
+        return
+      }
+      setMade({ worldUrl: result.worldUrl, qrUrl: result.qrUrl, worldName: result.worldName || 'Your form', fieldCount: result.fieldCount ?? 0 })
+    } catch {
+      setError('The network dropped. Try again.')
+    } finally {
+      setBusy(false)
+    }
+  }, [url, busy])
+
+  const pasteFromClipboard = useCallback(async () => {
+    try {
+      const text = (await navigator.clipboard.readText()).trim()
+      if (text) { setUrl(text); setError('') }
+    } catch { /* the browser said no: the field is right there */ }
+  }, [])
+
+  const copyLink = useCallback(async () => {
+    if (!made) return
+    try {
+      await navigator.clipboard.writeText(made.worldUrl)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      window.prompt('Copy this link', made.worldUrl)
+    }
+  }, [made])
+
+  const share = useCallback(() => {
+    if (!made) return
+    void navigator.share?.({ title: made.worldName, url: made.worldUrl }).catch(() => null)
+  }, [made])
+
+  const again = useCallback(() => { setMade(null); setUrl(''); setError(''); setCopied(false) }, [])
+
+  if (!altarId) return null
+  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+  const hint = formsDoorHint(near, mobile)
+  const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches
+
+  return (
+    <>
+      {!open && (
+        <div data-forms-door-hint data-mobile={mobile ? '1' : undefined} className="pointer-events-none fixed inset-x-0 top-3 z-[calc(var(--z-hud)_+_11)] flex justify-center px-3">
+          <button
+            type="button"
+            onClick={() => setOpen(true)}
+            className="pointer-events-auto flex max-w-full flex-col items-center gap-0.5 rounded-xl border border-amber-200/45 bg-black/70 px-5 py-2.5 text-center text-amber-50 shadow-[0_0_28px_rgba(251,191,36,0.28)] backdrop-blur-sm"
+            style={{ animation: near ? 'formsDoorPulse 1.6s ease-in-out infinite' : undefined }}
+          >
+            <span className="text-[15px] font-black uppercase tracking-[0.16em]">{hint.title}</span>
+            <span className="text-[12px] tracking-wide text-amber-100/70">{hint.sub}</span>
+          </button>
+          <style>{'@keyframes formsDoorPulse{0%,100%{box-shadow:0 0 18px rgba(251,191,36,.25)}50%{box-shadow:0 0 38px rgba(251,191,36,.6)}}/* Phones: the menu column (left) and Fullscreen (right) own the top corners and the altar is ahead, so portrait puts the pill low, over the aisle and above the thumbs; landscape keeps it at the top between the buttons. */[data-forms-door-hint][data-mobile]{top:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 205px)}[data-forms-door-hint][data-mobile] button{padding:8px 14px}[data-forms-door-hint][data-mobile] button span:first-child{font-size:13px}[data-forms-door-hint][data-mobile] button span:last-child{font-size:11px}@media (orientation:landscape){[data-forms-door-hint][data-mobile]{top:12px;bottom:auto;padding-left:120px;padding-right:112px}}@media (prefers-reduced-motion:reduce){[data-forms-door-hint] button{animation:none!important}}'}</style>
+        </div>
+      )}
+      <KitDialog
+        open={open}
+        onClose={close}
+        title={made ? 'Your hall is ready' : 'Paste your Google Form'}
+        actions={made ? (
+          <KitButton variant="primary" onClick={() => { window.location.assign(made.worldUrl) }}>Walk in</KitButton>
+        ) : (
+          <>
+            <KitButton onClick={close} disabled={busy}>Not now</KitButton>
+            <KitButton variant="primary" onClick={() => void build()} disabled={busy || !url.trim()}>{busy ? 'Building…' : 'Build my hall'}</KitButton>
+          </>
+        )}
+      >
+        <div data-forms-door-dialog style={{ maxHeight: 'calc(100dvh - 190px)', overflowY: 'auto' }}>
+          {made ? (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start' }}>
+              {made.qrUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={made.qrUrl} alt="QR code for your hall" width={132} height={132} style={{ borderRadius: 8, background: '#fff', flex: '0 0 auto' }} />
+              ) : null}
+              <div style={{ flex: '1 1 190px', minWidth: 0 }}>
+                <div style={{ fontWeight: 800, fontSize: 16, overflowWrap: 'anywhere' }}>{made.worldName}</div>
+                <div style={{ opacity: 0.8, margin: '2px 0 10px' }}>{made.fieldCount} gate{made.fieldCount === 1 ? '' : 's'} to walk through. Share the link or let someone scan the code.</div>
+                <div style={{ fontSize: 12, wordBreak: 'break-all', opacity: 0.75, marginBottom: 10 }}>{made.worldUrl}</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <KitButton onClick={() => void copyLink()}>{copied ? 'Copied' : 'Copy link'}</KitButton>
+                  {canShare && <KitButton onClick={share}>Share</KitButton>}
+                  <KitButton onClick={again}>Another form</KitButton>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={event => void build(event)}>
+              <KitTextField
+                size="large"
+                label="Form link"
+                value={url}
+                onChange={event => { setUrl(event.target.value); if (error) setError('') }}
+                placeholder="https://forms.gle/…"
+                inputMode="url"
+                autoComplete="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                disabled={busy}
+                {...(coarse ? {} : { 'data-kit-autofocus': '' })}
+              />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
+                {typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function' && (
+                  <KitButton type="button" onClick={() => void pasteFromClipboard()} disabled={busy}>Paste</KitButton>
+                )}
+                <span style={{ opacity: 0.75, fontSize: 12.5 }}>The form must be public (no sign-in).</span>
+              </div>
+              {error ? <p role="alert" style={{ color: '#fda4af', margin: '10px 0 0' }}>{error}</p> : null}
+              {busy ? <p role="status" style={{ margin: '10px 0 0', opacity: 0.85 }}>Building your hall…</p> : null}
+              <button type="submit" hidden aria-hidden tabIndex={-1} />
+              <p style={{ opacity: 0.6, fontSize: 11.5, margin: '12px 0 0' }}>
+                We keep only the questions and choices, as an unlisted world, so your link keeps working. Answers go straight to your Google Form. The QR picture is drawn by api.qrserver.com, which sees your world link.
+              </p>
+            </form>
+          )}
+        </div>
+      </KitDialog>
+    </>
+  )
+}

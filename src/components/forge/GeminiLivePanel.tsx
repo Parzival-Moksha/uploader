@@ -47,6 +47,7 @@ import {
 } from '@/lib/gemini-live'
 import { useOasisStore } from '@/store/oasisStore'
 import { AvatarGallery } from './AvatarGallery'
+import { Roll } from '@/components/ui-kit/Roll'
 
 interface GeminiLivePanelProps {
   isOpen: boolean
@@ -1466,11 +1467,11 @@ export function GeminiLivePanel({
                   >
                     {toolSummary}
                   </button>
-                  {expanded && (
+                  <Roll open={expanded}>{() => (
                     <pre className="mt-2 max-h-56 overflow-auto rounded-lg border p-2 text-[10px] leading-4 text-cyan-50/78" style={{ borderColor: 'rgba(148,163,184,0.18)', background: 'rgba(2,6,23,0.42)' }}>
                       {JSON.stringify({ input: message.toolInput, output: message.toolOutput, durationMs: message.toolDurationMs }, null, 2)}
                     </pre>
-                  )}
+                  )}</Roll>
                 </div>
               ) : (
                 <div className="whitespace-pre-wrap text-[13px] leading-5 text-cyan-50/90">{message.content || (message.status === 'streaming' ? '...' : '')}</div>

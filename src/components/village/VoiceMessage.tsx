@@ -28,8 +28,12 @@ import { getSavedLocalModel } from '../../lib/voice/local-voice-models'
 import { getMicChoice, openMicrophone } from '../../lib/voice/mic-device'
 import { MESSAGE_AUDIO_BITS, messageMicConstraints, micLine, micUsed, sizeStep, type MicUsed } from '../../lib/voice/message-audio'
 import { showNotice } from '../forge/GlobalNotice'
-import { MISSION_KEEP_AS, missionFileOf } from '../../lib/village/mission-voice'
-import { draftText, joinText, setDraftText } from '../../lib/voice/village-dictation'
+import { missionLaneOf, MISSION_KEEP_AS, missionFileOf, missionTargetOf } from '../../lib/village/mission-voice'
+import { markWorkActivity, startMissionWorkClock, stopMissionWork } from './work-vow-client'
+import { postMissionThreadMessage } from './mission-thread-client'
+import { nowChanged } from '../../lib/village/mission-board-events'
+import { recoverMissionVoiceDraft, stopAllDictations } from '../../lib/voice/village-dictation'
+import { THREAD_TEXT_MAX } from '../../../packages/oasis-agent-engine/src/mission-thread.js'
 
 /** Only a guard against a recording left running by mistake: ElevenLabs Scribe takes long files. */
 const MAX_MS = 3 * 60 * 60 * 1000
@@ -100,6 +104,9 @@ interface Recording {
   releaseLock?: () => void
   /** The takes before this one (Continue), oldest first: sent with it, in order, as one message. */
   parts?: Take[]
+  missionTranscript?: string
+  missionDraftRecovery?: boolean
+  missionStart?: Promise<number | null>
   /** The unsent message this take records on from: it comes back if this take is cancelled or empty. */
   previous?: Recording
   /** The microphone it was really recorded on (its track's name and settings), shown while it records and kept. */
@@ -116,7 +123,7 @@ interface Recording {
   markStopped?: () => void
 }
 
-interface Take { keepId: string; blob: Blob; durationMs: number; startedAt: number }
+interface Take { keepId: string; blob: Blob; durationMs: number; startedAt: number; missionTranscript?: string }
 
 /** The takes before this one. */
 function beforeMs(r: Recording): number {
@@ -175,49 +182,79 @@ function forgetKept(agentId: string, r: Recording) {
 }
 
 export async function sendRecording(agentId: string, r: Recording) {
-  if (!r.blob) return
+  if (!r.blob || r.phase === 'sending') return
   r.phase = 'sending'
   changed()
+  const recipient = r.agentId ?? agentId
+  const missionFile = missionFileOf(recipient)
+  const lane = missionLaneOf(recipient)
   try {
     // Settings > Sound > Voice messages: local keeps the recording on this computer (the model picked there: Moonshine,
     // Parakeet v3 or Cohere Nano), cloud is ElevenLabs. The machine's defaults are read first (a second and a half at
     // most): set through the engine after his pick, they win once (voice-message-engine.ts).
     await voiceMessagePicksReady()
-    // A mission's box (mission:<file>, mission-voice.ts): the engine keeps and transcribes it, and the words go into that
-    // mission's answer box, after what is there; nobody is sent anything (Mindcraft item 7).
-    const missionKey = missionFileOf(r.agentId ?? agentId) ? (r.agentId ?? agentId) : null
-    const post = async (blob: Blob, durationMs: number) => {
-      const audio = await blobToBase64(blob)
-      if (missionKey) {
-        const got = await getAgentEngineClient().voiceNote(audio, blob.type, durationMs, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined, r.mic, MISSION_KEEP_AS)
-        const words = String(got?.data?.transcript || '').trim()
-        if (words) setDraftText(missionKey, joinText(draftText(missionKey), words))
+    const post = async (blob: Blob, durationMs: number, take: Pick<Take, 'keepId' | 'missionTranscript'>) => {
+      if (missionFile) {
+        if (!take.missionTranscript) {
+          const audio = await blobToBase64(blob)
+          const got = await getAgentEngineClient().voiceNote(audio, blob.type, durationMs, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined, r.mic, MISSION_KEEP_AS)
+          const words = String(got?.data?.transcript || '').trim()
+          if (!words) throw new Error('Heard no words')
+          take.missionTranscript = words
+        }
+        const text = take.missionTranscript
+        await keepUpdate(take.keepId, { missionTranscript: text }).catch(quiet)
+        if (r.missionDraftRecovery || text.length > THREAD_TEXT_MAX) {
+          if (!r.missionDraftRecovery) {
+            r.missionDraftRecovery = true
+            await keepUpdate(r.keepId, { missionDraftRecovery: true }).catch(quiet)
+          }
+          if (!await recoverMissionVoiceDraft(recipient, take.keepId, text)) {
+            throw new Error('The mission draft could not be saved on this device. The recording is still available')
+          }
+          return
+        }
+        const result = await postMissionThreadMessage({
+          lane, file: missionFile, countedAtSend: null, deliveryId: take.keepId,
+          takeDraft: () => ({ text, sent: quiet }),
+        })
+        if (!result.ok) throw new Error(result.error || 'Another message to this mission is sending. Try the recording again')
+        nowChanged()
         return
       }
-      await getAgentEngineClient().voiceMessage(r.agentId ?? agentId, audio, blob.type, durationMs, r.priority, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined, r.mic)
+      const audio = await blobToBase64(blob)
+      await getAgentEngineClient().voiceMessage(recipient, audio, blob.type, durationMs, r.priority, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined, r.mic)
     }
     // Continued: the takes joined in order into one recording, one message (lib/voice/join-takes.ts); too long to join
     // (about 65 minutes in all), each take its own message, in order, and a take sent is forgotten at once, so a send
     // that stops part way sends only the rest again (Merge Goat on 6574b889).
     const parts = r.parts || []
     const totalSeconds = (parts.reduce((sum, p) => sum + p.durationMs, 0) + r.durationMs) / 1000
-    if (!parts.length) await post(r.blob, r.durationMs)
-    else if (joinOrSplit(totalSeconds) === 'join') {
-      const one = await joinTakes([...parts.map(p => p.blob), r.blob])
-      await post(one.blob, one.durationMs)
+    if (!parts.length) await post(r.blob, r.durationMs, r)
+    else if (!parts.some(part => part.missionTranscript) && joinOrSplit(totalSeconds) === 'join') {
+      // A joined recording with a saved transcript needs no more audio processing on retry.
+      const one = r.missionTranscript ? { blob: r.blob, durationMs: r.durationMs } : await joinTakes([...parts.map(p => p.blob), r.blob])
+      await post(one.blob, one.durationMs, r)
     } else {
       while (r.parts?.length) {
         const first = r.parts[0]
-        await post(first.blob, first.durationMs)
+        await post(first.blob, first.durationMs, first)
         r.parts = r.parts.slice(1)
         void keepForget(first.keepId).catch(quiet)
         changed()
       }
-      await post(r.blob, r.durationMs)
+      await post(r.blob, r.durationMs, r)
+    }
+    if (r.missionDraftRecovery) showNotice('Long recording saved to the mission draft. Edit or split it into messages of up to 50,000 characters, then press Send.', 'info')
+    if (!r.missionDraftRecovery && missionFile && r.missionStart) {
+      // The exact start can still be in flight. Its timestamp keeps a later run safe, even for this same mission.
+      void r.missionStart.then(startedAt => {
+        if (startedAt !== null) return stopMissionWork(missionFile, lane, startedAt)
+      }).catch(quiet)
     }
     const slot = r.slot ?? agentId
     if (voiceStore.recordings.get(slot) === r) voiceStore.recordings.delete(slot)
-    if (r.owner) tel({ id: r.keepId, agentId: r.agentId ?? agentId, owner: r.owner }, 'sending', 'gone', 'sent')
+    if (r.owner) tel({ id: r.keepId, agentId: r.agentId ?? agentId, owner: r.owner }, 'sending', 'gone', r.missionDraftRecovery ? 'saved to draft' : 'sent')
     forgetKept(agentId, r)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -252,6 +289,9 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     showNotice('This browser cannot record audio.', 'error')
     return { ok: false, reason: 'unsupported' }
   }
+  // One mic: a voice typing still on (any box, its panel maybe closed) stops first, its words kept. Left on, it typed this
+  // message's words into that other box as well (the owner, 12 Dec 01:30: hours of talk in Wizard's box).
+  stopAllDictations()
   const keepId = opts.keepId ?? newId()
   const take = { id: keepId, agentId, owner }
   let markStopped: () => void = () => {}
@@ -284,6 +324,9 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
   }
   const recorder = new MediaRecorder(r.stream, { ...(r.mime ? { mimeType: r.mime } : {}), audioBitsPerSecond: AUDIO_BITS_PER_SECOND })
   r.recorder = recorder
+  // The headset may end the microphone stream itself. Only an explicit Send should
+  // deliver a panel take. sendTake calls stopSlot with keep=false before stopping it.
+  if (owner === 'xr-panel') r.keep = true
   // Kept from its first second on (a reload, a crash or a closed tab doesn't lose it); a lock says it is alive here.
   void keepBegin({ id: keepId, agentId, startedAt: r.startedAt, lastChunkAt: r.startedAt, mime: recorder.mimeType || r.mime || 'audio/webm', priority, state: 'recording', durationMs: 0, owner, ...(previous ? { continues: previous.keepId } : {}), ...(r.mic ? { mic: r.mic } : {}) })
     .catch(() => showNotice('This browser would not keep the recording on disk: a reload while you record would lose it.', 'warn'))
@@ -299,7 +342,7 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     if (step === 'warn') {
       r.sizeWarned = true
       showNotice('This voice message is over an hour: about 10 minutes more and it stops and is kept (send it, then record on in a new one).', 'warn')
-    } else if (step === 'stop' && r.phase === 'recording' && !r.keep) {
+    } else if (step === 'stop' && r.phase === 'recording' && (!r.keep || (owner === 'xr-panel' && recorder.state !== 'inactive'))) {
       showNotice('This voice message reached the size the agent engine takes (about 70 minutes): it is stopped and kept. Send it, then record the rest as a new one.', 'warn')
       stopSlot(slot, { keep: true })
     }
@@ -308,7 +351,7 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     freeMic(r)
     markStopped()
     r.durationMs = Date.now() - r.startedAt
-    if (r.cancelled || !r.chunks.length || r.durationMs < 400) {
+    if (r.cancelled || !r.chunks.length || (r.durationMs < 400 && !(owner === 'xr-panel' && r.keep))) {
       if (voiceStore.recordings.get(slot) === r) giveBack()
       void keepForget(keepId).catch(quiet)
       tel(take, 'recording', 'gone', r.cancelled ? 'discarded' : 'empty')
@@ -329,8 +372,19 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
   }
   recorder.start(1000)
   tel(take, 'starting', 'recording', 'mic')
+  // A voice message begun on a mission counts toward it, and keeps counting while he walks and changes world.
+  const mission = missionFileOf(agentId)
+  if (mission) {
+    r.missionStart = startMissionWorkClock(mission, missionLaneOf(agentId)).then(async started => {
+      if (!started || started.run) return null
+      await keepUpdate(keepId, { missionStartedAt: started.startedAt }).catch(quiet)
+      return started.startedAt
+    }).catch(() => null)
+  }
   // The clock on the buttons, and the runaway guard (kept, not sent, when it runs out).
   r.timer = window.setInterval(() => {
+    // Talking is work, with no key pressed.
+    if (mission) markWorkActivity()
     if (Date.now() - r.startedAt >= MAX_MS) stopSlot(slot, { keep: true })
     changed()
   }, 250)
@@ -439,6 +493,10 @@ export function discardUnsent(agentId: string) {
 export function continueRecording(agentId: string): void {
   const r = voiceStore.recordings.get(agentId)
   if (!r || r.phase !== 'unsent' || !r.blob) return
+  if (r.missionDraftRecovery || r.missionTranscript || r.parts?.some(part => part.missionTranscript)) {
+    showNotice('Send or discard this recording before recording more for the mission.', 'info', { hint: true })
+    return
+  }
   stopListening(agentId)
   voiceStore.recordings.delete(agentId)
   void startRecording(agentId, r.priority, { previous: r })
@@ -502,6 +560,8 @@ export function restoreKept(): Promise<void> {
       voiceStore.recordings.set(slot, {
         phase: 'unsent', recorder: null, stream: null, chunks: [], mime: blob.type || k.mime, startedAt: k.startedAt, durationMs,
         cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted: k.state === 'recording',
+        missionTranscript: k.missionTranscript, missionDraftRecovery: k.missionDraftRecovery,
+        missionStart: Promise.resolve(k.missionStartedAt ?? null),
         slot, agentId: k.agentId, owner: k.owner as TakeOwner, ...(k.mic ? { mic: k.mic } : {}),
       })
       if (k.state === 'recording') void keepUpdate(k.id, { state: 'unsent', durationMs }).catch(quiet)
@@ -517,11 +577,13 @@ export function restoreKept(): Promise<void> {
       const parts: Take[] = []
       for (const p of chainOf(kept, k).slice(0, -1)) {
         const b = await keepBlob(p).catch(() => null)
-        if (b) parts.push({ keepId: p.id, blob: b, durationMs: keptDuration(p), startedAt: p.startedAt })
+        if (b) parts.push({ keepId: p.id, blob: b, durationMs: keptDuration(p), startedAt: p.startedAt, missionTranscript: p.missionTranscript })
       }
       voiceStore.recordings.set(k.agentId, {
         phase: 'unsent', recorder: null, stream: null, chunks: [], mime: blob.type || k.mime, startedAt: k.startedAt, durationMs,
         cancelled: false, priority: k.priority, blob, timer: 0, keep: true, keepId: k.id, seq: 0, interrupted, ...(parts.length ? { parts } : {}), ...(k.mic ? { mic: k.mic } : {}),
+        missionTranscript: k.missionTranscript, missionDraftRecovery: k.missionDraftRecovery,
+        missionStart: Promise.resolve(k.missionStartedAt ?? null),
         slot: k.agentId, agentId: k.agentId, owner: 'desktop',
       })
       if (interrupted) void keepUpdate(k.id, { state: 'unsent', durationMs }).catch(quiet)
@@ -609,15 +671,17 @@ export function VoiceMessageButton({ agentId, priority, large = false }: { agent
   const press = useRef<number | null>(null)
 
   const recording = phase === 'recording'
+  const mission = Boolean(missionFileOf(agentId))
   const unsent = phase === 'unsent'
   const elapsed = r ? totalMs(r) : 0
   const title = recording
     ? `Recording a voice message${r?.mic ? ` on ${micLine(r.mic)}` : ''}: click (or let go) to send`
-    : phase === 'sending' ? 'Transcribing with ElevenLabs Scribe…'
+    : phase === 'sending' ? (mission ? 'Transcribing and sending to the mission' : 'Transcribing voice message')
       : unsent ? (r?.interrupted
         ? `A voice message of ${new Date(r.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} was interrupted by a reload: click to send it (play: listen, x: throw it away)`
         : 'This voice message was not sent: click to send it again (play: listen, x throws it away)')
-        : 'Voice message: click to record (or hold), sent as a recording with its Scribe transcript'
+        : mission ? 'Voice message to this mission: click to record, then click again to send'
+          : 'Voice message: click to record (or hold), sent as a recording with its Scribe transcript'
   return (
     <span className="flex items-center gap-0.5">
       <button

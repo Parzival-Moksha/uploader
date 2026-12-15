@@ -43,7 +43,10 @@ export function PortalCraftSpellTab() {
   useEffect(() => { if (isOpen) useOasisStore.getState().refreshWorldRegistry() }, [isOpen])
 
   const activeWorldName = worldRegistry.find(world => world.id === activeWorldId)?.name || 'this world'
-  const worlds = worldRegistry.map(world => ({ id: world.id, name: world.name, icon: world.icon }))
+  // The return gate needs write access in the destination as well.
+  const worlds = worldRegistry
+    .filter(world => !hosted || world.canWrite === true)
+    .map(world => ({ id: world.id, name: world.name, icon: world.icon }))
 
   const place = (choice: PortalCraftChoice) => {
     const style = PORTAL_GATE_VARIANT_DEFS.find(def => def.id === choice.variant)?.label || 'Portal'

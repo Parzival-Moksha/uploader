@@ -258,6 +258,8 @@ export class Agent {
     clearTurn(this);
     this.ownerOpen = spec.ownerOpen === true; // the owner's message it took and has not answered (turn-origin.js)
     this.hostDenied = new Set();
+    /** When the running turn began in this process (turnOpenAt outlives an engine restart, this does not): the page's running clock. */
+    this.turnSince = null;
     this.turnRunning = false;
     this.interruptTurn = null; // turn index an interrupt was sent in (it never applies to a later turn)
     this.reqN = 0;
@@ -283,7 +285,7 @@ export class Agent {
       // 'While building: these tools' (his settings line) and the build in its body now (build.js).
       buildProfile: this.buildProfile, building: this.building ? { title: this.building.title, startedAt: this.building.startedAt, by: this.building.by, model: this.building.model, endedAt: this.building.endedAt || null, state: this.building.state || 'building', line: this.building.line || null } : null, buildFor: this.buildFor, pastBuilds: this.pastBuilds,
       effectivePermissionMode: this.effectivePermissionMode || null, effort: this.effort,
-      resolvedEffort: this.resolvedEffort, eyes: this.eyes, chrome: this.chrome, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, alive: !!this.proc,
+      resolvedEffort: this.resolvedEffort, eyes: this.eyes, chrome: this.chrome, speak: this.speak, voiceChoice: this.voiceChoice, status: this.status, statusReason: this.statusReason, turnSince: this.turnRunning ? this.turnSince : null, alive: !!this.proc,
       pid: this.proc?.pid || null, pendingUser: this.pendingUser.size,
       permissions: [...this.permissions.values()].map((r) => this.describePermission(r)),
       runningSubagents: this.norm.runningSubagents?.() || [],
@@ -580,6 +582,7 @@ export class Agent {
       default: break;
     }
     if (msg.type === 'system' && msg.subtype === 'init') {
+      if (!this.turnRunning) this.turnSince = Date.now();
       this.turnRunning = true;
       if (!this.turnOpenAt) { this.turnOpenAt = Date.now(); this.persist(); }
       this.turnIndex = (this.turnIndex || 0) + 1;
@@ -754,11 +757,11 @@ export class Agent {
     const keys = matchReplay(this.pendingUser, { uuid: msg.uuid, text: echoText(msg.message?.content) });
     // Given up at the last turn's end, and taken after all: whose turn it is still counts.
     const late = keys.length ? null : this.expiredUser.get(msg.uuid);
-    if (late) this.takeMessage(late);
+    if (late) this.takeMessage(late, { creditAt: this.creditStart(late) });
     for (const key of keys) {
       const p = this.pendingUser.get(key);
       this.pendingUser.delete(key);
-      this.takeMessage(p);
+      this.takeMessage(p, { creditAt: this.creditStart(p) });
       this.hub.journal?.done(this.id, key); // it is in the transcript now
       if (key === this.scheduledPending) { this.scheduledPending = null; this.scheduledRun = true; }
       // folded = taken into the turn that was already running when we sent it (not a new turn).
@@ -767,11 +770,30 @@ export class Agent {
     }
   }
 
-  /** The turn took this message: whose turn it is (turn-origin.js). His open question is kept over a restart. */
-  takeMessage(p) {
+  /**
+   * The turn took this message: whose turn it is (turn-origin.js). His open question is kept over a restart. Its credit
+   * intent (mission-credit.js take) counts from `creditAt`; `creditLater` holds it back for the caller to apply.
+   */
+  takeMessage(p, { creditAt = Date.now(), creditLater = null } = {}) {
     const was = this.ownerOpen;
     takeIntoTurn(this, p.from, { command: p.command });
     if (this.ownerOpen !== was) this.persist();
+    if (p.credit && !p.creditTaken) {
+      p.creditTaken = true;
+      if (creditLater) creditLater.push(p.credit);
+      else this.hub.takeCredit?.(this.id, p.credit, creditAt);
+    }
+  }
+
+  /**
+   * From when a message taken in now counts for the credit: taken into the turn that ran when it was sent, now (the
+   * running turn splits there); else the start of the turn it began, which is after it was sent and after the last turn
+   * ended (one that waited behind a running turn never relabels that turn).
+   */
+  creditStart(p) {
+    const folded = p.turnWasRunning && p.turnIndex === this.turnIndex;
+    if (folded) return Date.now();
+    return Math.max(p.sentAt || 0, (this.turnEndedAt || 0) + 1);
   }
 
   /** Forget a pending message that will never be echoed, so the agent cannot stay `working` forever. */
@@ -855,6 +877,8 @@ export class Agent {
   }
 
   onEvent(kind, payload) {
+    /** Credit intents of messages this turn ends with (takeMessage creditLater), applied after the turn is booked. */
+    const endCredits = [];
     // After a compaction the who-you-are note may be gone from the context: it rides with the next message again.
     if (kind === 'notice' && payload?.subtype === 'compact') {
       this.youDue = true;
@@ -874,12 +898,14 @@ export class Agent {
       // A message this turn had every chance to take and never echoed (merged, or a CLI without echoes) counts as taken:
       // better his answer open once too often than folded.
       const now = this.turnIndex || 0;
-      for (const p of this.pendingUser.values()) if (!p.booked && (!p.turnWasRunning || (p.turnIndex ?? 0) < now)) { p.booked = true; this.takeMessage(p); }
+      // Their credit counts from after this turn is booked (a turn is never relabelled by a message it ends with).
+      for (const p of this.pendingUser.values()) if (!p.booked && (!p.turnWasRunning || (p.turnIndex ?? 0) < now)) { p.booked = true; this.takeMessage(p, { creditLater: endCredits }); }
       const marked = payload?.forOwnerMarked === true || /<for-owner\s*\/>/i.test(String(payload?.result ?? ''));
       payload = { ...payload, ...closeTurn(this, payload, marked) };
     }
     this.emit(kind, payload);
     if (kind === 'turn.end') this.turnEndedAt = Date.now();
+    for (const c of endCredits) this.hub.takeCredit?.(this.id, c, this.turnEndedAt + 1);
     // A compaction waits for the end of the turn it was asked in (or the warning's turn): then '/compact'.
     if (kind === 'turn.end' && this.compactPending) setTimeout(() => this.fireCompact(), 300);
     // The turn of a '/compact' is over: did the conversation really get smaller? (After afterResult has dropped a message
@@ -1012,16 +1038,17 @@ export class Agent {
    * this agent's process dying in between delivers it again at the next start, under the same uuid.
    */
   /** scheduled: { note, label } for a wake-up from the schedule (wakeUp): not the owner speaking. */
-  send(text, { priority, voice, images, source, scheduled, origin, from } = {}) {
+  /** credit: what the message means for the mission credit (mission-credit.js creditIntent), taken when it is taken in. */
+  send(text, { priority, voice, images, source, scheduled, origin, from, credit } = {}) {
     const pictures = Array.isArray(images) ? images : [];
     if ((!text || !text.trim()) && !pictures.length) return Promise.reject(new Error('empty message'));
     // Kept for one retry after a failed sign-in ('Use my API key', retryWithKey); text only, before its origin stamp.
-    if (!scheduled) this.lastAsked = { text: text || '', opts: { priority, voice, source, origin, from } };
+    if (!scheduled) this.lastAsked = { text: text || '', opts: { priority, voice, source, origin, from, ...(credit ? { credit } : {}) } };
     // Who it comes from, said by the engine (origin.js): the first line it reads, kept in the journal and the transcript.
     if (origin) text = stampText(text || '', origin);
     const uuid = randomUUID();
     const kept = pictures.filter((p) => p.path).map((p) => ({ path: p.path, mediaType: p.mediaType, name: p.name }));
-    this.hub.journal?.queue(this.id, { uuid, text: text || '', ...(priority ? { priority } : {}), ...(source ? { source } : {}), ...(kept.length ? { images: kept } : {}), ...(scheduled ? { scheduled } : {}), ...(from ? { from } : {}), ...(voice ? { voice } : {}) });
+    this.hub.journal?.queue(this.id, { uuid, text: text || '', ...(priority ? { priority } : {}), ...(source ? { source } : {}), ...(kept.length ? { images: kept } : {}), ...(scheduled ? { scheduled } : {}), ...(from ? { from } : {}), ...(voice ? { voice } : {}), ...(credit ? { credit } : {}) });
     if (scheduled) this.scheduledPending = uuid;
     // The owner (or Telegram, or another agent) joins a scheduled turn: from then on it is not the schedule's alone.
     else if (this.scheduledRun || this.scheduledPending) this.scheduledMixed = true;
@@ -1030,7 +1057,7 @@ export class Agent {
       return Promise.resolve({ uuid, parked: true });
     }
     this.inFlight.add(uuid);
-    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from }));
+    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from, ...(credit ? { credit } : {}) }));
     this.sendChain = run.then(() => { this.inFlight.delete(uuid); }, () => {
       this.inFlight.delete(uuid);
       // The sender was told it failed: it is theirs to send again, not ours. Unless the engine is closing: then
@@ -1421,7 +1448,7 @@ export class Agent {
         // ones would count as "sent before this turn" and be given up on when that turn ends (pending.js).
         if (wrote === 1) await this.untilTurnRuns(turnBeforeReplay);
         if (e.scheduled) this.scheduledPending = e.uuid;
-        await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, voice: e.voice, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null });
+        await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, voice: e.voice, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null, credit: e.credit || null });
         wrote += 1;
         if (e.resume) resumed = true; else delivered += 1;
       } catch (err) {
@@ -1455,7 +1482,7 @@ export class Agent {
     } catch { return ''; }
   }
 
-  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null } = {}) {
+  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null, credit = null } = {}) {
     if (!this.proc) throw new Error(this.statusReason || 'agent process not running');
     let picture = null;
     // A slash command (/compact, /clear): the CLI only takes those as plain text, so nothing of ours rides along.
@@ -1468,7 +1495,7 @@ export class Agent {
     }
     this.sentSinceStart = true;
     const turnWasRunning = this.turnRunning;
-    this.pendingUser.set(uuid, { text, sentAt: Date.now(), turnWasRunning, turnIndex: this.turnIndex || 0 });
+    this.pendingUser.set(uuid, { text, sentAt: Date.now(), turnWasRunning, turnIndex: this.turnIndex || 0, ...(credit ? { credit } : {}) });
     // The text, the owner's pictures, then the eyes picture with its caption. Text alone stays a plain string.
     const blocks = [
       ...(text ? [{ type: 'text', text }] : []),

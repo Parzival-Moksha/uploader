@@ -6,6 +6,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { Roll } from '@/components/ui-kit/Roll'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES
@@ -407,7 +408,7 @@ export function ParzivalMissions({ fontSize, collapsed, onToggleCollapse }: Parz
         </span>
       </div>
 
-      {!collapsed && (
+      <Roll open={!collapsed}>{() => (
         <div className="overflow-y-auto" style={{ maxHeight: 200 }}>
           {[...wipMissions, ...todoMissions].map(m => {
             const isAssignedToDev = m.assignedTo === 'carbondev'
@@ -450,7 +451,7 @@ export function ParzivalMissions({ fontSize, collapsed, onToggleCollapse }: Parz
             </div>
           )}
         </div>
-      )}
+      )}</Roll>
 
       {/* Mission detail popup */}
       {selectedMission && (

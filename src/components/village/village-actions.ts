@@ -24,6 +24,7 @@ import { showNotice } from '../forge/GlobalNotice'
 import { findNearbyStationAtIndex, findNearestStation, stationLocalToWorld, type Vec3 } from '../../lib/village/village-layout'
 import { villageKeyAction, VILLAGE_VIEW_NONE, nextVillageView, villageViewKey, type VillageView, type VillageViewKey, villageViewTargetOf } from '../../lib/village/village-keys'
 import { awayAgentWinsPrompt } from '../../lib/village/village-follow'
+import { runningDictations, stopAllDictations } from '../../lib/voice/village-dictation'
 import { getVillageSoundDebug } from './village-sound'
 import { getFirstQuests } from '@/lib/first-quests/state'
 import { firstQuestPlaces } from '@/lib/first-quests/world-places'
@@ -836,6 +837,7 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
     inPlaza: places.inPlaza,
     agentCount: village.order.length,
     stationAimed: stationAimed() !== null,
+    dictating: runningDictations().some(d => d.phase === 'starting' || d.phase === 'listening'),
   })
   // E next to a helper (a subagent mini) opens its work in the parent's panel; it wins over the parent.
   const mini = places.nearbyMini
@@ -858,6 +860,9 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
     case 'send': return triggerVillageSend()
     case 'talk':
       if (village.nearbyAgentId) talkToVillageAgent(village.nearbyAgentId)
+      return true
+    case 'stop-voice':
+      stopAllDictations()
       return true
     case 'picker':
       openVillagePicker(true)

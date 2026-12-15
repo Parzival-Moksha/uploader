@@ -8,7 +8,27 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { useAudioManager } from '@/lib/audio-manager'
 import { useUILayer } from '@/lib/input-manager'
 import { sendWorldChatMessage, useWorldChat } from '@/lib/world-chat'
+import { resolveVisitorDisplayName } from '@/lib/multiplayer-identity'
 import { useWizardDockVersion, wizardDockInset } from '@/lib/forge/wizard-dock'
+import { KitButton, useKitStyle } from '@/components/ui-kit'
+import { GameMenuButton } from '@/components/forge/GameMenuButton'
+import { useKeyboardInset } from '@/lib/keyboard-inset'
+
+/** The chat box in the kit's looks. Forged: the gold plate frame of the Three spells bars (public/ui/rail/plate-gold.png), a dark field with gold lettering. */
+const CHAT_CSS = `
+[data-world-chat-form] { background: rgba(10,12,18,0.94); border: 1px solid rgba(255,255,255,0.2); border-radius: 12px; color: #f5f1e6; }
+[data-world-chat-form] input { min-width: 0; flex: 1; border-radius: 8px; border: 1px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.08); padding: 9px 12px; font-size: 16px; color: inherit; outline: none; }
+[data-world-chat-form] input::placeholder { color: rgba(255,255,255,0.45); }
+[data-world-chat-form] input:focus { border-color: rgba(245,201,106,0.8); }
+[data-world-chat-form][data-kit-style="forged"] { border: 3px solid transparent; border-image: url(/ui/rail/plate-gold.png) 46 / 14px / 2px stretch; border-radius: 0; background: linear-gradient(180deg, rgba(14,15,20,0.97), rgba(8,9,13,0.99)); box-shadow: 0 8px 26px rgba(0,0,0,0.6); }
+[data-world-chat-form][data-kit-style="forged"] input { border-radius: 2px; border-color: #6b4f1f; background: #0b0907; color: #f1dca8; box-shadow: inset 0 1px 3px #000; }
+[data-world-chat-form][data-kit-style="parchment"] { background: #e8d5a8; border: 2px solid #6b4a1e; color: #2b1a08; }
+[data-world-chat-form][data-kit-style="parchment"] input { background: #fff8e2; border-color: #6b4a1e; color: #2b1a08; }
+[data-world-chat-form][data-kit-style="parchment"] input::placeholder { color: rgba(43,26,8,0.6); }
+[data-world-chat-form] .kit-btn { padding: 8px 12px 7px; font-size: 11px; letter-spacing: 0.08em; white-space: nowrap; }
+/* On a phone the open box stands over the bottom edge, where the stick and the button column are: while you type they step aside (Citizens, 14 Dec: the box covered Jump and the top of Dash). */
+:root[data-world-chat-open] [data-mobile-joystick], :root[data-world-chat-open] [data-mobile-stack] { visibility: hidden !important; pointer-events: none !important; }
+`
 
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
@@ -36,9 +56,20 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   const [draft, setDraft] = useState('')
   const [now, setNow] = useState(Date.now())
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const kitLook = useKitStyle()
+  // A phone (touch): the box docks above the on-screen keyboard (window.visualViewport) so what is typed and Send stay in view.
+  const [touch, setTouch] = useState(false)
+  useEffect(() => { setTouch(window.matchMedia('(pointer: coarse)').matches) }, [])
+  const keyboard = useKeyboardInset(touch && open)
   const lastSoundIdRef = useRef<string | null>(null)
 
   useUILayer('world-chat', visible && open)
+  // Tell the touch controls to step aside while the box is open (the page root carries it for as long as the box stands).
+  useEffect(() => {
+    if (!touch || !open) return
+    document.documentElement.setAttribute('data-world-chat-open', '')
+    return () => document.documentElement.removeAttribute('data-world-chat-open')
+  }, [touch, open])
 
   useEffect(() => {
     if (visible || !open) return
@@ -55,7 +86,9 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   useEffect(() => {
     if (!visible) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !isTypingTarget(event.target)) {
+      // Enter on the Chat rail button is that button's own press (it toggles); from anywhere else in the world Enter opens the box.
+      const onChatButton = event.target instanceof Element && Boolean(event.target.closest('[data-rail-button="chat"]'))
+      if (event.key === 'Enter' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !isTypingTarget(event.target) && !onChatButton) {
         event.preventDefault()
         setOpen(true)
         window.setTimeout(() => inputRef.current?.focus(), 0)
@@ -116,7 +149,7 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
 
   return (
     <>
-      <div className="pointer-events-none fixed right-4 top-20 z-[calc(var(--z-hud)_+_15)] flex w-[min(360px,calc(100vw-2rem))] flex-col items-end gap-1 font-mono max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[226px] max-[700px]:w-auto" style={rightOfDock}>
+      <div className="pointer-events-none fixed right-4 top-20 z-[calc(var(--z-hud)_+_15)] flex w-[min(360px,calc(100vw-2rem))] flex-col items-end gap-1 font-mono max-[700px]:left-[112px] max-[700px]:right-2 max-[700px]:top-[226px] max-[700px]:w-auto" style={rightOfDock}>
         {visibleMessages.map(message => {
           const own = message.sessionId === localSessionId
           return (
@@ -125,7 +158,7 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
               className={`max-w-full rounded-md border px-2 py-1 text-[11px] leading-snug shadow-lg backdrop-blur-md ${own ? 'border-cyan-200/30 bg-cyan-950/70 text-cyan-50' : 'border-white/10 bg-black/70 text-white'}`}
             >
               <span className="font-black" style={{ color: message.color || '#67e8f9' }}>
-                {own ? 'You' : message.displayName || 'Wizard'}
+                {own ? 'You' : resolveVisitorDisplayName(message.playerId || message.sessionId, { profileName: message.displayName })}
               </span>
               <span className="ml-2 whitespace-pre-wrap break-words">{message.text}</span>
             </div>
@@ -143,18 +176,14 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
       {open ? (
         <form
           data-ui-panel
+          data-world-chat-form=""
+          data-kit-style={kitLook}
           onSubmit={submit}
-          className="fixed bottom-4 right-4 z-[calc(var(--z-hud)_+_40)] flex w-[min(420px,calc(100vw-2rem))] items-center gap-2 rounded-lg border border-cyan-200/25 bg-black/90 p-2 font-mono text-white shadow-[0_0_40px_rgba(34,211,238,0.18)] backdrop-blur-md max-[700px]:bottom-[178px] max-[700px]:left-2 max-[700px]:right-2 max-[700px]:w-auto"
-          style={rightOfDock}
+          className="fixed bottom-4 right-4 z-[calc(var(--z-hud)_+_40)] flex w-[min(420px,calc(100vw-2rem))] items-center gap-2 p-2 font-mono shadow-[0_0_40px_rgba(0,0,0,0.5)]"
+          style={touch ? { left: 8, right: 8, width: 'auto', bottom: keyboard.inset + 8 } : rightOfDock}
         >
-          <button
-            type="button"
-            aria-label="Close chat"
-            onClick={() => setOpen(false)}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-md border border-white/10 bg-white/[0.08] text-sm font-black text-white/80 transition hover:bg-white/[0.14]"
-          >
-            x
-          </button>
+          <style>{CHAT_CSS}</style>
+          <KitButton type="button" aria-label="Close chat" onClick={() => setOpen(false)} className="!min-w-0 shrink-0 !px-3">x</KitButton>
           <div className={`h-2 w-2 shrink-0 rounded-full ${connected ? 'bg-emerald-300' : 'bg-red-300'}`} />
           <input
             ref={inputRef}
@@ -163,26 +192,32 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
             onChange={event => setDraft(event.target.value)}
             placeholder={connected ? 'Message this world' : 'Connecting chat...'}
             disabled={!connected}
-            className="min-w-0 flex-1 rounded-md border border-white/10 bg-white/[0.08] px-3 py-2 text-sm text-white outline-none placeholder:text-white/35 focus:border-cyan-200/60 disabled:opacity-45"
+            enterKeyHint="send"
+            className="disabled:opacity-45"
           />
-          <button
-            type="submit"
-            disabled={!connected || !draft.trim()}
-            className="rounded-md border border-cyan-200/30 bg-cyan-300/[0.12] px-3 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-cyan-50 transition hover:bg-cyan-300/[0.22] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            Send
-          </button>
+          <KitButton type="submit" variant="primary" disabled={!connected || !draft.trim()} className="shrink-0">Send</KitButton>
         </form>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          className="fixed bottom-4 right-4 z-[calc(var(--z-hud)_+_22)] rounded-md border border-cyan-200/25 bg-black/75 px-3 py-2 font-mono text-[10px] font-black uppercase tracking-[0.14em] text-cyan-50 shadow-lg backdrop-blur-md transition hover:bg-cyan-300/15 max-[700px]:bottom-[178px] max-[700px]:right-3"
-          style={rightOfDock}
-        >
-          Chat
-        </button>
-      )}
+      ) : null}
     </>
+  )
+}
+
+/** The Chat button of the always-on rail, right under Character: the same Forged plate as every rail button (Hipster, 14 Dec: Chat was a corner chip that
+ *  covered Dash on a phone held sideways). It opens and closes the box that WorldChatOverlay draws. */
+export function ChatRailButton() {
+  const open = useWorldChat(state => state.open)
+  const setOpen = useWorldChat(state => state.setOpen)
+  return (
+    <GameMenuButton
+      type="button"
+      label="Chat"
+      accent="#6EE7B7"
+      active={open}
+      aria-label="Chat"
+      data-oasis-tooltip="Chat"
+      data-rail-button="chat"
+      className="oasis-tooltip"
+      onClick={() => setOpen(!open)}
+    />
   )
 }

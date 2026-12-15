@@ -144,6 +144,7 @@ export const SOUND_OPTIONS: Record<SoundEvent, SoundOption[]> = {
     { id: 'complete', label: 'Mission Complete', path: '/audio/kenney_voiceover-pack/Female/mission_completed.ogg' },
   ],
   levelUp: [
+    { id: 'levelUpChime', label: 'Level Up Chime', path: '/audio/spells-cc0/level-up-chime.wav' },
     { id: 'femaleLevelUp', label: 'Level Up Female', path: '/audio/kenney_voiceover-pack/Female/level_up.ogg' },
     { id: 'maleLevelUp', label: 'Level Up Male', path: '/audio/kenney_voiceover-pack/Male/level_up.ogg' },
   ],
@@ -189,7 +190,7 @@ const DEFAULT_SELECTIONS: Record<SoundEvent, string> = {
   anorakDone: 'coins',
   notification: 'metal',
   connected: 'fighterReady',
-  levelUp: 'femaleLevelUp',
+  levelUp: 'levelUpChime',
   winner: 'fighterWinner',
   chooseCharacter: 'fighterChoose',
   undo: 'sw11',

@@ -13,6 +13,10 @@ import { SettingsContext } from '@/components/scene-lib/contexts'
 import { resolveFontFamily } from '@/lib/fonts'
 import { readProfile } from '@/lib/profile-client'
 import { manaDanceTakesM } from '@/lib/mana-dance-key'
+import { SpellDock } from './SpellDock'
+import { PhoneDock } from './PhoneDock'
+import { DOCK_MEDIA } from '@/lib/spell-dock'
+import type { SpellId } from '@/lib/spellbook'
 import { matchesControl } from '@/lib/controls/keybindings'
 
 const MAP_TAP_MS = 220
@@ -138,7 +142,32 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
 }
 
-export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { visible: boolean; combatOnly?: boolean }) {
+/** True on a desktop (a wide window, a fine pointer): where the bottom dock stands. False on first render, so the server and the first paint agree. */
+function useDesktopDock(): boolean | null {
+  // null until the page has asked (the server and the first paint draw neither dock; a desktop never flashes the phone one)
+  const [match, setMatch] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const query = window.matchMedia(DOCK_MEDIA)
+    const update = () => setMatch(query.matches)
+    update()
+    query.addEventListener('change', update)
+    return () => query.removeEventListener('change', update)
+  }, [])
+  return match
+}
+
+export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dockVisible = false, onCastSpell, onDisarmSpell, readOnly = false, lockedSpellIds, notInBuild }: {
+  visible: boolean
+  combatOnly?: boolean
+  /** The bottom dock (src/components/forge/SpellDock.tsx) stands on a desktop when this is true: health, mana, the active spell, level and XP. */
+  dockVisible?: boolean
+  onCastSpell?: (spellId: SpellId) => void
+  onDisarmSpell?: () => void
+  readOnly?: boolean
+  lockedSpellIds?: readonly SpellId[]
+  notInBuild?: Partial<Record<SpellId, string>>
+}) {
   const [vitals, setVitals] = useState<PlayerVitals>(DEFAULT_VITALS)
   const [castError, setCastError] = useState<string | null>(null)
   const [recharging, setRecharging] = useState(false)
@@ -147,9 +176,19 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
   // Shown only in combat (a bolt spell or the machine gun armed), everywhere: the owner, 28 Nov, handing phones out
   // at the event: "definitely should not be there by default". It never takes a tap (pointer-events-none
   // throughout), so it can never stand between a finger and the menu rail.
-  const combatArmed = selectedSpellId === 'firebolt' || selectedSpellId === 'lightning-bolt' || selectedSpellId === 'ice-bolt' || selectedSpellId === 'machine-gun'
+  const combatArmed = selectedSpellId != null && SPELL_DEFS[selectedSpellId]?.category === 'combat'
   void combatOnly
-  const visible = visibleProp && combatArmed
+  const armed = visibleProp && combatArmed
+  // On a desktop the dock shows the vitals all the time and the slim combat strip below is not drawn; a phone keeps only the strip, in combat.
+  const desktopDock = useDesktopDock()
+  const docked = dockVisible && desktopDock === true
+  // A phone (anything that is not the desktop dock's wide window and fine pointer) gets the compact bottom dock all the time, Play mode included (the owner's
+  // phone playtest, 14 Dec), except while a trap (an agent's window, a menu, paint, placing) has the screen: the Esc button stands where it does.
+  const trapped = useInputManager(s => s.inputState === 'agent-focus' || s.inputState === 'ui-focused' || s.inputState === 'paint' || s.inputState === 'placement')
+  const paintMode = useOasisStore(s => s.paintMode)
+  const placementPending = useOasisStore(s => s.placementPending)
+  const phoneDocked = dockVisible && desktopDock === false && !trapped && !paintMode && !placementPending
+  const visible = armed || docked || phoneDocked
   const { settings } = useContext(SettingsContext)
   const hudFont = resolveFontFamily(settings.uiFont)
   const vitalsRef = useRef<PlayerVitals>(DEFAULT_VITALS)
@@ -243,7 +282,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
     if (typeof window === 'undefined') return false
     const current = vitalsRef.current
     const takes = manaDanceTakesM({
-      armed: visible,
+      armed,
       refilling: rechargeActiveRef.current,
       uiLayerOpen: useInputManager.getState().hasActiveUILayer(),
       mana: current.mana,
@@ -257,10 +296,10 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
     useAudioManager.getState().play('manaRecharge')
     rechargeTimerRef.current = window.setInterval(() => void rechargeTick(), 120)
     return true
-  }, [rechargeTick, visible])
+  }, [rechargeTick, armed])
 
   useEffect(() => {
-    if (!visible || typeof window === 'undefined') return
+    if (!armed || typeof window === 'undefined') return
 
     let holdTimer: number | undefined
     const onStop = () => {
@@ -300,7 +339,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
       window.removeEventListener('oasis:mana-recharge-stop', onStop)
       onStop()
     }
-  }, [startRecharge, stopRecharge, visible])
+  }, [startRecharge, stopRecharge, armed])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -422,8 +461,47 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false }: { 
         key: vitals.manaNextAt,
       }
     : null
-  void xpFlash
   void spellText
+  if (phoneDocked) {
+    return (
+      <PhoneDock
+        hp={vitals.hp}
+        maxHp={vitals.maxHp}
+        mana={vitals.mana}
+        maxMana={vitals.maxMana}
+        manaHint={armed && outOfMana}
+        level={vitals.level}
+        levelProgress={vitals.levelProgress}
+        xpToNext={vitals.xpToNext}
+        selectedSpellId={selectedSpellId}
+        fontFamily={hudFont}
+      />
+    )
+  }
+  if (docked) {
+    return (
+      <SpellDock
+        hp={vitals.hp}
+        maxHp={vitals.maxHp}
+        mana={vitals.mana}
+        maxMana={vitals.maxMana}
+        manaPerSecond={vitals.manaPerSecond}
+        recharging={recharging}
+        manaHint={armed && outOfMana}
+        level={vitals.level}
+        levelProgress={vitals.levelProgress}
+        xpToNext={vitals.xpToNext}
+        xpFlash={xpFlash?.amount ?? null}
+        selectedSpellId={selectedSpellId}
+        onCastSpell={onCastSpell}
+        onDisarmSpell={onDisarmSpell}
+        readOnly={readOnly}
+        lockedSpellIds={lockedSpellIds}
+        notInBuild={notInBuild}
+        fontFamily={hudFont}
+      />
+    )
+  }
 
   return (
     // ─═̷─ The slim combat panel (the owner, 28 Nov, at the event: "we need to fundamentally remake the hp/mana thing.

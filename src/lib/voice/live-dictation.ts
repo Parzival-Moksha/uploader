@@ -29,6 +29,16 @@ export interface LiveDictationHandlers {
   onDone?: (stats: { firstWordsS: number | null; settleS: number | null; audioS: number | null }) => void
   /** The raw mic stream, e.g. for the player's lip sync. */
   onStream?: (stream: MediaStream) => void
+  /** Aborted: the mic was stopped before the handle came back. The starter starts nothing more (no recogniser, no
+   *  worklet, no socket audio) and lets go of the mic it holds (Merge Kid on 4f7e1510). A started dictation ignores it. */
+  signal?: AbortSignal
+}
+
+/** What a starter throws when its start was stopped (village-dictation.ts shows no error for it). */
+export function dictationStartStopped(): Error {
+  const error = new Error('The mic was stopped before it started')
+  error.name = 'AbortError'
+  return error
 }
 
 export interface LiveDictation {
@@ -65,7 +75,8 @@ export function isLiveDictationSupported(): boolean {
 }
 
 export async function startLiveDictation(handlers: LiveDictationHandlers): Promise<LiveDictation> {
-  const { lang = 'en', onLine, onStatus, onReady, onLevel, onError, onDone, onStream } = handlers
+  const { lang = 'en', onLine, onStatus, onReady, onLevel, onError, onDone, onStream, signal } = handlers
+  if (signal?.aborted) throw dictationStartStopped()
   const ws = new WebSocket(dictationUrl(lang))
   ws.binaryType = 'arraybuffer'
   const queue: Array<ArrayBuffer | string> = []
@@ -83,13 +94,17 @@ export async function startLiveDictation(handlers: LiveDictationHandlers): Promi
   let ctx: AudioContext | null = null
   let failsafe: number | null = null
 
+  // Everything this start holds goes off; safe to run again (a context made after an earlier finish is closed too).
+  const release = () => {
+    stream?.getTracks().forEach(t => t.stop())
+    if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {})
+    if (ws.readyState <= WebSocket.OPEN) ws.close()
+  }
   const finish = () => {
+    release()
     if (done) return
     done = true
     if (failsafe !== null) window.clearTimeout(failsafe)
-    stream?.getTracks().forEach(t => t.stop())
-    ctx?.close().catch(() => {})
-    if (ws.readyState <= WebSocket.OPEN) ws.close()
     onDone?.({ firstWordsS, settleS, audioS })
   }
 
@@ -109,8 +124,13 @@ export async function startLiveDictation(handlers: LiveDictationHandlers): Promi
       finish()
     }
   }
-  ws.onerror = () => onError?.("Can't reach the voice helper: is the agent engine running? (pnpm dev:engine)")
+  ws.onerror = () => { if (!signal?.aborted) onError?.("Can't reach the voice helper: is the agent engine running? (pnpm dev:engine)") }
   ws.onclose = finish
+  // A stop while the mic or the worklet is still coming up closes the socket and whatever it already holds at once,
+  // without waiting for those promises (they may never settle); a stream that comes later is stopped below (Merge Kid on e6e04f54).
+  const onAbort = () => finish()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const started = () => signal?.removeEventListener('abort', onAbort)
 
   const idle: LiveDictation = { stop() {}, cancel() {} }
   try {
@@ -122,29 +142,45 @@ export async function startLiveDictation(handlers: LiveDictationHandlers): Promi
   }
   if (done) {
     stream.getTracks().forEach(t => t.stop())
+    if (signal?.aborted) throw dictationStartStopped()
     return idle
   }
   onStream?.(stream)
-  // A 16 kHz context lets the browser resample; where it can't mix rates the worklet averages down itself.
-  let source: MediaStreamAudioSourceNode
-  try {
-    ctx = new AudioContext({ sampleRate: 16000 })
-    source = ctx.createMediaStreamSource(stream)
-  } catch {
-    await ctx?.close().catch(() => {})
-    ctx = new AudioContext()
-    source = ctx.createMediaStreamSource(stream)
-  }
-  await ctx.audioWorklet.addModule('/voice/ears-worklet.js')
-  if (done) {
+  // Stopped (or the socket closed) while a step below was out: let go of everything, make nothing more.
+  const ended = () => {
+    if (!done) return false
     finish()
-    return idle
+    if (signal?.aborted) throw dictationStartStopped()
+    return true
   }
-  const node = new AudioWorkletNode(ctx, 'ears-capture')
-  const mute = ctx.createGain()
-  mute.gain.value = 0
-  source.connect(node)
-  node.connect(mute).connect(ctx.destination)
+  let node: AudioWorkletNode
+  let audio: AudioContext
+  try {
+    // A 16 kHz context lets the browser resample; where it can't mix rates the worklet averages down itself.
+    let source: MediaStreamAudioSourceNode
+    try {
+      audio = ctx = new AudioContext({ sampleRate: 16000 })
+      source = audio.createMediaStreamSource(stream)
+    } catch {
+      await ctx?.close().catch(() => {})
+      ctx = null
+      if (ended()) return idle
+      audio = ctx = new AudioContext()
+      source = audio.createMediaStreamSource(stream)
+    }
+    await audio.audioWorklet.addModule('/voice/ears-worklet.js')
+    if (ended()) return idle
+    node = new AudioWorkletNode(audio, 'ears-capture')
+    const mute = audio.createGain()
+    mute.gain.value = 0
+    source.connect(node)
+    node.connect(mute).connect(audio.destination)
+  } catch (error) {
+    // A start that fails (or was stopped) here lets go of the mic, the context and /listen too (Merge Kid on 5ba64f39).
+    finish()
+    throw error
+  }
+  started()
   node.port.onmessage = ({ data }: MessageEvent<{ pcm: ArrayBuffer; level: number; last: boolean }>) => {
     onLevel?.(data.level)
     if (onset === null && data.level > 0.08) onset = performance.now()

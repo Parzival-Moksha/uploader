@@ -17,8 +17,7 @@ export const KIT_CSS = `
 .kit-panel-body { min-height: 0; flex: 1; overflow-y: auto; padding: 4px 12px 12px; scrollbar-width: thin; }
 .kit-label { display: block; font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.6; margin-bottom: 4px; }
 .kit-hint { display: block; font-size: 11px; opacity: 0.55; margin-top: 2px; line-height: 1.3; }
-.kit-chip { flex: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; font-size: 10.5px; font-weight: 700; line-height: 1.2; white-space: nowrap; transition: transform 140ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 140ms ease-out, background 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out, color 140ms ease-out; }
-.kit-chip:hover:not(:disabled) { transform: scale(1.06); }
+.kit-chip { flex: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; font-size: 10.5px; font-weight: 700; line-height: 1.2; white-space: nowrap; transition: filter 140ms ease-out, background 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out, color 140ms ease-out; }
 .kit-chip:disabled { opacity: 0.45; cursor: default; }
 /* Glass: the look these buttons had before the kit. */
 [data-kit-style="glass"].kit-chip { border-radius: 6px; border: 1px solid rgba(255,255,255,0.15); background: rgba(255,255,255,0.05); color: rgba(255,255,255,0.85); }
@@ -41,9 +40,11 @@ export const KIT_CSS = `
 [data-kit-style="rune"].kit-chip:hover:not(:disabled) { background: #2a1d10; color: #fff0cc; }
 [data-kit-style="rune"].kit-chip[data-pressed] { background: #4a3418; color: #fff0cc; box-shadow: inset 0 0 0 1px rgba(240,209,153,0.55), 0 0 8px rgba(240,209,153,0.3); }
 [data-kit-style="rune"].kit-chip[data-tone="danger"]:hover:not(:disabled) { color: #ffb4a4; border-color: #c0553f; }
-.kit-btn, .kit-tile, .kit-tab, .kit-close, .kit-toggle { transition: transform 140ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 140ms ease-out, background 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out; }
-.kit-btn:hover:not(:disabled), .kit-tile:hover:not(:disabled), .kit-tab:hover, .kit-close:hover { transform: scale(1.06); }
-.kit-btn:active:not(:disabled), .kit-tile:active:not(:disabled) { transform: scale(0.97); }
+.kit-btn, .kit-tile, .kit-tab, .kit-close, .kit-toggle { transition: filter 140ms ease-out, background 140ms ease-out, border-color 140ms ease-out, box-shadow 140ms ease-out; }
+/* Hover lights a button up and never changes its size: one grown at the edge of a scrolling panel makes scrollbars,
+   which move it off the pointer, over and over (the owner, 10 Dec). A style's own hover rule outranks this glow. */
+.kit-chip:hover:not(:disabled), .kit-btn:hover:not(:disabled), .kit-tile:hover:not(:disabled), .kit-pick:hover:not(:disabled), .kit-tab:hover, .kit-close:hover { filter: brightness(1.2) drop-shadow(0 0 7px var(--kit-accent, #f5c96a)); }
+.kit-btn:active:not(:disabled), .kit-tile:active:not(:disabled) { opacity: 0.8; }
 .kit-btn { cursor: pointer; padding: 8px 16px; font-size: 12px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; }
 .kit-btn:disabled, .kit-tile:disabled { cursor: default; opacity: 0.45; filter: grayscale(0.7); }
 .kit-tile { position: relative; cursor: pointer; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; min-height: 120px; padding: 0; text-align: left; }
@@ -215,8 +216,8 @@ export const KIT_CSS = `
 [data-kit-style].kit-progress[data-accent] .kit-progress-fill { background: linear-gradient(90deg, color-mix(in srgb, var(--kit-accent) 55%, #000), var(--kit-accent)); }
 
 /* ── chosen tiles, and the small picture-pick tile (skies, grounds) ─────── */
-.kit-pick { position: relative; display: flex; flex-direction: column; cursor: pointer; padding: 0; overflow: hidden; text-align: left; transition: transform 140ms cubic-bezier(0.2, 0.9, 0.3, 1.3), filter 140ms ease-out, box-shadow 140ms ease-out; }
-.kit-pick:hover:not(:disabled) { transform: scale(1.05); z-index: 1; }
+.kit-pick { position: relative; display: flex; flex-direction: column; cursor: pointer; padding: 0; overflow: hidden; text-align: left; transition: filter 140ms ease-out, box-shadow 140ms ease-out; }
+.kit-pick:hover:not(:disabled) { z-index: 1; }
 .kit-pick-pic { display: block; width: 100%; aspect-ratio: 16 / 10; background-size: cover; background-position: center; }
 .kit-pick-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; box-sizing: content-box; height: 2.4em; padding: 4px 6px; font-size: 11px; line-height: 1.2; font-weight: 700; overflow: hidden; overflow-wrap: anywhere; }
 [data-kit-style="glass"].kit-pick { border-radius: 8px; border: 1px solid rgba(255,255,255,0.18); background: rgba(0,0,0,0.35); color: #fff; }
@@ -288,6 +289,17 @@ export const KIT_CSS = `
 [data-kit-style="parchment"].kit-credits { border-radius: 3px; font-family: var(--font-cinzel), Georgia, serif; }
 [data-kit-style="rune"].kit-credits, [data-kit-style="rune"].kit-price { background: #1b130b; border: 1px solid #b89358; color: #f0d199; box-shadow: inset 0 0 0 1px rgba(214,178,116,0.18); }
 [data-kit-style="rune"].kit-credits { border-radius: 4px; font-family: var(--font-cinzel), Georgia, serif; font-variant: small-caps; }
+
+/* ── Phones: a thinner frame and tighter padding on every FORGED panel and dialog (the owner's phone playtest, 14 Dec: "excessive panel margins ...
+   the 30px Forged frame border padding"). About two thirds of the desktop frame (28/20/20/20 for 40/30/28/30), the background plate scaled with it.
+   Written to lose every tie: the frame rule is exactly as specific as the base forged rule (it wins by coming after it) and as a panel's own slim
+   frame (QuestTracker .kq-card, whose style tag comes later), and the padding rules use :where() so a panel's own padding, a compact panel and
+   the Joystick's slim frame all outrank them. Glass, Parchment and Rune are untouched (Merge Kid's read). */
+@media (max-width: 700px), (max-height: 480px) and (pointer: coarse) {
+  .kit-panel[data-kit-style="forged"], .kit-dialog[data-kit-style="forged"] { border-width: 28px 20px 20px 20px; border-image-width: 28px 20px 20px 20px; background: linear-gradient(180deg, rgba(14,15,20,0.94), rgba(8,9,13,0.97)) 4px 10.5px / calc(100% - 8.5px) calc(100% - 15px) no-repeat border-box, url(/ui/spellbook/frame/page-bg-agent.jpg) 4px 10.5px / calc(100% - 8.5px) calc(100% - 15px) no-repeat border-box; }
+  :where(.kit-panel[data-kit-style="forged"], .kit-dialog[data-kit-style="forged"]) .kit-panel-head { padding: 6px 8px 6px; gap: 8px; }
+  :where(.kit-panel[data-kit-style="forged"], .kit-dialog[data-kit-style="forged"]) .kit-panel-body { padding: 2px 8px 8px; }
+}
 
 /* ── Compact panels: the spell windows (SpellTabFrame), half the frame and half the padding (the owner, 27 Nov:
    "way too wide margin... 2x less margin, because we are losing all of space"). The forged frame art and the

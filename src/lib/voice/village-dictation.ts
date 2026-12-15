@@ -12,6 +12,8 @@
 //   - typing while the mic is on keeps everything: what is in the box becomes the draft, and new lines go after;
 //   - after a send, words of that dictation still settling are not added again (they were in the message).
 // One dictation at a time (the engine's helper takes one mic): starting another stops the first, keeping its words.
+// A mic left on stops by itself, its words kept (the owner, 12 Dec 01:30: hours of other talk had piled up in Wizard's
+// box): after QUIET_STOP_MS without a new word, or after the page has been hidden for AWAY_STOP_MS.
 
 import { registerLipSync, unregisterLipSync, resumeLipSyncContext, type LipSyncController } from '../lip-sync'
 import { PLAYER_AVATAR_LIPSYNC_ID } from '../player-avatar-runtime'
@@ -20,7 +22,7 @@ import { isLiveDictationSupported, type DictationLine, type LiveDictation, type 
 import { isBrowserDictationSupported } from './browser-dictation'
 import { startVillageDictation } from './dictation-route'
 import { keepTypingRecordings, recordTypingStream, type TypingRecorderFactory, type TypingRecording } from './voice-typing-recorder'
-import { keepLabelOf } from '../village/mission-voice'
+import { keepLabelOf, missionTargetOf } from '../village/mission-voice'
 
 export type DictationPhase = 'idle' | 'starting' | 'listening' | 'stopping'
 
@@ -39,10 +41,26 @@ interface Session {
   /** The microphone this dictation hears, and the recording of it running now (voice-typing-recorder.ts). */
   stream: MediaStream | null
   recording: TypingRecording | null
+  /** When its last new word came (or it started): a mic quiet this long stops itself. */
+  lastWordAt: number
+  /** Since when the page has been hidden while it listens (null: shown). */
+  hiddenSince: number | null
+  watch: ReturnType<typeof setInterval> | null
+  /** Its visibilitychange listener: a hidden tab's timers may not run at all (Merge Kid on e44a588c). */
+  onVisibility: (() => void) | null
+  /** Aborted by a stop before the dictation's handle came: the starter starts nothing more. */
+  startup: AbortController
 }
+
+/** A mic that heard no new word for this long stops by itself (its words stay in the box). */
+export const QUIET_STOP_MS = 5 * 60_000
+/** A mic on a page hidden (minimised, another tab) this long stops by itself: whatever is said then is not for this box. */
+export const AWAY_STOP_MS = 2 * 60_000
+const WATCH_MS = 10_000
 
 interface Store {
   drafts: Map<string, string>
+  savedDrafts: Map<string, string>
   sessions: Map<string, Session>
   errors: Map<string, string>
   listeners: Set<() => void>
@@ -58,20 +76,32 @@ interface Store {
 }
 
 const STORAGE_KEY = 'oasis.village.drafts.v1'
+const VOICE_RECEIPTS = '$missionVoiceTakes'
+
+function readStoredDrafts(): Record<string, unknown> {
+  const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
+  try {
+    const data: unknown = raw ? JSON.parse(raw) : {}
+    return data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : {}
+  } catch {
+    return {}
+  }
+}
 
 function loadDrafts(): Map<string, string> {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
-    const data = raw ? JSON.parse(raw) as Record<string, unknown> : {}
-    return new Map(Object.entries(data).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0))
+    return new Map(Object.entries(readStoredDrafts()).filter((entry): entry is [string, string] =>
+      entry[0] !== VOICE_RECEIPTS && typeof entry[1] === 'string' && entry[1].length > 0))
   } catch {
     return new Map()
   }
 }
 
 const g = globalThis as unknown as { __oasisVillageDictation?: Store }
+const initialDrafts = loadDrafts()
 const store: Store = g.__oasisVillageDictation ??= {
-  drafts: loadDrafts(),
+  drafts: new Map(initialDrafts),
+  savedDrafts: initialDrafts,
   sessions: new Map(),
   errors: new Map(),
   listeners: new Set(),
@@ -84,6 +114,7 @@ const store: Store = g.__oasisVillageDictation ??= {
 }
 // A store from before the recordings (a hot reload) gets them.
 store.recordings ??= new Map()
+store.savedDrafts ??= initialDrafts
 if (store.typingRecorder === undefined) store.typingRecorder = recordTypingStream
 store.typingKeeper ??= keepTypingRecordings
 
@@ -109,18 +140,87 @@ function notify(save = true): void {
   if (save) saveSoon()
 }
 
+function appendDraft(base: string, addition: string): string {
+  return base && addition ? `${base}\n\n${addition}` : base || addition
+}
+
+/** Use one origin-wide lock for all writes to the shared draft record. */
+async function withDraftStorage<T>(write: () => T): Promise<T> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+  return locks ? locks.request(STORAGE_KEY, write) : write()
+}
+
+function pendingDrafts() {
+  const record = Object.assign(Object.create(null), readStoredDrafts()) as Record<string, unknown>
+  const local = new Map<string, string>()
+  const mergedBases = new Map<string, string>()
+  for (const agentId of new Set([...store.savedDrafts.keys(), ...store.drafts.keys(), ...store.sessions.keys()])) {
+    const base = store.drafts.get(agentId) || ''
+    const spoken = liveText(store.sessions.get(agentId))
+    const previous = store.savedDrafts.get(agentId) || ''
+    let text = joinText(base, spoken)
+    if (text !== previous) {
+      const saved = record[agentId]
+      if (missionTargetOf(agentId) && typeof saved === 'string' && saved !== previous) {
+        // Recovery appends a paragraph. Carry that unseen suffix forward even if this tab
+        // changed or cleared the old draft. If both tabs rewrote it, keep both versions.
+        const prefix = `${previous}\n\n`
+        const addition = previous && saved.startsWith(prefix) ? saved.slice(prefix.length) : saved
+        const merged = appendDraft(base, addition)
+        mergedBases.set(agentId, merged)
+        text = joinText(merged, spoken)
+      }
+      if (text) record[agentId] = text
+      else delete record[agentId]
+    }
+    if (text) local.set(agentId, text)
+  }
+  return { record, local, mergedBases }
+}
+
+function commitDrafts({ record, local, mergedBases }: ReturnType<typeof pendingDrafts>): void {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
+  store.savedDrafts = local
+  for (const [agentId, base] of mergedBases) {
+    if (base) store.drafts.set(agentId, base)
+    else store.drafts.delete(agentId)
+  }
+}
+
+/** Commit one take and its text together before the recorder releases the audio. */
+export async function recoverMissionVoiceDraft(agentId: string, takeId: string, transcript: string): Promise<boolean> {
+  if (typeof localStorage === 'undefined') return false
+  try {
+    return await withDraftStorage(() => {
+      const pending = pendingDrafts()
+      const { record, local, mergedBases } = pending
+      const savedReceipts = record[VOICE_RECEIPTS]
+      const receipts = Array.isArray(savedReceipts) ? savedReceipts : []
+      if (receipts.includes(takeId)) return true
+      const existing = record[agentId]
+      const text = appendDraft(typeof existing === 'string' ? existing : '', transcript)
+      record[agentId] = text
+      record[VOICE_RECEIPTS] = [...receipts, takeId]
+      local.set(agentId, text)
+      mergedBases.delete(agentId)
+      commitDrafts(pending)
+      setDraftText(agentId, text)
+      return true
+    })
+  } catch {
+    return false
+  }
+}
+
 function saveSoon(): void {
   if (typeof localStorage === 'undefined' || store.saveTimer) return
   store.saveTimer = setTimeout(() => {
     store.saveTimer = null
-    try {
-      const out: Record<string, string> = {}
-      for (const agentId of new Set([...store.drafts.keys(), ...store.sessions.keys()])) {
-        const text = draftText(agentId)
-        if (text) out[agentId] = text
-      }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(out))
-    } catch { /* full or private: the in-memory draft stays */ }
+    void withDraftStorage(() => {
+      const pending = pendingDrafts()
+      commitDrafts(pending)
+      if (pending.mergedBases.size) notify(false)
+    }).catch(() => { /* full or private: the in-memory draft stays */ })
   }, 250)
 }
 
@@ -135,6 +235,17 @@ function freeze(agentId: string, session: Session): void {
   if (text) store.drafts.set(agentId, text)
   for (const line of session.lines.keys()) session.frozenThrough = Math.max(session.frozenThrough, line)
   session.lines.clear()
+}
+
+/**
+ * Words added to the box by a button (Mindcraft's "talk about this mission"), not typed over it: a running dictation
+ * is not touched, so its live line goes on after them and its settled version still lands (Merge Kid on e44a588c).
+ */
+export function appendDraftText(agentId: string, addition: string): void {
+  if (!addition) return
+  const base = (store.drafts.get(agentId) || '').trimEnd()
+  store.drafts.set(agentId, base ? `${base}\n\n${addition}` : addition)
+  notify()
 }
 
 /** The owner typed or deleted: what is in the box is the draft. A running dictation goes on after it. */
@@ -241,6 +352,7 @@ async function startLipSync(session: Session, stream: MediaStream): Promise<void
 /** The dictation ended (stopped, closed, failed): every word it gave stays in the draft. */
 function finish(agentId: string, session: Session): void {
   if (store.sessions.get(agentId) !== session) return
+  unwatch(session)
   freeze(agentId, session)
   stopLipSync(session)
   stopTypingRecording(session)
@@ -250,21 +362,78 @@ function finish(agentId: string, session: Session): void {
   notify()
 }
 
+function unwatch(session: Session): void {
+  if (session.watch) clearInterval(session.watch)
+  session.watch = null
+  if (session.onVisibility && typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', session.onVisibility)
+  session.onVisibility = null
+}
+
+/** Stop the microphone's tracks now: the mic light goes off even before the dictation's own handle exists. */
+function stopTracks(stream: MediaStream | null): void {
+  try { stream?.getTracks?.().forEach(track => track.stop()) } catch { /* already gone */ }
+}
+
+function pageHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
+/**
+ * A mic quiet too long, or on a page hidden too long, stops (stopDictation: the words stay). Checked every few seconds
+ * and on every visibility change: a hidden tab's timers can be paused for minutes, so the time away is also measured
+ * from the moment it was hidden when the page comes back.
+ */
+function watch(agentId: string, session: Session): void {
+  const check = () => {
+    if (store.sessions.get(agentId) !== session || session.phase === 'stopping' || session.phase === 'idle') { unwatch(session); return }
+    const now = Date.now()
+    const away = session.hiddenSince !== null && now - session.hiddenSince >= AWAY_STOP_MS
+    if (pageHidden()) session.hiddenSince ??= now
+    else session.hiddenSince = null
+    const why = away
+      ? 'The mic stopped by itself while the Oasis was out of sight. Your words are in the box.'
+      : now - session.lastWordAt >= QUIET_STOP_MS
+        ? `The mic stopped by itself after ${Math.round(QUIET_STOP_MS / 60_000)} minutes without words. Your words are in the box.`
+        : ''
+    if (!why) return
+    unwatch(session)
+    store.errors.set(agentId, why)
+    stopDictation(agentId)
+  }
+  if (pageHidden()) session.hiddenSince = Date.now()
+  session.watch = setInterval(check, WATCH_MS)
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    session.onVisibility = check
+    document.addEventListener('visibilitychange', check)
+  }
+}
+
+/** Stop every running dictation (the words stay): a voice message takes the mic, or T stops it from anywhere. */
+export function stopAllDictations(): boolean {
+  let stopped = false
+  for (const agentId of [...store.sessions.keys()]) if (stopDictation(agentId)) stopped = true
+  return stopped
+}
+
 export async function startDictation(agentId: string, lang = 'en'): Promise<void> {
   if (store.sessions.has(agentId)) return
   // One mic at a time: another agent's dictation stops first, keeping its words.
   for (const other of [...store.sessions.keys()]) if (other !== agentId) stopDictation(other)
   store.errors.delete(agentId)
-  const session: Session = { phase: 'starting', dictation: null, lines: new Map(), frozenThrough: -1, stopRequested: false, status: 'Connecting to the voice helper…', level: 0, lipSync: null, startedAt: Date.now(), stream: null, recording: null }
+  const session: Session = { phase: 'starting', dictation: null, lines: new Map(), frozenThrough: -1, stopRequested: false, status: 'Connecting to the voice helper…', level: 0, lipSync: null, startedAt: Date.now(), stream: null, recording: null, lastWordAt: Date.now(), hiddenSince: null, watch: null, onVisibility: null, startup: new AbortController() }
   store.sessions.set(agentId, session)
+  watch(agentId, session)
   notify(false)
   const mine = () => store.sessions.get(agentId) === session
   try {
     const dictation = await (store.testStarter || startVillageDictation)({
       lang,
+      signal: session.startup.signal,
       onStream: stream => {
         session.stream = stream
-        if (mine() && !session.stopRequested) startTypingRecording(agentId, session)
+        // A stop asked while the mic was coming up: this stream goes off at once, nothing records or moves the mouth.
+        if (!mine() || session.stopRequested) { stopTracks(stream); return }
+        startTypingRecording(agentId, session)
         void startLipSync(session, stream)
       },
       onStatus: text => { if (!mine()) return; session.status = text; notify(false) },
@@ -276,6 +445,7 @@ export async function startDictation(agentId: string, lang = 'en'): Promise<void
         // A line that goes quiet keeps its words: an empty update never wipes what it said.
         const before = session.lines.get(line.line)
         if (!line.text.trim() && before?.text.trim()) return
+        if (line.text.trim() && line.text.trim() !== before?.text.trim()) session.lastWordAt = Date.now()
         session.lines.set(line.line, line)
         if (line.text) session.status = ''
         notify()
@@ -288,7 +458,8 @@ export async function startDictation(agentId: string, lang = 'en'): Promise<void
     notify(false)
     if (session.stopRequested) dictation.stop()
   } catch (error) {
-    store.errors.set(agentId, error instanceof Error ? error.message : 'Unable to access the microphone.')
+    // A start stopped on purpose is no error: its box keeps what it had.
+    if (!session.stopRequested) store.errors.set(agentId, error instanceof Error ? error.message : 'Unable to access the microphone.')
     finish(agentId, session)
   }
 }
@@ -297,11 +468,17 @@ export async function startDictation(agentId: string, lang = 'en'): Promise<void
 export function stopDictation(agentId: string): boolean {
   const session = store.sessions.get(agentId)
   if (!session || session.phase === 'stopping') return false
+  unwatch(session)
   stopLipSync(session)
   stopTypingRecording(session)
   if (!session.dictation) {
+    // Still starting: the starter is told to stop (it closes its socket and any mic at once), and the session ends
+    // now, not when the starter's promises settle (they may never): the box can start again at once, and anything the
+    // old start sends later (a stream, an error, a handle) is stopped or ignored (Merge Kid on e6e04f54).
     session.stopRequested = true
-    notify(false)
+    stopTracks(session.stream)
+    session.startup.abort()
+    finish(agentId, session)
     return true
   }
   session.phase = 'stopping'
@@ -376,6 +553,7 @@ export function __setDictationStarterForTest(starter: NonNullable<Store['testSta
   store.testStarter = starter
   store.lipSync = false
   store.drafts.clear()
+  for (const session of store.sessions.values()) unwatch(session)
   store.sessions.clear()
   store.errors.clear()
   store.recordings.clear()

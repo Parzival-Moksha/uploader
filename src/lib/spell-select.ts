@@ -1,5 +1,18 @@
 import { SPELL_DEFS, type SpellId } from './spellbook'
 
+/** A spell waiting on a check may act only while it is still the latest selection. */
+export function createDeferredSpellSelection() {
+  let revision = 0
+  return {
+    cancel() { revision += 1 },
+    async run<T>(read: Promise<T>, apply: (answer: T) => void): Promise<void> {
+      const request = ++revision
+      const answer = await read
+      if (request === revision) apply(answer)
+    },
+  }
+}
+
 /**
  * Runs a spellbook selection sound without letting WebAudio or asset errors
  * abort spell arming, RP1 activation, or placement cancellation.

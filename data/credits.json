@@ -1,9 +1,9 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-10T12:21:03+01:00",
+ "generatedAt": "2026-12-15T14:22:44+01:00",
  "summary": {
-  "totalEntries": 162,
-  "thirdPartyProjects": 137,
+  "totalEntries": 183,
+  "thirdPartyProjects": 157,
   "attributionStrictlyRequired": 5,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
  },
@@ -297,6 +297,34 @@
     "notes": "the Oasis: the line \"Moksha, please help us find each other.\" (voice Drew)"
    },
    {
+    "id": "sound-synthesised-in-code-by-battlemage-for-the-oasis-2026-1",
+    "title": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): a bright swish with a rising run of glints",
+    "author": "Synthesised in code by Battlemage for the Oasis, 2026-12-14",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0: made in code for the Oasis, no samples, no generation",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/brush-appear-shimmer.wav"
+    ],
+    "notes": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): a bright swish with a rising run of glints"
+   },
+   {
+    "id": "sound-synthesised-in-code-by-battlemage-for-the-oasis-2026-1",
+    "title": "Synthesised in code by Battlemage for the Oasis, 2026-12-08 (no samples): soft filtered air with small glints, a seamless 4 s loop at -26 dB RMS; the owner: the brush wand has no sound while drawing",
+    "author": "Synthesised in code by Battlemage for the Oasis, 2026-12-08",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0: made in code for the Oasis, no samples, no generation",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/brush-shimmer-loop.wav"
+    ],
+    "notes": "Synthesised in code by Battlemage for the Oasis, 2026-12-08 (no samples): soft filtered air with small glints, a seamless 4 s loop at -26 dB RMS; the owner: the brush wand has no sound while drawing"
+   },
+   {
     "id": "sound-100-cc0-sfx-other-01-rubberduck-opengameart-cc0-1-0",
     "title": "100 CC0 SFX other_01 (rubberduck, OpenGameArt)",
     "author": "100 CC0 SFX other_01 (rubberduck, OpenGameArt)",
@@ -497,6 +525,20 @@
     "notes": "The owner's own incantation, his 2026-11-20 recording at 24:09, cut and levelled (was public/audio/spells/conjuration-incantation.mp3)"
    },
    {
+    "id": "sound-synthesised-in-code-by-battlemage-for-the-oasis-2026-1",
+    "title": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): low wind with a slow swell over a deep drone, a seamless 4 s loop",
+    "author": "Synthesised in code by Battlemage for the Oasis, 2026-12-14",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0: made in code for the Oasis, no samples, no generation",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/dash-wind-loop.wav"
+    ],
+    "notes": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): low wind with a slow swell over a deep drone, a seamless 4 s loop"
+   },
+   {
     "id": "sound-squigglyfish-godot-4-earth-water-wind-spells-vfx-sfx-f",
     "title": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): stone_spikes_01-05.wav, mono ogg",
     "author": "SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler",
@@ -693,6 +735,20 @@
      "public/audio/spells-cc0/hit-groundslam-05.ogg"
     ],
     "notes": "SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): ground_slam_01-05.wav, mono ogg"
+   },
+   {
+    "id": "sound-synthesised-in-code-by-battlemage-for-the-oasis-2026-1",
+    "title": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): four soft bell notes rising C-E-G-C over a warm chord, restrained, 1.9 s",
+    "author": "Synthesised in code by Battlemage for the Oasis, 2026-12-14",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0: made in code for the Oasis, no samples, no generation",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/audio/spells-cc0/level-up-chime.wav"
+    ],
+    "notes": "Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): four soft bell notes rising C-E-G-C over a warm chord, restrained, 1.9 s"
    },
    {
     "id": "public-audio-spells-cc0",
@@ -918,8 +974,10 @@
      "public/ground/rocky_terrain_02_diff_1k.jpg",
      "public/ground/snow_03_diff_1k.jpg",
      "public/ground/snow_field_aerial_diff_1k.jpg",
-     "public/ground/snow_field_aerial_diff_1k.webp"
-    ]
+     "public/ground/snow_field_aerial_diff_1k.webp",
+     "public/ground/thumbs/beach.webp"
+    ],
+    "notes": "37 files"
    },
    {
     "id": "public-ground-sbs1",
@@ -1135,6 +1193,7 @@
      "public/thumbs/ac_stacked.jpg",
      "public/thumbs/antenna1.jpg",
      "public/thumbs/antenna2.jpg",
+     "public/thumbs/av_alien_teen.jpg",
      "public/thumbs/av_amazonas.jpg",
      "public/thumbs/av_anna.jpg",
      "public/thumbs/av_binky.jpg",
@@ -1143,6 +1202,7 @@
      "public/thumbs/av_cookieman.jpg",
      "public/thumbs/av_cool_alien.jpg",
      "public/thumbs/av_cool_cow.jpg",
+     "public/thumbs/av_cool_croissant.jpg",
      "public/thumbs/av_cool_cyclops.jpg",
      "public/thumbs/av_cool_guitar.jpg",
      "public/thumbs/av_cool_radish.jpg",
@@ -1152,16 +1212,14 @@
      "public/thumbs/av_cute_moth.jpg",
      "public/thumbs/av_cyberpal.jpg",
      "public/thumbs/av_david.jpg",
+     "public/thumbs/av_devil.jpg",
+     "public/thumbs/av_dracula.jpg",
      "public/thumbs/av_dream_eater.jpg",
      "public/thumbs/av_dream_fighter.jpg",
      "public/thumbs/av_esktix.jpg",
-     "public/thumbs/av_eugenia.jpg",
-     "public/thumbs/av_evil_pendra.jpg",
-     "public/thumbs/av_eye_cleric.jpg",
-     "public/thumbs/av_eye_diviner.jpg",
-     "public/thumbs/av_eye_wizard.jpg"
+     "public/thumbs/av_eugenia.jpg"
     ],
-    "notes": "2057 files"
+    "notes": "2085 files"
    },
    {
     "id": "public-ui-keys-open",
@@ -1207,6 +1265,22 @@
     "notes": "32 files"
    },
    {
+    "id": "public-vendor-pdfjs",
+    "title": "vendor/pdfjs",
+    "author": "Mozilla pdf.js (pdfjs-dist 4.10.38, unmodified build files)",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/vendor/pdfjs/LICENSE",
+     "public/vendor/pdfjs/README.txt",
+     "public/vendor/pdfjs/pdf.min.mjs",
+     "public/vendor/pdfjs/pdf.worker.min.mjs"
+    ]
+   },
+   {
     "id": "public-voice",
     "title": "voice",
     "author": "the Oasis",
@@ -1233,18 +1307,32 @@
     "usedIn": [
      "public/hdri/NightSkyHDRI001_2K_TONEMAPPED.jpg",
      "public/hdri/NightSkyHDRI001_4K_TONEMAPPED.jpg",
+     "public/hdri/NightSkyHDRI001_4K_TONEMAPPED_preview.jpg",
      "public/hdri/NightSkyHDRI004_4K_TONEMAPPED.jpg",
+     "public/hdri/NightSkyHDRI004_4K_TONEMAPPED_preview.jpg",
      "public/hdri/NightSkyHDRI007_4K_TONEMAPPED.jpg",
+     "public/hdri/NightSkyHDRI007_4K_TONEMAPPED_preview.jpg",
      "public/hdri/NightSkyHDRI008_4K_TONEMAPPED.jpg",
+     "public/hdri/NightSkyHDRI008_4K_TONEMAPPED_preview.jpg",
      "public/hdri/alps_field_2k.hdr",
      "public/hdri/autumn_ground_2k.hdr",
      "public/hdri/belfast_sunset_puresky_2k.hdr",
      "public/hdri/blue_grotto_2k.hdr",
+     "public/hdri/dikhololo_night_4k.jpg",
+     "public/hdri/empty_warehouse_01_4k.jpg",
      "public/hdri/evening_road_01_puresky_2k.hdr",
+     "public/hdri/forest_slope_4k.jpg",
+     "public/hdri/kiara_1_dawn_4k.jpg",
+     "public/hdri/lebombo_4k.jpg",
      "public/hdri/outdoor_umbrellas_2k.hdr",
+     "public/hdri/potsdamer_platz_4k.jpg",
+     "public/hdri/rooitou_park_4k.jpg",
+     "public/hdri/st_fagans_interior_4k.jpg",
      "public/hdri/stadium_01_2k.hdr",
+     "public/hdri/studio_small_03_4k.jpg",
      "public/hdri/sunny_vondelpark_2k.hdr",
-     "public/hdri/umhlanga_sunrise_2k.hdr"
+     "public/hdri/umhlanga_sunrise_2k.hdr",
+     "public/hdri/venice_sunset_4k.jpg"
     ]
    },
    {
@@ -1905,6 +1993,19 @@
   ],
   "avatars": [
    {
+    "id": "public-avatars-gallery-alienteen-vrm",
+    "title": "Alien Teen",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/AlienTeen.vrm"
+    ]
+   },
+   {
     "id": "public-avatars-gallery-amazonas-vrm",
     "title": "Amazonas",
     "author": "Polygonal Mind",
@@ -1993,6 +2094,19 @@
     "attributionRequired": false,
     "usedIn": [
      "public/avatars/gallery/CoolCow.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-coolcroissant-vrm",
+    "title": "Cool Croissant",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/CoolCroissant.vrm"
     ]
    },
    {
@@ -2113,6 +2227,32 @@
     ]
    },
    {
+    "id": "public-avatars-gallery-devil-vrm",
+    "title": "Devil",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Devil.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-dracula-vrm",
+    "title": "Dracula",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Dracula.vrm"
+    ]
+   },
+   {
     "id": "public-avatars-gallery-dreameater-vrm",
     "title": "Dream Eater",
     "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
@@ -2204,6 +2344,32 @@
     ]
    },
    {
+    "id": "public-avatars-gallery-franky-vrm",
+    "title": "Franky",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Franky.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-froggy-vrm",
+    "title": "Froggy",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Froggy.vrm"
+    ]
+   },
+   {
     "id": "public-avatars-gallery-gary-grifter-1-0-vrm",
     "title": "GARY GRIFTER",
     "author": "NEONGLITCH86",
@@ -2214,6 +2380,19 @@
     "attributionRequired": false,
     "usedIn": [
      "public/avatars/gallery/GARY_GRIFTER_1_0.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-goatghost-vrm",
+    "title": "Goat Ghost",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/GoatGhost.vrm"
     ]
    },
    {
@@ -2292,6 +2471,58 @@
     "attributionRequired": false,
     "usedIn": [
      "public/avatars/gallery/LadyFawn.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-leafboy-vrm",
+    "title": "Leaf Boy",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/LeafBoy.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-lilshark-vrm",
+    "title": "Lil Shark",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/LilShark.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-lilteddy-vrm",
+    "title": "Lil Teddy",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/LilTeddy.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-lordpiggington-vrm",
+    "title": "Lord Piggington",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/LordPiggington.vrm"
     ]
    },
    {
@@ -2425,6 +2656,19 @@
     ]
    },
    {
+    "id": "public-avatars-gallery-two-tails-vrm",
+    "title": "Two-Tails",
+    "author": "0xded150f6c599b08950919cfb0b97516b6235a36b",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Two-Tails.vrm"
+    ]
+   },
+   {
     "id": "public-avatars-gallery-unicornperson-vrm",
     "title": "110_Unicorn Persona",
     "author": "Polygonal Mind",
@@ -2464,6 +2708,19 @@
     ]
    },
    {
+    "id": "public-avatars-gallery-weirdcat-vrm",
+    "title": "Weird Cat",
+    "author": "[VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b]",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/WeirdCat.vrm"
+    ]
+   },
+   {
     "id": "public-avatars-gallery-witch-vrm",
     "title": "Witch",
     "author": "Polygonal Mind",
@@ -2474,6 +2731,19 @@
     "attributionRequired": false,
     "usedIn": [
      "public/avatars/gallery/Witch.vrm"
+    ]
+   },
+   {
+    "id": "public-avatars-gallery-wizzir-vrm",
+    "title": "Wizzir",
+    "author": "Polygonal Mind",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "CC0 1.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/avatars/gallery/Wizzir.vrm"
     ]
    }
   ],
@@ -2591,6 +2861,90 @@
    }
   ],
   "ai-generated-art": [
+   {
+    "id": "public-crafted-starter",
+    "title": "crafted-starter",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: the owner's own Text to 3D crafts (primitive shapes written by language models on his own keys and plans), their pictures rendered by the Oasis itself; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/crafted-starter/craft_mluv2s8wkxus.webp",
+     "public/crafted-starter/craft_mlvdozzijei4.webp",
+     "public/crafted-starter/craft_mm14zqlf9rhz.webp",
+     "public/crafted-starter/craft_mm2jwaslfecr.webp",
+     "public/crafted-starter/craft_mm6kkipcexm6.webp",
+     "public/crafted-starter/craft_mma1pcjt40bb.webp",
+     "public/crafted-starter/craft_mmdxhcobe6lf.webp",
+     "public/crafted-starter/craft_mmdxhfi5hrew.webp",
+     "public/crafted-starter/craft_mmggde6ceysh.webp",
+     "public/crafted-starter/craft_mmgjygvcpzub.webp",
+     "public/crafted-starter/craft_mmgo6pqvpmij.webp",
+     "public/crafted-starter/craft_mmgy8q8p1i9l.webp",
+     "public/crafted-starter/craft_mmgy9ovrw2zq.webp",
+     "public/crafted-starter/craft_mmgyigj6lq9z.webp",
+     "public/crafted-starter/craft_mmjb4y2ybpwc.webp",
+     "public/crafted-starter/craft_mmjb54we6i83.webp",
+     "public/crafted-starter/craft_mmjcfksav1so.webp",
+     "public/crafted-starter/craft_mmmne619f58y.webp",
+     "public/crafted-starter/craft_mmmnku8bp5b8.webp",
+     "public/crafted-starter/craft_mmwq1ktoeu2q.webp",
+     "public/crafted-starter/craft_mmwq20ao20vz.webp",
+     "public/crafted-starter/craft_mns0cc8cwirk.webp",
+     "public/crafted-starter/craft_mpiq0kg8xip7.webp",
+     "public/crafted-starter/craft_mpiq1dcfj69b.webp",
+     "public/crafted-starter/craft_mpvaee88ire4.webp",
+     "public/crafted-starter/craft_mww9uvhaf07b.webp",
+     "public/crafted-starter/craft_mxhjee0m5w0e.webp",
+     "public/crafted-starter/craft_mxjfmzphzzei.webp",
+     "public/crafted-starter/scenes.json"
+    ]
+   },
+   {
+    "id": "public-sky-thumbs",
+    "title": "sky-thumbs",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Pictures of the skies this Oasis ships, cut at the horizon: of its own generated skies (MIT with the code) and of CC0 1.0 skies (Poly Haven, ambientCG)",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/sky-thumbs/alps_field.webp",
+     "public/sky-thumbs/apartment.webp",
+     "public/sky-thumbs/aurora_night.webp",
+     "public/sky-thumbs/aurora_night_sky.webp",
+     "public/sky-thumbs/autumn_ground.webp",
+     "public/sky-thumbs/belfast_sunset.webp",
+     "public/sky-thumbs/blue_grotto.webp",
+     "public/sky-thumbs/city.webp",
+     "public/sky-thumbs/clear_day.webp",
+     "public/sky-thumbs/clear_day_sky.webp",
+     "public/sky-thumbs/cyber_dusk.webp",
+     "public/sky-thumbs/dawn.webp",
+     "public/sky-thumbs/evening_road.webp",
+     "public/sky-thumbs/forest.webp",
+     "public/sky-thumbs/lobby.webp",
+     "public/sky-thumbs/night001.webp",
+     "public/sky-thumbs/night004.webp",
+     "public/sky-thumbs/night007.webp",
+     "public/sky-thumbs/night008.webp",
+     "public/sky-thumbs/night_preset.webp",
+     "public/sky-thumbs/oasis_dusk.webp",
+     "public/sky-thumbs/outdoor_umbrellas.webp",
+     "public/sky-thumbs/park.webp",
+     "public/sky-thumbs/pastel_dawn.webp",
+     "public/sky-thumbs/stadium.webp",
+     "public/sky-thumbs/stars.webp",
+     "public/sky-thumbs/studio.webp",
+     "public/sky-thumbs/sunny_vondelpark.webp",
+     "public/sky-thumbs/sunset.webp",
+     "public/sky-thumbs/umhlanga_sunrise.webp"
+    ],
+    "notes": "31 files"
+   },
    {
     "id": "public-splash",
     "title": "splash",
@@ -2763,7 +3117,7 @@
      "public/ui/cursors/glass/grab.png",
      "public/ui/cursors/glass/grab@2x.png"
     ],
-    "notes": "235 files"
+    "notes": "238 files"
    }
   ],
   "user-generated": [

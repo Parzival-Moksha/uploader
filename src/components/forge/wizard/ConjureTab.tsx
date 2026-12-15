@@ -10,6 +10,7 @@ import { useOasisStore } from '../../../store/oasisStore'
 import { PROVIDERS, REMESH_PRESETS, TRIPO_CHARACTER_TIER, type ProviderName } from '../../../lib/conjure/types'
 import { usePricing, getConjurePriceKey } from '../../../hooks/usePricing'
 import { OASIS_BASE, GalleryItem } from './shared'
+import { Roll } from '@/components/ui-kit/Roll'
 
 const FORGE_COLOR = '#F97316'
 
@@ -186,7 +187,7 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
             {selectedProvider.displayName} / {selectedTier.name}
           </span>
         </button>
-        {conjureExpanded === 'text' && (
+        <Roll open={conjureExpanded === 'text'}>{() => (
           <div className="px-3 pb-2 space-y-2" style={{ background: 'rgba(20, 20, 20, 0.3)' }}>
             {/* Provider + Tier row */}
             <div className="flex items-center gap-2 pt-1">
@@ -246,7 +247,7 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
               </button>
             </div>
           </div>
-        )}
+        )}</Roll>
       </div>
 
       {/* ░▒▓ IMAGE-TO-3D SECTION ▓▒░ */}
@@ -265,7 +266,7 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
             {imgSelectedProvider.displayName} / {imgSelectedTier.name}
           </span>
         </button>
-        {conjureExpanded === 'image' && (
+        <Roll open={conjureExpanded === 'image'}>{() => (
           <div className="px-3 pb-2 space-y-2" style={{ background: 'rgba(20, 20, 20, 0.3)' }}>
             {/* Drop zone / file picker */}
             <div
@@ -355,7 +356,7 @@ export function ConjureTabHeader({ setError }: ConjureTabProps) {
               </button>
             </div>
           </div>
-        )}
+        )}</Roll>
       </div>
 
     </div>

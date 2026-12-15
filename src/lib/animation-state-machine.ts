@@ -219,10 +219,16 @@ export class AnimationController {
 
   /** Transition to a new animation state with crossfade */
   /**
-   * options.timeScale: a custom clip's speed (a cast's throw squeezed into its cast time); options.restart: the same custom
-   * clip playing already starts again from its beginning (one throw per bolt), instead of being left as it is.
+   * options.timeScale: a custom clip's speed (a cast's throw squeezed into its cast time);
+   * options.restart: the same custom clip playing already starts again from its beginning (one throw per bolt), instead of being left as it is;
+   * options.fadeDuration: override crossfade seconds (e.g. snappy 0.04 s for fast punches so peak extension hits at full weight);
+   * options.startTime: start playback at a specific clip timestamp (e.g. clip.duration to clamp straight into a raised guard end pose).
    */
-  transitionTo(state: AnimState, customAnimId?: string, options?: { loop?: boolean; timeScale?: number; restart?: boolean }): void {
+  transitionTo(
+    state: AnimState,
+    customAnimId?: string,
+    options?: { loop?: boolean; timeScale?: number; restart?: boolean; fadeDuration?: number; startTime?: number },
+  ): void {
     if (this.disposed) return
 
     // Determine the clip ID
@@ -261,9 +267,14 @@ export class AnimationController {
     }
 
     // Already playing this state? Skip. (A run that changes its lean is not the same clip.)
-    // The same custom clip asked to start again (a new throw): from its beginning, at its new speed.
+    // The same custom clip asked to start again (a new throw or punch): from its beginning at full weight and new speed.
     if (options?.restart && state === 'custom' && this.currentAction && this.currentState === 'custom' && this.customAnimId === customAnimId) {
+      this.currentAction.stopFading()
+      this.currentAction.setEffectiveWeight(1)
       this.currentAction.reset()
+      if (options.startTime !== undefined) {
+        this.currentAction.time = Math.max(0, Math.min(options.startTime, clip.duration))
+      }
       this.currentAction.timeScale = options.timeScale ?? 1
       this.currentAction.play()
       return
@@ -292,6 +303,9 @@ export class AnimationController {
       return
     }
     newAction.reset()
+    if (options?.startTime !== undefined) {
+      newAction.time = Math.max(0, Math.min(options.startTime, clip.duration))
+    }
     const loopOnce = state === 'custom' && options?.loop === false
     newAction.setLoop(loopOnce ? THREE.LoopOnce : THREE.LoopRepeat, loopOnce ? 1 : Infinity)
     newAction.clampWhenFinished = loopOnce
@@ -299,14 +313,17 @@ export class AnimationController {
     newAction.timeScale = state === 'run' ? this.config.runTimeScale
       : state === 'sprint' ? this.config.sprintTimeScale
       : state === 'custom' && options?.timeScale ? options.timeScale : 1
-    if (!this.currentAction) {
+    const fade = options?.fadeDuration !== undefined ? Math.max(0, options.fadeDuration) : this.config.crossfadeDuration
+    if (!this.currentAction || fade === 0) {
+      if (this.currentAction && this.currentAction !== newAction) this.currentAction.stop()
+      newAction.stopFading()
       newAction.setEffectiveWeight(1)
       newAction.play()
       this.mixer.update(0)
     } else {
-      newAction.fadeIn(this.config.crossfadeDuration)
+      newAction.fadeIn(fade)
       newAction.play()
-      this.currentAction.fadeOut(this.config.crossfadeDuration)
+      if (this.currentAction !== newAction) this.currentAction.fadeOut(fade)
     }
 
     this.currentAction = newAction
@@ -429,6 +446,26 @@ export class AnimationController {
 
   getClipDuration(animId: string): number | null {
     return this.clips.get(animId)?.duration ?? null
+  }
+
+  /** True when the active custom clip is a one-shot (`LoopOnce`) whose end is governed by mixer time. */
+  isCustomOneShot(animId: string): boolean {
+    return this.currentState === 'custom' && this.customAnimId === animId && this.currentAction?.loop === THREE.LoopOnce
+  }
+
+  /** Normalized progress `[0, 1]` of the active `LoopOnce` custom clip on the mixer's own clock (null if not playing). */
+  getCustomProgress(animId: string): number | null {
+    if (!this.isCustomOneShot(animId) || !this.currentAction) return null
+    const duration = this.currentAction.getClip().duration
+    if (duration <= 0) return 1
+    return Math.max(0, Math.min(1, this.currentAction.time / duration))
+  }
+
+  /** True when a one-shot (`LoopOnce`) custom clip has reached its end on the animation mixer's own clock. */
+  isCustomFinished(animId: string): boolean {
+    if (!this.isCustomOneShot(animId) || !this.currentAction) return false
+    const duration = this.currentAction.getClip().duration
+    return duration <= 0 || this.currentAction.time >= duration - 1e-4
   }
 
   // ── VELOCITY-BASED AUTO-TRANSITION ───────────────────────────────────

@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { originAllowed } from './guard.js';
 
 const MAX_FILES = 2000;
 const byId = new Map(); // id -> { path, mediaType, isImage }
@@ -203,6 +204,18 @@ export async function serveAttachment(id, res, req = null) {
   }
 }
 
+/**
+ * CORS for a sent file, so the VR panel can draw a picture or video into a canvas texture without tainting it
+ * (crossOrigin='anonymous'). Only a loopback page gets it: the guard (guard.js) already refuses any other Origin,
+ * and this echoes that same check, never '*'. No Origin (an <img> without crossOrigin, curl) gets no header.
+ * @param {import('node:http').IncomingMessage | null} req
+ */
+export function readableBy(req) {
+  const origin = req?.headers?.origin;
+  if (typeof origin !== 'string' || !origin || origin === 'null' || !originAllowed(origin)) return {};
+  return { 'access-control-allow-origin': origin, vary: 'Origin' };
+}
+
 /** @param {string} id @param {import('node:http').ServerResponse} res @param {import('node:http').IncomingMessage | null} [req] */
 async function sendAttachment(id, res, req = null) {
   const file = byId.get(id);
@@ -232,6 +245,7 @@ async function sendAttachment(id, res, req = null) {
     ...(audio ? { 'accept-ranges': 'bytes' } : {}),
     'content-length': range ? range.end - range.start + 1 : stat.size,
     ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${stat.size}` } : {}),
+    ...readableBy(req),
   };
   res.writeHead(range ? 206 : 200, headers);
   const stream = handle.createReadStream(range || undefined);

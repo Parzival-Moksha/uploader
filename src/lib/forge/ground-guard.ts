@@ -4,7 +4,7 @@
 // over the sky (owner, 20 Nov; a newcomer's first worlds must not drop them into nothing). Here a step from solid
 // footing onto a spot with nothing under the feet is refused; the player slides along the edge instead (the part
 // of the step that stays on ground is kept). Worlds with a ground preset walk as before.
-// "Under the feet": a ray from STEP_UP above the feet to STEP_DOWN below them hits a visible crafted mesh (tagged
+// "Under the feet": a ray from STEP_UP above the feet through the base floor hits a visible crafted mesh (tagged
 // userData.oasisCraftedScene by CraftedSceneRenderer): the floor, or something standing on it (a ray starting inside a
 // bench or a plinth would not hit it, and boxed the player in at Neon Harbor's spawn). Off the edge nothing is in
 // that band; water a little lower (Neon Harbor, -1.4) is not ground. Answers are cached per CELL metres, so walking costs a few rays a second.
@@ -57,7 +57,9 @@ export function groundUnder(scene: THREE.Object3D, worldKey: string, x: number, 
   origin.set((Math.floor(x / CELL) + 0.5) * CELL, feetY + STEP_UP, (Math.floor(z / CELL) + 0.5) * CELL)
   ray.set(origin, down)
   ray.near = 0
-  ray.far = STEP_UP + STEP_DOWN
+  // A craft can stand several metres above the island. Let gravity take the
+  // player back to the floor while still rejecting the sea below the island.
+  ray.far = STEP_UP + Math.max(0, feetY) + STEP_DOWN
   const hit = ray.intersectObjects(guard.roots, true).some(h => visibleMesh(h.object))
   guard.cells.set(cell, hit)
   return hit

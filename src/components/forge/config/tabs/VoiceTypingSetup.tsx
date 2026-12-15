@@ -15,6 +15,7 @@ import { forgetEarsProbe } from '@/lib/voice/dictation-route'
 import { VoiceSetupLine } from '@/components/village/VoiceSetupLine'
 import { DEFAULT_VOICE_TYPING_ENGINE, getVoiceTypingEngine, subscribeVoiceTypingEngine } from '@/lib/voice/voice-typing-engine'
 import { DEFAULT_VOICE_MESSAGE_ENGINE, getVoiceMessageEngine, subscribeVoiceMessageEngine } from '@/lib/voice/voice-message-engine'
+import { Roll } from '@/components/ui-kit/Roll'
 
 /** What this PC has: an ElevenLabs key in the engine, the local helper installed. null: not known yet. */
 interface Ears { offline: boolean; key: boolean | null; helper: boolean | null }
@@ -91,7 +92,7 @@ export function VoiceTypingSetup() {
     <div className={lines.length || showInstall ? 'mt-2 rounded-lg border border-white/10 bg-black/25 p-2 text-[10.5px] leading-snug text-white/65' : 'mt-1 text-[10.5px] leading-snug text-white/65'} data-voice-setup-lines={lines.length}>
       {lines.map(line => <div key={line}>{line}</div>)}
       <VoiceSetupLine className="mt-1" />
-      {showInstall && (
+      <Roll open={showInstall}>
         <div className="mt-1.5">
           <KitButton
             variant="primary"
@@ -105,7 +106,7 @@ export function VoiceTypingSetup() {
           {install?.state === 'installing' && install.text && <div className="mt-1 text-white/60">{install.text}</div>}
           {(install?.state === 'failed' || install?.state === 'off' || install?.state === 'unsupported') && install.error && <div role="alert" className="mt-1 text-amber-200">{install.error}</div>}
         </div>
-      )}
+      </Roll>
     </div>
   )
 }

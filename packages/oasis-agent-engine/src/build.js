@@ -16,7 +16,7 @@
 // Pure: no I/O.
 
 import { nameSkeleton } from './origin.js';
-import { cleanAllowRules } from './allow-rules.js';
+import { cleanAllowRules, rulesText } from './allow-rules.js';
 
 const RULE = /^[A-Za-z][\w-]*(\(.{1,380}\))?$/;
 const MODEL = /^[a-z0-9][a-z0-9.\[\]-]{1,60}$/i;
@@ -158,40 +158,76 @@ export function buildExtrasAdded(next, now) {
 }
 
 /**
- * What a full build is granted, for the card he answers. The whole grant is always said: whoever asks writes the deny
- * list, so a rule on it never takes a word off this line (Merge Goat's HOLD on 069eda0a).
+ * The kinds of rules against a build, in words, in the order they are said. A kind is [words, its rules, the exact rules
+ * it takes to say it without a limit]. Those are compared as whole strings, since the asker writes the list: a rule that
+ * only looks like one (Bash(say.mjs nothing), Read(C:/nowhere/x.env)) bars nothing. When one of them is missing the
+ * words say '(only some ways)' (Merge Goat's HOLDs on 069eda0a and e1bdee6d). [a, b] in the list: either will do.
  */
-export function fullGrantText(deny = []) {
-  return `each build agent a full agent: anything, without asking (bypass), the world, its memory, the web, messages to agents${deny.length ? ' (less the rules below)' : ''}`;
-}
-
-/**
- * The rules against it, in words, for the same card (Tyler, 9 Dec: he could not see there that messages, uploads, his
- * Chrome and paid tools have rules against them). Every rule is counted once: a known kind by its name, anything else as
- * it is written. A rule stops only what it names, and the line says so: one narrow rule must not read as a whole kind
- * barred. -> one line, or null when there is none.
- */
+const shells = (...rules) => rules.flatMap((r) => [`Bash(${r})`, `PowerShell(${r})`]);
 const BAR_KINDS = [
-  ['messages to other agents', /(say|tell|wake)\.mjs|^SendMessage$|^PushNotification$/],
-  ['his own Chrome', /^mcp__claude-in-chrome/],
-  ['uploading or pushing', /upload|git push/i, /^(Bash|PowerShell)\(/],
-  ['reading key and sign-in files', /\.env|\.ssh|\.aws|\.oasis|\.codex|credentials|AppData/i, /^Read\(/],
-  ['the paid tools of the Oasis', /^mcp__oasis__(generate_|text_to_|conjure_|process_conjured|avatarpic_)/],
-  ['starting later runs of itself', /^(RemoteTrigger|CronCreate|ScheduleWakeup)$/],
+  ['messages to other agents', /(say|tell|wake)\.mjs|^SendMessage$|^PushNotification$/, [...shells('*say.mjs*', '*tell.mjs*', '*wake.mjs*'), 'SendMessage']],
+  ['your own Chrome', /^mcp__claude-in-chrome/, [['mcp__claude-in-chrome', 'mcp__claude-in-chrome__*']]],
+  ['uploading', /^(Bash|PowerShell)\(.*(upload|git push)/i, ['Bash(git push*)', ...shells('*upload_chain*', '*uploader.py*'), 'Bash(*innermost.upload*)', 'Bash(*oasis-uploader*)', 'Bash(*upload_extras*)']],
+  ['key and sign-in files', /^Read\(.*(\.env|\.ssh|\.aws|\.oasis|\.codex|credentials|AppData)/i, ['Read(//**/.env)', 'Read(//**/.env.*)', 'Read(~/.ssh/**)', 'Read(~/.aws/**)', 'Read(~/.oasis/**)', 'Read(~/.codex/**)', 'Read(//**/.credentials.json)', 'Read(~/AppData/Roaming/**)', 'Read(~/AppData/Local/Google/**)']],
+  ["the Oasis's paid tools", /^mcp__oasis__(generate_|text_to_|conjure_|process_conjured|avatarpic_)/, ['generate_image', 'generate_video', 'generate_voice', 'text_to_pic', 'text_to_pic_building', 'text_to_video', 'text_to_music', 'conjure_asset', 'conjure_framed_picture', 'process_conjured_asset', 'avatarpic_merlin', 'avatarpic_user'].map((n) => `mcp__oasis__${n}`)],
+  ['starting later runs of itself', /^(RemoteTrigger|CronCreate|ScheduleWakeup)$/, ['RemoteTrigger', 'CronCreate', 'ScheduleWakeup']],
+  ['clearing a world', /^mcp__oasis__clear_world$/, ['mcp__oasis__clear_world']],
 ];
-export function barsText(deny = []) {
-  if (!deny.length) return null;
-  const count = (n) => `${n} rule${n === 1 ? '' : 's'}`;
+/** Deny rules in words: 'messages to other agents, your own Chrome, ...'; a rule of no known kind as it is written. */
+export function barWords(deny = []) {
   const left = [...deny];
   const said = [];
-  for (const [words, ...tests] of BAR_KINDS) {
-    const hit = left.filter((r) => tests.every((t) => t.test(r)));
+  for (const [words, kind, whole] of BAR_KINDS) {
+    const hit = left.filter((r) => kind.test(r));
     if (!hit.length) continue;
-    said.push(`${words} (${count(hit.length)})`);
+    said.push(whole.every((w) => [w].flat().some((r) => hit.includes(r))) ? words : `${words} (only some ways)`);
     for (const r of hit) left.splice(left.indexOf(r), 1);
   }
   const more = left.length > 8 ? `, and ${left.length - 8} more` : '';
-  return `${count(deny.length)} against it (each stops only what it names, and a script it writes itself could get around one): ${[...said, ...left.slice(0, 8).map((r) => clip(r, 80))].join(', ')}${more}`;
+  return `${[...said, ...left.slice(0, 8).map((r) => short(r, 80))].join(', ')}${more}`;
+}
+
+/** In one line; a longer one ends with a mark. */
+function short(v, n) { const s = clip(v, n + 1); return s.length > n ? `${s.slice(0, n)}…` : s; }
+
+const modelWords = (m) => { const x = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(m || ''); return x ? `Claude ${x[1][0].toUpperCase()}${x[1].slice(1)} ${x[2]}${x[3] ? `.${x[3]}` : ''}` : m; };
+/** One of a build's fixed variables as a sentence, or null for one that changes nothing he would care about (text encoding). */
+function settingWords(name, value) {
+  if (/^PYTHON/.test(name)) return null;
+  const on = value !== undefined;
+  if (name === 'ASIPILL_IMAGE_FALLBACK') return value === '0' ? 'Pictures only from the ChatGPT plan, never the paid service.' : 'When the ChatGPT plan fails, a picture may come from the paid service.';
+  if (name === 'HEAVY_JOB_PRIORITY') return on ? 'It goes ahead of other heavy work on this PC.' : 'It no longer goes ahead of other heavy work on this PC.';
+  return on ? `A setting for its scripts: ${name} is ${short(value, 300)}.` : `A setting its scripts no longer get: ${name}.`;
+}
+
+/**
+ * What the owner is asked when someone wants a wider build list for `name` (index.js setBuildProfile), on his page and on
+ * Telegram alike -> { what, lines }. The grant comes first and whole (the owner, 10 Dec: '45 rules against it' read to him
+ * as rules he was signing). Then what is not barred any more and the warning about its own scripts, then the rest in short
+ * lines; a long list of what is added comes last, so nothing that matters is below it, out of sight (Merge Kid, 10 Dec).
+ * A full build is said whole every time, whatever it had before. by: 'by Tyler (an agent of this village)'.
+ */
+export function buildAskWords({ name, next, now = null, by = '' }) {
+  const oldEnv = { ...(now?.env || {}) }; const env = { ...(next.env || {}) };
+  const today = { ...(next.envIfToday || {}) }; const oldToday = { ...(now?.envIfToday || {}) };
+  const settings = (a, b, every) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((n) => every ? n in a || n in b : a[n] !== b[n]).map((n) => settingWords(n, a[n])).filter(Boolean);
+  const gone = (now?.deny || []).filter((r) => !(next.deny || []).includes(r));
+  const added = next.full ? [] : next.allow.filter((t) => !(now?.allow || []).includes(t));
+  const rules = !next.full && next.rules && !buildRulesWithin({ rules: next.rules }, now);
+  const lines = [];
+  if (gone.length) lines.push(`No longer barred: ${barWords(gone)}.`);
+  if (!next.full && scriptsWarning(next.allow)) lines.push(scriptsWarning(next.allow));
+  if (next.deny?.length) lines.push(`Still barred: ${barWords(next.deny)}.`, 'That stops the usual ways. A script a builder writes itself could get around it.');
+  else if (next.full) lines.push('Nothing is barred.');
+  const cwd = next.cwd ? `in the folder ${next.cwd}` : "in the agent's own folder";
+  lines.push(`Each runs on ${next.model ? modelWords(next.model) : "the agent's own model"}, ${cwd}, at most ${next.atMostAlive || 4} at a time.`);
+  lines.push(...settings(env, oldEnv, next.full));
+  for (const s of settings(today, oldToday, next.full)) lines.push(`Only for today's one: ${s[0].toLowerCase()}${s.slice(1)}`);
+  if (now?.lowPriority && !next.lowPriority) lines.push('It no longer gives way to what you run on this PC.');
+  if (by) lines.push(`Asked ${by}.`);
+  if (rules) lines.push(`Its own rules: ${rulesText(next.rules)}`);
+  if (added.length) lines.push(`New on the list of what they run without asking (${added.length}):`, ...added);
+  return { what: next.full ? `${name} builders may do anything without asking.` : added.length || rules ? `${name} builders may do more without asking.` : `${name} builders run in a new way.`, lines };
 }
 
 /** The failing line of a stopped build (index.js buildStop): his words in one line of 200 at most, or the time-out line. */
@@ -327,7 +363,7 @@ export function runsOwnScripts(allow = []) {
 /** The warning his YES carries when the list runs scripts (one line). */
 export function scriptsWarning(allow = []) {
   const r = runsOwnScripts(allow);
-  return r.length ? `Note: ${r.length} of these let the build run code it writes itself (${r.slice(0, 3).join(', ')}${r.length > 3 ? ', ...' : ''}). Such code could read a named sender's secret file in ~/.oasis/senders and post as that sender (a watcher, or Anorak's scripts). The list then stops mistakes, not a determined build.` : ''
+  return r.length ? `Note: ${r.length} of the commands on its list let the build run code it writes itself (${r.slice(0, 3).join(', ')}${r.length > 3 ? ', ...' : ''}). Such code could read a named sender's secret file in ~/.oasis/senders and post as that sender (a watcher, or Anorak's scripts). The list then stops mistakes, not a determined build.` : ''
 }
 
 /**

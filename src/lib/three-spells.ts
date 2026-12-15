@@ -5,6 +5,7 @@
 // one non-combat. A timed spell ("machine gun, you get it for 10 seconds") ends and three new cards come ("we should
 // force them"); opening the spell book or "free play" ends the guided round. Replaces the bolt-in-hand prototype.
 // 'A new sky' (the pool id stays random-sky) shows a row of skies to pick from (the owner, 8 Dec: 'where I get to choose').
+// 'Change the ground' shows a row of grounds the same way (the owner, 14 Dec: "players get offered ground-changing right away").
 // Pure state here (no React, no three): the page side draws the cue and the cards and casts the chosen spell.
 
 export const THREE_SPELLS_POOL = [
@@ -15,6 +16,7 @@ export const THREE_SPELLS_POOL = [
   'brush-wand',
   'random-object',
   'random-sky',
+  'change-ground',
   'portal-create',
   'text-to-3d',
   'text-3d',
@@ -24,6 +26,10 @@ export const THREE_SPELLS_POOL = [
   'browser',
 ] as const
 export type PoolSpellId = typeof THREE_SPELLS_POOL[number]
+
+/** The grounds the 'Change the ground' card offers (GROUND_PRESETS ids), each with a small picture at
+ *  public/ground/thumbs/<id>.webp, so a phone never fetches the 1k textures just to choose. */
+export const GROUND_CHOICE_IDS = ['grass', 'beach', 'snow', 'lava', 'cobble', 'marble', 'dirt', 'gravel'] as const
 
 export const COMBAT_POOL: ReadonlySet<PoolSpellId> = new Set(['firebolt', 'lightning-bolt', 'ice-bolt', 'machine-gun'])
 
@@ -36,6 +42,7 @@ export const SPELL_SECONDS: Record<PoolSpellId, number | null> = {
   'brush-wand': 60,
   'random-object': 20,
   'random-sky': null,
+  'change-ground': null,
   'portal-create': null,
   'text-to-3d': null,
   'text-3d': null,
@@ -79,6 +86,14 @@ export function threeSpellsEnabled(search: string | null = typeof window !== 'un
     if (kept === '0') return false
   } catch {}
   return process.env.NEXT_PUBLIC_OASIS_THREE_SPELLS === '1'
+}
+
+/** A fresh token for one random-object placement the spell issues. */
+let placementTokens = 0
+export function newPlacementToken(): string { placementTokens += 1; return `three-spells-${placementTokens}` }
+/** A finished own placement is the spell's cast only when it carries the token of the pending the spell issued. */
+export function placementIsTheSpells(issued: string | null, finished: string | null | undefined): boolean {
+  return Boolean(issued) && issued === finished
 }
 
 /** After the world has really loaded: this long before the cue and the cards (the owner: "two seconds after"). */
@@ -141,6 +156,20 @@ export function armThreeSpells(): void {
   if (state.phase !== 'off') return
   state = { ...state, phase: 'waiting' }
   emit()
+}
+
+/**
+ * "Choose a spell" may start: the visitor's body has been drawn and steady CUE_DELAY_MS (loadedAt), the world on screen
+ * has been open that long (openAt: arrived, the linked world if any, and not a Google Form or slide-deck world; Anorakdev,
+ * 14 Dec: who opens one came to fill in the form or watch the deck), and the first quests are over. null: not yet.
+ */
+export function cueMayStart(loadedAt: number | null, openAt: number | null, now: number, questsRunning: boolean): boolean {
+  return loadedAt !== null && openAt !== null && now - loadedAt >= CUE_DELAY_MS && now - openAt >= CUE_DELAY_MS && !questsRunning
+}
+
+/** Since when the world on screen has been open (first-quests questWorldKindNow): kept while open, null otherwise. */
+export function openSince(previous: number | null, kind: 'loading' | 'quiet' | 'open', now: number): number | null {
+  return kind === 'open' ? previous ?? now : null
 }
 
 /** The world has really loaded (first frames steady, the visitor's own body drawn) and CUE_DELAY_MS has passed. */

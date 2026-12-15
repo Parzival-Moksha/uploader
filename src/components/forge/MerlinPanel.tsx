@@ -39,6 +39,7 @@ import {
   type ClientAgentSessionCacheRecord,
 } from '@/lib/agent-session-cache-client'
 import { removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage'
+import { Roll } from '@/components/ui-kit/Roll'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TYPES — Merlin SSE event shapes
@@ -692,7 +693,7 @@ function MerlinThinkingPill({ content }: { content: string }) {
         <span className="w-1.5 h-1.5 rounded-full bg-purple-400/60" />
         {expanded ? '▾' : '▸'} thinking ({content.length} chars)
       </button>
-      {expanded && (
+      <Roll open={expanded}>{() => (
         <div
           className="mt-1 px-3 py-2 rounded-lg text-[10px] font-mono leading-relaxed overflow-y-auto whitespace-pre-wrap"
           style={{
@@ -704,7 +705,7 @@ function MerlinThinkingPill({ content }: { content: string }) {
         >
           {content}
         </div>
-      )}
+      )}</Roll>
     </div>
   )
 }

@@ -17,12 +17,22 @@ import { worldMutationBus, type WorldMutation } from '@/lib/world-mutation-bus'
 import { legacyMutationToWorldCommand, worldCommandToLegacyMutation } from '@/lib/world-commands/legacy-map'
 import { commandTouchesDurableWorldState } from '@/lib/world-commands/types'
 import { colorForPlayerId as colorForId } from '@/lib/multiplayer-color'
+import {
+  getOrCreatePresencePlayerId,
+  isPlaceholderDisplayName,
+  readStoredPresenceName,
+  rememberPresenceDisplayName,
+  resolveRemotePlayerAvatarUrl,
+  resolveVisitorDisplayName,
+  visitorAvatarForSeed,
+} from '@/lib/multiplayer-identity'
 import { withProfileAvatarBust } from '@/lib/profile-avatar-url'
 import { readProfile } from '@/lib/profile-client'
 import { showNotice } from './GlobalNotice'
 import { hopFromFullCopy, isCopyFullError, useRoomChip } from '@/lib/room-chip'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useOasisStore } from '@/store/oasisStore'
+import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 import { appendWorldChatMessage, recentChatBySession, setWorldChatSender, useWorldChat } from '@/lib/world-chat'
 import { getRemoteCast } from '../../lib/remote-cast'
 import { RemoteVRMAvatar } from './RemoteVRMAvatar'
@@ -169,35 +179,12 @@ const REMOTE_POSITION_CATCHUP = 9
 const REMOTE_YAW_CATCHUP = 9
 
 function makePresenceId(): string {
-  if (typeof window !== 'undefined') {
-    const key = 'oasis-presence-player-id'
-    const randomId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-      ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
-      : Math.random().toString(36).slice(2, 14)
-    try {
-      const existing = window.sessionStorage.getItem(key)
-      if (existing) return existing
-    } catch {}
-    const id = `player-${randomId}`
-    try { window.sessionStorage.setItem(key, id) } catch {}
-    return id
-  }
-  const randomId = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-    ? crypto.randomUUID().replace(/-/g, '').slice(0, 12)
-    : Math.random().toString(36).slice(2, 14)
-  return `player-${randomId}`
+  return getOrCreatePresencePlayerId()
 }
 
 function makePresenceName(playerId: string): string {
   if (typeof window === 'undefined') return 'Visitor'
-  const key = 'oasis-presence-player-name'
-  try {
-    const existing = window.localStorage.getItem(key)
-    if (existing) return existing
-  } catch {}
-  const name = `Visitor ${playerId.slice(-4).toUpperCase()}`
-  try { window.localStorage.setItem(key, name) } catch {}
-  return name
+  return resolveVisitorDisplayName(playerId, { storedName: readStoredPresenceName() })
 }
 
 // (colorForId is imported above from @/lib/multiplayer-color — single source
@@ -269,7 +256,10 @@ function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomP
   const smoothedSpeedRef = useRef<number>(0)
   const [speed, setSpeed] = useState(0)
   const color = player.color || '#38bdf8'
-  const avatarUrl = player.avatarUrl || ''
+  const avatarUrl = resolveRemotePlayerAvatarUrl(player)
+  const displayName = resolveVisitorDisplayName(player.playerId || player.sessionId, {
+    profileName: player.displayName,
+  })
 
   // One-shot seed: place the group at the player's incoming pose before the
   // first useFrame runs, so a new remote doesn't appear at world origin and
@@ -432,7 +422,7 @@ function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomP
       profileAvatarUrl={player.profileAvatarUrl}
       cacheKey={player.sessionId}
       combatId={`pvp:${player.sessionId}`}
-      displayName={player.displayName}
+      displayName={displayName}
       color={color}
       speed={speed}
       animState={player.animState}
@@ -458,12 +448,7 @@ export function MultiplayerPresenceLayer() {
     const id = s.viewingWorldId || s.activeWorldId
     return s.worldRegistry.find(world => world.id === id)?.pvpEnabled === true
   })
-  const activeWorldIsGoogleForm = useOasisStore(s =>
-    s.spatialWebObjects.some(object =>
-      object.action?.type === 'submit_form' &&
-      object.action.destination?.type === 'google_form',
-    ),
-  )
+  const activeWorldIsGoogleForm = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
   const avatarUrl = useOasisStore(s => s.avatar3dUrl)
   // Latest avatarUrl read at connect time. After connect, we send profile
   // mutations on changes instead of reconnecting the whole room.
@@ -518,7 +503,10 @@ export function MultiplayerPresenceLayer() {
     playerIdRef.current = playerId
     playerNameRef.current = makePresenceName(playerId)
     playerColorRef.current = colorForId(playerId)
-  }, [])
+    if (hostedOasis && !avatarUrlRef.current) {
+      avatarUrlRef.current = visitorAvatarForSeed(playerId)
+    }
+  }, [hostedOasis])
 
   // Override the legacy `Visitor XXXX` localStorage name with the user's
   // actual profile.displayName once it loads, AND re-pull whenever the user
@@ -541,11 +529,11 @@ export function MultiplayerPresenceLayer() {
       const avatarUrl = profileAvatarUrl || ''
       profileAvatarUrlRef.current = avatarUrl
       const patch: { displayName?: string; profileAvatarUrl?: string } = { profileAvatarUrl: avatarUrl }
-      // Skip the default placeholders — only override the legacy Visitor
-      // label when the user picked a real name.
-      if (fromProfile && fromProfile !== 'Player 1' && fromProfile !== 'Wanderer') {
+      // Skip generic placeholders ("Player 1", "Brave", "Wanderer", "Visitor XXXX")
+      // so strangers keep their fun Adjective + Animal default until they choose a name.
+      if (!isPlaceholderDisplayName(fromProfile)) {
         playerNameRef.current = fromProfile
-        try { window.localStorage.setItem('oasis-presence-player-name', fromProfile) } catch {}
+        rememberPresenceDisplayName(fromProfile)
         patch.displayName = fromProfile
       }
       sendProfilePatch(patch)
@@ -569,9 +557,9 @@ export function MultiplayerPresenceLayer() {
           if (typeof data?.mana === 'number') {
             manaRef.current = Math.max(0, Math.min(maxManaRef.current, data.mana))
           }
-          if (!data?.displayName) return
+          if (!data) return
           const profileAvatarUrl = withProfileAvatarBust(data.avatar_url, Date.now()) || ''
-          apply(data.displayName.trim(), profileAvatarUrl)
+          apply((data.displayName || '').trim(), profileAvatarUrl)
         })
         .catch(() => {})
     }

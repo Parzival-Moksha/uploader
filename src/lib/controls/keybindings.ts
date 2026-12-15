@@ -33,7 +33,7 @@ export const NEARBY_AGENT_CONTROLS = ['nearby-agent-1', 'nearby-agent-2', 'nearb
 export type ControlId =
   | 'walk-forward' | 'walk-back' | 'walk-left' | 'walk-right' | 'run' | 'jump' | 'walk-slow' | 'fly-up' | 'fly-down' | 'sit' | 'dance'
   | 'camera-mode'
-  | 'use' | 'focus' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-play' | 'video-back' | 'video-forward' | 'talk' | 'delete'
+  | 'use' | 'focus' | 'read' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-play' | 'video-back' | 'video-forward' | 'talk' | 'delete'
   | (typeof NEARBY_AGENT_CONTROLS)[number]
   | 'handle-move' | 'handle-turn' | 'handle-scale'
   | 'menu' | 'map' | 'spellbook' | 'character' | 'quest-log' | 'rest'
@@ -70,6 +70,7 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   'camera-mode': { id: 'camera-mode', group: 'look', label: 'Camera: Shift cycles free mouse, mouse-look, noclip; Ctrl+Shift flies (noclip) and back', code: 'KeyC' },
   use: { id: 'use', group: 'select', label: "Use: the nearest agent's panel, a window, a reading table (again to close)", code: 'KeyE' },
   focus: { id: 'focus', group: 'select', label: "Full screen: an agent's view or a reading table (again to close); talk to Merlin", code: 'KeyF' },
+  read: { id: 'read', group: 'select', label: 'Read the Pill Deck card next to you, full screen (again to close)', code: 'KeyR' },
   'next-agent': { id: 'next-agent', group: 'select', label: 'Next agent that needs you', code: 'KeyN' },
   'nearby-agent-1': { id: 'nearby-agent-1', group: 'select', label: 'Open the nearest agent in talk reach', code: 'Digit1' },
   'nearby-agent-2': { id: 'nearby-agent-2', group: 'select', label: 'Open the second-nearest agent in talk reach', code: 'Digit2' },
@@ -188,7 +189,7 @@ export function controlCode(id: ControlId): string {
   if (saved[id] !== undefined) return saved[id]
   const code = REBINDABLE[id].code!
   // New defaults leave keys claimed by an older custom binding with the action the player chose.
-  if (id === 'map' || id === 'sit' || id === 'dance' || NEARBY_AGENT_CONTROLS.some(control => control === id)) {
+  if (id === 'map' || id === 'sit' || id === 'dance' || id === 'read' || NEARBY_AGENT_CONTROLS.some(control => control === id)) {
     if (Object.values(saved).includes(code)) return ''
   }
   return code

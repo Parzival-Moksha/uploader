@@ -13,10 +13,14 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
 import { missionsDir } from '@/lib/oasis-settings'
-import { readRecentMissionWork } from '@/lib/village/ledger-stats-server'
+import { siliconPictureUrl } from '@/lib/village/silicon-cover-server'
+import { readRecentMissionWork, readSiliconMissionAccounting } from '@/lib/village/ledger-stats-server'
+import { emptySiliconAccounting, unknownSiliconAccounting } from '@/lib/village/silicon-accounting'
 import { questionsDir } from '@/lib/village/carbon-server'
-import { isMissionFile, isMissionPicture, parseMission, rankMissions } from '@/lib/village/village-missions'
+import { isMissionFile, parseMission, rankMissions } from '@/lib/village/village-missions'
 import { appendMissionLog, missionFileName, newMissionMarkdown, setMissionHeader, type MissionHeaderPatch } from '@/lib/village/village-mission-edit'
+import { removeHeader, setHeader } from '../../../../../packages/oasis-agent-engine/src/mission-thread.js'
+import { isDoneState } from '@/lib/village/mission-list'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -53,27 +57,24 @@ export async function GET(request: NextRequest) {
     // No folder on this machine: an empty wall, not an error.
     return NextResponse.json({ dir, missions: [], error: 'missions folder not found' })
   }
-  // Pictures: `pictures/<name>` from the mission's `picture:` line, or one named like the mission file.
-  const pictures = new Map<string, number>()
-  try {
-    for (const name of (await fs.readdir(path.join(dir, 'pictures'))).filter(isMissionPicture)) {
-      pictures.set(name.toLowerCase(), Math.round((await fs.stat(path.join(dir, 'pictures', name))).mtimeMs))
-    }
-  } catch { /* no pictures yet */ }
-  const pictureUrl = (file: string, named: string): string | null => {
-    const stem = file.replace(/\.md$/i, '').toLowerCase()
-    const found = [named, `${stem}.jpg`, `${stem}.png`, `${stem}.webp`, `${stem}.jpeg`].find(name => name && pictures.has(name.toLowerCase()))
-    return found ? `/api/village/missions/picture?name=${encodeURIComponent(found)}&v=${pictures.get(found.toLowerCase())}` : null
-  }
   // Bare legacy ledger stems cannot distinguish the two lanes. Leave collisions unknown.
   const carbonStems = await fs.readdir(questionsDir()).then(files => new Set(files.filter(name => /\.md$/i.test(name)).map(name => name.replace(/\.md$/i, '').toLowerCase()))).catch(error => (error as NodeJS.ErrnoException).code === 'ENOENT' ? new Set<string>() : null)
-  const recent = carbonStems ? await readRecentMissionWork(Date.now(), undefined, carbonStems).catch(() => null) : null
+  const [recent, accountingMap] = carbonStems
+    ? await Promise.all([
+        readRecentMissionWork(Date.now(), undefined, carbonStems).catch(() => null),
+        readSiliconMissionAccounting(undefined, carbonStems).catch(() => null),
+      ])
+    : [null, null]
   const missions = (await Promise.all(names.map(async name => {
     try {
       const mission = parseMission(name, await fs.readFile(path.join(dir, name), 'utf8'))
       const stem = name.replace(/\.md$/i, '')
-      const known = recent && (recent[stem] !== undefined || !carbonStems?.has(stem.toLowerCase()))
-      return { ...mission, pictureUrl: pictureUrl(name, mission.picture), ...(known ? { lastWorkAt: recent[stem] ?? null } : {}) }
+      const stemKey = stem.toLowerCase()
+      const known = recent && (recent[stem] !== undefined || !carbonStems?.has(stemKey))
+      const accounting = accountingMap === null
+        ? unknownSiliconAccounting()
+        : accountingMap[stemKey] ?? emptySiliconAccounting()
+      return { ...mission, pictureUrl: await siliconPictureUrl(path.join(dir, 'pictures'), name, mission.picture), ...(known ? { lastWorkAt: recent[stem] ?? null } : {}), accounting }
     } catch {
       return null // deleted between the listing and the read
     }
@@ -93,7 +94,13 @@ export async function PATCH(request: NextRequest) {
     const { markdown, changes } = setMissionHeader(before, body.patch)
     if (!changes.length) return NextResponse.json({ ok: true, changes })
     const by = typeof body.by === 'string' && body.by.trim() ? body.by : 'owner'
-    await fs.writeFile(file, appendMissionLog(markdown, { at: stamp(), who: by, text: changes.join(', ') }), 'utf8')
+    const at = stamp()
+    // Closed from the page: the time is part of the record (the done list sorts by it).
+    const moved = changes.some(change => change.startsWith('state '))
+    const closed = moved && isDoneState(String(body.patch.state || ''))
+    // Moved back from done: the old stamp must not speak for the next finish.
+    const kept = moved && !closed ? removeHeader(markdown, 'done-at') : markdown
+    await fs.writeFile(file, appendMissionLog(closed ? setHeader(markdown, { 'done-at': at }) : kept, { at, who: by, text: changes.join(', ') }), 'utf8')
     return NextResponse.json({ ok: true, changes })
   } catch {
     return fail(404, 'mission not found')

@@ -12,7 +12,7 @@
 
 'use client'
 
-import { createContext, useState, useRef, useCallback, useEffect, useMemo, useContext, type PointerEvent as ReactPointerEvent } from 'react'
+import { createContext, useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo, useContext, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useOasisStore } from '../../store/oasisStore'
 import { SettingsContext } from '../scene-lib/contexts'
@@ -20,12 +20,20 @@ import { LIGHT_INTENSITY_MAX, LIGHT_INTENSITY_STEP } from '../../lib/conjure/typ
 import type { MovementPreset, ObjectBehavior, AnimationConfig, ModelStats, VRMExpressionConfig, ObjectInteractionAction } from '../../lib/conjure/types'
 import { formatNumber, formatBytes } from './ModelPreview'
 import { ANIMATION_LIBRARY, ANIM_CATEGORIES, LIB_PREFIX, loadAnimationClip, type AnimCategory } from '../../lib/forge/animation-library'
+import { mixamoGaitsAvailable } from '../../lib/forge/locomotion-set'
+import { offeredObjectClips } from '../../lib/forge/offered-clips'
 import { FRAME_STYLES, getAudioElement } from './WorldObjects'
 import { resolveFrameId } from '@/lib/frames/frame-registry.js'
 import { useUILayer } from '@/lib/input-manager'
+import { KitButton, KitChip, KitPanel, KitSlider, useKitStyle } from '@/components/ui-kit'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { createSectionSlider } from '@/lib/ui-kit/section-slide'
+import { createUploadFence, withAudioHookUrl } from '@/lib/forge/interaction-audio'
 import { PORTAL_GATE_VARIANT_DEFS, WELCOME_HUB_WORLD_ID, resolvePortalGateAction, type PortalAction, type PortalGate, type PortalGateVariant } from '../../lib/portal-gates'
 import { clampText3DInput } from '../../lib/forge/text-3d-object'
 import { normalizeMediaOpacity } from '../../lib/forge/placement-builders'
+import { uploadAccept, uploadMediaFile } from '../../lib/media/visitor-upload'
+import { Roll } from '@/components/ui-kit/Roll'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // CONSTANTS — The inspector's visual DNA
@@ -41,6 +49,8 @@ const MOBILE_VIEWPORT_PX = 700
 type InspectorCollapseContextValue = {
   expanded: Record<string, boolean>
   toggle: (key: string) => void
+  /** Which object is inspected: a slide in flight belongs to it and stops when it changes. */
+  scope: string | null
 }
 
 const InspectorCollapseContext = createContext<InspectorCollapseContextValue | null>(null)
@@ -56,6 +66,23 @@ function inspectorSectionKey(node: React.ReactNode): string {
   return 'section'
 }
 
+/** A phone on its side: a short window with a coarse pointer. The panel then takes the whole height. */
+function isShortLandscapeViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  return window.innerHeight <= 480 && window.matchMedia('(pointer: coarse)').matches
+}
+
+/** The panel's top edge on a phone: under the top rail when tall, at the top edge when short (a landscape phone has no room). */
+function mobileInspectorTop(): number {
+  return isShortLandscapeViewport() ? 8 : 64
+}
+
+/** How tall the panel may be. A portrait phone keeps room under it for the thumb controls; a landscape one has none to spare. */
+export function inspectorMaxHeight(mobileViewport: boolean, top: number, shortLandscape: boolean): string {
+  if (shortLandscape) return `calc(100dvh - ${top}px - 8px)`
+  return mobileViewport ? 'calc(100dvh - 232px)' : 'calc(100vh - 100px)'
+}
+
 function getInspectorPanelWidth(mobileViewport: boolean): number {
   if (typeof window === 'undefined' || !mobileViewport) return DEFAULT_WIDTH
   return Math.max(232, Math.min(340, window.innerWidth - 88))
@@ -67,10 +94,11 @@ function clampInspectorPosition(
 ): { x: number; y: number } {
   if (typeof window === 'undefined') return position
   const width = getInspectorPanelWidth(mobileViewport)
-  const bottomReserve = mobileViewport ? 220 : 120
+  const bottomReserve = isShortLandscapeViewport() ? 64 : mobileViewport ? 220 : 120
   return {
     x: Math.max(8, Math.min(window.innerWidth - width - 8, position.x)),
-    y: Math.max(8, Math.min(window.innerHeight - bottomReserve, position.y)),
+    // A landscape phone has no height to give: the panel stays at the top edge, it only slides sideways.
+    y: isShortLandscapeViewport() ? 8 : Math.max(8, Math.min(window.innerHeight - bottomReserve, position.y)),
   }
 }
 
@@ -105,19 +133,15 @@ function ParamSlider({ label, value, min, max, step, onChange, format }: {
   format?: (value: number) => string
 }) {
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">{label}</span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="flex-1 h-1 accent-sky-500 cursor-pointer"
-      />
-      <span className="text-[10px] text-gray-400 font-mono w-10 text-right">{format ? format(value) : value.toFixed(step < 1 ? 1 : 0)}</span>
-    </div>
+    <KitSlider
+      label={label}
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      onChange={onChange}
+      format={v => (format ? format(v) : v.toFixed(step < 1 ? 1 : 0))}
+    />
   )
 }
 
@@ -135,17 +159,7 @@ function AxisPicker<T extends string>({ value, options, onChange }: {
       <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">axis</span>
       <div className="flex gap-1">
         {options.map(opt => (
-          <button
-            key={opt}
-            onClick={() => onChange(opt)}
-            className={`text-[10px] px-2 py-0.5 rounded font-mono transition-colors ${
-              value === opt
-                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                : 'text-gray-500 border border-gray-700/30 hover:text-gray-300'
-            }`}
-          >
-            {opt}
-          </button>
+          <KitChip key={opt} pressed={value === opt} onClick={() => onChange(opt)}>{opt}</KitChip>
         ))}
       </div>
     </div>
@@ -165,17 +179,7 @@ function PillSelector<T extends string>({ value, options, onChange, labels }: {
   return (
     <div className="flex flex-wrap gap-1">
       {options.map(opt => (
-        <button
-          key={opt}
-          onClick={() => onChange(opt)}
-          className={`text-[10px] px-2 py-0.5 rounded font-mono transition-colors ${
-            value === opt
-              ? 'bg-sky-500/25 text-sky-300 border border-sky-500/40'
-              : 'text-gray-300 bg-black/40 border border-gray-600/40 hover:text-white hover:border-gray-500/60'
-          }`}
-        >
-          {labels ? labels[opt] : opt}
-        </button>
+        <KitChip key={opt} pressed={value === opt} onClick={() => onChange(opt)}>{labels ? labels[opt] : opt}</KitChip>
       ))}
     </div>
   )
@@ -185,23 +189,113 @@ function PillSelector<T extends string>({ value, options, onChange, labels }: {
 // SECTION HEADER — Consistent section divider
 // ═══════════════════════════════════════════════════════════════════════════════
 
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
 function SectionHeader({ children }: { children: React.ReactNode }) {
   const collapse = useContext(InspectorCollapseContext)
   const key = inspectorSectionKey(children)
   const expanded = collapse ? collapse.expanded[key] === true : true
+  const ref = useRef<HTMLButtonElement>(null)
+  // One slider per header, one slide at a time (lib/ui-kit/section-slide.ts). A tap after a tap reverses from where the body is.
+  const slider = useMemo(() => createSectionSlider(prefersReducedMotion), [])
+  const opening = useRef(false)
+  const closing = useRef(false)
+  const scope = collapse ? collapse.scope : null
+  // After a tap opened it, the body is back in the layout: slide it open.
+  useLayoutEffect(() => {
+    if (!opening.current || !expanded) return
+    opening.current = false
+    const body = ref.current?.nextElementSibling as HTMLElement | null
+    if (body) slider.open(body)
+  }, [expanded, slider])
+  // Another object is inspected, or the panel goes: whatever slide was running stops, and its shut-callback never toggles the next object's section.
+  useEffect(() => () => { slider.stop(); opening.current = false; closing.current = false }, [scope, slider])
+  const onToggle = (event: React.MouseEvent) => {
+    event.stopPropagation()
+    if (!collapse) return
+    const body = ref.current?.nextElementSibling as HTMLElement | null
+    if (!body) { collapse.toggle(key); return }
+    // Shut it: slide to nothing, then flip the state. Tapped while it is sliding shut, it opens again from where it is; tapped while it is
+    // sliding open, it shuts from where it is.
+    if (expanded && !closing.current) {
+      closing.current = true
+      opening.current = false
+      slider.close(body, () => { closing.current = false; collapse.toggle(key) })
+    } else if (expanded && closing.current) {
+      closing.current = false
+      slider.open(body)
+    } else {
+      opening.current = true
+      collapse.toggle(key)
+    }
+  }
   return (
     <button
+      ref={ref}
       type="button"
       data-inspector-section
       data-collapsed={collapse && !expanded ? 'true' : 'false'}
-      onClick={collapse ? (event) => { event.stopPropagation(); collapse.toggle(key) } : undefined}
-      className="flex w-full items-center justify-between text-left text-[10px] text-gray-200 uppercase tracking-wider font-mono mb-1.5 mt-3 first:mt-0 px-2 py-1 rounded"
-      style={{ background: 'rgba(30, 20, 40, 0.8)' }}
+      aria-expanded={collapse ? expanded : undefined}
+      onClick={collapse ? onToggle : undefined}
+      className="oi-section mb-1.5 mt-3 first:mt-0"
     >
       <span>{children}</span>
-      {collapse && <span className="text-gray-400">{expanded ? '-' : '+'}</span>}
+      {collapse && <span aria-hidden>{expanded ? '−' : '+'}</span>}
     </button>
   )
+}
+
+// An audio file in one button: pick a file, it goes up the one way (lib/media/visitor-upload.ts: the doorman's /api/demo/upload on the deployed
+// Oasis, /api/media/upload on his own), and the object gets the file's address (no path typing). A refusal is said in words under the button.
+// Mounted with key={objectId}, so another object starts clean; both audio attach controls (Playback, the MP3 hook) are this one.
+function AudioUploadButton({ onUploaded, label = 'Upload audio' }: { onUploaded: (url: string) => void; label?: string }) {
+  const [line, setLine] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  // The fence: a file lands only if this button is still mounted AND it is still the latest pick. Turning the MP3 hook off and on, or closing and
+  // reopening the panel, unmounts the button, so an old upload that finishes late (even after a newer one) is dropped, never replacing it.
+  const fence = useMemo(() => createUploadFence(), [])
+  useEffect(() => { fence.mount(); return () => fence.unmount() }, [fence])
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      <KitButton variant="primary" disabled={busy} onClick={() => input.current?.click()} data-audio-upload style={{ minHeight: 0, padding: '5px 12px', fontSize: 11 }}>
+        {busy ? 'Uploading…' : label}
+      </KitButton>
+      <input
+        ref={input}
+        type="file"
+        accept={uploadAccept('sound')}
+        className="hidden"
+        onChange={async e => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (!file) return
+          const pick = fence.begin()
+          setBusy(true)
+          setLine(`Uploading ${file.name}...`)
+          const originWorld = useOasisStore.getState().activeWorldId
+          try {
+            // One way up: on the deployed Oasis /api/media/upload is shut (the owner's phone playtest, 14 Dec: nothing played).
+            const up = await uploadMediaFile(file, { kind: 'sound', worldId: useOasisStore.getState().activeWorldId })
+            if (!fence.lands(pick)) return
+            if (!up.ok) { setLine(up.line); return }
+            setLine(null)
+            // Another world was opened while it went up: the file belongs to the one it was picked in, so it is not attached here.
+            if (useOasisStore.getState().activeWorldId !== originWorld) return
+            onUploaded(up.url)
+          } finally { if (fence.lands(pick)) setBusy(false) }
+        }}
+      />
+      {line && <div className="text-[10px] text-amber-300/90" role="status" data-speaker-upload-line>{line}</div>}
+    </div>
+  )
+}
+
+function audioFileName(url: string): string {
+  const last = url.split('?')[0].split('/').filter(Boolean).pop() || url
+  try { return decodeURIComponent(last) } catch { return last }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -299,20 +393,37 @@ function AnimationLibrarySection({ currentClipName, onSelectAnimation, onStopAni
   onStopAnimation: () => void
 }) {
   const [expandedCat, setExpandedCat] = useState<AnimCategory | null>('dance')
+  // The clips stay drawn while their section rolls shut (a null category would empty it first and the roll would show nothing).
+  const lastCat = useRef<AnimCategory>('dance')
+  if (expandedCat) lastCat.current = expandedCat
+  const [mixamoHere, setMixamoHere] = useState(false)
+
+  useEffect(() => {
+    if (!mixamoGaitsAvailable()) return
+    let live = true
+    const base = process.env.NEXT_PUBLIC_BASE_PATH || ''
+    fetch(`${base}/animations/${encodeURIComponent('Unarmed Walk Forward.fbx')}`, { method: 'HEAD' })
+      .then(r => { if (live) setMixamoHere(r.ok) })
+      .catch(() => { if (live) setMixamoHere(false) })
+    return () => { live = false }
+  }, [])
+
+  const categoryClips = (catId: AnimCategory) => offeredObjectClips(ANIMATION_LIBRARY, catId, mixamoHere)
 
   return (
     <>
       <SectionHeader>&#127926; Animation Library</SectionHeader>
       <div className="rounded-lg border border-white/5 p-2 space-y-1" style={{ background: 'rgba(20, 20, 20, 0.6)' }}>
         <div className="text-[9px] text-gray-400 font-mono mb-1">
-          21 Mixamo moves — click to play on any rigged character
+          Click a move to loop on this character
         </div>
 
-        {/* Stop button */}
+        {/* Clear Stop animation button */}
         {currentClipName?.startsWith(LIB_PREFIX) && (
           <button
+            data-stop-animation
             onClick={onStopAnimation}
-            className="w-full text-[10px] py-1 rounded border border-red-500/20 text-red-400/70 hover:text-red-300 hover:border-red-500/40 font-mono transition-colors mb-1"
+            className="w-full text-[10px] py-1.5 rounded border border-red-500/35 bg-red-500/10 text-red-300 hover:bg-red-500/20 hover:border-red-400/50 font-mono font-bold transition-colors mb-1"
           >
             &#9632; Stop animation
           </button>
@@ -321,7 +432,8 @@ function AnimationLibrarySection({ currentClipName, onSelectAnimation, onStopAni
         {/* Category tabs */}
         <div className="flex flex-wrap gap-1 mb-1">
           {ANIM_CATEGORIES.map(cat => {
-            const count = ANIMATION_LIBRARY.filter(a => a.category === cat.id).length
+            const count = categoryClips(cat.id).length
+            if (count === 0) return null
             return (
               <button
                 key={cat.id}
@@ -339,13 +451,14 @@ function AnimationLibrarySection({ currentClipName, onSelectAnimation, onStopAni
         </div>
 
         {/* Animation buttons for expanded category */}
-        {expandedCat && (
+        <Roll open={expandedCat !== null}>{() => (
           <div className="grid grid-cols-2 gap-1">
-            {ANIMATION_LIBRARY.filter(a => a.category === expandedCat).map(anim => {
+            {categoryClips(expandedCat ?? lastCat.current).map(anim => {
               const isActive = currentClipName === `${LIB_PREFIX}${anim.id}`
               return (
                 <button
                   key={anim.id}
+                  data-inspector-anim={anim.id}
                   onClick={() => onSelectAnimation(anim.id)}
                   className={`text-[10px] px-2 py-1 rounded font-mono transition-colors text-left truncate ${
                     isActive
@@ -359,7 +472,7 @@ function AnimationLibrarySection({ currentClipName, onSelectAnimation, onStopAni
               )
             })}
           </div>
-        )}
+        )}</Roll>
       </div>
     </>
   )
@@ -603,10 +716,14 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
   const dragStart = useRef({ x: 0, y: 0 })
   const [mobileViewport, setMobileViewport] = useState(() => isMobileInspectorViewport())
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({})
+  // A phone or the hosted demo gets the plain Joystick: no numeric X/Y/Z grid, no hook fields, no mesh counts.
+  const hostedOasis = useIsHostedOasis()
+  const plainInspector = mobileViewport || hostedOasis
 
   // ─═̷─ Panel opacity — driven by system uiOpacity setting ─═̷─
   const { settings: inspectorSettings } = useContext(SettingsContext)
   const opacity = inspectorSettings.uiOpacity
+  const kitLook = useKitStyle()
 
   // Persist position on drag end
   useEffect(() => {
@@ -620,7 +737,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
     const updateViewport = () => {
       const nextMobile = isMobileInspectorViewport()
       setMobileViewport(nextMobile)
-      setPosition(current => clampInspectorPosition(nextMobile ? { x: 8, y: 64 } : current, nextMobile))
+      setPosition(current => clampInspectorPosition(nextMobile ? { x: 8, y: mobileInspectorTop() } : current, nextMobile))
     }
     updateViewport()
     window.addEventListener('resize', updateViewport)
@@ -631,13 +748,13 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
     }
   }, [isOpen])
 
+  // ─═̷─ Store slices ─═̷─
+  const inspectedObjectId = useOasisStore(s => s.inspectedObjectId)
   const collapseContextValue = useMemo<InspectorCollapseContextValue>(() => ({
     expanded: expandedSections,
     toggle: (key) => setExpandedSections(current => ({ ...current, [key]: current[key] !== true })),
-  }), [expandedSections])
-
-  // ─═̷─ Store slices ─═̷─
-  const inspectedObjectId = useOasisStore(s => s.inspectedObjectId)
+    scope: inspectedObjectId,
+  }), [expandedSections, inspectedObjectId])
   const behaviors = useOasisStore(s => s.behaviors)
   const transforms = useOasisStore(s => s.transforms)
   const placedCatalogAssets = useOasisStore(s => s.placedCatalogAssets)
@@ -652,6 +769,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
   const localAudioBehaviors = useOasisStore(s => s.localAudioBehaviors)
   const setAudioPlaybackScope = useOasisStore(s => s.setAudioPlaybackScope)
   const setAudioPlaybackBehavior = useOasisStore(s => s.setAudioPlaybackBehavior)
+  // The loudspeaker's upload: busy, or the one line why it did not go up (it failed without a word before, 14 Dec).
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
   const removeCatalogAsset = useOasisStore(s => s.removeCatalogAsset)
   const removeCraftedScene = useOasisStore(s => s.removeCraftedScene)
@@ -870,6 +988,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
 
   const handleDragStart = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
+    if (!(e.target as HTMLElement).closest('.kit-panel-head')) return
     if ((e.target as HTMLElement).closest('button')) return
     if ((e.target as HTMLElement).closest('input')) return
     if ((e.target as HTMLElement).closest('select')) return
@@ -921,6 +1040,8 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
   // ─═̷─ Mesh stats for this object (if GLB has been loaded) ─═̷─
   const stats: ModelStats | undefined = objectMeshStats[inspectedObjectId]
   const inspectorWidth = getInspectorPanelWidth(mobileViewport)
+  // The window is a Forged kit panel (an opaque frame: the UI-opacity setting no longer fades it). The wrapper only
+  // places it; the panel carries the max height and scrolls its body.
   const inspectorPanelStyle: React.CSSProperties = mobileViewport
     ? {
         zIndex: useOasisStore.getState().getPanelZIndex('inspector', 9998),
@@ -929,10 +1050,6 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
         width: inspectorWidth,
         minWidth: 0,
         maxWidth: 'calc(100vw - 16px)',
-        maxHeight: 'calc(100dvh - 232px)',
-        backgroundColor: `rgba(0, 0, 0, ${opacity})`,
-        border: '1px solid rgba(255, 255, 255, 0.1)',
-        boxShadow: `0 0 30px ${INSPECTOR_COLOR}22, 0 0 60px rgba(0, 0, 0, 0.5)`,
       }
     : {
         zIndex: useOasisStore.getState().getPanelZIndex('inspector', 9998),
@@ -941,11 +1058,15 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
         width: DEFAULT_WIDTH,
         minWidth: MIN_WIDTH,
         maxWidth: MAX_WIDTH,
-        maxHeight: 'calc(100vh - 100px)',
-        backgroundColor: `rgba(0, 0, 0, ${opacity})`,
-        border: '1px solid rgba(255, 255, 255, 0.1)',
-        boxShadow: `0 0 30px ${INSPECTOR_COLOR}22, 0 0 60px rgba(0, 0, 0, 0.5)`,
       }
+  const shortLandscape = mobileViewport && isShortLandscapeViewport()
+  const panelMaxHeight = inspectorMaxHeight(mobileViewport, position.y, shortLandscape)
+  // The system UI-opacity setting still counts: in Glass it is the panel's own background as before; in the framed looks
+  // (opaque art) it fades the panel between 75% and fully solid, so the text stays readable at the 30% default.
+  const glassLook = kitLook === 'glass'
+  const panelLookStyle: React.CSSProperties = glassLook
+    ? ({ ['--kit-glass-bg']: `rgba(0, 0, 0, ${opacity})` } as React.CSSProperties)
+    : { opacity: 0.75 + 0.25 * Math.max(0, Math.min(1, opacity)) }
 
   // ═══════════════════════════════════════════════════════════════════════════
   // RENDER — The inspector portal opens
@@ -957,7 +1078,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
     <div
       data-menu-portal="object-inspector"
       data-ui-panel
-      className="fixed rounded-xl overflow-hidden shadow-2xl flex flex-col"
+      className="fixed flex flex-col"
       style={inspectorPanelStyle}
       onMouseDown={(e) => { e.stopPropagation(); useOasisStore.getState().bringPanelToFront('inspector') }}
       onPointerDown={(e) => e.stopPropagation()}
@@ -967,60 +1088,66 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
         [data-menu-portal="object-inspector"] [data-inspector-section][data-collapsed="true"] + * {
           display: none !important;
         }
+        /* On a phone the Forged frame is slimmer (a landscape phone has barely 300 px): thin borders, a tighter header. */
+        [data-menu-portal="object-inspector"] .oi-slim.kit-panel[data-kit-style="forged"] { border-width: 22px 16px 16px 16px; border-image-width: 22px 16px 16px 16px; }
+        [data-menu-portal="object-inspector"] .oi-slim .kit-panel-head { padding: 0 4px 2px; }
+        /* The header is the drag handle: name, badges, close. */
+        [data-menu-portal="object-inspector"] .kit-panel-head { cursor: grab; user-select: none; }
+        [data-menu-portal="object-inspector"] .kit-panel-head:active { cursor: grabbing; }
+        [data-menu-portal="object-inspector"] .kit-panel-title { text-transform: none; letter-spacing: 0.02em; min-width: 0; }
+        [data-menu-portal="object-inspector"] .oi-name { width: 100%; min-width: 0; background: transparent; border: 0; outline: 0; font: inherit; letter-spacing: inherit; cursor: text; -webkit-text-fill-color: #f1dca8; color: #f1dca8; }
+        [data-menu-portal="object-inspector"] .oi-badge { flex: none; border-radius: 99px; padding: 1px 7px; font-size: 9.5px; font-weight: 700; line-height: 1.5; }
+        [data-menu-portal="object-inspector"] .kit-panel-body { padding: 2px 6px 8px; }
+        /* Section dividers: gold small caps on a dark rule, in place of the old purple bars. */
+        [data-menu-portal="object-inspector"] .oi-section { display: flex; width: 100%; align-items: center; justify-content: space-between; text-align: left; cursor: pointer; padding: 3px 4px; font-family: var(--font-cinzel), 'Palatino Linotype', Georgia, serif; font-size: 10.5px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; color: #e3c27a; background: linear-gradient(90deg, rgba(120,84,28,0.28), rgba(120,84,28,0)); border: 0; border-bottom: 1px solid rgba(185,138,58,0.45); }
+        /* Fields: the kit's dark field with a bronze edge. */
+        [data-menu-portal="object-inspector"] input:not([type="range"]):not([type="checkbox"]):not([type="color"]):not(.oi-name), [data-menu-portal="object-inspector"] select, [data-menu-portal="object-inspector"] textarea { background: #0e0d10 !important; border: 1px solid #6b4a1e !important; border-radius: 3px !important; color: #efe6d2 !important; outline: 0; }
+        [data-menu-portal="object-inspector"] input:focus:not([type="range"]):not(.oi-name), [data-menu-portal="object-inspector"] select:focus, [data-menu-portal="object-inspector"] textarea:focus { border-color: #ecc978 !important; }
+        /* The rest of the old hand-made buttons (loop, clip, action toggles, Reset, Delete...) wear the kit's chip look; the ones
+           that marked "on" with a colour class (sky, cyan, fuchsia, green, violet, yellow) show the kit's pressed look. */
+        [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section) { border: 1px solid #6b4a1e; border-radius: 3px; background: linear-gradient(180deg, #2b2a2e 0%, #17161a 55%, #0e0d10 100%); color: #e9cf8f; font-family: var(--font-cinzel), 'Palatino Linotype', Georgia, serif; letter-spacing: 0.05em; }
+        [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section):hover { border-color: #b98a3a; color: #fff3cf; filter: brightness(1.15); }
+        [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section):is([class~="bg-sky-500/20"], [class~="bg-sky-500/15"], [class~="bg-cyan-500/18"], [class~="bg-fuchsia-500/18"], [class~="bg-fuchsia-500/20"], [class~="bg-fuchsia-500/25"], [class~="bg-green-500/18"], [class~="bg-violet-500/18"], [class~="bg-yellow-500/30"]) { border-color: #ecc978; background: linear-gradient(180deg, #4a3a1c 0%, #2a1f0e 60%, #1a1309 100%); color: #fff3cf; box-shadow: inset 0 1px 0 rgba(255,236,190,0.3), 0 0 10px rgba(236,201,120,0.35); }
+        [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section)[class*="text-red-"] { border-color: #6b2c1f; background: linear-gradient(180deg, #3a1c18 0%, #200e0b 100%); color: #ffb4a4; }
+        /* The few plain range inputs left (expressions, audio seek) take the kit's gold too. */
+        [data-menu-portal="object-inspector"] input[type="range"] { accent-color: #ecc978; }
+        /* The kit slider in one row here: label, track, value (the inspector has many). */
+        [data-menu-portal="object-inspector"] .kit-slider { display: grid; grid-template-columns: 64px minmax(0, 1fr) 44px; align-items: center; gap: 8px; padding: 1px 0; }
+        [data-menu-portal="object-inspector"] .kit-slider-row { display: contents; }
+        [data-menu-portal="object-inspector"] .kit-slider-row > span:first-child { order: 1; font-size: 10.5px; opacity: 0.8; }
+        [data-menu-portal="object-inspector"] .kit-slider input[type="range"] { order: 2; }
+        [data-menu-portal="object-inspector"] .kit-slider-row > span:last-child { order: 3; text-align: right; font-size: 10.5px; }
       `}</style>
-      {/* ─═̷─═̷─ HEADER ─═̷─═̷─ draggable, shows name + type badge + close */}
-      <div
-        className={`px-3 py-2 border-b border-white/5 flex items-center gap-2 cursor-grab active:cursor-grabbing select-none flex-shrink-0 ${mobileViewport ? 'py-2.5' : ''}`}
+      <KitPanel
+        className={`min-h-0 flex-1 ${mobileViewport ? 'oi-slim' : ''}`}
+        style={{ maxHeight: panelMaxHeight, ...panelLookStyle }}
         onPointerDown={handleDragStart}
-        style={{
-          background: `linear-gradient(135deg, ${INSPECTOR_COLOR}15 0%, rgba(0,0,0,0) 100%)`,
-        }}
+        title={
+          <input
+            type="text"
+            value={behavior.label ?? resolved.name}
+            onChange={(e) => updateLabel(e.target.value)}
+            className="oi-name"
+            placeholder={resolved.name}
+            title="Rename this object"
+            onClick={(e) => e.stopPropagation()}
+          />
+        }
+        headerExtra={
+          <>
+            <span className="oi-badge" style={{ background: badge.bg, color: badge.text }}>{badge.label}</span>
+            {resolved.type === 'crafted' && (resolved.data as any)?.model && (
+              <span className="oi-badge bg-blue-500/15 text-blue-400" title="Crafted by this LLM">{(resolved.data as any).model.split('/').pop()}</span>
+            )}
+            {stats?.fileSize != null && (
+              <span className="oi-badge bg-sky-500/15 text-sky-400">{formatBytes(stats.fileSize)}</span>
+            )}
+          </>
+        }
+        onClose={() => { setInspectedObject(null); onClose() }}
       >
-        {/* Editable name */}
-        <input
-          type="text"
-          value={behavior.label ?? resolved.name}
-          onChange={(e) => updateLabel(e.target.value)}
-          className="flex-1 bg-transparent text-sm font-bold text-gray-200 border-none outline-none placeholder-gray-600 min-w-0 cursor-text"
-          placeholder={resolved.name}
-          title="Rename this object"
-          onClick={(e) => e.stopPropagation()}
-        />
-
-        {/* Type badge */}
-        <span
-          className="text-[9px] px-1.5 py-0.5 rounded-full font-mono shrink-0"
-          style={{ background: badge.bg, color: badge.text }}
-        >
-          {badge.label}
-        </span>
-
-        {/* LLM model badge — crafted scenes only */}
-        {resolved.type === 'crafted' && (resolved.data as any)?.model && (
-          <span className="text-[9px] px-1.5 py-0.5 rounded-full font-mono shrink-0 bg-blue-500/15 text-blue-400" title="Crafted by this LLM">
-            {(resolved.data as any).model.split('/').pop()}
-          </span>
-        )}
-
-        {/* File size badge */}
-        {stats?.fileSize != null && (
-          <span className="text-[9px] px-1.5 py-0.5 rounded-full font-mono shrink-0 bg-sky-500/15 text-sky-400">
-            {formatBytes(stats.fileSize)}
-          </span>
-        )}
-
-        {/* Close */}
-        <button
-          onClick={() => { setInspectedObject(null); onClose() }}
-          className="ml-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-red-300/35 bg-red-950/30 text-2xl leading-none text-red-100 transition-colors hover:border-red-200/70 hover:bg-red-900/55 hover:text-white"
-          aria-label="Close object inspector"
-        >
-          &#215;
-        </button>
-      </div>
-
-      {/* ─═̷─═̷─ SCROLLABLE BODY ─═̷─═̷─ */}
-      <div className={`flex-1 min-h-0 overflow-y-auto space-y-1 ${mobileViewport ? 'px-2 py-2' : 'px-3 py-2'}`}>
+      {/* ─═̷─═̷─ BODY ─═̷─═̷─ the kit panel's body scrolls */}
+      <div className="space-y-1">
 
         {/* ░▒▓ TRANSFORM — mode switcher + readout ▓▒░ */}
         <SectionHeader>&#9670; Transform</SectionHeader>
@@ -1028,21 +1155,19 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
           {/* T/R/S mode switcher — R/T/Y hotkeys also work globally */}
           <div className="flex items-center gap-1 mb-1">
             {(['translate', 'rotate', 'scale'] as const).map(m => (
-              <button
+              <KitChip
                 key={m}
+                pressed={transformMode === m}
+                className="flex-1 justify-center"
                 onClick={() => { selectObject(inspectedObjectId); setTransformMode(m) }}
-                className={`text-[10px] px-2 py-0.5 rounded font-mono transition-colors flex-1 ${
-                  transformMode === m
-                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                    : 'text-gray-400 border border-gray-700/30 hover:text-gray-200 hover:border-gray-500/50'
-                }`}
               >
                 {m === 'translate' ? 'R Move' : m === 'rotate' ? 'T Rot' : 'Y Scale'}
-              </button>
+              </KitChip>
             ))}
           </div>
 
-          <div className="grid grid-cols-4 gap-x-1 text-[10px] font-mono items-center">
+          {!plainInspector && (
+          <div className="grid grid-cols-4 gap-x-1 text-[10px] font-mono items-center" data-transform-grid>
             <span className="text-gray-400"></span>
             <span className="text-red-400/60 text-center">X</span>
             <span className="text-green-400/60 text-center">Y</span>
@@ -1085,6 +1210,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
               />
             ))}
           </div>
+          )}
           <button
             onClick={resetTransform}
             className="text-[9px] text-gray-400 hover:text-sky-400 font-mono border border-gray-700/30 rounded px-2 py-0.5 mt-1 transition-colors"
@@ -1094,7 +1220,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
         </div>
 
         {/* ░▒▓ MESH STATS — the polygon anatomy ▓▒░ */}
-        {stats && (
+        {stats && !plainInspector && (
           <>
             <SectionHeader>&#9651; Mesh Stats</SectionHeader>
             <div className="rounded-lg border border-white/5 p-2" style={{ background: 'rgba(20, 20, 20, 0.6)' }}>
@@ -1460,7 +1586,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                     if (!val) { updateAnimation(undefined); return }
                     updateAnimation({
                       clipName: val,
-                      loop: behavior.animation?.loop || 'repeat',
+                      loop: 'repeat',
                       speed: behavior.animation?.speed || 1.0,
                     })
                   }}
@@ -1469,26 +1595,22 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                 />
               </div>
 
-              {/* Loop mode pills */}
+              {/* Speed + clear Stop animation button (loops cleanly on pick; broken Ping-Pong / Once toggle removed) */}
               {behavior.animation?.clipName && (
                 <>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">loop</span>
-                    <PillSelector
-                      value={behavior.animation.loop}
-                      options={['once', 'repeat', 'pingpong'] as const}
-                      onChange={(loop) => updateAnimation({ ...behavior.animation!, loop })}
-                      labels={{ once: 'once', repeat: 'repeat', pingpong: 'ping-pong' }}
-                    />
-                  </div>
-
-                  {/* Speed slider */}
                   <ParamSlider
                     label="speed"
                     value={behavior.animation.speed}
                     min={0.25} max={2.0} step={0.05}
-                    onChange={(speed) => updateAnimation({ ...behavior.animation!, speed })}
+                    onChange={(speed) => updateAnimation({ ...behavior.animation!, loop: 'repeat', speed })}
                   />
+                  <button
+                    data-stop-animation
+                    onClick={() => updateAnimation(undefined)}
+                    className="w-full text-[10px] py-1.5 rounded border border-red-500/35 bg-red-500/10 text-red-300 hover:bg-red-500/20 hover:border-red-400/50 font-mono font-bold transition-colors"
+                  >
+                    &#9632; Stop animation
+                  </button>
                 </>
               )}
             </div>
@@ -1514,23 +1636,14 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
           />
         )}
 
-        {/* Loop + speed controls for active library animation */}
+        {/* Speed control for active library animation (loops cleanly; Stop animation sits in the library section above) */}
         {behavior.animation?.clipName?.startsWith(LIB_PREFIX) && (
           <div className="rounded-lg border border-white/5 p-2 space-y-1.5" style={{ background: 'rgba(20, 20, 20, 0.6)' }}>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">loop</span>
-              <PillSelector
-                value={behavior.animation.loop}
-                options={['once', 'repeat', 'pingpong'] as const}
-                onChange={(loop) => updateAnimation({ ...behavior.animation!, loop })}
-                labels={{ once: 'once', repeat: 'repeat', pingpong: 'ping-pong' }}
-              />
-            </div>
             <ParamSlider
               label="speed"
               value={behavior.animation.speed}
               min={0.25} max={2.0} step={0.05}
-              onChange={(speed) => updateAnimation({ ...behavior.animation!, speed })}
+              onChange={(speed) => updateAnimation({ ...behavior.animation!, loop: 'repeat', speed })}
             />
           </div>
         )}
@@ -1547,7 +1660,8 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
           const mediaOpacity = normalizeMediaOpacity(placement.mediaOpacity)
           return (
             <>
-              <SectionHeader>&#128444;&#65039; Picture Shape</SectionHeader>
+              <SectionHeader>&#128444;&#65039; Picture Frame</SectionHeader>
+              <div data-picture-frame-body>
               <div className="rounded-lg border border-white/5 p-2" style={{ background: 'rgba(20, 20, 20, 0.6)' }}>
                 <div className="mb-2">
                   <ParamSlider
@@ -1675,6 +1789,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                   </div>
                 </div>
               )}
+              </div>
             </>
           )
         })()}
@@ -1706,40 +1821,14 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                 {!hasAudio ? (
                   <>
                     <div className="text-[10px] text-gray-500">Make this object a loudspeaker</div>
-                    <div className="flex gap-1">
-                      <input
-                        type="text"
-                        placeholder="/images/my-song.mp3"
-                        className="flex-1 bg-black/60 border border-sky-500/20 rounded px-2 py-1 text-[10px] text-white placeholder-gray-600 font-mono focus:outline-none focus:border-sky-500/40"
-                        onKeyDown={e => {
-                          if (e.key === 'Enter') {
-                            const url = (e.target as HTMLInputElement).value.trim()
-                            if (url) setObjectBehavior(inspectedObjectId!, { audioUrl: url })
-                          }
-                        }}
-                      />
-                      <label className="text-[10px] px-2 py-1 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 hover:bg-sky-500/30 transition-colors cursor-pointer">
-                        Upload
-                        <input type="file" accept="audio/*" className="hidden" onChange={async e => {
-                          const file = e.target.files?.[0]
-                          if (!file) return
-                          const formData = new FormData()
-                          formData.append('file', file)
-                          const res = await fetch('/api/media/upload', { method: 'POST', body: formData })
-                          if (res.ok) {
-                            const { url } = await res.json()
-                            setObjectBehavior(inspectedObjectId!, { audioUrl: url })
-                          }
-                        }} />
-                      </label>
-                    </div>
+                    <AudioUploadButton key={objectId} onUploaded={url => setObjectBehavior(objectId, { audioUrl: url })} />
                   </>
                 ) : (
                   <>
                     {/* Audio URL display */}
                     {sharedBeh.audioUrl && (
                       <div className="flex items-center gap-1">
-                        <span className="text-[9px] text-gray-500 font-mono truncate flex-1">{sharedBeh.audioUrl}</span>
+                        <span className="text-[10px] text-gray-300 truncate flex-1" title={sharedBeh.audioUrl}>{audioFileName(sharedBeh.audioUrl)}</span>
                         <button
                           onClick={() => setObjectBehavior(inspectedObjectId!, { audioUrl: undefined })}
                           className="text-[9px] text-red-400 hover:text-red-300"
@@ -1854,7 +1943,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
         })()}
 
         {/* ░▒▓ AGENT WINDOW INFO — session, model, cost, frame ▓▒░ */}
-        {resolved && inspectedObjectId && (() => {
+        {resolved && inspectedObjectId && !plainInspector && (() => {
           const interaction = behavior.interaction
           const actions = interaction?.actions || []
           const overlayAction = actions.find((action): action is Extract<ObjectInteractionAction, { type: 'html_overlay' }> => action.type === 'html_overlay')
@@ -1955,14 +2044,20 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                   >
                     MP3
                   </button>
-                  <input
-                    type="text"
-                    disabled={!audioAction}
-                    value={audioAction?.audioUrl || ''}
-                    onChange={e => upsertAction('audio_toggle', { type: 'audio_toggle', audioUrl: e.target.value, loop: audioAction?.loop ?? true })}
-                    placeholder="/media/audio.mp3"
-                    className="rounded border border-gray-700/30 bg-black/40 px-2 py-1 text-[10px] text-gray-200 outline-none disabled:opacity-40 focus:border-sky-400/40"
-                  />
+                  {audioAction?.audioUrl ? (
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="min-w-0 flex-1 truncate text-[10px] text-gray-300" title={audioAction.audioUrl}>{audioFileName(audioAction.audioUrl)}</span>
+                      <button type="button" aria-label="Remove audio" onClick={() => upsertAction('audio_toggle', { type: 'audio_toggle', audioUrl: '', loop: audioAction.loop ?? true })} className="text-[10px] text-red-400 hover:text-red-300">✕</button>
+                    </div>
+                  ) : audioAction ? (
+                    <AudioUploadButton key={inspectedObjectId} onUploaded={url => {
+                      // Read the interaction as it is now: the label, radius and other hooks may have changed while the file went up.
+                      const next = withAudioHookUrl(useOasisStore.getState().behaviors[inspectedObjectId]?.interaction, url)
+                      if (next) setObjectBehavior(inspectedObjectId, { interaction: next })
+                    }} />
+                  ) : (
+                    <span className="text-[10px] text-gray-500">Turn on to attach a sound</span>
+                  )}
                 </div>
                 <div className="grid grid-cols-[64px_1fr] items-center gap-1.5">
                   <button
@@ -2406,9 +2501,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
           </button>
         </div>
       </div>
-
-      {/* ─═̷─═̷─ subtle bottom glow ─═̷─═̷─ */}
-      <div className="h-px w-full" style={{ background: `linear-gradient(90deg, transparent, ${INSPECTOR_COLOR}33, transparent)` }} />
+      </KitPanel>
     </div>
     </InspectorCollapseContext.Provider>,
     document.body

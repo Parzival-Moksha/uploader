@@ -1,14 +1,54 @@
-import { appendFile, mkdir } from 'fs/promises'
+import { appendFile, mkdir, stat } from 'fs/promises'
 import { join } from 'path'
 
 import { NextRequest, NextResponse } from 'next/server'
 
+import { isFormHop } from '@/lib/google-form-fetch'
+import { buildGoogleFormParams } from '@/lib/google-form-params'
+import { clientKeyFromRequest, consumeRateLimit } from '@/lib/relay/rate-limit'
+import { getOasisMode } from '@/lib/session'
 import type { SpatialWebSubmissionPayload, SpatialWebSubmitDestination } from '@/lib/spatial-web'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
-const SUBMISSION_PATH = join(process.cwd(), 'data', 'spatial-web-submissions.local.jsonl')
+const MAX_BODY_BYTES = 64 * 1024
+const SUBMIT_LIMIT = { limit: 30, windowMs: 10 * 60_000 }
+const SUBMISSION_LOG_MAX_BYTES = 5 * 1024 * 1024
+
+function submissionDir(): string {
+  return process.env.OASIS_DATA_DIR ? process.env.OASIS_DATA_DIR : join(process.cwd(), 'data')
+}
+
+/** Local runs keep a small log of plain submissions. The hosted Oasis never writes it (it would sit inside the release folder), and a local one stops growing at 5 MB. */
+async function logLocalSubmission(payload: SpatialWebSubmissionPayload): Promise<void> {
+  if (getOasisMode() === 'hosted') return
+  const dir = submissionDir()
+  const file = join(dir, 'spatial-web-submissions.local.jsonl')
+  await mkdir(dir, { recursive: true })
+  const size = await stat(file).then(info => info.size, () => 0)
+  if (size >= SUBMISSION_LOG_MAX_BYTES) return
+  await appendFile(file, `${JSON.stringify(payload)}\n`, 'utf8')
+}
+
+/** Reads the request body but never more than `max` bytes, whether or not the sender declared a length. Null = too large. */
+async function readBodyCapped(request: Request, max: number): Promise<string | null> {
+  const reader = request.body?.getReader?.()
+  if (!reader) {
+    const text = await request.text()
+    return Buffer.byteLength(text, 'utf8') > max ? null : text
+  }
+  const chunks: Uint8Array[] = []
+  let received = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    received += value.byteLength
+    if (received > max) { await reader.cancel().catch(() => {}); return null }
+    chunks.push(value)
+  }
+  return Buffer.concat(chunks.map(chunk => Buffer.from(chunk))).toString('utf8')
+}
 
 type GradeDetail = {
   id: string
@@ -64,8 +104,9 @@ function googleFormResponseUrl(destination: SpatialWebSubmitDestination): string
   if (!raw) return null
   try {
     const url = new URL(raw)
-    if (url.hostname !== 'google.com' && !url.hostname.endsWith('.google.com')) return null
-    if (!url.pathname.includes('/forms/')) return null
+    // Only the Google Forms host: not any *.google.com (script.google.com and others can serve other things).
+    if (url.protocol !== 'https:' || url.hostname !== 'docs.google.com' || url.username || url.password || (url.port !== '' && url.port !== '443')) return null
+    if (!url.pathname.startsWith('/forms/')) return null
     url.pathname = url.pathname
       .replace(/\/viewform\/?$/, '/formResponse')
       .replace(/\/edit\/?$/, '/formResponse')
@@ -74,13 +115,6 @@ function googleFormResponseUrl(destination: SpatialWebSubmitDestination): string
   } catch {
     return null
   }
-}
-
-function fieldEntryId(fieldMap: Record<string, string>, field: SpatialWebSubmissionPayload['fields'][number]): string | null {
-  return fieldMap[field.id]
-    || fieldMap[field.label]
-    || fieldMap[field.label.toLowerCase()]
-    || null
 }
 
 function normalizeAnswerValue(value: unknown): string {
@@ -152,18 +186,7 @@ async function forwardToGoogleForm(payload: SpatialWebSubmissionPayload, destina
     return { ok: false, message: 'Google Forms destination needs fieldMap entries like {"Name":"entry.123"}.' }
   }
 
-  const params = new URLSearchParams()
-  let mappedCount = 0
-  for (const field of payload.fields) {
-    const entryId = fieldEntryId(fieldMap, field)
-    if (!entryId) continue
-    const values = Array.isArray(field.value) ? field.value : [field.value]
-    for (const value of values) {
-      if (value === null || value === undefined) continue
-      params.append(entryId, String(value))
-      mappedCount += 1
-    }
-  }
+  const { params, mappedCount } = buildGoogleFormParams(payload.fields, fieldMap)
 
   if (mappedCount === 0) {
     return { ok: false, message: 'No submitted spatial fields matched the Google Forms field map.' }
@@ -173,11 +196,17 @@ async function forwardToGoogleForm(payload: SpatialWebSubmissionPayload, destina
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
     body: params.toString(),
+    redirect: 'manual',
+    signal: AbortSignal.timeout(10_000),
   })
 
+  // Redirects are not followed: Google answers an accepted response with 200, or a redirect on to the Forms confirmation page.
+  // A redirect anywhere else (a sign-in page, another host) is not an accepted answer.
+  const location = response.headers.get('location')
+  const accepted = response.ok || (response.status >= 300 && response.status < 400 && Boolean(location) && isFormHop(new URL(location as string, responseUrl).toString()))
   return {
-    ok: response.ok,
-    message: response.ok
+    ok: accepted,
+    message: accepted
       ? `Submitted ${mappedCount} mapped field${mappedCount === 1 ? '' : 's'} to Google Forms.`
       : `Google Forms submit failed: HTTP ${response.status}.`,
     status: response.status,
@@ -187,6 +216,8 @@ async function forwardToGoogleForm(payload: SpatialWebSubmissionPayload, destina
 
 async function forwardToWebhook(payload: SpatialWebSubmissionPayload, destination: SpatialWebSubmitDestination) {
   if (!destination.webhookUrl) return { ok: false, message: 'Webhook destination needs webhookUrl.' }
+  // A visitor chooses this URL; on the hosted Oasis the server must not post to addresses of the visitor's choosing.
+  if (getOasisMode() === 'hosted') return { ok: false, message: 'Webhook destinations are turned off on the hosted Oasis.' }
   const response = await fetch(destination.webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -223,15 +254,27 @@ function sanitizePayload(value: unknown): SpatialWebSubmissionPayload | null {
             || (Array.isArray(item.value) && item.value.every(entry => typeof entry === 'string'))
             ? item.value
             : null,
+          ...(item.inputKind === 'date' || item.inputKind === 'time' || item.inputKind === 'short' || item.inputKind === 'paragraph' ? { inputKind: item.inputKind } : {}),
         }
       }),
   }
 }
 
 export async function POST(request: NextRequest) {
+  const limited = consumeRateLimit({ key: `spatial-submit:${clientKeyFromRequest(request.headers)}`, ...SUBMIT_LIMIT })
+  if (!limited.allowed) {
+    return NextResponse.json({ ok: false, error: 'Too many submissions. Try again in a few minutes.' }, { status: 429, headers: { 'Retry-After': String(Math.max(1, limited.retryAfterSeconds)) } })
+  }
+  const declared = Number(request.headers.get('content-length') || 0)
+  if (declared > MAX_BODY_BYTES) {
+    return NextResponse.json({ ok: false, error: 'Submission too large.' }, { status: 413 })
+  }
   let body: unknown
   try {
-    body = await request.json()
+    // Counted in bytes while reading, so a body without a content-length cannot be larger than the cap either.
+    const raw = await readBodyCapped(request, MAX_BODY_BYTES)
+    if (raw === null) return NextResponse.json({ ok: false, error: 'Submission too large.' }, { status: 413 })
+    body = JSON.parse(raw)
   } catch {
     return NextResponse.json({ ok: false, error: 'Invalid JSON.' }, { status: 400 })
   }
@@ -241,14 +284,29 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: 'Invalid spatial web submission.' }, { status: 400 })
   }
 
-  await mkdir(join(process.cwd(), 'data'), { recursive: true })
-  await appendFile(SUBMISSION_PATH, `${JSON.stringify(payload)}\n`, 'utf8')
-
   let forwardResult: { ok: boolean; message: string; status?: number; mappedCount?: number } | undefined
+  try {
+    if (payload.destination?.type === 'google_form') {
+      forwardResult = await forwardToGoogleForm(payload, payload.destination)
+    } else if (payload.destination?.type === 'webhook') {
+      forwardResult = await forwardToWebhook(payload, payload.destination)
+    }
+  } catch {
+    forwardResult = { ok: false, message: 'Could not reach the destination.' }
+  }
+
+  // Privacy (Architect, 13 Dec 2026): a Google Form answer goes to Google and nowhere else; the /forms page promises
+  // that no copy is kept. When Google refuses it (or cannot be reached) the answer is NOT saved here either: the
+  // visitor gets a failure and can press Send again. Anything that is not a Google Form is still logged.
   if (payload.destination?.type === 'google_form') {
-    forwardResult = await forwardToGoogleForm(payload, payload.destination)
-  } else if (payload.destination?.type === 'webhook') {
-    forwardResult = await forwardToWebhook(payload, payload.destination)
+    if (forwardResult?.ok !== true) {
+      return NextResponse.json({
+        ok: false,
+        error: `Your answer did not reach the Google Form, and nothing was kept here. Press Send to try again. (${forwardResult?.message || 'No reply.'})`,
+      }, { status: 502 })
+    }
+  } else {
+    await logLocalSubmission(payload)
   }
 
   const grade = gradeSubmission(payload, payload.destination)
@@ -257,7 +315,7 @@ export async function POST(request: NextRequest) {
   const forwardWarning = forwardResult && !forwardResult.ok ? forwardResult.message : ''
   const baseMessage = forwardResult?.ok
     ? forwardResult.message
-    : `Saved ${payload.fields.length} spatial web fields.`
+    : `${getOasisMode() === 'hosted' ? 'Received' : 'Saved'} ${payload.fields.length} spatial web fields.`
 
   return NextResponse.json({
     ok: true,

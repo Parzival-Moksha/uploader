@@ -7,7 +7,7 @@
 // Same interface as live-dictation.ts, so village-dictation.ts and every box that shows it (the composer, the T
 // window) work unchanged: partial lines while he talks, a final line once he pauses, stop() settles and ends.
 
-import type { DictationLine, LiveDictation, LiveDictationHandlers } from './live-dictation'
+import { dictationStartStopped, type DictationLine, type LiveDictation, type LiveDictationHandlers } from './live-dictation'
 
 /** The bits of SpeechRecognition used here (lib.dom has no types for it in this TypeScript). */
 interface RecognitionResult { isFinal: boolean; 0: { transcript: string } }
@@ -71,7 +71,8 @@ export function recognitionErrorText(error: string, owner: string): string | nul
 }
 
 export async function startBrowserDictation(handlers: LiveDictationHandlers): Promise<LiveDictation> {
-  const { lang = 'en', onLine, onStatus, onReady, onLevel, onError, onDone, onStream } = handlers
+  const { lang = 'en', onLine, onStatus, onReady, onLevel, onError, onDone, onStream, signal } = handlers
+  if (signal?.aborted) throw dictationStartStopped()
   const Ctor = browserRecognition()
   if (!Ctor) throw new Error("This browser has no speech recognition of its own: install the local helper in Settings → Sound, or use Chrome, Edge or Safari")
   const owner = browserRecognizerOwner()
@@ -84,6 +85,11 @@ export async function startBrowserDictation(handlers: LiveDictationHandlers): Pr
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
   } catch {
     throw new Error("No microphone here, or the browser isn't allowed to use it (click the icon left of the address)")
+  }
+  // Stopped while the browser asked for the mic: the recogniser never starts, and the mic goes off (Merge Kid on 4f7e1510).
+  if (signal?.aborted) {
+    stream.getTracks().forEach(track => track.stop())
+    throw dictationStartStopped()
   }
   onStream?.(stream)
   let ctx: AudioContext | null = null

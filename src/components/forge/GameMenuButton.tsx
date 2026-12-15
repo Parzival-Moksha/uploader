@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
 
 import { useAudioManager } from '@/lib/audio-manager'
@@ -31,6 +31,7 @@ const ICON_PATHS: Record<Exclude<RailIcon, 'none'>, string> = {
   world: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3.2 3 3.2 15 0 18M12 3c-3.2 3-3.2 15 0 18',
   spells: 'M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z',
   agents: 'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 19c0-3 2.7-5 6-5s6 2 6 5M16.5 11a2.5 2.5 0 1 0 0-5M17.5 14c2.2.4 3.5 2 3.5 4.5',
+  chat: 'M4 5h16v11H9l-5 4zM8 9.5h8M8 12.5h5',
   profile: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20c0-3.6 3.6-6 8-6s8 2.4 8 6',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1',
   help: 'M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1.2-1.5 2.4M12 17.5v.5',
@@ -113,6 +114,17 @@ const RAIL_LOOK_CSS = `
 .orb[data-look="arcade"][data-active="1"] .orb-icon, .orb[data-look="arcade"][data-active="1"] .orb-sub { color: #0b0b12; }
 .orb[data-look="arcade"][data-active="1"] .orb-caret { border-left-color: #0b0b12; }
 
+/* One size for every plate of the always-on rail (Menu, World, Spells, Character, Upgrade, Agents), whatever sits around the button: World and Agents are
+   wrapped in a div, and a button in a div takes its text's width (World was visibly narrower than Menu on a phone held sideways; Hipster, 14 Dec). The
+   rail container (Scene.tsx, data-rail) sets --rail-w; heights come from the rules above and below. */
+[data-rail] { --rail-w: 142px; }
+@media (max-width: 700px) { [data-rail] { --rail-w: 96px; } }
+@media (max-height: 480px) and (pointer: coarse) { [data-rail] { --rail-w: 104px; } }
+[data-rail][data-rail-rows] { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--rail-rows), auto); column-gap: 4px; align-items: start; pointer-events: none; }
+[data-rail][data-rail-rows] .orb, [data-rail][data-rail-rows] button, [data-rail][data-rail-rows] a, [data-rail][data-rail-rows] input, [data-rail][data-rail-rows] select, [data-rail][data-rail-rows] textarea, [data-rail][data-rail-rows] [role="button"], [data-rail][data-rail-rows] [data-ui-panel], [data-rail][data-rail-rows] [data-rail-menu] { pointer-events: auto; }
+[data-rail] > .orb.orb[data-look], [data-rail] > div > .orb.orb[data-look] { box-sizing: border-box; width: var(--rail-w); min-width: var(--rail-w); max-width: var(--rail-w); flex: none; }
+/* A phone on its side (short and touch): the rail is 34 px plates, no second line, so four of them end above the joystick (Hipster, 13 Dec: the 58 px plates covered it). */
+@media (max-height: 480px) and (pointer: coarse) { .orb.orb, .orb.orb[data-look] { height: var(--rail-plate-h, min(34px, max(26px, calc((100dvh - 164px) / 5)))); min-width: 92px; padding: 0 10px; gap: 4px; } .orb.orb .orb-sub { display: none; } .orb.orb[data-look="forged"] .orb-label, .orb.orb[data-look="rune"] .orb-label, .orb.orb[data-look="parchment"] .orb-label { font-size: 11px; } .orb.orb[data-look="parchment"] { border-width: 9px; } }
 /* These buttons carry their name: the hover bubble of .oasis-tooltip (which the old cut-corner shape clipped away) stays off. */
 .orb.oasis-tooltip::before, .orb.oasis-tooltip::after { content: none; display: none; }
 .orb-line, .orb-gem { display: none; pointer-events: none; }
@@ -150,8 +162,9 @@ export function GameMenuButton({
   const pickedLook = useRailLook()
   const look = forcedLook ?? pickedLook
 
+  // The rail's shared layout rules (the second column of a very short screen, the plate sizes) belong to every look: Classic installs them on a cold load too (Merge Kid, 6e2ecc9b).
+  ensureRailCss()
   if (look !== 'classic') {
-    ensureRailCss()
     const plates = railPlateFor(railIconFor(label))
     return (
       <button
@@ -196,6 +209,7 @@ export function GameMenuButton({
   return (
     <button
       {...buttonProps}
+      data-rail-plate=""
       onPointerDown={(event) => {
         if (!event.currentTarget.disabled) holdUIFocusForMenuTransition()
         onPointerDown?.(event)
@@ -211,7 +225,7 @@ export function GameMenuButton({
         hoverActiveRef.current = false
         onPointerLeave?.(event)
       }}
-      className={`group relative h-11 max-[700px]:h-7 ${widthClassName} overflow-hidden rounded-lg border bg-black/80 px-3 max-[700px]:px-1.5 text-left text-white shadow-[0_0_28px_rgba(34,211,238,0.16)] transition hover:border-white/70 hover:shadow-[0_0_44px_rgba(34,211,238,0.24)] ${className}`}
+      className={`group relative h-11 max-[700px]:h-7 [@media(max-height:480px)_and_(pointer:coarse)]:!h-[var(--rail-plate-h,28px)] ${widthClassName} overflow-hidden rounded-lg border bg-black/80 px-3 max-[700px]:px-1.5 text-left text-white shadow-[0_0_28px_rgba(34,211,238,0.16)] transition hover:border-white/70 hover:shadow-[0_0_44px_rgba(34,211,238,0.24)] ${className}`}
       style={{
         borderColor: active ? `${accent}aa` : `${accent}4d`,
         clipPath: 'polygon(0 0, calc(100% - 13px) 0, 100% 13px, 100% 100%, 0 100%)',
@@ -256,4 +270,55 @@ export function GameMenuButton({
       </span>
     </button>
   )
+}
+
+/** (The Classic look's plates carry data-rail-plate and take the same height from --rail-plate-h, so the fit counts and sizes them too.)
+ *  In a short landscape on a touch screen the rail's plates share the height above the joystick (its top is 136 px above the bottom edge): the more plates,
+ *  the shorter each (22 to 34 px). It sets --rail-plate-h on the page, which the plates and the Fullscreen chip (the rail's mirror) both read, so they stay equal.
+ *  If even 22 px plates would not fit (six of them under about 290 px), the rail takes a second column (data-rail-rows) so nothing reaches the joystick.
+ *  Elsewhere the variable is removed and the plates keep their usual height (Merge Kid, 14 Dec: five plates reached the joystick at 300 px, six at 360 px). */
+export function railPlateLayoutFor(viewportHeight: number, plates: number, reserve = 0): { height: number; rows: number } {
+  const n = Math.max(1, plates)
+  // `reserve`: px the plates need besides their own height (the village's Agents plate stands 12 px under the rail, 8 more than a rail gap).
+  const room = viewportHeight - 150 - reserve
+  const whole = Math.floor((room - (n - 1) * 4) / n)
+  if (whole >= 22) return { height: Math.min(34, whole), rows: n }
+  const rows = Math.max(1, Math.min(n, Math.floor((room + 4) / 26)))
+  return { height: Math.max(22, Math.min(34, Math.floor((room - (rows - 1) * 4) / rows))), rows }
+}
+
+export function railPlateHeightFor(viewportHeight: number, plates: number): number {
+  return railPlateLayoutFor(viewportHeight, plates).height
+}
+
+export function RailPlateFit() {
+  useEffect(() => {
+    const mq = window.matchMedia('(max-height: 480px) and (pointer: coarse)')
+    const root = document.documentElement
+    const fit = () => {
+      const rail = document.querySelector('[data-rail]') as HTMLElement | null
+      if (!mq.matches) { root.style.removeProperty('--rail-plate-h'); rail?.removeAttribute('data-rail-rows'); return }
+      const plates = rail ? [...rail.querySelectorAll('.orb, [data-rail-plate]')].filter(plate => plate.getClientRects().length > 0).length : 5
+      // The village profile's Agents plate is its own box under the rail (VillageAgentsMenu): it takes a plate's height of the same room (Citizens, 14 Dec: at 540x320 it stood on the stick).
+      const below = document.querySelector('[data-ui-panel="village-agents"]') ? 1 : 0
+      const layout = railPlateLayoutFor(window.innerHeight, (plates || 5) + below, below * 8)
+      root.style.setProperty('--rail-plate-h', layout.height + 'px')
+      if (rail) {
+        if (layout.rows < plates + below) { const railRows = Math.max(1, layout.rows - below); rail.setAttribute('data-rail-rows', String(railRows)); rail.style.setProperty('--rail-rows', String(railRows)) }
+        else { rail.removeAttribute('data-rail-rows'); rail.style.removeProperty('--rail-rows') }
+      }
+    }
+    fit()
+    const rail = document.querySelector('[data-rail]')
+    const watcher = rail ? new MutationObserver(fit) : null
+    if (rail) watcher?.observe(rail, { childList: true, subtree: true })
+    window.addEventListener('resize', fit)
+    window.addEventListener('oasis:rail-changed', fit)
+    mq.addEventListener('change', fit)
+    return () => {
+      watcher?.disconnect(); window.removeEventListener('resize', fit); window.removeEventListener('oasis:rail-changed', fit); mq.removeEventListener('change', fit)
+      root.style.removeProperty('--rail-plate-h'); rail?.removeAttribute('data-rail-rows')
+    }
+  }, [])
+  return null
 }

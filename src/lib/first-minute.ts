@@ -9,6 +9,7 @@
 import { threeSpellsEnabled } from './three-spells'
 
 export const FIRST_MINUTE_CASTS = 3
+export const FIRST_MINUTE_TAP_MS = 350
 /** The dummy stands this far ahead of where the newcomer lands. */
 export const DUMMY_DISTANCE_M = 5.5
 /** What a bolt hits: a sphere this big, this high above the dummy's feet (Wizard's drawing is sized to it). */

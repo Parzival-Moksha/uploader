@@ -20,6 +20,8 @@ import { useOasisStore as useStoreForWork } from '../../store/oasisStore'
 import { useKitStyle } from '@/components/ui-kit'
 import { layerZ, raiseLayer, useLayer } from '@/lib/ui-kit/layers'
 import { setWorkInMindcraft } from './work-vow-client'
+import { MindcraftVoiceCards } from './VillageVoiceWidget'
+import { MindcraftWindowScope } from './mindcraft-window-scope'
 import { formatClock, type MindcraftBook, type WorkSnapshot } from '../../lib/village/work-vow'
 
 export const MINDCRAFT_TABS = [
@@ -30,8 +32,8 @@ export const MINDCRAFT_TABS = [
 export const MINDCRAFT_EVENT = 'oasis:open-mindcraft'
 
 /** Open the Mindcraft window from anywhere (a menu tile, a key, the work counter). */
-export function openMindcraft(carbonFile?: string): void {
-  window.dispatchEvent(new CustomEvent(MINDCRAFT_EVENT, { detail: carbonFile ? { carbon: carbonFile } : {} }))
+export function openMindcraft(file?: string, lane: 'carbon' | 'silicon' = 'carbon'): void {
+  window.dispatchEvent(new CustomEvent(MINDCRAFT_EVENT, { detail: file ? { [lane]: file } : {} }))
 }
 
 /**
@@ -84,7 +86,7 @@ function SiliconToday({ snapshot }: { snapshot: WorkSnapshot }) {
   return <WorkRowList rows={siliconRows(agents, live.working, now, shipped)} tone="silicon" empty="No agent has worked yet today." />
 }
 
-export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {}) {
+export function MindcraftView({ carbonFile, siliconFile }: { carbonFile?: string | null; siliconFile?: string | null } = {}) {
   useMindcraftLook() // the look (textures, typefaces) lives in mindcraft-look.tsx; this file carries its class names
   // Time in Mindcraft is work at valor 1 (the owner, 2026-11-20), wherever this view is shown.
   useEffect(() => {
@@ -94,7 +96,7 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
   const [book, setBook] = useState<MindcraftBook | null>(null)
   const [snapshot, setSnapshot] = useState<WorkSnapshot | null>(null)
   // Carbon: what the Oasis needs from him. Silicon: what the agents did. (Today & Past live in Stats -> Daily.)
-  const [tab, setTab] = useState<'carbon' | 'silicon'>('carbon')
+  const [tab, setTab] = useState<'carbon' | 'silicon'>(siliconFile ? 'silicon' : 'carbon')
   const live = useLiveWork()
   const [error, setError] = useState('')
 
@@ -174,7 +176,7 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
           </div>
         )}
         {tab === 'silicon' && (
-          <SiliconMissions
+          <SiliconMissions initialFile={siliconFile || null}
             todayByAgent={<SiliconToday snapshot={snapshot} />}
             todayByAgentHelp={`An agent-hour is time inside an agent's turns (minus time it only waited on its helpers) plus its helpers' time; time between turns doesn't count, helpers working at once each count. 24 h of agent work in a day: alive · 72 h: superalive · 168 h: uploaded. Yesterday ${formatClock(snapshot.agentHours?.yesterday || 0)}.`}
           />
@@ -182,7 +184,7 @@ export function MindcraftView({ carbonFile }: { carbonFile?: string | null } = {
       </div>
       </div>
       <div className="shrink-0 pt-1.5 text-right">
-        <HowItCounts text={`Hours are what counts here. Behind them, in your Profile level, XP is time: 1 XP a minute of work, for you and for every agent; ${snapshot.settings.freeValor} for time in the world with nothing in focus. A mission's priority decides what comes next, not what it pays. A day runs from ${snapshot.settings.dayStartsAt} to ${snapshot.settings.dayStartsAt}.`} />
+        <HowItCounts text={`Hours are what counts here. Behind them, in your Profile level, your time on missions multiplies by each mission's multiplier (10× priority, at least 1×), with an agent or in Mindcraft counts at 1×, and in the world with nothing in focus at ${snapshot.settings.freeValor}×; agents earn 1 XP a minute. A day runs from ${snapshot.settings.dayStartsAt} to ${snapshot.settings.dayStartsAt}.`} />
       </div>
     </div>
   )
@@ -239,15 +241,18 @@ export function overlayObstacles(minZ = layerZ('panel'), ignore = '[data-ui-pane
 export function MindcraftWindow() {
   const kitStyle = useKitStyle()
   const [open, setOpen] = useState(false)
-  const [carbonFile, setCarbonFile] = useState<string | null>(null)
+  // The mission to open on; `n` remounts the view, so asking again for the same one goes back to it.
+  const [target, setTarget] = useState<{ carbon: string | null; silicon: string | null; n: number }>({ carbon: null, silicon: null, n: 0 })
   // On the panel layer: the later opened (or clicked) of Mindcraft and an agent panel is on top; Esc closes the topmost.
   const z = useLayer('mindcraft', 'panel', open, () => setOpen(false))
   const zRef = useRef(z)
   zRef.current = z
   useEffect(() => {
     const onOpen = (event: Event) => {
-      const file = (event as CustomEvent<{ carbon?: string }>).detail?.carbon
-      setCarbonFile(typeof file === 'string' ? file : null)
+      const detail = (event as CustomEvent<{ carbon?: string; silicon?: string }>).detail
+      const carbon = typeof detail?.carbon === 'string' ? detail.carbon : null
+      const silicon = typeof detail?.silicon === 'string' ? detail.silicon : null
+      setTarget(last => ({ carbon, silicon, n: carbon || silicon ? last.n + 1 : 0 }))
       raiseLayer('mindcraft', 'panel')
       setOpen(true)
     }
@@ -287,7 +292,10 @@ export function MindcraftWindow() {
         onPointerDown={() => raiseLayer('mindcraft', 'panel')}
       >
         <button type="button" onClick={() => setOpen(false)} title="Close (Esc)" className="mc-scope absolute right-1 top-1 z-10"><span className="mc-close flex items-center justify-center">✕</span></button>
-        <MindcraftView carbonFile={carbonFile} />
+        <MindcraftWindowScope.Provider value={true}>
+          <MindcraftView key={target.n} carbonFile={target.carbon} siliconFile={target.silicon} />
+          <MindcraftVoiceCards />
+        </MindcraftWindowScope.Provider>
       </div>
     </>
   )

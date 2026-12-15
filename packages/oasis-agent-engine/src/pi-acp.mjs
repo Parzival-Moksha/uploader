@@ -16,6 +16,7 @@ import { addPiUsage } from './pi-usage.js';
 import { trackPiTurn, emptyTurnError, newPiTurn } from './pi-turn-error.js';
 import { piProvider } from './pi-model.js';
 import { compactionNotice, anchorMessage } from './pi-compaction.js';
+import { DEFAULT_PI_CONTEXT_WINDOW, parseContextInt, piMessageContextTokens, piCompactionContextTokens } from './pi-context.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +42,9 @@ function modelConfig() {
   if (!base || !id) throw new Error('no model is set: OASIS_MODEL_BASE_URL and OASIS_MODEL_ID (Settings > Agents in the Oasis)');
   const api = process.env.OASIS_MODEL_API || 'openai-completions';
   const keyed = Boolean(process.env.OASIS_MODEL_KEY);
-  return { base, id, api, keyed };
+  const contextWindow = parseContextInt(process.env.OASIS_MODEL_CONTEXT_WINDOW);
+  const maxTokens = parseContextInt(process.env.OASIS_MODEL_MAX_TOKENS);
+  return { base, id, api, keyed, ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}) };
 }
 
 function piFolder(sessionId, mcpServers) {
@@ -79,9 +82,9 @@ function startPi(sessionId, cwd, mcpServers) {
   env.PI_CODING_AGENT_DIR = dir;
   // Pi with built-in MCP (0.99+) needs Node 22.19+; OASIS_PI_NODE names a newer node when the engine's is older.
   const proc = spawn(process.env.OASIS_PI_NODE || process.execPath, [PI_CLI, '--mode', 'rpc', '--no-session', '--provider', 'oasis', '--model', model.id], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  const s = { proc, prompt: null, tools: new Map(), model: model.id, dir, buf: '' };
+  const s = { proc, prompt: null, compacting: null, tools: new Map(), model: model.id, contextWindow: model.contextWindow || DEFAULT_PI_CONTEXT_WINDOW, used: 0, dir, buf: '' };
   proc.stderr.on('data', (d) => log(String(d).trim().slice(0, 400)));
-  proc.on('exit', (code) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* left for the OS */ } if (s.prompt) { reply(s.prompt.id, { stopReason: 'end_turn' }); update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, code ${code})` } }); s.prompt = null; } sessions.delete(sessionId); });
+  proc.on('exit', (code) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* left for the OS */ } if (s.compacting) { fail(s.compacting.id, `Pi stopped during compaction (code ${code})`); s.compacting = null; } if (s.prompt) { reply(s.prompt.id, { stopReason: 'end_turn' }); update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, code ${code})` } }); s.prompt = null; } sessions.delete(sessionId); });
   proc.stdout.on('data', (d) => {
     s.buf += d; let i;
     while ((i = s.buf.indexOf('\n')) >= 0) {
@@ -111,13 +114,25 @@ function onPiEvent(sessionId, s, e) {
   if (e.type === 'message_end') {
     const u = e.message?.usage;
     if (u && (e.message.role === 'assistant' || e.message.role === 'toolResult')) s.usage = addPiUsage(s.usage, u);
+    if (u && e.message.role === 'assistant') {
+      const ctx = piMessageContextTokens(u);
+      if (ctx != null) {
+        s.used = ctx;
+        update(sessionId, { sessionUpdate: 'usage_update', used: ctx, size: s.contextWindow });
+      }
+    }
     return;
   }
-  // A finished compaction: one line in the thread, and the turn's task again (Pi keeps only its last 20k tokens verbatim).
+  // A finished compaction: one line in the thread, live context meter reset, and the turn's task again (Pi keeps only its last 20k tokens verbatim).
   if (e.type === 'compaction_end') {
     const line = compactionNotice(e);
     if (line) {
       update(sessionId, { sessionUpdate: 'oasis_notice', subtype: 'compacted', text: line });
+      const after = piCompactionContextTokens(e);
+      if (after != null) {
+        s.used = after;
+        update(sessionId, { sessionUpdate: 'usage_update', used: after, size: s.contextWindow });
+      }
       const again = anchorMessage(s.anchor, Boolean(s.prompt));
       if (again) send(s, { type: 'steer', message: again });
     }
@@ -140,6 +155,26 @@ function onPiEvent(sessionId, s, e) {
     if (s.prompt) { reply(s.prompt.id, { stopReason: s.cancelled || e.aborted ? 'cancelled' : 'end_turn', ...(s.usage ? { usage: s.usage } : {}) }); s.prompt = null; s.cancelled = false; s.usage = null; }
     return;
   }
+  if (e.type === 'response' && e.command === 'compact' && s.compacting) {
+    const pending = s.compacting;
+    s.compacting = null;
+    if (e.success) {
+      const after = typeof e.data?.estimatedTokensAfter === 'number' && Number.isFinite(e.data.estimatedTokensAfter) && e.data.estimatedTokensAfter >= 0
+        ? Math.round(e.data.estimatedTokensAfter)
+        : null;
+      const before = typeof e.data?.tokensBefore === 'number' && Number.isFinite(e.data.tokensBefore) && e.data.tokensBefore >= 0
+        ? Math.round(e.data.tokensBefore)
+        : null;
+      if (after != null) {
+        s.used = after;
+        update(sessionId, { sessionUpdate: 'usage_update', used: after, size: s.contextWindow });
+      }
+      reply(pending.id, { tokensBefore: before, estimatedTokensAfter: after });
+    } else {
+      fail(pending.id, e.error || 'Pi compaction failed');
+    }
+    return;
+  }
   if (e.type === 'response' && e.success === false && s.prompt && e.command === 'prompt') {
     fail(s.prompt.id, e.error || 'Pi refused the prompt'); s.prompt = null;
   }
@@ -159,7 +194,9 @@ function onRequest(m) {
       s.cwd = params.cwd;
       s.awaitSettled = true;
       sessions.set(sessionId, s);
-      return reply(id, { sessionId, models: { currentModelId: s.model, availableModels: [{ modelId: s.model, name: s.model }] } });
+      reply(id, { sessionId, models: { currentModelId: s.model, availableModels: [{ modelId: s.model, name: s.model }] } });
+      update(sessionId, { sessionUpdate: 'usage_update', used: 0, size: s.contextWindow });
+      return undefined;
     }
     if (method === 'session/prompt') {
       const s = sessions.get(params.sessionId);
@@ -167,6 +204,16 @@ function onRequest(m) {
       const text = (params.prompt || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n\n');
       s.prompt = { id }; s.usage = null; s.anchor = text; newPiTurn(s);
       send(s, { id: `p-${id}`, type: 'prompt', message: text });
+      return undefined;
+    }
+    if (method === 'session/compact') {
+      const s = sessions.get(params.sessionId);
+      if (!s) return fail(id, 'no such session');
+      // Pi's compact RPC calls await this.abort() internally, so never compact while a prompt is active.
+      if (s.prompt) return fail(id, 'cannot compact while a turn is running');
+      if (s.compacting) return fail(id, 'compaction already in progress');
+      s.compacting = { id };
+      send(s, { id: `c-${id}`, type: 'compact', ...(typeof params.customInstructions === 'string' && params.customInstructions.trim() ? { customInstructions: params.customInstructions.trim() } : {}) });
       return undefined;
     }
     if (method === 'session/set_model') return reply(id, {});

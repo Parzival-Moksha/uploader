@@ -16,7 +16,13 @@ import { connectionWarnings, type ConnectionWarningLine } from '../../lib/connec
 import { startUpdatePolling, useOasisUpdate } from '../../lib/oasis-update-client'
 import { showNotice } from './GlobalNotice'
 import { SecurityNotices } from './SecurityNotices'
+import { KitButton, useKitStyle } from '@/components/ui-kit'
 
+/** The warning cards stay red (it is an alarm); in Forged they wear the red plate edge, their buttons are slim kit buttons. */
+const WARNING_CSS = `
+[data-connection-warning] [data-warning][data-kit-style="forged"] { border: 3px solid transparent; border-image: url(/ui/rail/plate-red.png) 46 / 14px / 2px stretch; border-radius: 0; background: linear-gradient(180deg, rgba(40,8,8,0.97), rgba(22,4,4,0.98)); backdrop-filter: none; padding: 3px 10px; box-shadow: 0 10px 30px rgba(0,0,0,0.5), 0 0 24px rgba(239,68,68,0.3); }
+[data-connection-warning] [data-warning] .kit-btn { padding: 5px 12px 4px; font-size: 11px; letter-spacing: 0.08em; white-space: nowrap; }
+`
 const HEALTH_EVERY_MS = 10_000
 const RELAY_EVERY_MS = 15_000
 const CHECK_TIMEOUT_MS = 4_000
@@ -57,6 +63,7 @@ function usePoll(check: () => void | Promise<void>, everyMs: number, enabled: bo
 
 export function ConnectionWarning({ local }: { local: boolean }) {
   const connection = useOasisStore(s => s.agentEngine.connection)
+  const kitLook = useKitStyle()
   const [serverFailures, setServerFailures] = useState(0)
   // The server answers 401: it runs, but this browser has not got its local key (local-token.ts).
   const [keyMissing, setKeyMissing] = useState(false)
@@ -151,13 +158,13 @@ export function ConnectionWarning({ local }: { local: boolean }) {
 
   const button = (line: ConnectionWarningLine) => {
     if (line.action === 'retry-engine') {
-      return <button type="button" data-part="retry" className="shrink-0 rounded-md border border-red-200/40 bg-red-200/15 px-2 py-0.5 text-[11px] font-bold hover:bg-red-200/30" onClick={() => getAgentEngineClient().retryNow()}>Retry</button>
+      return <KitButton data-part="retry" className="shrink-0" onClick={() => getAgentEngineClient().retryNow()}>Retry</KitButton>
     }
     if (line.action === 'start-relay') {
-      return <button type="button" data-part="start" disabled={startingRelay} className="shrink-0 rounded-md border border-red-200/40 bg-red-200/15 px-2 py-0.5 text-[11px] font-bold hover:bg-red-200/30 disabled:opacity-50" onClick={() => void startRelay()}>{startingRelay ? 'Starting…' : 'Start'}</button>
+      return <KitButton data-part="start" disabled={startingRelay} className="shrink-0" onClick={() => void startRelay()}>{startingRelay ? 'Starting…' : 'Start'}</KitButton>
     }
     if (line.action === 'engine-settings') {
-      return <button type="button" data-part="engine-settings" className="shrink-0 rounded-md border border-red-200/40 bg-red-200/15 px-2 py-0.5 text-[11px] font-bold hover:bg-red-200/30" onClick={() => { requestConfigTab('misc'); window.dispatchEvent(new CustomEvent('oasis:open-config')) }}>Open</button>
+      return <KitButton data-part="engine-settings" className="shrink-0" onClick={() => { requestConfigTab('misc'); window.dispatchEvent(new CustomEvent('oasis:open-config')) }}>Open</KitButton>
     }
     return null
   }
@@ -165,11 +172,13 @@ export function ConnectionWarning({ local }: { local: boolean }) {
   return (
     <>
     <SecurityNotices />
+    <style>{WARNING_CSS}</style>
     <div data-connection-warning className="pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_15)] flex w-max max-w-[min(760px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1.5" role="alert">
       {lines.map(line => (
         <div
           key={line.id}
           data-warning={line.id}
+          data-kit-style={kitLook}
           className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-red-400/70 bg-red-950/90 px-3 py-2 text-red-50 shadow-[0_10px_30px_rgba(0,0,0,0.5),0_0_24px_rgba(239,68,68,0.35)] backdrop-blur-md"
           title={line.id === 'engine' && connection.error ? connection.error : undefined}
         >

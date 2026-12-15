@@ -12,6 +12,7 @@ import type {
   EnginePastBuild,
   EngineAccountsView,
   EngineNetworkView,
+  EngineOwnerAsk,
   EngineServicesView,
   EngineAppointment,
   EngineSchedule,
@@ -33,6 +34,7 @@ import type {
 } from '../../lib/agent-engine-types'
 import { ENGINE_RUNTIMES, isAcpRuntime } from '../../lib/agent-engine-types'
 import { isOasisNoteOnly } from '../../lib/village/oasis-notes'
+import { withoutRawData } from '../../lib/village/raw-data'
 import { mergeRunningSubagents } from '../../lib/village/running-subagents'
 import { cleanWatch, type WatchRecord } from '../../lib/village/watch-video'
 
@@ -271,6 +273,8 @@ export interface EngineAgentState {
   buildBody: { title: string; startedAt: number; by: string | null; model: string | null } | null
   /** It waits for the internet (engine network.js), since then. */
   offline: { since: number } | null
+  /** Requests standing on it that only his Yes or No answers (engine confirm.js asks). It works on meanwhile. */
+  asks: EngineOwnerAsk[]
   /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
   bookedMove: { runtime: string; mode?: string; at: number } | null
   beforeStanding?: { mode: string | null } | null
@@ -284,6 +288,8 @@ export interface EngineAgentState {
   status: EngineAgentStatus
   statusReason: string | null
   statusSince: number
+  /** Since when its running turn counts, null when none runs (useLiveWork adds it to the book). */
+  turnSince: number | null
   alive: boolean
   pendingUser: number
   models: EngineModelInfo[] | null
@@ -479,6 +485,7 @@ export function createAgentState(
     buildProfile: null,
     buildBody: null,
     offline: null,
+    asks: [],
     bookedMove: null,
     schedule: null,
     appointments: [],
@@ -488,6 +495,7 @@ export function createAgentState(
     status: 'idle',
     statusReason: null,
     statusSince: at,
+    turnSince: null,
     alive: kind !== 'owned',
     pendingUser: 0,
     models: null,
@@ -514,6 +522,13 @@ export function createAgentState(
     threadSeq: nextThreadSeq(),
   }
   return snapshot ? applySnapshot(base, snapshot, at) : base
+}
+
+/** The engine's requests for his Yes or No, only the shape his page shows. */
+function cleanAsks(raw: unknown): EngineOwnerAsk[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter(a => a && typeof a.id === 'string' && typeof a.what === 'string')
+    .map(a => ({ id: a.id, what: a.what, lines: Array.isArray(a.lines) ? a.lines.filter((l: unknown): l is string => typeof l === 'string') : [], at: Number(a.at) || 0 }))
 }
 
 /** Merge engine snapshot metadata into an agent. The snapshot is authoritative for status and decisions. */
@@ -593,6 +608,35 @@ export function cleanBuilds(builds: unknown): EngineAgentBuildItem[] {
   return out
 }
 
+/** The engine's reasons for "working" that mean a turn runs; the others (queued messages, opening a session, getting a runtime ready) wait for one. */
+const TURN_RUNS = new Set(['turn started', 'turn running', 'message queued mid-turn', 'message queued for the next turn', 'urgent: stopping its turn to read this'])
+
+/**
+ * Since when the turn running now counts; null when none runs, also while a queued message waits for its turn to begin.
+ * Not statusSince: one turn can follow another with the status "working" all along, and the turns that ended are in the
+ * book already (Gina, 10 Dec: an agent showed 9 h for 7:18). Back at work after a question, it counts from the answer:
+ * the book cuts the wait too.
+ */
+function turnSinceOf(agent: EngineAgentState, status: string, snap: EngineAgentSnapshot, at: number): number | null {
+  if (status !== 'working' || snap.turnSince === null) return null
+  // Missing is not null: an agent the engine only watches counts from its status, and an engine started before it said so
+  // leaves it to the events (a page opened mid-turn with none kept starts here, if the reason says a turn runs).
+  if (typeof snap.turnSince !== 'number') {
+    if (agent.turnSince !== null) return agent.turnSince
+    if ((snap.kind || agent.kind) !== 'owned') return at
+    return status !== agent.status && TURN_RUNS.has(snap.statusReason || '') ? at : null
+  }
+  if (agent.turnSince !== null) return Math.max(agent.turnSince, snap.turnSince)
+  return agent.hydrated && agent.status === 'needs-decision' ? at : snap.turnSince
+}
+
+/** The same, from a status event. */
+function turnSinceAt(agent: EngineAgentState, status: string, reason: string | null | undefined, ts: number): number | null {
+  if (status !== 'working') return null
+  if (reason === 'turn started') return ts
+  return agent.kind !== 'owned' || reason === 'turn running' ? agent.turnSince ?? ts : agent.turnSince
+}
+
 export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot, at: number): EngineAgentState {
   const kind = snap.kind || agent.kind
   const status = snap.status || agent.status
@@ -655,6 +699,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     buildProfile: snap.buildProfile !== undefined ? snap.buildProfile ?? null : agent.buildProfile,
     buildBody: snap.building !== undefined ? (snap.building && snap.building.title && typeof snap.building.startedAt === 'number' ? { title: snap.building.title, startedAt: snap.building.startedAt, by: snap.building.by ?? null, model: snap.building.model ?? null } : null) : agent.buildBody,
     offline: snap.offline !== undefined ? snap.offline ?? null : agent.offline,
+    asks: snap.asks !== undefined ? cleanAsks(snap.asks) : agent.asks,
     bookedMove: snap.bookedMove !== undefined ? snap.bookedMove ?? null : agent.bookedMove,
     beforeStanding: snap.beforeStanding !== undefined ? snap.beforeStanding ?? null : agent.beforeStanding,
     schedule: snap.schedule !== undefined ? snap.schedule ?? null : agent.schedule,
@@ -665,6 +710,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     status,
     statusReason: snap.statusReason ?? (status === agent.status ? agent.statusReason : null),
     statusSince: status === agent.status ? agent.statusSince : at,
+    turnSince: turnSinceOf(agent, status, snap, at),
     alive: typeof snap.alive === 'boolean' ? snap.alive : agent.alive,
     pendingUser: typeof snap.pendingUser === 'number' ? snap.pendingUser : agent.pendingUser,
     models: snap.models && snap.models.length ? snap.models : agent.models,
@@ -713,21 +759,22 @@ const OPEN_CARD_REASONS = new Set(['permission', 'question', 'plan'])
  * on): 0 = an open decision card, 1 = an error. null: no. Missions (openMissions) are a quiet number over its head;
  * a finished turn is a quiet tick (finishedQuietly).
  */
-export function attentionRank(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions'> & { statusReason?: string | null; openMissions?: number; subagents?: EngineSubagentState[]; lastEventAt?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): number | null {
-  if (hasOpenDecision(agent)) return 0
+export function attentionRank(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions'> & { asks?: EngineOwnerAsk[]; statusReason?: string | null; openMissions?: number; subagents?: EngineSubagentState[]; lastEventAt?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): number | null {
+  if (hasOpenDecision(agent) || agent.asks?.length) return 0
   // Waiting for an account's usage (engine accounts.js) is not stuck: it goes on by itself; no one walks up for it.
   if (!agent.parked && !agent.offline && agent.status === 'error') return 1
   return null
 }
 
 /**
- * Does it walk up to him ("Come to me")? Only for something he must do: an open card (rank 0). A stopped agent (rank 1:
+ * Does it walk up to him ("Come to me")? Only when it is stopped on him: an open card. A request standing on it (asks)
+ * does not stop it, so it stays where it is. A stopped agent (rank 1:
  * an error, most often a turn cut by an empty account) shows it at its own place: red, "stopped", the chime and N still
  * find it (the owner, 8 Dec 12:00: seven agents stopped on the day before's fuel stood in a line at him with "!" and
  * "stopped" after an engine restart; he pressed E, closed, and they walked back).
  */
 export function comesToOwner(agent: Parameters<typeof attentionRank>[0]): boolean {
-  return attentionRank(agent) === 0
+  return hasOpenDecision(agent)
 }
 
 /** How long a finished agent's quiet tick stays when the owner doesn't open it. */
@@ -749,8 +796,8 @@ export function finishedQuietly(agent: Pick<EngineAgentState, 'status' | 'unseen
  * The status to show (ring, label, chips): an open decision always reads as needs-decision, and
  * a finished agent the owner hasn't seen reads as waiting even after an engine restart (idle).
  */
-export function effectiveStatus(agent: Pick<EngineAgentState, 'status' | 'decisions' | 'unseen'> & { statusReason?: string | null; openMissions?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): EngineAgentStatus {
-  if (agent.decisions.length > 0) return 'needs-decision'
+export function effectiveStatus(agent: Pick<EngineAgentState, 'status' | 'decisions' | 'unseen'> & { asks?: EngineOwnerAsk[]; statusReason?: string | null; openMissions?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): EngineAgentStatus {
+  if (agent.decisions.length > 0 || agent.asks?.length) return 'needs-decision'
   // A turn that ended on a question in its text, or on a refusal by a safety check, is finished: no card waits.
   if (agent.status === 'needs-decision' && !hasOpenDecision(agent)) return 'waiting'
   // Waiting for usage: calm, not an error (the engine reports it as one so the agent's turn reads as cut off).
@@ -897,6 +944,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         status: e.status,
         statusReason: e.reason ?? null,
         statusSince: changed ? ts : a.statusSince,
+        turnSince: turnSinceAt(a, e.status, e.reason, ts),
         live: e.status === 'working' ? a.live : null,
       }
       if (e.status === 'working' || e.status === 'idle') a = { ...a, unseen: false }
@@ -913,7 +961,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         type: 'user',
         key: `u:${e.uuid}`,
         ts,
-        text: e.text,
+        text: withoutRawData(e.text || ''),
         state: 'waiting',
         waits,
         priority: e.priority,
@@ -931,7 +979,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         type: 'user' as const,
         key,
         ts,
-        text: e.text,
+        text: withoutRawData(e.text || ''),
         state: e.midTurn ? 'queued' as const : 'sent' as const,
         midTurn: Boolean(e.midTurn),
         priority: e.priority,
@@ -989,7 +1037,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
       if (e.replay && isAcpRuntime(a.runtime) && a.log[a.log.length - 1]?.type === 'user' && isOasisNoteOnly(e.text)) return a
       if (e.uuid) key = `u:${e.uuid}`
       else [key, a] = nextKey(a, 'u')
-      return pushLog(a, { type: 'user', key, ts, text: e.text || '', state: 'seen', history, ...(e.scheduled ? { scheduled: e.scheduled } : {}), ...(typeof e.origin === 'string' ? { origin: e.origin } : {}), ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}) })
+      return pushLog(a, { type: 'user', key, ts, text: withoutRawData(e.text || ''), state: 'seen', history, ...(e.images?.length ? { images: e.images } : {}), ...(e.scheduled ? { scheduled: e.scheduled } : {}), ...(typeof e.origin === 'string' ? { origin: e.origin } : {}), ...(cleanFrom((e as { from?: unknown }).from) ? { from: cleanFrom((e as { from?: unknown }).from)! } : {}) })
     }
 
     case 'text.delta': {
@@ -1004,7 +1052,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
     case 'text': {
       if (!history && a.live && (a.live.messageId === (e.messageId ?? null) || !e.parentToolUseId)) a = { ...a, live: null }
       ;[key, a] = nextKey(a, 'x')
-      return pushLog(a, { type: 'text', key, ts, text: e.text || '', parentToolUseId: e.parentToolUseId || null, history })
+      return pushLog(a, { type: 'text', key, ts, text: withoutRawData(e.text || ''), parentToolUseId: e.parentToolUseId || null, history })
     }
 
     case 'tool.start': {
@@ -1148,6 +1196,8 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
         a = {
           ...a,
           live: null,
+          // The book has this turn from here on; nothing runs until the next one starts.
+          turnSince: null,
           lastTurn: summary,
           usage: {
             sessionCostUsd: a.usage.sessionCostUsd + (ctx.live && costUsd ? costUsd : 0),

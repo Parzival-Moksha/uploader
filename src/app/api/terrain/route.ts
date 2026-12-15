@@ -7,7 +7,8 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import type { TerrainParams } from '../../../lib/forge/terrain-generator'
-import { normalizeCraftModelId } from '../../../lib/craft-models'
+import { isPremiumCraftModel } from '@/lib/demo-craft-budget'
+import { DEFAULT_CRAFT_MODEL, normalizeCraftModelId } from '../../../lib/craft-models'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SYSTEM PROMPT — teach the model to think in terrain parameters
@@ -122,6 +123,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'LLM provider not configured' }, { status: 500 })
     }
 
+    const requested = normalizeCraftModelId(requestedModel)
+    // The demo only sells these models through the metered Text-to-3D routes.
+    const model = process.env.OASIS_DEMO_CRAFT_BUDGET_FILE && isPremiumCraftModel(requested) ? DEFAULT_CRAFT_MODEL : requested
     const llmResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -131,7 +135,7 @@ export async function POST(request: NextRequest) {
         'X-Title': 'Oasis Terrain',
       },
       body: JSON.stringify({
-        model: normalizeCraftModelId(requestedModel),
+        model,
         messages: [
           { role: 'system', content: TERRAIN_SYSTEM_PROMPT },
           { role: 'user', content: `Design terrain parameters for: ${prompt.trim()}` },

@@ -7,12 +7,10 @@ import { getRequiredOasisUserId } from '@/lib/session'
 import { prisma } from '@/lib/db'
 import path from 'path'
 import fs from 'fs/promises'
-import sharp from 'sharp'
+import { PictureTooLargeError, renderProfilePicture } from '@/lib/profile-picture-render'
+import { profilePictureDir } from '@/lib/profile-picture-dir'
 
 const MAX_SIZE = 6 * 1024 * 1024 // 6MB
-const THUMB_SIZE = 96
-const WIDE_MAX_WIDTH = 640
-const WIDE_MAX_HEIGHT = 360
 const EXT_BY_MIME: Record<string, 'jpg' | 'png' | 'webp' | 'gif'> = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -62,34 +60,27 @@ export async function POST(request: Request) {
     const thumbFilename = `${userId}.webp`
     const wideFilename = `${userId}-wide.webp`
 
+    // The two sizes first (a refused file leaves the old picture in place), with a pixel limit (profile-picture-render.ts).
+    let thumbBuffer: Buffer
+    let wideBuffer: Buffer
+    try {
+      const rendered = await renderProfilePicture(buffer)
+      thumbBuffer = rendered.thumb
+      wideBuffer = rendered.wide
+    } catch (err) {
+      if (err instanceof PictureTooLargeError) return NextResponse.json({ error: 'Picture too large (at most about 6300 x 6300 pixels).' }, { status: 400 })
+      return NextResponse.json({ error: 'Invalid image. Use JPEG, PNG, WebP, or GIF.' }, { status: 400 })
+    }
+
     // Ensure avatars directory exists
-    const avatarDir = path.join(process.cwd(), 'public', 'avatars')
+    const avatarDir = profilePictureDir()
     await fs.mkdir(avatarDir, { recursive: true })
 
     // Clean up previous raw/normalized avatar files for this user.
     for (const e of ['jpg', 'png', 'webp', 'gif']) {
       await fs.unlink(path.join(avatarDir, `${userId}.${e}`)).catch(() => {})
     }
-    await fs.unlink(path.join(avatarDir, wideFilename)).catch(() => {})
     await fs.unlink(path.join(avatarDir, `${userId}-full.webp`)).catch(() => {})
-
-    let thumbBuffer: Buffer
-    let wideBuffer: Buffer
-    try {
-      const image = sharp(buffer, { animated: false }).rotate()
-      thumbBuffer = await image
-        .clone()
-        .resize(THUMB_SIZE, THUMB_SIZE, { fit: 'cover', position: 'attention' })
-        .webp({ quality: 68 })
-        .toBuffer()
-      wideBuffer = await image
-        .clone()
-        .resize(WIDE_MAX_WIDTH, WIDE_MAX_HEIGHT, { fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 88 })
-        .toBuffer()
-    } catch {
-      return NextResponse.json({ error: 'Invalid image. Use JPEG, PNG, WebP, or GIF.' }, { status: 400 })
-    }
 
     await fs.writeFile(path.join(avatarDir, thumbFilename), thumbBuffer)
     await fs.writeFile(path.join(avatarDir, wideFilename), wideBuffer)

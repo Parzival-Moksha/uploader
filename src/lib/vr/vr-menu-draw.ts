@@ -26,10 +26,16 @@ import {
   FORGED_PICTURES,
 } from '@/lib/ui-kit/forged-canvas'
 
+import { VR_CONFIG_PAGES, VR_CONFIG_PAGE_LABEL, VR_VOLUME_KEYS, VR_VOLUME_LABEL, shadowsLabel, viewDistanceLabel, volumeLabel, type VrConfigPage, type VrVolumeKey, type VrVolumes } from './vr-settings'
+import type { ShadowMode } from '@/lib/graphics-prefs'
+
 export type VrMenuView = 'tiles' | 'mindcraft' | 'character' | 'config' | 'help' | 'invite' | 'feedback'
 
 /** Every id a press can carry: the tiles' own ids, then the menu's buttons. */
-export type VrMenuHitId = MenuTileId | 'menu-back' | 'vr-sharpness' | 'vr-walking' | 'vr-turning' | 'agent-panel' | 'exit-vr' | 'copy-invite'
+export type VrMenuHitId = MenuTileId | 'menu-back' | 'vr-sharpness' | 'vr-fps' | 'vr-always-sprint' | 'vr-dom-test' | 'vr-turning' | 'vr-shadows' | 'vr-view-distance' | VrConfigTabId | VrVolumeHitId | 'agent-panel' | 'exit-vr' | 'copy-invite'
+
+export type VrConfigTabId = `cfg-${VrConfigPage}`
+export type VrVolumeHitId = `vol-${VrVolumeKey}-${'down' | 'up'}`
 
 export interface VrMenuHit { id: VrMenuHitId; x: number; y: number; w: number; h: number }
 
@@ -41,10 +47,20 @@ export interface VrMenuState {
   hover?: VrMenuHitId | null
   pressed?: VrMenuHitId | null
   /** The saved VR picture choice (applies at the next entry) and the scale it runs at now. */
-  sharpness?: 'sharper' | 'faster'
+  sharpness?: 'full' | 'sharper' | 'faster'
   activeScale?: number
-  walking?: boolean
-  /** Smooth is the standing turn. Snap is the comfort option beside Walking. */
+  alwaysSprint?: boolean
+  showFps?: boolean
+  /** The opt-in live-DOM test (vr-dom-mirror.ts): on or off, and its verdict line while it runs. */
+  domTest?: boolean
+  /** Settings: which of its four pages is open, and the values its rows show. */
+  configPage?: VrConfigPage
+  shadows?: ShadowMode
+  viewDistance?: number
+  /** null or absent: no Scene to ask (the Sound page says so). */
+  volumes?: VrVolumes | null
+  domLine?: string
+  /** Smooth is the standing turn. Snap is the comfort option beside Always Sprint. */
   turning?: 'smooth' | 'snap'
   /** One line under the title (e.g. "Copied to the desktop's clipboard"). */
   notice?: string
@@ -66,15 +82,15 @@ export function loadVrMenuLook(onReady?: () => void): void {
 }
 
 export const VR_DEFAULT_CONTROLS = [
-  'Left stick: walk',
-  'Right stick left / right: smooth turn. Up and down look.',
+  'Left stick: move. Click or hold left grip to sprint.',
+  'Right stick: turn sideways, scroll the open thread up or down.',
   'Left trigger, pointed at the ground: teleport',
   'Right trigger: press what the ray points at',
-  'Left grip, hold: talk to the selected agent; release: send',
-  'B: stop and keep a voice message, or go back',
+  'Agent panel: drag to read. Press REC to return to the recording.',
+  'B: go back',
   'X: next agent',
   'Y: this menu',
-  'A: open the agent panel and start voice typing',
+  'A: jump',
 ]
 
 /** The pressable thing at canvas point x, y (top-left origin), or null. */
@@ -154,11 +170,10 @@ export function drawVrMenu(ctx: CanvasRenderingContext2D, state: VrMenuState): {
       drawTile(ctx, tile, rects[i], u, state.hover === tile.id, state.pressed === tile.id)
       hits.push({ id: tile.id, ...rects[i] })
     })
-    // The footer: the agent panel (local only), walking, and the way out, red as on the desktop.
+    // The footer: the agent panel (local only), turning, and the way out, red as on the desktop.
     const pw = 150 * u
     const buttons: [VrMenuHitId, 'silver' | 'gold' | 'red', string][] = [
       ...(state.hosted ? [] : [['agent-panel', 'gold', 'Agent panel'] as [VrMenuHitId, 'gold', string]]),
-      ['vr-walking', 'silver', state.walking === false ? 'Walking: off' : 'Walking: on'],
       ['vr-turning', 'silver', state.turning === 'snap' ? 'Turn: snap' : 'Turn: smooth'],
       ['exit-vr', 'red', 'Exit VR'],
     ]
@@ -295,23 +310,7 @@ function drawPage(ctx: CanvasRenderingContext2D, state: VrMenuState, body: { x: 
   }
 
   if (view === 'config') {
-    const pw = 170 * u, ph = 32 * u
-    heading(ctx, 'Picture in the headset', x, y, u); y += 14 * u
-    const sharp = state.sharpness !== 'faster'
-    plate('vr-sharpness', 'gold', sharp ? 'Sharper' : 'Faster', x, y, pw, ph)
-    const noteX = x + pw + 14 * u, noteW = x + w - noteX
-    sideNote(ctx, [sharp ? 'Press for Faster: fewer pixels; compare the frame rate.' : 'Press for Sharper: more detail; compare the frame rate.',
-      `Applies when you next enter VR${state.activeScale ? ` (now ${state.activeScale})` : ''}.`], noteX, y + 12 * u, noteW, u)
-    y += ph + 30 * u
-    heading(ctx, 'Moving', x, y, u); y += 14 * u
-    plate('vr-walking', 'silver', state.walking === false ? 'Walking: off' : 'Walking: on', x, y, pw, ph)
-    sideNote(ctx, [state.walking === false ? 'The left stick does not move you.' : 'The left stick walks.'], noteX, y + 20 * u, noteW, u)
-    y += ph + 16 * u
-    plate('vr-turning', 'silver', state.turning === 'snap' ? 'Turn: snap' : 'Turn: smooth', x, y, pw, ph)
-    sideNote(ctx, [state.turning === 'snap' ? 'The right stick snaps. Smooth is beside this.' : 'The right stick turns smoothly and looks up and down.'], noteX, y + 20 * u, noteW, u)
-    y += ph + 30 * u
-    heading(ctx, 'Not in VR yet', x, y, u); y += 22 * u
-    paragraph(ctx, 'Graphics, sound and controls are on the desktop: Exit VR, then Settings.', x, y, w, u, 14, FORGED.bodyDim)
+    drawConfigPage(ctx, state, x, y, w, u, plate)
     return
   }
 
@@ -337,6 +336,51 @@ function drawPage(ctx: CanvasRenderingContext2D, state: VrMenuState, body: { x: 
     ctx.font = forgedFont('body', 14 * u, 500); ctx.fillStyle = FORGED.body
     whatLines.forEach((l, j) => ctx.fillText(l, whatX, y + j * 16 * u))
     y += rows * 16 * u + 9 * u
+  }
+}
+
+/** Settings: four small pages (a tab row), each at most four big rows with a short note beside. */
+function drawConfigPage(ctx: CanvasRenderingContext2D, state: VrMenuState, x: number, y: number, w: number, u: number, plate: PlateFn) {
+  const page: VrConfigPage = state.configPage ?? 'picture'
+  const tabW = (w - 3 * 10 * u) / 4, tabH = 30 * u
+  VR_CONFIG_PAGES.forEach((id, i) => {
+    plate(('cfg-' + id) as VrMenuHitId, page === id ? 'gold' : 'silver', VR_CONFIG_PAGE_LABEL[id], x + i * (tabW + 10 * u), y - 8 * u, tabW, tabH, 12 * u)
+  })
+  y += tabH + 24 * u
+  const pw = 170 * u, ph = 32 * u, pitch = ph + 22 * u
+  const noteX = x + pw + 14 * u, noteW = x + w - noteX
+  const row = (i: number, id: VrMenuHitId, kind: 'silver' | 'gold', label: string, note: string[]) => {
+    const ry = y + i * pitch
+    plate(id, kind, label, x, ry, pw, ph)
+    sideNote(ctx, note, noteX, ry + (note.length > 1 ? 12 : 20) * u, noteW, u)
+  }
+  if (page === 'picture') {
+    const picture = state.sharpness === 'full' || state.sharpness === 'faster' ? state.sharpness : 'sharper'
+    row(0, 'vr-sharpness', 'gold', picture === 'full' ? 'Full' : picture === 'faster' ? 'Faster' : 'Sharper',
+      [picture === 'faster' ? 'Press for Sharper: more detail.' : picture === 'sharper' ? 'Press for Full: 56% more pixels.' : 'Press for Faster: fewer pixels.',
+        `Applies when you next enter VR${state.activeScale ? ` (now ${state.activeScale})` : ''}.`])
+    row(1, 'vr-shadows', 'silver', 'Shadows: ' + shadowsLabel(state.shadows ?? 'avatars'), ['Press to change: Off, Avatars, All.'])
+    row(2, 'vr-view-distance', 'silver', 'See: ' + viewDistanceLabel(state.viewDistance ?? 500), ['How far the world is drawn. Shorter is faster.'])
+    row(3, 'vr-fps', 'silver', state.showFps === false ? 'VR FPS: OFF' : 'VR FPS: ON', ['Show the frame rate below your line of sight.'])
+  } else if (page === 'moving') {
+    row(0, 'vr-always-sprint', 'silver', state.alwaysSprint ? 'Always Sprint: ON' : 'Always Sprint: OFF',
+      [state.alwaysSprint ? 'Move the left stick to sprint.' : 'Hold left grip or click the left stick to sprint.'])
+    row(1, 'vr-turning', 'silver', state.turning === 'snap' ? 'Turn: snap' : 'Turn: smooth',
+      [state.turning === 'snap' ? 'The right stick snaps. Smooth is beside this.' : 'Turn smoothly with the right stick. Look up or down with your head.'])
+  } else if (page === 'sound') {
+    if (!state.volumes) { sideNote(ctx, ['Sound settings are on the desktop page while this world loads.'], x, y + 12 * u, w, u); return }
+    VR_VOLUME_KEYS.forEach((key, i) => {
+      const ry = y + i * pitch, sw = 64 * u
+      ctx.font = forgedFont('title', 12 * u, 700); ctx.textAlign = 'left'; ctx.fillStyle = FORGED.goldDeep
+      fillSpacedText(ctx, VR_VOLUME_LABEL[key].toUpperCase(), x, ry + 21 * u, 0.12 * 12 * u)
+      plate(('vol-' + key + '-down') as VrMenuHitId, 'silver', '−', x + 150 * u, ry, sw, ph, 18 * u)
+      ctx.font = forgedFont('body', 18 * u, 700); ctx.textAlign = 'center'; ctx.fillStyle = FORGED.body
+      ctx.fillText(volumeLabel(state.volumes![key]), x + 150 * u + sw + 42 * u, ry + 22 * u)
+      plate(('vol-' + key + '-up') as VrMenuHitId, 'silver', '+', x + 150 * u + sw + 84 * u, ry, sw, ph, 18 * u)
+    })
+  } else {
+    row(0, 'vr-dom-test', 'silver', state.domTest ? 'Live DOM test: ON' : 'Test live DOM panel',
+      state.domTest && state.domLine ? [state.domLine] : ['Shows a live web card in front of you: does the page paint in VR?'])
   }
 }
 

@@ -15,13 +15,16 @@ import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { showFullOasisNote } from './full-oasis-note'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { PooledImage, keepImages } from '@/lib/ui-kit/image-pool'
+import { spellPickAction } from '@/lib/spell-pick'
 import {
   SPELLBOOK_PAGE_ICON,
   SPELLBOOK_PAGE_IDS,
+  SPELLBOOK_PAGE_SECTIONS,
   SPELLBOOK_PAGES,
   SPELL_DEFS,
   SPELL_IDS,
   isSpellId,
+  spellTileSrc,
   type SpellDefinition,
   type SpellId,
   type SpellbookPageId,
@@ -41,16 +44,15 @@ type PlayerSpellbookPanelProps = {
    *  the rule, not just see a dead tile. */
   readOnly?: boolean
   lockedSpellIds?: readonly SpellId[]
-  /** Spells not in this build (spellbook.ts VILLAGE_NOT_IN_BUILD): greyed, their reason instead of their summary;
+  /** Spells unavailable in this profile: greyed, their reason instead of their summary;
    *  a click says the reason and casts nothing. */
   notInBuild?: Partial<Record<SpellId, string>>
   /** The Wizard console exists for this visitor: show the button that opens it. */
   canOpenWizard?: boolean
 }
 
-const COMBAT_SPELL_IDS = new Set<SpellId>(['firebolt', 'lightning-bolt', 'ice-bolt', 'machine-gun'])
 function isCombatSpell(spellId: SpellId): boolean {
-  return COMBAT_SPELL_IDS.has(spellId)
+  return SPELL_DEFS[spellId].category === 'combat'
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -62,10 +64,6 @@ function isTypingTarget(target: EventTarget | null): boolean {
     return !['range', 'color', 'checkbox', 'radio', 'file', 'button', 'image', 'reset', 'submit'].includes(type)
   }
   return tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable
-}
-
-function spellTileSrc(spellId: SpellId): string {
-  return `/ui/spellbook/tiles/${spellId}.gpt2.webp`
 }
 
 /**
@@ -145,7 +143,7 @@ export function PlayerSpellbookPanel({
   }, [])
 
   const handleCardClick = useCallback((spellId: SpellId) => {
-    useAudioManager.getState().play('buttonClick')
+    if (spellId !== 'text-to-pic') useAudioManager.getState().play('buttonClick') // Text to Pic: no sound in any context (the owner, 14 Dec)
     onCastSpell?.(spellId)
   }, [onCastSpell])
 
@@ -193,6 +191,10 @@ export function PlayerSpellbookPanel({
   if (!visible || !isOpen) return null
 
   const activeSpells = spellsByPage.get(activePage) || []
+  // A chapter with sections shows each under its own small heading (Media: Your Media, then Generate).
+  const sections: { title: string | null; spells: readonly SpellDefinition[] }[] = SPELLBOOK_PAGE_SECTIONS[activePage]
+    ? SPELLBOOK_PAGE_SECTIONS[activePage]!.map(section => ({ title: section.title, spells: section.spells.map(id => SPELL_DEFS[id]) }))
+    : [{ title: null, spells: activeSpells }]
 
   return (
     <div
@@ -381,10 +383,10 @@ export function PlayerSpellbookPanel({
         </button>
       </div>
 
-      {/* The chapters as icons (the owner, 28 Nov: "turn those seven categories into icons... four top and three bottom...
-          aligned center"): each a round crop of one of its spells' paintings with its name; they wrap into centred rows
-          (four and three on a phone, one row on a wide screen) and never scroll sideways. */}
-      <div className="relative flex flex-wrap justify-center gap-2 border-b border-[#6b4a1e]/50 bg-black/22 px-2 py-2.5" role="tablist" data-spellbook-chapters>
+      {/* The chapters as icons (the owner, 28 Nov: "turn those seven categories into icons... aligned center", six since 12 Dec):
+          each a round crop of one of its spells' paintings with its name; one row on a wide screen, two centred rows of
+          three on a phone, and never scrolling sideways. */}
+      <div className="relative grid grid-cols-3 justify-items-center gap-2 min-[701px]:flex min-[701px]:flex-nowrap min-[701px]:justify-center border-b border-[#6b4a1e]/50 bg-black/22 px-2 py-2.5" role="tablist" data-spellbook-chapters>
         {SPELLBOOK_PAGE_IDS.map(pageId => {
           const page = SPELLBOOK_PAGES[pageId]
           const selected = pageId === activePage
@@ -395,7 +397,7 @@ export function PlayerSpellbookPanel({
               role="tab"
               aria-selected={selected}
               className={[
-                'flex w-[calc(25%-8px)] max-w-[104px] flex-col items-center gap-1 rounded-lg border px-1 pb-1.5 pt-2 transition',
+                'flex w-full max-w-[104px] min-w-0 min-[701px]:w-auto min-[701px]:min-w-0 min-[701px]:flex-1 flex-col items-center gap-1 rounded-lg border px-1 pb-1.5 pt-2 transition',
                 selected
                   ? 'border-amber-200/60 bg-amber-200/14 text-white shadow-[0_0_20px_rgba(251,191,36,0.18)]'
                   : 'border-white/10 bg-black/24 text-white/75 hover:border-white/30 hover:text-white',
@@ -438,8 +440,11 @@ export function PlayerSpellbookPanel({
         </div>
 
         {/* The spells in centred rows (the owner, 28 Nov: "the spells underneath are also aligned center"). */}
+        {sections.map(section => (
+        <div key={section.title ?? 'all'} className="relative mb-3 last:mb-0" data-spellbook-section={section.title ?? undefined}>
+        {section.title && <h4 className="mb-1.5 text-[11px] font-black uppercase tracking-[0.2em] text-amber-100/70">{section.title}</h4>}
         <div className="relative flex flex-wrap justify-center gap-2" data-spellbook-spells>
-          {activeSpells.map(definition => {
+          {section.spells.map(definition => {
             const highlighted = highlightSpellId === definition.id
             const selected = selectedSpellId === definition.id
             const notYet = notInBuild?.[definition.id]
@@ -455,22 +460,21 @@ export function PlayerSpellbookPanel({
               <article
                 key={definition.id}
                 data-spell-card={definition.id}
-                onPointerEnter={playMenuHover}
+                {...(definition.id === 'text-to-pic' ? { 'data-ui-sound': 'off' } : {})}
+                onPointerEnter={definition.id === 'text-to-pic' ? undefined : playMenuHover}
                 onClick={() => {
-                  // The deployed Oasis: one message for every greyed spell, where the full Oasis is (full-oasis-note.tsx).
-                  if (notYet && hosted) {
-                    void showFullOasisNote(definition.name)
-                    return
-                  }
-                  // Not in this build: say why, and cast nothing.
-                  if (notYet) {
-                    useAudioManager.getState().play('buttonClick')
+                  // What a click does is decided in one place, shared with the dock (src/lib/spell-pick.ts):
+                  // the deployed Oasis's one note for a greyed spell (full-oasis-note.tsx); not in this build: say why and cast nothing;
+                  // "needs a key": the keychain opens at that key, its field ready (the Character menu, Keys tab); else the cast.
+                  const action = spellPickAction({ notYet, hosted, locked, needsKey, armLocked: true })
+                  if (action === 'full-oasis-note') { void showFullOasisNote(definition.name); return }
+                  if (action === 'not-in-build') {
+                    if (definition.id !== 'text-to-pic') useAudioManager.getState().play('buttonClick')
                     showNotice(`${definition.name}: ${notYet}`, 'info', { hint: true })
                     return
                   }
-                  // "Needs a key": the keychain opens at that key, its field ready (the Character menu, Keys tab).
-                  if (needsKey && !locked) {
-                    useAudioManager.getState().play('buttonClick')
+                  if (action === 'needs-key') {
+                    if (definition.id !== 'text-to-pic') useAudioManager.getState().play('buttonClick')
                     openKeychain(featureKeys[definition.id]?.keychainKey || null)
                     return
                   }
@@ -512,6 +516,8 @@ export function PlayerSpellbookPanel({
             )
           })}
         </div>
+        </div>
+        ))}
       </div>
     </div>
   )

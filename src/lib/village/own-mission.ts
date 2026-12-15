@@ -6,6 +6,8 @@
 // open-ended if he says so. When it ends: kept or not, its minutes and XP; his notes go to an agent (Anorak by
 // default, a switch per mission). Pure: file text, the timer, the end. The book and the files: work-vow-server.ts.
 
+import { missionMultiplier } from './mission-xp'
+
 export interface RunState {
   /** null: open-ended (counts up, no ring). */
   plannedSeconds: number | null
@@ -183,9 +185,10 @@ export function minutesLabel(seconds: number): string {
 /**
  * The end of a run: how long it was, what the Oasis counted, what is booked as outside time, kept or not.
  * A timed mission is kept when its timer ran out (ended at its length); ended early, it is not. An open-ended
- * one has no promise: it is kept. XP is time, 1 a minute (the Oasis already booked what it counted).
+ * one has no promise: it is kept. XP is minutes × the mission's multiplier (10× priority, at least 1×);
+ * the Oasis already booked what it counted.
  */
-export function endRun(active: { file: string; title: string; startedAt: number; run: RunState }, now: number, done?: boolean): Omit<RunResult, 'told' | 'line'> {
+export function endRun(active: { file: string; title: string; priority?: number; startedAt: number; run: RunState }, now: number, done?: boolean): Omit<RunResult, 'told' | 'line'> {
   const { run } = active
   const elapsed = runElapsed(active.startedAt, run, now)
   // He ended it himself (done or not): it ends now, and all its time counts, over its minutes too ("going over is not
@@ -201,7 +204,8 @@ export function endRun(active: { file: string; title: string; startedAt: number;
   const wall = byHim || run.plannedSeconds === null ? Math.min(elapsed, counted + RUN_AWAY_CAP_SECONDS) : Math.min(elapsed, run.plannedSeconds)
   const seconds = Math.round(Math.max(wall, counted))
   const away = Math.max(0, seconds - counted)
-  return { file: active.file, title: active.title, plannedSeconds: run.plannedSeconds, seconds, counted, away, kept, xp: Math.round(seconds / 60), startedAt: active.startedAt, endedAt, ...(done ? { done: true } : {}) }
+  const mult = missionMultiplier(active.priority)
+  return { file: active.file, title: active.title, plannedSeconds: run.plannedSeconds, seconds, counted, away, kept, xp: Math.round((seconds / 60) * mult), startedAt: active.startedAt, endedAt, ...(done ? { done: true } : {}) }
 }
 
 /** A timed run whose time is up by the book's own clock (the server decides; a page's snapshot may be old). */
@@ -228,7 +232,7 @@ export function dateOf(ms: number): string {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`
 }
 
-function clockOf(ms: number): string {
+export function clockOf(ms: number): string {
   const d = new Date(ms)
   return `${two(d.getHours())}:${two(d.getMinutes())}`
 }
@@ -366,7 +370,7 @@ export function finishOwnMissionText(text: string, result: Omit<RunResult, 'told
   const line = runLine(result)
   const outside = result.away >= 60 ? ` (${minutesLabel(result.counted)} in the Oasis, ${minutesLabel(result.away)} outside it)` : ''
   const day = new Date(result.startedAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
-  const next = setHeader(text, { state: 'answered', answered: dateOf(result.endedAt), answer: line, took: String(Math.max(1, Math.round(result.seconds / 60))), hit: result.kept ? 'yes' : 'no' })
+  const next = setHeader(text, { state: 'answered', answered: dateOf(result.endedAt), 'done-at': `${dateOf(result.endedAt)} ${clockOf(result.endedAt)}`, answer: line, took: String(Math.max(1, Math.round(result.seconds / 60))), hit: result.kept ? 'yes' : 'no' })
   return appendUnder(next, 'Runs', `- ${day} ${clockOf(result.startedAt)} to ${clockOf(result.endedAt)}: ${line}${outside}${told ? `; notes sent to ${told}` : ''}`)
 }
 

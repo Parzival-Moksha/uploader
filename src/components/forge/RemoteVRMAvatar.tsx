@@ -20,8 +20,8 @@
 // VRMUtils.deepCloneVrm when @pixiv/three-vrm ships it (3.5 does not).
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import React, { forwardRef, Suspense, useEffect, useRef, useState } from 'react'
-import { Billboard, Html, Text } from '@react-three/drei'
+import React, { forwardRef, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { Billboard, Html } from '@react-three/drei'
 import { useFrame, useLoader } from '@react-three/fiber'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -35,7 +35,9 @@ const PHONE_FAR_BODY_M = 15
 const PHONE_FAR_BODY_EVERY = 3
 
 import { AnimationController } from '../../lib/animation-state-machine'
-import { normalizeProfileAvatarUrl } from '../../lib/profile-avatar-url'
+import { badgeCandidatesForPlayer } from '../../lib/multiplayer-identity'
+import { computeNameplateMetrics, drawRemoteNameplate, NAMEPLATE_FONT } from '../../lib/forge/remote-nameplate'
+import { tagScale } from '../../lib/village/village-tags'
 import { VillageCorpseDrop, useVillageCombatPose } from '../village/VillageCombatHud'
 import { REMOTE_CAST_GESTURE_MS, getRemoteCast, isEventDrivenAnim } from '../../lib/remote-cast'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
@@ -80,7 +82,7 @@ const CROSSFADE_SECONDS = 0.15
 // the VRM-failure path render identically.
 // ═══════════════════════════════════════════════════════════════════════════
 
-function PillBody({ color, displayName, profileAvatarUrl, bubble }: { color: string; displayName: string; profileAvatarUrl?: string; bubble?: string }) {
+function PillBody({ color, displayName, avatarUrl, profileAvatarUrl, bubble }: { color: string; displayName: string; avatarUrl?: string; profileAvatarUrl?: string; bubble?: string }) {
   return (
     <>
       <mesh castShadow position={[0, 0.88, 0]} raycast={() => null}>
@@ -99,42 +101,8 @@ function PillBody({ color, displayName, profileAvatarUrl, bubble }: { color: str
         <ringGeometry args={[0.34, 0.42, 32]} />
         <meshBasicMaterial color={color} transparent opacity={0.54} />
       </mesh>
-      <NameTag displayName={displayName} profileAvatarUrl={profileAvatarUrl} bubble={bubble} />
+      <NameTag displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} color={color} bubble={bubble} />
     </>
-  )
-}
-
-function ProfileAvatarThumb({ src, displayName }: { src: string; displayName: string }) {
-  const [failed, setFailed] = useState(false)
-  const normalizedSrc = normalizeProfileAvatarUrl(src) || src
-  useEffect(() => { setFailed(false) }, [normalizedSrc])
-  if (failed) {
-    return (
-      <div
-        style={{
-          width: '100%',
-          height: '100%',
-          display: 'grid',
-          placeItems: 'center',
-          color: '#e0f2fe',
-          fontSize: 10,
-          fontWeight: 900,
-          fontFamily: 'system-ui, "Apple Color Emoji", "Oasis Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif',
-          background: 'linear-gradient(135deg, rgba(14,165,233,0.5), rgba(168,85,247,0.48))',
-        }}
-      >
-        {(displayName || '?').trim().slice(0, 1).toUpperCase()}
-      </div>
-    )
-  }
-  return (
-    <img
-      src={normalizedSrc}
-      alt=""
-      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
-    />
   )
 }
 
@@ -147,55 +115,135 @@ function nameTagHeight(vrm: VRM): number {
   const origin = new THREE.Vector3()
   vrm.scene.getWorldPosition(origin)
   const top = box.isEmpty() ? 1.7 : box.max.y - origin.y
-  const height = Math.min(3.6, Math.max(1.2, top + 0.22))
+  const height = Math.min(3.6, Math.max(1.2, top + 0.26))
   tagHeights.set(vrm, height)
   return height
 }
 
-function NameTag({ displayName, profileAvatarUrl, height = 1.86, bubble }: { displayName: string; profileAvatarUrl?: string; height?: number; bubble?: string }) {
+const NO_RAYCAST = () => {}
+const _tagWorldPos = new THREE.Vector3()
+const _tagCamPos = new THREE.Vector3()
+const _tagCamDir = new THREE.Vector3()
+
+function isCrossOriginUrl(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return false
+  if (typeof window === 'undefined') return true
+  try {
+    return new URL(url, window.location.href).origin !== window.location.origin
+  } catch {
+    return true
+  }
+}
+
+function NameTag({
+  displayName,
+  avatarUrl,
+  profileAvatarUrl,
+  color,
+  height = 1.9,
+  bubble,
+}: {
+  displayName: string
+  avatarUrl?: string
+  profileAvatarUrl?: string
+  color: string
+  height?: number
+  bubble?: string
+}) {
+  const scaleGroupRef = useRef<THREE.Group>(null)
+  const [badgeImage, setBadgeImage] = useState<HTMLImageElement | null>(null)
+  const candidatesKey = useMemo(
+    () => badgeCandidatesForPlayer({ profileAvatarUrl, avatarUrl }).join('\u0001'),
+    [profileAvatarUrl, avatarUrl],
+  )
+
+  useEffect(() => {
+    const candidates = candidatesKey ? candidatesKey.split('\u0001') : []
+    if (candidates.length === 0 || typeof Image === 'undefined') {
+      setBadgeImage(null)
+      return
+    }
+    let cancelled = false
+    setBadgeImage(null)
+
+    const tryIndex = (index: number) => {
+      if (cancelled || index >= candidates.length) {
+        if (!cancelled) setBadgeImage(null)
+        return
+      }
+      const url = candidates[index]
+      const img = new Image()
+      if (isCrossOriginUrl(url)) img.crossOrigin = 'anonymous'
+      img.referrerPolicy = 'no-referrer'
+      img.onload = () => {
+        if (!cancelled) setBadgeImage(img)
+      }
+      img.onerror = () => {
+        if (!cancelled) tryIndex(index + 1)
+      }
+      img.src = url
+    }
+
+    tryIndex(0)
+    return () => { cancelled = true }
+  }, [candidatesKey])
+
+  const plate = useMemo(() => {
+    if (typeof document === 'undefined') return null
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.font = NAMEPLATE_FONT
+    const metrics = computeNameplateMetrics(displayName, text => ctx.measureText(text).width)
+    canvas.width = metrics.canvasWidth
+    canvas.height = metrics.canvasHeight
+    drawRemoteNameplate(ctx, { displayName, color, badgeImage, metrics })
+    const texture = new THREE.CanvasTexture(canvas)
+    texture.colorSpace = THREE.SRGBColorSpace
+    texture.minFilter = THREE.LinearFilter
+    texture.magFilter = THREE.LinearFilter
+    texture.generateMipmaps = false
+    texture.needsUpdate = true
+    return { texture, worldWidth: metrics.worldWidth, worldHeight: metrics.worldHeight }
+  }, [displayName, color, badgeImage])
+
+  useEffect(() => {
+    return () => {
+      plate?.texture.dispose()
+    }
+  }, [plate])
+
+  useFrame(({ camera }) => {
+    const group = scaleGroupRef.current
+    if (!group) return
+    group.getWorldPosition(_tagWorldPos)
+    camera.getWorldPosition(_tagCamPos)
+    camera.getWorldDirection(_tagCamDir)
+    const distance = _tagWorldPos.distanceTo(_tagCamPos)
+    const depth = _tagWorldPos.sub(_tagCamPos).dot(_tagCamDir)
+    const s = Math.min(2.4, tagScale(distance, depth))
+    if (Math.abs(group.scale.x - s) > 0.002) {
+      group.scale.setScalar(s)
+    }
+  })
+
   return (
     <Billboard position={[0, height, 0]}>
-      {bubble && (
-        <Html position={[0, 0.34, 0]} center distanceFactor={9} style={{ pointerEvents: 'none' }} zIndexRange={WORLD_Z_RANGE}>
-          <div style={{ maxWidth: 260, width: 'max-content', padding: '6px 10px', borderRadius: 10, background: 'rgba(2,6,23,0.86)', border: '1px solid rgba(245,201,106,0.55)', color: '#fff7e0', font: '600 13px/1.35 system-ui, sans-serif', textAlign: 'center', boxShadow: '0 4px 14px rgba(0,0,0,0.45)' }}>
-            {bubble.length > 160 ? `${bubble.slice(0, 157)}…` : bubble}
-          </div>
-        </Html>
-      )}
-      {profileAvatarUrl && (
-        <Html
-          zIndexRange={WORLD_Z_RANGE}
-          transform
-          position={[-0.22, 0, 0]}
-          distanceFactor={7}
-          style={{ pointerEvents: 'none' }}
-        >
-          <div
-            style={{
-              width: 22,
-              height: 22,
-              borderRadius: 999,
-              overflow: 'hidden',
-              border: '1px solid rgba(224,242,254,0.92)',
-              background: 'rgba(2,6,23,0.92)',
-              boxShadow: '0 0 10px rgba(56,189,248,0.35)',
-            }}
-          >
-            <ProfileAvatarThumb src={profileAvatarUrl} displayName={displayName} />
-          </div>
-        </Html>
-      )}
-      <Text
-        position={profileAvatarUrl ? [0.02, 0, 0] : [0, 0, 0]}
-        fontSize={0.16}
-        anchorX={profileAvatarUrl ? 'left' : 'center'}
-        anchorY="middle"
-        outlineWidth={0.01}
-        outlineColor="#020617"
-      >
-        {displayName}
-        <meshBasicMaterial color="#e0f2fe" />
-      </Text>
+      <group ref={scaleGroupRef}>
+        {bubble && (
+          <Html position={[0, 0.34, 0]} center distanceFactor={9} style={{ pointerEvents: 'none' }} zIndexRange={WORLD_Z_RANGE}>
+            <div style={{ maxWidth: 260, width: 'max-content', padding: '6px 10px', borderRadius: 10, background: 'rgba(2,6,23,0.86)', border: '1px solid rgba(245,201,106,0.55)', color: '#fff7e0', font: '600 13px/1.35 system-ui, sans-serif', textAlign: 'center', boxShadow: '0 4px 14px rgba(0,0,0,0.45)' }}>
+              {bubble.length > 160 ? `${bubble.slice(0, 157)}…` : bubble}
+            </div>
+          </Html>
+        )}
+        {plate && (
+          <mesh name="remote-player-nameplate" raycast={NO_RAYCAST}>
+            <planeGeometry args={[plate.worldWidth, plate.worldHeight]} />
+            <meshBasicMaterial map={plate.texture} transparent depthTest depthWrite={false} toneMapped={false} />
+          </mesh>
+        )}
+      </group>
     </Billboard>
   )
 }
@@ -467,7 +515,7 @@ function VRMBody({
   return (
     <>
       <primitive object={vrm.scene} />
-      <NameTag displayName={displayName} profileAvatarUrl={profileAvatarUrl} height={nameTagHeight(vrm)} bubble={bubble} />
+      <NameTag displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} color={color} height={nameTagHeight(vrm)} bubble={bubble} />
       {/* Foot ring stays — tints the floor under the remote player so they
           read as "another presence" even when crowded. */}
       <mesh position={[0, 0.02, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
@@ -532,12 +580,12 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
   if (!avatarUrl) {
     return (
       <group ref={ref}>
-        <PillBody color={color} displayName={displayName} profileAvatarUrl={profileAvatarUrl} bubble={chatBubble} />
+        <PillBody color={color} displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} bubble={chatBubble} />
       </group>
     )
   }
 
-  const pillFallback = <PillBody color={color} displayName={displayName} profileAvatarUrl={profileAvatarUrl} bubble={chatBubble} />
+  const pillFallback = <PillBody color={color} displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} bubble={chatBubble} />
 
   return (
     <group ref={ref}>

@@ -90,6 +90,10 @@ export interface FollowState {
   hasGoal: boolean
   goalX: number
   goalZ: number
+  /** Distance from the owner when the current visit spot was picked (outer queue spots stay planted until the owner walks further away). */
+  goalDistance: number
+  /** Whether the agent has already finished arriving at the current visit spot (false while walking or frozen mid-approach). */
+  goalArrived: boolean
   goalHold: boolean
   /** Seconds it has stood in front of him (FOLLOW.frontDelay). */
   frontFor: number
@@ -135,7 +139,7 @@ export function behindSpot(target: FollowTarget, back: number = FOLLOW.behindDis
 }
 
 export function createFollowState(home: FollowHome): FollowState {
-  return { mode: 'home', act: 'stand', x: home.x, z: home.z, yaw: home.yaw, asideX: 0, asideZ: 0, turning: false, hasGoal: false, goalX: 0, goalZ: 0, goalHold: false, frontFor: 0, lastX: NaN, lastZ: NaN }
+  return { mode: 'home', act: 'stand', x: home.x, z: home.z, yaw: home.yaw, asideX: 0, asideZ: 0, turning: false, hasGoal: false, goalX: 0, goalZ: 0, goalDistance: 0, goalArrived: false, goalHold: false, frontFor: 0, lastX: NaN, lastZ: NaN }
 }
 
 function wrapAngle(angle: number): number {
@@ -666,6 +670,22 @@ export function stepVisit(
   const dx = target.x - state.x
   const dz = target.z - state.z
   const distance = Math.hypot(dx, dz)
+  const base = hold ? VISIT.holdDistance : VISIT.distance
+  // Outer queue slots (pickQueueSpot) can sit > 4.5 m from the owner when several agents line up;
+  // compare against the spot's own assigned radius + comeAlong so arrived/walking visitors stay planted
+  // in world space instead of re-picking every frame as the owner turns or shifts their head in VR.
+  const comeAlongLimit = () =>
+    Math.max(base, Number.isFinite(state.goalDistance) && state.goalDistance > 0 ? state.goalDistance : 0) + VISIT.comeAlong
+  const takeSpot = () => {
+    const spot = pick(base)
+    state.goalX = spot.x
+    state.goalZ = spot.z
+    state.goalHold = hold
+    state.goalDistance = Math.hypot(spot.x - target.x, spot.z - target.z)
+    state.goalArrived = false
+    state.hasGoal = true
+    result.picked = true
+  }
 
   if (state.act === 'stand') {
     if (distance < FOLLOW.asideDistance) {
@@ -673,26 +693,20 @@ export function stepVisit(
       state.asideX = aside.x
       state.asideZ = aside.z
       state.act = 'aside'
-    } else if (!state.hasGoal || state.goalHold !== hold || distance > (hold ? VISIT.holdDistance : VISIT.distance) + VISIT.comeAlong) {
+    } else if (!state.hasGoal || state.goalHold !== hold || distance > comeAlongLimit()) {
       // First time, the owner became free or busy, or they walked off: (re)take a spot and go there.
-      const spot = pick(hold ? VISIT.holdDistance : VISIT.distance)
-      state.goalX = spot.x
-      state.goalZ = spot.z
-      state.goalHold = hold
-      state.hasGoal = true
+      takeSpot()
       state.act = 'walk'
-      result.picked = true
+    } else if (!state.goalArrived) {
+      // Thawing from a temporary freeze mid-approach (even inside VISIT.arriveDistance): resume walking to the still-valid spot without re-picking.
+      state.act = 'walk'
     }
   }
 
   if (state.act === 'walk') {
     // The owner moved on while it was walking: the spot is stale.
-    if (Math.hypot(target.x - state.goalX, target.z - state.goalZ) > (hold ? VISIT.holdDistance : VISIT.distance) + VISIT.comeAlong || state.goalHold !== hold) {
-      const spot = pick(hold ? VISIT.holdDistance : VISIT.distance)
-      state.goalX = spot.x
-      state.goalZ = spot.z
-      state.goalHold = hold
-      result.picked = true
+    if (Math.hypot(target.x - state.goalX, target.z - state.goalZ) > comeAlongLimit() || state.goalHold !== hold) {
+      takeSpot()
     }
     const left = Math.hypot(state.goalX - state.x, state.goalZ - state.z)
     const reach = followSpeed(left + FOLLOW.stopDistance) * step
@@ -701,12 +715,7 @@ export function stepVisit(
     // The owner walked onto the spot. Once the agent itself is outside that ring, pick another spot.
     if (spotGap < FOLLOW.asideDistance) {
       if (distance >= FOLLOW.asideDistance) {
-        const spot = pick(hold ? VISIT.holdDistance : VISIT.distance)
-        state.goalX = spot.x
-        state.goalZ = spot.z
-        state.goalHold = hold
-        state.hasGoal = true
-        result.picked = true
+        takeSpot()
         return result
       }
       const aside = asideDirection(state, target)
@@ -714,6 +723,8 @@ export function stepVisit(
       state.asideZ = aside.z
       state.act = 'aside'
       state.hasGoal = false
+      state.goalDistance = 0
+      state.goalArrived = false
     } else if (left <= Math.max(VISIT.arriveDistance, reach) && segmentGap(state.x, state.z, state.goalX, state.goalZ, target.x, target.z) >= FOLLOW.asideDistance) {
       if (left > 0) {
         state.x = state.goalX
@@ -721,6 +732,7 @@ export function stepVisit(
         result.moved = true
       }
       state.act = 'stand'
+      state.goalArrived = true
       state.turning = true
       result.arrived = !hold
     } else if (left > 1e-6) {
@@ -734,13 +746,8 @@ export function stepVisit(
   if (state.act === 'aside') {
     // The spot was blocked. Once the agent itself is clear of the 1 m aside, pick again.
     if (!state.hasGoal && distance >= FOLLOW.asideDistance) {
-      const spot = pick(hold ? VISIT.holdDistance : VISIT.distance)
-      state.goalX = spot.x
-      state.goalZ = spot.z
-      state.goalHold = hold
-      state.hasGoal = true
+      takeSpot()
       state.act = 'walk'
-      result.picked = true
       return result
     }
     if (distance >= FOLLOW.asideClear) {
@@ -748,6 +755,8 @@ export function stepVisit(
       // The owner walked into an agent that had already arrived. It stays where the step aside took it.
       state.goalX = state.x
       state.goalZ = state.z
+      state.goalDistance = distance
+      state.goalArrived = true
       result.picked = true
     } else {
       const reach = FOLLOW.walkSpeed * step

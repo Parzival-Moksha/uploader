@@ -6,7 +6,7 @@
 // urgency, into his list). Running: the countdown, notes (typed or said), pause, end, and who gets his notes.
 // Ended: kept or not, its minutes and XP, who was told. Logic: lib/village/own-mission.ts; book: work-vow-server.ts.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type CSSProperties } from 'react'
 import { commitBonusPct, commitInWindow, commitStateAt, commitWhen, easeFromMinutes, minutesLabel, OWN_MISSION_AGENT, runClock, stepMinutes, COMMIT_GRACE_MS, type Commitment } from '../../lib/village/own-mission'
 import { formatClock, localDay, localOffsetMinutes, type WorkSnapshot } from '../../lib/village/work-vow'
 import { useOasisStore } from '../../store/oasisStore'
@@ -159,7 +159,7 @@ export function RunningMission({ snapshot }: { snapshot: WorkSnapshot }) {
 }
 
 /** Time is up: more time, or done, right there (the old Mindcraft's "+5, +15"). */
-export function TimeUpButtons({ startedAt, compact = false, forTask = false }: { startedAt: number; compact?: boolean; forTask?: boolean }) {
+export function TimeUpButtons({ startedAt, compact = false, mini = false, forTask = false }: { startedAt: number; compact?: boolean; mini?: boolean; forTask?: boolean }) {
   const [busy, setBusy] = useState(false)
   const go = async (job: () => Promise<unknown>) => {
     if (busy) return
@@ -167,34 +167,43 @@ export function TimeUpButtons({ startedAt, compact = false, forTask = false }: {
     await job()
     setBusy(false)
   }
-  const style = compact ? { ...INLINE_BTN, minWidth: 0, padding: '6px 11px 5px' } : INLINE_BTN
+  const style = mini ? { ...INLINE_BTN, minWidth: 0, padding: '6px 8px 5px' } : compact ? { ...INLINE_BTN, minWidth: 0, padding: '6px 11px 5px' } : INLINE_BTN
   return (
-    <div data-own-mission="time-up" className={`flex flex-wrap items-center gap-1.5 ${compact ? '' : 'mt-2'}`}>
-      <button type="button" disabled={busy} onClick={() => { void go(() => extendOwnRun(5)) }} className="mc-btn" style={style}>+5 min</button>
-      <button type="button" disabled={busy} onClick={() => { void go(() => extendOwnRun(15)) }} className="mc-btn" style={style}>+15 min</button>
-      <button type="button" disabled={busy} onClick={() => { void go(async () => { const answer = await endOwnRun(startedAt, true); if (forTask) void openNextNow(); return answer }) }} className="mc-btn" style={style} data-tone="go">✓ done</button>
+    <div data-own-mission="time-up" className={`flex items-center gap-1.5 ${mini ? 'flex-nowrap' : 'flex-wrap'} ${compact ? '' : 'mt-2'}`}>
+      <button type="button" disabled={busy} onClick={() => { void go(() => extendOwnRun(5)) }} className="mc-btn" style={style} aria-label="Five more minutes">{mini ? '+5' : '+5 min'}</button>
+      <button type="button" disabled={busy} onClick={() => { void go(() => extendOwnRun(15)) }} className="mc-btn" style={style} aria-label="Fifteen more minutes">{mini ? '+15' : '+15 min'}</button>
+      <button type="button" disabled={busy} onClick={() => { void go(async () => { const answer = await endOwnRun(startedAt, true); if (forTask) void openNextNow(); return answer }) }} className="mc-btn" style={style} data-tone="go" aria-label="Done">✓{mini ? '' : ' done'}</button>
     </div>
   )
 }
 
 /** The bar over the counter when the time is up: what ran out, +5, +15, done; it ends by itself after ten minutes. */
-export function TimeUpBar({ snapshot, bottom }: { snapshot: WorkSnapshot; bottom: number }) {
+/** Where a bar stands: a `bottom` (above the counter plate) or a `top` lane with a left and a widest width (phones). */
+export interface AlertPlace { bottom?: number; top?: number; left?: number; maxWidth?: number; compact?: boolean; mini?: boolean; deferred?: boolean }
+function placeStyle(place: AlertPlace): CSSProperties {
+  return { ...(place.top !== undefined ? { top: place.top } : { bottom: place.bottom ?? 70 }), ...(place.left !== undefined ? { left: place.left } : {}), ...(place.maxWidth !== undefined ? { maxWidth: place.maxWidth } : {}), ...(place.mini ? { zIndex: 'calc(var(--z-hud) + 21)' } : {}) }
+}
+
+export function TimeUpBar({ snapshot, place }: { snapshot: WorkSnapshot; place: AlertPlace }) {
   const active = snapshot.active
   const run = active?.run
   if (!active || !run || run.plannedSeconds === null || run.pausedAt !== null) return null
+  if (place.deferred) return null
   const now = Date.now()
   if (!runClock(active.startedAt, run, now).over) return null
   return (
     <div
       data-own-mission="time-up-bar"
+      data-compact={place.compact ? '1' : undefined}
+      data-mini={place.mini ? '1' : undefined}
       className="mc-scope fixed left-3 z-[calc(var(--z-hud)_+_11)] flex max-w-[calc(100vw-24px)] flex-wrap items-center gap-2 rounded-xl border-2 bg-slate-950/90 px-3 py-2 text-white shadow-[0_0_28px_rgba(52,211,153,0.55)] backdrop-blur-md"
-      style={{ bottom, borderColor: GREEN, animation: 'oasis-time-up 1.2s ease-in-out infinite' }}
+      style={{ ...placeStyle(place), borderColor: GREEN, animation: 'oasis-time-up 1.2s ease-in-out infinite' }}
     >
       <style>{'@keyframes oasis-time-up { 0%, 100% { box-shadow: 0 0 10px rgba(52,211,153,0.35) } 50% { box-shadow: 0 0 34px rgba(52,211,153,0.95) } }'}</style>
-      <span className="text-[15px] font-bold" style={{ color: GREEN }}>⏰ Time&rsquo;s up</span>
-      <span className="max-w-[260px] truncate text-[14px] font-bold">{active.title}</span>
-      <TimeUpButtons startedAt={active.startedAt} compact forTask={Boolean(run.forFile)} />
-      <span className="text-[11px] text-white/55">going over is fine: the minutes count, say done when you are</span>
+      <span className="text-[15px] font-bold" style={{ color: GREEN }} {...(place.mini ? { role: 'img', 'aria-label': 'Time is up' } : {})}>{place.mini ? '⏰' : '⏰ Time\u2019s up'}</span>
+      {!place.mini && <span className={`truncate text-[14px] font-bold ${place.compact ? 'max-w-[96px]' : 'max-w-[260px]'}`}>{active.title}</span>}
+      <TimeUpButtons startedAt={active.startedAt} compact mini={place.mini} forTask={Boolean(run.forFile)} />
+      {!place.compact && <span className="text-[11px] text-white/55">going over is fine: the minutes count, say done when you are</span>}
     </div>
   )
 }
@@ -464,9 +473,9 @@ export function CommitHistory({ snapshot }: { snapshot: WorkSnapshot }) {
 }
 
 /** The bar over the counter when a committed mission is due: Start, with its bonus, until its window closes. */
-export function CommitDueBar({ snapshot, bottom }: { snapshot: WorkSnapshot; bottom: number }) {
+export function CommitDueBar({ snapshot, place }: { snapshot: WorkSnapshot; place: AlertPlace }) {
   const [busy, setBusy] = useState(false)
-  if (snapshot.active?.run) return null
+  if (snapshot.active?.run || place.deferred) return null
   const now = Date.now()
   const due = (snapshot.commits || []).find(c => commitStateAt(c, now) === 'pending' && commitInWindow(c, now) && now >= c.at - 60_000)
   if (!due) return null
@@ -474,15 +483,17 @@ export function CommitDueBar({ snapshot, bottom }: { snapshot: WorkSnapshot; bot
   return (
     <div
       data-own-mission="commit-due-bar"
+      data-compact={place.compact ? '1' : undefined}
+      data-mini={place.mini ? '1' : undefined}
       className="mc-scope fixed left-3 z-[calc(var(--z-hud)_+_11)] flex max-w-[calc(100vw-24px)] flex-wrap items-center gap-2 rounded-xl border-2 bg-slate-950/90 px-3 py-2 text-white backdrop-blur-md"
-      style={{ bottom, borderColor: AMBER, animation: 'oasis-commit-due 1.2s ease-in-out infinite' }}
+      style={{ ...placeStyle(place), borderColor: AMBER, animation: 'oasis-commit-due 1.2s ease-in-out infinite' }}
     >
       <style>{'@keyframes oasis-commit-due { 0%, 100% { box-shadow: 0 0 10px rgba(251,191,36,0.35) } 50% { box-shadow: 0 0 34px rgba(251,191,36,0.95) } }'}</style>
-      <span className="text-[15px] font-bold" style={{ color: AMBER }}>⏰ Due now</span>
-      <span className="max-w-[260px] truncate text-[14px] font-bold">{due.title}</span>
-      <span className="text-[12px] text-white/70">{minutesLabel(due.minutes * 60)}{due.bonusPct ? ` · +${due.bonusPct}% if kept` : ''}</span>
-      <button type="button" disabled={busy} onClick={() => { setBusy(true); void startOwnRun({ commit: due.id, minutes: null, notify: due.notify ?? null }).finally(() => setBusy(false)) }} className="mc-btn" style={{ ...INLINE_BTN, minWidth: 0, padding: '6px 12px 5px' }} data-tone="go">▶ Start</button>
-      <span className="text-[11px] text-white/55">on time until {until}</span>
+      <span className="text-[15px] font-bold" style={{ color: AMBER }} {...(place.mini ? { role: 'img', 'aria-label': 'Due now' } : {})}>{place.mini ? '⏰' : '⏰ Due now'}</span>
+      {!place.mini && <span className={`truncate text-[14px] font-bold ${place.compact ? 'max-w-[96px]' : 'max-w-[260px]'}`}>{due.title}</span>}
+      {!place.mini && <span className="text-[12px] text-white/70">{minutesLabel(due.minutes * 60)}{due.bonusPct ? ` · +${due.bonusPct}% if kept` : ''}</span>}
+      <button type="button" disabled={busy} onClick={() => { setBusy(true); void startOwnRun({ commit: due.id, minutes: null, notify: due.notify ?? null }).finally(() => setBusy(false)) }} className="mc-btn" style={{ ...INLINE_BTN, minWidth: 0, padding: '6px 12px 5px' }} data-tone="go" aria-label={`Start ${due.title}`}>▶ Start</button>
+      {!place.compact && <span className="text-[11px] text-white/55">on time until {until}</span>}
     </div>
   )
 }

@@ -73,6 +73,8 @@ export function useMovement(
   useFrameWhen(active, (_, rawDelta) => {
     const group = groupRef.current
     if (!group) return
+    // The controller owns the local preview. Resume a movement preset about the new origin.
+    if (group.userData.oasisGripped) { stateRef.current.initialized = false; return }
 
     const delta = Math.min(rawDelta, MAX_DELTA)
 

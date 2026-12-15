@@ -6,6 +6,7 @@
 // The agents working right now stand out (bigger, a glow) and their own timers tick every second.
 
 import React, { useEffect, useState } from 'react'
+import { missionMultiplier } from '../../lib/village/mission-xp'
 import { formatClock, localMidnight, type WorkDaySummary } from '../../lib/village/work-vow'
 import { runningAgentSeconds, type WorkingAgent } from './useLiveWork'
 import { MindcraftRoll } from './mindcraft-look'
@@ -15,6 +16,8 @@ export interface WorkRow {
   label: string
   seconds: number
   xp?: number
+  /** Mission XP multiplier (e.g. 6.4 for priority 0.64), shown between time and XP on "On missions" rows. */
+  multiplier?: number
   /** What it was on (an agent's mission), shown small after the name. */
   note?: string
   /** What it did today in a player's words, newest first: the first shows under its name, a click opens up to five. */
@@ -30,7 +33,18 @@ const SILICON = '#d8b4fe'
 /** His day as rows: each mission, his time with agents (opens into each agent), in the Oasis, added by hand. */
 export function carbonRows(summary: WorkDaySummary | undefined): WorkRow[] {
   if (!summary) return []
-  const rows: WorkRow[] = summary.topXp.map((t, i) => ({ key: `${t.kind}:${t.label}:${i}`, label: t.label, seconds: t.seconds, xp: t.xp }))
+  const priorityByTitle = new Map((summary.missions || []).map(m => [m.title, m.priority]))
+  const rows: WorkRow[] = summary.topXp.map((t, i) => {
+    const isMission = t.kind === 'mission'
+    const priority = isMission ? (typeof t.priority === 'number' ? t.priority : (priorityByTitle.get(t.label) ?? 0)) : undefined
+    return {
+      key: `${t.kind}:${t.label}:${i}`,
+      label: t.label,
+      seconds: t.seconds,
+      xp: t.xp,
+      ...(isMission ? { multiplier: missionMultiplier(priority) } : {}),
+    }
+  })
   const withAgents = rows.find(r => r.label === 'With agents')
   if (withAgents && summary.agents.length) withAgents.children = summary.agents.map(a => ({ key: `a:${a.key}`, label: a.name, seconds: a.seconds }))
   // His hours split in four: free time, with agents, on missions, by hand. "On missions" is one section that opens into each mission (the owner, 9 Dec).
@@ -100,9 +114,28 @@ function Row({ row, tone, depth = 0, shade = false }: { row: WorkRow; tone: 'car
           {row.note && <span className="text-[11px] font-normal text-white/45"> · {row.note}</span>}
           {row.lines?.length ? <span className="block text-[13px] font-normal leading-snug text-white/70">{row.lines[0]}</span> : null}
         </span>
-        <span className={`shrink-0 tabular-nums ${row.live ? 'text-[17px] font-bold' : 'text-white/80'}`} style={row.live ? { color } : undefined}>
-          {formatClock(row.seconds)}{typeof row.xp === 'number' ? <span className="text-white/45"> · {Math.round(row.xp * 10) / 10} XP</span> : null}
-        </span>
+        {typeof row.multiplier === 'number' ? (
+          <span
+            data-work-mission-cols="1"
+            className="inline-grid shrink-0 grid-cols-[auto_3.1rem_4.25rem] items-baseline gap-x-2 tabular-nums text-white/80"
+          >
+            <span className="text-right">{formatClock(row.seconds)}</span>
+            <span
+              data-work-mult="1"
+              className="text-right font-semibold text-amber-200/80"
+              title={`Mission XP multiplier: ${row.multiplier.toFixed(1)}×`}
+            >
+              {row.multiplier.toFixed(1)}×
+            </span>
+            <span className="text-right text-white/55">
+              {typeof row.xp === 'number' ? `${Math.round(row.xp)} XP` : ''}
+            </span>
+          </span>
+        ) : (
+          <span className={`shrink-0 tabular-nums ${row.live ? 'text-[17px] font-bold' : 'text-white/80'}`} style={row.live ? { color } : undefined}>
+            {formatClock(row.seconds)}{typeof row.xp === 'number' ? <span className="text-white/45"> · {Math.round(row.xp)} XP</span> : null}
+          </span>
+        )}
       </div>
       {row.lines && row.lines.length > 1 && (
         <MindcraftRoll open={open}>

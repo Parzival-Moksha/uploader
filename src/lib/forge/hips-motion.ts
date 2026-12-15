@@ -76,19 +76,74 @@ export function detrendTravel(times: ArrayLike<number>, deltas: Float32Array): {
 }
 
 /**
+ * Slide the whole clip sideways by a given horizontal anchor `(anchorX, anchorZ)` in hips-height units.
+ * Used directly with a clip's own frame 0 (`recenterStart`), or with a shared standing `Enter` clip's
+ * frame 0 so multi-clip `Enter → Loop → Exit` families share one origin without seam slides.
+ */
+export function recenterTo(deltas: Float32Array, anchorX: number, anchorZ: number): Float32Array {
+  const out = Float32Array.from(deltas)
+  if (out.length < 3) return out
+  for (let i = 0; i < out.length; i += 3) {
+    out[i] -= anchorX
+    out[i + 2] -= anchorZ
+  }
+  return out
+}
+
+/**
  * Slide the whole clip sideways so it starts over the character's own spot. Some dances begin a
  * step away from the rig's origin; without this the body would glide there as the clip fades in.
  */
 export function recenterStart(deltas: Float32Array): Float32Array {
-  const out = Float32Array.from(deltas)
-  if (out.length < 3) return out
-  const x0 = out[0]
-  const z0 = out[2]
-  for (let i = 0; i < out.length; i += 3) {
-    out[i] -= x0
-    out[i + 2] -= z0
+  if (deltas.length < 3) return Float32Array.from(deltas)
+  return recenterTo(deltas, deltas[0], deltas[2])
+}
+
+/**
+ * Multi-clip UAL sit families actually played as `Enter → Loop → Exit` sequences (`useBodySit` in
+ * VillageWorld) in one shared rig coordinate frame. All other UAL clips — including standalone picker
+ * loops (`Roll`, `Idle_Rail_Loop`, Pro `Crouch_*` / `Crawl_*` loops, dances, etc.) — return `null` and
+ * keep per-clip frame-0 recentering.
+ */
+const SHARED_ORIGIN_UAL_FAMILY = /^(GroundSit|Sitting)_/i
+
+export function ualSharedOriginFamily(glbClipName: string | undefined): string | null {
+  if (!glbClipName) return null
+  const match = SHARED_ORIGIN_UAL_FAMILY.exec(glbClipName)
+  return match ? match[1] : null
+}
+
+/**
+ * Turn raw hips positions into a ready-to-retarget `HipsMotion`.
+ * - `loops`: detrend steady horizontal travel so loops close cleanly (one-shots keep their true path).
+ * - `anchorXZ`: shift the clip horizontally relative to a shared family anchor (e.g. `GroundSit_Enter`
+ *   frame 0) so `Enter → Loop → Exit → Stand` transitions have zero seam jump while starting/ending at 0.
+ * - `recenter`: when `anchorXZ` is not supplied, shift frame 0 horizontally to the rig origin (default true).
+ */
+export function prepareHipsMotion(
+  times: ArrayLike<number>,
+  positions: ArrayLike<number>,
+  restLocal: readonly [number, number, number],
+  parentBasis: ArrayLike<number>,
+  restHeight: number,
+  duration: number,
+  options?: { loops?: boolean; recenter?: boolean; anchorXZ?: readonly [number, number]; sanityLimit?: number },
+): HipsMotion | null {
+  const loops = options?.loops ?? true
+  const recenter = options?.recenter ?? true
+  const sanityLimit = options?.sanityLimit ?? 4
+  const captured = captureHipsDeltas(times, positions, restLocal, parentBasis, restHeight)
+  if (!captured) return null
+  const detrended = loops ? detrendTravel(captured.times, captured.deltas) : { deltas: captured.deltas, travel: { x: 0, z: 0 } }
+  const deltas = options?.anchorXZ
+    ? recenterTo(detrended.deltas, options.anchorXZ[0], options.anchorXZ[1])
+    : recenter
+      ? recenterStart(detrended.deltas)
+      : detrended.deltas
+  for (let i = 0; i < deltas.length; i++) {
+    if (Math.abs(deltas[i]) > sanityLimit) return null
   }
-  return out
+  return { times: captured.times, deltas, travel: detrended.travel, duration }
 }
 
 /**

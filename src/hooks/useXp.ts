@@ -25,7 +25,7 @@ const API_BASE = typeof window !== 'undefined'
 
 let floatOffset = 0 // staggers multiple simultaneous awards
 
-function showXpFloat(amount: number, leveledUp: boolean, newLevel?: number) {
+function showXpFloat(amount: number) {
   if (typeof document === 'undefined') return
 
   // Regular XP float
@@ -56,11 +56,6 @@ function showXpFloat(amount: number, leveledUp: boolean, newLevel?: number) {
     el.style.opacity = '0'
   })
   setTimeout(() => el.remove(), 3000)
-
-  // Level-up: full-screen celebration
-  if (leveledUp && newLevel) {
-    showLevelUpVFX(newLevel)
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -86,102 +81,8 @@ export function getTitleForLevel(level: number) {
   return LEVEL_TITLES.find(t => level >= t.min && level <= t.max) || LEVEL_TITLES[LEVEL_TITLES.length - 1]
 }
 
-function showLevelUpVFX(newLevel: number) {
-  if (typeof document === 'undefined') return
-
-  useAudioManager.getState().play('levelUp')
-
-  // ░▒▓ 1. SCREEN FLASH — white burst that fades to gold ▓▒░
-  const flash = document.createElement('div')
-  Object.assign(flash.style, {
-    position: 'fixed', inset: '0', zIndex: '99998',
-    background: 'radial-gradient(circle at center, rgba(255,255,255,0.9), rgba(245,158,11,0.4), transparent 70%)',
-    pointerEvents: 'none', opacity: '1',
-    transition: 'opacity 1.5s ease-out',
-  })
-  document.body.appendChild(flash)
-  requestAnimationFrame(() => { flash.style.opacity = '0' })
-  setTimeout(() => flash.remove(), 2000)
-
-  // ░▒▓ 2. PARTICLE BURST — 40 particles radiate from center ▓▒░
-  const particleCount = 40
-  const colors = ['#F59E0B', '#FBBF24', '#FCD34D', '#A855F7', '#C084FC', '#FFFFFF']
-  for (let i = 0; i < particleCount; i++) {
-    const p = document.createElement('div')
-    const angle = (i / particleCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.5
-    const distance = 150 + Math.random() * 300
-    const size = 3 + Math.random() * 6
-    const duration = 1.5 + Math.random() * 1.5
-    const color = colors[Math.floor(Math.random() * colors.length)]
-
-    Object.assign(p.style, {
-      position: 'fixed',
-      top: '50%', left: '50%',
-      width: `${size}px`, height: `${size}px`,
-      borderRadius: Math.random() > 0.3 ? '50%' : '2px',
-      background: color,
-      boxShadow: `0 0 ${size * 2}px ${color}`,
-      pointerEvents: 'none', zIndex: '100000',
-      transform: 'translate(-50%, -50%)',
-      transition: `all ${duration}s cubic-bezier(0.25, 0.46, 0.45, 0.94)`,
-      opacity: '1',
-    })
-    document.body.appendChild(p)
-
-    requestAnimationFrame(() => {
-      p.style.transform = `translate(calc(-50% + ${Math.cos(angle) * distance}px), calc(-50% + ${Math.sin(angle) * distance}px)) scale(0.2)`
-      p.style.opacity = '0'
-    })
-    setTimeout(() => p.remove(), duration * 1000 + 200)
-  }
-
-  // ░▒▓ 3. LEVEL ANNOUNCEMENT — centered, dramatic reveal ▓▒░
-  const announcement = document.createElement('div')
-  Object.assign(announcement.style, {
-    position: 'fixed',
-    top: '50%', left: '50%',
-    transform: 'translate(-50%, -50%) scale(0.3)',
-    zIndex: '100001',
-    pointerEvents: 'none',
-    textAlign: 'center',
-    opacity: '0',
-    transition: 'all 0.6s cubic-bezier(0.34, 1.56, 0.64, 1)',
-  })
-
-  announcement.innerHTML = `
-    <div style="font-family: 'Courier New', monospace; font-size: 11px; color: #F59E0B; letter-spacing: 6px; text-transform: uppercase; text-shadow: 0 0 15px rgba(245,158,11,0.6); margin-bottom: 6px;">LEVEL UP</div>
-    <div style="font-family: 'Courier New', monospace; font-size: 32px; font-weight: bold; color: #FDE68A; text-shadow: 0 0 30px rgba(245,158,11,0.6), 0 0 60px rgba(168,85,247,0.3); letter-spacing: 2px;">Level ${newLevel}</div>
-    <div style="margin-top: 12px; font-size: 9px; color: rgba(245,158,11,0.5); font-family: 'Courier New', monospace; letter-spacing: 4px;">RIGHT EFFORT</div>
-  `
-
-  document.body.appendChild(announcement)
-
-  // Animate in
-  requestAnimationFrame(() => {
-    announcement.style.transform = 'translate(-50%, -50%) scale(1)'
-    announcement.style.opacity = '1'
-  })
-
-  // Hold, then fade out
-  setTimeout(() => {
-    announcement.style.transition = 'all 1.5s ease-out'
-    announcement.style.transform = 'translate(-50%, -60%) scale(1.1)'
-    announcement.style.opacity = '0'
-  }, 3000)
-  setTimeout(() => announcement.remove(), 5000)
-
-  // ░▒▓ 4. GOLDEN VIGNETTE — subtle lingering glow ▓▒░
-  const vignette = document.createElement('div')
-  Object.assign(vignette.style, {
-    position: 'fixed', inset: '0', zIndex: '99997',
-    boxShadow: 'inset 0 0 150px rgba(245,158,11,0.15), inset 0 0 60px rgba(168,85,247,0.1)',
-    pointerEvents: 'none', opacity: '1',
-    transition: 'opacity 3s ease-out',
-  })
-  document.body.appendChild(vignette)
-  setTimeout(() => { vignette.style.opacity = '0' }, 1500)
-  setTimeout(() => vignette.remove(), 5000)
-}
+// The level-up celebration is the LevelUpBanner (src/components/forge/LevelUpBanner.tsx): it watches the level itself and
+// plays the cue once, from whichever side the XP came (this hook, a quest, the vitals).
 
 /** Award XP for an action. Fire-and-forget — errors are swallowed. */
 export async function awardXp(action: XpAction, worldId?: string): Promise<XpResult | null> {
@@ -194,7 +95,7 @@ export async function awardXp(action: XpAction, worldId?: string): Promise<XpRes
     if (!res.ok) return null
     const result = await res.json() as XpResult
     if (result.xp > 0) {
-      showXpFloat(result.xp, result.leveledUp, result.level)
+      showXpFloat(result.xp)
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('oasis:xp-awarded', { detail: result }))
       }
@@ -202,6 +103,42 @@ export async function awardXp(action: XpAction, worldId?: string): Promise<XpRes
     return result
   } catch {
     return null
+  }
+}
+
+/** How long a first-step award may take, headers and body together, before it counts as no answer. */
+export const FIRST_STEP_XP_DEADLINE_MS = 15_000
+
+/**
+ * A first-quests control step's XP (POST /api/xp/first-step): the server books it once ever per visitor and step, so
+ * the page may send it again after any failure (Merge Kid, 13 Dec). `ok: false` (send again later) only when no
+ * answer came: offline, a 429, a 5xx, or nothing whole within the deadline (a held body aborts, so the page's
+ * retry loop never hangs; Merge Kid). Any other 4xx is an answer (a missing route or session, a step the server
+ * does not know): settled with nothing paid, never sent forever (Merge Goat). `claimed` is false when it was
+ * already booked (another tab, an earlier try whose answer was lost): no "+25" then.
+ */
+export async function sendFirstStepXp(step: string, deadlineMs = FIRST_STEP_XP_DEADLINE_MS): Promise<{ ok: true; xp: number; claimed: boolean } | { ok: false }> {
+  const abort = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<null>(resolve => { timer = setTimeout(() => { abort.abort(); resolve(null) }, deadlineMs) })
+  const attempt = (async () => {
+    const res = await fetch(`${API_BASE}/first-step`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step }), signal: abort.signal })
+    if (res.status === 429 || res.status >= 500) return null
+    if (res.status >= 400) return { ok: true as const, xp: 0, claimed: false }
+    if (!res.ok) return null
+    const result = await res.json() as XpResult & { claimed?: boolean }
+    const claimed = result.claimed === true && result.xp > 0
+    if (claimed) {
+      showXpFloat(result.xp)
+      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:xp-awarded', { detail: result }))
+    }
+    return { ok: true as const, xp: claimed ? result.xp : 0, claimed }
+  })().catch(() => null)
+  try {
+    return (await Promise.race([attempt, deadline])) ?? { ok: false }
+  } finally {
+    clearTimeout(timer)
+    abort.abort()
   }
 }
 

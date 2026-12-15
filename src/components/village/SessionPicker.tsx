@@ -4,12 +4,11 @@
 // The owner (2026-11-19): "Summon an agent should be like one of the main things in the Oasis", "more like a game",
 // "left and right: new session or continue session", "three big input fields", the working folder "not a text
 // input field", "a default … you can change if you're advanced". One menu for every kind of agent:
-//   Claude Code, Codex and Hermes run in the agent engine, each live when this machine has it (summon-runtimes.ts:
-//   the engine's `runtimes`), else one line saying what to install; phone call is shown greyed with what is missing.
+// Harnesses get readiness from the engine's runtimes report. Real-time places its own voice window.
 // Drawn with the Oasis UI kit (components/ui-kit, Hipster's): Settings switches every menu between Glass, Forged, Parchment, Rune.
 // The engine lists session metadata only (title, cwd, size, live badge); transcripts are replayed only on spawn.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
@@ -29,7 +28,8 @@ import { ENDPOINT_PICKS, endpointKeyName, endpointLine, endpointPick, endpointRe
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 import { cwdLabel, formatAgo, formatBytes } from './village-status'
 import { FolderBrowser } from './FolderBrowser'
-import { getKeychainState, keyStates, openKeychain, refreshKeychain, subscribeKeychain } from './keychain-store'
+import { REALTIME_SPELL_ID, SUMMON_HARNESSES, spellTileSrc } from '../../lib/spellbook'
+import { useFeatureKey } from '../../lib/feature-keys-client'
 import { showNotice } from '../forge/GlobalNotice'
 import { KitButton, KitPanel, KitSelectField, KitTabs, KitTextField, KitTileButton, kitConfirm, kitPrompt } from '@/components/ui-kit'
 import { CUSTOM_MODEL_VALUE, cleanModelId, harnessOf, mergeModelLists, type ModelOption } from '../../lib/village/village-models'
@@ -63,7 +63,6 @@ const HERMES_MODES: Array<[string, string]> = [
 // ─── the look: Hipster's UI kit (components/ui-kit) draws every part; Settings picks Glass / Forged / Parchment / Rune.
 // Only layout lives here; the New-session fields use the kit's large size (the owner: "big input fields").
 const ACCENT = '#a78bfa'
-const TILE = '/ui/spellbook/tiles'
 /** A hairline in the panel's own text colour, so it suits every kit style. */
 const HAIRLINE = '1px solid color-mix(in srgb, currentColor 14%, transparent)'
 
@@ -201,43 +200,29 @@ function SummonFrame({ onClose, tall, children }: { onClose: () => void; tall: b
   )
 }
 
-const KINDS: Array<{ id: SummonKind; name: string; icon: string; picture: string }> = [
-  { id: 'claude', name: 'Claude Code', icon: '✦', picture: `${TILE}/summon-claude-code.gpt2.webp` },
-  { id: 'codex', name: 'Codex', icon: '◈', picture: `${TILE}/summon-codex.gpt2.webp` },
-  { id: 'hermes', name: 'Hermes', icon: '☿', picture: `${TILE}/summon-hermes.gpt2.webp` },
-  // Grok Build (xAI). No picture of its own yet: the custom-NPC tile's art stands in.
-  { id: 'grok', name: 'Grok', icon: '𝕏', picture: `${TILE}/summon-custom-npc.gpt2.webp` },
-  // Gemini through Google's own Antigravity CLI (agy). No picture of its own yet: the custom-NPC tile's art stands in.
-  { id: 'gemini', name: 'Gemini', icon: '✧', picture: `${TILE}/summon-custom-npc.gpt2.webp` },
-  // Any model (Hipster's name, glyph and tile, 55e3c834): an agent on the model he points it at.
-  { id: 'pi', name: 'Any model', icon: '◎', picture: `${TILE}/summon-any-model.gpt2.webp` },
-  { id: 'phone', name: 'Phone call', icon: '☏', picture: `${TILE}/summon-djinn.gpt2.webp` },
-]
-const PHONE: KindState = { ready: false, line: 'Live voice: not in the engine yet', missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] }
-
 function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<SummonRuntime, KindState>; onPick: (kind: SummonKind) => void }) {
   return (
-    <div className="grid shrink-0 grid-cols-5 gap-2 max-[900px]:grid-cols-3 max-[700px]:grid-cols-2" role="tablist" aria-label="Kind of agent">
-      {KINDS.map(item => {
-        const on = item.id === kind
-        const state = item.id === 'phone' ? PHONE : states[item.id]
+    <div className="grid shrink-0 grid-cols-6 gap-2 max-[900px]:grid-cols-3 max-[700px]:grid-cols-2" role="tablist" aria-label="Kind of agent">
+      {SUMMON_HARNESSES.map(item => {
+        const on = item.kind === kind
+        const state = states[item.kind]
         const usable = state.ready !== false
         return (
           <KitTileButton
-            key={item.id}
+            key={item.kind}
             role="tab"
             aria-selected={on}
-            data-summon-kind={item.id}
+            data-summon-kind={item.kind}
             data-summon-ready={state.ready === null ? 'checking' : String(state.ready)}
-            onClick={() => onPick(item.id)}
-            picture={item.picture}
+            onClick={() => onPick(item.kind)}
+            picture={spellTileSrc(item.spellId)}
             icon={item.icon}
             label={item.name}
-            sub={state.ready === null ? 'checking…' : state.line}
+            sub={state.ready === null ? 'checking…' : item.kind === 'pi' && state.ready ? 'Any model · through Pi' : state.line}
             selected={on}
-            badge={usable ? undefined : item.id === 'phone' ? 'not yet' : missingBadge(state)}
+            badge={usable ? undefined : missingBadge(state)}
             accent={ACCENT}
-            title={usable ? `Summon a ${item.name} agent` : item.id === 'phone' ? `${item.name}: what is missing, and the keys it would use` : `${item.name}: ${state.missing}`}
+            title={usable ? `Summon a ${item.name} agent` : `${item.name}: ${state.missing}`}
             className="!min-h-[104px]"
             style={usable || on ? undefined : { opacity: 0.6 }}
           />
@@ -667,7 +652,7 @@ function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, ext
     onError(null)
     try {
       const usedKey = await keepKey()
-      const args: SpawnAgentArgs = { runtime: 'pi', name: name.trim() || model.trim().split('/').pop() || 'Any model', cwd, endpoint: { baseUrl: address.trim(), model: model.trim(), api, ...(usedKey ? { keyName: usedKey } : {}) } }
+      const args: SpawnAgentArgs = { runtime: 'pi', name: name.trim() || model.trim().split('/').pop() || 'Pi', cwd, endpoint: { baseUrl: address.trim(), model: model.trim(), api, ...(usedKey ? { keyName: usedKey } : {}) } }
       if (createCwd) args.createCwd = true
       const agent = await spawnWith(args, { model: '', permissionMode: '', account: 'auto' })
       onDone(agent.id, cwd)
@@ -933,42 +918,6 @@ function ContinueHermes() {
 
 // ─── not in the engine yet ──────────────────────────────────────────────────
 
-function useKeychain() {
-  const state = useSyncExternalStore(subscribeKeychain, getKeychainState, getKeychainState)
-  useEffect(() => { void refreshKeychain() }, [])
-  return state
-}
-
-function KeyChip({ id, label, have, onAdd }: { id: string; label: string; have: boolean | null; onAdd: (id: string) => void }) {
-  return (
-    <div className="flex items-center justify-between gap-3 px-1 py-2.5" style={{ borderBottom: HAIRLINE }} data-summon-key={id}>
-      <div>
-        <div className="text-[13.5px] font-bold">{label}</div>
-        <div className="text-[11px] opacity-50">{have === null ? 'checking your keys…' : have ? 'key found' : 'no key yet'}</div>
-      </div>
-      {have === false && <KitButton variant="primary" onClick={() => onAdd(id)} title="Opens the Keychain, where a key is stored safely">Add key</KitButton>}
-      {have && <span className="text-[11px] font-bold uppercase tracking-[0.1em] opacity-60">ready when it is</span>}
-    </div>
-  )
-}
-
-function NotYet({ onAddKey }: { onAddKey: (id: string) => void }) {
-  const keychain = useKeychain()
-  const states = keyStates(keychain)
-  const have = (id: string): boolean | null => (keychain.scannedAt ? states.get(id) === 'have' : null)
-  return (
-    <div className="flex flex-col gap-3" data-summon-not-yet="phone">
-      <div className="px-1 py-1 text-[13px] leading-relaxed opacity-85">
-        <div className="mb-1 text-[14px] font-black uppercase tracking-[0.12em]">Coming: phone-call agents</div>
-        An agent you talk with live, like a phone call. Not in the engine yet: nothing there holds a live voice line to a provider yet. Which providers you can pick depends on the keys you have:
-      </div>
-      <KeyChip id="openai" label="OpenAI Realtime" have={have('openai')} onAdd={onAddKey} />
-      <KeyChip id="google" label="Gemini Live" have={have('google')} onAdd={onAddKey} />
-      <KeyChip id="xai" label="Grok Voice" have={have('xai')} onAdd={onAddKey} />
-    </div>
-  )
-}
-
 // ─── the menu ───────────────────────────────────────────────────────────────
 
 export function SessionPicker() {
@@ -993,6 +942,7 @@ export function SessionPicker() {
   const engineRuntimes = useEngineRuntimes(open, connected, recheck)
   const states = useMemo(() => kindStates(engineRuntimes.report, summonDefaults?.runtimes, engineRuntimes.refused), [engineRuntimes, summonDefaults])
   const [kind, setKind] = useState<SummonKind>('claude')
+  const realtimeKey = useFeatureKey(REALTIME_SPELL_ID, open)
   // Cast as a spell: the new agent comes to stand in front of the caster (summon-arrival.ts).
   const [here, setHere] = useState(false)
   const [avatar, setAvatar] = useState('')
@@ -1057,7 +1007,7 @@ export function SessionPicker() {
   const pickKind = (next: SummonKind) => {
     setKind(next)
     setError(null)
-    if (next === 'claude' || next === 'hermes' || next === 'codex' || next === 'grok' || next === 'gemini' || next === 'pi') remember({ kind: next })
+    remember({ kind: next })
     // A Codex villager has its own look, so it reads apart from a Claude one at a glance (still changeable below).
     if (next === 'codex') setAvatar(CODEX_BODY)
     else if (next === 'grok') setAvatar(GROK_BODY)
@@ -1084,11 +1034,6 @@ export function SessionPicker() {
     close()
     window.setTimeout(() => focusVillageAgent(agentId), 0)
   }
-  const onAddKey = (id: string) => {
-    close()
-    openKeychain(id)
-  }
-
   const extras = (
     <>
       <SummonAvatarPicker value={avatar} onChange={setAvatar} accent={ACCENT} />
@@ -1108,6 +1053,10 @@ export function SessionPicker() {
 
   return (
     <SummonFrame onClose={close} tall={half === 'continue' && (kind === 'claude' || kind === 'codex')}>
+      <KitButton className={realtimeKey?.ready === false ? 'self-end opacity-60' : 'self-end'} title={realtimeKey?.line || 'Place a live voice agent'} onClick={() => {
+        close()
+        window.dispatchEvent(new CustomEvent('oasis:cast-spell', { detail: { spellId: REALTIME_SPELL_ID } }))
+      }}>Real-time</KitButton>
       {!connected ? (
         <div className="rounded-xl border border-amber-300/30 bg-amber-400/10 px-4 py-3 text-[13px] text-amber-100">
           {ENGINE_OFFLINE}
@@ -1115,10 +1064,8 @@ export function SessionPicker() {
       ) : (
         <>
           <KindTabs kind={kind} states={states} onPick={pickKind} />
-          {kind === 'phone' ? (
-            <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><NotYet onAddKey={onAddKey} /></div>
-          ) : states[kind].ready === false ? (
-            <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><Missing name={KINDS.find(item => item.id === kind)?.name || kind} state={states[kind]} onRecheck={() => setRecheck(n => n + 1)} /></div>
+          {states[kind].ready === false ? (
+            <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><Missing name={SUMMON_HARNESSES.find(item => item.kind === kind)?.name || kind} state={states[kind]} onRecheck={() => setRecheck(n => n + 1)} /></div>
           ) : kind === 'grok' ? (
             <>
               <ErrorBox error={error} onClear={() => setError(null)} />

@@ -58,6 +58,13 @@ export function setHeader(markdown, values) {
   return [...header, ...rest].join('\n');
 }
 
+/** Drop a header line, whatever its case. Body untouched. */
+export function removeHeader(markdown, key) {
+  const lines = normalize(markdown).split('\n');
+  const end = headerEnd(lines);
+  return lines.filter((line, i) => i >= end || keyOf(line) !== key.toLowerCase()).join('\n');
+}
+
 /** Whose move: 'carbon' (the owner) or 'silicon' (an agent). */
 export function holderOf(markdown, lane) {
   const value = headerValue(markdown, 'holder').toLowerCase();
@@ -155,7 +162,7 @@ export function agentReplies(markdown, { who, text, at, needsYou = false }) {
 export function answeredInTalk(markdown, { via, text, at }) {
   const day = at.slice(0, 10);
   const withEntry = appendThread(markdown, { at, who: `${OWNER} (told ${cleanWho(via)})`, text });
-  return setHeader(withEntry, { state: 'answered', answered: day, answer: answerLine(text), 'answered-via': cleanWho(via), holder: 'silicon' });
+  return setHeader(withEntry, { state: 'answered', answered: day, 'done-at': at.slice(0, 16), answer: answerLine(text), 'answered-via': cleanWho(via), holder: 'silicon' });
 }
 
 /** The message the agent gets when he writes on a mission: his words, and how to answer him. */

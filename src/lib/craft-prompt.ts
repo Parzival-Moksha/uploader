@@ -45,10 +45,10 @@ Shader primitive types:
    - Torch flame: [0.12, 0.3, 0.12]
    - Campfire flame: [0.25, 0.4, 0.25]
    - Large bonfire: [0.5, 0.8, 0.5]
-   NEVER make flames taller than 1m. The shader already adds flicker and glow — oversized flames just look like blobs. Position the flame so its BASE sits on top of whatever it's burning from.
+   NEVER make flames taller than 1m. The shader already adds flicker and glow — oversized flames just look like blobs. The position is the flame's MIDDLE, so set y = the top of what it burns from + half the flame's height: a 0.4 tall flame on logs that end at 0.3 has y 0.5. A lower y hides the flame inside the logs or the pit.
    USE FOR: torches, campfires, candles, rocket exhaust, magical fire, braziers, fireplace, volcanic vents.
    Torch example: { "type": "flame", "position": [0, 1.5, 0], "scale": [0.12, 0.3, 0.12], "color": "#FFFFDD", "color2": "#FF6A00", "color3": "#B30000", "intensity": 1, "speed": 1.2 }
-   Campfire example: { "type": "flame", "position": [0, 0.3, 0], "scale": [0.25, 0.4, 0.25], "color": "#FFFFEE", "color2": "#FF6A00", "color3": "#AA2200", "intensity": 1, "speed": 1 }
+   Campfire example (logs up to 0.3): { "type": "flame", "position": [0, 0.5, 0], "scale": [0.25, 0.4, 0.25], "color": "#FFFFEE", "color2": "#FF6A00", "color3": "#AA2200", "intensity": 1, "speed": 1 }
 
 2. "flag" — Cloth with realistic wind animation using layered sine-wave vertex displacement, pinned at one edge.
    - color: primary cloth color
@@ -89,17 +89,20 @@ Shader primitive types:
    - speed: lifecycle speed (default 1)
    - particleCount: 10-500 (default 80)
    - particleType: "spark" | "ember" | "snow" | "bubble" | "firefly" | "dust" (cosmetic hint)
-   - scale: controls spread volume
+   - scale: [width, height, depth] of the space they fill, in METERS. They start at the position and rise up to 3x the height, so the height stays small.
+   - Torch sparks: [0.15, 0.2, 0.15], count 20-30. Campfire embers: [0.4, 0.4, 0.4], count 40-60. ONE emitter per fire, its position at the top of the flame.
    USE FOR: sparks above fire, floating embers, snow, bubbles, fireflies, magical dust, smoke wisps, pollen, ash.
-   Example: { "type": "particle_emitter", "position": [0, 2, 0], "scale": [0.5, 1, 0.5], "color": "#FFAA00", "color2": "#FF4400", "particleCount": 120, "particleType": "ember", "speed": 0.8 }
+   Example: { "type": "particle_emitter", "position": [0, 0.6, 0], "scale": [0.4, 0.4, 0.4], "color": "#FFAA00", "color2": "#FF4400", "particleCount": 50, "particleType": "ember", "speed": 0.8 }
 
 6. "glow_orb" — Sphere with fresnel rim glow, internal bands, FBM filaments, and breathing pulse.
    - color: inner color
    - color2: rim/glow color
    - intensity: glow brightness 0.1-2 (default 1)
    - speed: pulse speed (default 1)
+   - scale: its DIAMETER in METERS, the same on all three axes. Candle or firefly glow 0.05, glowing fruit 0.1, lantern 0.15, crystal ball 0.25, magic orb 0.4. Never above 0.5 unless the user asks for something huge.
+   NEVER put a glow_orb on, in or above a fire: the flame already glows, and an orb there looks like a floating explosion.
    USE FOR: magic orbs, crystal balls, enchanted lights, will-o-wisps, energy cores, glowing fruits, lanterns, souls, plasma.
-   Example: { "type": "glow_orb", "position": [0, 2, 0], "scale": [0.6, 0.6, 0.6], "color": "#00FF88", "color2": "#00AAFF", "intensity": 1.2, "speed": 0.7 }
+   Example: { "type": "glow_orb", "position": [0, 1.2, 0], "scale": [0.25, 0.25, 0.25], "color": "#00FF88", "color2": "#00AAFF", "intensity": 1.2, "speed": 0.7 }
 
 7. "aurora" — Ethereal curtain with FBM-driven color waves, breathing animation, and striation detail.
    - color: primary curtain color (default "#00FF66" green)

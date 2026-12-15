@@ -23,8 +23,21 @@ export type SpatialWebVisualStyle =
   | 'dial'
   /** A Studio station's off / on / auto control: a lamp, auto softly pulsing, off dim, on lit with its detail (Studio v2). */
   | 'station'
+  /** Forms v2: a choice as a floating orb on a pedestal; lit while its target select holds its value (a set_value button). */
+  | 'answer-orb'
+  /** Forms v2: a select shown as a slim plate with only its current answer (the orbs set it). */
+  | 'answer-readout'
+  /** Forms v3: a form field as a Forged panel (badge, big text, grows upward from its base). */
+  | 'forged-field'
+  | 'form-receipt'
 
 export const SPATIAL_WEB_INTERACTION_RADIUS = 3
+/** An object may ask for a longer reach (the Forms front door's altar); never past this, so one object cannot swallow a world. */
+export const SPATIAL_WEB_MAX_INTERACTION_RADIUS = 12
+/** The Forms front door's altar posts nowhere itself: this endpoint marks it, and the page opens its own paste dialog. */
+export const FORMS_FRONT_DOOR_ENDPOINT = '/api/forms/create'
+/** The altar's interaction asks the page to open its paste dialog with this window event. */
+export const FORMS_DOOR_OPEN_EVENT = 'oasis:forms-door-open'
 export const SPATIAL_WEB_OPTION_WRAP_CHARS = 40
 
 export interface SpatialWebOption {
@@ -71,8 +84,17 @@ export interface SpatialWebObject {
   height?: number
   accentColor?: string
   visualStyle?: SpatialWebVisualStyle
+  /** Metres: how far away E, a tap on the action button or the hint reaches this object (never less than the world's). */
+  interactionRadius?: number
   value?: SpatialWebValue
   placeholder?: string
+  /** Forms v3: a Google Form field that must be answered (the panel wears a REQUIRED badge; Send waits for it). */
+  required?: boolean
+  /** Forms v3: how a text field is typed (a paragraph is long, a date or time has a fixed shape). */
+  inputKind?: 'short' | 'paragraph' | 'date' | 'time'
+  /** A form receipt: the question/answer rows it shows, and the line Google's reply gave. */
+  receiptRows?: Array<{ question: string; answer: string }>
+  receiptStatus?: string
   min?: number
   max?: number
   step?: number
@@ -95,6 +117,8 @@ export interface SpatialWebSubmissionField {
   label: string
   type: SpatialWebObjectType
   value: SpatialWebValue
+  /** A date or time answer goes to Google in parts (see google-form-params.ts). */
+  inputKind?: NonNullable<SpatialWebObject['inputKind']>
 }
 
 export interface SpatialWebSubmissionPayload {
@@ -123,6 +147,7 @@ export function buildSpatialWebSubmission(
       label: object.label,
       type: object.type,
       value: object.value ?? null,
+      ...(object.inputKind ? { inputKind: object.inputKind } : {}),
     }))
 
   return {
@@ -151,6 +176,26 @@ export function spatialObjectBelongsToGoogleFormSubmit(
     entry.formId === object.formId &&
     entry.action?.type === 'submit_form' &&
     entry.action.destination?.type === 'google_form'
+  )
+}
+
+/**
+ * True when a world is a Google Form world: any control submits to a Google Form. Such a world is "static form mode":
+ * a clean HUD (no spells, vitals, quests) and nothing in it can be selected as an editable object, so every click
+ * answers the form. One definition, shared by the HUD, the presence layer and the store.
+ */
+/** The altar of the Forms front door (forms.04515.xyz's lobby): a form-world look with no form in it. */
+export function isFormsFrontDoorAltar(object: Pick<SpatialWebObject, 'action'> | null | undefined): boolean {
+  return object?.action?.type === 'create_world_from_google_form' && object.action.endpoint === FORMS_FRONT_DOOR_ENDPOINT
+}
+
+export function isGoogleFormWorldObjects(
+  objects: ReadonlyArray<Pick<SpatialWebObject, 'action'>> | null | undefined,
+): boolean {
+  if (!objects) return false
+  return objects.some(entry =>
+    (entry.action?.type === 'submit_form' && entry.action.destination?.type === 'google_form') ||
+    isFormsFrontDoorAltar(entry),
   )
 }
 
@@ -263,7 +308,7 @@ export function findNearestSpatialWebObject(
 ): SpatialWebObject | null {
   if (!actorPosition || objects.length === 0) return null
   let nearest: SpatialWebObject | null = null
-  let nearestDistanceSq = radius * radius
+  let nearestDistanceSq = Infinity
 
   for (const object of objects) {
     const position = resolveSpatialWebObjectPosition(object, transforms[object.id])
@@ -271,7 +316,8 @@ export function findNearestSpatialWebObject(
     const dy = position[1] - actorPosition[1]
     const dz = position[2] - actorPosition[2]
     const distanceSq = dx * dx + dy * dy + dz * dz
-    if (distanceSq <= nearestDistanceSq) {
+    const reach = Math.min(SPATIAL_WEB_MAX_INTERACTION_RADIUS, Math.max(radius, Number.isFinite(object.interactionRadius) ? object.interactionRadius! : 0))
+    if (distanceSq <= reach * reach && distanceSq <= nearestDistanceSq) {
       nearest = object
       nearestDistanceSq = distanceSq
     }

@@ -197,3 +197,20 @@ body {
 }
 
 /* ॐ 04515 ॐ */
+
+/* Folding sections roll instead of snapping (the owner, 10 Dec 2026). Native <details> here; React folds use
+   components/ui-kit/Roll. A browser without ::details-content opens them at once, as before. */
+:root { interpolate-size: allow-keywords; }
+details::details-content { height: 0; overflow: clip; transition: height 0.28s cubic-bezier(0.16, 1, 0.3, 1), content-visibility 0.28s allow-discrete; }
+details[open]::details-content { height: auto; }
+/* A box that appears whole (a list, a stack of cards) is uncovered from the top; its layout does not move. */
+@keyframes oasis-unroll { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0 0 -40px 0); } }
+.oasis-unroll { animation: oasis-unroll 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards; }
+@media (prefers-reduced-motion: reduce) {
+  details::details-content { transition: none; }
+  .oasis-unroll { animation: none; }
+}
+/* Settings > Graphics > Smooth UI animations: Off (or the flop saver from tier 3) changes every fold at once. */
+html[data-smooth-ui="off"] details::details-content { transition: none; }
+html[data-smooth-ui="off"] .oasis-unroll { animation: none; }
+html[data-smooth-ui="off"] [data-roll], html[data-smooth-ui="off"] [data-fold-anim], html[data-smooth-ui="off"] [class*="transition-[grid-template-rows"], html[data-smooth-ui="off"] .mc-roll { transition: none !important; }

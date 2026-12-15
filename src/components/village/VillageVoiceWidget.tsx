@@ -26,8 +26,9 @@ import { continueRecording, discardTake, discardUnsent, formatClip, keepTake, li
 import { showNotice } from '../forge/GlobalNotice'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
 import { withStudioTurns } from '../../lib/studio/studio-notes'
-import { missionFileOf, missionTargetOf, missionTalkOf, missionTalkXp } from '../../lib/village/mission-voice'
+import { voiceFocusStep, type VoiceFocus, missionFileOf, missionLaneOf, missionTargetOf, missionTalkOf, missionTalkXp } from '../../lib/village/mission-voice'
 import { setWorkFocus, workFocusNow } from './work-vow-client'
+import { isMissionVoiceOpen, openMissionVoiceVersion, subscribeOpenMissionVoice } from '../../lib/village/open-mission-voice'
 
 const TITLE_FONT = '"Arial Black", Impact, "Segoe UI Black", "Trebuchet MS", system-ui, "Apple Color Emoji", "Oasis Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif'
 
@@ -125,24 +126,60 @@ export function VillageVoiceWidget() {
   const now = useNow(dictations.length + messages.length > 0)
   // Talking into a mission books his seconds on it, Mindcraft open or not (the ledger design: talking into a mission
   // counts like looking at it). Only when nothing else holds his focus, and only the focus this widget took is let go.
-  const talking = dictations.map(d => missionFileOf(d.agentId)).find((f): f is string => Boolean(f)) || null
-  const tookFocus = useRef<string | null>(null)
+  const talkKey = dictations.find(d => missionFileOf(d.agentId))?.agentId || ''
+  const talking = missionFileOf(talkKey)
+  const talkLane = talking ? missionLaneOf(talkKey) : null
+  const tookFocus = useRef<VoiceFocus | null>(null)
   useEffect(() => {
-    const f = workFocusNow()
-    if (talking && !f.agent && !f.mission) { setWorkFocus({ agent: null, mission: talking }); tookFocus.current = talking }
-    if (tookFocus.current && tookFocus.current !== talking) {
-      if (workFocusNow().mission === tookFocus.current && !workFocusNow().agent) setWorkFocus({ agent: null, mission: null })
-      tookFocus.current = null
-    }
-  }, [talking, now])
+    const step = voiceFocusStep(workFocusNow(), tookFocus.current, talking && talkLane ? { file: talking, lane: talkLane } : null)
+    tookFocus.current = step.took
+    if (step.set !== undefined) setWorkFocus({ agent: null, mission: step.set?.file || null, ...(step.set ? { lane: step.set.lane } : {}) })
+  }, [talking, talkLane, now])
   if (!dictations.length && !messages.length) return null
-  // A mission's voice message (mission:<file>) shows the mission's title where an agent's name goes.
-  const nameOf = (id: string) => { const file = missionFileOf(id); return file ? (missionTalkOf(missionTargetOf(id) || file)?.title || file.replace(/\.md$/i, '')) : agents[id]?.name || 'an agent' }
 
   return (
     // Top centre, in the menus' own frame (the owner, 2 Dec: it drew over Mindcraft's small view bottom left; themed,
     // smaller, a better font, a bigger timer). On the HUD layer: Mindcraft and the agent panel are above it.
     <div data-voice-widget className="oasis-voice-widget pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_11)] flex w-[250px] -translate-x-1/2 flex-col gap-1.5 max-[700px]:left-auto max-[700px]:right-2 max-[700px]:top-[124px] max-[700px]:translate-x-0">
+      <VoiceCards dictations={dictations} messages={messages} now={now} kit={kit} agents={agents} />
+    </div>
+  )
+}
+
+/**
+ * Mindcraft's own cards (the owner, 13 Dec: does closing a mission lose the voice note running into it?). Closing a
+ * mission's thread never stops its mic or its voice message, but the HUD card sits under the Mindcraft window, so
+ * from there it looked gone. Inside the window, top centre: each mission mic or voice message still running or not
+ * sent, with Send and Stop, except the one whose thread is open (the thread shows its own).
+ */
+export function MindcraftVoiceCards() {
+  useMissionCardSkin()
+  useSyncExternalStore(subscribeDictation, dictationVersion, () => 0)
+  useSyncExternalStore(subscribeVoiceMessages, voiceMessagesVersion, () => 0)
+  useSyncExternalStore(subscribeOpenMissionVoice, openMissionVoiceVersion, () => 0)
+  const kit = useKitStyle()
+  const agents = useOasisStore(s => s.agentEngine.agents)
+  const away = (key: string) => Boolean(missionFileOf(key)) && !isMissionVoiceOpen(key)
+  const dictations = runningDictations().filter(d => away(d.agentId))
+  const messages = voiceMessageList().filter(m => away(m.agentId))
+  const now = useNow(dictations.length + messages.length > 0)
+  if (!dictations.length && !messages.length) return null
+  return (
+    <div data-mindcraft="voice-cards" className="pointer-events-none absolute left-1/2 top-9 z-20 flex w-[250px] -translate-x-1/2 flex-col gap-1.5">
+      <VoiceCards dictations={dictations} messages={messages} now={now} kit={kit} agents={agents} />
+    </div>
+  )
+}
+
+type Dictations = ReturnType<typeof runningDictations>
+type Messages = ReturnType<typeof voiceMessageList>
+type Agents = ReturnType<typeof useOasisStore.getState>['agentEngine']['agents']
+
+function VoiceCards({ dictations, messages, now, kit, agents }: { dictations: Dictations; messages: Messages; now: number; kit: ReturnType<typeof useKitStyle>; agents: Agents }) {
+  // A mission's voice message (mission:<file>) shows the mission's title where an agent's name goes.
+  const nameOf = (id: string) => { const file = missionFileOf(id); return file ? (missionTalkOf(missionTargetOf(id) || file)?.title || file.replace(/\.md$/i, '')) : agents[id]?.name || 'an agent' }
+  return (
+    <>
       {dictations.map(d => {
         const missionFile = missionFileOf(d.agentId)
         if (missionFile) {
@@ -239,6 +276,6 @@ export function VillageVoiceWidget() {
           </div>
         )
       })}
-    </div>
+    </>
   )
 }

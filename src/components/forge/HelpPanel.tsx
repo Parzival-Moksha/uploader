@@ -12,15 +12,32 @@ import { relayFeedbackToDebugger } from '@/lib/feedback-relay'
 import { useUILayer } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import { CreditsRoll } from './CreditsRoll'
-import { KitButton, KitPanel, KitTabs } from '@/components/ui-kit'
+import { KitButton, KitPanel, KitTabs, KitTextField } from '@/components/ui-kit'
+import { useKeyboardInset } from '@/lib/keyboard-inset'
 import { CONTROL_GROUPS, FIXED_CONTROLS, REBINDABLE, keyLabel, type ControlId } from '@/lib/controls/keybindings'
 import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { requestConfigTab } from './config/config-tab-request'
 import { OPEN_CONFIG_EVENT } from '@/components/game-menu/GameMenu'
+import { Roll } from '@/components/ui-kit/Roll'
 
 type Tab = 'controls' | 'feedback' | 'credits'
 
 const DEFAULT_POS = { x: 244, y: 328 }
+
+/** What a desktop panel spends above its scrolling body (frame, header, tabs on up to two rows) and keeps below it. */
+export const HELP_CHROME_PX = 213
+const HELP_EDGE_PX = 8
+const HELP_MIN_BODY_PX = 160
+
+/** Where a desktop Help panel stands in a window this tall, and how tall its scrolling body may be: the whole panel stays inside the window, whatever position was saved or dragged
+ *  (Merge Kid, deeb848e: at 1280x480 the default y 328 left no room for even a short body). The top moves up before the body shrinks below 160 px; only below that does the body shrink. */
+export function helpDesktopLayout(viewHeight: number, y: number): { top: number; bodyMax: number } {
+  const height = Number.isFinite(viewHeight) && viewHeight > 0 ? viewHeight : 800
+  const lowest = Math.max(HELP_EDGE_PX, height - HELP_CHROME_PX - HELP_EDGE_PX - HELP_MIN_BODY_PX)
+  const top = Math.min(Math.max(Number.isFinite(y) ? y : DEFAULT_POS.y, HELP_EDGE_PX), lowest)
+  const bodyMax = Math.max(60, Math.min(560, Math.floor(height * 0.85 - 124), height - top - HELP_CHROME_PX - HELP_EDGE_PX))
+  return { top, bodyMax }
+}
 
 function normalizeHelpPosition(value: unknown): { x: number; y: number } {
   if (!value || typeof value !== 'object') return DEFAULT_POS
@@ -71,7 +88,13 @@ function ControlsTab({ onClose }: { onClose: () => void }) {
                   <span className="min-w-0 text-[12px] leading-snug text-white/85 max-[700px]:text-[11px]">{REBINDABLE[id].label}</span>
                 </div>
               ))}
-              {fixed.map(c => (
+              {fixed.map(c => (c.fixed ?? '').length > 14 ? (
+                // A sentence, not a key: the label, then the words under it (a long one in a key box ran off the panel's right edge).
+                <div key={c.id} className="min-w-0" data-help-control={c.id}>
+                  <div className="text-[12px] leading-snug text-white/85 max-[700px]:text-[11px]">{c.label}</div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-white/55 max-[700px]:text-[10.5px]">{c.fixed}</div>
+                </div>
+              ) : (
                 <div key={c.id} className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2" data-help-control={c.id}>
                   <Kbd>{c.fixed ?? ''}</Kbd>
                   <span className="min-w-0 text-[12px] leading-snug text-white/85 max-[700px]:text-[11px]">{c.label}</span>
@@ -95,7 +118,7 @@ let feedbackDraft = ''
  *  each as a file and counts it in the daily line); /api/analytics/events drops user_feedback there (1 Dec). */
 const HOSTED_FEEDBACK_MAX_CHARS = 2000
 
-function FeedbackTab() {
+function FeedbackTab({ rows = 7, keyboardOpen = false }: { rows?: number; keyboardOpen?: boolean }) {
   const activeWorldId = useOasisStore(state => state.activeWorldId)
   const hosted = useIsHostedOasis()
   const maxChars = hosted ? HOSTED_FEEDBACK_MAX_CHARS : FEEDBACK_MAX_CHARS
@@ -175,23 +198,28 @@ function FeedbackTab() {
 
   return (
     <form onSubmit={submit} className="space-y-3">
-      <div className="text-[11px] leading-relaxed text-gray-300" data-feedback-line>
+      <div className="text-[11px] leading-relaxed text-gray-300" data-feedback-line hidden={keyboardOpen}>
         {hosted
           ? 'It goes straight to the people building the Oasis.'
           // What really happens on an install (Debugger, 1 Dec): saved on this computer, handed to your own Debugger
           // villager if there is one; nothing leaves the machine.
           : <>Saved on this computer, and it wakes your Debugger villager if your village has one. If others would want the fix, tell your agent to send it as a pull request to <span className="font-mono text-gray-200">github.com/Parzival-Moksha/uploader</span>.</>}
       </div>
-      <textarea
+      {/* The kit's own field: dark in Forged and Glass, ink on parchment (a bare textarea had no look and came out white), 16 px on a phone so it never zooms. */}
+      <KitTextField
+        multiline
+        size="large"
+        rows={rows}
         value={text}
         onChange={event => {
           setText(event.target.value)
           if (status !== 'idle') setStatus('idle')
         }}
-        rows={7}
         maxLength={maxChars}
         placeholder="Bugs and features"
-        className="kit-field w-full resize-none text-[13px] leading-5"
+        aria-label="Bugs and features"
+        className="resize-none"
+        data-help-feedback-field
       />
       <div className="flex items-center justify-between gap-3">
         <span className="kit-hint !mt-0">{text.length.toLocaleString()}/{maxChars.toLocaleString()}</span>
@@ -262,9 +290,9 @@ function GlossaryTab() {
                     &gt;
                   </span>
                 </div>
-                {expanded === entry.term && (
+                <Roll open={expanded === entry.term}>
                   <div className="mt-1.5 text-xs leading-relaxed text-gray-400">{entry.definition}</div>
-                )}
+                </Roll>
               </button>
             ))}
           </div>
@@ -274,9 +302,28 @@ function GlossaryTab() {
   )
 }
 
+/** Help on a phone: the tabs and the two button rows take less room (the forged plates are made for a desktop), so the keys are in view. */
+const HELP_PHONE_CSS = `
+@media (max-width: 700px), (max-height: 480px) and (pointer: coarse) {
+  [data-help-panel] .kit-tabs { gap: 3px; }
+  [data-help-panel] .kit-tab { padding: 8px 6px !important; font-size: 10px; letter-spacing: 0.05em; }
+  [data-help-panel] [data-help-replay-quests] { flex-wrap: wrap; }
+  [data-help-panel] [data-help-replay-quests] > span { flex: 1 1 100%; }
+  /* The Replay button takes the box's width and wraps its words (Citizens, 14 Dec, 320x480: it ran out of its box). */
+  [data-help-panel] [data-help-replay-quests] .kit-btn { flex: 1 1 auto !important; min-width: 0; max-width: 100%; white-space: normal; text-align: center; line-height: 1.25; }
+  [data-help-panel] [data-help-controls] > div:first-child { flex-wrap: wrap; }
+  [data-help-panel] [data-help-controls] > div:first-child > span { flex: 1 1 100%; }
+  [data-help-panel] .kit-btn { padding: 8px 14px 7px; }
+}
+`
+
 export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   useUILayer('help', isOpen)
   const [isMobile, setIsMobile] = useState(false)
+  // A phone held sideways (short, touch): beside the rail, anchored at the top, never dragged (the desktop spot was below the screen).
+  const [short, setShort] = useState(false)
+  const [viewH, setViewH] = useState(() => (typeof window === 'undefined' ? 800 : window.innerHeight))
+  const keyboard = useKeyboardInset(isMobile && isOpen)
   const [tab, setTab] = useState<Tab>('controls')
   const [position, setPosition] = useState(() => {
     if (typeof window === 'undefined') return DEFAULT_POS
@@ -293,12 +340,15 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
   const handleDragStart = useCallback((event: React.MouseEvent) => {
     if ((event.target as HTMLElement).closest('button')) return
     setIsDragging(true)
-    dragStart.current = { x: event.clientX - position.x, y: event.clientY - position.y }
+    // The origin is where the panel is DRAWN (its top is clamped into the window), so a saved or resized position does not jump or stick (Merge Kid, a236361).
+    const top = helpDesktopLayout(window.innerHeight, position.y).top
+    if (top !== position.y) setPosition(current => ({ ...current, y: top }))
+    dragStart.current = { x: event.clientX - position.x, y: event.clientY - top }
   }, [position])
 
   const handleDrag = useCallback((event: MouseEvent) => {
     if (!isDragging) return
-    const next = { x: event.clientX - dragStart.current.x, y: event.clientY - dragStart.current.y }
+    const next = { x: event.clientX - dragStart.current.x, y: helpDesktopLayout(window.innerHeight, event.clientY - dragStart.current.y).top }
     setPosition(next)
     try { localStorage.setItem('oasis-help-pos', JSON.stringify(next)) } catch {}
   }, [isDragging])
@@ -316,7 +366,12 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
   }, [isDragging, handleDrag, handleDragEnd])
 
   useEffect(() => {
-    const update = () => setIsMobile(window.innerWidth <= 700)
+    const update = () => {
+      const sideways = window.innerHeight <= 480 && window.matchMedia('(pointer: coarse)').matches
+      setShort(sideways)
+      setIsMobile(window.innerWidth <= 700 || sideways)
+      setViewH(window.innerHeight)
+    }
     update()
     window.addEventListener('resize', update)
     window.addEventListener('orientationchange', update)
@@ -330,6 +385,12 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
   const hostedOasis = useIsHostedOasis()
   if (!isOpen) return null
 
+  // On a phone the panel as a whole may use what is visible (the keyboard takes its part) below its top, less 8 px; its body scrolls inside the frame.
+  // With the keyboard up the whole panel sits inside the visible rectangle (iOS pans the page: the rectangle starts at offsetTop), body scrolling inside.
+  const phoneTop = (short ? 8 : keyboard.open ? 8 : 58) + (keyboard.open ? keyboard.offsetTop : 0)
+  const panelMaxHeight = isMobile ? Math.max(0, Math.floor((keyboard.open ? keyboard.visibleHeight + keyboard.offsetTop : window.innerHeight) - phoneTop - 8)) : undefined
+
+  const desktop = helpDesktopLayout(viewH, position.y)
   const tabs: { key: Tab; label: string }[] = [
     { key: 'controls', label: 'Controls' },
     { key: 'feedback', label: 'Bugs and features' },
@@ -340,20 +401,22 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
     <div
       className="fixed z-[calc(var(--z-menu)_+_10)] select-none"
       style={{
-        left: isMobile ? 12 : position.x,
-        top: isMobile ? 58 : position.y,
-        width: isMobile ? 'calc(100vw - 24px)' : 380,
-        maxWidth: 'calc(100vw - 24px)',
+        left: short ? 128 : isMobile ? 12 : position.x,
+        top: isMobile ? phoneTop : desktop.top,
+        width: short ? 'min(440px, calc(100vw - 140px))' : isMobile ? 'calc(100vw - 24px)' : 380,
+        maxWidth: short ? 'calc(100vw - 140px)' : 'calc(100vw - 24px)',
       }}
       data-help-panel
     >
+      <style>{HELP_PHONE_CSS}</style>
       {/* The menus' own frame and texture (the owner, 1 Dec: 'the help menu is so bad... it's still just glass'). The
           header drags it on a desktop. */}
-      <KitPanel title="Help" onClose={onClose} onMouseDown={event => { if ((event.target as HTMLElement).closest('.kit-panel-head')) handleDragStart(event) }}>
+      <KitPanel title="Help" onClose={onClose} className="help-panel" style={panelMaxHeight ? { maxHeight: panelMaxHeight } : undefined} onMouseDown={event => { if ((event.target as HTMLElement).closest('.kit-panel-head')) handleDragStart(event) }}>
         <KitTabs tabs={tabs.map(item => ({ id: item.key, label: item.label }))} active={tab} onChange={setTab} />
         <div
-          className="mt-2 overflow-y-auto"
-          style={{ maxHeight: isMobile ? 'calc(100vh - 170px)' : 'min(560px, calc(85vh - 124px))' }}
+          className={isMobile ? 'mt-2' : 'mt-2 overflow-y-auto'}
+          // A desktop panel stands inside the window: its top is clamped and its body takes what is below (helpDesktopLayout).
+          style={isMobile ? undefined : { maxHeight: desktop.bodyMax }}
         >
           {tab === 'controls' && !hostedOasis && (
             <div className="mb-3 flex items-center justify-between gap-3 rounded-md border border-amber-200/25 bg-amber-200/5 px-2.5 py-2" data-help-replay-quests="">
@@ -362,7 +425,7 @@ export function HelpPanel({ isOpen, onClose }: { isOpen: boolean; onClose: () =>
             </div>
           )}
           {tab === 'controls' && <ControlsTab onClose={onClose} />}
-          {tab === 'feedback' && <FeedbackTab />}
+          {tab === 'feedback' && <FeedbackTab rows={keyboard.open ? 2 : short ? 3 : isMobile ? 5 : 7} keyboardOpen={keyboard.open} />}
           {tab === 'credits' && <CreditsRoll />}
         </div>
       </KitPanel>

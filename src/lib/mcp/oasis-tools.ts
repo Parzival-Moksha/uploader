@@ -29,6 +29,9 @@ import type { CatalogPlacement, CraftedScene, WorldLight } from '../conjure/type
 import { DEFAULT_FRAME_ID, offeredFrameIds, resolveFrameId } from '../frames/frame-registry.js'
 import type { ConjuredAsset, PostProcessAction, ProviderName } from '../conjure/types'
 import type { SpatialWebObject, SpatialWebObjectType, SpatialWebOption, SpatialWebSubmitDestination, SpatialWebValue, SpatialWebVisualStyle } from '../spatial-web'
+import { fetchGoogleFormHtml } from '../google-form-fetch'
+import { googleFormSpecToHallWorld } from '../google-form-hall'
+import { SLIDE_MAX, isSlideLayoutKind, isSlideStyle, slidesToGalleryWorld, type SlideImage, type SlideLayoutKind, type SlideStyle } from '../slide-gallery'
 import { googleFormSpecToJourneyGroundTiles, googleFormSpecToSpatialWebObjects, parseGoogleFormHtml } from '../google-form-spatial'
 import {
   PORTAL_GATE_VARIANTS,
@@ -84,7 +87,7 @@ const INTERNAL_ENGINE_URL = (process.env.OASIS_ENGINE_URL || process.env.OASIS_E
 // Falls back to 'local-user' for fresh installs without ADMIN_USER_ID.
 const LOCAL_USER_ID = process.env.ADMIN_USER_ID || 'local-user'
 const SPATIAL_WEB_OBJECT_TYPES: SpatialWebObjectType[] = ['button', 'toggle', 'slider', 'select', 'multiselect', 'text', 'output']
-const SPATIAL_WEB_VISUAL_STYLES: SpatialWebVisualStyle[] = ['neon-panel', 'arcade-button', 'glass-slider', 'terminal-panel', 'portal-zero-button', 'google-form-altar', 'spellbook-pickup', 'dial', 'station']
+const SPATIAL_WEB_VISUAL_STYLES: SpatialWebVisualStyle[] = ['neon-panel', 'arcade-button', 'glass-slider', 'terminal-panel', 'portal-zero-button', 'google-form-altar', 'spellbook-pickup', 'dial', 'station', 'answer-orb', 'answer-readout', 'forged-field', 'form-receipt']
 const DEFAULT_PORTAL_GATE_VARIANT: PortalGateVariant = 'threshold-ring'
 const SHAREABLE_WORLD_VISIBILITIES = new Set(['unlisted', 'unlisted_edit', 'public', 'public_edit', 'private'])
 const AGENT_WINDOW_TYPES = new Set([
@@ -2291,11 +2294,11 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
     return { ok: false, message: 'formUrl must be a valid URL.' }
   }
 
-  const response = await fetch(normalizedFormUrl, { cache: 'no-store' })
-  if (!response.ok) return { ok: false, message: `Google Form fetch failed: HTTP ${response.status}.` }
+  const fetched = await fetchGoogleFormHtml(normalizedFormUrl)
+  if (!fetched.ok) return { ok: false, message: fetched.message }
 
-  const html = await response.text()
-  const finalFormUrl = response.url && response.url.startsWith('http') ? response.url : normalizedFormUrl
+  const html = fetched.html
+  const finalFormUrl = fetched.finalUrl
   const spec = parseGoogleFormHtml(html, finalFormUrl)
   if (spec.fields.length === 0) {
     return {
@@ -2307,11 +2310,19 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
 
   const answerKey = normalizeAnswerKeyArg(args.answerKey)
   const formId = `${testMode ? 'google-test' : 'google-form'}-${uid()}`
-  const spatialWebObjects = googleFormSpecToSpatialWebObjects(spec, formId, {
-    testMode,
-    answerKey,
-    geminiReview: testMode,
-  })
+  // Forms v2: the Hall of Questions is the default look; layout:"journey" keeps the older altar walk, and the test
+  // world (its tutor agents are placed along the journey) stays on the journey unless layout:"hall" is asked for.
+  const layout = args.layout === 'journey' ? 'journey' : args.layout === 'hall' ? 'hall' : testMode ? 'journey' : 'hall'
+  const hall = layout === 'hall'
+    ? googleFormSpecToHallWorld(spec, formId, { testMode, answerKey, geminiReview: testMode })
+    : null
+  const spatialWebObjects = hall
+    ? hall.spatialWebObjects
+    : googleFormSpecToSpatialWebObjects(spec, formId, {
+      testMode,
+      answerKey,
+      geminiReview: testMode,
+    })
   const now = new Date()
   const worldId = `world-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   const name = validStr(args.name, testMode ? `${spec.title} Test` : spec.title)
@@ -2321,19 +2332,20 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
   const state: WorldState = {
     version: 1,
     terrain: null,
-    groundPresetId: validStr(args.groundPresetId, 'grass'),
-    groundTiles: googleFormSpecToJourneyGroundTiles(spec),
+    groundPresetId: validStr(args.groundPresetId, hall?.groundPresetId ?? 'grass'),
+    groundTiles: hall ? hall.groundTiles : googleFormSpecToJourneyGroundTiles(spec),
     terrainHeights: [],
-    craftedScenes: [],
+    craftedScenes: hall ? hall.craftedScenes : [],
     conjuredAssetIds: [],
     catalogPlacements: [],
     // A gate to Portal Zero only on an Oasis that has it (the deployed Oasis and the package do not).
     portalGates: (await portalZeroExists()) ? [createPortalZeroReturnGate(worldId)] : [],
     spatialWebObjects,
+    ...(hall ? { spawn: hall.spawn } : {}),
     transforms: {},
     behaviors: {},
-    lights: buildSpatialFormLights(),
-    skyBackgroundId: validStr(args.skyBackgroundId, 'sunny_vondelpark'),
+    lights: hall ? (hall.lights as WorldLight[]) : buildSpatialFormLights(),
+    skyBackgroundId: validStr(args.skyBackgroundId, hall?.skyBackgroundId ?? 'sunny_vondelpark'),
     agentWindows: testAgents.agentWindows,
     agentAvatars: testAgents.agentAvatars,
     savedAt: now.toISOString(),
@@ -2393,6 +2405,101 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
 tools.create_world_from_google_form = async (args) => createWorldFromGoogleForm(args)
 
 tools.create_test_world_from_google_form = async (args) => createWorldFromGoogleForm(args, { testMode: true })
+
+/** A slide picture address: a path under this Oasis (no "..") or an https url. Nothing else reaches a world. */
+function safeSlideUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const url = value.trim()
+  if (!url || url.length > 400 || /[\u0000-\u001f\\]/.test(url)) return null
+  if (url.startsWith('/') && !url.startsWith('//')) return url.split('/').includes('..') ? null : url
+  try {
+    return new URL(url).protocol === 'https:' ? url : null
+  } catch {
+    return null
+  }
+}
+
+async function createWorldFromSlides(args: Record<string, unknown>) {
+  const style: SlideStyle = isSlideStyle(args.style) ? args.style : 'boards'
+  const layoutKind: SlideLayoutKind = isSlideLayoutKind(args.layout) ? args.layout : 'circle'
+  const raw = Array.isArray(args.slides) ? args.slides : []
+  const slides: SlideImage[] = []
+  for (const entry of raw.slice(0, SLIDE_MAX)) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Record<string, unknown>
+    const url = safeSlideUrl(item.url)
+    if (!url) continue
+    slides.push({
+      url,
+      width: Number(item.width) > 0 ? Number(item.width) : 1600,
+      height: Number(item.height) > 0 ? Number(item.height) : 900,
+      ...(typeof item.title === 'string' && item.title.trim() ? { title: item.title.trim().slice(0, 80) } : {}),
+    })
+  }
+  if (slides.length === 0) return { ok: false, message: 'slides must list at least one picture (url, width, height).' }
+
+  const deckId = `deck-${uid()}`
+  const parts = slidesToGalleryWorld(slides, style, deckId, layoutKind)
+  const now = new Date()
+  const worldId = `world-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const name = validStr(args.name, 'Presentation').slice(0, 80)
+  const visibility = validWorldVisibility(args.visibility, 'unlisted')
+  const state: WorldState = {
+    version: 1,
+    terrain: null,
+    groundPresetId: parts.groundPresetId,
+    groundTiles: {},
+    terrainHeights: [],
+    craftedScenes: parts.craftedScenes,
+    conjuredAssetIds: [],
+    catalogPlacements: parts.catalogPlacements,
+    portalGates: (await portalZeroExists()) ? [createPortalZeroReturnGate(worldId)] : [],
+    spatialWebObjects: [],
+    spawn: parts.spawn,
+    transforms: {},
+    behaviors: {},
+    lights: parts.lights as WorldLight[],
+    skyBackgroundId: parts.skyBackgroundId,
+    agentWindows: [],
+    agentAvatars: [],
+    savedAt: now.toISOString(),
+  }
+
+  let shortCode: string | null = null
+  for (let attempt = 0; attempt < 12 && !shortCode; attempt += 1) {
+    try {
+      const candidate = await generateWorldShortCode()
+      await prisma.world.create({
+        data: {
+          id: worldId,
+          shortCode: candidate,
+          userId: currentToolContext().userId || LOCAL_USER_ID,
+          name,
+          icon: 'PP',
+          visibility,
+          data: JSON.stringify(state),
+          objectCount: countWorldObjects(state),
+          createdAt: now,
+          updatedAt: now,
+        },
+      })
+      shortCode = candidate
+    } catch (error) {
+      if (isWorldShortCodeCollision(error)) continue
+      throw error
+    }
+  }
+  if (!shortCode) throw new Error('Could not create world with a unique short code.')
+
+  const worldUrl = buildWorldUrl(worldId, args.publicBaseUrl, visibility === 'private' ? null : shortCode)
+  return {
+    ok: true,
+    message: `Created a ${style === 'boards' ? 'board' : 'starlit'} gallery "${name}" with ${slides.length} slide${slides.length === 1 ? '' : 's'}. PageDown / PageUp step through them.`,
+    data: { worldId, worldName: name, worldUrl, qrUrl: buildQrCodeUrl(worldUrl), visibility, style, slideCount: slides.length, layout: parts.layout },
+  }
+}
+
+tools.create_world_from_slides = async (args) => createWorldFromSlides(args)
 
 tools.share_world_link = async (args) => {
   const { worldId } = await loadRequestedWorld(args.worldId)
@@ -2945,6 +3052,7 @@ tools.remove_object = async (args) => {
 
   const { worldId, state } = await loadRequestedWorld(args.worldId)
   const beforeCatalog = state.catalogPlacements?.length || 0
+  const beforeConjured = state.conjuredAssetIds?.length || 0
   const beforeCrafted = state.craftedScenes?.length || 0
   const beforeAvatars = state.agentAvatars?.length || 0
   const beforeSpatial = state.spatialWebObjects?.length || 0
@@ -2972,6 +3080,8 @@ tools.remove_object = async (args) => {
 
   state.lights = (state.lights || []).filter(light => light.id !== objectId)
   state.catalogPlacements = (state.catalogPlacements || []).filter(p => p.id !== objectId)
+  // The ID in this world is a placement. Other worlds can still use the same Forge asset.
+  state.conjuredAssetIds = (state.conjuredAssetIds || []).filter(id => id !== objectId)
   state.craftedScenes = (state.craftedScenes || []).filter(s => s.id !== objectId)
   state.agentAvatars = (state.agentAvatars || []).filter(a => a.id !== objectId && a.linkedWindowId !== objectId)
   state.spatialWebObjects = (state.spatialWebObjects || []).filter(object => object.id !== objectId)
@@ -2986,6 +3096,7 @@ tools.remove_object = async (args) => {
 
   const removed =
     (beforeCatalog - (state.catalogPlacements?.length || 0)) +
+    (beforeConjured - (state.conjuredAssetIds?.length || 0)) +
     (beforeCrafted - (state.craftedScenes?.length || 0)) +
     (beforeAvatars - (state.agentAvatars?.length || 0)) +
     (beforeSpatial - (state.spatialWebObjects?.length || 0)) +
@@ -5037,7 +5148,7 @@ const MUTATING_TOOLS = new Set([
   'set_sky', 'set_ground_preset', 'paint_ground_tiles', 'add_light',
   'modify_light', 'set_behavior', 'set_avatar', 'walk_avatar_to',
   'play_avatar_animation', 'create_portal_gate', 'craft_portal', 'clear_world',
-  'create_world', 'create_and_load_world', 'create_world_from_google_form', 'create_test_world_from_google_form', 'share_world_link',
+  'create_world', 'create_and_load_world', 'create_world_from_google_form', 'create_test_world_from_google_form', 'create_world_from_slides', 'share_world_link',
   'conjure_asset', 'process_conjured_asset', 'place_conjured_asset', 'delete_conjured_asset',
   'conjure_framed_picture', 'text_to_pic', 'text_to_pic_building', 'place_media',
 ])

@@ -15,6 +15,7 @@ import { questionsDir, rewriteBoard, tellAgent, tellAnswer } from '@/lib/village
 import { ANSWER_MAX, setCarbonScore, nowMissions, answerCarbonMission, askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, formatUnclearNote, formatAttachmentFailedNote, noteAttachmentFailed, isCarbonFile, markUnclear, parseCarbonMission, sortCarbon } from '@/lib/village/carbon-missions'
 import { isAutomationRequest } from '@/lib/village/work-vow'
 import { withMissionMedia } from '@/lib/village/mission-media'
+import { withCarbonCoverPreviews } from '@/lib/village/carbon-cover-server'
 import { MissionBusyError, withMissionLock } from '../../../../../packages/oasis-agent-engine/src/mission-file-lock.js'
 
 export const dynamic = 'force-dynamic'
@@ -77,8 +78,13 @@ export async function GET(request: NextRequest) {
     }
   }))).filter((m): m is NonNullable<typeof m> => m !== null)
   // ?now=1: only Now, the open ones Anorak marked 1 to 3, in his order (the counter shows the first).
-  if (new URL(request.url).searchParams.get('now')) return NextResponse.json({ now: nowMissions(missions) })
-  return NextResponse.json({ dir, missions: sortCarbon(missions) })
+  const params = new URL(request.url).searchParams
+  if (params.get('now')) return NextResponse.json({ now: nowMissions(missions) })
+  const sorted = sortCarbon(missions)
+  return NextResponse.json({
+    dir,
+    missions: params.get('covers') === '1' ? await withCarbonCoverPreviews(sorted) : sorted,
+  })
 }
 
 export async function POST(request: NextRequest) {
@@ -128,7 +134,7 @@ export async function POST(request: NextRequest) {
   const state = body.state === 'parked' ? 'parked' : 'answered'
   const took = typeof body.took === 'number' && Number.isFinite(body.took) ? Math.max(0, Math.round(body.took)) : null
   const answer = body.answer
-  const done = await rewrite(file, body.expected, current => answerCarbonMission(current, { answer, state, took, date: localDate() }))
+  const done = await rewrite(file, body.expected, current => answerCarbonMission(current, { answer, state, took, date: localDate(), time: new Date().toTimeString().slice(0, 5) }))
   if ('response' in done) return done.response
   const next = done.next
   const mission = parseCarbonMission(path.basename(file), next)

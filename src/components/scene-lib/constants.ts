@@ -6,6 +6,7 @@
 import type { OasisSettings, AssetDefinition } from './types'
 import { DEFAULT_CONTROL_MODE } from '../../lib/camera-modes'
 import catalogExtras from '../../../data/asset-catalog-extras.json'
+import { hiddenCatalogPaths } from '../../lib/forge/catalog-hidden-paths'
 export { SKY_BACKGROUNDS } from '../../lib/sky-backgrounds'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -20,7 +21,6 @@ export const DEFAULT_SPELL_SOUNDS: NonNullable<OasisSettings['spellSounds']> = {
   'catalog-place': 'mixkit-spellcaster-fairy-swoosh',
   'text-to-3d': 'mixkit-explosion-hit',
   'text-3d': 'mixkit-explosion-hit',
-  'text-to-pic': 'mixkit-magic-sparkle-whoosh',
   'text-to-music': 'mixkit-choir-magic-shine',
 }
 
@@ -43,6 +43,7 @@ export const defaultSettings: OasisSettings = {
   villageFilmMode: false,
   // FPS COUNTER
   fpsCounterEnabled: false,
+  showKeyHints: false,
   fpsCounterFontSize: 14,
   loadingDebugger: false,
   // CAMERA MODES: third person with a free mouse for everyone (Anorak 3 Dec, (b); Shift+C goes to mouse-look and back)
@@ -711,6 +712,21 @@ const _BASE_ASSET_CATALOG: AssetDefinition[] = [
   { id: 'av_vipe_2770', name: 'VIPE Hero 2770', path: '/avatars/gallery/VIPE_Hero__2770.vrm', category: 'avatar', defaultScale: 1 },
   { id: 'av_vipe_2902', name: 'VIPE Hero 2902', path: '/avatars/gallery/VIPE_Hero__2902.vrm', category: 'avatar', defaultScale: 1 },
   { id: 'av_witch', name: 'Witch', path: '/avatars/gallery/Witch.vrm', category: 'avatar', defaultScale: 1 },
+  // His picks of 10 Dec 2026 (mission pick-avatars): CC0 by each file's own VRM licence field, so they ship.
+  { id: 'av_devil', name: 'Devil', path: '/avatars/gallery/Devil.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_wizzir', name: 'Wizzir', path: '/avatars/gallery/Wizzir.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_froggy', name: 'Froggy', path: '/avatars/gallery/Froggy.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_dracula', name: 'Dracula', path: '/avatars/gallery/Dracula.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_franky', name: 'Franky', path: '/avatars/gallery/Franky.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_weird_cat', name: 'Weird Cat', path: '/avatars/gallery/WeirdCat.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_leaf_boy', name: 'Leaf Boy', path: '/avatars/gallery/LeafBoy.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_cool_croissant', name: 'Cool Croissant', path: '/avatars/gallery/CoolCroissant.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_goat_ghost', name: 'Goat Ghost', path: '/avatars/gallery/GoatGhost.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_lil_teddy', name: 'Lil Teddy', path: '/avatars/gallery/LilTeddy.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_two_tails', name: 'Two-Tails', path: '/avatars/gallery/Two-Tails.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_lord_piggington', name: 'Lord Piggington', path: '/avatars/gallery/LordPiggington.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_alien_teen', name: 'Alien Teen', path: '/avatars/gallery/AlienTeen.vrm', category: 'avatar', defaultScale: 1 },
+  { id: 'av_lil_shark', name: 'Lil Shark', path: '/avatars/gallery/LilShark.vrm', category: 'avatar', defaultScale: 1 },
   // The founder's own body (his Meshy model made a VRM, 26 Nov): ours, not CC0; never dealt to an agent (village-layout NOT_DEALT).
   { id: 'av_vibedev', name: 'Vibedev', path: '/avatars/gallery/Vibedev.vrm', category: 'avatar', defaultScale: 1 },
   // The founder again, from his 27 Nov photo (Tripo v3.1 image-to-3D + Tripo rig, cut to 80k triangles, scripts/glb-to-vrm.mjs).
@@ -730,6 +746,9 @@ export const ASSET_CATALOG: AssetDefinition[] = [
   ..._BASE_ASSET_CATALOG.filter(a => !_CATALOG_DELETED_IDS.has(a.id)),
   ...(((catalogExtras as { additions?: AssetDefinition[] }).additions) || []),
 ]
+
+/** Files only a taken-out entry names (a stand-in body on the deployed Oasis, a deleted one): never offered by a disk scan. */
+export const CATALOG_HIDDEN_PATHS: ReadonlySet<string> = hiddenCatalogPaths(_BASE_ASSET_CATALOG, _CATALOG_DELETED_IDS, ASSET_CATALOG, ((catalogExtras as { hiddenPaths?: string[] }).hiddenPaths) || [])
 
 const _ASSET_CATALOG_BY_ID = new Map(ASSET_CATALOG.map(asset => [asset.id, asset]))
 const _BASE_ASSET_CATALOG_BY_ID = new Map(_BASE_ASSET_CATALOG.map(asset => [asset.id, asset]))

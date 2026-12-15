@@ -415,9 +415,9 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   const queuedCastRef = useRef<number | null>(null)
   const castingTimerRef = useRef<number | null>(null)
   const releaseTimerRef = useRef<number | null>(null)
-  const castBoltRef = useRef<(forcedSpell?: CombatSpellId, ray?: CastRay | null) => void>(() => {})
+  const castBoltRef = useRef<(forcedSpell?: CombatSpellId, ray?: CastRay | null, ndc?: ReturnType<typeof cursorAimNdc>) => void>(() => {})
   // ray: a VR controller's (oasis:cast-* detail { origin, direction }); else the camera's crosshair or the cursor.
-  const castBolt = useCallback((forcedSpell?: CombatSpellId, ray: CastRay | null = null) => {
+  const castBolt = useCallback((forcedSpell?: CombatSpellId, ray: CastRay | null = null, ndc = cursorAimNdc()) => {
     if (!enabledRef.current || !canCastBolt()) return
     const spell = forcedSpell ?? resolveActiveSpell()
     if (!spell) return
@@ -427,7 +427,10 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     const wait = lastCastAtRef.current + interval - now
     if (wait > 0) {
       if (queuedCastRef.current === null) {
-        queuedCastRef.current = window.setTimeout(() => { queuedCastRef.current = null; castBoltRef.current(forcedSpell, ray) }, wait)
+        queuedCastRef.current = window.setTimeout(() => {
+          queuedCastRef.current = null
+          if (forcedSpell || resolveActiveSpell() === spell) castBoltRef.current(forcedSpell, ray, ndc)
+        }, wait)
       }
       return
     }
@@ -444,7 +447,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     const s = settingsRef.current
     const design = designFor(spell, s)
     // Third person, free mouse: through the cursor the click came from (lib/cursor-aim.ts), used once.
-    const aim = resolveCombatAim(camera, scene, undefined, ray ? null : cursorAimNdc(), ray)
+    const aim = resolveCombatAim(camera, scene, undefined, ray ? null : ndc, ray)
     setCursorAim(null)
     const id = randomId()
 
@@ -554,7 +557,11 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
 
   // ─═̷─ Input ─═̷─
   useEffect(() => {
-    const onArmed = (e: Event) => castBolt(undefined, castRayFromDetail((e as CustomEvent).detail))
+    const onArmed = (e: Event) => {
+      const detail = (e as CustomEvent<{ point?: { clientX: number; clientY: number } }>).detail
+      const ndc = detail?.point ? ndcFromEvent(detail.point, gl.domElement.getBoundingClientRect()) : null
+      castBolt(undefined, castRayFromDetail(detail), ndc)
+    }
     const onLightning = (e: Event) => castBolt('lightning-bolt', castRayFromDetail((e as CustomEvent).detail))
     const onIce = (e: Event) => castBolt('ice-bolt', castRayFromDetail((e as CustomEvent).detail))
     window.addEventListener('oasis:cast-firebolt', onArmed)
@@ -565,7 +572,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
       window.removeEventListener('oasis:cast-lightning-bolt', onLightning)
       window.removeEventListener('oasis:cast-ice-bolt', onIce)
     }
-  }, [castBolt])
+  }, [castBolt, gl])
 
   useEffect(() => {
     if (!enabled) return

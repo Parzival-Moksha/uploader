@@ -234,7 +234,16 @@ export function moveWithSolids(index: SolidQuery, fromX: number, fromZ: number, 
   let x = fromX, z = fromZ, f = feetY, blocked = false
   /** What stops a piece to (nx, nz): a wall there, or an overlapped wall it would go deeper into. */
   const blocker = (nx: number, nz: number): Solid | null => {
-    const wall = wallAt(index, nx, nz, f, r, inside)
+    let wall = wallAt(index, nx, nz, f, r, inside)
+    // At a curved rim the radius sample suddenly looks back uphill, even though
+    // the centre stepped downhill. Let the body leave its own support. Keep the
+    // usual inward test below and check for other walls at the very same point.
+    while (wall && !wall.blockingOnly && (wall.shape === 'ellipsoid' || wall.shape === 'cone')) {
+      const support = topAt(wall, x, z)
+      if (support === null || support > f + STEP || (topAt(wall, nx, nz) ?? -Infinity) > f + STEP) break
+      ;(inside ??= new Set()).add(wall)
+      wall = wallAt(index, nx, nz, f, r, inside)
+    }
     if (wall || !inside) return wall
     for (const w of inside) {
       if (topAt(w, nx, nz, r) === null) continue

@@ -6,6 +6,7 @@ Every picture, sound, animation, avatar and font in this repository, with where 
 
 | File | Name | Author | Licence |
 |---|---|---|---|
+| `public/avatars/gallery/AlienTeen.vrm` | Alien Teen | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/Amazonas.vrm` | Amazonas | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/Anna.vrm` | Anna | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/Bruno.vrm` | Bruno | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
@@ -13,6 +14,7 @@ Every picture, sound, animation, avatar and font in this repository, with where 
 | `public/avatars/gallery/Cookieman.vrm` | 98_Cookieman | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/CoolAlien.vrm` | Cool Alien | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/CoolCow.vrm` | 190_Cool Cow | Polygonal Mind | CC0 1.0 |
+| `public/avatars/gallery/CoolCroissant.vrm` | Cool Croissant | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/CoolCyclops.vrm` | Cool Cyclops | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/CoolGuitar.vrm` | 143_Cool_Guitar | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/CoolRadish.vrm` | Cool Radish | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
@@ -22,6 +24,8 @@ Every picture, sound, animation, avatar and font in this repository, with where 
 | `public/avatars/gallery/CuteMoth.vrm` | Cute Moth | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/Cyberpal.vrm` | Cyberpal | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/David.vrm` | David | Polygonal Mind | CC0 1.0 |
+| `public/avatars/gallery/Devil.vrm` | Devil | Polygonal Mind | CC0 1.0 |
+| `public/avatars/gallery/Dracula.vrm` | Dracula | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/DreamEater.vrm` | Dream Eater | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/DreamFighter.vrm` | Dream Fighter | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/EYECleric.vrm` | 148_EYE Cleric | PolygonalMind | CC0 1.0 |
@@ -29,13 +33,20 @@ Every picture, sound, animation, avatar and font in this repository, with where 
 | `public/avatars/gallery/EYE_Diviner.vrm` | EYE Diviner | ToxSam | CC0 1.0 |
 | `public/avatars/gallery/Eugenia.vrm` | Eugenia | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/EvilPendra.vrm` | Evil Pendra | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
+| `public/avatars/gallery/Franky.vrm` | Franky | Polygonal Mind | CC0 1.0 |
+| `public/avatars/gallery/Froggy.vrm` | Froggy | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/GARY_GRIFTER_1_0.vrm` | GARY GRIFTER | NEONGLITCH86 | CC0 1.0 |
+| `public/avatars/gallery/GoatGhost.vrm` | Goat Ghost | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/GoodKnight.vrm` | Good Knight | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/Grifter_Squaddie__764.vrm` | Grifter Squaddie #764 | ToxSam | CC0 1.0 |
 | `public/avatars/gallery/HodlerKing.vrm` | 125_Holdler King | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/Juanita.vrm` | Juanita | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/King_Mutatio.vrm` | King Mutatio | 0xfec33a90737254dcf9aa33188a11f32797197f93 | CC0 1.0 |
 | `public/avatars/gallery/LadyFawn.vrm` | Lady Fawn | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
+| `public/avatars/gallery/LeafBoy.vrm` | Leaf Boy | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
+| `public/avatars/gallery/LilShark.vrm` | Lil Shark | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
+| `public/avatars/gallery/LilTeddy.vrm` | Lil Teddy | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
+| `public/avatars/gallery/LordPiggington.vrm` | Lord Piggington | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/Mr.vrm` | Mr. Receipt | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/MushroomFairy.vrm` | Mushroom Fairy | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/Mushy.vrm` | Mushy | Polygonal Mind | CC0 1.0 |
@@ -46,10 +57,13 @@ Every picture, sound, animation, avatar and font in this repository, with where 
 | `public/avatars/gallery/Stingcake.vrm` | Stingcake | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/StitchWitch.vrm` | Stitch Witch | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/The_Worm.vrm` | TheWorm | ToxSam.eth Worm Disciple 46 COTW | CC0 1.0 |
+| `public/avatars/gallery/Two-Tails.vrm` | Two-Tails | 0xded150f6c599b08950919cfb0b97516b6235a36b | CC0 1.0 |
 | `public/avatars/gallery/UnicornPerson.vrm` | 110_Unicorn Persona | Polygonal Mind | CC0 1.0 |
 | `public/avatars/gallery/Vibedev.vrm` | Vibedev | Parzival | ours, not CC0: the founder's own likeness, free to wear inside the Oasis · 3D model made with Meshy (meshy.ai), credited as CC BY 4.0 asks |
 | `public/avatars/gallery/VibedevHendrix.vrm` | Vibedev Hendrix | Parzival | ours, not CC0: the founder's own likeness, free to wear inside the Oasis · 3D model made with Tripo (tripo3d.ai) from a photo of the founder, on his paid plan |
+| `public/avatars/gallery/WeirdCat.vrm` | Weird Cat | [VIPEDeployer / 0xded150f6c599b08950919cfb0b97516b6235a36b] | CC0 1.0 |
 | `public/avatars/gallery/Witch.vrm` | Witch | Polygonal Mind | CC0 1.0 |
+| `public/avatars/gallery/Wizzir.vrm` | Wizzir | Polygonal Mind | CC0 1.0 |
 
 Each avatar states its licence and author inside the file (VRM metadata); the cut checks it each time. Avatars marked ours belong to the Oasis: free to wear inside it, not CC0.
 
@@ -62,6 +76,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/audio/kenney` | 474 | Kenney (kenney.nl) | CC0 1.0 |
 | `public/audio/moksha-2-drew.mp3` | 1 | the Oasis: the line "Moksha, please help us find each other." (voice Drew) | The owner's own (made on his paid ElevenLabs plan; his ruling, 24 Nov), shipped with the Oasis |
 | `public/audio/spells-cc0/` | 1 | the Oasis: the list of shipped sounds (manifest.json); each sound has its own row | MIT with the code |
+| `public/crafted-starter/` | 29 | the Oasis | Made by us: the owner's own Text to 3D crafts (primitive shapes written by language models on his own keys and plans), their pictures rendered by the Oasis itself; MIT with the code |
 | `public/crafted-thumbs/` | 6 | the Oasis | Made for the Oasis (pictures it took of the owner's own crafted scenes, named by the worlds that ship them); MIT with the code |
 | `public/favicon.svg` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/fonts/Inter-OFL.txt` | 1 | Rasmus Andersson, Inter | SIL Open Font License 1.1 (the licence text of Inter, beside its font) |
@@ -70,10 +85,10 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/fonts/helvetiker_` | 2 | Magenta Ltd, MgOpen Moderna as "helvetiker" (three.js typeface files) | MgOpen licence (free to use, copy and distribute) |
 | `public/fonts/inter-` | 1 | Rasmus Andersson, Inter | SIL Open Font License 1.1 |
 | `public/fonts/ui/` | 23 | Google Fonts subsets of Cinzel, Cormorant Garamond, Space Grotesk and JetBrains Mono (their project authors) | SIL Open Font License 1.1 (OFL.txt beside the files) |
-| `public/ground/` | 29 | Poly Haven (polyhaven.com) | CC0 1.0 |
+| `public/ground/` | 37 | Poly Haven (polyhaven.com) | CC0 1.0 |
 | `public/ground/sbs1/` | 125 | Screaming Brain Studios, Tiny Texture Pack | CC0 1.0 |
 | `public/ground/sbs2/` | 160 | Screaming Brain Studios, Tiny Texture Pack 2 | CC0 1.0 |
-| `public/hdri/` | 14 | Poly Haven (polyhaven.com) and ambientCG night skies | CC0 1.0 |
+| `public/hdri/` | 28 | Poly Haven (polyhaven.com) and ambientCG night skies | CC0 1.0 |
 | `public/icons/` | 6 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/lipsync/wlipsync/` | 4 | mrxz, wLipSync (browser runtime and starter profile) | MIT |
 | `public/media-library/audio/nightingale-evening.mp3` | 1 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis | CC0 1.0 (the edits too) |
@@ -102,6 +117,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/oasislogo.jpg` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/portal-thumbs/` | 20 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/skies/` | 22 | the Oasis | Made for the Oasis (generated panoramas, 2026-11-09); MIT with the code |
+| `public/sky-thumbs/` | 31 | the Oasis | Pictures of the skies this Oasis ships, cut at the horizon: of its own generated skies (MIT with the code) and of CC0 1.0 skies (Poly Haven, ambientCG) |
 | `public/splash/` | 15 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/studio-pack/captions-demo/` | 1 | the Oasis | Made by us: the Oasis owner's own screen recording (27 Nov 2026: his webcam and a still of an Oasis world), captions rendered by Tyler; no other person in it |
 | `public/studio-pack/fillers-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (2 Dec 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
@@ -122,10 +138,13 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/thumbnails-demo/4_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/thumbnails-demo/5_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/vfx-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (the Daily Pill of 29 Nov 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
-| `public/thumbs/` | 2057 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
-| `public/ui/` | 235 | the Oasis | Made for the Oasis (generated art); MIT with the code |
+| `public/thumbs/` | 2085 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
+| `public/ui/` | 238 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/ui/keys-open/` | 32 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
+| `public/vendor/pdfjs/` | 4 | Mozilla pdf.js (pdfjs-dist 4.10.38, unmodified build files) | Apache-2.0 |
 | `public/voice/` | 1 | the Oasis | Made for the Oasis; MIT with the code |
+| `public/audio/spells-cc0/brush-appear-shimmer.wav` | 1 | Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): a bright swish with a rising run of glints | CC0: made in code for the Oasis, no samples, no generation |
+| `public/audio/spells-cc0/brush-shimmer-loop.wav` | 1 | Synthesised in code by Battlemage for the Oasis, 2026-12-08 (no samples): soft filtered air with small glints, a seamless 4 s loop at -26 dB RMS; the owner: the brush wand has no sound while drawing | CC0: made in code for the Oasis, no samples, no generation |
 | `public/audio/spells-cc0/cc0-bubbles.ogg` | 1 | 100 CC0 SFX other_01 (rubberduck, OpenGameArt) | CC0 1.0 |
 | `public/audio/spells-cc0/cc0-cast-whoosh.ogg` | 1 | 80 CC0 RPG SFX spell_01 (rubberduck, OpenGameArt) | CC0 1.0 |
 | `public/audio/spells-cc0/cc0-glitter.ogg` | 1 | 80 CC0 RPG SFX item_gem_04 (rubberduck, OpenGameArt) | CC0 1.0 |
@@ -141,6 +160,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/audio/spells-cc0/click-soft-thud.wav` | 1 | Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a low round thud, 75 ms; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched' | CC0: made in code for the Oasis, no samples, no generation |
 | `public/audio/spells-cc0/click-wood-tick.wav` | 1 | Synthesised in code by Hipster for the Oasis, 2026-11-28 (no samples): a short dry tick of a small wooden key, 40 ms, the sharpest; the owner asked for a click 'like a thud... not as loud, not as long, not as high-pitched' | CC0: made in code for the Oasis, no samples, no generation |
 | `public/audio/spells-cc0/conjure-owner.mp3` | 1 | The owner's own incantation, his 2026-11-20 recording at 24:09, cut and levelled (was public/audio/spells/conjuration-incantation.mp3) | The owner's own recording, his to pass on with the Oasis; shipped by his decision (24 Nov 2026: 'it could super go live... my voice is all over YouTube'). |
+| `public/audio/spells-cc0/dash-wind-loop.wav` | 1 | Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): low wind with a slow swell over a deep drone, a seamless 4 s loop | CC0: made in code for the Oasis, no samples, no generation |
 | `public/audio/spells-cc0/earth-stonespikes-01.ogg` | 1 | SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): stone_spikes_01-05.wav, mono ogg | CC0 1.0 |
 | `public/audio/spells-cc0/earth-stonespikes-02.ogg` | 1 | SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): stone_spikes_01-05.wav, mono ogg | CC0 1.0 |
 | `public/audio/spells-cc0/earth-stonespikes-03.ogg` | 1 | SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): stone_spikes_01-05.wav, mono ogg | CC0 1.0 |
@@ -170,6 +190,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/audio/spells-cc0/hit-groundslam-03.ogg` | 1 | SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): ground_slam_01-05.wav, mono ogg | CC0 1.0 |
 | `public/audio/spells-cc0/hit-groundslam-04.ogg` | 1 | SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): ground_slam_01-05.wav, mono ogg | CC0 1.0 |
 | `public/audio/spells-cc0/hit-groundslam-05.ogg` | 1 | SquigglyFish, 'Godot 4 Hit & Impact VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): ground_slam_01-05.wav, mono ogg | CC0 1.0 |
+| `public/audio/spells-cc0/level-up-chime.wav` | 1 | Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): four soft bell notes rising C-E-G-C over a warm chord, restrained, 1.9 s | CC0: made in code for the Oasis, no samples, no generation |
 | `public/audio/spells-cc0/water-impact-01.ogg` | 1 | SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): water_impact_01-05.wav, mono ogg | CC0 1.0 |
 | `public/audio/spells-cc0/water-impact-02.ogg` | 1 | SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): water_impact_01-05.wav, mono ogg | CC0 1.0 |
 | `public/audio/spells-cc0/water-impact-03.ogg` | 1 | SquigglyFish, 'Godot 4 Earth, Water & Wind Spells VFX + SFX' free sampler (squigglyfish.itch.io, CC0 1.0 per its LICENSE.txt; the owner's download, 24 Nov): water_impact_01-05.wav, mono ogg | CC0 1.0 |

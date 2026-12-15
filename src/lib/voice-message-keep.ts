@@ -22,6 +22,12 @@ export interface KeptRecording {
   /** Recorded on from an unsent one (Continue, the owner's "paused or resumed", 5 Dec): the keep id of the take before.
    *  The takes go together, in order, as one message; a reload brings the whole chain back as one. */
   continues?: string
+  /** Saved before posting a recorded mission message, so retries reuse the same words. */
+  missionTranscript?: string
+  /** A long chain now belongs in the editable draft, including its remaining parts on retry. */
+  missionDraftRecovery?: boolean
+  /** The exact work clock used by this recording, including after a page reload. */
+  missionStartedAt?: number
   /** Whose take it is ('desktop', 'xr-grip', 'xr-panel'): a VR take comes back in its own slot (quest-vr.md). */
   owner?: string
   /** The microphone it was really recorded on (its name and settings; lib/voice/message-audio.ts). */
@@ -144,7 +150,7 @@ export function keepChunk(id: string, seq: number, data: Blob, at: number): Prom
   })
 }
 
-export function keepUpdate(id: string, patch: Partial<Pick<KeptRecording, 'state' | 'durationMs'>>): Promise<void> {
+export function keepUpdate(id: string, patch: Partial<Pick<KeptRecording, 'state' | 'durationMs' | 'missionTranscript' | 'missionStartedAt' | 'missionDraftRecovery'>>): Promise<void> {
   return inOrder(id, async () => {
     const db = await openDb()
     const tx = db.transaction(RECORDINGS, 'readwrite')

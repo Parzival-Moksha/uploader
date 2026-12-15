@@ -17,3 +17,26 @@ export function useMediaUploadsOn(enabled: boolean): boolean {
   const answer = useCachedJson<{ uploads?: unknown }>(enabled ? MEDIA_LIST_URL : null, 30_000, 60_000)
   return enabled && answer?.uploads === true
 }
+
+/** How long the three cards wait for the switch before they come without it. */
+export const UPLOADS_READ_MS = 1500
+
+/**
+ * The switch read now, past the cache, in a bounded time: a slow or stalled answer counts as closed, so nothing that
+ * waits for it can hang (Merge Kid, 11 Dec: a stalled read kept the next three cards away for good).
+ */
+export async function readMediaUploadsOn(limitMs = UPLOADS_READ_MS): Promise<boolean> {
+  const stop = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tooSlow = new Promise<boolean>(resolve => {
+    timer = setTimeout(() => { resolve(false); stop.abort() }, limitMs)
+  })
+  const read = (async () => {
+    try {
+      const response = await fetch(MEDIA_LIST_URL, { cache: 'no-store', signal: stop.signal })
+      if (!response.ok) return false
+      return (await response.json() as { uploads?: unknown } | null)?.uploads === true
+    } catch { return false }
+  })()
+  try { return await Promise.race([read, tooSlow]) } finally { clearTimeout(timer) }
+}

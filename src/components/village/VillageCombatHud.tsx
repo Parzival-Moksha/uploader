@@ -19,9 +19,38 @@ import {
   subscribeVillageCombat,
 } from '@/lib/village/village-combat'
 
-const DEATH_ANIMATION_ID = 'ual-death'
+import { ALT_DEATH_CLIP, DEFAULT_DEATH_CLIP, pickDeathClip } from '@/components/forge/combat-stance'
+
 const FLINCH_ANIMATION_ID = 'ual-hit-knockback'
 let preloaded = false
+let defaultDeathUnavailable = false
+let deathAvailabilityVersion = 0
+const deathAvailabilityListeners = new Set<() => void>()
+const agentKoCount = new Map<string, number>()
+
+function subscribeDeathAvailability(listener: () => void): () => void {
+  deathAvailabilityListeners.add(listener)
+  return () => { deathAvailabilityListeners.delete(listener) }
+}
+
+function getDeathAvailabilityVersion(): number {
+  return deathAvailabilityVersion
+}
+
+function markDefaultDeathUnavailable(): void {
+  if (defaultDeathUnavailable) return
+  defaultDeathUnavailable = true
+  deathAvailabilityVersion += 1
+  for (const listener of deathAvailabilityListeners) listener()
+}
+
+/** Reset module-level preload & fallback cache (used in unit tests). */
+export function resetVillageCombatPoseCacheForTest(): void {
+  preloaded = false
+  defaultDeathUnavailable = false
+  deathAvailabilityVersion = 0
+  agentKoCount.clear()
+}
 
 function useVitals(agentId: string) {
   useSyncExternalStore(subscribeVillageCombat, getVillageCombatVersion, () => 0)
@@ -31,16 +60,38 @@ function useVitals(agentId: string) {
 /** The animation a hit or a knockout overrides the agent's own with (null: none). */
 export function useVillageCombatPose(agentId: string): { animationId: string; once: boolean } | null {
   const vitals = useVitals(agentId)
+  useSyncExternalStore(subscribeDeathAvailability, getDeathAvailabilityVersion, () => 0)
   const now = Date.now()
   const hurt = vitals.lastHitAt !== null
+  const down = vitals.downAt !== null
+  const lastDownAtRef = useRef<number | null>(null)
+  const downClipRef = useRef<string>(DEFAULT_DEATH_CLIP)
   useEffect(() => {
-    // Fetch the two clips at the first hit anywhere, so the first knockout doesn't stand idle while loading.
-    if (!hurt || preloaded) return
+    // Fetch the death & flinch clips at the first hit or KO anywhere, so the first knockout doesn't stand idle while loading.
+    // If Death 02 fails to load (e.g. UAL1_Pro.glb absent), flip every mounted consumer onto ual-death for the active KO too.
+    if ((!hurt && !down) || preloaded) return
     preloaded = true
-    void loadAnimationClip(DEATH_ANIMATION_ID).catch(() => {})
+    void loadAnimationClip(DEFAULT_DEATH_CLIP)
+      .then(clip => { if (!clip) markDefaultDeathUnavailable() })
+      .catch(() => { markDefaultDeathUnavailable() })
+    void loadAnimationClip(ALT_DEATH_CLIP).catch(() => {})
     void loadAnimationClip(FLINCH_ANIMATION_ID).catch(() => {})
-  }, [hurt])
-  if (vitals.downAt !== null) return { animationId: DEATH_ANIMATION_ID, once: true }
+  }, [hurt, down])
+  if (vitals.downAt !== null) {
+    if (lastDownAtRef.current !== vitals.downAt) {
+      lastDownAtRef.current = vitals.downAt
+      const nextCount = agentKoCount.get(agentId) ?? 0
+      agentKoCount.set(agentId, nextCount + 1)
+      downClipRef.current = defaultDeathUnavailable ? ALT_DEATH_CLIP : pickDeathClip(nextCount)
+    } else if (defaultDeathUnavailable && downClipRef.current === DEFAULT_DEATH_CLIP) {
+      downClipRef.current = ALT_DEATH_CLIP
+    }
+    const animationId = defaultDeathUnavailable && downClipRef.current === DEFAULT_DEATH_CLIP
+      ? ALT_DEATH_CLIP
+      : downClipRef.current
+    return { animationId, once: true }
+  }
+  lastDownAtRef.current = null
   if (isFlinching(vitals, now)) return { animationId: FLINCH_ANIMATION_ID, once: true }
   return null
 }

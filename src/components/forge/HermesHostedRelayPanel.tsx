@@ -18,6 +18,7 @@ import { collectOpenclawMediaReferences, type OpenclawMediaReference } from '@/l
 import { MediaBubble } from './MediaBubble'
 import { AvatarGallery } from './AvatarGallery'
 import { AgentVoiceInputButton } from './AgentVoiceInputButton'
+import { Roll } from '@/components/ui-kit/Roll'
 
 interface HermesHostedRelayPanelProps {
   isOpen: boolean
@@ -454,7 +455,7 @@ function HermesToolCallPill({
             <span>{formatShortTime(event.timestamp)}</span>
           </div>
         </div>
-        {expanded && (
+        <Roll open={expanded}>{() => (
           <div className="mt-3 grid gap-3 md:grid-cols-2">
             <div>
               <div className="mb-1 text-[9px] uppercase tracking-[0.16em] text-amber-50/46">input</div>
@@ -469,7 +470,7 @@ function HermesToolCallPill({
               </pre>
             </div>
           </div>
-        )}
+        )}</Roll>
       </button>
       <HermesToolMediaBubbles event={event} />
     </div>

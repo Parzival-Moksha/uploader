@@ -27,7 +27,7 @@ export interface VRVoiceView {
   drafts: Array<VRVoiceRow & { label: string }>
   /** On their way. */
   sending: Array<VRVoiceRow & { label: string }>
-  /** Record is offered: nothing records for this agent and no take is starting. */
+  /** Offer Record only when the microphone is free and no take is starting. */
   canRecord: boolean
   /** The microphone the live take records on. */
   mic: string | null
@@ -46,7 +46,7 @@ const WHO: Record<VRTakeOwner, string> = { desktop: 'desk', 'xr-grip': 'grip', '
 
 export function vrVoiceView(rows: readonly VRVoiceRow[], agentId: string, now: number, starting = false): VRVoiceView {
   const all = rows.filter(r => r.agentId === agentId)
-  const mine = all.filter(r => r.owner !== 'desktop')
+  const mine = all.filter(r => r.owner === 'xr-panel' || r.owner === 'xr-grip')
   const desk = all.filter(r => r.owner === 'desktop')
   const live = mine.find(r => r.phase === 'recording') || null
   const deskRecording = desk.some(r => r.phase === 'recording')
@@ -58,16 +58,37 @@ export function vrVoiceView(rows: readonly VRVoiceRow[], agentId: string, now: n
     liveText: live ? vrClock(live.beforeMs + Math.max(0, now - live.startedAt)) : '',
     drafts: mine.filter(r => r.phase === 'unsent').sort(byStart).map(r => ({ ...r, label: label(r) })),
     sending: mine.filter(r => r.phase === 'sending').sort(byStart).map(r => ({ ...r, label: label(r) })),
-    canRecord: !live && !starting,
+    canRecord: !rows.some(r => r.phase === 'recording') && !starting,
     mic: live?.mic ?? null,
     desk: {
       recording: deskRecording,
       kept: deskKept,
-      line: deskRecording ? 'Recording at the desk: Record here keeps that one for later'
+      line: deskRecording ? 'Recording at the desk. Finish there first.'
         : deskKept ? `${deskKept === 1 ? 'One voice message' : `${deskKept} voice messages`} kept at the desk: send ${deskKept === 1 ? 'it' : 'them'} from there`
         : '',
     },
   }
+}
+
+/** Reserve just one row above Voice Message, regardless of how many takes survived a reload.
+ * Bind every trigger to the exact recording displayed when it went down. */
+export function vrDraftBar(drafts: VRVoiceView['drafts'], selected: string | null, confirming: string | null) {
+  const index = Math.max(0, drafts.findIndex(d => d.id === selected))
+  const draft = drafts[index]
+  if (!draft) return null
+  const { id, owner, agentId, durationMs, interrupted } = draft
+  const count = drafts.length > 1 ? ` ${index + 1}/${drafts.length}` : ''
+  const confirm = confirming === id
+  const title = confirm ? 'Discard this draft?' : `${interrupted ? 'Interrupted' : 'Draft'}${count} · ${vrClock(durationMs)}`
+  const actions = confirm ? [
+    { id: 'confirm:' + id, label: 'Discard draft', kind: 'red' as const },
+    { id: 'cancel:' + id, label: 'Cancel' },
+  ] : [
+    { id: 'send:' + id, label: 'Send Draft', kind: 'gold' as const },
+    { id: 'discard:' + id, label: 'Discard' },
+    ...(count ? [{ id: 'next:' + id, label: 'Next' }] : []),
+  ]
+  return { row: { id, title, actions }, take: { id, owner, agentId }, next: drafts[(index + 1) % drafts.length].id }
 }
 
 export interface VRDictationLike {
@@ -103,10 +124,9 @@ export function vrComposerView(d: VRDictationLike, sending = false): VRComposerV
   }
 }
 
-/** What a controller (the left hand) going away does to a take: a take held with the grip ends (its release can never
- *  come), a take started with the panel's Record button goes on until Send or Stop (the owner, 6 Dec, in the headset: a
- *  panel recording stopped counting at 53 s when the controllers dropped out for under three seconds). */
+/** A system overlay can take focus, tracking and both hands, then reset the reference space.
+ * None of these events ends the session or means the user pressed Keep. */
 export const VR_HAND_LOSS_REASONS: ReadonlySet<string> = new Set(['controller-disconnected', 'input-source-removed', 'tracking-lost', 'controller-source-changed'])
 export function vrTakeEndsOn(origin: 'grip' | 'panel' | null, reason: string): boolean {
-  return !(origin === 'panel' && VR_HAND_LOSS_REASONS.has(reason))
+  return !(origin === 'panel' && (VR_HAND_LOSS_REASONS.has(reason) || reason === 'xr-focus-lost' || reason === 'reference-space-reset'))
 }

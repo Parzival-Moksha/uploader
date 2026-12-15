@@ -7,8 +7,8 @@
 // on whatever is under it then (the terrain, a crate, a roof). One jump at a time, none in the air.
 
 /** How high the feet go, metres. */
-export const JUMP_HEIGHT = 0.9
-/** Gravity while in the air, m/s². A little more than Earth's so it doesn't float (0.6 s in the air). */
+export const JUMP_HEIGHT = 1.35
+/** Gravity while in the air, m/s². About 0.735 s in the air for a level landing. */
 export const JUMP_GRAVITY = 20
 /** The take-off speed that reaches JUMP_HEIGHT. */
 export const JUMP_SPEED = Math.sqrt(2 * JUMP_GRAVITY * JUMP_HEIGHT)
@@ -36,10 +36,14 @@ export function bodyStep(b: Body, ground: number, dt: number, jump = false): { b
   let left = Math.min(Math.max(dt, 0), 0.25)
   while (left > 0) {
     const h = Math.min(left, MAX_DT)
+    // Integrate constant acceleration exactly, even on a phone with uneven frames.
+    y += vy * h - 0.5 * JUMP_GRAVITY * h * h
     vy -= JUMP_GRAVITY * h
-    y += vy * h
     left -= h
     if (y <= ground && vy <= 0) return { body: { y: ground, vy: 0 }, landed: true, tookOff: standing }
   }
   return { body: { y, vy }, landed: false, tookOff: standing }
 }
+
+/** One press: the key went down this frame, or a touch tap is waiting (a tap can be over before the frame sees it). */
+export const jumpPressedNow = (held: boolean, wasHeld: boolean, tapped: boolean): boolean => (held && !wasHeld) || tapped

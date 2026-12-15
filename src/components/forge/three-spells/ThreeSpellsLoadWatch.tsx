@@ -7,7 +7,8 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { useFrame } from '@react-three/fiber'
 
-import { CUE_DELAY_MS, getThreeSpells, startCue, subscribeThreeSpells } from '@/lib/three-spells'
+import { firstQuestsRunning, questWorldKindNow, subscribeFirstQuests } from '@/lib/first-quests/state'
+import { cueMayStart, getThreeSpells, openSince, startCue, subscribeThreeSpells } from '@/lib/three-spells'
 import { playerAvatarMeasured } from '../combat-stance'
 
 const STEADY_FRAMES = 30
@@ -15,6 +16,12 @@ const STEADY_FRAME_S = 0.1
 
 export function ThreeSpellsLoadWatch() {
   const state = useSyncExternalStore(subscribeThreeSpells, getThreeSpells, getThreeSpells)
+  // The world on screen as the first quests see it (FirstQuestsLayer keeps it, chain on or not): still loading (a held
+  // portal load shows the old world's things), the linked world not here yet, or a Google Form or slide-deck world:
+  // the cue waits, and comes CUE_DELAY_MS after the next ordinary world has arrived.
+  const worldKind = useSyncExternalStore(subscribeFirstQuests, questWorldKindNow, () => 'loading' as const)
+  const openAt = useRef<number | null>(null)
+  openAt.current = openSince(openAt.current, worldKind, performance.now())
   const steady = useRef(0)
   const loadedAt = useRef<number | null>(null)
 
@@ -27,7 +34,9 @@ export function ThreeSpellsLoadWatch() {
   useEffect(() => {
     if (state.phase !== 'waiting') return
     const timer = window.setInterval(() => {
-      if (loadedAt.current !== null && performance.now() - loadedAt.current >= CUE_DELAY_MS) startCue()
+      // "Choose a spell" never competes with the first quests (the owner, 13 and 14 Dec, on a phone): it waits until the
+      // chain is over (its closing card's "Choose a spell" ends it, or skip all).
+      if (cueMayStart(loadedAt.current, openAt.current, performance.now(), firstQuestsRunning())) startCue()
     }, 100)
     return () => window.clearInterval(timer)
   }, [state.phase])

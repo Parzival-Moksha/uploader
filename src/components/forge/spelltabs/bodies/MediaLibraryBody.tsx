@@ -186,7 +186,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
   const place = (entry: LibraryEntry) => {
     const name = entry.name.replace(/\.[^.]+$/, '').slice(0, 40) || info.title
     if (kind === 'image') {
-      enterPlacementMode(entry.uploaded
+      enterPlacementMode(entry.uploaded || process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
         ? buildOwnPicturePlacementPending(name, entry.url)
         : buildImagePlacementPending({ name, imageUrl: entry.url }))
     } else if (kind === 'video') {
@@ -280,7 +280,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
                 deleteTitle={`Delete ${entry.name}`}
                 onViewFullscreen={kind === 'image' ? () => setLightbox(entry.url) : undefined}
                 onUseAsTile={kind === 'image' ? () => useAsTile(entry) : undefined}
-                onPlaceWithFrame={kind === 'image' && !entry.uploaded ? () => {
+                onPlaceWithFrame={kind === 'image' && !entry.uploaded && process.env.NEXT_PUBLIC_OASIS_MODE !== 'hosted' ? () => {
                   enterPlacementMode(buildImagePlacementPending({ name: entry.name.slice(0, 40), imageUrl: entry.url, frameStyle: 'gilded' }))
                   window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
                 } : undefined}

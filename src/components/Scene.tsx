@@ -10,8 +10,10 @@ import { keyShort, matchesControl, type ControlId } from '@/lib/controls/keybind
 import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { OneModeActionBar } from './forge/one-mode/OneModeActionBar'
 import { QuestTracker } from './forge/first-quests/QuestTracker'
+import { SkyPictureIntent, SkyPictureSphere } from './forge/SkyPictureSphere'
 import { WelcomeConnections } from './forge/first-quests/WelcomeConnections'
 import { QuestXpStrike } from './forge/first-quests/QuestXpStrike'
+import { LevelUpBanner } from './forge/LevelUpBanner'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { KeyboardControls, Stars, Grid, Environment, Html, useProgress } from '@react-three/drei'
 import { EffectComposer, Bloom, Vignette, ChromaticAberration } from '@react-three/postprocessing'
@@ -44,6 +46,7 @@ installWorldLoadProgress()
 installLoadTracker()
 
 import { useOasisStore } from '../store/oasisStore'
+import { isGoogleFormWorldObjects } from '../lib/spatial-web'
 
 import type { OasisSettings } from './scene-lib'
 import { defaultSettings, DEFAULT_SPELL_SOUNDS, SKY_BACKGROUNDS } from './scene-lib'
@@ -71,7 +74,10 @@ import { HelpPanel } from './forge/HelpPanel'
 import { ConsolePanel } from './forge/ConsolePanel'
 import { useWorldLoader } from './forge/WorldObjects'
 import { completeQuest } from '@/lib/quests'
+import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
+import { canFocusAgentWindowForViewer } from '@/lib/agent-window-types'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
+import { openSpelltabSoon } from '@/lib/open-spelltab-soon'
 import { FREE_MOUSE_ADOPTED_KEY, adoptFreeMouseDefault, baseCameraOf, cameraKeyAction, isFreeMouseMode, nextWalkingView, noclipToggle, type ControlMode } from '@/lib/camera-modes'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { thirdPersonAimNear } from '@/lib/aim-near'
@@ -105,10 +111,13 @@ import { ConnectionWarning } from './forge/ConnectionWarning'
 import { getVillageScreen, openVillagePicker, subscribeVillageScreen } from './village/village-actions'
 import { setPlayModeActive } from '../lib/play-mode'
 import { openSummonMenu } from './village/summon-request'
+import { openKeychain } from './village/keychain-store'
+import { REALTIME_KEYCHAIN_ID } from '@/lib/feature-keys'
+import { getFeatureKeyStates } from '@/lib/feature-keys-client'
 import { useAcademyEnabled } from './village/academy-store'
 import { installTestHarness } from '@/lib/test-harness'
-import { HOSTED_USER_LOCKED_SPELL_IDS, SPELL_DEFS, VILLAGE_NOT_IN_BUILD, hostedNotInBuild, isHostedUserLockedSpell, type SpellId } from '@/lib/spellbook'
-import { armCombatSpellSelection, playSpellSelectSoundSafe } from '@/lib/spell-select'
+import { HOSTED_USER_LOCKED_SPELL_IDS, LEGACY_LOCAL_NOT_IN_BUILD, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, hostedNotInBuild, isHostedUserLockedSpell, isSpellId, type SpellId } from '@/lib/spellbook'
+import { armCombatSpellSelection, createDeferredSpellSelection, playSpellSelectSoundSafe } from '@/lib/spell-select'
 import { mediaUploadsOnNow, useMediaUploadsOn } from '@/lib/media-uploads-client'
 import { useWorldEvents } from '@/hooks/useWorldEvents'
 import { AgentWindowPortals } from './forge/AgentWindowPortals'
@@ -153,6 +162,9 @@ import { PhonePlacementBar } from './forge/PhonePlacementBar'
 import { DemoCreditsChip } from './forge/DemoCreditsChip'
 import { GameMenuCameraDrift } from './game-menu/GameMenuCameraDrift'
 import { OasisVR, VREntryButton } from './vr/OasisVR'
+import { SmoothUiFlag } from './ui-kit/SmoothUiFlag'
+import { publishVrVolumes, registerVrVolumeHandler } from '@/lib/vr/vr-sound-bridge'
+import { VRMediaControls } from './vr/VRMediaControls'
 import { DesktopHudCorner } from './forge/DesktopHudCorner'
 import { useOasisVR } from '@/lib/vr-state'
 import { FrameCapDriver, useFrameCapFps } from '@/components/forge/FrameCap'
@@ -165,8 +177,13 @@ import { KitConfirmHost } from './ui-kit'
 import { settingsLookStyle, useSettingsLook } from '@/lib/settings-look'
 import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { MobileOasisControls, useIsMobileOasis } from './forge/MobileOasisControls'
+import { EmoteDanceButton } from './forge/EmoteDanceButton'
+import { FormArrivalHint } from './forge/FormArrivalHint'
+import { FormsFrontDoor } from './forge/FormsFrontDoor'
 import { CombatBoltLayer } from './forge/CombatBoltLayer'
+import { PillDeckLayer } from './forge/pill-deck/PillDeckLayer'
 import { MachineGunLayer } from './forge/MachineGunLayer'
+import { MeleeLayer } from './forge/MeleeLayer'
 import { FirstMinuteLayer } from './forge/FirstMinuteLayer'
 import { ThreeSpellsLoadWatch } from './forge/three-spells/ThreeSpellsLoadWatch'
 import { ThreeSpellsOverlay } from './forge/three-spells/ThreeSpellsOverlay'
@@ -175,8 +192,10 @@ import { TargetDummy } from './forge/first-minute/TargetDummy'
 import { QuestWorldLayer } from './forge/first-quests/QuestWorldLayer'
 import { FirstMinuteOverlay } from './forge/FirstMinuteOverlay'
 import { PlayerVitalsHud } from './forge/PlayerVitalsHud'
+import { PresentationLayer, useIsSlideDeckWorld, usePresenting } from './forge/PresentationLayer'
 import { PvPOverlay } from './forge/PvPOverlay'
-import { WorldChatOverlay } from './forge/WorldChatOverlay'
+import { ChatRailButton, WorldChatOverlay } from './forge/WorldChatOverlay'
+import { RailPlateFit } from './forge/GameMenuButton'
 import { PlayerSpellbookPanel } from './forge/PlayerSpellbookPanel'
 import { GlobalNotice, showNotice } from './forge/GlobalNotice'
 import { ForkWelcomeModal } from './forge/ForkWelcomeModal'
@@ -461,6 +480,7 @@ function SprintParticles() {
 
 const SETTINGS_MENU_OPACITY_KEY = 'oasis-settings-menu-opacity'
 const MOBILE_POSTFX_DEFAULTS_KEY = 'oasis-mobile-postfx-defaults-v1'
+const MOBILE_FPS_DEFAULT_KEY = 'oasis-mobile-fps-default-v1'
 
 function getDeviceDefaultSettings(): OasisSettings {
   // Hosted Oasis: visitors aren't building, they're hanging out. The helper
@@ -480,6 +500,8 @@ function getDeviceDefaultSettings(): OasisSettings {
     ...defaultSettings,
     bloomEnabled: false,
     vignetteEnabled: false,
+    // The frame counter is on from the start on a phone (the owner, 14 Dec: a phone player should see the frame rate).
+    fpsCounterEnabled: true,
     ...hostedDefaults,
   }
 }
@@ -521,6 +543,12 @@ function writeSettingsMenuOpacity(value: number) {
 // SKY BACKGROUND — procedural stars or HDRI panorama
 // ═══════════════════════════════════════════════════════════════════════════════
 
+// The sharp sky picture a sky draws on a sphere (SkyPictureSphere), or null.
+function skyPictureUrl(backgroundId: string): string | null {
+  const sky = SKY_BACKGROUNDS.find(s => s.id === backgroundId)
+  return sky && 'preset' in sky && sky.preset && 'backgroundPath' in sky && sky.backgroundPath ? `${OASIS_BASE}${sky.backgroundPath}` : null
+}
+
 function SkyBackgroundInner({ backgroundId }: { backgroundId: string }) {
   const skyConfig = SKY_BACKGROUNDS.find(s => s.id === backgroundId) || SKY_BACKGROUNDS[0]
 
@@ -528,9 +556,20 @@ function SkyBackgroundInner({ backgroundId }: { backgroundId: string }) {
   // NOTE: CDN presets (forest, city, dawn, sunset) can fail if CDN is unreachable.
   // ErrorBoundary in SkyBackground catches this — falls back to procedural stars.
   if ('preset' in skyConfig && skyConfig.preset) {
+    const preset = skyConfig.preset
+    // A sharp picture for the background where there is one, on a sphere (an sRGB picture, not drei's half-float
+    // cube: Merge Kid, 14 Dec); the preset's small HDR still lights the scene.
+    if ('backgroundPath' in skyConfig && skyConfig.backgroundPath) {
+      return (
+        <>
+          <SkyPictureSphere url={`${OASIS_BASE}${skyConfig.backgroundPath}`} />
+          <Environment preset={preset as any} />
+        </>
+      )
+    }
     return (
       <Environment
-        preset={skyConfig.preset as any}
+        preset={preset as any}
         background
         backgroundBlurriness={0}
         backgroundIntensity={1}
@@ -680,17 +719,26 @@ const FPS_OUTLINE = '-1.5px -1.5px 0 #000, 0 -1.5px 0 #000, 1.5px -1.5px 0 #000,
 // (the separate counter only shows on phones and narrow windows, where these hints are hidden). While an agent's
 // full screen (F) is open the hints step aside (it covers that corner; HTML in the 3D view can't be drawn over
 // them), all but the FPS row.
-function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: boolean; fpsFontSize?: number | null }) {
+function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true }: { village?: boolean; fpsFontSize?: number | null; showKeys?: boolean }) {
   // The keys as Settings > Controls has them now.
   const boundKeys = useControlCodes()
-  const kb = (id: ControlId) => keyShort(boundKeys[id])
+  // '' for an action whose key was cleared in Settings > Controls (keyShort would print a dash): such a row is not drawn.
+  const kb = (id: ControlId) => boundKeys[id] ? keyShort(boundKeys[id]) : ''
   const mobileOasis = useIsMobileOasis()
   const fps = useFpsReading(fpsFontSize !== null && !mobileOasis)
   const agentScreenOpen = useSyncExternalStore(subscribeVillageScreen, () => getVillageScreen() !== null, () => false)
   const pointerLocked = useInputManager(s => s.pointerLocked)
   const freeMouse = useInputManager(s => s.freeMouse)
+  // Sit works on a walking body with no panel open (PlayerAvatar's own gate).
+  const canSit = useInputManager(s => s.inputState === 'third-person' && s._uiLayerStack.length === 0)
+  // N goes to a window this viewer can focus (the store's navigateAgentWindow filter) and only where entering focus is allowed (WorldObjects' N gate).
+  const enterFocus = useInputManager(s => s.can().enterFocuses || s.inputState === 'agent-focus')
+  const walking = useInputManager(s => s.inputState === 'third-person')
   const selectedObjectId = useOasisStore(s => s.selectedObjectId)
-  const hasAgentWindows = useOasisStore(s => s.placedAgentWindows.length > 0)
+  const hasAgentWindows = useOasisStore(s => {
+    const viewer = getViewerUserIdClient()
+    return s.placedAgentWindows.some(window => s.behaviors[window.id]?.visible !== false && canFocusAgentWindowForViewer(window, viewer))
+  })
   const villageNearby = useOasisStore(s => Boolean(s.agentEngine.nearbyAgentId))
   // Which agent T / E / F go to (the one they float over): its name next to Talk (the owner, 27 Nov: "when there are
   // many agents, I want to see which one is ... the closest to me").
@@ -703,10 +751,12 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
   const academy = useAcademyEnabled()
   if (mobileOasis) return null
   if (agentScreenOpen && fpsFontSize === null) return null
-  const keys = !agentScreenOpen
+  // Settings > Controls > Show keyboard shortcuts (off by default): off hides only the key list; the FPS row and the flop saver notice stay as chosen.
+  const keys = !agentScreenOpen && showKeys
+  if (!keys && fpsFontSize === null && flopLevel === 0) return null
 
   // Game-style key prompts: a chunky keycap and an outlined label, no boxes. Dim = not usable here.
-  const hint = (key: string, label: string, options: { dim?: boolean; accent?: string } = {}) => (
+  const hint = (key: string, label: string, options: { dim?: boolean; accent?: string } = {}) => !key.trim() ? null : (
     <Fragment key={`${key}-${label}`}>
       <span className="text-right text-[9.5px] leading-[19px]" style={{ ...GAME_HUD_TEXT, opacity: options.dim ? 0.45 : 0.92 }}>
         {label}
@@ -751,9 +801,12 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
       {selectedObjectId && hint(kb('handle-scale'), 'Size')}
       {/* C alone no longer changes the view: Shift+C does (lib/camera-modes.ts). With a free mouse there is no mouse to
           give back, so no Esc / Mouse hint. */}
-      {hint(`Shift ${kb('camera-mode')}`, 'Camera')}
-      {(village || !freeMouse) && hint('Esc', village ? 'Back' : 'Mouse', { dim: !village && !pointerLocked })}
-      {village && hint(kb('talk'), villageNearby && nearbyName ? `Talk · ${nearbyName}` : 'Talk', { dim: !villageNearby })}
+      {kb('camera-mode') && hint(`Shift ${kb('camera-mode')}`, 'Camera')}
+      {/* A shortcut that cannot do anything now is not listed (the owner, 13 Dec: no Focus agent with no agents, no Next pic with no pictures). */}
+      {walking && hint(kb('run'), 'Sprint')}
+      {canSit && hint(kb('sit'), 'Sit')}
+      {(village || (!freeMouse && pointerLocked)) && hint('Esc', village ? 'Back' : 'Mouse')}
+      {village && villageNearby && hint(kb('talk'), nearbyName ? `Talk · ${nearbyName}` : 'Talk')}
       {village && filmMode && (
         <span className="col-span-2 text-right text-[8.5px]" style={{ ...GAME_HUD_TEXT, color: '#fbbf24' }} title="Settings > Agents > Film mode">
           Film mode: no keys over agents
@@ -761,10 +814,10 @@ function DesktopKeyHints({ village = false, fpsFontSize = null }: { village?: bo
       )}
       {!village && hint(kb('dance'), 'Dance')}
       {village
-        ? hint(kb('next-agent'), 'Next Agent', { dim: !villageAgents })
-        : hint('N', 'Focus Agent', { dim: !hasAgentWindows })}
+        ? villageAgents && hint(kb('next-agent'), 'Next Agent')
+        : hasAgentWindows && enterFocus && hint('N', 'Focus Agent')}
       {boundKeys.map && hint(kb('map'), 'Map')}
-      {hint(kb('picture-next'), 'Next Pic', { dim: !hasSlides })}
+      {hasSlides && hint(kb('picture-next'), 'Next Pic')}
       {village && academy && hint(kb('character'), 'Character', { accent: '#fbbf24' })}
       </>}
     </div>
@@ -858,7 +911,7 @@ function FPSDisplay({ enabled, fontSize }: { enabled: boolean; fontSize: number 
   return (
     <div
       data-testid="oasis-fps-display"
-      className={`fixed top-4 right-4 z-[calc(var(--z-hud)_+_3)] font-mono font-bold pointer-events-none select-none ${mobileOasis ? '' : 'hidden max-[700px]:block'}`}
+      className={`fixed top-4 right-4 z-[calc(var(--z-hud)_+_3)] font-mono font-bold pointer-events-none select-none ${mobileOasis ? '' : 'hidden max-[700px]:block'} max-[700px]:right-[10px] max-[700px]:top-[56px] [@media(max-height:480px)_and_(pointer:coarse)]:right-[10px] [@media(max-height:480px)_and_(pointer:coarse)]:top-[46px]`}
       style={{
         fontSize: `${fontSize}px`,
         color: fpsColor(fps),
@@ -1046,7 +1099,7 @@ function DevcraftMiniBar({ onExpand }: { onExpand: () => void }) {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 type AgentLauncherMode = '2d' | '3d'
-type QuickAgentType = 'hermes' | 'openclaw' | 'gemini' | 'merlin' | 'anorak' | 'codex' | 'anorak-pro' | 'realtime'
+type QuickAgentType = 'hermes' | 'openclaw' | 'gemini' | 'anorak' | 'codex' | 'anorak-pro' | 'realtime'
 type PlaceAgentType = QuickAgentType | 'browser'
 
 function GeminiAgentIcon() {
@@ -1090,11 +1143,10 @@ const QUICK_AGENT_ITEMS: Array<{
   { type: 'hermes', label: 'Hermes', icon: '🧿', accent: '#FACC15', shadow: 'rgba(250,204,21,0.45)' },
   { type: 'openclaw', label: 'OpenClaw', icon: '🦾', accent: '#22D3EE', shadow: 'rgba(34,211,238,0.42)' },
   { type: 'gemini', label: 'Gemini', icon: <GeminiAgentIcon />, accent: '#67E8F9', shadow: 'rgba(103,232,249,0.36)' },
-  { type: 'merlin', label: 'Merlin', icon: '🧙', accent: '#A855F7', shadow: 'rgba(168,85,247,0.36)' },
-  { type: 'anorak', label: 'CC', icon: '💻', accent: '#38BDF8', shadow: 'rgba(56,189,248,0.34)', localOnly: true },
+  { type: 'anorak', label: 'Claude Code', icon: '💻', accent: '#38BDF8', shadow: 'rgba(56,189,248,0.34)', localOnly: true },
   { type: 'codex', label: 'Codex', icon: <CodexAgentIcon />, accent: '#34D399', shadow: 'rgba(52,211,153,0.34)', localOnly: true },
   { type: 'anorak-pro', label: 'Anorak Pro', icon: '🔮', accent: '#14B8A6', shadow: 'rgba(20,184,166,0.34)', localOnly: true },
-  { type: 'realtime', label: 'Realtime', icon: '📡', accent: '#C084FC', shadow: 'rgba(192,132,252,0.34)' },
+  { type: 'realtime', label: 'Real-time', icon: '📡', accent: '#C084FC', shadow: 'rgba(192,132,252,0.34)' },
 ]
 
 function AgentQuickLauncher({
@@ -1523,11 +1575,18 @@ export default function Scene() {
             next.vignetteEnabled = false
             localStorage.setItem(MOBILE_POSTFX_DEFAULTS_KEY, '1')
           }
+          // Once, a phone that saved the counter off before it was on by default gets it on; a later choice sticks.
+          if (isProbablyMobileDevice() && localStorage.getItem(MOBILE_FPS_DEFAULT_KEY) !== '1') {
+            next.fpsCounterEnabled = true
+            localStorage.setItem(MOBILE_FPS_DEFAULT_KEY, '1')
+          }
           return next
         } catch {
           return deviceDefaults
         }
       }
+      // A fresh start already has the counter on: record that now, so a later Off survives the next reload.
+      if (isProbablyMobileDevice()) { try { localStorage.setItem(MOBILE_FPS_DEFAULT_KEY, String(1)) } catch {} }
       return adoptFreeMouse(deviceDefaults, undefined)
     }
     return deviceDefaults
@@ -1571,12 +1630,11 @@ export default function Scene() {
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const worldReady = useOasisStore(s => s._worldReady)
   const worldRegistry = useOasisStore(s => s.worldRegistry)
-  const activeWorldIsGoogleForm = useOasisStore(s =>
-    s.spatialWebObjects.some(object =>
-      object.action?.type === 'submit_form' &&
-      object.action.destination?.type === 'google_form',
-    ),
-  )
+  // Static form mode: a Google Form world has a clean HUD (Menu, World, Character) and no spells, vitals or quests.
+  const activeWorldIsGoogleForm = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
+  // A slide-deck world (powerpoint door) is a presentation: only Menu stays on the rail, and while presenting there is no thumbstick.
+  const slideDeck = useIsSlideDeckWorld()
+  const presenting = usePresenting()
 
   useEffect(() => {
     if (!isOnboardingWorld(activeWorldId)) return
@@ -1595,7 +1653,17 @@ export default function Scene() {
     setSettings(prev => prev.rp1Mode ? { ...prev, rp1Mode: false } : prev)
   }, [])
   // What a click may select follows the mode (lib/play-mode.ts, read by event-bus.ts).
-  useEffect(() => { setPlayModeActive(effectiveRp1Mode) }, [effectiveRp1Mode])
+  useEffect(() => {
+    setPlayModeActive(effectiveRp1Mode)
+    if (!effectiveRp1Mode) return
+    const store = useOasisStore.getState()
+    store.selectObject(null)
+    store.setInspectedObject(null)
+    if (store.placementPending) store.cancelPlacement()
+    if (store.paintBrushPanelOpen) store.setPaintBrushPanelOpen(false)
+    if (store.terrainBrushPanelOpen) store.setTerrainBrushPanelOpen(false)
+    if (store.paintMode) store.exitPaintMode()
+  }, [effectiveRp1Mode])
   const isPortalZeroWorld = activeWorldId === WELCOME_HUB_WORLD_ID
   const playableWorldId = isViewMode ? (viewingWorldId || activeWorldId) : activeWorldId
   const playableWorldReady = isViewMode
@@ -1649,6 +1717,8 @@ export default function Scene() {
   const [agentLauncherOpen, setAgentLauncherOpen] = useState(false)
   const [agentLauncherMode, setAgentLauncherMode] = useState<AgentLauncherMode>('3d')
   const [spellbookOpen, setSpellbookOpen] = useState(false)
+  const [deferredSpell] = useState(createDeferredSpellSelection)
+  useEffect(() => () => deferredSpell.cancel(), [activeWorldId, deferredSpell])
   // oasis:open-spellbook opens the book (its detail.page, if any, is read by the book); the book's opening is told
   // back as oasis:spellbook-opened (the first-minute prototype ends its guided part on it).
   useEffect(() => {
@@ -1879,25 +1949,36 @@ export default function Scene() {
       }
     }
   }
+  const withRealtimeKey = (onReady: () => void) => {
+    const { activeWorldId: worldId, placementPending } = useOasisStore.getState()
+    return deferredSpell.run(getFeatureKeyStates(), keys => {
+      const current = useOasisStore.getState()
+      if (current.activeWorldId !== worldId || current.placementPending !== placementPending) return
+      const key = keys[REALTIME_SPELL_ID]
+      if (key?.ready) onReady()
+      else if (key) openKeychain(key.keychainKey || REALTIME_KEYCHAIN_ID)
+      else showNotice('Could not check the OpenAI API key. Try again.', 'warn', { hint: true })
+    })
+  }
   const openQuickAgentPanel = (agentType: QuickAgentType) => {
+    deferredSpell.cancel()
     if (agentType === 'hermes') setHermesOpen(true)
     else if (agentType === 'gemini') setGeminiOpen(true)
     else if (agentType === 'openclaw') setOpenclawOpen(true)
-    else if (agentType === 'merlin') setGeminiOpen(true)
     else if (agentType === 'anorak') setClaudeCodeOpen(true)
     else if (agentType === 'codex') setCodexOpen(true)
     else if (agentType === 'anorak-pro') setAnorakProOpen(true)
-    else if (agentType === 'realtime') setRealtimeOpen(true)
+    else if (agentType === 'realtime') void withRealtimeKey(() => setRealtimeOpen(true))
     setAgentLauncherOpen(false)
   }
   const placeQuickAgentWindow = (agentType: PlaceAgentType) => {
+    deferredSpell.cancel()
     useAudioManager.getState().play('place')
     const label = agentType === 'browser' ? 'Browser' : QUICK_AGENT_ITEMS.find(agent => agent.type === agentType)?.label || agentType
-    const placedAgentType = agentType === 'merlin' ? 'gemini' : agentType
     useOasisStore.getState().enterPlacementMode({
       type: 'agent',
       name: label,
-      agentType: placedAgentType,
+      agentType,
       agentRenderMode: 'live-html',
       ...(agentType === 'browser' ? { agentBrowserSurfaceMode: 'live-browser' as const, agentFrameStyle: 'baroque', agentFrameThickness: 7 } : {}),
     })
@@ -1906,6 +1987,8 @@ export default function Scene() {
 
   const playSpellbookSoundRaw = (spellId: SpellId) => {
     const audio = useAudioManager.getState()
+    // The owner (14 Dec): Text to Pic has no sound at all, in any context. Not a pick, not a saved choice, not the click.
+    if (spellId === 'text-to-pic') return
     if (spellId === 'firebolt' || spellId === 'lightning-bolt' || spellId === 'ice-bolt') {
       audio.play('buttonClick')
       return
@@ -1919,16 +2002,18 @@ export default function Scene() {
   const playSpellbookSound = (spellId: SpellId) => playSpellSelectSoundSafe(() => playSpellbookSoundRaw(spellId))
 
   const handleSpellbookCast = (spellId: SpellId) => {
+    deferredSpell.cancel()
     const store = useOasisStore.getState()
     const isCombat = SPELL_DEFS[spellId]?.category === 'combat'
     const hostedUserLocked = !canUseFullWizard && isHostedUserLockedSpell(spellId)
     // The public Oasis offers no agent, browser window or upload (greyed in the book; this holds for any other way in).
-    const hostedNotHere = hostedMode ? hostedNotInBuild(mediaUploadsOnNow())[spellId] : undefined
-    if (hostedNotHere) {
+    const refused = hostedMode ? hostedNotInBuild(mediaUploadsOnNow())[spellId]
+      : villageProfile ? undefined : LEGACY_LOCAL_NOT_IN_BUILD[spellId]
+    if (refused) {
       playSpellbookSound(spellId)
       store.setSelectedSpellId(spellId)
       setSpellbookOpen(false)
-      showNotice(hostedNotHere, 'warn', { hint: true })
+      showNotice(refused, 'warn', { hint: true })
       return
     }
 
@@ -1993,6 +2078,13 @@ export default function Scene() {
       setTimeout(() => window.dispatchEvent(event), 0)
     }
 
+    const harness = SUMMON_HARNESSES.find(item => item.spellId === spellId)
+    if (harness) {
+      if (villageProfile) openSummonMenu(harness.kind, { here: true })
+      else if (harness.legacyWindow) placeQuickAgentWindow(harness.legacyWindow)
+      return
+    }
+
     switch (spellId) {
       // ─═̷─ Recipe / catalog ─═̷─
       case 'catalog-place':
@@ -2026,60 +2118,31 @@ export default function Scene() {
       case 'text-to-pic':
       case 'text-to-music':
       case 'text-to-video':
-        dispatchNextTick(new CustomEvent('oasis:open-spelltab', { detail: { spellId } }))
+        openSpelltabSoon(spellId)
         return
 
       // ─═̷─ Text to 3D Level 2 and Pic to 3D: their own windows (the owner, 27 Nov), no longer the Wizard Console ─═̷─
       case 'meshy-object':
       case 'pic-to-3d':
-        dispatchNextTick(new CustomEvent('oasis:open-spelltab', { detail: { spellId } }))
+        openSpelltabSoon(spellId)
         return
       // Its own window, not the placing palette (the owner, 27 Nov: "a custom Select Portal pop-up").
       case 'portal-create':
-        dispatchNextTick(new CustomEvent('oasis:open-spelltab', { detail: { spellId } }))
+        openSpelltabSoon(spellId)
         return
 
       // ─═̷─ Media: MP3, MP4, JPEG, each its own window (an upload button and the library; the owner, 27 Nov) ─═̷─
       case 'own-audio-upload':
       case 'own-video-upload':
       case 'own-image-upload':
-        dispatchNextTick(new CustomEvent('oasis:open-spelltab', { detail: { spellId } }))
+        openSpelltabSoon(spellId)
         return
 
-      // ─═̷─ Agents ─═̷─
-      case 'summon-claude-code':
-        // The village's summon menu, the same one as the circle's; the agent appears in front of the caster
-        // (summon-arrival.ts). Outside the village, the old CC window (its fate is the owner's open question).
-        if (villageProfile) openSummonMenu('claude', { here: true })
-        else placeQuickAgentWindow('anorak')
-        return
-      case 'summon-codex':
-        // In the village: the summon menu on Codex, which says what a Codex agent still needs.
-        if (villageProfile) openSummonMenu('codex', { here: true })
-        else placeQuickAgentWindow('codex')
-        return
-      case 'summon-any-model':
-        // The summon menu on its Any model tile (an agent on the model he points it at); village only, like Codex.
-        if (villageProfile) openSummonMenu('pi', { here: true })
-        return
-      case 'summon-djinn':
-        placeQuickAgentWindow('merlin')
-        return
-      case 'summon-openclaw':
-        placeQuickAgentWindow('openclaw')
-        return
-      case 'summon-hermes':
-        // The village's summon menu on Hermes (the old "Connect Hermes" pairing window did nothing there).
-        if (villageProfile) openSummonMenu('hermes', { here: true })
-        else placeQuickAgentWindow('hermes')
-        return
       case 'browser':
         placeQuickAgentWindow('browser')
         return
-      case 'summon-custom-npc':
-      case 'summon-fighter-npc':
-        setAgentLauncherMode('3d')
-        setAgentLauncherOpen(true)
+      case REALTIME_SPELL_ID:
+        void withRealtimeKey(() => placeQuickAgentWindow('realtime'))
         return
 
       default:
@@ -2093,7 +2156,7 @@ export default function Scene() {
   useEffect(() => {
     const onCast = (event: Event) => {
       const id = (event as CustomEvent<{ spellId?: string }>).detail?.spellId
-      if (id && id in SPELL_DEFS) castSpellRef.current(id as SpellId)
+      if (isSpellId(id)) castSpellRef.current(id)
     }
     window.addEventListener('oasis:cast-spell', onCast)
     return () => window.removeEventListener('oasis:cast-spell', onCast)
@@ -2115,6 +2178,17 @@ export default function Scene() {
     if (key === 'rp1Mode' && typeof value === 'boolean') noteOwnerMode(value)
     setSettings(prev => ({ ...prev, [key]: value }))
   }
+  // VR Settings > Sound reads and sets the four levels through a small bridge (the R3F canvas cannot see this React state).
+  useEffect(() => {
+    publishVrVolumes({ master: settings.masterVolume, music: settings.musicVolume, ambient: settings.ambientVolume, sfx: settings.sfxVolume })
+  }, [settings.masterVolume, settings.musicVolume, settings.ambientVolume, settings.sfxVolume])
+  useEffect(() => {
+    const off = registerVrVolumeHandler((key, value) => {
+      const setting = { master: 'masterVolume', music: 'musicVolume', ambient: 'ambientVolume', sfx: 'sfxVolume' } as const
+      setSettings(prev => ({ ...prev, [setting[key]]: value }))
+    })
+    return () => { off(); publishVrVolumes(null) }
+  }, [])
 
   useEffect(() => {
     if (!playableWorldReady || !activeWorldCanWrite || readOnlyForcesRp1) return
@@ -2350,11 +2424,16 @@ export default function Scene() {
         {/* The full sky (0.4 MB picture + 0.5 MB light) waits until the world is walkable; the tiny preview stands in
             until then, so it doesn't share the first seconds with the ground (Perf, 6 Dec, the Innkeeper's cold load). */}
         {worldSkyBackground && skyAfterWalkable ? (
-          <Suspense fallback={<SkyStandIn backgroundId={worldSkyBackground} />}>
-            <SkyBackground backgroundId={worldSkyBackground} />
-            {/* Mounts only once the full sky is in: the same 'sky on' signal as the preview (a cached sky skips it). */}
-            <SkyShownSignal />
-          </Suspense>
+          <>
+            {/* Outside the boundary: keeps the newest sky's picture through its whole suspension and lets it go
+                when this sky goes, committed or not (lib/sky-sphere.ts). */}
+            <SkyPictureIntent url={skyPictureUrl(worldSkyBackground)} />
+            <Suspense fallback={<SkyStandIn backgroundId={worldSkyBackground} />}>
+              <SkyBackground backgroundId={worldSkyBackground} />
+              {/* Mounts only once the full sky is in: the same 'sky on' signal as the preview (a cached sky skips it). */}
+              <SkyShownSignal />
+            </Suspense>
+          </>
         ) : <SkyStandIn backgroundId={worldSkyBackground || undefined} />}
         {/* A sky light and a sun until the world's own lights have arrived */}
         <FirstLight />
@@ -2371,6 +2450,8 @@ export default function Scene() {
         {!vrActive && <WizardDockViewOffset />}
         {/* Entry checks headset support. Hosted VR provides exploration without local agent controls. */}
         <OasisVR />
+        {/* -5s / Play / +15s over the nearest loudspeaker, music object or video, pressed with a controller ray. */}
+        {vrActive && <VRMediaControls />}
         <PointerLockRaycaster />
         <ScenePlayableSignal worldReady={playableWorldReady} worldId={playableWorldId} />
         <CameraSettledSignal />
@@ -2400,6 +2481,8 @@ export default function Scene() {
         </Suspense>
         {/* ─═̷─═̷─🏘 VILLAGE — engine agents at desks around the spawn point ─═̷─═̷─🏘 */}
         {villageProfile && <VillageIdentityGate><VillageWorld /></VillageIdentityGate>}
+        {/* The 3D Pill Deck: the world "ASI Pill <date>" shows that day's Daily Pill (local only; components/forge/pill-deck/). */}
+        <PillDeckLayer enabled={!hostedMode} />
         {!vrActive && !mobileOasis && <WorldMapLayer />}
         {/* ─═̷─═̷─⚔ Combat-bolt dispatcher — replaces the legacy FireboltLayer
             and routes to the 10 designs in src/components/forge/bolts/ based
@@ -2408,16 +2491,17 @@ export default function Scene() {
         <CombatBoltLayer enabled={effectiveRp1Mode} settings={settings} />
         {/* Hold-to-fire hitscan gun (spellbook → Combat → Machine Gun). */}
         <MachineGunLayer enabled={effectiveRp1Mode} />
+        <MeleeLayer enabled={effectiveRp1Mode} />
         {/* The first-minute prototype (off unless ?first-minute=1): a straw dummy and a bolt in hand on landing. */}
         <FirstMinuteLayer />
         {/* Three spells to choose from (off unless its switch: src/lib/three-spells.ts): when the world has loaded. */}
-        <ThreeSpellsLoadWatch />
+        {!activeWorldIsGoogleForm && <ThreeSpellsLoadWatch />}
         {/* First quests on a fresh install (src/lib/first-quests/state.ts): decides once, ticks quests 1 to 3. */}
-        <FirstQuestsLayer hosted={hostedMode} />
+        {!activeWorldIsGoogleForm && <FirstQuestsLayer hosted={hostedMode} />}
         {/* Its target, the straw dummy you see (Wizard's; renders nothing until the switch places it). */}
         <TargetDummy />
         {/* The first quests' world side: the lit ring, the dummy's place, the summon circle (Wizard's; nothing unless the chain is on). */}
-        <QuestWorldLayer />
+        {!activeWorldIsGoogleForm && <QuestWorldLayer />}
         {!villageProfile && <QuestZeroNpcExclamation activeWorldId={activeWorldId} />}
 
         {/* ─═̷─═̷─📸─═̷─═̷─ PANORAMA CAPTURE (Ctrl+Shift+P) ─═̷─═̷─📸─═̷─═̷─ */}
@@ -2467,13 +2551,24 @@ export default function Scene() {
         {CanvasContent}
       </KeyboardControls>
       <MobileOasisControls
-        enabled={mobileOasis && (settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person')}
-        spellControlsEnabled={effectiveRp1Mode}
+        enabled={mobileOasis && !presenting && (settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person')}
+        spellControlsEnabled={effectiveRp1Mode && !activeWorldIsGoogleForm && !slideDeck}
       />
       {/* HP / mana / XP. In the village only while a combat spell is armed. */}
-      <PlayerVitalsHud visible={effectiveRp1Mode && !isPortalZeroWorld} combatOnly={villageProfile} />
-      {!villageProfile && <PvPOverlay visible={effectiveRp1Mode && !isPortalZeroWorld} />}
-      {!villageProfile && <WorldChatOverlay visible={Boolean(activeWorldId) && !activeWorldIsGoogleForm} />}
+      <PlayerVitalsHud
+        visible={effectiveRp1Mode && !isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
+        combatOnly={villageProfile}
+        dockVisible={!isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
+        onCastSpell={handleSpellbookCast}
+        // The hand: a Real-time key check still pending must not arm Real-time after it (the check answers later; cancel() makes it stale).
+        onDisarmSpell={() => { deferredSpell.cancel(); useOasisStore.getState().setSelectedSpellId(null) }}
+        readOnly={readOnlyForcesRp1}
+        lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
+        notInBuild={hostedMode ? hostedRefusals : villageProfile ? undefined : LEGACY_LOCAL_NOT_IN_BUILD}
+      />
+      {!mobileOasis && !activeWorldIsGoogleForm && !slideDeck && <EmoteDanceButton variant="desktop" />}
+      {!villageProfile && <PvPOverlay visible={effectiveRp1Mode && !isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck} />}
+      {!villageProfile && <WorldChatOverlay visible={Boolean(activeWorldId) && !activeWorldIsGoogleForm && !slideDeck} />}
       {villageProfile && (
         <>
           <VillageController />
@@ -2481,20 +2576,25 @@ export default function Scene() {
           {/* Dictation / a voice message that goes on after Esc: who for, a timer, the last words, Send, Stop. */}
           <VillageVoiceWidget />
           <VillageScreenBackdrop />
-          <AgentSessionPanel />
+          {/* XR uses the same focused agent. Mounting the desktop chat as well would
+              push village-session onto the input stack and block casts after closing the XR panel. */}
+          {!vrActive && <AgentSessionPanel />}
           <SessionPicker />
         </>
       )}
-      <FirstMinuteOverlay />
-      <ThreeSpellsOverlay />
+      {!slideDeck && <FirstMinuteOverlay />}
+      <FormArrivalHint active={activeWorldIsGoogleForm} mobile={mobileOasis} />
+      {activeWorldIsGoogleForm && <FormsFrontDoor mobile={mobileOasis} />}
+      {!activeWorldIsGoogleForm && !slideDeck && <ThreeSpellsOverlay />}
+      <PresentationLayer />
       <PlayerSpellbookPanel
-        visible
-        isOpen={spellbookOpen}
+        visible={!activeWorldIsGoogleForm && !slideDeck}
+        isOpen={spellbookOpen && !slideDeck}
         onOpenChange={setSpellbookOpen}
         onCastSpell={handleSpellbookCast}
         readOnly={readOnlyForcesRp1}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
-        notInBuild={villageProfile ? VILLAGE_NOT_IN_BUILD : hostedMode ? hostedRefusals : undefined}
+        notInBuild={hostedMode ? hostedRefusals : villageProfile ? undefined : LEGACY_LOCAL_NOT_IN_BUILD}
         canOpenWizard={canShowWizardConsole}
       />
       {!hideEditTools && <PlaceMenu />}
@@ -2502,7 +2602,7 @@ export default function Scene() {
       {/* Red, at the top, while the Oasis server, the agent engine or the relay is offline. */}
       <ConnectionWarning local={!hostedMode} />
       <ForkWelcomeModal />
-      {!villageProfile && <QuestProgressTracker activeWorldId={activeWorldId} />}
+      {!villageProfile && !activeWorldIsGoogleForm && !slideDeck && <QuestProgressTracker activeWorldId={activeWorldId} />}
 
       {/* ─═̷─═̷─⚡ FPS DISPLAY ─═̷─═̷─⚡ */}
       <FPSDisplay enabled={settings.fpsCounterEnabled} fontSize={settings.fpsCounterFontSize} />
@@ -2524,14 +2624,15 @@ export default function Scene() {
       {/* ─═̷─═̷─🎮 MODE SWITCH LABEL ─═̷─═̷─🎮 */}
       <MouseLookDebugOverlay />
       <ModeSwitchLabel />
+      <SmoothUiFlag />
       <DesktopHudCorner>
         <VREntryButton />
-        <DesktopKeyHints village={villageProfile} fpsFontSize={settings.fpsCounterEnabled ? settings.fpsCounterFontSize : null} />
+        <DesktopKeyHints village={villageProfile} fpsFontSize={settings.fpsCounterEnabled ? settings.fpsCounterFontSize : null} showKeys={settings.showKeyHints === true} />
       </DesktopHudCorner>
       <PortalTransitionOverlay />
       {/* The loading panel is a debugger: off unless Settings > Misc > Loading debugger (the owner, 28 Nov: 'by default, definitely off') */}
       {settings.loadingDebugger && <WorldLoadingBar />}
-      {!villageProfile && (
+      {!villageProfile && !slideDeck && (
         <RookieMerlinInteractionOverlay
           activeWorldId={activeWorldId}
           onTalk={startRookieTalk}
@@ -2541,11 +2642,12 @@ export default function Scene() {
       )}
 
       {/* Main game rail: the HUD layer; the place layer while Settings, World or Profile is open (src/lib/ui-kit/layers.ts). */}
-      <div style={{ zIndex: railMenuOpen ? layerZ('place') : layerZ('hud', 50) }} className="fixed left-4 top-4 flex flex-col gap-2 select-none max-[700px]:left-2 max-[700px]:top-2 max-[700px]:gap-1.5">
+      <div data-rail="" style={{ zIndex: railMenuOpen ? layerZ('place') : layerZ('hud', 50) }} className="fixed left-4 top-4 flex flex-col gap-2 select-none max-[700px]:left-2 max-[700px]:top-2 max-[700px]:gap-1.5 [@media(max-height:480px)_and_(pointer:coarse)]:left-2 [@media(max-height:480px)_and_(pointer:coarse)]:top-2 [@media(max-height:480px)_and_(pointer:coarse)]:gap-1">
         {/* Always on screen: Menu, World, Spells, Character, Agents. Profile, Settings and Help open from the main menu. */}
         <GameMenuRailButton />
         <ProfileButton hideRailButton />
 
+        {!slideDeck && (<>
         {/* The Wizard button left the rail: the console opens from Spells (and `oasis:open-wizard`). */}
         <WorldMenu
           actionLogControl={canUseLocalPanels && !hideEditTools ? (
@@ -2567,24 +2669,29 @@ export default function Scene() {
           ) : undefined}
         />
 
-        <GameMenuButton
-          label="Spells"
-          marker="B"
-          accent="#FBBF24"
-          active={spellbookOpen}
-          aria-label="Spells menu"
-          data-oasis-tooltip="Spells"
-          className="oasis-tooltip"
-          onClick={() => {
-            useAudioManager.getState().play(spellbookOpen ? 'panelClose' : 'panelOpen')
-            setSpellbookOpen(open => !open)
-          }}
-        />
+        {!activeWorldIsGoogleForm && (
+          <GameMenuButton
+            label="Spells"
+            marker="B"
+            accent="#FBBF24"
+            active={spellbookOpen}
+            aria-label="Spells menu"
+            data-oasis-tooltip="Spells"
+            className="oasis-tooltip"
+            onClick={() => {
+              useAudioManager.getState().play(spellbookOpen ? 'panelClose' : 'panelOpen')
+              setSpellbookOpen(open => !open)
+            }}
+          />
+        )}
 
         {/* The Character menu's own button, always on screen like a game's char button (K); on the demo too (the owner, 28 Nov). */}
         <CharacterRailButton />
+        {!villageProfile && Boolean(activeWorldId) && !activeWorldIsGoogleForm && <ChatRailButton />}
+        </>)}
+        <RailPlateFit />
         {/* The Spells nudge: a newcomer who has never opened Spells sees it glow, with "Cast a spell" leaning on it (SpellsNudge.tsx). */}
-        <SpellsNudge hosted={hostedMode} />
+        {!activeWorldIsGoogleForm && !slideDeck && <SpellsNudge hosted={hostedMode} />}
         <PhonePlacementBar />
 
         {/* The deployed Oasis's credits, always in view under the rail, taking no taps (DemoCreditsChip; nothing elsewhere). */}
@@ -2599,7 +2706,7 @@ export default function Scene() {
             can still be opened via legacy event listeners / deep links;
             its onToggle is wired to the spellbook handler instead. ─═̷─ */}
         {/* No quick agent launcher on the public Oasis: no agent runs there (the owner, 28 Nov). */}
-        {!villageProfile && !hostedMode && (
+        {!villageProfile && !hostedMode && !slideDeck && (
           <AgentQuickLauncher
             isOpen={agentLauncherOpen}
             mode={agentLauncherMode}
@@ -2607,7 +2714,12 @@ export default function Scene() {
             onClose={() => setAgentLauncherOpen(false)}
             onMode={mode => setAgentLauncherMode(mode)}
             onOpen2d={openQuickAgentPanel}
-            onPlace3d={placeQuickAgentWindow}
+            onPlace3d={type => {
+              if (type === 'realtime') {
+                setAgentLauncherOpen(false)
+                void withRealtimeKey(() => placeQuickAgentWindow(type))
+              } else placeQuickAgentWindow(type)
+            }}
             canUseLocalAgents={!hostedMode && canUseAgentPanels && !hideEditTools}
             hideRailButton
           />
@@ -2807,9 +2919,11 @@ export default function Scene() {
       <OneModeActionBar />
       {/* First quests (a fresh install, ?quests=1, Help > Replay): one quest at a time, top right. */}
       <WelcomeConnections />
-      <QuestTracker />
+      {!activeWorldIsGoogleForm && <QuestTracker />}
       {/* The reward moment: a bolt, +XP and a level line when a quest's XP is booked. */}
-      <QuestXpStrike />
+      {!activeWorldIsGoogleForm && <QuestXpStrike />}
+      {/* The level-up banner: two seconds, once per level reached, from any XP source. */}
+      <LevelUpBanner />
 
       <ObjectHtmlOverlay />
 
@@ -3008,7 +3122,7 @@ function SettingsMenu({ children, opacity }: { children: React.ReactNode; opacit
           data-ui-panel
           data-rail-menu="settings"
           data-kit-style={settingsLook.style}
-          className="kit-panel fixed bottom-[104px] left-[10.25rem] right-4 top-4 z-[var(--z-place)] flex overflow-hidden text-white shadow-[0_0_54px_rgba(0,0,0,0.68)] max-[700px]:bottom-2 max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto"
+          className="kit-panel fixed bottom-[104px] left-[10.25rem] right-4 top-4 z-[var(--z-place)] flex overflow-hidden text-white shadow-[0_0_54px_rgba(0,0,0,0.68)] max-[700px]:bottom-2 max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto [@media(max-height:480px)_and_(pointer:coarse)]:bottom-2 [@media(max-height:480px)_and_(pointer:coarse)]:left-[128px] [@media(max-height:480px)_and_(pointer:coarse)]:top-2"
           // A kit panel: the menu style, and for Glass the see-through, blur and colour, from its top right (ui-kit). It reaches
           // all the way to the right (the owner, 3 Dec: "it could extend all the way to the right"); it was 960 px at most.
           onMouseDown={event => event.stopPropagation()}

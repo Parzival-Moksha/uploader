@@ -23,16 +23,19 @@ export const SKY_BACKGROUNDS = [
   { id: 'stadium', name: 'Stadium', path: '/hdri/stadium_01_2k.hdr' },
   { id: 'sunny_vondelpark', name: 'Sunny Vondelpark', path: '/hdri/sunny_vondelpark_2k.hdr' },
   { id: 'umhlanga_sunrise', name: 'Umhlanga Sunrise', path: '/hdri/umhlanga_sunrise_2k.hdr' },
-  { id: 'city', name: 'City (Potsdamer Platz)', path: null, preset: 'city' },
-  { id: 'dawn', name: 'Dawn', path: null, preset: 'dawn' },
-  { id: 'forest', name: 'Forest', path: null, preset: 'forest' },
-  { id: 'sunset', name: 'Sunset (Venice)', path: null, preset: 'sunset' },
-  { id: 'park', name: 'Park', path: null, preset: 'park' },
-  { id: 'night_preset', name: 'Night (Dikhololo)', path: null, preset: 'night' },
-  { id: 'studio', name: 'Studio', path: null, preset: 'studio' },
-  { id: 'warehouse', name: 'Warehouse', path: null, preset: 'warehouse' },
-  { id: 'apartment', name: 'Apartment (Lobby)', path: null, preset: 'apartment' },
-  { id: 'lobby', name: 'Lobby (St Fagans)', path: null, preset: 'lobby' },
+  // drei's built-in presets light the scene from its 1k HDR (1024 px around the whole sky: a blur in a headset, the
+  // owner in Quest 3S, 14 Dec, 'super pixelated'); each draws its background from the same Poly Haven sky's own
+  // tonemapped picture at 4096 px instead (CC0, public/hdri/).
+  { id: 'city', name: 'City (Potsdamer Platz)', path: null, preset: 'city', backgroundPath: '/hdri/potsdamer_platz_4k.jpg' },
+  { id: 'dawn', name: 'Dawn', path: null, preset: 'dawn', backgroundPath: '/hdri/kiara_1_dawn_4k.jpg' },
+  { id: 'forest', name: 'Forest', path: null, preset: 'forest', backgroundPath: '/hdri/forest_slope_4k.jpg' },
+  { id: 'sunset', name: 'Sunset (Venice)', path: null, preset: 'sunset', backgroundPath: '/hdri/venice_sunset_4k.jpg' },
+  { id: 'park', name: 'Park', path: null, preset: 'park', backgroundPath: '/hdri/rooitou_park_4k.jpg' },
+  { id: 'night_preset', name: 'Night (Dikhololo)', path: null, preset: 'night', backgroundPath: '/hdri/dikhololo_night_4k.jpg' },
+  { id: 'studio', name: 'Studio', path: null, preset: 'studio', backgroundPath: '/hdri/studio_small_03_4k.jpg' },
+  { id: 'warehouse', name: 'Warehouse', path: null, preset: 'warehouse', backgroundPath: '/hdri/empty_warehouse_01_4k.jpg' },
+  { id: 'apartment', name: 'Apartment (Lobby)', path: null, preset: 'apartment', backgroundPath: '/hdri/lebombo_4k.jpg' },
+  { id: 'lobby', name: 'Lobby (St Fagans)', path: null, preset: 'lobby', backgroundPath: '/hdri/st_fagans_interior_4k.jpg' },
 ] as const
 
 /** A generated sky's tiny preview (128x64, ~1 KB; scripts/make-sky-previews.mjs), painted until its full picture is in. */
@@ -40,6 +43,19 @@ export function skyPreviewPath(backgroundId: string | null | undefined): string 
   const sky = SKY_BACKGROUNDS.find(entry => entry.id === backgroundId) as { path?: string | null } | undefined
   return sky?.path && sky.path.endsWith('.jpg') ? sky.path.replace(/.jpg$/, '_preview.jpg') : null
 }
+
+/** The picker's landscape picture of a sky: 400x200 WebP, cut at the horizon (scripts/make-sky-thumbs.mjs), a few KB, for every sky. */
+export function skyThumbPath(backgroundId: string): string {
+  return `/sky-thumbs/${backgroundId}.webp`
+}
+
+/** The picker's sections, in order. Every id in SKY_BACKGROUNDS is in exactly one (pinned by sky-backgrounds.test.ts). */
+export const SKY_GROUPS: ReadonlyArray<{ title: string; ids: readonly string[] }> = [
+  { title: 'Painted skies', ids: ['stars', 'oasis_dusk', 'aurora_night', 'pastel_dawn', 'cyber_dusk', 'clear_day', 'aurora_night_sky', 'clear_day_sky'] },
+  { title: 'Night', ids: ['night001', 'night004', 'night007', 'night008', 'night_preset'] },
+  { title: 'Outdoors', ids: ['alps_field', 'autumn_ground', 'belfast_sunset', 'blue_grotto', 'evening_road', 'outdoor_umbrellas', 'sunny_vondelpark', 'umhlanga_sunrise', 'dawn', 'sunset', 'park', 'forest', 'city', 'stadium'] },
+  { title: 'Indoors', ids: ['studio', 'warehouse', 'apartment', 'lobby'] },
+]
 
 export const AGENT_SKY_BACKGROUND_IDS = [
   'stars',

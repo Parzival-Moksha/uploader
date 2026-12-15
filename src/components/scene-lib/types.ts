@@ -36,6 +36,8 @@ export interface OasisSettings {
   villageFilmMode: boolean
   // ─═̷─═̷─⚡ FPS COUNTER ─═̷─═̷─⚡
   fpsCounterEnabled: boolean
+  /** The key list at the top right (CAMERA, BACK, TALK, MAP...). Off by default (the owner, 12 Dec): a clean screen, for recording. Settings > Controls. */
+  showKeyHints: boolean
   fpsCounterFontSize: number  // 10-24px
   /** The loading panel (what loads now, MB done, the slowest files): off unless asked for (Settings > Misc). */
   loadingDebugger: boolean

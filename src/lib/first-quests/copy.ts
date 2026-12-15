@@ -40,7 +40,7 @@ export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touc
   if (touch) {
     if (id === 'walk-to-light') return { title: 'Walk to the light', hint: ['The joystick at the bottom left walks. Drag the world to look around.'] }
     if (id === 'cast-dummy') return { title: 'Hit the straw dummy three times', hint: ['You are holding a fire spell. Turn toward the dummy and tap Fire, bottom right.'] }
-    if (id === 'place-thing') return { title: 'Put something in the world', hint: ['Open your spell book (the book on the left), pick a thing, then tap Place.'] }
+    if (id === 'place-thing') return { title: 'Put something in the world', hint: ['Tap Spells on the left, then Build. Pick a thing, then tap Place.'] }
     if (id === 'summon-agent' && runtime) return { title: 'Summon your first agent', hint: agentsList?.open
       ? [agentsList.empty ? 'An agent is an AI that lives here and builds with you. Tap Summon a guide in the list on the left.' : 'An agent is an AI that lives here and builds with you. Tap Summon an agent at the end of the list on the left.']
       : ['An agent is an AI that lives here and builds with you. Tap the Agents button on the left and pick ', runtime === 'codex' ? 'Codex.' : 'Claude Code.'] }
@@ -101,13 +101,16 @@ export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touc
   }
 }
 
-/** The closing card, after the last quest. */
+/**
+ * The closing card, after the last quest: a celebration and a real next thing to do (the owner's phone playtest,
+ * 14 Dec: no Academy and no key bindings on a phone). Free play just closes it.
+ */
 export const CLOSING = {
-  title: 'You are in.',
-  body: 'That was the basics. Two good next things:',
-  academy: { label: 'The Academy', sub: 'skills you can learn, one at a time' },
-  controls: { label: 'Your keys', sub: 'Settings > Controls: change any key' },
-  close: 'Done',
+  title: 'You did it!',
+  body: 'The basics are yours. What next?',
+  spell: { label: 'Choose a spell', sub: 'pick one and try it out' },
+  body2: { label: 'Change your body', sub: 'pick who you are here' },
+  close: 'Free play',
 }
 
 /** The tracker's small header and its buttons. */

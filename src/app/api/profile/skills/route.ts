@@ -3,7 +3,7 @@ import { prisma } from '@/lib/db'
 import { getRequiredOasisUserId } from '@/lib/session'
 import { levelFromXp } from '@/lib/xp'
 import { profileXp } from '@/lib/profile-xp'
-import { DEFAULT_PROFILE_AVATAR_3D_URL, DEFAULT_PROFILE_DISPLAY_NAME } from '@/lib/profile-defaults'
+import { starterAvatar3dUrl, starterDisplayName } from '@/lib/profile-defaults'
 import {
   PLAYER_SKILL_CAP,
   PLAYER_SKILL_KEYS,
@@ -36,8 +36,8 @@ export async function POST(request: NextRequest) {
       where: { userId },
       create: {
         userId,
-        displayName: DEFAULT_PROFILE_DISPLAY_NAME,
-        avatar3dUrl: DEFAULT_PROFILE_AVATAR_3D_URL,
+        displayName: starterDisplayName(userId),
+        avatar3dUrl: starterAvatar3dUrl(userId),
       },
       update: {},
     })

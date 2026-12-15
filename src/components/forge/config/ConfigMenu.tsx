@@ -5,7 +5,7 @@
 // in Scene.tsx. Replaces the old monolithic SettingsContent pile.
 // ═══════════════════════════════════════════════════════════════════════════════
 
-import { parchmentInkCss, settingsTextCss } from './settings-text'
+import { parchmentInkCss, settingsSelectCss, settingsTextCss } from './settings-text'
 import { SettingsTextSizeControl, useSettingsZoom } from '@/components/village/AgentPanelTabs'
 import { useEffect, useState } from 'react'
 import { CONFIG_TABS, type ConfigTabId } from './types'
@@ -93,19 +93,22 @@ export function ConfigMenu({ menuOpacity, onMenuOpacityChange, consoleControl, i
   return (
     // The text at the size picked at the top (small, medium, large; settings-text.ts), the layout as it was.
     <div className="oasis-settings flex min-h-0 w-full max-h-[inherit] flex-col max-[700px]:w-full" data-settings-text={settingsZoom}>
-      <style>{[settingsTextCss('.oasis-settings', settingsZoom), parchmentInkCss('.oasis-settings')].join(' ')}</style>
+      <style>{[settingsTextCss('.oasis-settings', settingsZoom), parchmentInkCss('.oasis-settings'), settingsSelectCss('.oasis-settings')].join(' ')}</style>
       <style>{WIDE_CSS}</style>
       {/* ─═̷─═̷─ HEADER ─═̷─═̷─ */}
       <div className="shrink-0 bg-black/20 border-b border-white/10 px-3 pt-3 pb-2 max-[700px]:px-2 max-[700px]:pt-2">
         <div className="flex flex-wrap items-center gap-3 mb-2">
           <SettingsCrest />
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 min-w-[120px] flex-1 [@media(max-width:700px)_and_(min-height:481px)]:order-1">
             <div className="text-[12px] font-black uppercase tracking-[0.18em] text-white">Settings</div>
             <div className="mt-0.5 text-[10px] uppercase tracking-[0.12em] text-white/42 truncate">
               {CONFIG_TABS.find(t => t.id === activeTab)?.tooltip}
             </div>
           </div>
-          <SettingsTextSizeControl />
+          {/* On a phone held upright the text size takes a row of its own under the title (it was squeezing the title to nothing and sitting behind it). */}
+          <div className="contents">
+            <div className="[@media(max-width:700px)_and_(min-height:481px)]:order-3 [@media(max-width:700px)_and_(min-height:481px)]:basis-full"><SettingsTextSizeControl /></div>
+          </div>
           <SettingsLookControls />
           <button
             type="button"
@@ -113,7 +116,7 @@ export function ConfigMenu({ menuOpacity, onMenuOpacityChange, consoleControl, i
             title="Close Settings"
             aria-label="Close Settings"
             onClick={() => window.dispatchEvent(new CustomEvent('oasis:close-config'))}
-            className="ml-1 flex h-8 w-8 shrink-0 items-center justify-center self-center rounded-md border border-white/20 bg-white/5 text-[15px] font-bold text-white/80 transition hover:scale-110 hover:border-white/50 hover:bg-white/15 hover:text-white"
+            className="ml-1 flex h-8 w-8 shrink-0 items-center justify-center self-center rounded-md border border-white/20 bg-white/5 text-[15px] font-bold text-white/80 transition hover:scale-110 hover:border-white/50 hover:bg-white/15 hover:text-white [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 [@media(pointer:coarse)]:text-[20px] [@media(max-width:700px)_and_(min-height:481px)]:order-2"
           >
             ✕
           </button>

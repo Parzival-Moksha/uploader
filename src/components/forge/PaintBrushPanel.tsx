@@ -1,19 +1,14 @@
-// ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
-// PAINT BRUSH PANEL ░▒▓█ Wand customization — color, thickness, distance, mode █▓▒░
-// ─═̷─═̷─ॐ─═̷─═̷─ Toggle PAINT MODE to capture canvas pointer events ─═̷─═̷─ॐ─═̷─═̷─
-// ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
-
 'use client'
 
-import { useCallback, useContext, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 
-import { SettingsContext } from '../scene-lib/contexts'
+import { KitChip, KitStyleOverride } from '@/components/ui-kit'
 import { useOasisStore } from '@/store/oasisStore'
 
-const PANEL_WIDTH = 280
+const PANEL_WIDTH = 310
 const PANEL_MARGIN = 12
-const PANEL_POSITION_KEY = 'oasis-paint-brush-panel-position'
+const PANEL_POSITION_KEY = 'oasis-wand-strip-position'
 
 interface PanelPosition { x: number; y: number }
 
@@ -21,7 +16,7 @@ function clampPanelPosition(position: PanelPosition): PanelPosition {
   if (typeof window === 'undefined') return position
   return {
     x: Math.max(PANEL_MARGIN, Math.min(window.innerWidth - PANEL_WIDTH - PANEL_MARGIN, position.x)),
-    y: Math.max(PANEL_MARGIN, Math.min(window.innerHeight - 96, position.y)),
+    y: Math.max(PANEL_MARGIN, Math.min(window.innerHeight - 54, position.y)),
   }
 }
 
@@ -31,7 +26,8 @@ function getInitialPanelPosition(): PanelPosition {
     const stored = JSON.parse(localStorage.getItem(PANEL_POSITION_KEY) || 'null') as PanelPosition | null
     if (stored && Number.isFinite(stored.x) && Number.isFinite(stored.y)) return clampPanelPosition(stored)
   } catch {}
-  return clampPanelPosition({ x: window.innerWidth - PANEL_WIDTH - 20, y: 96 })
+  // Between the rails in landscape, below the left rail when the phone is upright.
+  return clampPanelPosition({ x: (window.innerWidth - PANEL_WIDTH) / 2, y: window.innerWidth < 570 ? 214 : 72 })
 }
 
 export function PaintBrushPanel() {
@@ -39,32 +35,44 @@ export function PaintBrushPanel() {
   const setOpen = useOasisStore(s => s.setPaintBrushPanelOpen)
   const settings = useOasisStore(s => s.paintBrushSettings)
   const updateSettings = useOasisStore(s => s.updatePaintBrushSettings)
-  const paintHeldActive = useOasisStore(s => s.paintHeldActive)
   const setPaintHeldActive = useOasisStore(s => s.setPaintHeldActive)
-  const { settings: uiSettings } = useContext(SettingsContext)
+  const strokes = useOasisStore(s => s.paintStrokes)
+  const world = useOasisStore(s => s.activeWorldId)
+  // Limit Undo and Clear to strokes made by this wand session, even in a shared world.
+  const [mine, setMine] = useState<Set<string>>(() => new Set())
+  useEffect(() => {
+    setMine(new Set())
+    if (!isOpen) return
+    const keep = (event: Event) => {
+      const id = (event as CustomEvent<{ id?: string }>).detail?.id
+      if (id) setMine(previous => new Set(previous).add(id))
+    }
+    window.addEventListener('oasis:own-stroke', keep)
+    return () => window.removeEventListener('oasis:own-stroke', keep)
+  }, [world, isOpen])
+  const drawn = strokes.filter(stroke => mine.has(stroke.id))
+  const erase = (all: boolean) => {
+    const store = useOasisStore.getState()
+    const targets = all ? drawn : drawn.slice(-1)
+    if (!targets.length) return
+    if (targets.length > 1) store.beginUndoBatch('Clear my strokes', 'paint')
+    try {
+      for (const stroke of targets) store.removePaintStroke(stroke.id)
+    } finally {
+      if (targets.length > 1) store.commitUndoBatch()
+    }
+  }
 
   const [panelPosition, setPanelPosition] = useState<PanelPosition>(getInitialPanelPosition)
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
   const bringPanelToFront = useOasisStore(s => s.bringPanelToFront)
   const panelZIndex = useOasisStore(s => s.getPanelZIndex('paint-brush-panel', 9996))
 
-  // NOTE: deliberately NOT calling useUILayer here. Registering as a UI layer
-  // would block pointer-lock in CameraController and the panel-open click
-  // would never feel "game-armed". The paint panel is a HUD overlay with no
-  // text inputs that need keyboard suppression — sliders + color picker +
-  // toggle buttons all work fine while WASD/QE keys flow to the avatar.
-
-  // Re-clamp panel position if the viewport shrinks so the user can always
-  // grab the header back. Mirrors TerrainBrushPanel's effect.
+  // Recompute the default on rotation. Only an intentional drag pins a position.
   useEffect(() => {
     if (!isOpen) return
-    const onResize = () => {
-      setPanelPosition(current => {
-        const clamped = clampPanelPosition(current)
-        try { localStorage.setItem(PANEL_POSITION_KEY, JSON.stringify(clamped)) } catch {}
-        return clamped
-      })
-    }
+    const onResize = () => setPanelPosition(getInitialPanelPosition())
+    onResize()
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [isOpen])
@@ -125,139 +133,36 @@ export function PaintBrushPanel() {
 
   if (!isOpen || typeof document === 'undefined') return null
 
+  const chip = { height: 36, padding: '0 7px', justifyContent: 'center', fontSize: 12 }
   return createPortal(
-    <div
-      data-ui-panel
-      data-menu-portal="paint-brush-panel"
-      className="fixed w-[280px] overflow-hidden rounded-lg border border-fuchsia-400/30 shadow-2xl"
-      style={{
-        left: panelPosition.x,
-        top: panelPosition.y,
-        zIndex: panelZIndex,
-        background: `rgba(15, 7, 18, ${Math.max(0.72, uiSettings.uiOpacity ?? 0.85)})`,
-        color: '#f5e1ff',
-        backdropFilter: 'blur(16px)',
-        boxShadow: '0 18px 60px rgba(0,0,0,0.45), 0 0 28px rgba(217,70,239,0.18)',
-      }}
-      onMouseDown={() => bringPanelToFront('paint-brush-panel')}
-      onPointerDown={event => event.stopPropagation()}
-      onClick={event => event.stopPropagation()}
-    >
+    <KitStyleOverride.Provider value="forged">
       <div
-        className="flex cursor-move select-none items-center justify-between border-b border-fuchsia-400/15 px-3 py-2"
-        onPointerDown={beginPanelDrag}
-        onPointerMove={dragPanel}
-        onPointerUp={endPanelDrag}
-        onPointerCancel={endPanelDrag}
+        data-ui-panel
+        data-menu-portal="paint-brush-panel"
+        data-mobile-brush-strip=""
+        role="toolbar"
+        aria-label="Brush Wand"
+        className="fixed flex touch-none select-none items-center gap-1 rounded-lg border border-amber-200/50 bg-stone-950/95 p-1 text-amber-100 shadow-xl"
+        style={{ left: panelPosition.x, top: panelPosition.y, width: PANEL_WIDTH, maxWidth: 'calc(100vw - 24px)', zIndex: panelZIndex }}
+        onPointerDown={event => { bringPanelToFront('paint-brush-panel'); event.stopPropagation() }}
+        onClick={event => event.stopPropagation()}
       >
-        <div className="min-w-0">
-          <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-fuchsia-200">
-            Paint Wand
-          </div>
-          <div className="text-[9px] font-mono text-fuchsia-300/55">
-            csillagszóró edition
-          </div>
-        </div>
-        <button
-          onClick={close}
-          onPointerDown={event => event.stopPropagation()}
-          className="flex h-7 w-7 items-center justify-center rounded-md border border-white/10 text-lg leading-none text-fuchsia-100/70 hover:border-red-400/40 hover:text-red-200"
-          aria-label="Close paint wand"
-        >
-          ×
-        </button>
+        <div
+          title="Move brush controls" className="flex h-9 w-6 shrink-0 cursor-move items-center justify-center text-xl"
+          onPointerDown={beginPanelDrag} onPointerMove={dragPanel} onPointerUp={endPanelDrag}
+          onPointerCancel={endPanelDrag} onLostPointerCapture={endPanelDrag}
+        >&#x283F;</div>
+        <input aria-label="Brush color" type="color" value={settings.color}
+          onChange={event => updateSettings({ color: event.target.value })}
+          className="h-9 w-9 shrink-0 cursor-pointer rounded border border-amber-200/50 bg-transparent p-0.5" />
+        <input aria-label="Brush size" type="range" min={0.005} max={0.2} step={0.005}
+          value={settings.thickness} onChange={event => updateSettings({ thickness: Number(event.target.value) })}
+          className="h-9 min-w-0 flex-1 accent-amber-300" />
+        <KitChip style={chip} disabled={!drawn.length} onClick={() => erase(false)}>Undo</KitChip>
+        <KitChip style={chip} disabled={!drawn.length} title="Clear my strokes from this session" onClick={() => erase(true)}>Clear</KitChip>
+        <KitChip style={{ ...chip, width: 36, fontSize: 19 }} aria-label="Close brush" onClick={close}>&#xD7;</KitChip>
       </div>
-
-      <div className="space-y-3 p-3">
-        <button
-          onClick={() => setPaintHeldActive(!paintHeldActive)}
-          className={`w-full rounded-md border px-3 py-2 text-[11px] font-bold uppercase tracking-wide transition-colors ${
-            paintHeldActive
-              ? 'border-fuchsia-300/60 bg-fuchsia-500/30 text-fuchsia-50'
-              : 'border-white/15 bg-black/30 text-fuchsia-100/70 hover:text-fuchsia-100'
-          }`}
-        >
-          {paintHeldActive ? 'Paint mode: ON — drag to draw' : 'Paint mode: OFF — click to arm'}
-        </button>
-
-        {/* Color */}
-        <div className="flex items-center gap-2">
-          <label className="w-20 text-[10px] font-mono text-fuchsia-100/65">color</label>
-          <input
-            type="color"
-            value={settings.color}
-            onChange={e => updateSettings({ color: e.target.value })}
-            className="h-7 flex-1 cursor-pointer rounded border border-white/10 bg-black/30"
-          />
-        </div>
-
-        {/* Thickness */}
-        <Slider label="thickness" value={settings.thickness} min={0.005} max={0.2} step={0.005} format={v => `${(v * 100).toFixed(1)}cm`} onChange={v => updateSettings({ thickness: v })} />
-
-        {/* Shininess */}
-        <Slider label="shine" value={settings.shininess} min={0} max={1} step={0.05} format={v => `${(v * 100).toFixed(0)}%`} onChange={v => updateSettings({ shininess: v })} />
-
-        {/* Distance */}
-        <Slider label="distance" value={settings.distance} min={0.5} max={20} step={0.25} format={v => `${v.toFixed(2)}m`} onChange={v => updateSettings({ distance: v })} />
-
-        {/* 2D / 3D */}
-        <div className="flex items-center gap-2">
-          <label className="w-20 text-[10px] font-mono text-fuchsia-100/65">mode</label>
-          <div className="flex flex-1 gap-1">
-            {(['3d', '2d'] as const).map(m => (
-              <button
-                key={m}
-                onClick={() => updateSettings({ mode: m })}
-                className={`flex-1 rounded border px-2 py-1 text-[10px] font-bold uppercase ${settings.mode === m ? 'border-fuchsia-300/60 bg-fuchsia-500/25 text-fuchsia-50' : 'border-white/10 bg-black/30 text-fuchsia-100/55 hover:text-fuchsia-100'}`}
-              >
-                {m === '3d' ? 'Tube 3D' : 'Line 2D'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Velocity */}
-        <div className="flex items-center gap-2">
-          <label className="w-20 text-[10px] font-mono text-fuchsia-100/65">velocity</label>
-          <button
-            onClick={() => updateSettings({ varyByVelocity: !settings.varyByVelocity })}
-            className={`flex-1 rounded border px-2 py-1 text-[10px] font-bold uppercase ${settings.varyByVelocity ? 'border-amber-300/60 bg-amber-400/20 text-amber-100' : 'border-white/10 bg-black/30 text-fuchsia-100/55 hover:text-fuchsia-100'}`}
-            disabled={settings.mode !== '3d'}
-            title={settings.mode !== '3d' ? '3D tube only' : 'Faster sweep = thinner stroke'}
-          >
-            {settings.varyByVelocity ? 'Velocity → thickness ON' : 'Uniform thickness'}
-          </button>
-        </div>
-
-        <p className="text-[9px] leading-snug text-fuchsia-200/40">
-          Hold mouse / finger and drag in the world. Strokes broadcast live to other visitors.
-          Keep the panel open to keep painting; close it to interact normally.
-        </p>
-      </div>
-    </div>,
+    </KitStyleOverride.Provider>,
     document.body,
-  )
-}
-
-function Slider({ label, value, min, max, step, format, onChange }: {
-  label: string
-  value: number
-  min: number
-  max: number
-  step: number
-  format: (v: number) => string
-  onChange: (v: number) => void
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <label className="w-20 text-[10px] font-mono text-fuchsia-100/65">{label}</label>
-      <input
-        type="range" min={min} max={max} step={step}
-        value={value}
-        onChange={e => onChange(parseFloat(e.target.value))}
-        className="flex-1 h-1 cursor-pointer accent-fuchsia-400"
-      />
-      <span className="w-14 text-right text-[9px] font-mono text-fuchsia-100/55">{format(value)}</span>
-    </div>
   )
 }

@@ -8,7 +8,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { CRAFT_MAX_MS, CRAFT_MAX_PIECES, craftShouldStop, craftStopLine, type CraftStop } from '../../../../lib/craft-limits'
+import { CRAFT_MAX_MS, CRAFT_MAX_PIECES, CRAFT_PREMIUM_CAP_CODE, craftShouldStop, craftStopLine, type CraftStop } from '../../../../lib/craft-limits'
 import { beginCraft, craftsRunning, stopCrafts, subscribeCrafts } from '../../../../lib/craft-activity'
 import { useOasisStore } from '../../../../store/oasisStore'
 import { dispatch } from '../../../../lib/event-bus'
@@ -17,33 +17,46 @@ import { addToSceneLibrary, getSceneLibrary } from '../../../../lib/forge/scene-
 import { generateSingleCraftedThumbnail } from '../../../../hooks/useThumbnailGenerator'
 import { awardXp } from '../../../../hooks/useXp'
 import { derivePlayerCastSpawn } from '../../../../lib/player-avatar-runtime'
-import { CRAFT_MODEL_OPTIONS } from '../../../../lib/craft-models'
-import { CraftedGallery, galleryScenes } from '../../CraftedGallery'
+import { CRAFT_SPAWN_DISTANCE, craftPlacement } from '../../../../lib/forge/craft-spawn'
+import { CRAFT_MODEL_OPTIONS, DEFAULT_CRAFT_MODEL } from '../../../../lib/craft-models'
+import { CraftedGallery, useCraftedGalleryCount } from '../../CraftedGallery'
 import type { CraftedScene } from '../../../../lib/conjure/types'
 import { CollapsibleSection, scrollIntoViewOnFocus } from '../SpellTabFrame'
 import { KitPrice } from '../../../ui-kit'
-import { creditsComeBackLine, refreshDemoCredits, useDemoCredits } from '../../../../lib/demo-credits'
+import { creditsComeBackLine, refreshDemoCredits, useDemoCredits, useDemoCreditsStatus } from '../../../../lib/demo-credits'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
 export interface CraftSpellBodyProps {
   defaultExpandNew?: boolean
   defaultExpandGallery?: boolean
+  active?: boolean
+  onCraftStarted?: (at: [number, number, number]) => void
+  onCraftFailed?: (message: string) => void
 }
 
-export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery = true }: CraftSpellBodyProps) {
-  const craftedScenes = useOasisStore(s => s.craftedScenes)
-  const sceneLibrary = useOasisStore(s => s.sceneLibrary)
+export function CraftSpellBody(props: CraftSpellBodyProps) {
+  return useCraftSpellContent(props)
+}
+
+// Keep the draft and the in-flight job in the tab when its frame closes to show the scene.
+export function useCraftSpellContent({
+  defaultExpandNew = true, defaultExpandGallery = true, active = true, onCraftStarted, onCraftFailed,
+}: CraftSpellBodyProps) {
+  // The starter crafts are read only once this tab is open (it is mounted while closed; Merge Kid on 1bd448f4).
+  const galleryCount = useCraftedGalleryCount(active)
   const addCraftedScene = useOasisStore(s => s.addCraftedScene)
   const updateCraftedScene = useOasisStore(s => s.updateCraftedScene)
   const craftModel = useOasisStore(s => s.craftModel)
   const setCraftModel = useOasisStore(s => s.setCraftModel)
 
   const [prompt, setPrompt] = useState('')
+  const promptRevision = useRef(0)
   // Which models this machine can run (GET /api/craft/models: Claude Code signed in, an OpenRouter key). The owner,
   // 27 Nov: active or greyed out by the subscriptions and keys you have. null until the answer is in.
   const [choices, setChoices] = useState<Array<{ id: string; label: string; available: boolean; why: string }> | null>(null)
   useEffect(() => {
+    if (!active) return
     let live = true
     fetch(`${process.env.NEXT_PUBLIC_BASE_PATH || ''}/api/craft/models?current=${encodeURIComponent(useOasisStore.getState().craftModel)}`, { cache: 'no-store' })
       .then(res => (res.ok ? res.json() : null))
@@ -55,7 +68,7 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
       })
       .catch(() => {})
     return () => { live = false }
-  }, [])
+  }, [active])
   const options = choices ?? CRAFT_MODEL_OPTIONS.map(option => ({ id: option.id, label: option.label, available: true, why: '' }))
   const noneAvailable = choices !== null && !choices.some(choice => choice.available)
   const [activeCrafts, setActiveCrafts] = useState(0)
@@ -72,9 +85,20 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
   const [expandNew, setExpandNew] = useState(defaultExpandNew)
   const [expandGallery, setExpandGallery] = useState(defaultExpandGallery)
 
+  const creditStatus = useDemoCreditsStatus()
+  const credits = useDemoCredits()
+  const pricesPending = creditStatus === 'loading' || creditStatus === 'unavailable'
+  const demoClosed = credits?.open === false
+  const demoPrices = credits?.prices.craftModels ?? { [DEFAULT_CRAFT_MODEL]: credits?.prices.craft ?? 0 }
+  const demoOptions = CRAFT_MODEL_OPTIONS.filter(option => Object.hasOwn(demoPrices, option.id))
+  const selectedModel = credits && !Object.hasOwn(demoPrices, craftModel) ? DEFAULT_CRAFT_MODEL : craftModel
+  const craftPrice = credits ? demoPrices[selectedModel] : null
+  const cannotAfford = credits !== null && craftPrice !== null && credits.creditsLeft < craftPrice
+
   const handleCraft = useCallback(async () => {
     const text = prompt.trim()
-    if (!text || busyRef.current || craftsRunning() > 0) return
+    if (!text || pricesPending || demoClosed || cannotAfford || busyRef.current || craftsRunning() > 0) return
+    const submittedRevision = promptRevision.current
     busyRef.current = true
     const controller = new AbortController()
     abortRef.current = controller
@@ -83,14 +107,17 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
     setError(null)
     setStopNote('')
     setCraftPieces(0)
-    setPrompt('')
     setActiveCrafts(n => n + 1)
     // Where the scene will stand: the conjuring effect plays there from the first second (the owner, 1 Dec).
-    const spawn = derivePlayerCastSpawn(4)
+    const spawn = derivePlayerCastSpawn(CRAFT_SPAWN_DISTANCE)
     const endCraft = beginCraft(text, spawn.position, () => controller.abort())
     // A stream that goes silent never reaches the checks below (they run on each chunk): the clock ends it too.
     const watchdog = window.setTimeout(() => controller.abort(), CRAFT_MAX_MS + 10_000)
     const originWorldId = useOasisStore.getState().activeWorldId
+    // Pieces that reach back toward the player push the whole scene further on, checked from where he stood and from
+    // where he stands now while he is in this world (craft-spawn.ts): never on him or round him.
+    const placement = craftPlacement(spawn.position, derivePlayerCastSpawn(0).position,
+      () => useOasisStore.getState().activeWorldId === originWorldId ? derivePlayerCastSpawn(0).position : null)
 
     const sceneId = `craft_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
     const placeholderScene: CraftedScene = {
@@ -99,19 +126,23 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
       prompt: text,
       objects: [],
       position: spawn.position,
-      model: craftModel,
+      model: selectedModel,
       createdAt: new Date().toISOString(),
     }
 
     try {
+      onCraftStarted?.(spawn.position)
       const res = await fetch(`${OASIS_BASE}/api/craft/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: text, model: craftModel }),
+        body: JSON.stringify({ prompt: text, model: selectedModel }),
         signal: controller.signal,
       })
       if (!res.ok) {
         const data = await res.json().catch(() => ({ error: 'Craft failed' }))
+        if (credits && data.code === CRAFT_PREMIUM_CAP_CODE && useOasisStore.getState().craftModel === selectedModel) {
+          setCraftModel(DEFAULT_CRAFT_MODEL)
+        }
         throw new Error(data.error || `HTTP ${res.status}`)
       }
       if (!res.body) throw new Error('No stream body')
@@ -135,7 +166,7 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
         }
         const shown = partial.objects.slice(0, CRAFT_MAX_PIECES)
         if (shown.length > lastObjectCount) {
-          updateCraftedScene(sceneId, { objects: [...shown] })
+          updateCraftedScene(sceneId, { objects: [...shown], position: placement.place(shown) })
           lastObjectCount = shown.length
           setCraftPieces(shown.length)
         }
@@ -151,16 +182,17 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
         throw new Error('LLM returned no valid objects')
       }
+      if (promptRevision.current === submittedRevision) setPrompt('')
       const finalScene: CraftedScene = {
         id: sceneId,
         name: finalParsed.name || 'Unnamed Scene',
         prompt: text,
         objects: finalParsed.objects,
-        position: spawn.position,
+        position: placement.place(finalParsed.objects),
         createdAt: placeholderScene.createdAt,
-        model: craftModel,
+        model: selectedModel,
       }
-      updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects })
+      updateCraftedScene(sceneId, { name: finalScene.name, objects: finalScene.objects, position: finalScene.position })
       addToSceneLibrary(finalScene).then(() =>
         getSceneLibrary().then(lib => useOasisStore.setState({ sceneLibrary: lib })),
       )
@@ -168,7 +200,9 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
       awardXp('CRAFT_SCENE', originWorldId)
       dispatch({ type: 'SAVE_WORLD' })
     } catch (err) {
-      setError(controller.signal.aborted ? 'Stopped before the first piece.' : err instanceof Error ? err.message : 'Craft failed')
+      const message = controller.signal.aborted ? 'Stopped before the first piece.' : err instanceof Error ? err.message : 'Craft failed'
+      setError(message)
+      onCraftFailed?.(message)
       const existing = useOasisStore.getState().craftedScenes.find(s => s.id === sceneId)
       if (existing && existing.objects.length === 0) {
         dispatch({ type: 'REMOVE_CRAFTED_SCENE', payload: { id: sceneId } })
@@ -181,14 +215,9 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
       endCraft(useOasisStore.getState().craftedScenes.some(s => s.id === sceneId && s.objects.length > 0))
       setActiveCrafts(n => Math.max(0, n - 1))
     }
-  }, [prompt, craftModel, addCraftedScene, updateCraftedScene])
+  }, [prompt, selectedModel, pricesPending, demoClosed, cannotAfford, credits, setCraftModel, addCraftedScene, updateCraftedScene, onCraftStarted, onCraftFailed])
 
-  // The deployed Oasis crafts with one pinned model at a fixed price (the doorman); its button shows that price, and
-  // what a craft costs and what is left shows before crafting (the owner at the event, 28 Nov).
-  const credits = useDemoCredits()
-  const craftPrice = credits ? credits.prices.craft : null
-  const cannotAfford = credits !== null && craftPrice !== null && credits.creditsLeft < craftPrice
-
+  if (!active) return null
   return (
     <div className="space-y-2">
       <CollapsibleSection
@@ -196,27 +225,35 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
         accentColor="#60A5FA"
         expanded={expandNew}
         onToggle={() => setExpandNew(e => !e)}
-        rightSlot={credits ? 'DeepSeek' : CRAFT_MODEL_OPTIONS.find(m => m.id === craftModel)?.label || craftModel}
+        rightSlot={pricesPending ? undefined : CRAFT_MODEL_OPTIONS.find(m => m.id === selectedModel)?.label || selectedModel}
       >
-        {credits && craftPrice !== null ? (
-          <div className="flex items-center justify-between gap-2 rounded border border-blue-500/30 bg-black/60 px-2 py-1 text-[10px] font-mono text-blue-200" title="The model this Oasis crafts with">
-            <span>DeepSeek V4.1 Flash</span>
-            <KitPrice credits={craftPrice} />
+        {pricesPending ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-blue-200" role="status">
+            {creditStatus === 'loading' ? 'Checking craft prices...' : 'Craft prices are unavailable.'}
+            {creditStatus === 'unavailable' && (
+              <button type="button" className="underline" onClick={() => void refreshDemoCredits()}>Retry</button>
+            )}
           </div>
         ) : (
-        <select
-          value={craftModel}
-          onChange={e => setCraftModel(e.target.value)}
-          className="w-full text-[10px] bg-black/60 border border-blue-500/30 rounded px-2 py-1 text-blue-200 font-mono focus:outline-none focus:border-blue-400/60 cursor-pointer"
-        >
-          {options.map(m => (
-            <option key={m.id} value={m.id} disabled={!m.available} title={m.why || undefined}>
-              {m.available ? m.label : `${m.label} · ${m.why}`}
-            </option>
-          ))}
-        </select>
+          <div className="flex items-center gap-2">
+            <select
+              value={selectedModel}
+              aria-label="Craft model"
+              onChange={e => setCraftModel(e.target.value)}
+              className="min-w-0 flex-1 text-[10px] bg-black/60 border border-blue-500/30 rounded px-2 py-1 text-blue-200 font-mono focus:outline-none focus:border-blue-400/60 cursor-pointer"
+            >
+              {credits ? demoOptions.map(m => (
+                <option key={m.id} value={m.id}>{m.label} ({demoPrices[m.id]} {demoPrices[m.id] === 1 ? 'credit' : 'credits'})</option>
+              )) : options.map(m => (
+                <option key={m.id} value={m.id} disabled={!m.available} title={m.why || undefined}>
+                  {m.available ? m.label : `${m.label} · ${m.why}`}
+                </option>
+              ))}
+            </select>
+            {craftPrice !== null && <KitPrice credits={craftPrice} />}
+          </div>
         )}
-        {!credits && noneAvailable && (
+        {!pricesPending && !credits && noneAvailable && (
           <div className="text-[10px] font-mono text-amber-300/90">
             No model can craft here yet: sign in to Claude Code, or add an OpenRouter key in the Keychain.
           </div>
@@ -224,7 +261,10 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
 
         <textarea
           value={prompt}
-          onChange={e => setPrompt(e.target.value)}
+          onChange={e => {
+            promptRevision.current++
+            setPrompt(e.target.value)
+          }}
           onFocus={scrollIntoViewOnFocus}
           rows={3}
           placeholder="craft a red house with a blue door and chimney..."
@@ -233,7 +273,7 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[9px] text-blue-400/60 font-mono">
-            {credits && craftPrice !== null
+            {demoClosed ? 'Paid spells are closed.' : pricesPending ? '' : credits && craftPrice !== null
               ? (cannotAfford ? creditsComeBackLine(credits) : `This craft: ${craftPrice} credit${craftPrice === 1 ? '' : 's'}. You have ${credits.creditsLeft}.`)
               : 'Streaming LLM scene composer'}
           </span>
@@ -252,7 +292,7 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
             <button
               onClick={handleCraft}
               data-craft-busy={busy ? '1' : '0'}
-              disabled={!prompt.trim() || (!credits && noneAvailable) || cannotAfford || busy}
+              disabled={!prompt.trim() || pricesPending || demoClosed || (!credits && noneAvailable) || cannotAfford || busy}
               className="px-3 py-1.5 rounded-lg text-xs font-bold transition-all disabled:opacity-30 disabled:cursor-not-allowed"
               style={{
                 background: 'rgba(59, 130, 246, 0.3)',
@@ -274,12 +314,12 @@ export function CraftSpellBody({ defaultExpandNew = true, defaultExpandGallery =
       </CollapsibleSection>
 
       <CollapsibleSection
-        label={`Gallery (${galleryScenes(craftedScenes, sceneLibrary).length})`}
+        label={`Gallery (${galleryCount})`}
         accentColor="#60A5FA"
         expanded={expandGallery}
         onToggle={() => setExpandGallery(e => !e)}
       >
-        {/* Thumbnails, not names: click places, ⓘ opens the rotating preview (CraftedGallery). */}
+        {/* Thumbnails, not names: a tap places a copy in front of the player, ⓘ opens the rotating preview (CraftedGallery). */}
         <CraftedGallery defaultColumns={3} />
       </CollapsibleSection>
     </div>

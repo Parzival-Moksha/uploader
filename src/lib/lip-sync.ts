@@ -50,6 +50,12 @@ function getLipSyncCtx(): AudioContext | null {
   }
 }
 
+/** The shared lip-sync context exists and runs (a phone keeps it suspended until a tap; routed through a suspended
+ *  context, a sound element is silent, so a loudspeaker waits for this before it lets lip sync take its output). */
+export function lipSyncContextRunning(): boolean {
+  return !!_lipSyncCtx && _lipSyncCtx.state === 'running'
+}
+
 export async function resumeLipSyncContext(): Promise<AudioContext | null> {
   const ctx = getLipSyncCtx()
   if (!ctx) return null
