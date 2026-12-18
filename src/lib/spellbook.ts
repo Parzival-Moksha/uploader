@@ -20,6 +20,7 @@ export const SPELL_IDS = [
   'machine-gun',
   'kick',
   'punch',
+  'sky-leap',
   'brush-wand',
   'catalog-place',
   'text-to-3d',
@@ -249,6 +250,15 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
     achievementId: 'learn-punch',
     summary: 'Face a nearby target and throw a quick jab.',
     stats: ['No mana', 'Close range', 'One hit per jab'],
+  },
+  'sky-leap': {
+    id: 'sky-leap',
+    name: 'Sky Leap',
+    tier: 1,
+    category: 'combat',
+    achievementId: 'learn-sky-leap',
+    summary: 'Armed, press Space in the air to leap again. Fell off a terrace? Jump right back up.',
+    stats: ['1 mana per leap', 'Space in mid-air', 'Ground jump unchanged'],
   },
   'brush-wand': {
     id: 'brush-wand',

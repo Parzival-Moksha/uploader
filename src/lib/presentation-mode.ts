@@ -44,6 +44,55 @@ export function stepSlide<T extends SlideLike>(slides: ReadonlyArray<T>, focused
   return slides[Math.min(slides.length - 1, Math.max(0, index + direction))]
 }
 
+type PlacedSlide = SlideLike & Pick<CatalogPlacement, 'position' | 'rotation' | 'scale'>
+
+/** How close a walker stands to offer "E" on a slide: a bigger board is seen from further off (a board is `scale` metres tall). */
+export function slideReach(scale: number | undefined): number {
+  return Math.max(4, (scale && scale > 0 ? scale : 3) * 1.3)
+}
+
+/**
+ * The slide a walker is standing at: the nearest one within its reach whose face is toward him (not its back or far side).
+ * A board faces +z turned by its yaw (src/lib/slide-gallery.ts). Null when no slide is near.
+ */
+export function slideInReach<T extends PlacedSlide>(slides: ReadonlyArray<T>, walker: readonly [number, number, number] | null | undefined): T | null {
+  if (!walker) return null
+  let best: T | null = null
+  let bestDistance = Infinity
+  for (const slide of slides) {
+    const dx = walker[0] - slide.position[0]
+    const dz = walker[2] - slide.position[2]
+    const distance = Math.hypot(dx, dz)
+    if (distance > slideReach(slide.scale)) continue
+    const yaw = slide.rotation?.[1] ?? 0
+    const inFront = dx * Math.sin(yaw) + dz * Math.cos(yaw)
+    if (inFront < -0.5) continue
+    if (distance < bestDistance) { best = slide; bestDistance = distance }
+  }
+  return best
+}
+
+/**
+ * The slide to present from RIGHT NOW, read from live state at the moment of a key press or a click (never from a poll result):
+ * the world has settled, it is a deck, nobody is presenting, and the walker stands in reach of a slide's face. Null otherwise.
+ */
+export function slideToPresentNow<T extends PlacedSlide>(
+  live: {
+    settled: boolean
+    phase: PresentationPhase
+    slides: ReadonlyArray<T>
+    walker: readonly [number, number, number] | null | undefined
+    /** The walker's pose's publication number, and the number of poses published when this deck last settled or changed: only a pose published AFTER
+     *  the deck (a higher number; no clock, so equal time cannot let the old world's pose through) belongs to it. */
+    poseSeq?: number
+    deckPoseCount?: number
+  },
+): T | null {
+  if (!live.settled || live.phase === 'presenting' || live.slides.length === 0) return null
+  if (live.poseSeq !== undefined && live.deckPoseCount !== undefined && !(live.poseSeq > live.deckPoseCount)) return null
+  return slideInReach(live.slides, live.walker)
+}
+
 export type PresentationKeyAction = 'next' | 'prev' | null
 
 /** The keys that step a presentation: arrows, PageUp/PageDown, Space (next), F and G (prev and next). */

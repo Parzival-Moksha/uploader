@@ -37,8 +37,8 @@ export function GuideInvite() {
 /** At the end of a list that has agents: the way to summon another. */
 export function SummonMoreLine() {
   return (
-    <button type="button" onClick={() => openVillagePicker(true)} data-summon-more className="mt-1 w-full rounded-md px-2 py-1.5 text-left text-[11px] font-bold uppercase tracking-[0.1em] opacity-55 transition hover:bg-white/10 hover:opacity-100">
+    <KitButton onClick={() => openVillagePicker(true)} data-summon-more className="mt-2 w-full">
       ＋ Summon an agent
-    </button>
+    </KitButton>
   )
 }

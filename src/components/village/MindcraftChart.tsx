@@ -91,6 +91,103 @@ function barPath(x: number, y: number, w: number, h: number): string {
   return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`
 }
 
+/** Which of an agent's book entries a run lands in: a turn in its own seconds, a helper in its helpers' seconds. */
+export type BookKind = 'own' | 'helpers'
+
+/** One entry of the book: a day, own or helpers, an agent's name (as the book labels its hours). */
+export function bookKey(date: string, kind: BookKind, name: string): string {
+  return `${date}|${kind}|${name}`
+}
+
+/** The chart's book by entry (bookKey), from its Oasis days: each agent's unit, its own and helpers' seconds. */
+export function chartBookEntries(days: MindcraftDay[]): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const day of days) {
+    for (const unit of day.units) {
+      if (unit.kind !== 'agent') continue
+      const own = unit.split ? unit.split.own : unit.seconds
+      const helpers = unit.split ? unit.split.helpers : 0
+      out[bookKey(day.date, 'own', unit.label)] = (out[bookKey(day.date, 'own', unit.label)] || 0) + own
+      out[bookKey(day.date, 'helpers', unit.label)] = (out[bookKey(day.date, 'helpers', unit.label)] || 0) + helpers
+    }
+  }
+  return out
+}
+
+/** A run's entry in the live figure's book (on book day `date`) when the page first saw the run going on that day. */
+export type RunMark = { date: string; booked: number }
+
+/**
+ * A run that just ended: the agent's name, which entry it lands in, when it ended, its split by clock hour, and its marks:
+ * the book day it was seen going on, and any later day its end may have been booked to (a turn ending across 04:20,
+ * first read idle on the new day), that one at 0: the new day's entry was empty when the run, still going, crossed into it.
+ */
+export type EndedSplit = { name: string; kind: BookKind; at: number; marks: RunMark[]; byHour: Record<string, number> }
+
+/**
+ * Today's live figures from the page. `siliconByHour`: the agents' running time not booked yet, by clock hour;
+ * `siliconRunning`: the part of `silicon` that is that running time (from 04:20); `siliconEnded`: runs that just ended.
+ */
+export type LiveToday = { carbon: number; silicon: number; siliconByHour?: Record<string, number>; siliconRunning?: number; siliconEnded?: EndedSplit[] }
+
+/**
+ * The ended runs the chart's book does not hold yet. Each entry apart (a book day, an agent's own or helpers' seconds):
+ * a run is in the chart's book once one of its marked entries there has grown past the mark, which never holds the run
+ * itself. Oldest run first; a run's share of the growth is capped by the next run's mark when that is higher (that later
+ * run was first seen after this one was booked), so runs of one entry are told apart too. Never a day total: with Ada and
+ * Bo ending together and one booked, each keeps its own span (Merge Kid, 17 Dec). Entries are read oldest book day first,
+ * and a run found in one takes no growth in another: a turn booked on the old day across 04:20 leaves the new day's growth
+ * to the turn after it (Merge Kid, 17 Dec: 10/25, not 10/30).
+ */
+export function unbookedEnded(ended: EndedSplit[], chartBook: Record<string, number>): EndedSplit[] {
+  const booked = new Set<EndedSplit>()
+  const byEntry = new Map<string, Array<{ run: EndedSplit; mark: number }>>()
+  for (const run of ended) {
+    for (const mark of run.marks) {
+      const key = bookKey(mark.date, run.kind, run.name)
+      byEntry.set(key, [...(byEntry.get(key) || []), { run, mark: mark.booked }])
+    }
+  }
+  for (const [key, all] of Array.from(byEntry.entries()).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    // Ended in the same read: a run that can only be in this entry goes before one marked on two days.
+    const runs = all.filter(({ run }) => !booked.has(run)).sort((a, b) => a.run.at - b.run.at || a.run.marks.length - b.run.marks.length)
+    const inBook = chartBook[key] || 0
+    let level = -Infinity
+    runs.forEach(({ run, mark }, i) => {
+      level = Math.max(level, mark)
+      const gain = inBook - level
+      if (gain < 1) return
+      booked.add(run)
+      const total = Object.values(run.byHour).reduce((sum, seconds) => sum + seconds, 0)
+      const next = runs[i + 1]?.mark
+      const share = Math.min(gain, total, next !== undefined && next > level ? next - level : Infinity)
+      level += share
+    })
+  }
+  return ended.filter(run => !booked.has(run))
+}
+
+/**
+ * Agent seconds the page adds to each hour bar on top of the chart's book. With the page's split: each hour's own
+ * running time, and each ended run the chart's book does not hold yet, on its own hours (unbookedEnded). Without the
+ * split, the old rule: all unbooked time on the hour running now. `chartBook`: the chart's book by entry (chartBookEntries).
+ */
+export function liveSiliconHours(hourKeys: string[], liveToday: LiveToday | undefined, bookTodaySilicon: number, chartBook: Record<string, number> = {}): Record<string, number> {
+  const out: Record<string, number> = {}
+  const current = hourKeys[hourKeys.length - 1]
+  if (!liveToday || !current) return out
+  const add = (hour: string, seconds: number) => { if (seconds > 0) out[hour] = (out[hour] || 0) + seconds }
+  if (!liveToday.siliconByHour) {
+    add(current, liveToday.silicon - bookTodaySilicon)
+    return out
+  }
+  for (const hour of hourKeys) add(hour, liveToday.siliconByHour[hour] || 0)
+  for (const run of unbookedEnded(liveToday.siliconEnded || [], chartBook)) {
+    for (const [hour, seconds] of Object.entries(run.byHour)) add(hourKeys.includes(hour) ? hour : current, seconds)
+  }
+  return out
+}
+
 export function HoursChart({
   owner,
   oasis,
@@ -119,7 +216,7 @@ export function HoursChart({
   range?: 24 | 7 | 28
   onRangeChange?: (range: 24 | 7 | 28) => void
   hideSeriesButtons?: boolean
-  liveToday?: { carbon: number; silicon: number }
+  liveToday?: LiveToday
   rebuilt?: RebuiltDays
   hours?: HourBar[]
   /** Optional single-provenance Silicon ledger buckets keyed by day (`YYYY-MM-DD`) or clock hour (`YYYY-MM-DDTHH`). */
@@ -184,9 +281,10 @@ export function HoursChart({
       ...(bucket.incomplete || hasBookedRemainder ? { siliconNetIncomplete: true } : {}),
     }
   }
+  const liveHours = liveSiliconHours(hours.map(h => h.hour), liveToday, bookToday.silicon, chartBookEntries(oasis))
   const hourDays: ChartDay[] = hours.map((h, i) => {
     const isCurrentHour = i === hours.length - 1
-    const bookSilicon = (h.silicon + (isCurrentHour && liveToday ? Math.max(0, liveToday.silicon - bookToday.silicon) : 0)) / 3600
+    const bookSilicon = (h.silicon + (liveHours[h.hour] || 0)) / 3600
     return {
       date: h.hour,
       rebuilt: h.rebuilt,
@@ -315,6 +413,7 @@ export function HoursChart({
                       <path
                         data-chart-gross={bar.kind === 'silicon' ? d.date : undefined}
                         data-gross-only={isSiliconSplitMode && !hasNet && bar.hours > 0 ? '1' : undefined}
+                        data-chart-minutes={bar.kind === 'silicon' ? Math.round(bar.hours * 60) : undefined}
                         d={barPath(bx, y(bar.hours), barW, y(0) - y(bar.hours))}
                         fill={bar.color}
                         fillOpacity={isSiliconSplitMode ? 0.38 : 1}

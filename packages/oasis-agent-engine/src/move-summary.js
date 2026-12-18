@@ -50,6 +50,12 @@ export function threadLines(events, { maxChars = SUMMARY_MAX_IN_CHARS, perMessag
   return { lines, count: all.length };
 }
 
+/** Words for what a summary actually read: the newest part of the thread, not all of it. */
+export function summaryCoverage(events) {
+  const { lines, count } = threadLines(events);
+  return lines.length >= count ? `all ${count} messages of its recent history` : `the newest ${lines.length} of the ${count} messages of its recent history (older ones are not in it)`;
+}
+
 export const SUMMARY_PROMPT = 'Below is the thread of an agent that is about to continue on another runtime. Write what it needs to carry on, in the first person as that agent ("I"), as short plain lines under three headings: ASKED (what I was asked, and by whom), DONE (what is finished, with branches, hashes, files), OPEN (what is not finished or waits on someone). No preamble, no advice, at most 300 words. Keep names, hashes and paths exactly.\n\nTHREAD:\n';
 
 /** One tiny Claude turn (haiku, no tools, no session kept). -> text or null. */

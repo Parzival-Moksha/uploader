@@ -140,10 +140,15 @@ export function steppedTime(current: number, duration: number, delta: number): n
 }
 
 /** The hint while a video or a piece of music holds the keys: F play or pause, E back 5 s, G forward 15 s. */
-export function videoKeysHint(state: PlayState | undefined): string {
+export function videoKeysHint(state: PlayState | undefined, blocked: BlockedMediaKeys = {}): string {
   // The keys as Settings > Controls has them now, so a rebinding never leaves the hint saying the old key.
+  // A blocked key (E in free flight, where it flies down) is left out: the hint never promises a key that does nothing.
   const play = `${keyShort(controlCode('video-play'))} ${(state ?? 'playing') === 'playing' ? 'pause' : 'play'}`
-  return `${play} · ${keyShort(controlCode('video-back'))} back ${VIDEO_BACK_S} s · ${keyShort(controlCode('video-forward'))} forward ${VIDEO_FORWARD_S} s`
+  return [
+    blocked.play ? '' : play,
+    blocked.back ? '' : `${keyShort(controlCode('video-back'))} back ${VIDEO_BACK_S} s`,
+    blocked.forward ? '' : `${keyShort(controlCode('video-forward'))} forward ${VIDEO_FORWARD_S} s`,
+  ].filter(Boolean).join(' · ')
 }
 
 /** What the video's three buttons and keys say (the buttons under its frame; one source with the hint). */
@@ -160,3 +165,42 @@ export const REVIEW_VIDEO_FRAME = 'gilded'
 
 /** A button under a review video was clicked: { id, action } (BrowserWindowFocus does what the key does). */
 export const VIDEO_BUTTON_EVENT = 'oasis:video-button'
+
+/**
+ * A loudspeaker takes the keys from an agent only when it is clearly the nearer of the two: by more than this many metres.
+ * (The owner, 16 Dec: standing at a placed loudspeaker, F, E and G did nothing because an agent was in talk reach too.)
+ * A video needs no margin (it beats an agent when nearer); music keeps talk first when it is a near call.
+ */
+export const MUSIC_BEATS_AGENT_BY_M = 1
+
+export function musicBeatsAgent(musicDistance: number | null, agentDistance: number | null): boolean {
+  if (musicDistance === null) return false
+  return agentDistance === null || musicDistance + MUSIC_BEATS_AGENT_BY_M < agentDistance
+}
+
+/** Which of the three media keys cannot act now. */
+export interface BlockedMediaKeys { back?: boolean; play?: boolean; forward?: boolean }
+
+/**
+ * In free flight (noclip) a key that is also 'fly down' flies down: the key handler (BrowserWindowFocus) lets the media key
+ * through only when the pressed key is not fly-down, so by default E (back) is not a media key while flying.
+ */
+export function mediaKeysBlockedByFlight(inputState: string): BlockedMediaKeys {
+  if (inputState !== 'noclip') return {}
+  const down = (id: 'video-back' | 'video-play' | 'video-forward') => matchesControl(controlCode(id), 'fly-down')
+  return { back: down('video-back'), play: down('video-play'), forward: down('video-forward') }
+}
+
+/**
+ * The keys over a loudspeaker, as the words floating above it: 'E  -5 s    F  pause    G  +15 s' (plain letters: no font to
+ * fetch). Only the keys that will act: a blocked key is left out, and no key at all is ''.
+ */
+export function loudspeakerPromptText(state: PlayState | undefined, blocked: BlockedMediaKeys = {}): string {
+  const words = videoButtonWords(state)
+  return [blocked.back ? '' : words.back, blocked.play ? '' : words.play, blocked.forward ? '' : words.forward].filter(Boolean).join('      ')
+}
+
+/** Where that text floats: above the speaker's head, never lower than a standing player's eyes. */
+export function loudspeakerPromptHeight(scale: number): number {
+  return Math.max(1.8, 0.9 * (Number.isFinite(scale) && scale > 0 ? scale : 1) + 0.6)
+}

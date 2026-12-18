@@ -15,6 +15,8 @@ export const AnorakProPanel = dynamic(() => import('./AnorakProPanel').then((m) 
 export const HermesPanel = dynamic(() => import('./HermesPanel').then((m) => m.HermesPanel), { ssr: false })
 export const OpenclawPanel = dynamic(() => import('./OpenclawPanel').then((m) => m.OpenclawPanel), { ssr: false })
 export const RealtimePanel = dynamic(() => import('./RealtimePanel').then((m) => m.RealtimePanel), { ssr: false })
+// The one realtime agent panel (any provider, voice or video): its own chunk, off the first load.
+export const RealtimeCallPanel = dynamic(() => import('../realtime/RealtimeCallPanel').then((m) => m.RealtimeCallPanel), { ssr: false })
 export const GeminiLivePanel = dynamic(() => import('./GeminiLivePanel').then((m) => m.GeminiLivePanel), { ssr: false })
 export const LipSyncLabPanel = dynamic(() => import('./LipSyncLabPanel').then((m) => m.LipSyncLabPanel), { ssr: false })
 // Inside the Canvas: its placeholder must draw nothing.

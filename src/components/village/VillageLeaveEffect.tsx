@@ -9,10 +9,13 @@
 // Costs nothing until an agent leaves: the frame loop runs only while it does. It works on copies of the body's
 // materials, so another agent wearing the same avatar never fades with it, and puts the originals back after.
 
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import * as THREE from 'three'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { crtAt, leaveEffectMs, poofAt, spinAt } from '../../lib/village/village-looks'
+import { arriveLook } from '../../lib/village/summon-circle-look'
+import { createBodyFade } from '../../lib/village/body-fade'
+import { useVillageArriving } from './summon-cast'
 import { useVillageLeaving } from './village-leave'
 
 /** About the middle of a body: where the CRT squeezes to and the smoke starts. */
@@ -21,10 +24,14 @@ const PUFFS = 8
 
 export function VillageLeaveEffect({ agentId, children }: { agentId: string; children: ReactNode }) {
   const leaving = useVillageLeaving(agentId)
+  // A summoned agent steps out of nothing inside its circle (summon-cast.ts): the same copies of its materials, opacity from 0.
+  const arrivingAt = useVillageArriving(agentId)
+  const playing = Boolean(leaving) || arrivingAt !== null
   const group = useRef<THREE.Group>(null)
   const line = useRef<THREE.Mesh>(null)
   const smoke = useRef<THREE.Group>(null)
-  const swapped = useRef<Array<{ mesh: THREE.Mesh; original: THREE.Material | THREE.Material[]; copies: THREE.Material[]; base: number[] }>>([])
+  // Copies of the body's materials; the real model may replace its placeholder while this plays, so every frame adopts what is new.
+  const fade = useMemo(() => createBodyFade(mesh => Boolean(mesh.userData.leaveFx)), [])
   const turn = useRef(0)
   const start = useRef(new THREE.Vector3())
   const away = useRef(new THREE.Vector3())
@@ -34,47 +41,40 @@ export function VillageLeaveEffect({ agentId, children }: { agentId: string; chi
   }), [])
 
   // Start: copies of the materials (for opacity); end or unmount: the body as it was.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const body = group.current
-    if (!leaving || !body) return
+    if (!playing || !body) return
     turn.current = 0
     body.getWorldPosition(start.current)
-    const swaps: typeof swapped.current = []
-    body.traverse(object => {
-      const mesh = object as THREE.Mesh
-      if (!mesh.isMesh || !mesh.material || mesh.userData.leaveFx) return
-      const original = mesh.material
-      const list = Array.isArray(original) ? original : [original]
-      const copies = list.map(material => {
-        const copy = material.clone()
-        copy.transparent = true
-        return copy
-      })
-      mesh.material = Array.isArray(original) ? copies : copies[0]
-      swaps.push({ mesh, original, copies, base: list.map(material => material.opacity ?? 1) })
-    })
-    swapped.current = swaps
+    // Before the first frame: a body that is only arriving starts clear, never one frame of whole.
+    const first = !leaving && arrivingAt !== null ? arriveLook((performance.now() - arrivingAt) / 1000) : null
+    if (first) fade.setOpacity(first.opacity)
+    fade.adopt(body)
+    if (first) body.position.y = first.rise
     return () => {
-      for (const swap of swaps) {
-        swap.mesh.material = swap.original
-        swap.copies.forEach(copy => copy.dispose())
-      }
-      swapped.current = []
+      // Every mesh swapped, the ones that mounted late too (lib/village/body-fade.ts).
+      fade.restore()
       body.position.set(0, 0, 0)
       body.rotation.set(0, 0, 0)
       body.scale.set(1, 1, 1)
       if (line.current) line.current.visible = false
       if (smoke.current) smoke.current.visible = false
     }
-  }, [leaving])
+  }, [leaving, arrivingAt, fade])
 
-  const setOpacity = (value: number) => {
-    for (const swap of swapped.current) swap.copies.forEach((copy, i) => { copy.opacity = swap.base[i] * value })
-  }
+  const setOpacity = fade.setOpacity
 
-  useFrameWhen(Boolean(leaving), ({ camera }, delta) => {
+  useFrameWhen(playing, ({ camera }, delta) => {
     const body = group.current
-    if (!body || !leaving) return
+    if (!body) return
+    fade.adopt(body)
+    if (!leaving) {
+      if (arrivingAt === null) return
+      const look = arriveLook((performance.now() - arrivingAt) / 1000)
+      setOpacity(look.opacity)
+      body.position.y = look.rise
+      return
+    }
     const t = Math.min(leaveEffectMs(leaving.effect), performance.now() - leaving.at) / 1000
     if (leaving.effect === 'spin') {
       const at = spinAt(t)

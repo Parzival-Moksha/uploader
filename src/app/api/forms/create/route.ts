@@ -8,6 +8,7 @@ import { prisma } from '@/lib/db'
 import { callTool } from '@/lib/mcp/oasis-tools'
 import { getOasisMode, readBrowserSession } from '@/lib/session'
 import { isPublicGoogleFormUrl } from '@/lib/forms-url'
+import { isFormsTemplateId } from '@/lib/forms-templates'
 import { clientKeyFromRequest, consumeRateLimit } from '@/lib/relay/rate-limit'
 
 export const dynamic = 'force-dynamic'
@@ -39,9 +40,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, message: 'Lots of forms being built right now. Try again in a few minutes.' }, { status: 429, headers: { 'Retry-After': String(retry) } })
   }
 
-  const body = await request.json().catch(() => null) as { formUrl?: unknown } | null
+  const body = await request.json().catch(() => null) as { formUrl?: unknown; showcase?: unknown; template?: unknown } | null
+  // "Try a showcase form": the built-in question list, no Google involved (lib/forms-showcase.ts).
+  const showcase = body?.showcase === true
+  // A sample template (lib/forms-templates.ts): a fixed form in its own look; only the three known ids are accepted.
+  const template = isFormsTemplateId(body?.template) ? body.template : null
   const formUrl = typeof body?.formUrl === 'string' ? body.formUrl.trim() : ''
-  if (!isPublicGoogleFormUrl(formUrl)) {
+  if (!showcase && !template && !isPublicGoogleFormUrl(formUrl)) {
     return NextResponse.json({ ok: false, message: 'Paste a public Google Forms link (docs.google.com/forms/... or forms.gle/...).' }, { status: 400 })
   }
 
@@ -54,7 +59,7 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const result = await callTool('create_world_from_google_form', { formUrl, publicBaseUrl: publicBaseUrl(request) }, {
+    const result = await callTool('create_world_from_google_form', template ? { template, publicBaseUrl: publicBaseUrl(request) } : showcase ? { showcase: true, publicBaseUrl: publicBaseUrl(request) } : { formUrl, publicBaseUrl: publicBaseUrl(request) }, {
       source: 'api',
       userId: session?.browserSessionId || 'local-user',
       requireExplicitWorld: false,

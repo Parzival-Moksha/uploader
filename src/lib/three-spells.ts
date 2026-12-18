@@ -13,6 +13,10 @@ export const THREE_SPELLS_POOL = [
   'lightning-bolt',
   'ice-bolt',
   'machine-gun',
+  // Kick and Punch cost no mana, Sky Leap one; none needs a key (the owner's demo walk, 16 Dec: no Kick or Punch to be found): a fight and a jump.
+  'kick',
+  'punch',
+  'sky-leap',
   'brush-wand',
   'random-object',
   'random-sky',
@@ -31,7 +35,7 @@ export type PoolSpellId = typeof THREE_SPELLS_POOL[number]
  *  public/ground/thumbs/<id>.webp, so a phone never fetches the 1k textures just to choose. */
 export const GROUND_CHOICE_IDS = ['grass', 'beach', 'snow', 'lava', 'cobble', 'marble', 'dirt', 'gravel'] as const
 
-export const COMBAT_POOL: ReadonlySet<PoolSpellId> = new Set(['firebolt', 'lightning-bolt', 'ice-bolt', 'machine-gun'])
+export const COMBAT_POOL: ReadonlySet<PoolSpellId> = new Set(['firebolt', 'lightning-bolt', 'ice-bolt', 'machine-gun', 'kick', 'punch', 'sky-leap'])
 
 /** How long a chosen spell is the visitor's before three new cards come; null: as long as it takes (typing, a file). */
 export const SPELL_SECONDS: Record<PoolSpellId, number | null> = {
@@ -39,6 +43,9 @@ export const SPELL_SECONDS: Record<PoolSpellId, number | null> = {
   'lightning-bolt': 10,
   'ice-bolt': 10,
   'machine-gun': 10,
+  'kick': 15,
+  'punch': 15,
+  'sky-leap': 20,
   'brush-wand': 60,
   'random-object': 20,
   'random-sky': null,

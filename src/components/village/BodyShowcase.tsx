@@ -5,7 +5,7 @@
 // one that we have for the avatar selector, but smaller."). Owned by Hipster.
 //
 // Its own small canvas: the body loads here with its own loader (not drei's cached useLoader), so the showcase never
-// takes the model the world is drawing. It plays the idle, turns slowly, and a drag turns it by hand (the slow turn
+// takes the model the world is drawing. It walks on the spot (the idle if the walk cannot be made), turns slowly, and a drag turns it by hand (the slow turn
 // resumes a moment after). No zoom, no pan: a showcase, not an editor.
 
 import { Suspense, useEffect, useRef, useState } from 'react'
@@ -17,16 +17,24 @@ import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM } from '@/lib/forge/glb-humanoid-vrm'
 import { isUALAnimation, loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM } from '@/lib/forge/animation-library'
 import { buildAuthoredClip, isAuthoredClip } from '@/lib/forge/authored-clips'
+import { currentGaitClip } from '@/lib/forge/locomotion-set'
 
 /** Slightly to the right and above, as in the avatar gallery. */
 const VIEW = new THREE.Vector3(0.3, 0.18, 1).normalize()
 
-async function idleFor(vrm: VRM, url: string): Promise<THREE.AnimationClip | null> {
-  if (isAuthoredClip('idle')) return buildAuthoredClip('idle', vrm)
-  const clip = await loadAnimationClip('idle')
-  if (!clip) return null
-  const retargeted = isUALAnimation('idle') ? retargetUALClipForVRM(clip, vrm, `showcase::${url}::idle`) : retargetClipForVRM(clip, vrm, `showcase::${url}::idle`)
-  return retargeted.tracks.length > 0 ? retargeted : null
+/** The clip the showcase plays: the player's own walk (their gait pick, else the free walk every install has), the
+ *  idle when that cannot be made for this body. The owner, 15 Dec: the turning body should walk, not stand. */
+export async function showcaseClipFor(vrm: VRM, url: string): Promise<THREE.AnimationClip | null> {
+  for (const id of [currentGaitClip('walk'), 'idle']) {
+    try {
+      if (isAuthoredClip(id)) return buildAuthoredClip(id, vrm)
+      const clip = await loadAnimationClip(id)
+      if (!clip) continue
+      const retargeted = isUALAnimation(id) ? retargetUALClipForVRM(clip, vrm, `showcase::${url}::${id}`) : retargetClipForVRM(clip, vrm, `showcase::${url}::${id}`)
+      if (retargeted.tracks.length > 0) return retargeted
+    } catch { /* the next one */ }
+  }
+  return null
 }
 
 /** How far the camera stands: the body's height decides in a tall window; in a narrow one its TURNING width does, the
@@ -98,7 +106,7 @@ function Body({ url, onReady, onFail }: { url: string; onReady: () => void; onFa
         vrmRef.current = vrm
         const mixer = new THREE.AnimationMixer(vrm.scene)
         mixerRef.current = mixer
-        const idle = await idleFor(vrm, url).catch(() => null)
+        const idle = await showcaseClipFor(vrm, url).catch(() => null)
         if (idle && !cancelled && mixerRef.current === mixer) {
           mixer.clipAction(idle).play()
           // The idle's pose is what turns now (arms down): measure it and stand where it fits.

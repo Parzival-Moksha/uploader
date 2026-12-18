@@ -18,15 +18,21 @@ import { SpokenPlayer } from './SpokenPlayer'
 import { pressVillageFollow, useVillageFollowView } from './follow-view'
 import { KitToggle } from '@/components/ui-kit'
 import {
+  getAgentAutoSpeakVersion,
   getVillageFollowVersion,
   getAgentVoiceSettings,
   getVillageSpeech,
+  getVillageVoiceMode,
+  isAgentAutoSpeakOn,
   isVillageFollowOn,
+  setAgentAutoSpeak,
   setVillageFollow,
   speakVillageAgent,
   stopVillageSpeech,
+  subscribeAgentAutoSpeak,
   subscribeVillageFollow,
   subscribeVillageSpeech,
+  subscribeVillageVoice,
 } from './village-companion'
 
 /**
@@ -108,6 +114,31 @@ export function VoiceKitToggle({ agent }: { agent: EngineAgentState }) {
           .catch(error => showNotice(`Voice switch failed: ${error instanceof Error ? error.message : String(error)}`, 'error'))
           .finally(() => setBusy(false))
       }}
+    />
+  )
+}
+
+/** Per-agent toggle: play this agent's voice reply automatically when it reaches the owner on arrival. */
+export function AutoSpeakKitToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | 'sessionId' | 'identity' | 'owned' | 'speak'> }) {
+  useSyncExternalStore(subscribeAgentAutoSpeak, getAgentAutoSpeakVersion, () => 0)
+  const globalVoiceMode = useSyncExternalStore(subscribeVillageVoice, getVillageVoiceMode, () => 'click' as const)
+  if (!agent.owned) return null
+  const key = agent.identity || agent.sessionId || agent.id
+  const on = isAgentAutoSpeakOn(key)
+  const hint = globalVoiceMode === 'off'
+    ? 'Agent voices are Off in Settings → Sound; turn them back on to hear replies.'
+    : agent.speak !== true
+      ? 'Plays automatically when it arrives beside you (turn Voice on too so replies include a spoken line).'
+      : on
+        ? 'Plays its spoken reply automatically when it walks up and arrives beside you.'
+        : 'Off: press Play or open the agent to hear its reply. Turn on to speak automatically on arrival.'
+  return (
+    <KitToggle
+      checked={on}
+      onChange={next => setAgentAutoSpeak(key, next)}
+      label="Autoplay voice messages"
+      hint={hint}
+      data-agent-auto-speak={on ? 'on' : 'off'}
     />
   )
 }

@@ -136,23 +136,41 @@ export function resolveSpellSoundUrl(soundId: string | undefined | null): string
  * for it (Settings, or the default Mixkit id) if this Oasis has it, else that sound's shipped stand-in.
  */
 export function spellSoundFor(keys: string | string[], chosenId?: string | null): { url: string; volume: number } | null {
-  const picked = shippedSoundFor(keys, null)
-  if (picked) return picked
-  if (chosenId) {
-    if (SHIPPED_SPELL_SOUNDS[chosenId]) return withLevel(SHIPPED_SPELL_SOUNDS[chosenId])
-    const own = ownSoundUrl(chosenId)
-    if (own) return { url: own, volume: 1 }
+  const asset = soundAssetFor(keys, chosenId)
+  if (!asset) return null
+  return asset.shipped ? withLevel(asset.url) : { url: asset.url, volume: 1 }
+}
+
+/** Every take playback might choose, using the same pick and fallback order. */
+export function spellSoundUrlsFor(keys: string | string[], chosenId?: string | null): readonly string[] {
+  const asset = soundAssetFor(keys, chosenId)
+  if (!asset) return []
+  return (asset.shipped ? SHIPPED_TAKES.get(asset.url) : undefined) ?? [asset.url]
+}
+
+function firstShippedPick(keys: string | string[]): string | null {
+  for (const key of Array.isArray(keys) ? keys : [keys]) {
+    const url = shippedPickUrl(key)
+    if (url) return url
   }
-  return shippedSoundFor([], chosenId)
+  return null
+}
+
+function soundAssetFor(keys: string | string[], chosenId?: string | null): { url: string; shipped: boolean } | null {
+  const pick = firstShippedPick(keys)
+  if (pick) return { url: pick, shipped: true }
+  if (!chosenId) return null
+  if (!SHIPPED_SPELL_SOUNDS[chosenId]) {
+    const own = ownSoundUrl(chosenId)
+    if (own) return { url: own, shipped: false }
+  }
+  const standIn = shippedSpellSoundUrl(chosenId)
+  return standIn ? { url: standIn, shipped: true } : null
 }
 
 /** The shipped answer alone (what a packaged Oasis plays): the first pick among `keys`, else the chosen sound's stand-in. */
 export function shippedSoundFor(keys: string | string[], chosenId?: string | null): { url: string; volume: number } | null {
-  for (const key of Array.isArray(keys) ? keys : [keys]) {
-    const url = shippedPickUrl(key)
-    if (url) return withLevel(url)
-  }
-  const url = chosenId ? shippedSpellSoundUrl(chosenId) : null
+  const url = firstShippedPick(keys) ?? (chosenId ? shippedSpellSoundUrl(chosenId) : null)
   return url ? withLevel(url) : null
 }
 

@@ -52,6 +52,14 @@ import { extractModelStats } from './ModelPreview'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, hasHumanoidSkeleton, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
+import {
+  applyLivingFaceFrame,
+  applySoftEyeContact,
+  computeAgentMoodExpression,
+  createSoftEyeContactState,
+  stepMoodWeights,
+  type LivingFaceMoodWeights,
+} from '../../lib/forge/living-faces'
 import { loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM, isUALAnimation, LIB_PREFIX, getCachedClip } from '../../lib/forge/animation-library'
 import { pickGait, strideSpeedThisFrame, strideTimeScale, type Gait } from '../../lib/forge/stride-speed'
 import { buildAuthoredClip, isAuthoredClip } from '../../lib/forge/authored-clips'
@@ -66,6 +74,10 @@ import { PaintStrokeMesh } from './PaintStrokeMesh'
 import { Text3DObjectMesh } from './Text3DObjectMesh'
 import { LiveStrokesLayer } from './LiveStrokesLayer'
 import type { PlacementPending } from '../../lib/forge/placement-types'
+import { isSizing } from '../../lib/forge/media-area'
+import { PlacementReticle } from './PlacementReticle'
+import { SUMMONING_CIRCLE_PATH, isProceduralPath } from '../../lib/procedural-objects'
+import { SummoningCircle } from '../village/SummoningCircle'
 import { placePortalToNewWorld } from '../../lib/forge/portal-new-world'
 import { bindPlacementClicks, PlacementRaycaster, placementOnlyRaycast, placementPointOnRay } from '../../lib/forge/placement-surface'
 import { ndcFromEvent } from '../../lib/cursor-aim'
@@ -84,7 +96,8 @@ import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { findNearestSpatialWebObject, SPATIAL_WEB_INTERACTION_RADIUS } from '../../lib/spatial-web'
 import { findNearestObjectInteraction, nearbyObjectAction, type ObjectInteractionCandidate } from '../../lib/object-interactions'
 import {
-  deriveAvatarAnchoredWindowPlacement,
+  agentWindowCentreAt,
+  deriveRiddenWindowPlacement,
   deriveWindowAvatarAnchor,
   deriveWindowAvatarScale,
   scalarFromTransformScale,
@@ -136,38 +149,6 @@ function getSpatialInteractionActorPosition(): [number, number, number] | null {
   const avatarPose = getPlayerAvatarPose()
   if (avatarPose?.position) return avatarPose.position
   return getCameraSnapshot()?.position || null
-}
-
-type VRMExpressionManagerLike = {
-  expressionMap?: Record<string, unknown>
-  setValue: (name: string, value: number) => void
-}
-
-const VRM_EXPRESSION_ALIASES = {
-  blink: ['blink', 'blink_l', 'blink_r'],
-  aa: ['aa', 'a'],
-  ih: ['ih', 'i'],
-  ou: ['ou', 'u'],
-  ee: ['ee', 'e'],
-  oh: ['oh', 'o'],
-  happy: ['happy', 'joy', 'fun'],
-  angry: ['angry'],
-  sad: ['sad', 'sorrow'],
-  surprised: ['surprised'],
-  relaxed: ['relaxed', 'fun'],
-} as const
-
-function setVrmExpressionValue(
-  expr: VRMExpressionManagerLike,
-  aliases: readonly string[],
-  value: number,
-) {
-  const expressionMap = expr.expressionMap
-  const target = expressionMap
-    ? aliases.find(name => Object.prototype.hasOwnProperty.call(expressionMap, name))
-    : aliases[0]
-  if (!target) return
-  expr.setValue(target, value)
 }
 
 // ░▒▓ CLIPBOARD — module-level, survives across renders, no reactivity needed ▓▒░
@@ -601,6 +582,7 @@ export { FourBarFrame, NeonFrame, HologramFrame, VoidFrame, SpaghettiFrame, Tria
 export const FRAME_STYLES = _FRAME_STYLES
 export type { FrameStyleDef } from './FrameComponents'
 import { PictureFrame } from './PictureFrame'
+import { fitPictureInBoard } from '../../lib/slide-gallery'
 import { StationFadedScene } from './StationFadedScene'
 
 /** localhost vs 127.0.0.1 is another origin: same-origin path for this server's media (local-media-url.ts). */
@@ -647,9 +629,11 @@ export function ImagePlaneRenderer({
   mediaOpacity = 1,
   buildingFrameColor = '#f97316',
   buildingFrameThickness = 0.16,
+  boardAspect,
 }: {
   imageUrl: string
   scale: number
+  boardAspect?: number
   displayMode?: '2d' | '3d'
   frameStyle?: string
   frameThickness?: number
@@ -663,8 +647,8 @@ export function ImagePlaneRenderer({
   const opacity = normalizeMediaOpacity(mediaOpacity)
 
   const aspect = texture.image ? texture.image.width / texture.image.height : 1
-  const w = scale * aspect
-  const h = scale
+  // A board with its own shape (a slide: lib/slide-gallery.ts) is drawn at exactly that shape and the whole picture is fitted inside it.
+  const { w, h, fitW, fitH, letterboxed } = fitPictureInBoard(aspect, boardAspect, scale)
   const isBuilding = displayMode === '3d' || (!displayMode && frameStyle === 'building')
 
   // ░▒▓ 4-SIDED BUILDING — image becomes a textured rectangular building ▓▒░
@@ -691,8 +675,14 @@ export function ImagePlaneRenderer({
   return (
     <group position={[0, h / 2, 0]}>
       {/* The image itself — vertical, centered */}
+      {letterboxed && (
+        <mesh position={[0, 0, -0.004]}>
+          <planeGeometry args={[w, h]} />
+          <meshStandardMaterial color="#10141c" side={THREE.DoubleSide} roughness={0.9} metalness={0.0} />
+        </mesh>
+      )}
       <mesh>
-        <planeGeometry args={[w, h]} />
+        <planeGeometry args={[fitW, fitH]} />
         <meshStandardMaterial map={texture} side={THREE.DoubleSide} roughness={0.8} metalness={0.0} transparent={opacity < 1} opacity={opacity} depthWrite={opacity >= 1} />
       </mesh>
 
@@ -1721,9 +1711,12 @@ export function VRMCatalogRenderer(props: Parameters<typeof VRMCatalogRendererLo
   return useWorldWalkable() ? <VRMCatalogRendererLoaded {...props} /> : null
 }
 
-function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activityAnimationId, activityOnce = false, activityFade, still = false, moving = false, lipSyncId }: { path: string; scale: number; objectId?: string; displayName?: string; activityAnimationId?: string | null; /** Play the activity clip once and hold its last frame (a death, a flinch). */ activityOnce?: boolean; /** Seconds to blend into the activity clip (a spell's quick steps); default 0.3, 0.6 between two standing clips. */ activityFade?: number; /** Hold the pose it has (the Academy's stone trainees): no mixer, blink or spring bones. */ still?: boolean; /** Its owner is moving it (a village agent following the player): play the walk clip. */ moving?: boolean; /** Lip-sync registry key for a body that is not a world object (village agents). */ lipSyncId?: string }) {
+function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activityAnimationId, activityOnce = false, activityFade, still = false, moving = false, lipSyncId, moodStatus, asking = false, speaking = false, combatMood = null }: { path: string; scale: number; objectId?: string; displayName?: string; activityAnimationId?: string | null; /** Play the activity clip once and hold its last frame (a death, a flinch). */ activityOnce?: boolean; /** Seconds to blend into the activity clip (a spell's quick steps); default 0.3, 0.6 between two standing clips. */ activityFade?: number; /** Hold the pose it has (the Academy's stone trainees): no mixer, blink or spring bones. */ still?: boolean; /** Its owner is moving it (a village agent following the player): play the walk clip. */ moving?: boolean; /** Lip-sync registry key for a body that is not a world object (village agents). */ lipSyncId?: string; /** Optional agent status driving dynamic mood expressions (working, done, error, waiting, idle). */ moodStatus?: string; /** Agent is waiting on an owner decision/reply (attentive curious mood + extended eye contact). */ asking?: boolean; /** Agent is currently speaking (warm engaged mood + extended eye contact). */ speaking?: boolean; /** Combat hit/KO facial override. */ combatMood?: 'hit' | 'ko' | null }) {
   const groupRef = useRef<THREE.Group>(null)
   const vrmRef = useRef<VRM | null>(null)
+  const moodStateRef = useRef<LivingFaceMoodWeights>({ happy: 0.1, angry: 0, sad: 0, surprised: 0, relaxed: 0.06 })
+  const eyeStateRef = useRef(createSoftEyeContactState())
+  const viewerEyeRef = useRef(new THREE.Vector3())
   // Feet on the ground (feet-on-ground.ts): how high its foot bones sit above its soles, and the shift it has now.
   const soleRestRef = useRef<SoleRest | null>(null)
   const groundShiftRef = useRef(0)
@@ -1867,6 +1860,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     if (rigRoot) skipMatrixPass(rigRoot)
 
     vrmRef.current = loadedVrm
+    eyeStateRef.current.hasPrev = false
     soleRestRef.current = measureSoleRest(loadedVrm)
     groundShiftRef.current = 0
     // With an environment the first frame swaps in IBL materials and precompiles those; without, these.
@@ -2314,68 +2308,52 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
 
     const t = state.clock.elapsedTime + blinkOffset
     const expr = v.expressionManager
+    const lipCtrl = lipKey ? getLipSync(lipKey) : null
+    const lipActive = Boolean(lipCtrl?.isActive)
+    const lipState = lipActive && lipCtrl ? lipCtrl.update() : null
+    const extraMouth = lipActive && lipCtrl ? (lipCtrl.getMouthWeights?.() ?? null) : null
+    const isSpeakingNow = Boolean(
+      speaking || (lipState && (lipState.aa > 0.01 || lipState.ih > 0.01 || lipState.ou > 0.01 || lipState.ee > 0.01 || lipState.oh > 0.01)),
+    )
 
     if (expr) {
       // Blink cycle — offset per NPC so they feel independent
       const blinkPhase = t % 4
-      setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.blink, (blinkPhase > 3.7 && blinkPhase < 3.9) ? 1 : 0)
+      const blink = (blinkPhase > 3.7 && blinkPhase < 3.9) ? 1 : 0
 
-      // ░▒▓ LIP SYNC — call controller.update() every frame, apply visemes directly ▓▒░
-      const lipCtrl = lipKey ? getLipSync(lipKey) : null
-      const lipState = lipCtrl?.isActive ? lipCtrl.update() : null
-      const clearLipVisemes = () => {
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.aa, 0)
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ih, 0)
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ou, 0)
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ee, 0)
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.oh, 0)
-      }
-
-      // ░▒▓ Joystick expression overrides — if set, they take priority over defaults ▓▒░
+      // Dynamic agent mood + layered ARKit mouth morphs (Joystick exprOverrides win when set)
       const exprOverrides = objectId ? useOasisStore.getState().behaviors[objectId]?.expressions : undefined
-      if (lipState && (lipState.aa > 0.01 || lipState.ih > 0.01 || lipState.ou > 0.01 || lipState.ee > 0.01 || lipState.oh > 0.01)) {
-        // Lip sync producing values → drive visemes from FFT analyser
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.aa, lipState.aa)
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ih, lipState.ih)
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ou, lipState.ou)
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ee, lipState.ee)
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.oh, lipState.oh)
-        // Still apply emotion overrides from Joystick (happy, angry, etc.)
-        if (exprOverrides) {
-          if (exprOverrides.happy != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.happy, exprOverrides.happy)
-          if (exprOverrides.angry != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.angry, exprOverrides.angry)
-          if (exprOverrides.sad != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.sad, exprOverrides.sad)
-          if (exprOverrides.surprised != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.surprised, exprOverrides.surprised)
-          if (exprOverrides.relaxed != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.relaxed, exprOverrides.relaxed)
-        }
-      } else if (exprOverrides && Object.keys(exprOverrides).length > 0) {
-        clearLipVisemes()
-        // No lip sync → Joystick expression overrides
-        if (exprOverrides.happy != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.happy, exprOverrides.happy)
-        if (exprOverrides.angry != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.angry, exprOverrides.angry)
-        if (exprOverrides.sad != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.sad, exprOverrides.sad)
-        if (exprOverrides.surprised != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.surprised, exprOverrides.surprised)
-        if (exprOverrides.relaxed != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.relaxed, exprOverrides.relaxed)
-        if (exprOverrides.aa != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.aa, exprOverrides.aa)
-        if (exprOverrides.ih != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ih, exprOverrides.ih)
-        if (exprOverrides.ou != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ou, exprOverrides.ou)
-        if (exprOverrides.ee != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.ee, exprOverrides.ee)
-        if (exprOverrides.oh != null) setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.oh, exprOverrides.oh)
-      } else {
-        clearLipVisemes()
-        // Default: subtle breathing smile
-        const smileAmount = Math.sin(t * 0.3) * 0.15 + 0.1
-        setVrmExpressionValue(expr, VRM_EXPRESSION_ALIASES.happy, Math.max(0, smileAmount))
-      }
+      const targetMood = computeAgentMoodExpression({
+        status: moodStatus,
+        speaking: isSpeakingNow,
+        asking,
+        combat: combatMood,
+        t,
+      })
+      stepMoodWeights(moodStateRef.current, targetMood, delta)
+
+      applyLivingFaceFrame(expr, {
+        blink,
+        lipState,
+        extraMouth,
+        mood: moodStateRef.current,
+        overrides: exprOverrides,
+      })
     }
 
-    // LookAt — eyes wander (offset per NPC too)
-    if (v.lookAt && v.lookAt.target) {
-      (v.lookAt.target as THREE.Object3D).position.set(
-        Math.sin(t * 0.5) * 2,
-        1.5 + Math.sin(t * 0.3) * 0.3,
-        -3 + Math.cos(t * 0.4) * 1
-      )
+    // Soft eye contact — eyes gently meet the player/headset when nearby & in front,
+    // smoothly returning to relaxed forward idle gaze when far or behind.
+    if (v.lookAt) {
+      const viewerEye = viewerEyeRef.current
+      const playerPose = state.gl.xr.isPresenting ? null : getPlayerAvatarPose()
+      if (playerPose) {
+        viewerEye.set(playerPose.position[0], playerPose.position[1] + 1.52, playerPose.position[2])
+      } else {
+        state.camera.getWorldPosition(viewerEye)
+      }
+      applySoftEyeContact(v.lookAt, eyeStateRef.current, viewerEye, t, delta, {
+        engaged: isSpeakingNow || asking,
+      })
     }
   })
 
@@ -2963,36 +2941,26 @@ function GhostSpatialWebObject({ object }: { object: NonNullable<PlacementPendin
   )
 }
 
-function GhostGroundRing({ color }: { color: string }) {
-  const ringRef = useRef<THREE.Mesh>(null)
-  useFrame((_, delta) => {
-    if (ringRef.current) ringRef.current.rotation.z += delta * 0.6
-  })
-  return (
-    <mesh ref={ringRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.03, 0]}>
-      <ringGeometry args={[0.6, 0.75, 32]} />
-      <meshBasicMaterial color={color} transparent opacity={0.3} side={THREE.DoubleSide} depthWrite={false} />
-    </mesh>
-  )
-}
-
 /** ░▒▓ GHOST PREVIEW — composites model + ground ring at cursor ▓▒░ */
-function GhostPreview({ position, pending }: {
-  position: [number, number, number]
+function GhostPreview({ root, pending }: {
+  root: React.Ref<THREE.Group>
   pending: PlacementPending
 }) {
-  const color = pending.type === 'catalog' ? '#FFD700'
-    : pending.type === 'library' || pending.type === 'crafted' ? '#3B82F6'
-    : pending.type === 'image' ? '#EC4899'
+  // Soft light colours, in the summoning circle's family (never the old hard orange).
+  const color = pending.type === 'catalog' ? '#fde68a'
+    : pending.type === 'library' || pending.type === 'crafted' ? '#7dd3fc'
+    : pending.type === 'image' ? '#f9a8d4'
     : pending.type === 'spatialWeb' ? pending.spatialWebObject?.accentColor || '#22d3ee'
-    : '#FF8C00'
+    : '#5eead4'
 
   return (
-    <group position={position} userData={{ placementGhost: true }}>
-      <GhostGroundRing color={color} />
+    <group ref={root} visible={false} userData={{ placementGhost: true }}>
+      {/* The target on the ground (PlacementReticle.tsx); with nothing else to show where it will stand, a small diamond over it. */}
+      <PlacementReticle color={color} marker={!pending.path && !pending.sceneId && !pending.spatialWebObject} />
 
       {/* Catalog / conjured → GLB ghost */}
-      {pending.path && (
+      {pending.path === SUMMONING_CIRCLE_PATH && <group scale={pending.defaultScale || 1}><SummoningCircle floor={false} /></group>}
+      {pending.path && !isProceduralPath(pending.path) && (
         <ModelLoadBoundary path={pending.path}>
           <Suspense fallback={<PlaceholderBox />}>
             <GhostGLB path={pending.path} scale={pending.defaultScale || 1} />
@@ -3009,13 +2977,6 @@ function GhostPreview({ position, pending }: {
         <GhostSpatialWebObject object={pending.spatialWebObject} />
       )}
 
-      {/* Fallback beam if no model available (shouldn't happen but safety) */}
-      {!pending.path && !pending.sceneId && !pending.spatialWebObject && (
-        <mesh position={[0, 2, 0]}>
-          <cylinderGeometry args={[0.03, 0.03, 4, 8]} />
-          <meshBasicMaterial color={color} transparent opacity={0.25} blending={THREE.AdditiveBlending} />
-        </mesh>
-      )}
     </group>
   )
 }
@@ -3041,10 +3002,11 @@ function PlacementOverlay() {
   const cursorNdc = useMemo(() => new THREE.Vector2(), [])
   const pointer = useRef<{ clientX: number; clientY: number } | null>(null)
   const lastPreview = useMemo(() => ({ ray: new THREE.Ray(), at: -Infinity }), [])
-  const [hoverPos, setHoverPos] = useState<[number, number, number] | null>(null)
+  const ghost = useRef<THREE.Group>(null)
 
   const placeAtPosition = useCallback((pos: [number, number, number]) => {
     if (!placementPending || useOasisStore.getState().placementPending !== placementPending) return
+    if (isSizing(placementPending)) return // a picture or video still reading its shape: its size is not final (a few hundred ms, 3 s at most)
 
     if (placementPending.type === 'catalog' && placementPending.catalogId && placementPending.path) {
       const placedId = placeCatalogAssetAt(placementPending.catalogId, placementPending.name, placementPending.path, placementPending.defaultScale || 1, pos, placementPending.audioUrl)
@@ -3068,7 +3030,7 @@ function PlacementOverlay() {
         placementPending.imageFrameThickness, placementPending.mediaOpacity, placementPending.imagePlacement,
       )
     } else if (placementPending.type === 'video' && placementPending.videoUrl) {
-      placeVideoAt(placementPending.name, placementPending.videoUrl, pos, placementPending.imageFrameStyle, placementPending.imageFrameThickness, placementPending.mediaOpacity)
+      placeVideoAt(placementPending.name, placementPending.videoUrl, pos, placementPending.imageFrameStyle, placementPending.imageFrameThickness, placementPending.mediaOpacity, placementPending.imagePlacement)
     } else if (placementPending.type === 'library' && placementPending.sceneId) {
       placeLibrarySceneAt(placementPending.sceneId, pos)
     } else if (placementPending.type === 'portal' && placementPending.portalVariant && placementPending.portalNewWorld) {
@@ -3122,7 +3084,7 @@ function PlacementOverlay() {
         // clearance + the half-window-height; that placed the bottom of the
         // panel comically high (~chest-level for a TPS avatar). 0.5m feels
         // human-scale: panel bottom sits about waist-high. ─═̷─
-        position: [pos[0], 0.5 + (defaultWindowWorldHeight * defaultWindowScale) / 2, pos[2]] as [number, number, number],
+        position: agentWindowCentreAt(pos, defaultWindowWorldHeight * defaultWindowScale),
         rotation: [0, 0, 0] as [number, number, number],
         scale: defaultWindowScale,
         width: defaultWindowSize.width,
@@ -3195,10 +3157,7 @@ function PlacementOverlay() {
 
   // Track the cursor even when a foreground object stops R3F propagation.
   useEffect(() => {
-    if (!placementPending) {
-      setHoverPos(null)
-      return
-    }
+    if (!placementPending) return
     const clear = () => { pointer.current = null }
     const move = (event: PointerEvent) => {
       if (event.pointerType === 'touch' || useInputManager.getState().pointerLocked) return
@@ -3236,14 +3195,14 @@ function PlacementOverlay() {
   // Sample the latest pointer and camera once per frame. A stationary ray still
   // checks occasionally for a model finishing its load under the cursor.
   useFrame(() => {
-    if (!placementPending) return
+    if (!placementPending || !ghost.current) return
     aim(pointer.current)
     const now = performance.now()
     if (now - lastPreview.at < 250 && lastPreview.ray.equals(surfaceRay.ray)) return
     lastPreview.ray.copy(surfaceRay.ray)
     lastPreview.at = now
-    const pos = placementPointOnRay(surfaceRay, scene)
-    setHoverPos(current => current && pos.every((value, i) => Math.abs(current[i] - value) < 0.001) ? current : pos)
+    ghost.current.position.set(...placementPointOnRay(surfaceRay, scene))
+    ghost.current.visible = true
   })
 
   if (!placementPending) return null
@@ -3251,9 +3210,7 @@ function PlacementOverlay() {
   return (
     <>
       {/* Ghost preview at cursor — actual transparent model */}
-      {hoverPos && (
-        <GhostPreview position={hoverPos} pending={placementPending} />
-      )}
+      <GhostPreview root={ghost} pending={placementPending} />
 
       {/* Placement mode HUD */}
       <Html zIndexRange={WORLD_Z_RANGE} position={[0, 3, 0]} center style={{ pointerEvents: 'none' }}>
@@ -3867,6 +3824,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
                         displayMode={renderAsset.imageDisplayMode}
                         frameStyle={renderAsset.imageFrameStyle}
                         frameThickness={renderAsset.imageFrameThickness}
+                        boardAspect={renderAsset.imageBoardAspect}
                         mediaOpacity={renderAsset.mediaOpacity}
                         buildingFrameColor={renderAsset.imageBuildingFrameColor}
                         buildingFrameThickness={renderAsset.imageBuildingFrameThickness}
@@ -3874,6 +3832,8 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
                     )
                     : !renderAsset.glbPath && renderAsset.audioUrl
                       ? <AudioSourceRenderer objectId={renderAsset.id} scale={renderAsset.scale} />
+                      : renderAsset.glbPath === SUMMONING_CIRCLE_PATH
+                        ? <group scale={renderAsset.scale || 1}><SummoningCircle objectId={renderAsset.id} /></group>
                       : renderAsset.glbPath.endsWith('.vrm')
                         ? <VRMCatalogRenderer path={renderAsset.glbPath} scale={renderAsset.scale} objectId={renderAsset.id} displayName={renderAsset.name} />
                         : <CatalogModelRenderer path={renderAsset.glbPath} scale={renderAsset.scale} objectId={renderAsset.id} displayName={renderAsset.name} />
@@ -4171,9 +4131,7 @@ function AgentWindowsSection({ selectedObjectId, selectObject, transformMode, on
           ? avatarMap.get(win.linkedAvatarId)
           : placedAgentAvatars.find(entry => entry.linkedWindowId === win.id)
         const avatarTransform = linkedAvatar ? (getLiveObjectTransform(linkedAvatar.id) || transforms[linkedAvatar.id]) : undefined
-        const derivedPlacement = linkedAvatar && win.anchorMode && win.anchorMode !== 'detached'
-          ? deriveAvatarAnchoredWindowPlacement(win, linkedAvatar, avatarTransform, win.anchorMode, t)
-          : null
+        const derivedPlacement = deriveRiddenWindowPlacement(win, linkedAvatar, avatarTransform, t)
         return (
           <SelectableWrapper
             key={win.id}
@@ -4189,7 +4147,7 @@ function AgentWindowsSection({ selectedObjectId, selectObject, transformMode, on
             liveTransformResolver={linkedAvatar && win.anchorMode && win.anchorMode !== 'detached'
               ? () => {
                   const currentAvatarTransform = getLiveObjectTransform(linkedAvatar.id) || transforms[linkedAvatar.id]
-                  return deriveAvatarAnchoredWindowPlacement(win, linkedAvatar, currentAvatarTransform, win.anchorMode, transforms[win.id])
+                  return deriveRiddenWindowPlacement(win, linkedAvatar, currentAvatarTransform, transforms[win.id])
                 }
               : undefined}
           >

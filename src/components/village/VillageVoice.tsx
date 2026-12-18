@@ -24,15 +24,17 @@ import { isFinishedNearOnly, mayVoiceFinished } from './finished-voice'
 import {
   getAgentVoiceSettings,
   getVillageSpeechDebug,
+  getVillageVoiceMode,
+  isAgentAutoSpeakOn,
   isVillageArrived,
   isVillageReplyHeard,
-  isVillageVoiceOn,
   markVillageReplyHeard,
   onVillageArrive,
   speakVillageAgent,
   stopVillageSpeech,
   warmVillageSpeech,
 } from './village-companion'
+import { dispatchUnheardSpeech, shouldAutoSpeakOnArrival, shouldAutoSpeakOnOpen, shouldAutoSpeakOnReply } from '../../lib/village/voice-autoplay'
 import { isVillageComing } from './village-come'
 import { getCouncilStatus, isCouncilMember, isCouncilOn, noteVillageEngineConnected, noteVillageWorldChanged, offerCouncilLine, runCouncilRequest, type CouncilRequest } from './village-council'
 
@@ -49,17 +51,31 @@ function unheard(agent: EngineAgentState): { text: string; ts: number } | null {
   return pending && !isVillageReplyHeard(keyOf(agent), pending.ts) ? pending : null
 }
 
-/** The owner opened this agent (or a reply came in while it is open): say its unheard line, once. */
-function sayUnheard(agent: EngineAgentState): boolean {
-  if (!isVillageVoiceOn() || isCouncilOn()) return false
-  // A tab nobody looks at: nothing is bought or said; the line waits for the next time he opens this agent.
-  if (document.visibilityState !== 'visible') return false
+/** Single-flight guard for replies currently starting playback (agentKey:replyAt). */
+const inFlightSpeech = new Set<string>()
+
+/** The owner opened this agent, or it arrived beside him (or replied while with him): say its unheard line, once. */
+function sayUnheard(agent: EngineAgentState, agentAutoSpeak = false): boolean {
+  if (!shouldAutoSpeakOnOpen({
+    mode: getVillageVoiceMode(),
+    agentAutoSpeak,
+    working: agent.status === 'working',
+    councilOn: isCouncilOn(),
+    visible: document.visibilityState === 'visible',
+  })) return false
   const pending = unheard(agent)
   if (!pending) return false
-  markVillageReplyHeard(keyOf(agent), pending.ts)
-  // Opening an agent is the owner's own key press or click, so it may unlock the page's sound.
-  void speakVillageAgent(agent.id, pending.text, getAgentVoiceSettings(keyOf(agent), agent.name, agent.voiceChoice), true)
-  return true
+  const key = keyOf(agent)
+  // Mark heard only after playback starts; if audio is locked or no listener is ready yet, opening the agent retries.
+  const started = dispatchUnheardSpeech({
+    inFlight: inFlightSpeech,
+    agentKey: key,
+    replyAt: pending.ts,
+    isHeard: isVillageReplyHeard,
+    markHeard: markVillageReplyHeard,
+    speak: () => speakVillageAgent(agent.id, pending.text, getAgentVoiceSettings(key, agent.name, agent.voiceChoice), true),
+  })
+  return started !== null
 }
 
 export function VillageVoice() {
@@ -103,11 +119,21 @@ export function VillageVoice() {
       // Dev: window.__oasisCouncil.run({ action: 'start', agentIds: ['a0', 'a1'] }) without an engine; .status()
       ;(window as unknown as Record<string, unknown>).__oasisCouncil = { run: (request: CouncilRequest) => runCouncilRequest(request), status: () => getCouncilStatus() }
     }
-    // Come when done (village-come.ts): an agent he asked to come (or that came by itself) says its line when it
-    // arrives in front of him; still working, it says it when its reply lands (below).
+    // Arrival (visit or follow): an agent with per-agent Autoplay voice messages ON (or a come-when-done agent in
+    // global Auto mode) says its unheard line only once it actually reaches the owner, not while walking toward him.
     const unarrive = onVillageArrive(agentId => {
       const agent = useOasisStore.getState().agentEngine.agents[agentId]
-      if (agent && isVillageComing(keyOf(agent)) && agent.status !== 'working') sayUnheard(agent)
+      if (!agent) return
+      const key = keyOf(agent)
+      const autoSpeak = isAgentAutoSpeakOn(key)
+      if (shouldAutoSpeakOnArrival({
+        mode: getVillageVoiceMode(),
+        agentAutoSpeak: autoSpeak,
+        isComing: isVillageComing(key),
+        working: agent.status === 'working',
+        councilOn: isCouncilOn(),
+        visible: document.visibilityState === 'visible',
+      })) sayUnheard(agent, autoSpeak)
     })
     const unsubscribe = useOasisStore.subscribe((state, prev) => {
       const engine = state.agentEngine
@@ -127,20 +153,39 @@ export function VillageVoice() {
           nearOnly: isFinishedNearOnly(),
         })
         // A panel opened again after a reload (restoreVillageView) says nothing.
-        if (agent && heard && !isVillageVoiceRequested(agent.id) && !isVillageViewRestoring()) sayUnheard(agent)
+        if (agent && heard && !isVillageVoiceRequested(agent.id) && !isVillageViewRestoring()) {
+          sayUnheard(agent, isAgentAutoSpeakOn(keyOf(agent)))
+        }
       }
       // He walks up to an agent (its prompt shows): make the clip now, so it starts the moment he opens it.
       if (engine.nearbyAgentId && engine.nearbyAgentId !== before.nearbyAgentId) {
         const agent = engine.agents[engine.nearbyAgentId]
         const pending = agent ? unheard(agent) : null
-        if (agent && pending) warmVillageSpeech(pending.text, getAgentVoiceSettings(keyOf(agent), agent.name, agent.voiceChoice))
+        if (agent && pending) warmVillageSpeech(pending.text, getAgentVoiceSettings(keyOf(agent), agent.name, agent.voiceChoice), isAgentAutoSpeakOn(keyOf(agent)))
       }
 
       if (engine.agents === before.agents) return
       for (const id of engine.order) {
         const agent = engine.agents[id]
         const was = before.agents[id]
-        if (!agent || !was || agent === was || agent.log === was.log) continue
+        if (!agent || !was || agent === was) continue
+        const key = keyOf(agent)
+        const autoSpeak = isAgentAutoSpeakOn(key)
+        // Finished its turn while open or already arrived beside the owner (e.g. its spoken reply landed while
+        // status was still working): speak it now.
+        if (was.status === 'working' && agent.status !== 'working') {
+          if (shouldAutoSpeakOnReply({
+            mode: getVillageVoiceMode(),
+            agentAutoSpeak: autoSpeak,
+            focused: engine.focusedAgentId === id,
+            arrived: isVillageArrived(id),
+            isComing: isVillageComing(key),
+            working: false,
+            councilOn: isCouncilOn(),
+            visible: document.visibilityState === 'visible',
+          })) sayUnheard(agent, autoSpeak)
+        }
+        if (agent.log === was.log) continue
         // A finished reply just landed in the thread.
         const last = agent.log[agent.log.length - 1]
         if (!last || last === was.log[was.log.length - 1] || last.type !== 'text' || last.parentToolUseId || last.history) continue
@@ -150,14 +195,23 @@ export function VillageVoice() {
         if (isCouncilOn()) {
           // One voice at a time, and the moderator says whose: a member's line is kept for its turn (`speak next`).
           if (isCouncilMember(id)) {
-            markVillageReplyHeard(keyOf(agent), last.ts)
+            markVillageReplyHeard(key, last.ts)
             offerCouncilLine(id, spoken)
           }
           continue
         }
-        // The owner is with this agent (its panel or screen is open), or it came to him and stands in front of him:
-        // he hears the reply as it lands.
-        if (engine.focusedAgentId === id || (isVillageArrived(id) && isVillageComing(keyOf(agent)))) sayUnheard(agent)
+        // The owner is with this agent (its panel or screen is open), or it has already arrived beside him:
+        // he hears the reply once it is no longer working. If it is still walking toward him, it waits for arrival.
+        if (shouldAutoSpeakOnReply({
+          mode: getVillageVoiceMode(),
+          agentAutoSpeak: autoSpeak,
+          focused: engine.focusedAgentId === id,
+          arrived: isVillageArrived(id),
+          isComing: isVillageComing(key),
+          working: agent.status === 'working',
+          councilOn: false,
+          visible: document.visibilityState === 'visible',
+        })) sayUnheard(agent, autoSpeak)
       }
     })
     return () => {
@@ -166,6 +220,7 @@ export function VillageVoice() {
       unstage()
       unwatchEngine()
       unwatchWorld()
+      inFlightSpeech.clear()
       stopVillageSpeech()
     }
   }, [])

@@ -51,7 +51,21 @@ function notifySpellListeners() {
   }
 }
 
+/** How many poses have been published so far (it only grows, whatever the clock does): a reader that must not act on a pose from before some
+ *  event notes the count at that event and trusts only a pose whose count is higher. 0 while there is no pose. */
+let publishedPoseCount = 0
+let latestPlayerAvatarPoseSeq = 0
+export function getPlayerAvatarPoseSeq(): number {
+  return latestPlayerAvatarPose ? latestPlayerAvatarPoseSeq : 0
+}
+/** The count of poses published so far, pose or none: the mark a reader takes at an event. */
+export function getPlayerAvatarPoseCount(): number {
+  return publishedPoseCount
+}
+
 export function setPlayerAvatarPose(pose: PlayerAvatarPose | null): void {
+  publishedPoseCount += 1
+  latestPlayerAvatarPoseSeq = publishedPoseCount
   latestPlayerAvatarPose = pose
     ? {
         position: cloneVec3(pose.position),

@@ -29,6 +29,7 @@ import { noteCameraEvent } from '../../lib/camera-blackbox'
 import { parseFollowPrefs, wantsCome, wantsFollow, withComeChoice, withFollowChoice, type FollowPrefs, type VisitSpot } from '../../lib/village/village-follow'
 import { SPOKEN_MAX_CHARS, cleanSpoken } from '../../lib/village/village-spoken'
 import { mayMakeLines, speaksByItself, voiceModeFrom, type VoiceMode } from '../../lib/village/voice-mode'
+import { parseAutoSpeakPrefs, wantsAutoSpeak, withAutoSpeakChoice, type AutoSpeakPrefs } from '../../lib/village/voice-autoplay'
 import { fieldMap, voiceOps, voicesFromIdentity } from '../../lib/village/village-identity'
 import { getVillageIdentity, isVillageIdentityOffline, isVillageIdentityReady, queueVillageIdentity, subscribeVillageIdentity } from '../../lib/village/village-identity-client'
 import { dealVoice, parseVoicePrefs, playbackRateFor, speechSpeedPlan, speedOf, voiceChosenBy, voiceOf, withVoicePrefs, type VoicePrefs } from '../../lib/village/village-voices'
@@ -39,6 +40,15 @@ const FOLLOW_KEY = 'oasis.village.follow'
 let followPrefs: FollowPrefs | null = null
 let followVersion = 0
 const followListeners = new Set<() => void>()
+
+/** Guard storage getters too: restricted browsers can throw on `window.localStorage` itself. */
+function safeStorage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window[kind]
+  } catch {
+    return null
+  }
+}
 
 /** The store on this PC (village-identity.ts), once it is loaded; null before that or without it. */
 function storeFile() {
@@ -118,6 +128,53 @@ export function setVillageCome(key: string, on: boolean): void {
   }
   followVersion += 1
   followListeners.forEach(listener => listener())
+}
+
+// ─── per-agent autoplay voice messages on arrival (off until switched on per agent) ──
+
+const AUTO_SPEAK_KEY = 'oasis.village.autoSpeak'
+let autoSpeakPrefs: AutoSpeakPrefs | null = null
+let autoSpeakVersion = 0
+const autoSpeakListeners = new Set<() => void>()
+
+function loadAutoSpeakPrefs(): AutoSpeakPrefs {
+  if (autoSpeakPrefs === null) {
+    const file = storeFile()
+    if (file) return (autoSpeakPrefs = fieldMap(file, 'autoSpeak'))
+    try {
+      autoSpeakPrefs = parseAutoSpeakPrefs(safeStorage('localStorage')?.getItem(AUTO_SPEAK_KEY))
+    } catch {
+      autoSpeakPrefs = {}
+    }
+  }
+  return autoSpeakPrefs
+}
+
+/** Does this agent play its spoken reply automatically when it arrives beside the owner? Off by default. */
+export function isAgentAutoSpeakOn(key: string): boolean {
+  return wantsAutoSpeak(loadAutoSpeakPrefs(), key)
+}
+
+export function setAgentAutoSpeak(key: string, on: boolean): void {
+  autoSpeakPrefs = withAutoSpeakChoice(loadAutoSpeakPrefs(), key, on)
+  // Persist explicit false when turned off so adoptSessionChoices never restores an older session's true.
+  queueVillageIdentity([{ agent: key, set: { autoSpeak: on } }])
+  try {
+    safeStorage('localStorage')?.setItem(AUTO_SPEAK_KEY, JSON.stringify(autoSpeakPrefs))
+  } catch {
+    // Storage blocked: the choice lasts for this page only.
+  }
+  autoSpeakVersion += 1
+  autoSpeakListeners.forEach(listener => listener())
+}
+
+export function subscribeAgentAutoSpeak(listener: () => void): () => void {
+  autoSpeakListeners.add(listener)
+  return () => { autoSpeakListeners.delete(listener) }
+}
+
+export function getAgentAutoSpeakVersion(): number {
+  return autoSpeakVersion
 }
 
 // Where the agents that are away from their desks stand or are headed (VillageStation writes it), so that
@@ -224,10 +281,11 @@ export function onVillageArrive(listener: (agentId: string) => void): () => void
  * Make a line's clip ahead of time (the owner is walking up to the agent: E or F is likely next), so it starts
  * the moment he opens it. Only where it could be played right now: a muted, hidden or silent tab makes no clip.
  */
-export function warmVillageSpeech(text: string, settings: AgentVoiceSettings): void {
+export function warmVillageSpeech(text: string, settings: AgentVoiceSettings, agentAutoSpeak = false): void {
   const listener = getAudioListener()
   const clean = cleanSpoken(text, SPOKEN_MAX_CHARS)
-  if (!clean || councilOnly || listener?.context.state !== 'running' || !isVillageVoiceOn() || document.visibilityState !== 'visible') return
+  const allowed = agentAutoSpeak ? canVillageVoiceMake() : isVillageVoiceOn()
+  if (!clean || councilOnly || listener?.context.state !== 'running' || !allowed || document.visibilityState !== 'visible') return
   // Made ahead only on v4 (about 2 s to make): a Turbo clip is ready in about a second, and one made for an agent he
   // walks past without opening would be bought for nothing.
   if (getVoiceOutQuality() === 'turbo') return
@@ -412,10 +470,13 @@ function saveVoicePrefs(next: VoicePrefs, announce: boolean): void {
 }
 
 let lastOwnVoices = ''
-// Another tab or window changed a voice, a follow or a come-to-me (or the store just loaded): read them again.
+// Another tab or window changed a voice, a follow, a come-to-me or autoplay (or the store just loaded): read them again.
 subscribeVillageIdentity(() => {
   const file = storeFile()
-  if (!file) return
+  if (!file) {
+    autoSpeakPrefs = null
+    return
+  }
   const voices = parseVoicePrefs(JSON.stringify(voicesFromIdentity(file)))
   // The agents' own choices (ownVoice) count too: a `voice.mjs set` must reach the page without anything else changing.
   const owns = JSON.stringify(Object.entries(file.agents).filter(([, a]) => a.ownVoice).map(([k, a]) => [k, a.ownVoice]))
@@ -432,6 +493,12 @@ subscribeVillageIdentity(() => {
     comePrefs = come
     followVersion += 1
     followListeners.forEach(listener => listener())
+  }
+  const autoSpeak = fieldMap(file, 'autoSpeak')
+  if (JSON.stringify(autoSpeak) !== JSON.stringify(autoSpeakPrefs)) {
+    autoSpeakPrefs = autoSpeak
+    autoSpeakVersion += 1
+    autoSpeakListeners.forEach(listener => listener())
   }
 })
 

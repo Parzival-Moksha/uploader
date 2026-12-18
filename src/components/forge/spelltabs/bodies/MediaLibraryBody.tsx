@@ -192,7 +192,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
     } else if (kind === 'video') {
       enterPlacementMode(buildVideoPlacementPending({ name, videoUrl: entry.url }))
     } else {
-      enterPlacementMode(buildAudioPlacementPending({ name: name || 'Loudspeaker', audioUrl: entry.url, defaultScale: 2 }))
+      enterPlacementMode(buildAudioPlacementPending({ name: name || 'Loudspeaker', audioUrl: entry.url }))
     }
     window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
   }

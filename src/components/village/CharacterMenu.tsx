@@ -43,11 +43,15 @@ import {
 } from './academy-store'
 import { getKeychainState, refreshKeychainIfOlder, setKeychainShown, subscribeKeychain } from './keychain-store'
 import { SkillMapBoard } from './VillageAcademyMap'
+import { HostedAcademyPanel } from './HostedAcademyPanel'
 import { KeychainPanel } from './VillageAcademyKeychain'
 import { AcademySheet } from './VillageAcademyReader'
 import { isTypingTarget } from './village-actions'
 import { AvatarGallery } from '../forge/AvatarGallery'
 import { showNotice } from '../forge/GlobalNotice'
+import { claimProfileChangeXp } from '@/lib/profile-change-xp'
+import { ProfileChangeToast } from './ProfileChangeToast'
+import { CharacterAvatarGrid } from './CharacterAvatarGrid'
 import { ClaudeTokenScore } from '../forge/ClaudeTokenScore'
 import { paceText, shownAccounts, windowText } from '../../lib/village/village-accounts'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '../../lib/profile-defaults'
@@ -68,9 +72,22 @@ import { renderBodyPortrait } from './body-portrait'
 import { HOSTED_PICTURE_MAX_BYTES, LOCAL_PICTURE_MAX_BYTES, pictureUploadPlan, shrinkPicture } from '@/lib/shrink-picture'
 import { BodyShowcase } from './BodyShowcase'
 import { CreditsCard } from './CreditsCard'
+import { createBodyWearController, type BodyWearControllerDeps } from '@/lib/forge/body-wear-controller'
 
 const PROFILE_URL = '/api/profile'
 persistCachedJson(PROFILE_URL)
+
+// Shared across CharacterMenu mounts so closing & reopening the menu mid-save
+// still serializes earlier gallery picks ahead of newer ones (latest-choice-wins).
+let characterWearDeps: BodyWearControllerDeps = {
+  getCurrentAvatarUrl: () => useOasisStore.getState().avatar3dUrl || null,
+  applyAvatarUrl: url => useOasisStore.getState().setAvatar3dUrl(url),
+  closePicker: () => {},
+  invalidateProfile: () => { void invalidateCachedJson(PROFILE_URL) },
+  claimXp: () => {},
+  defaultAvatarUrl: DEFAULT_PROFILE_AVATAR_3D_URL,
+}
+const characterWearController = createBodyWearController(() => characterWearDeps)
 
 interface Profile {
   xp: number
@@ -142,7 +159,8 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
   })
   const picture = withProfileAvatarBust(profile.avatar_url, version) || avatarPortraitUrlForAvatar(body)
 
-  const done = () => { setVersion(Date.now()); setChoosing(false); profileChanged() }
+  // A new picture pays once ever (the owner, 15 Dec: he could not tell if it paid); the banner says what happened.
+  const done = () => { setVersion(Date.now()); setChoosing(false); profileChanged(); void claimProfileChangeXp('profile-picture', hosted) }
   const fromFile = async (file: File | undefined) => {
     if (!file) return
     if (!file.type.startsWith('image/')) { setError('That file is not a picture (JPEG, PNG, WebP or GIF).'); return }
@@ -270,11 +288,11 @@ function WizardStats({ profile }: { profile: Profile }) {
 }
 
 /**
- * The Academy's tabs (Skills, Keys) and this machine's accounts belong to the local Oasis. On the deployed demo the
- * menu is the Character tab only (the owner, 28 Nov, via the Innkeeper: Keys hidden on the demo, Skills hidden or
- * working). Skills come back here by setting SKILLS_ON_DEMO once the skill map works there.
+ * The Academy's live map, its polling and this machine's accounts belong to the local Oasis. The deployed demo shows
+ * the Skills and Keys tabs too (the owner, 15 Dec, for the workshop), but as browser-only panels: the public skill
+ * catalog and a key checklist ticked in the visitor's own browser (HostedAcademyPanel; KeychainPanel routes itself),
+ * never a local API.
  */
-const SKILLS_ON_DEMO = false
 function useAcademyHere(): { academy: boolean; hosted: boolean } {
   const academy = useAcademyEnabled()
   const hosted = useIsHostedOasis()
@@ -292,7 +310,7 @@ function useNarrowScreen(): boolean {
 
 // ─── the Character tab ──────────────────────────────────────────────────────
 
-function CharacterTabView({ profile, onPickAvatar, focusSection }: { profile: Profile | null; onPickAvatar: () => void; focusSection: CharacterSection | null }) {
+function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: { profile: Profile | null; onPickAvatar: () => void; onWearBody: (avatarUrl: string) => void; focusSection: CharacterSection | null }) {
   const subscriptions = shownAccounts(useOasisStore(st => st.agentEngine.connection.server?.accounts || null))
   const keys = useSyncExternalStore(subscribeKeychain, () => getKeychainState().keys, () => getKeychainState().keys)
   const trainees = useSyncExternalStore(subscribeAcademy, () => getAcademyState().trainees, () => getAcademyState().trainees)
@@ -363,7 +381,10 @@ function CharacterTabView({ profile, onPickAvatar, focusSection }: { profile: Pr
             </KitCard>
           </div>
         )}
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-3 xl:min-h-0">
+        {/* The deployed Oasis shows no token-maxing, so the right side holds the bodies to wear (the owner, 15 Dec); a
+            phone keeps the Avatar Picker (the one-column layout above), and an install keeps its accounts. */}
+        {hosted && !narrow && <div className="xl:min-h-0 xl:flex-1"><CharacterAvatarGrid currentAvatarUrl={body} onSelect={onWearBody} onOpenPicker={onPickAvatar} /></div>}
         {!hosted && <KitCard>
           <div className="mb-2 flex items-baseline justify-between gap-2">
             <div className={TEXT.label}>Accounts</div>
@@ -435,9 +456,28 @@ function Menu() {
   const sheetSkill = readerMap && reader ? sheetContent?.skills.find(skill => skill.id === reader) || null : null
 
   const loadProfile = useCallback(() => { void invalidateCachedJson(PROFILE_URL) }, [])
+  // Wearing a body (from the Avatar Picker or the grid): serialized latest-choice-wins controller
+  // shared across Menu mounts so a delayed earlier pick can never overwrite a newer pick on disk.
+  const menuMountedRef = useRef(true)
+  useEffect(() => {
+    menuMountedRef.current = true
+    return () => { menuMountedRef.current = false }
+  }, [])
+  characterWearDeps = {
+    getCurrentAvatarUrl: () => useOasisStore.getState().avatar3dUrl || profile?.avatar_3d_url || null,
+    applyAvatarUrl: url => setAvatar3dUrl(url),
+    closePicker: () => { if (menuMountedRef.current) setPicking(false) },
+    invalidateProfile: loadProfile,
+    claimXp: (_before, _next) => { void claimProfileChangeXp('avatar-body', hosted) },
+    defaultAvatarUrl: DEFAULT_PROFILE_AVATAR_3D_URL,
+  }
+  const wearBody = useCallback(
+    (avatarUrl: string | null) => characterWearController.wearLocalPath(avatarUrl),
+    [],
+  )
 
   // The Academy's data: the village polls it already; elsewhere the menu does while it is open.
-  useEffect(() => (isVillageProfileClient() ? undefined : startAcademyRefresh()), [])
+  useEffect(() => (isVillageProfileClient() || hosted ? undefined : startAcademyRefresh()), [hosted])
   // The map and the keychain run only while their tab is on screen.
   useEffect(() => {
     setAcademyMapShown(academy && tab === 'skills')
@@ -449,13 +489,13 @@ function Menu() {
   }, [tab, academy])
   useEffect(() => { if (focusKey) clearCharacterFocus() }, [focusKey])
 
-  const tabs = CHARACTER_TABS.filter(item => academy || item.id === 'character' || (hosted && SKILLS_ON_DEMO && item.id === 'skills'))
+  const tabs = CHARACTER_TABS.filter(item => academy || hosted || item.id === 'character')
   const shownTab: CharacterTab = tabs.some(item => item.id === tab) ? tab : 'character'
 
   return (
     <div
       // Clear of the HUD rail (Menu, World, Spells, Agents) down the left edge.
-      className="fixed inset-0 flex items-center justify-center p-[3vh] md:pl-[180px]"
+      className="fixed inset-0 flex items-center justify-center p-[3vh] md:pl-[180px] md:pr-[4vw]"
       style={{ zIndex: 'var(--z-place)', background: 'radial-gradient(ellipse at center, rgba(5,8,18,0.5) 0%, rgba(2,4,10,0.8) 100%)', backdropFilter: 'blur(9px) saturate(0.8)', WebkitBackdropFilter: 'blur(9px) saturate(0.8)', animation: 'characterMenuIn 220ms ease-out' }}
       onMouseDown={event => { if (event.target === event.currentTarget) closeCharacter() }}
       onContextMenu={event => event.preventDefault()}
@@ -466,13 +506,14 @@ function Menu() {
         title={profile ? `${resolveVisitorDisplayName(getOrCreatePresencePlayerId(), { profileName: profile.displayName, storedName: readStoredPresenceName() })} · Level ${profile.level}` : 'Character'}
         onClose={closeCharacter}
         headerExtra={<div className="min-w-[280px]" role="tablist"><KitTabs tabs={tabs.map(item => ({ id: item.id, label: item.label, title: item.hint }))} active={shownTab} onChange={setCharacterTab} /></div>}
-        className="h-full max-h-[920px] w-full max-w-[1260px]"
+        className="h-full max-h-[940px] w-full max-w-[2000px]"
       >
         <div className="relative h-full min-h-[60vh]">
-          {shownTab === 'character' && <CharacterTabView profile={profile} onPickAvatar={() => setPicking(true)} focusSection={focusSection} />}
+          <ProfileChangeToast />
+          {shownTab === 'character' && <CharacterTabView profile={profile} onPickAvatar={() => setPicking(true)} onWearBody={avatarUrl => { void wearBody(avatarUrl) }} focusSection={focusSection} />}
           {shownTab === 'skills' && (
             <KitCard className="relative h-[calc(100%-2px)] min-h-[60vh] overflow-hidden !p-0" data-character-tab="skills">
-              <SkillMapBoard />
+              {hosted ? <HostedAcademyPanel /> : <SkillMapBoard />}
             </KitCard>
           )}
           {shownTab === 'keys' && (
@@ -488,18 +529,7 @@ function Menu() {
       {picking && (
         <AvatarGallery
           currentAvatarUrl={wornAvatar || profile?.avatar_3d_url || null}
-          onSelect={async avatarUrl => {
-            setAvatar3dUrl(avatarUrl || DEFAULT_PROFILE_AVATAR_3D_URL)
-            setPicking(false)
-            try {
-              await fetch('/api/profile/avatar3d', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ url: avatarUrl, urlType: avatarUrl ? 'localPath' : 'remove' }),
-              })
-            } catch { /* the body is on screen already; the profile keeps the old one */ }
-            loadProfile()
-          }}
+          onSelect={wearBody}
           onClose={() => setPicking(false)}
         />
       )}

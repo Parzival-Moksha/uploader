@@ -657,8 +657,8 @@ export function faceHeightFrom(headJoint: number | null, top: number | null): nu
 }
 
 /**
- * How many screen CSS px one of the F screen's CSS px covers in this view (HtmlInScene screenScale): drawn at that
- * zoom, its texture meets the screen one to one and its text stays crisp. Undefined when there is nothing sensible.
+ * How many screen CSS px one of the F screen's CSS px covers in this view (HtmlInScene screenScale). Laying the
+ * content out at that zoom keeps the text crisp at its projected size. Undefined when there is nothing sensible.
  */
 export function screenScaleOf(layout: Pick<FaceScreenLayout, 'screenWidthShare' | 'windowPx'>, viewWidthCss: number): number | undefined {
   const scale = (layout.screenWidthShare * viewWidthCss) / Math.max(1, layout.windowPx.width)

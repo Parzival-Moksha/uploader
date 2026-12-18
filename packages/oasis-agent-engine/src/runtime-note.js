@@ -67,7 +67,9 @@ export function saidTo(dir, name, { limit = 4, since = 0, days = 7, maxChars = 5
 }
 
 /** What was in work: the last talk of its thread (the engine's backlog events), oldest first, in plain lines. */
-export function recentWork(events, { limit = 6, maxChars = 300 } = {}) {
+export function recentWork(events, opts = {}) { return workLines(events, opts).map((x) => x.line); }
+/** The same lines with whether the owner himself said each: from.kind 'owner', or no sender and no agent stamp. */
+function workLines(events, { limit = 6, maxChars = 300 } = {}) {
   const out = [];
   const seen = new Set();
   for (const e of events || []) {
@@ -80,12 +82,22 @@ export function recentWork(events, { limit = 6, maxChars = 300 } = {}) {
       if (e.uuid) { if (seen.has(e.uuid)) continue; seen.add(e.uuid); }
       const who = e.from?.kind === 'owner' || !e.from ? 'him' : e.from.name || e.from.kind;
       const t = String(e.text).replace(HARNESS, '');
-      if (t.trim()) out.push(`${who}: ${clip(t, maxChars)}`);
+      if (t.trim()) out.push({ line: `${who}: ${clip(t, maxChars)}`, owner: e.from?.kind === 'owner' || (!e.from && !/^\s*[[(]?Oasis from:/i.test(t)) });
     } else if (e?.kind === 'text' && e.text && !e.parentToolUseId) {
-      out.push(`you: ${clip(e.text, maxChars)}`);
+      out.push({ line: `you: ${clip(e.text, maxChars)}`, owner: false });
     }
   }
   return out.slice(-limit);
+}
+
+/**
+ * What he asked of this agent before the excerpt starts (the last `window` lines of recentWork): his own lines only, oldest
+ * first. The excerpt is the last 20 lines; a request older than that would otherwise survive a move only if the small-model
+ * summary happened to keep it (Hipster, 17 Dec: continuity over successive moves).
+ */
+export function olderAsks(events, { window = 20, limit = 8, maxChars = 400 } = {}) {
+  const all = workLines(events, { limit: Number.MAX_SAFE_INTEGER, maxChars });
+  return all.slice(0, Math.max(0, all.length - window)).filter((x) => x.owner).map((x) => x.line).slice(-limit);
 }
 
 // States that mean a mission is still alive. Anything else (shipped, closed, merged, verified, parked, idea...) is not.
@@ -121,13 +133,29 @@ export function namedRefs(messages, { hashes = 6, branches = 3 } = {}) {
   return { hashes: h.slice(-hashes), branches: b.slice(-branches) };
 }
 
+// The sentences a brief opens its sections with, so a stored brief can be taken apart again.
+const SECTION = /The last messages of your thread:|A short summary of your older thread|Before that stretch,|Your open missions:|What you named last:|Your old thread lies|That \w+ thread lies|This is a brief the engine wrote|Carry on from here/;
+/**
+ * A brief as it is kept for the next move: the handover file goes (it is read fresh at every move, and a second hop used to
+ * spend its first 3,500 characters on a copy of it, cutting the real requests off: Hipster, 17 Dec), and so does the
+ * closing boilerplate. What stays, in order: the asks, the excerpt, the summary, missions, refs.
+ */
+export function condenseBrief(brief) {
+  return String(brief || '')
+    .replace(new RegExp(String.raw`Your handover file \([^)]*\): [\s\S]*?(?= (?:${SECTION.source}))`), '')
+    .replace(/There is no handover file for you\.\s*/, '')
+    .replace(/ This is a brief the engine wrote[\s\S]*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 const hm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
 /**
  * The note. back: it returns to a session it had on this runtime before (what happened in between).
  * oldThread: where the thread it leaves lies ({ runtime, sessionId, file }).
  */
-export function moveNote({ name, from, to, said = [], work = [], messages = null, handover = null, oldThread = null, back = false, missions = [], refs = null, summary = null, earlier = null, toModel = null, fromModel = null }) {
+export function moveNote({ name, from, to, said = [], work = [], messages = null, handover = null, oldThread = null, back = false, missions = [], refs = null, summary = null, coverage = null, earlier = null, toModel = null, fromModel = null, asks = [] }) {
   // The runtime alone says little: Gemini's Antigravity runs Claude Opus too (Quentin, 9 Dec). Name the model when it is known.
   const onTo = toModel ? `${to} (model ${plain(toModel)})` : to;
   const onFrom = fromModel ? `${from} (model ${plain(fromModel)})` : from;
@@ -135,6 +163,8 @@ export function moveNote({ name, from, to, said = [], work = [], messages = null
   parts.push(back
     ? `[Oasis move: you, ${name}, are back on ${onTo}, in the session you had here before; meanwhile you ran on ${onFrom}, in a thread this session never saw. You talk with the owner of this Oasis and its agents, as before.`
     : `[Oasis move: you, ${name}, now run on ${onTo} (until now ${onFrom}). Same agent: your name, body, card, folder, memory and world tools stay; your earlier thread stays on ${from} and this session has not seen it. You talk with the owner of this Oasis and its agents.`);
+  // Early in the note on purpose: the next move keeps only the front of this brief (`earlier`, below).
+  if (asks.length) parts.push(`What he asked of you, oldest first, as excerpts of up to 400 characters each, in his words (kept in front so the requests survive across moves): ${asks.map((m) => plain(m)).join(' | ')}`);
   if (said.length) parts.push(`${back ? 'What he said to you while you were away' : 'The last things he said to you'}, in his own words: ${said.map((s) => `(${hm(s.at)}) "${s.text}"`).join(' ')}`);
   if (work.length) parts.push(`${back ? `What went on there, on ${from}` : 'What was in work there'}: ${work.join(' | ')}`);
   // The owner's order of 8 Dec: the new session's first message is the handover file plus the last 20 thread messages.
@@ -144,9 +174,9 @@ export function moveNote({ name, from, to, said = [], work = [], messages = null
       : 'There is no handover file for you.');
     if (Array.isArray(messages) && messages.length) parts.push(`The last messages of your thread: ${messages.map((m) => plain(m)).join(' | ')}`);
   }
-  if (summary) parts.push(`A short summary of your older thread, written by a small model from the whole of it (it can be wrong; the lines above are exact): ${plain(summary)}`);
+  if (summary) parts.push(`A short summary of your older thread, written by a small model from ${coverage ? plain(coverage) : 'the newest part of it'} (it can be wrong, and it does not see anything older; the lines above are exact): ${plain(summary)}`);
   // The brief it was given at the move before this one: a second hop would otherwise know only the stretch it just left.
-  if (earlier) parts.push(`Before that stretch, at your last move, you were given this brief (kept so nothing is lost across two moves): ${plain(String(earlier).replace(/^\[Oasis move:\s*/, '').replace(/\]\s*$/, '')).slice(0, 3500)}`);
+  if (earlier) parts.push(`Before that stretch, at your last move, you were given this brief (kept so nothing is lost across two moves): ${plain(condenseBrief(String(earlier).replace(/^\[Oasis move:\s*/, '').replace(/\]\s*$/, ''))).slice(0, 6000)}`);
   if (missions.length) parts.push(`Your open missions: ${missions.map((m) => `${plain(m.title)} (${m.file}, ${plain(m.state)})`).join('; ')}.`);
   if (refs && (refs.hashes.length || refs.branches.length)) parts.push(`What you named last: ${[refs.branches.length ? `branch ${refs.branches.map(plain).join(', ')}` : '', refs.hashes.length ? `hashes ${refs.hashes.join(', ')}` : ''].filter(Boolean).join('; ')}.`);
   if (oldThread?.sessionId) parts.push(`${back ? `That ${from} thread` : 'Your old thread'} lies on disk: ${oldThread.file || `${oldThread.runtime} session ${oldThread.sessionId}`}${oldThread.file ? '' : ` (${oldThread.runtime} session ${oldThread.sessionId})`}; reading it may ask the owner for a permission, so lean on this brief.`);

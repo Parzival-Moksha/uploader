@@ -60,7 +60,7 @@ import { createSpatialWebObjectFromTemplate, SPATIAL_WEB_ASSET_TEMPLATES } from 
 import { useOasisCapabilities } from '@/lib/oasis-mode-client'
 import { MusicBody } from './spelltabs/bodies/MusicBody'
 import { VideoBody } from './spelltabs/bodies/VideoBody'
-import { FUNCTIONAL_THUMBNAIL_URL, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
+import { functionalThumbnail, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
 import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
 import { CRAFT_MODEL_OPTIONS } from '../../lib/craft-models'
 import { LEGACY_LOCAL_NOT_IN_BUILD, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, spellTileSrc, type SpellId } from '../../lib/spellbook'
@@ -908,7 +908,6 @@ function MediaTab({ cols, onRequestDelete }: { cols: number; onRequestDelete: (t
                       enterPlacementMode(buildAudioPlacementPending({
                         name: item.name.replace(/\.[^.]+$/, '') || 'Loudspeaker',
                         audioUrl: item.url,
-                        defaultScale: 2,
                       }))
                     }
                   }}
@@ -2339,7 +2338,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                       id={template.id}
                       name={template.label}
                       type="spatial"
-                      thumbnailUrl={FUNCTIONAL_THUMBNAIL_URL}
+                      thumbnailUrl={functionalThumbnail({ id: template.id, type: template.type, visualStyle: template.visualStyle })}
                       subtitle={template.subtitle}
                       accentColor={template.accentColor}
                       onClick={() => placeSpatialWebTemplate(template)}
@@ -2659,7 +2658,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                           id={object.id}
                           name={object.label}
                           type="placed"
-                          thumbnailUrl={FUNCTIONAL_THUMBNAIL_URL}
+                          thumbnailUrl={functionalThumbnail({ type: object.type, visualStyle: object.visualStyle, testMode: object.action?.testMode === true })}
                           subtitle={object.type}
                           accentColor={selectedObjectId === object.id ? '#3B82F6' : (object.accentColor || '#22D3EE')}
                           isInWorld

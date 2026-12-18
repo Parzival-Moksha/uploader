@@ -12,6 +12,8 @@ import { useInputManager, type InputState } from '../../lib/input-manager'
 import { isDecisionInFlight, selectNextAgentForN, type EngineDecisionState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { isStageWorldName } from '../../lib/village/village-stage'
+import { getViewerUserIdClient } from '../../lib/viewer-identity-client'
+import { canListVoiceWindow } from '../../lib/village/voice-window-menu'
 import { getSelectedVillageAgent } from '../../lib/village/agent-selection'
 import { dismissVillageAgent } from './village-leave'
 import { isVillageConfirmOpen } from './VillageConfirm'
@@ -58,6 +60,7 @@ interface VillagePlaces {
   stations: Map<string, VillageStationPlacement>
   live: Map<string, VillageStationPlacement>
   avatars: Record<string, string>
+  avatarListeners: Set<() => void>
   minis: Map<string, Array<VillageSubagentRef & { position: Vec3; local?: Vec3 }>>
   nearbyMini: VillageSubagentRef | null
   nearbyMiniListeners: Set<() => void>
@@ -75,6 +78,7 @@ const places: VillagePlaces = (() => {
   record.stations ??= new Map()
   record.live ??= new Map()
   record.avatars ??= {}
+  record.avatarListeners ??= new Set()
   record.minis ??= new Map()
   record.nearbyMini ??= null
   record.nearbyMiniListeners ??= new Set()
@@ -116,6 +120,12 @@ export function getVillageStation(agentId: string): VillageStationPlacement | nu
 
 export function setVillageAvatars(next: Record<string, string>): void {
   places.avatars = next
+  places.avatarListeners.forEach(listener => listener())
+}
+
+export function subscribeVillageAvatars(listener: () => void): () => void {
+  places.avatarListeners.add(listener)
+  return () => { places.avatarListeners.delete(listener) }
 }
 
 export function getVillageAvatar(agentId: string): string | null {
@@ -125,6 +135,16 @@ export function getVillageAvatar(agentId: string): string | null {
 /** The agent's desk, wherever the agent itself is. */
 export function getVillageDesk(agentId: string): VillageStationPlacement | null {
   return places.stations.get(agentId) || null
+}
+
+/**
+ * A called or following agent standing within AWAY_PROMPT_RADIUS keeps T / E / F whatever else is around (the rule
+ * updateVillageProximity applies to the wall and the tree). A loudspeaker takes the media keys through the same rule.
+ */
+export function awayAgentHoldsKeys(agentId: string, actor: Vec3 | null): boolean {
+  const at = getVillageAnchors()[agentId]
+  const distance = actor && at ? Math.hypot(actor[0] - at[0], actor[2] - at[2]) : null
+  return awayAgentWinsPrompt(liveStations.has(agentId), distance)
 }
 
 export function getVillageAnchors(): Record<string, Vec3> {
@@ -636,14 +656,28 @@ export function isVillageFocusBlocked(state: InputState = useInputManager.getSta
   return state === 'placement' || state === 'paint'
 }
 
+function canTakeVillageFocus(): boolean {
+  const { inputState } = useInputManager.getState()
+  if (!isVillageFocusBlocked(inputState)) return true
+  // Taking focus would replace the stored camera mode with the active tool.
+  showNotice(inputState === 'paint' ? 'Finish painting first.' : 'Finish placing first, or press Esc to cancel it.', 'warn', { hint: true })
+  return false
+}
+
+/** Recheck the window on the click. It can disappear or become private while the list is open. */
+export function focusVillageVoiceWindow(id: string): boolean {
+  const store = useOasisStore.getState()
+  const win = store.placedAgentWindows.find(w => w.id === id)
+  if (!win || !canListVoiceWindow(win, getViewerUserIdClient(), store.behaviors[id]?.visible)) return false
+  if (!canTakeVillageFocus()) return false
+  store.focusAgentWindow(id)
+  return true
+}
+
 export function focusVillageAgent(agentId: string): boolean {
   const store = useOasisStore.getState()
   if (!store.agentEngine.agents[agentId]) return false
-  if (isVillageFocusBlocked()) {
-    // enterAgentFocus would remember `placement` as the camera to return to (noclip after Esc).
-    showNotice('Finish placing first, or press Esc to cancel it.', 'warn', { hint: true })
-    return false
-  }
+  if (!canTakeVillageFocus()) return false
   // One camera owner at a time: drop any world agent-window / picture zoom first.
   if (store.focusedAgentWindowId) store.focusAgentWindow(null)
   if (store.focusedImageId) store.focusImage(null)

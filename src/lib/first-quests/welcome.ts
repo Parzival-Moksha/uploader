@@ -57,3 +57,12 @@ export function choiceFromSave(raw: unknown, started: boolean): WelcomeChoice | 
   if (raw === 'build' || raw === 'shoot' || raw === 'random') return raw
   return started ? 'random' : null
 }
+
+/**
+ * Whether the first-arrival chooser (Build / Shoot / Random) is on screen. It waits while the Character menu is open:
+ * it sits above every menu, and on the demo it covered the Keys cards' "Get it" and "Have it" until "skip all"
+ * (Hacker's stage check, 15 Dec). It comes back, unanswered, when the menu closes.
+ */
+export function welcomeChooserShows(welcoming: boolean, characterOpen: boolean): boolean {
+  return welcoming && !characterOpen
+}

@@ -640,6 +640,13 @@ function turnSinceAt(agent: EngineAgentState, status: string, reason: string | n
 export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot, at: number): EngineAgentState {
   const kind = snap.kind || agent.kind
   const status = snap.status || agent.status
+  // Each snapshot describes the whole harness. An omitted runtime means Claude, even after a move.
+  const runtime = snap.runtime && ENGINE_RUNTIMES.includes(snap.runtime) ? snap.runtime : 'claude'
+  const moved = runtime !== agent.runtime
+  // buildOver records the failure line as an outcome immediately after stamping endedAt. These are
+  // the same event, even when the clock ticks between the two writes. Only a later reply supersedes it.
+  const failedBuild = snap.building?.state === 'failed' && snap.building.line && snap.lastOutcome?.reason === snap.building.line
+  const outcomeAt = failedBuild ? snap.building?.endedAt : snap.lastOutcome?.at
   const decisions = kind === 'owned' && Array.isArray(snap.permissions)
     ? snap.permissions
         .map(request => {
@@ -661,9 +668,9 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     sessionId: snap.sessionId ?? agent.sessionId,
     identity: snap.identity ?? agent.identity,
     sessionPath: snap.sessionPath ?? agent.sessionPath,
-    model: snap.model !== undefined ? snap.model : agent.model,
-    // Events (init each turn, model on a switch) are fresher than the snapshot's last-turn model.
-    resolvedModel: agent.resolvedModel ?? snap.resolvedModel ?? null,
+    model: snap.model !== undefined ? snap.model : moved ? null : agent.model,
+    // Model events are fresher than a last-turn snapshot only within the same harness.
+    resolvedModel: moved ? snap.resolvedModel ?? null : agent.resolvedModel ?? snap.resolvedModel ?? null,
     permissionMode: snap.permissionMode !== undefined ? snap.permissionMode : agent.permissionMode,
     effectivePermissionMode: snap.runtime === 'gemini' && Object.prototype.hasOwnProperty.call(snap, 'effectivePermissionMode') ? snap.effectivePermissionMode ?? null : snap.effectivePermissionMode ?? agent.effectivePermissionMode,
     // null is a real value ("back to the default"); only a missing field keeps the old one.
@@ -671,16 +678,14 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     resolvedEffort: snap.resolvedEffort !== undefined ? snap.resolvedEffort : agent.resolvedEffort,
     eyes: typeof snap.eyes === 'boolean' ? snap.eyes : agent.eyes,
     chrome: typeof snap.chrome === 'boolean' ? snap.chrome : agent.chrome,
-    // What runs it now, as the engine reports it: a snapshot is the whole agent, and an engine that names no runtime runs
-    // Claude Code (the runtime trial, 6 Dec: a mark once seen must not stay after the engine stopped saying it).
-    runtime: snap.runtime && ENGINE_RUNTIMES.includes(snap.runtime) ? snap.runtime : 'claude',
+    runtime,
     modes: Array.isArray(snap.modes) ? snap.modes : agent.modes,
     remoteHost: snap.remote !== undefined ? snap.remote?.host || null : agent.remoteHost,
     speak: typeof snap.speak === 'boolean' ? snap.speak : agent.speak,
     // Its helpers at work, as the engine knows them (a reload does not take a replayed start as running).
     subagents: kind === 'owned' && Array.isArray(snap.runningSubagents) ? mergeRunningSubagents(agent.subagents, snap.runningSubagents, at) : agent.subagents,
     voiceChoice: snap.voiceChoice !== undefined ? snap.voiceChoice || null : agent.voiceChoice,
-    lastOutcomeAt: typeof snap.lastOutcome?.at === 'number' ? snap.lastOutcome.at : agent.lastOutcomeAt,
+    lastOutcomeAt: typeof outcomeAt === 'number' ? outcomeAt : agent.lastOutcomeAt,
     resumedAt: snap.resumedAt !== undefined ? snap.resumedAt ?? null : agent.resumedAt,
     account: snap.account !== undefined ? snap.account ?? null : agent.account,
     accountPin: snap.accountPin !== undefined ? snap.accountPin ?? null : agent.accountPin,
@@ -713,7 +718,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     turnSince: turnSinceOf(agent, status, snap, at),
     alive: typeof snap.alive === 'boolean' ? snap.alive : agent.alive,
     pendingUser: typeof snap.pendingUser === 'number' ? snap.pendingUser : agent.pendingUser,
-    models: snap.models && snap.models.length ? snap.models : agent.models,
+    models: snap.models && snap.models.length ? snap.models : moved ? null : agent.models,
     context: snap.context ? normalizeContext(snap.context) : agent.context,
     decisions,
     pendingDecision: decisions[0] || null,

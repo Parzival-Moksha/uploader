@@ -20,6 +20,7 @@ import type { SpatialWebObject } from '../spatial-web'
 import type { PaintStroke } from './paint-stroke'
 import type { Text3DObject } from './text-3d-object'
 import type { WorldSpawn } from '../world-spawn'
+import { holdsDeepLinkUrl } from '../deep-link-url'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // WORLD STATE — the serializable snapshot of everything in a single Forge world
@@ -136,9 +137,10 @@ export function getActiveWorldId(): string {
   return localStorage.getItem('oasis-active-world') || DEFAULT_WORLD_ID
 }
 
-export function setActiveWorldId(id: string, options: { publish?: boolean } = {}): void {
+export function setActiveWorldId(id: string, options: { publish?: boolean; keepDeepLink?: boolean } = {}): void {
   if (typeof window === 'undefined') return
-  if (window.__oasisPreferredWorldId && window.__oasisPreferredWorldId !== id) {
+  const holdUrl = holdsDeepLinkUrl({ keepDeepLink: options.keepDeepLink, preferredWorldId: window.__oasisPreferredWorldId, id })
+  if (!holdUrl && window.__oasisPreferredWorldId && window.__oasisPreferredWorldId !== id) {
     delete window.__oasisPreferredWorldId
     delete window.__oasisPreferredShortCode
   }
@@ -147,7 +149,7 @@ export function setActiveWorldId(id: string, options: { publish?: boolean } = {}
   // in the same place. history.replaceState avoids a Next router re-render
   // (which would re-mount Scene); pure URL-bar update. Only does this for
   // a real world id, not the empty/default sentinel. ─═̷─
-  if (id && id !== DEFAULT_WORLD_ID && typeof window.history?.replaceState === 'function') {
+  if (!holdUrl && id && id !== DEFAULT_WORLD_ID && typeof window.history?.replaceState === 'function') {
     const knownShortCode = window.__oasisWorldShortCodes?.[id]
     const preferredShortCode = window.__oasisPreferredWorldId === id ? window.__oasisPreferredShortCode : undefined
     const shortCode = knownShortCode || preferredShortCode

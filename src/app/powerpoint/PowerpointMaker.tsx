@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { MAX_SLIDES, leftOutMessage, planPick } from '@/lib/powerpoint-pick'
 import { keepNote } from '@/lib/slide-retention'
+import { LayoutPreview } from './LayoutPreview'
 
 type Style = 'boards' | 'stars'
 type Layout = 'circle' | 'alley' | 'zigzag'
@@ -21,6 +22,31 @@ const LAYOUTS: Array<{ id: Layout; title: string; text: string }> = [
   { id: 'alley', title: 'Arched Alley', text: 'A straight corridor, slides on both walls.' },
   { id: 'zigzag', title: '45\u00b0 Zig-Zag Gallery', text: 'A museum walk: left 45\u00b0, right 45\u00b0, left...' },
 ]
+
+const STYLES: Array<{ id: Style; title: string; text: string }> = [
+  { id: 'boards', title: 'Standing boards', text: 'Framed boards on wooden legs, on the ground, in daylight.' },
+  { id: 'stars', title: 'Starry sky', text: 'Slides float in a night sky over a small glowing platform.' },
+]
+
+const INK = '#f5f6ff'
+const MUTED = '#a9accb'
+const FAINT = '#7a7d9f'
+const FONT = '"Inter", "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif'
+
+/** The page's own rules: the responsive grids, the hover lift, the focus ring (inline styles cannot say any of these). */
+const PAGE_CSS = `
+.pp-grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.pp-grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+@media(max-width:700px){.pp-grid3{grid-template-columns:minmax(0,1fr)}.pp-grid2{grid-template-columns:minmax(0,1fr)}}
+.pp-card{position:relative;display:block;padding:10px 10px 14px;border-radius:16px;cursor:pointer;background:rgba(18,17,44,.72);border:1.5px solid rgba(124,128,196,.28);transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease,background .16s ease}
+.pp-card:hover{transform:translateY(-3px);border-color:rgba(125,211,252,.6)}
+.pp-card[data-on]{background:rgba(27,24,66,.92);border-color:#38bdf8;box-shadow:0 0 0 1px rgba(56,189,248,.5),0 12px 40px -12px rgba(56,189,248,.45)}
+.pp-card:focus-within{outline:2px solid #a5f3fc;outline-offset:2px}
+.pp-card input{position:absolute;opacity:0;pointer-events:none}
+.pp-drop:hover:not(:disabled){border-color:#38bdf8}
+.pp-build:hover:not(:disabled){filter:brightness(1.08)}
+@media(prefers-reduced-motion:reduce){.pp-card{transition:none}.pp-card:hover{transform:none}}
+`
 
 type PdfPage = { getViewport(o: { scale: number }): { width: number; height: number }; render(o: { canvasContext: CanvasRenderingContext2D; viewport: unknown }): { promise: Promise<void> }; cleanup(): void }
 type PdfDoc = { numPages: number; getPage(n: number): Promise<PdfPage>; destroy(): Promise<void> }
@@ -264,31 +290,55 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
     }
   }
 
-  const card = (id: Style, title: string, text: string) => (
-    <label style={{ display: 'block', padding: 14, borderRadius: 12, cursor: 'pointer', background: style === id ? '#1b1740' : '#12102a', border: `2px solid ${style === id ? '#38bdf8' : '#3b3566'}` }}>
-      <input type="radio" name="style" value={id} checked={style === id} onChange={() => setStyle(id)} style={{ marginRight: 8 }} />
-      <b>{title}</b>
-      <div style={{ color: '#b4b3cc', fontSize: 14, marginTop: 4 }}>{text}</div>
+  const sectionHead = (n: string, title: string, hint?: string) => (
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, margin: '34px 0 14px' }}>
+      <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: 2, color: '#0b0a1a', background: 'linear-gradient(90deg,#22d3ee,#a78bfa)', borderRadius: 999, padding: '3px 10px' }}>{n}</span>
+      <h2 style={{ margin: 0, fontSize: 21, fontWeight: 700, letterSpacing: -0.2 }}>{title}</h2>
+      {hint ? <span style={{ color: FAINT, fontSize: 14 }}>{hint}</span> : null}
+    </div>
+  )
+
+  const optionCard = (name: 'style' | 'layout', value: string, on: boolean, change: () => void, title: string, text: string, preview: React.ReactNode) => (
+    <label className="pp-card" data-on={on ? '1' : undefined} key={value}>
+      <input type="radio" name={name} value={value} checked={on} onChange={change} />
+      <div style={{ overflow: 'hidden', borderRadius: 11, border: '1px solid rgba(255,255,255,0.08)' }}>{preview}</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '12px 4px 0' }}>
+        <span aria-hidden style={{ width: 16, height: 16, borderRadius: '50%', flex: 'none', border: `2px solid ${on ? '#38bdf8' : '#5b5f93'}`, background: on ? 'radial-gradient(circle,#38bdf8 0 45%,transparent 50%)' : 'transparent' }} />
+        <b style={{ fontSize: 16, letterSpacing: -0.1 }}>{title}</b>
+      </div>
+      <div style={{ color: MUTED, fontSize: 14, lineHeight: 1.4, margin: '4px 4px 0 28px' }}>{text}</div>
     </label>
   )
 
   return (
-    <main style={{ minHeight: '100dvh', background: 'radial-gradient(ellipse at 50% 0%, #2a1a5e 0%, #0b0a1a 55%, #05050a 100%)', color: '#f4f4fb', fontFamily: 'system-ui, sans-serif', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
-      <div style={{ width: '100%', maxWidth: 560 }}>
-        <div style={{ fontSize: 12, letterSpacing: 4, color: '#38bdf8', marginBottom: 10 }}>SLIDES, WALKABLE</div>
-        <h1 style={{ fontSize: 'clamp(30px, 7vw, 46px)', lineHeight: 1.05, margin: '0 0 12px', fontWeight: 700 }}>
-          Walk through your presentation.
+    <main style={{
+      position: 'fixed', inset: 0, overflowY: 'auto', overflowX: 'hidden', color: INK, fontFamily: FONT, padding: '56px 20px 64px',
+      background: [
+        'radial-gradient(900px 520px at 12% -8%, rgba(99,102,241,.38), transparent 62%)',
+        'radial-gradient(760px 480px at 92% 6%, rgba(34,211,238,.20), transparent 60%)',
+        'linear-gradient(rgba(148,163,255,.045) 1px, transparent 1px) 0 0 / 44px 44px',
+        'linear-gradient(90deg, rgba(148,163,255,.045) 1px, transparent 1px) 0 0 / 44px 44px',
+        'linear-gradient(180deg, #0a0a1c 0%, #070716 60%, #04040c 100%)',
+      ].join(', '),
+    }}>
+      <style>{PAGE_CSS}</style>
+      <div style={{ width: '100%', maxWidth: 880, margin: '0 auto', position: 'relative' }}>
+        <div style={{ display: 'inline-block', fontSize: 12, fontWeight: 700, letterSpacing: 3.5, color: '#7dd3fc', border: '1px solid rgba(125,211,252,.35)', borderRadius: 999, padding: '6px 14px', marginBottom: 18, background: 'rgba(14,30,60,.5)' }}>SLIDES, WALKABLE</div>
+        <h1 style={{ fontSize: 'clamp(38px, 7.2vw, 66px)', lineHeight: 1.02, margin: '0 0 16px', fontWeight: 800, letterSpacing: -1.4, textWrap: 'balance' } as React.CSSProperties}>
+          Walk through your{' '}
+          <span style={{ background: 'linear-gradient(90deg,#22d3ee 0%,#a78bfa 60%,#f0abfc 100%)', WebkitBackgroundClip: 'text', backgroundClip: 'text', color: 'transparent' }}>presentation.</span>
         </h1>
-        <p style={{ color: '#b4b3cc', fontSize: 17, lineHeight: 1.5, margin: '0 0 24px' }}>
-          Give it a PDF of your slides, or a handful of photos. They hang in a wide curve around you; stroll along them, or press PageDown to step from slide to slide.
+        <p style={{ color: MUTED, fontSize: 19, lineHeight: 1.55, margin: 0, maxWidth: 640 }}>
+          Give it a PDF of your slides, or a handful of photos. They hang in a 3D gallery around you: stroll along them, or press <kbd style={{ fontFamily: 'inherit', fontSize: 14, fontWeight: 700, color: INK, background: 'rgba(255,255,255,.1)', border: '1px solid rgba(255,255,255,.22)', borderRadius: 6, padding: '1px 7px' }}>PageDown</kbd> to step from slide to slide.
         </p>
         <form onSubmit={make}>
+          {sectionHead('1', 'Your slides')}
           <input ref={input} type="file" multiple accept="application/pdf,.pdf,image/*" hidden onChange={event => { pick(Array.from(event.target.files || [])); event.target.value = '' }} />
-          <button type="button" onClick={() => input.current?.click()} disabled={busy}
+          <button type="button" className="pp-drop" onClick={() => input.current?.click()} disabled={busy}
             onDragOver={event => { event.preventDefault(); if (!busy) setOver(true) }}
             onDragLeave={() => setOver(false)}
             onDrop={event => { event.preventDefault(); setOver(false); if (!busy) pick(Array.from(event.dataTransfer.files || [])) }}
-            style={{ width: '100%', padding: '18px 16px', fontSize: 16, color: '#fff', background: over ? '#1b1740' : '#12102a', border: `2px dashed ${over ? '#38bdf8' : '#3b3566'}`, borderRadius: 12, cursor: 'pointer' }}>
+            style={{ width: '100%', padding: '30px 18px', fontFamily: 'inherit', fontSize: 17, fontWeight: 600, color: INK, background: over ? 'rgba(27,24,66,.95)' : 'rgba(18,17,44,.6)', border: `2px dashed ${over ? '#38bdf8' : 'rgba(124,128,196,.5)'}`, borderRadius: 16, cursor: 'pointer', transition: 'border-color .16s ease, background .16s ease' }}>
             {file ? `${file.name} (${(file.size / 1048576).toFixed(1)} MB)` : photos.length > 0 ? `${photos.length} photo${photos.length === 1 ? '' : 's'} (add more, or drop them here)` : 'Choose a PDF or your photos (or drop them here)'}
           </button>
           {photos.length > 0 ? (
@@ -316,45 +366,43 @@ export function PowerpointMaker({ keepMs = 0 }: { keepMs?: number }) {
               <style>{'@keyframes photobar{from{margin-left:0}to{margin-left:40%}}'}</style>
             </div>
           ) : null}
-          <div style={{ display: 'grid', gap: 10, marginTop: 14 }}>
-            {card('boards', 'Standing boards', 'Framed boards on wooden legs, on the ground, in daylight.')}
-            {card('stars', 'Starry sky', 'Slides float in a night sky over a small glowing platform.')}
+
+          {sectionHead('2', 'The look', 'day or night')}
+          <div className="pp-grid2" role="radiogroup" aria-label="Look">
+            {STYLES.map(option => optionCard('style', option.id, style === option.id, () => setStyle(option.id), option.title, option.text, <LayoutPreview layout={layout} style={option.id} />))}
           </div>
-          <div role="radiogroup" aria-label="Layout" style={{ display: 'grid', gap: 10, marginTop: 10, gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
-            {LAYOUTS.map(option => (
-              <label key={option.id} style={{ display: 'block', padding: 12, borderRadius: 12, cursor: 'pointer', background: layout === option.id ? '#1b1740' : '#12102a', border: `2px solid ${layout === option.id ? '#38bdf8' : '#3b3566'}` }}>
-                <input type="radio" name="layout" value={option.id} checked={layout === option.id} onChange={() => setLayout(option.id)} style={{ marginRight: 8 }} />
-                <b>{option.title}</b>
-                <div style={{ color: '#b4b3cc', fontSize: 13, marginTop: 4 }}>{option.text}</div>
-              </label>
-            ))}
+
+          {sectionHead('3', 'The route', 'how the slides stand')}
+          <div className="pp-grid3" role="radiogroup" aria-label="Layout">
+            {LAYOUTS.map(option => optionCard('layout', option.id, layout === option.id, () => setLayout(option.id), option.title, option.text, <LayoutPreview layout={option.id} style={style} />))}
           </div>
-          <button type="submit" disabled={busy || (!file && photos.length === 0)}
-            style={{ width: '100%', marginTop: 14, padding: '16px', fontSize: 18, fontWeight: 700, color: '#0b0a1a', background: busy ? '#7dd3fc' : 'linear-gradient(90deg,#22d3ee,#a78bfa)', border: 0, borderRadius: 12, cursor: busy ? 'wait' : 'pointer', opacity: file || photos.length > 0 ? 1 : 0.55 }}>
+
+          <button type="submit" className="pp-build" disabled={busy || (!file && photos.length === 0)}
+            style={{ width: '100%', marginTop: 30, padding: '19px', fontFamily: 'inherit', fontSize: 19, fontWeight: 800, letterSpacing: -0.1, color: '#0b0a1a', background: busy ? '#7dd3fc' : 'linear-gradient(90deg,#22d3ee,#a78bfa)', border: 0, borderRadius: 14, cursor: busy ? 'wait' : 'pointer', opacity: file || photos.length > 0 ? 1 : 0.5, boxShadow: file || photos.length > 0 ? '0 14px 40px -14px rgba(99,102,241,.8)' : 'none' }}>
             {busy ? progress || 'Working...' : photos.length > 0 ? 'Build my 3D photo gallery' : 'Build my 3D gallery'}
           </button>
           {busy ? (
             <button type="button" onClick={() => stopper.current?.abort(new Stopped())}
-              style={{ width: '100%', marginTop: 10, padding: '12px', fontSize: 15, color: '#fda4af', background: 'transparent', border: '1px solid #7f1d3a', borderRadius: 12, cursor: 'pointer' }}>
+              style={{ width: '100%', marginTop: 10, padding: '12px', fontFamily: 'inherit', fontSize: 15, color: '#fda4af', background: 'transparent', border: '1px solid #7f1d3a', borderRadius: 12, cursor: 'pointer' }}>
               Stop
             </button>
           ) : null}
         </form>
         {error ? <p role="alert" style={{ color: '#fda4af', marginTop: 16 }}>{error}</p> : null}
         {made ? (
-          <div style={{ marginTop: 24, padding: 18, background: '#12102a', border: '1px solid #34d399', borderRadius: 14 }}>
-            <div style={{ fontWeight: 700, fontSize: 18 }}>{made.worldName}</div>
-            <div style={{ color: '#b4b3cc', margin: '4px 0 14px' }}>{made.slideCount} slide{made.slideCount === 1 ? '' : 's'} hung. Share the link or the code.</div>
+          <div style={{ marginTop: 24, padding: 20, background: 'rgba(18,17,44,.85)', border: '1px solid #34d399', borderRadius: 16 }}>
+            <div style={{ fontWeight: 700, fontSize: 19 }}>{made.worldName}</div>
+            <div style={{ color: MUTED, margin: '4px 0 14px' }}>{made.slideCount} slide{made.slideCount === 1 ? '' : 's'} hung. Share the link or the code.</div>
             <a href={made.worldUrl} style={{ display: 'block', textAlign: 'center', padding: '14px', fontSize: 17, fontWeight: 700, color: '#0b0a1a', background: '#34d399', borderRadius: 12, textDecoration: 'none' }}>Walk in</a>
             <div style={{ marginTop: 12, wordBreak: 'break-all', fontSize: 14, color: '#7dd3fc' }}>{made.worldUrl}</div>
             {made.qrUrl ? <img src={made.qrUrl} alt="QR code for the gallery" width={160} height={160} style={{ display: 'block', marginTop: 12, borderRadius: 8, background: '#fff' }} /> : null}
           </div>
         ) : null}
-        <p style={{ color: '#6f6d8c', fontSize: 13, marginTop: 28 }}>
+        <p style={{ color: FAINT, fontSize: 14, marginTop: 34 }}>
           Have a .pptx or Google Slides? File → Export as PDF and drop it here. Up to {MAX_SLIDES} slides. Works on desktop and phone.
         </p>
-        <p style={{ color: '#6f6d8c', fontSize: 13, marginTop: 8 }}>
-          Privacy: your PDF is drawn into pictures in your own browser and never sent. Only those slide pictures are kept on our server, as an unlisted world. {keepNote(keepMs)}
+        <p style={{ color: FAINT, fontSize: 13, lineHeight: 1.55, marginTop: 8 }}>
+          Privacy: your PDF is drawn into pictures in your own browser and never sent. Only those slide pictures are kept on our server, as an unlisted world. {keepNote(keepMs)}{' '}
           If you stop before the world is built, those pictures are not shown to anyone after 3 hours and are deleted by a cleanup that runs while the site is in use. Anyone with the link can see the slides, so leave out anything private. No accounts. The QR picture is drawn by api.qrserver.com, which sees your world link.
         </p>
       </div>

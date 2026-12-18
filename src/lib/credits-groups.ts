@@ -64,9 +64,17 @@ export function workOf(entry: CreditSource, category = ''): string {
   return title
 }
 
-/** Each maker once, with up to five of their works and "and N more"; the biggest sources first. */
+/**
+ * Each maker once, with up to five of their works and "and N more"; the biggest sources first. Avatars are thanked by
+ * maker with a count, never one by one (the owner, 17 Dec: "we have like an entire page worth of thanking the avatars").
+ */
 export function groupCredits(categories: Record<string, CreditSource[]>, skipCategories: readonly string[] = []): CreditGroup[] {
   const groups = new Map<string, Set<string>>()
+  const avatars = new Map<string, Set<string>>()
+  const groupOf = (maker: string) => {
+    if (!groups.has(maker)) groups.set(maker, new Set())
+    return groups.get(maker)!
+  }
   for (const [category, list] of Object.entries(categories)) {
     if (skipCategories.includes(category)) continue
     for (const entry of list) {
@@ -74,16 +82,22 @@ export function groupCredits(categories: Record<string, CreditSource[]>, skipCat
       if (SKIP.has(maker)) continue
       const work = workOf(entry, category)
       if (!work) continue
-      if (!groups.has(maker)) groups.set(maker, new Set())
-      groups.get(maker)!.add(work)
+      groupOf(maker)
+      if (category === 'avatars') {
+        if (!avatars.has(maker)) avatars.set(maker, new Set())
+        avatars.get(maker)!.add(work)
+      } else groups.get(maker)!.add(work)
     }
   }
+  const size = (maker: string) => (groups.get(maker)?.size || 0) + (avatars.get(maker)?.size || 0)
   return [...groups.entries()]
-    .sort((a, b) => b[1].size - a[1].size || a[0].localeCompare(b[0]))
+    .sort((a, b) => size(b[0]) - size(a[0]) || a[0].localeCompare(b[0]))
     .map(([heading, works]) => {
       const all = [...works]
       const cap = heading === 'Open-source software' ? MAX_LINES_LIBRARIES : MAX_LINES
-      const lines = all.slice(0, cap)
+      const count = avatars.get(heading)?.size || 0
+      const lines = count ? [count === 1 ? '1 avatar' : `${count} avatars`] : []
+      lines.push(...all.slice(0, cap))
       if (all.length > cap) lines.push(`and ${all.length - cap} more`)
       return { heading, lines }
     })

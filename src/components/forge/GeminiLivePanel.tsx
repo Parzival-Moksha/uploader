@@ -46,6 +46,7 @@ import {
   type GeminiLiveSessionSettings,
 } from '@/lib/gemini-live'
 import { useOasisStore } from '@/store/oasisStore'
+import { useVoiceWindowLine } from '@/lib/village/voice-window-menu'
 import { AvatarGallery } from './AvatarGallery'
 import { Roll } from '@/components/ui-kit/Roll'
 
@@ -412,6 +413,7 @@ export function GeminiLivePanel({
     if (ownerId) return ownedAvatar
     return ownedAvatar || state.placedAgentAvatars.find(entry => entry.agentType === GEMINI_AGENT_TYPE) || null
   })
+  useVoiceWindowLine(windowId, connectionState, connectionState === 'connected' ? session?.model : selectedModel, geminiAvatar?.avatar3dUrl)
   const assignSharedAgentAvatar = useOasisStore(state => state.assignSharedAgentAvatar)
   const enterPlacementMode = useOasisStore(state => state.enterPlacementMode)
   const startAgentWork = useOasisStore(state => state.startAgentWork)

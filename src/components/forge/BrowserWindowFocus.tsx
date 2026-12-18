@@ -29,9 +29,9 @@ import {
   aimedWindow, aimedWindowHit, browserWindowForE, enterLeavesFocus, facedWindow, focusedWindowKey, pageKeyLeaves, nearWindow, scrollFor, setBrowserWindowUnderE, wheelPixels, windowBeatsAgent,
   type BrowserWindowShape, type Vec3,
 } from '../../lib/browser-window-focus'
-import { addVillageProximityRival, isInVillagePlaza } from '../village/village-actions'
+import { addVillageProximityRival, awayAgentHoldsKeys, getVillageAnchors, isInVillagePlaza } from '../village/village-actions'
 import { getAudioElement } from './WorldObjects'
-import { VIDEO_BUTTON_EVENT, arrowsStepVideo, isWalkingKey, mediaStepDelta, musicYieldsTo, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys } from '../../lib/video-keys'
+import { VIDEO_BUTTON_EVENT, arrowsStepVideo, isWalkingKey, mediaStepDelta, mediaKeysBlockedByFlight, musicBeatsAgent, musicYieldsTo, nextPlayState, steppedTime, videoKeyAction, videoKeysHint, videoUnderKeys } from '../../lib/video-keys'
 import { mediaSpotsNow, videoPlayState } from '../../lib/media-spots-now'
 import { findNearestObjectInteraction } from '../../lib/object-interactions'
 import { getSelectedVillageAgent } from '../../lib/village/agent-selection'
@@ -40,7 +40,8 @@ import { portalZeroExportInRange } from './PortalZeroCanonicalButton'
 import { pickKeysTarget, type Thing } from '../../lib/one-mode/keys-target'
 import { getOneMode, getSelection, setKeysTarget, subscribeOneMode } from '../../lib/one-mode/one-mode'
 import { useOneMode } from '../../lib/one-mode/use-one-mode'
-import { skillNeeds, subscribeSkillNeeds } from '../village/academy-store'
+import { useIsHostedOasis } from '../../lib/oasis-mode-client'
+import { startStudioSkillNeedsFeed } from './studio-skill-needs-feed'
 import { STUDIO_PREVIEW_NEAR_M, STUDIO_PREVIEW_PREFIX, STUDIO_STATIONS, previewPlays, previewStation, stationById } from '../../lib/studio/studio-ids'
 import { insideButtonReach } from '../../lib/studio/drum'
 import { aimedStation, pickStation, setStationAimed, setStationInFocus, stationFit, stationInFocus, stationSpot, STATION_FRONT_MIN_M, type StationSpot } from '../../lib/studio/station-focus'
@@ -49,7 +50,6 @@ import { SHOW_SWITCH_ID } from '../../lib/studio/shows'
 import { STUDIO_RULES_EDITOR_ID, studioRulesTarget } from '../../lib/studio/studio-editor-target'
 import { openStationPanel, playerPress, quickChangePanel, stationPanelOpen, toggleStationPanel } from './station-panel-control'
 import { STATION_TURN_MS } from '../../lib/studio/station-turn'
-import { setStudioSkillNeeds, type SkillNeeds } from '../../lib/studio/studio-locks'
 
 function frameFor(id: string): HTMLIFrameElement | null {
   if (typeof document === 'undefined') return null
@@ -188,19 +188,29 @@ export function videoUnderKeysNow(actor: Vec3 | null = actorNow()): { id: string
   return videoUnderKeys(spots.filter(spot => spot.kind === 'music'), actor, selected)
 }
 
+/** How far the agent he can talk to stands, or null when it is not known. */
+function nearbyAgentDistance(agentId: string, actor: Vec3 | null): number | null {
+  const at = getVillageAnchors()[agentId]
+  return actor && at ? Math.hypot(actor[0] - at[0], actor[2] - at[2]) : null
+}
+
 /** The video or music holding the keys. Talk, a station, and a functional object go first for both.
  *  Music also steps aside for an interaction, the Portal Zero export, an aimed browser window, and a selected agent.
+ *  An agent in talk reach keeps the keys against a video; a loudspeaker clearly nearer than that agent (musicBeatsAgent) takes
+ *  F, E and G from it, and the agent stays his to talk to (T, and E when the speaker does not hold them): nothing here
+ *  touches the village's nearby agent.
  */
-function videoForKeys(): { id: string; distance: number } | null {
+export function videoForKeys(): { id: string; distance: number } | null {
   const store = useOasisStore.getState()
-  if (store.agentEngine.nearbyAgentId || store.agentEngine.focusedAgentId) return null
+  if (store.agentEngine.focusedAgentId) return null
+  const nearbyAgentId = store.agentEngine.nearbyAgentId
   const actor = actorNow()
   if (studioStationHere(actor) !== null) return null
   if (nearestFunctionalObject(actor)) return null
   const spots = mediaSpotsNow()
   const selected = store.selectedObjectId
   const video = videoUnderKeys(spots.filter(spot => spot.kind !== 'music'), actor, selected)
-  if (video) return video
+  if (video) return nearbyAgentId ? null : video
   if (musicYieldsTo({
     talk: selectedAgentHere(),
     interaction: interactionHere(),
@@ -208,7 +218,12 @@ function videoForKeys(): { id: string; distance: number } | null {
     browser: browserWindowUnderE() !== null,
     exportButton: exportButtonHere(),
   })) return null
-  return videoUnderKeys(spots.filter(spot => spot.kind === 'music'), actor, selected)
+  const music = videoUnderKeys(spots.filter(spot => spot.kind === 'music'), actor, selected)
+  if (!music || !nearbyAgentId) return music
+  // A called or following agent within 2.2 m keeps its keys, as it does against the wall and the tree.
+  if (awayAgentHoldsKeys(nearbyAgentId, actor)) return null
+  const agentDistance = nearbyAgentDistance(nearbyAgentId, actor)
+  return agentDistance !== null && musicBeatsAgent(music.distance, agentDistance) ? music : null
 }
 
 /** The video he last used with E: the arrows step it while it is the one in reach (lib/video-keys.ts arrowsStepVideo). */
@@ -246,7 +261,8 @@ function mediaThing(id: string): Thing {
   const placed = s.placedCatalogAssets.find(a => a.id === id)
   const conjured = s.conjuredAssets.find(a => a.id === id)
   const name = placed?.name || conjured?.displayName || (placed?.videoUrl ? 'Video' : 'Music')
-  return { kind: 'video', id, name, state: videoPlayState(id), arrows: arrowsOn(id) }
+  // The keys the handler gives away now (E is fly-down in free flight) are not offered, as in the floating prompt and the hint.
+  return { kind: 'video', id, name, state: videoPlayState(id), arrows: arrowsOn(id), blocked: mediaKeysBlockedByFlight(useInputManager.getState().inputState) }
 }
 
 /** The selected object as the keys see it: a video, a functional object, or any other object.
@@ -499,6 +515,7 @@ function panelButtonUnderCrosshair(): HTMLElement | null {
 }
 
 export function BrowserWindowFocus() {
+  const hosted = useIsHostedOasis()
   // A click with the crosshair on a Studio page panel's button presses it (and nothing else: no cast, no turn).
   useEffect(() => {
     let swallowUntil = 0
@@ -607,27 +624,15 @@ export function BrowserWindowFocus() {
   // The Studio's stations: whether this machine has what each skill needs (the Academy's machine check, skillNeeds: a
   // key, ffmpeg, the transcriber; Anorak, 1 Dec 13:41), so a station whose needs are not met is one to learn, with the
   // Academy's plain line (lib/studio/studio-locks.ts). Prof's pass is never a gate. Not known yet: usable.
-  useEffect(() => {
-    const feed = () => {
-      const map: Record<string, SkillNeeds> = {}
-      for (const station of STUDIO_STATIONS) {
-        if (!station.skill) continue
-        const answer = skillNeeds(station.skill)
-        if (answer) map[station.skill] = { met: answer.met, ...(answer.missing ? { why: answer.missing } : {}), ...(answer.setup ? { setup: answer.setup } : {}) }
-      }
-      setStudioSkillNeeds(map)
-    }
-    feed()
-    const stop = subscribeSkillNeeds(feed)
-    return () => { stop(); setStudioSkillNeeds(null) }
-  }, [])
+  useEffect(() => startStudioSkillNeedsFeed(hosted), [hosted])
 
   useEffect(() => addVillageProximityRival((actor, agentDistance) => actor !== null && (
     // A Studio station he stands at always beats a villager, whatever the distances (the owner, 15:13).
     studioStationHere(actor as Vec3) !== null ||
     windowBeatsAgent(aimedBrowserWindowNow()?.distance ?? null, agentDistance)
     || windowBeatsAgent(nearestFunctionalObject(actor as Vec3)?.distance ?? null, agentDistance)
-    // A video nearer than the agent takes E too. Music does not: talk stays his while he stands by an agent.
+    // A video nearer than the agent takes E too. Music is not a rival here: a loudspeaker takes F, E and G through videoForKeys
+    // and leaves the agent his (T talks to it) without clearing it.
     || windowBeatsAgent(videoUnderKeys(mediaSpotsNow().filter(spot => spot.kind !== 'music'), actor as Vec3, useOasisStore.getState().selectedObjectId)?.distance ?? null, agentDistance)
   )), [])
 
@@ -639,7 +644,8 @@ export function BrowserWindowFocus() {
       const input = useInputManager.getState()
       const free = input.can().enterFocuses && input._uiLayerStack.length === 0
       const video = free ? videoForKeys() : null
-      const next = video ? videoKeysHint(videoPlayState(video.id)) : ''
+      // The same blocked keys as the handler and the floating prompt: in free flight E is fly-down, not 'back'.
+      const next = video ? videoKeysHint(videoPlayState(video.id), mediaKeysBlockedByFlight(input.inputState)) : ''
       setVideoHint(current => (current === next ? current : next))
     }
     tick()

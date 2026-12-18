@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from 'next/server'
 
 import { BASIC_STEPS, type BasicStep } from '@/lib/first-quests/basics'
 import { awardFirstStepXp } from '@/lib/player-xp-server'
+import { PROFILE_CHANGE_STEPS, type ProfileChangeStep } from '@/lib/xp'
 import { getRequiredOasisUserId } from '@/lib/session'
 
 export async function POST(request: NextRequest) {
@@ -12,7 +13,7 @@ export async function POST(request: NextRequest) {
   if (!userId) return NextResponse.json({ success: false, error: 'oasis_session cookie required' }, { status: 401 })
   const body = await request.json().catch(() => null) as { step?: unknown } | null
   const step = body?.step
-  if (typeof step !== 'string' || !BASIC_STEPS.includes(step as BasicStep)) {
+  if (typeof step !== 'string' || !(BASIC_STEPS.includes(step as BasicStep) || PROFILE_CHANGE_STEPS.includes(step as ProfileChangeStep))) {
     return NextResponse.json({ success: false, error: 'Unknown step' }, { status: 400 })
   }
   try {

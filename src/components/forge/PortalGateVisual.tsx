@@ -1,6 +1,6 @@
 'use client'
 
-import { Center, Text3D } from '@react-three/drei'
+import { Center, Text3D, useFont, type OnCenterCallbackProps } from '@react-three/drei'
 import { useFrame } from '@react-three/fiber'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
@@ -10,6 +10,7 @@ import {
   type PortalGate,
   type PortalGateVariant,
 } from '../../lib/portal-gates'
+import { fitPortalSign, layoutPortalLabel, PORTAL_LABEL_WIDTH } from '../../lib/portal-labels'
 
 interface PortalGateVisualProps {
   gate: PortalGate
@@ -38,48 +39,60 @@ const PORTAL_LABEL_COLORS: Record<PortalGateVariant, { face: string; faceEmissiv
   'clockwork-iris':  { face: '#fef3c7', faceEmissive: '#facc15', side: '#3a2a06', sideEmissive: '#a16207' },
 }
 
+function fitPortalLine({ container, width, height }: OnCenterCallbackProps) {
+  container.scale.setScalar(Math.min(1, PORTAL_LABEL_WIDTH / width, 0.36 / height))
+}
+
 function PortalLabel({ gate }: { gate: PortalGate }) {
   const palette = PORTAL_LABEL_COLORS[gate.variant] ?? PORTAL_LABEL_COLORS['threshold-ring']
   const label = getPortalGateLabel(gate)
+  const font = useFont(PORTAL_LABEL_FONT)
+  const lines = useMemo(() => layoutPortalLabel(label, font.data), [label, font])
   const dim = gate.inert ? 0.4 : 1
-  // Position y=5.0 (was 6.15, dropped 1.15m). Font sized to 70% of previous
-  // (0.55 → 0.385) so labels feel less shouting at distance.
+  const sign = useRef<THREE.Group>(null)
+  useFrame(() => {
+    if (sign.current) fitPortalSign(sign.current)
+  })
+  // Stack up from the existing clearance, centring each line independently.
   return (
-    <group position={[0, 5.0, 0]}>
-      <Center>
-        <Text3D
-          font={PORTAL_LABEL_FONT}
-          size={0.385}
-          height={0.13}
-          bevelEnabled
-          bevelThickness={0.018}
-          bevelSize={0.009}
-          bevelSegments={4}
-          curveSegments={6}
+    <group ref={sign} position={[0, 5, 0]}>
+      {lines.map(({ text, size }, i) => (
+        <Center
+          key={i}
+          cacheKey={`${size}:${text}`}
+          position={[0, (lines.length - 1 - i) * 0.42, 0]}
+          onCentered={fitPortalLine}
         >
-          {label}
-          {/* Front/back faces — emissive accent, near-zero metalness so the
-              face glows uniformly at any viewing angle. */}
-          <meshStandardMaterial
-            attach="material-0"
-            color={palette.face}
-            emissive={palette.faceEmissive}
-            emissiveIntensity={1.6 * dim}
-            metalness={0.18}
-            roughness={0.32}
-          />
-          {/* Sides (extrusion + bevel). Dark metallic — picks up environment
-              reflections, frames the glowing face like a sign-sign rim. */}
-          <meshStandardMaterial
-            attach="material-1"
-            color={palette.side}
-            emissive={palette.sideEmissive}
-            emissiveIntensity={0.32 * dim}
-            metalness={0.92}
-            roughness={0.18}
-          />
-        </Text3D>
-      </Center>
+          <Text3D
+            font={PORTAL_LABEL_FONT}
+            size={size}
+            height={0.055}
+            bevelEnabled
+            bevelThickness={0.009}
+            bevelSize={0.005}
+            bevelSegments={3}
+            curveSegments={6}
+          >
+            {text}
+            <meshStandardMaterial
+              attach="material-0"
+              color={palette.face}
+              emissive={palette.faceEmissive}
+              emissiveIntensity={1.6 * dim}
+              metalness={0.18}
+              roughness={0.32}
+            />
+            <meshStandardMaterial
+              attach="material-1"
+              color={palette.side}
+              emissive={palette.sideEmissive}
+              emissiveIntensity={0.32 * dim}
+              metalness={0.92}
+              roughness={0.18}
+            />
+          </Text3D>
+        </Center>
+      ))}
     </group>
   )
 }

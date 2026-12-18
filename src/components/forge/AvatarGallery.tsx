@@ -9,6 +9,16 @@ import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM } from '@/lib/forge/glb-humanoid-vrm'
 import { createThumbBatchRunner, previewReady, previewRequestFor, thumbIdsByAvatar, type PreviewRequest } from '@/lib/forge/avatar-gallery-helpers'
+import { AVATAR_THUMB_STYLE } from '@/lib/avatar-thumb-version'
+import {
+  AVATAR_THUMB_BACKGROUND,
+  AVATAR_THUMB_FOV,
+  AVATAR_THUMB_SIZE,
+  AVATAR_THUMB_VIEW_DIRECTION,
+  applyNaturalFallbackPose,
+  frameAvatarBox,
+  measurePosedAvatarBox,
+} from '@/lib/forge/avatar-thumb-framing'
 import { ownLoad } from '@/lib/forge/owned-load'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import {
@@ -74,6 +84,71 @@ const CATALOG_AVATARS: AvatarEntry[] = AGENT_AVATAR_CATALOG.map(a => ({
   name: a.name,
 }))
 
+/** The catalog plus what is on disk. After the disk scan resolves, catalog entries whose VRMs are not on disk
+ *  (renamed, deleted) are hidden; before it resolves the full catalog shows, to avoid a flash. */
+function mergeAvatarList(diskAvatars: readonly AvatarEntry[], diskScanCompleted: boolean): AvatarEntry[] {
+  const diskGallery = diskAvatars.filter(d => d.source !== 'conjured')
+  const diskConjured = diskAvatars.filter(d => d.source === 'conjured')
+  const diskFiles = new Set(diskGallery.map(d => d.file))
+  const diskByFile = new Map(diskGallery.map(d => [d.file, d]))
+  const usableCatalog = diskScanCompleted ? CATALOG_AVATARS.filter(c => diskFiles.has(c.file)) : CATALOG_AVATARS
+  const enrichedCatalog = usableCatalog.map(c => ({ ...c, sizeBytes: diskByFile.get(c.file)?.sizeBytes ?? c.sizeBytes }))
+  const catalogFiles = new Set(usableCatalog.map(a => a.file))
+  const galleryExtras = diskGallery.filter(d => !catalogFiles.has(d.file))
+  return [...enrichedCatalog, ...galleryExtras, ...diskConjured]
+}
+
+/** A row the list may hold: a body with its id, file and name (a null, a number or a half row is no list). */
+function isAvatarRow(row: unknown): row is AvatarEntry {
+  if (!row || typeof row !== 'object') return false
+  const r = row as Record<string, unknown>
+  return typeof r.id === 'string' && r.id !== '' && typeof r.file === 'string' && r.file !== '' && typeof r.name === 'string'
+    && (r.url === undefined || typeof r.url === 'string')
+    && (r.sizeBytes === undefined || typeof r.sizeBytes === 'number')
+    && (r.source === undefined || r.source === 'gallery' || r.source === 'conjured')
+}
+
+/** Where a bodies list stands: being read, read, or not readable (the list is what says which bodies are shipped). */
+export type AvatarListStatus = 'loading' | 'ready' | 'failed'
+
+/** The same bodies the Avatar Picker lists, with the thumbnail each has, for a grid that lives outside the picker
+ *  (the Character menu on the deployed Oasis, the owner 15 Dec). Conjured ones last, as in the picker. Unlike the
+ *  picker, nothing is listed until the disk list has been read: the catalog alone names bodies that are not shipped
+ *  here, and a failed read must not pass for an empty (or a complete) list; it says so, and `retry` reads again
+ *  (Merge Kid, 15 Dec). */
+export function useAvatarList(): { avatars: AvatarEntry[]; thumbUrl: (avatar: AvatarEntry) => string | null; status: AvatarListStatus; retry: () => void } {
+  const [diskAvatars, setDiskAvatars] = useState<AvatarEntry[]>([])
+  const [status, setStatus] = useState<AvatarListStatus>('loading')
+  const [thumbIds, setThumbIds] = useState<Set<string>>(new Set())
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    let live = true
+    setStatus('loading')
+    // Thumbnails are only pictures: a missing list shows a placeholder, never an error.
+    fetch(`${OASIS_BASE}/api/avatar-thumbs`).then(r => r.json()).then((ids: string[]) => { if (live && Array.isArray(ids)) setThumbIds(new Set(ids)) }).catch(() => {})
+    fetch(`${OASIS_BASE}/api/avatars/list`)
+      .then(r => { if (!r.ok) throw new Error(`avatars/list ${r.status}`); return r.json() })
+      .then((entries: unknown) => {
+        if (!live) return
+        if (!Array.isArray(entries) || !entries.every(isAvatarRow)) throw new Error('avatars/list is not a list of bodies')
+        setDiskAvatars(entries)
+        setStatus('ready')
+      })
+      .catch(() => { if (live) setStatus('failed') })
+    return () => { live = false }
+  }, [attempt])
+  const avatars = useMemo(() => (status === 'ready' ? mergeAvatarList(diskAvatars, true) : []), [diskAvatars, status])
+  const thumbOf = useMemo(() => thumbIdsByAvatar(avatars, thumbIds), [avatars, thumbIds])
+  const thumbUrl = useCallback((avatar: AvatarEntry) => {
+    const id = thumbOf.get(avatar.id)
+    return id ? `${OASIS_BASE}/avatars/gallery/thumbs/${id}.jpg?v=${THUMB_STYLE}` : null
+  }, [thumbOf])
+  const retry = useCallback(() => setAttempt(n => n + 1), [])
+  return { avatars, thumbUrl, status, retry }
+}
+
+export { avatarUrlOf, isSameAvatarUrl }
+
 function formatVrmSize(sizeBytes: number | undefined): string {
   if (!Number.isFinite(sizeBytes)) return '-'
   const mb = Number(sizeBytes) / (1024 * 1024)
@@ -101,7 +176,7 @@ const VOICE_TRACKS = [
 interface ReviewClip { id: string; filename: string; label: string; rating: number | null }
 
 /** Where the camera looks from: in front, a little to the right and above (the thumbnails use the same). */
-const VIEW_DIRECTION = new THREE.Vector3(0.42, 0.32, 1).normalize()
+const VIEW_DIRECTION = AVATAR_THUMB_VIEW_DIRECTION
 
 /** The clip `animId` made for this body (null when it cannot be). */
 async function clipForBody(animId: string, vrm: VRM, cacheKey: string): Promise<THREE.AnimationClip | null> {
@@ -266,7 +341,7 @@ function VRMPreview({
     return () => controls.removeEventListener('change', keepOnAxis)
   }, [controls, camera])
 
-  // The clip picked, or the idle when none is.
+  // The clip picked, or the walk when none is.
   useEffect(() => {
     const v = vrmRef.current
     const mixer = mixerRef.current
@@ -274,7 +349,10 @@ function VRMPreview({
     let cancelled = false
     ;(async () => {
       try {
-        const clip = await clipForBody(animationId || 'idle', v, url)
+        // No clip picked: the player's walk (the owner, 15 Dec), the idle if that cannot be made for this body.
+        const clip = animationId
+          ? await clipForBody(animationId, v, url)
+          : (await clipForBody(currentGaitClip('walk'), v, url).catch(() => null)) ?? await clipForBody('idle', v, url)
         if (!clip || cancelled || !vrmRef.current || !mixerRef.current) return
         const nextAction = mixerRef.current.clipAction(clip)
         nextAction.reset().setLoop(THREE.LoopRepeat, Infinity).fadeIn(0.3).play()
@@ -325,12 +403,12 @@ interface ThumbRig {
 }
 
 /** The tiles' background, and the thumbnails' (one colour for all, 25 Nov: "some have gray, some black"). */
-const THUMB_BACKGROUND = '#1d1b27'
+const THUMB_BACKGROUND = AVATAR_THUMB_BACKGROUND
 /** Bumped when the thumbnails' look changes: part of their address, so a browser does not show the old ones. */
-const THUMB_STYLE = 2
+const THUMB_STYLE = AVATAR_THUMB_STYLE
 
 function createThumbRig(): ThumbRig {
-  const size = 320
+  const size = AVATAR_THUMB_SIZE
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
   renderer.setSize(size, size)
   renderer.setPixelRatio(1)
@@ -339,7 +417,7 @@ function createThumbRig(): ThumbRig {
 
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(THUMB_BACKGROUND)
-  const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 100)
+  const camera = new THREE.PerspectiveCamera(AVATAR_THUMB_FOV, 1, 0.05, 100)
   scene.add(new THREE.AmbientLight(0x9a96b0, 1.4))
   const keyLight = new THREE.DirectionalLight(0xffffff, 2.0)
   keyLight.position.set(3, 5, 3)
@@ -394,25 +472,29 @@ async function renderVrmThumbnailWithRig(
   scene.add(group)
   let mixer: THREE.AnimationMixer | null = null
   try {
-    // The idle pose, a moment into the loop.
-    const idle = await clipForBody('idle', vrm, `thumb::${vrmUrl}`).catch(() => null)
+    // The idle pose, a moment into the loop (fallback to ual-idle or relaxed arms so thumbnails never render in a T-pose).
+    const idle =
+      (await clipForBody('idle', vrm, `thumb::${vrmUrl}`).catch(() => null)) ??
+      (await clipForBody('ual-idle', vrm, `thumb::${vrmUrl}`).catch(() => null))
     if (isCancelled?.()) return null
     if (idle) {
       mixer = new THREE.AnimationMixer(vrm.scene)
       mixer.clipAction(idle).play()
       mixer.setTime(0.8)
+    } else {
+      applyNaturalFallbackPose(vrm)
     }
     vrm.update(0)
     group.updateMatrixWorld(true)
-    // The posed body's own extent (skinned vertices), so nothing is cut off.
-    const box = new THREE.Box3().setFromObject(vrm.scene, true)
-    const size = box.getSize(new THREE.Vector3())
-    const center = box.getCenter(new THREE.Vector3())
+    // Measure exact posed skinned bounds and frame all 8 corners from the canonical hero angle.
+    const box = measurePosedAvatarBox(vrm.scene)
+    const framed = frameAvatarBox(box, { fovDeg: camera.fov, aspect: 1 })
     camera.aspect = 1
+    camera.near = framed.near
+    camera.far = framed.far
     camera.updateProjectionMatrix()
-    const distance = fitDistance(camera, size.y, Math.max(size.x, size.z))
-    camera.position.copy(center).addScaledVector(VIEW_DIRECTION, distance)
-    camera.lookAt(center)
+    camera.position.copy(framed.position)
+    camera.lookAt(framed.aim)
 
     if (isCancelled?.()) return null
     renderer.render(scene, camera)
@@ -591,24 +673,7 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
   const [diskScanCompleted, setDiskScanCompleted] = useState(false)
   const [sourceFilter, setSourceFilter] = useState<'all' | 'gallery' | 'conjured'>('all')
   const userPickedPreviewRef = useRef(false)
-  const allAvatars = useMemo<AvatarEntry[]>(() => {
-    const diskGallery = diskAvatars.filter(d => d.source !== 'conjured')
-    const diskConjured = diskAvatars.filter(d => d.source === 'conjured')
-    const diskFiles = new Set(diskGallery.map(d => d.file))
-    const diskByFile = new Map(diskGallery.map(d => [d.file, d]))
-    // After scan resolves, hide catalog entries whose VRMs aren't on disk
-    // (renamed/deleted). Before scan resolves, show full catalog to avoid flash.
-    const usableCatalog = diskScanCompleted
-      ? CATALOG_AVATARS.filter(c => diskFiles.has(c.file))
-      : CATALOG_AVATARS
-    const enrichedCatalog = usableCatalog.map(c => ({
-      ...c,
-      sizeBytes: diskByFile.get(c.file)?.sizeBytes ?? c.sizeBytes,
-    }))
-    const catalogFiles = new Set(usableCatalog.map(a => a.file))
-    const galleryExtras = diskGallery.filter(d => !catalogFiles.has(d.file))
-    return [...enrichedCatalog, ...galleryExtras, ...diskConjured]
-  }, [diskAvatars, diskScanCompleted])
+  const allAvatars = useMemo<AvatarEntry[]>(() => mergeAvatarList(diskAvatars, diskScanCompleted), [diskAvatars, diskScanCompleted])
   const conjuredCount = useMemo(() => allAvatars.filter(a => a.source === 'conjured').length, [allAvatars])
   const galleryCount = allAvatars.length - conjuredCount
   const visibleAvatars = useMemo(() => {
@@ -872,8 +937,9 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
         style={{
           width: mobileLayout ? 'calc(100vw - 12px)' : 1320,
           maxWidth: mobileLayout ? 'calc(100vw - 12px)' : '95vw',
-          height: mobileLayout ? 'calc(100vh - 12px)' : undefined,
-          maxHeight: mobileLayout ? 'calc(100vh - 12px)' : '92vh',
+          // dvh: a phone's browser bars take part of 100vh, which pushed the bottom of the list off the screen.
+          height: mobileLayout ? 'calc(100dvh - 12px)' : undefined,
+          maxHeight: mobileLayout ? 'calc(100dvh - 12px)' : '92vh',
           background: 'rgba(7, 10, 18, 0.97)',
           border: '1px solid rgba(94, 234, 212, 0.22)',
           borderRadius: mobileLayout ? 10 : 18,
@@ -960,6 +1026,9 @@ export function AvatarGallery({ currentAvatarUrl, onSelect, onClose }: AvatarGal
               width: mobileLayout ? 96 : 360,
               padding: mobileLayout ? 6 : 16,
               overflowY: 'auto',
+              // The list scrolls under a finger without dragging the page behind it.
+              overscrollBehavior: 'contain',
+              touchAction: 'pan-y',
               display: 'grid',
               gridTemplateColumns: mobileLayout ? 'minmax(0, 1fr)' : 'repeat(3, minmax(0, 1fr))',
               gap: mobileLayout ? 6 : 10,

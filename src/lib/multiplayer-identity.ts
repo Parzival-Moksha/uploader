@@ -13,6 +13,7 @@
 //     when a visitor has no custom uploaded 2D profile picture.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
+import { withAvatarThumbVersion } from './avatar-thumb-version'
 import { normalizeProfileAvatarUrl } from './profile-avatar-url'
 
 export const PRESENCE_ID_STORAGE_KEY = 'oasis-presence-player-id'
@@ -248,7 +249,8 @@ export function avatarPortraitUrlForAvatar(avatarUrl: string | null | undefined)
   if (!clean) return null
   const filename = clean.split('/').pop()?.toLowerCase() || ''
   if (!filename) return null
-  return GALLERY_THUMB_BY_FILE[filename] ?? null
+  const thumb = GALLERY_THUMB_BY_FILE[filename]
+  return thumb ? withAvatarThumbVersion(thumb) : null
 }
 
 /** Ordered deduplicated image URLs to try for a player's circular profile badge. */

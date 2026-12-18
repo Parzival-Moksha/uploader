@@ -28,6 +28,7 @@ import { colorForPlayerId } from '../../lib/multiplayer-color'
 import { SettingsContext } from '../scene-lib'
 import { useClientOasisMode, useOasisCapabilities } from '../../lib/oasis-mode-client'
 import { isVillageProfileClient } from '../../lib/oasis-profile'
+import { isPlayableAvatarUrl } from '../../lib/forge/glb-humanoid-vrm'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // FORGE GROUND — shows when no terrain is loaded (the original conjuring circle)
@@ -156,7 +157,7 @@ export function ForgeRealm() {
 
       {/* ░▒▓ PLAYER AVATAR — your body in the Oasis ▓▒░ */}
       {/* orbit: idle at spawn. fps: hidden. third-person: WASD moves, camera follows. */}
-      {avatar3dUrl && (avatar3dUrl.endsWith('.vrm') || avatar3dUrl.endsWith('.glb')) && (
+      {isPlayableAvatarUrl(avatar3dUrl) && avatar3dUrl && (
         <PlayerAvatarErrorBoundary resetKey={avatar3dUrl}>
           <Suspense fallback={null}>
             <PlayerAvatar

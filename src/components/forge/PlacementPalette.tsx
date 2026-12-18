@@ -11,8 +11,9 @@ import { portalThumbPath } from '@/lib/portal-thumbnails'
 import { useOasisStore } from '@/store/oasisStore'
 import { ASSET_CATALOG } from '@/components/scene-lib/constants'
 import type { AssetDefinition } from '@/components/scene-lib/types'
-import { FUNCTIONAL_THUMBNAIL_URL, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
+import { functionalThumbnail, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
 import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
+import { buildAudioPlacementPending } from '@/lib/forge/placement-builders'
 
 import { KitChip, KitSelectField, KitTabs, KitTextField } from '@/components/ui-kit'
 
@@ -127,6 +128,12 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
     { key: 'crafted' as const, label: 'Crafted', count: sceneLibrary.length },
     { key: 'media' as const, label: 'Media', count: mediaItems.length },
   ]), [mediaItems.length, readyConjured.length, sceneLibrary.length, showConjured])
+
+  // The conjured list is loaded only on demand (WorldObjects.tsx useWorldLoader): in a world with nothing conjured
+  // placed it never came, and the gallery said "No conjured assets yet" over a full registry (the owner, 16 Dec).
+  useEffect(() => {
+    if (showConjured) window.dispatchEvent(new Event('oasis:load-conjure-registry'))
+  }, [showConjured])
 
   useEffect(() => {
     if (!showConjured && tab === 'conjured') setTab('catalog')
@@ -429,7 +436,7 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
                 id={template.id}
                 name={template.label}
                 type="spatial"
-                thumbnailUrl={FUNCTIONAL_THUMBNAIL_URL}
+                thumbnailUrl={functionalThumbnail({ id: template.id, type: template.type, visualStyle: template.visualStyle })}
                 subtitle={template.subtitle}
                 accentColor={template.accentColor}
                 compact
@@ -544,14 +551,10 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
                       } else if (item.type === 'video') {
                         enterPlacementMode({ type: 'video', name: item.name, videoUrl: item.url })
                       } else {
-                        enterPlacementMode({
-                          type: 'catalog',
-                          catalogId: 'kf_speaker',
+                        enterPlacementMode(buildAudioPlacementPending({
                           name: item.name.replace(/\.[^.]+$/, '') || 'Loudspeaker',
-                          path: '/models/kenney-furniture/speaker.glb',
-                          defaultScale: 2,
                           audioUrl: item.url,
-                        })
+                        }))
                       }
                       finishPlacement()
                     }}

@@ -79,6 +79,31 @@ export function deriveWindowAvatarScale(
   return Math.max(0.7, (worldHeight / 1.7) * 0.7)
 }
 
+/**
+ * Where a window placed by a click is centred: over the point that was hit, its bottom 0.5 m above that point (waist-high for a
+ * standing avatar). The hit's own height counts: a click on a platform at y = 6 puts the window above y = 6, not at ground
+ * level under it (Merge Kid, 16 Dec). An unusable height reads as ground.
+ */
+export function agentWindowCentreAt(hit: readonly [number, number, number], worldHeight: number): [number, number, number] {
+  const floor = Number.isFinite(hit[1]) ? hit[1] : 0
+  return [hit[0], floor + 0.5 + worldHeight / 2, hit[2]]
+}
+
+/**
+ * Where the renderer draws an agent window that has a body: from the body when the window rides it ('next-to' / 'above'), and
+ * null when it is detached (it is then drawn where it is saved). AgentWindowsSection draws through this, with the body's live
+ * transform (the terrain-grounded one), so a test of this is a test of the frame.
+ */
+export function deriveRiddenWindowPlacement(
+  window: AgentWindowAnchorLike & { anchorMode?: LinkedWindowAnchorMode | 'detached' },
+  avatar: AgentAvatarAnchorLike | undefined,
+  avatarTransform?: TransformOverrideLike,
+  windowTransform?: TransformOverrideLike,
+): { position: [number, number, number]; rotation: [number, number, number] } | null {
+  if (!avatar || !window.anchorMode || window.anchorMode === 'detached') return null
+  return deriveAvatarAnchoredWindowPlacement(window, avatar, avatarTransform, window.anchorMode, windowTransform)
+}
+
 export function deriveAvatarAnchoredWindowPlacement(
   window: AgentWindowAnchorLike,
   avatar: AgentAvatarAnchorLike,

@@ -6,6 +6,7 @@
 // public/thumbs/<id>.jpg (useUnifiedThumbnailQueue). The test catalog-thumbs.test.ts fails when one is missing.
 
 import shipped from '../../data/catalog-thumbs.json'
+import { withAvatarThumbVersion } from './avatar-thumb-version'
 
 const SHIPPED = new Set<string>(((shipped as { ids?: string[] }).ids) || [])
 
@@ -16,7 +17,8 @@ export function hasShippedCatalogThumb(id: string): boolean {
 
 /** The picture of a catalog object: the shipped one, or the one rendered in this browser. */
 export function catalogThumbUrl(id: string): string {
-  return SHIPPED.has(id) ? `/thumbs/catalog/${id}.webp` : `/thumbs/${id}.jpg`
+  const base = SHIPPED.has(id) ? `/thumbs/catalog/${id}.webp` : `/thumbs/${id}.jpg`
+  return id.startsWith('av_') ? withAvatarThumbVersion(base) : base
 }
 
 export function shippedCatalogThumbIds(): string[] {

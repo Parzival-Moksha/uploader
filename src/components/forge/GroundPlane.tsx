@@ -32,6 +32,7 @@ import {
   terrainVertexIndex,
 } from '../../lib/forge/terrain-brush'
 import { useOasisStore } from '../../store/oasisStore'
+import { brushFollowsCursor } from '../../lib/cursor-aim'
 import { DragContext } from '../scene-lib/contexts'
 import { useGraphicsPrefs } from '../../lib/use-graphics-prefs'
 import { GroundFade, setNextGroundFadeOrigin } from './GroundFade'
@@ -567,6 +568,7 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
   const terrainBrushRadius = useOasisStore(s => s.terrainBrushRadius)
   const terrainBrushDirection = useOasisStore(s => s.terrainBrushDirection)
   const sculptTerrainAt = useOasisStore(s => s.sculptTerrainAt)
+  const flushTerrainBrushBroadcast = useOasisStore(s => s.flushTerrainBrushBroadcast)
   const saveWorldState = useOasisStore(s => s.saveWorldState)
   const beginUndoBatch = useOasisStore(s => s.beginUndoBatch)
   const commitUndoBatch = useOasisStore(s => s.commitUndoBatch)
@@ -627,18 +629,22 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
     return crosshairNdcRef.current
   }, [gl])
 
-  const raycastCrosshairGround = useCallback(() => {
+  const raycastGroundAt = useCallback((ndc: THREE.Vector2) => {
     const raycaster = crosshairRaycasterRef.current
     const hit = crosshairHitRef.current
-    raycaster.setFromCamera(updateCrosshairNdc(), camera)
+    raycaster.setFromCamera(ndc, camera)
     if (!raycaster.ray.intersectPlane(crosshairPlaneRef.current, hit)) return null
     hit.y = sampleTerrainHeightAt(terrainHeights, hit.x, hit.z)
     return hit
-  }, [camera, terrainHeights, updateCrosshairNdc])
+  }, [camera, terrainHeights])
 
-  useFrame((_, delta) => {
+  const raycastCrosshairGround = useCallback(() => raycastGroundAt(updateCrosshairNdc()), [raycastGroundAt, updateCrosshairNdc])
+
+  useFrame((state, delta) => {
     if (!isSculpting.current || !sculptActive) return
-    const point = raycastCrosshairGround() || lastSculptPoint.current
+    // A free cursor sculpts under the cursor; a locked pointer or a phone at the crosshair (lib/cursor-aim.ts). Every
+    // frame, so a still mouse under a turning camera keeps up.
+    const point = (brushFollowsCursor() ? raycastGroundAt(state.pointer) : raycastCrosshairGround()) || lastSculptPoint.current
     if (!point) return
     if (beyondGroundEdge(point.x, point.z)) { sayGroundEdge(); return }
     lastSculptPoint.current = point.clone()
@@ -653,8 +659,11 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
     lastSculptPoint.current = null
     setIsDragging(false)
     commitUndoBatch()
-    if (shouldSaveSculpt) saveWorldState()
-  }, [setIsDragging, commitUndoBatch, saveWorldState])
+    if (shouldSaveSculpt) {
+      flushTerrainBrushBroadcast()
+      saveWorldState()
+    }
+  }, [setIsDragging, commitUndoBatch, saveWorldState, flushTerrainBrushBroadcast])
 
   const handlePointerDown = useCallback((e: any) => {
     e.stopPropagation()
@@ -745,7 +754,10 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
         const shouldSave = sculptStrokeActive.current
         if (sculptStrokeActive.current) commitUndoBatch()
         sculptStrokeActive.current = false
-        if (shouldSave) saveWorldState()
+        if (shouldSave) {
+          flushTerrainBrushBroadcast()
+          saveWorldState()
+        }
         return
       }
       const hit = raycastCrosshairGround()
@@ -765,7 +777,7 @@ function PaintOverlay({ texturePaintActive, sculptActive }: { texturePaintActive
       window.removeEventListener('oasis:paint-at-crosshair', handlePaintAtCrosshair)
       window.removeEventListener('oasis:terrain-brush-at-crosshair', handleTerrainBrushAtCrosshair)
     }
-  }, [beginUndoBatch, commitUndoBatch, getSculptPreviewPos, paintGroundArea, raycastCrosshairGround, saveWorldState, sculptActive, sculptTerrainAt, snapToGrid, texturePaintActive, groundTool, groundErase, fillFrom, eraseGroundTile])
+  }, [beginUndoBatch, commitUndoBatch, getSculptPreviewPos, paintGroundArea, raycastCrosshairGround, saveWorldState, flushTerrainBrushBroadcast, sculptActive, sculptTerrainAt, snapToGrid, texturePaintActive, groundTool, groundErase, fillFrom, eraseGroundTile])
 
   const handlePointerMove = useCallback((e: any) => {
     const point = e.point as THREE.Vector3

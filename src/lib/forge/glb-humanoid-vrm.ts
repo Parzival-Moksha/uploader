@@ -6,9 +6,17 @@
 import * as THREE from 'three'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { VRM, VRMHumanoid, type VRMHumanBoneName, type VRMHumanBones } from '@pixiv/three-vrm'
+import { buildGLBExpressionManager, buildGLBLookAt } from './living-faces'
 
 /** Target standing height (metres) for normalized rigged GLB avatars — matches stock VRM gallery median (1.72 m). */
 export const TARGET_HUMANOID_HEIGHT = 1.72
+
+/** True when an avatar URL points to a playable `.vrm` or `.glb` model, ignoring query/hash suffixes. */
+export function isPlayableAvatarUrl(url: string | null | undefined): boolean {
+  if (typeof url !== 'string') return false
+  const clean = url.trim().split(/[?#]/, 1)[0].toLowerCase()
+  return clean.endsWith('.vrm') || clean.endsWith('.glb')
+}
 const MIN_MEASURABLE_HEIGHT = 0.01
 const MIN_HEIGHT_SCALE = 0.001
 const MAX_HEIGHT_SCALE = 200
@@ -438,13 +446,33 @@ export function createHumanoidVRM(gltf: GLTFLike, nameHint?: string): VRM | null
   alignBoneToward(humanBones.rightLowerLeg?.node, humanBones.rightFoot?.node, negY)
 
   // 3. Measure the final posed skinned bounds, normalize height to match stock VRM agent bodies (~1.72 m),
+  //    honoring optional Avatar Locker height/width proportion hints stamped in node extras,
   //    and seat soles on y = 0 BEFORE constructing VRMHumanoid so normalized bones, stride speed,
   //    hip motion, name tags, and click targets all stay in sync.
+  let lockerHeightMult = 1
+  let lockerWidthMult = 1
+  const readLockerMeta = (obj: THREE.Object3D) => {
+    const ud = obj.userData as { oasisLockerHeight?: unknown; oasisLockerWidth?: unknown } | undefined
+    if (lockerHeightMult === 1 && typeof ud?.oasisLockerHeight === 'number' && Number.isFinite(ud.oasisLockerHeight)) {
+      lockerHeightMult = Math.max(0.75, Math.min(1.35, ud.oasisLockerHeight))
+    }
+    if (lockerWidthMult === 1 && typeof ud?.oasisLockerWidth === 'number' && Number.isFinite(ud.oasisLockerWidth)) {
+      lockerWidthMult = Math.max(0.75, Math.min(1.35, ud.oasisLockerWidth))
+    }
+  }
+  readLockerMeta(scene)
+  contentRoot.traverse(readLockerMeta)
+
   const restBounds = measureRestSkinnedBounds(contentRoot)
   let soleHeights: Map<THREE.Object3D, number> | null = null
   if (restBounds) {
-    const heightScale = Math.max(MIN_HEIGHT_SCALE, Math.min(MAX_HEIGHT_SCALE, TARGET_HUMANOID_HEIGHT / restBounds.height))
-    contentRoot.scale.multiplyScalar(heightScale)
+    const desiredHeight = TARGET_HUMANOID_HEIGHT * lockerHeightMult
+    const heightScale = Math.max(MIN_HEIGHT_SCALE, Math.min(MAX_HEIGHT_SCALE, desiredHeight / restBounds.height))
+    contentRoot.scale.set(
+      contentRoot.scale.x * heightScale * lockerWidthMult,
+      contentRoot.scale.y * heightScale,
+      contentRoot.scale.z * heightScale * lockerWidthMult,
+    )
     contentRoot.position.y -= restBounds.minY * heightScale
     scene.updateMatrixWorld(true)
 
@@ -471,10 +499,19 @@ export function createHumanoidVRM(gltf: GLTFLike, nameHint?: string): VRM | null
     if (normNode) normNode.name = `Normalized_${boneName}`
   }
   scene.add(humanoid.normalizedHumanBonesRoot)
+  scene.updateMatrixWorld(true)
+
+  // 5. Bind ARKit 52 + Oculus viseme morph targets (if present on the cloned GLB meshes)
+  //    into a genuine VRMExpressionManager + VRMLookAt so adapted GLBs blink, emote,
+  //    lip-sync, and make eye contact just like native VRMs.
+  const expressionManager = buildGLBExpressionManager(scene)
+  const lookAt = buildGLBLookAt(humanoid, expressionManager)
 
   const vrm = new VRM({
     scene,
     humanoid,
+    ...(expressionManager ? { expressionManager } : {}),
+    ...(lookAt ? { lookAt } : {}),
     meta: {
       metaVersion: '1',
       name: nameHint || scene.name || 'GLB Humanoid',

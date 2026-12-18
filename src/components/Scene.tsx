@@ -6,6 +6,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
+import { scheduleIdleWork } from '@/lib/schedule-idle-work'
 import { keyShort, matchesControl, type ControlId } from '@/lib/controls/keybindings'
 import { useControlCodes } from '@/lib/controls/use-keybindings'
 import { OneModeActionBar } from './forge/one-mode/OneModeActionBar'
@@ -66,7 +67,8 @@ import { AnorakPanel } from './forge/AnorakPanel'
 import { CodexPanel } from './forge/CodexPanel'
 import { OPENCLAW_CONNECTED_KEY } from './forge/openclaw-keys'
 // The big panels as their own chunks, off the first load (Innkeeper, 4 Dec; forge/lazy-panels.tsx).
-import { AnorakProPanel, GeminiLivePanel, HermesPanel, LipSyncLabPanel, MerlinPanel, OpenclawPanel, RealtimePanel, SessionPicker, VillageWorld, WizardConsole } from './forge/lazy-panels'
+import { AnorakProPanel, GeminiLivePanel, HermesPanel, LipSyncLabPanel, MerlinPanel, OpenclawPanel, RealtimeCallPanel, RealtimePanel, SessionPicker, VillageWorld, WizardConsole } from './forge/lazy-panels'
+import { LiveVideoSurfaces } from './realtime/LiveVideoSurfaces'
 import { ParzivalPanel } from './forge/ParzivalPanel'
 import dynamic from 'next/dynamic'
 const DevcraftPanel = dynamic(() => import('./forge/DevcraftPanel'), { ssr: false })
@@ -78,15 +80,17 @@ import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { canFocusAgentWindowForViewer } from '@/lib/agent-window-types'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
 import { openSpelltabSoon } from '@/lib/open-spelltab-soon'
+import { EDIT_TOOL_SPELLS, editSpellRetry, editVisitKey, visitCanWrite, watchActiveSpell, watchEditSpellWait, type WaitingEditSpell } from '@/lib/spell-exclusive'
 import { FREE_MOUSE_ADOPTED_KEY, adoptFreeMouseDefault, baseCameraOf, cameraKeyAction, isFreeMouseMode, nextWalkingView, noclipToggle, type ControlMode } from '@/lib/camera-modes'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { thirdPersonAimNear } from '@/lib/aim-near'
 import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID, WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { preloadPortalRevealRoll } from '@/lib/portal-transition-settings'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
+import { placeDroppedMedia } from '@/lib/forge/place-media-here'
 import { CameraController as CameraControllerComponent, sprintRef, useFpsKeyboardMap } from './CameraController'
-import { useAudioManager } from '@/lib/audio-manager'
-import { preloadSpellSoundManifest, spellSoundFor } from '@/lib/spell-sounds'
+import { preloadSoundUrl, useAudioManager } from '@/lib/audio-manager'
+import { preloadSpellSoundManifest, spellSoundFor, spellSoundUrlsFor } from '@/lib/spell-sounds'
 import { syncOnlyWhatShips } from '@/lib/only-what-ships'
 import { UpgradeRailButton } from '@/components/forge/UpgradeRailButton'
 import { writeBrowserStorage } from '@/lib/browser-storage'
@@ -181,6 +185,8 @@ import { EmoteDanceButton } from './forge/EmoteDanceButton'
 import { FormArrivalHint } from './forge/FormArrivalHint'
 import { FormsFrontDoor } from './forge/FormsFrontDoor'
 import { CombatBoltLayer } from './forge/CombatBoltLayer'
+import { MediaKeysPrompt } from './forge/MediaKeysPrompt'
+import { SkyLeapBurst } from './forge/SkyLeapBurst'
 import { PillDeckLayer } from './forge/pill-deck/PillDeckLayer'
 import { MachineGunLayer } from './forge/MachineGunLayer'
 import { MeleeLayer } from './forge/MeleeLayer'
@@ -220,13 +226,14 @@ const SHOW_LEGACY_PARZIVAL_PANEL = false
 // position from before lock was acquired. This forces raycasting from screen center (0,0)
 // so selection/highlighting aligns with the crosshair, not an arbitrary offset.
 
-/** A plain mouse-look move under pointer lock: no button held, no crosshair tool (paint, terrain brush, placement) open. */
-function lockedPointerMoveNeedsNoRay(event: PointerEvent): boolean {
+/** Placement tracks its own pointer. Idle mouse-look also needs no scene hover. */
+function pointerMoveNeedsNoRay(event: PointerEvent, locked: boolean): boolean {
   if (event.type !== 'pointermove' || event.buttons !== 0) return false
+  const store = useOasisStore.getState()
+  if (store.placementPending) return true
+  if (!locked || store.paintMode || store.terrainBrushPanelOpen) return false
   // Dev switch for before/after measurements: window.__oasisKeepLockedHoverRays = true
   if ((window as unknown as { __oasisKeepLockedHoverRays?: boolean }).__oasisKeepLockedHoverRays) return false
-  const store = useOasisStore.getState()
-  if (store.paintMode || store.terrainBrushPanelOpen || store.placementPending) return false
   const input = useInputManager.getState().inputState
   return input === 'third-person' || input === 'noclip'
 }
@@ -240,16 +247,14 @@ function PointerLockRaycaster() {
       events: {
         ...currentEvents,
         compute: (event, state) => {
+          const locked = Boolean(document.pointerLockElement)
+          // A null camera tells R3F to skip intersections for this event.
+          if (pointerMoveNeedsNoRay(event as PointerEvent, locked)) {
+            state.raycaster.camera = null as unknown as THREE.Camera
+            return
+          }
           // When pointer is locked, force raycasting from screen center (crosshair)
-          if (document.pointerLockElement) {
-            // Mouse-look: every mouse move is a pointermove, and R3F answers each with a ray
-            // through every hoverable object. Under the lock every hover handler returns at
-            // once, so the ray is wasted; skip it (a null camera makes R3F skip the raycast)
-            // unless a tool that follows the crosshair is open or a button is held.
-            if (lockedPointerMoveNeedsNoRay(event as PointerEvent)) {
-              state.raycaster.camera = null as unknown as THREE.Camera
-              return
-            }
+          if (locked) {
             state.pointer.set(0, 0)
           } else {
             // Default R3F behavior — compute NDC from event offset
@@ -1288,20 +1293,6 @@ function isOnboardingWorld(worldId: string): boolean {
   return worldId === ROOKIE_WIZARD_WORLD_ID || worldId === QUEST_ZERO_WORLD_ID
 }
 
-function scheduleIdleWork(work: () => void): () => void {
-  if (typeof window === 'undefined') return () => {}
-  const idleWindow = window as Window & {
-    requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number
-    cancelIdleCallback?: (handle: number) => void
-  }
-  if (idleWindow.requestIdleCallback) {
-    const handle = idleWindow.requestIdleCallback(work, { timeout: 1200 })
-    return () => idleWindow.cancelIdleCallback?.(handle)
-  }
-  const timeout = window.setTimeout(work, 350)
-  return () => window.clearTimeout(timeout)
-}
-
 function preloadOnboardingResources() {
   void preloadPortalRevealRoll()
   for (const assetUrl of ONBOARDING_PRELOAD_ASSETS) {
@@ -1599,7 +1590,6 @@ export default function Scene() {
 
   useEffect(() => {
     void runLocalStorageAgentCacheMigration()
-    void preloadSpellSoundManifest()
     void syncOnlyWhatShips()
   }, [])
 
@@ -1636,13 +1626,8 @@ export default function Scene() {
   const slideDeck = useIsSlideDeckWorld()
   const presenting = usePresenting()
 
-  useEffect(() => {
-    if (!isOnboardingWorld(activeWorldId)) return
-    return scheduleIdleWork(preloadOnboardingResources)
-  }, [activeWorldId])
-
   const activeWorldMeta = worldRegistry.find(world => world.id === activeWorldId)
-  const activeWorldCanWrite = Boolean(isAdmin || activeWorldMeta?.canWrite || (isViewMode && isViewModeEditable))
+  const activeWorldCanWrite = visitCanWrite({ isAdmin, homeMetaCanWrite: Boolean(activeWorldMeta?.canWrite), isViewMode, isViewModeEditable })
   const activeWorldWriteKnown = Boolean(activeWorldMeta) || isViewMode
   const readOnlyForcesRp1 = Boolean(activeWorldWriteKnown && !activeWorldCanWrite)
   const effectiveRp1Mode = settings.rp1Mode || readOnlyForcesRp1
@@ -1669,6 +1654,26 @@ export default function Scene() {
   const playableWorldReady = isViewMode
     ? Boolean(viewingWorldMeta?.id || (isViewModeEditable && worldReady))
     : worldReady
+  const armedSpell = useOasisStore(s => s.selectedSpellId)
+  const armedSound = armedSpell ? settings.spellSounds?.[armedSpell] : undefined
+  useEffect(() => {
+    if (!skyAfterWalkable || !playableWorldReady) return
+    if (!armedSpell || armedSpell === 'text-to-pic' || activeWorldIsGoogleForm) return
+    if (armedSpell === 'firebolt' || armedSpell === 'lightning-bolt' || armedSpell === 'ice-bolt') return
+    let cancelled = false
+    const warmSound = () => {
+      if (!cancelled) spellSoundUrlsFor(armedSpell, armedSound).forEach(preloadSoundUrl)
+    }
+    warmSound()
+    void preloadSpellSoundManifest().then(warmSound)
+    return () => { cancelled = true }
+  }, [skyAfterWalkable, playableWorldReady, activeWorldIsGoogleForm, armedSpell, armedSound])
+
+  useEffect(() => {
+    if (!skyAfterWalkable || !playableWorldReady || !isOnboardingWorld(playableWorldId)) return
+    return scheduleIdleWork(preloadOnboardingResources)
+  }, [skyAfterWalkable, playableWorldReady, playableWorldId])
+
   // Hide mutation surfaces unless the active world explicitly says this session can write.
   // Settings stays separate: camera/UI preferences are always available.
   const hideEditTools = Boolean(
@@ -1677,6 +1682,18 @@ export default function Scene() {
     effectiveRp1Mode,
   )
   const canShowWizardConsole = Boolean(!hideEditTools && canUseFullWizard)
+  // While the edit tools are unmounted (world access not known yet, a read-only world, play mode) no spell window may be left 'open' in the
+  // store: it would stay set and all pop up together the moment the tools came back (the owner on the demo, 16 Dec: Elevation and Texture
+  // showed nothing, then opening Portal Craft brought every one of them up at once).
+  useEffect(() => {
+    if (!hideEditTools) return
+    const store = useOasisStore.getState()
+    if (store.paintBrushPanelOpen) store.setPaintBrushPanelOpen(false)
+    if (store.terrainBrushPanelOpen) store.setTerrainBrushPanelOpen(false)
+    if (store.text3dPanelOpen) store.setText3dPanelOpen(false)
+    setSkyPanelOpen(false)
+    setLightsPanelOpen(false)
+  }, [hideEditTools])
 
   // ─═̷─═̷─✨─═̷─═̷─{ WIZARD CONSOLE + ASSET EXPLORER STATE }─═̷─═̷─✨─═̷─═̷─
   const [wizardOpen, setWizardOpen] = useState(false)
@@ -1968,7 +1985,11 @@ export default function Scene() {
     else if (agentType === 'anorak') setClaudeCodeOpen(true)
     else if (agentType === 'codex') setCodexOpen(true)
     else if (agentType === 'anorak-pro') setAnorakProOpen(true)
-    else if (agentType === 'realtime') void withRealtimeKey(() => setRealtimeOpen(true))
+    // Off the hosted door the one realtime call panel opens (any provider, voice or video); hosted keeps the OpenAI panel.
+    else if (agentType === 'realtime') {
+      if (hostedMode) void withRealtimeKey(() => setRealtimeOpen(true))
+      else window.dispatchEvent(new CustomEvent('oasis:open-realtime-call'))
+    }
     setAgentLauncherOpen(false)
   }
   const placeQuickAgentWindow = (agentType: PlaceAgentType) => {
@@ -2001,8 +2022,25 @@ export default function Scene() {
 
   const playSpellbookSound = (spellId: SpellId) => playSpellSelectSoundSafe(() => playSpellbookSoundRaw(spellId))
 
+  // One active spell (lib/spell-exclusive.ts): the moment another spell, or the hand, is picked, the old one is put away: its tool off, its
+  // window shut. Runs on the store change itself, so every way of picking (dock, book, cards, keys, VR) obeys it, local and hosted.
+  useEffect(() => watchActiveSpell(useOasisStore, {
+    closeSky: () => setSkyPanelOpen(false),
+    closeLights: () => setLightsPanelOpen(false),
+    closeSpelltabs: () => window.dispatchEvent(new Event('oasis:close-spelltabs')),
+  }), [])
+
+  // An edit-tool spell picked before this page knows whether the world is writable (the world list is still coming): its window cannot
+  // mount yet. Ask for the list and cast again once it has answered (or say so), instead of setting a window 'open' that nothing shows.
+  const editVisitKeyNow = editVisitKey({ activeWorldId, isViewMode, viewingWorldId })
+  const waitingEditSpell = useRef<(WaitingEditSpell & { timer: ReturnType<typeof setTimeout> }) | null>(null)
+  const stopWaitingEditSpell = () => {
+    if (waitingEditSpell.current) clearTimeout(waitingEditSpell.current.timer)
+    waitingEditSpell.current = null
+  }
   const handleSpellbookCast = (spellId: SpellId) => {
     deferredSpell.cancel()
+    stopWaitingEditSpell()
     const store = useOasisStore.getState()
     const isCombat = SPELL_DEFS[spellId]?.category === 'combat'
     const hostedUserLocked = !canUseFullWizard && isHostedUserLockedSpell(spellId)
@@ -2043,6 +2081,21 @@ export default function Scene() {
     playSpellbookSound(spellId)
     store.setSelectedSpellId(spellId)
     setSpellbookOpen(false)
+
+    if (EDIT_TOOL_SPELLS.has(spellId) && !activeWorldWriteKnown && !isViewMode) {
+      store.refreshWorldRegistry()
+      showNotice('Checking whether you can edit this world…', 'info', { hint: true })
+      waitingEditSpell.current = {
+        spellId,
+        visitKey: editVisitKeyNow,
+        timer: setTimeout(() => {
+          if (waitingEditSpell.current?.spellId !== spellId) return
+          waitingEditSpell.current = null
+          showNotice("Couldn't check whether you can edit this world. Try again in a moment.", 'warn', { hint: true })
+        }, 8000),
+      }
+      return
+    }
 
     // ─═̷─ Read-only world gate. When the player can't write to the active
     // world, every non-combat spell mutates state the world won't accept —
@@ -2153,6 +2206,20 @@ export default function Scene() {
   // oasis:cast-spell { spellId }: a spell cast through the book's own path from elsewhere (three spells' cards).
   const castSpellRef = useRef(handleSpellbookCast)
   castSpellRef.current = handleSpellbookCast
+  // Fenced from the moment of the pick: a Select, another spell, or any change of visit (even a there-and-back that never renders the
+  // other world) drops it at once.
+  useEffect(() => watchEditSpellWait(useOasisStore, () => waitingEditSpell.current, stopWaitingEditSpell), [])
+  // The world list answered: the spell that was waiting for it goes ahead, but only in the visit it was picked in and while it is still the
+  // armed spell; a Select, another spell or another world (a preview) drops it, and its timer with it.
+  useEffect(() => {
+    const waiting = waitingEditSpell.current
+    if (!waiting) return
+    const verdict = editSpellRetry(waiting, { selectedSpellId: armedSpell, visitKey: editVisitKeyNow, writeKnown: activeWorldWriteKnown })
+    if (verdict === 'wait') return
+    stopWaitingEditSpell()
+    if (verdict === 'resume') castSpellRef.current(waiting.spellId)
+  }, [activeWorldWriteKnown, worldRegistry, armedSpell, editVisitKeyNow])
+  useEffect(() => stopWaitingEditSpell, [activeWorldId])
   useEffect(() => {
     const onCast = (event: Event) => {
       const id = (event as CustomEvent<{ spellId?: string }>).detail?.spellId
@@ -2488,7 +2555,9 @@ export default function Scene() {
             and routes to the 10 designs in src/components/forge/bolts/ based
             on settings.{spell}Design. Mounted only when RP1/exploration mode
             is active. In the village too: bolts hit the agents there (cosmetic HP, village-combat.ts). ─═̷─═̷─⚔ */}
-        <CombatBoltLayer enabled={effectiveRp1Mode} settings={settings} />
+        <CombatBoltLayer enabled={effectiveRp1Mode} settings={settings} warmOnLoad={!activeWorldIsGoogleForm && !slideDeck} />
+        <SkyLeapBurst />
+        <MediaKeysPrompt />
         {/* Hold-to-fire hitscan gun (spellbook → Combat → Machine Gun). */}
         <MachineGunLayer enabled={effectiveRp1Mode} />
         <MeleeLayer enabled={effectiveRp1Mode} />
@@ -2533,6 +2602,8 @@ export default function Scene() {
         {!vrActive && <GameMenuCameraDrift />}
         {/* The selected agent's effect and right-click-to-send. Nothing mounted while no agent is selected. */}
         <AgentSelectionLayer />
+        {/* A realtime call's live video, on a surface above the avatar that speaks for it */}
+        <LiveVideoSurfaces />
     </Canvas>
   )
   const showCenterCrosshair = (
@@ -2791,7 +2862,8 @@ export default function Scene() {
       <ConjureSpellTab spellId="meshy-object" />
       <ConjureSpellTab spellId="pic-to-3d" />
       {/* Which room of this world, and a way to a friend's (only while a room server is connected). */}
-      <RoomChip />
+      {/* A slide deck is a presentation: the room chip would sit behind its Present button, and its rooms mean nothing there (the owner, 15 Dec). */}
+      {!slideDeck && <RoomChip />}
 
       {/* 📋 Mindcraft 3D — Mission Window (outside Canvas, bridged via Zustand) */}
       {canUseLocalPanels && !villageProfile && <MindcraftMissionWindowBridge />}
@@ -2855,6 +2927,8 @@ export default function Scene() {
           onClose={() => setGeminiOpen(false)}
         />
       )}
+      {/* The one realtime call panel: opens on 'oasis:open-realtime-call' or ?call=<provider>; never on the hosted door */}
+      {!hostedMode && <RealtimeCallPanel />}
       {!villageProfile && (!hostedMode || realtimeMounted) && (
         <RealtimePanel
           isOpen={realtimeOpen}
@@ -3009,31 +3083,18 @@ function ImageDropZone() {
       if (mediaFiles.length === 0) return
 
       setUploading(true)
-      const store = useOasisStore.getState()
-
-      // Count existing media for offset calculation
-      const existingMedia = store.placedCatalogAssets.filter(a => a.imageUrl || a.videoUrl).length
-
-      for (let i = 0; i < mediaFiles.length; i++) {
-        try {
+      // The whole batch belongs to the world it was dropped in (lib/forge/place-media-here.ts).
+      try {
+        await placeDroppedMedia(mediaFiles, async file => {
           const formData = new FormData()
-          formData.append('file', mediaFiles[i])
+          formData.append('file', file as File)
           const res = await fetch('/api/media/upload', { method: 'POST', body: formData })
-          if (!res.ok) { console.error('[Drop] Upload failed:', await res.text()); continue }
-          const { url, name, mediaType } = await res.json()
-
-          // Place media in a row, spaced 3 units apart on X axis
-          const xOffset = (existingMedia + i) * 3
-          if (mediaType === 'video') {
-            store.placeVideoAt(name || mediaFiles[i].name, url, [xOffset, 0, 0])
-          } else {
-            store.placeImageAt(name || mediaFiles[i].name, url, [xOffset, 0, 0])
-          }
-        } catch (err) {
-          console.error('[Drop] Error uploading:', err)
-        }
+          if (!res.ok) { console.error('[Drop] Upload failed:', await res.text()); return null }
+          return await res.json()
+        })
+      } finally {
+        setUploading(false)
       }
-      setUploading(false)
     }
 
     document.addEventListener('dragenter', handleDragEnter)

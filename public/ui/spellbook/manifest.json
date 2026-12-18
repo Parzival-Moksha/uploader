@@ -47,7 +47,8 @@
     "summon-hermes": { "gpt2": "/ui/spellbook/tiles/summon-hermes.gpt2.webp", "nano2": "/ui/spellbook/tiles/_alternates/summon-hermes.nano2.webp" },
     "browser": { "gpt2": "/ui/spellbook/tiles/browser-media.gpt2.webp" },
     "kick": { "gpt2": "/ui/spellbook/tiles/kick.gpt2.webp" },
-    "punch": { "gpt2": "/ui/spellbook/tiles/punch.gpt2.webp" }
+    "punch": { "gpt2": "/ui/spellbook/tiles/punch.gpt2.webp" },
+    "sky-leap": { "gpt2": "/ui/spellbook/tiles/sky-leap.gpt2.webp" }
   },
   "frame": {
     "corners": {

@@ -256,6 +256,9 @@ export interface CatalogPlacement {
   imageFrameStyle?: string
   /** Frame thickness multiplier (default 1, range 0.5-5) */
   imageFrameThickness?: number
+  /** The board's own width over height (src/lib/slide-gallery.ts, 1/8..8): the board is drawn at exactly this shape and the whole picture is fitted inside it
+   *  (letterboxed or pillarboxed), so a slide layout that spaces boards by this number never meets a board wider than it planned for. Unset: the picture's own shape. */
+  imageBoardAspect?: number
   /** A video an agent placed for him to review (place_media): framed (gilded unless named), its name above it, three
    *  buttons under it (E back 5 s, F play / pause, G forward 15 s). The owner, 1 Dec. */
   reviewControls?: boolean

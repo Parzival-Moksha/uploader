@@ -9,6 +9,113 @@ export interface LipSyncState {
   oh: number  // first formant (344-1034Hz)
 }
 
+/** Richer ARKit mouth morphs layered on top of the 5 VRM vowels when present on an avatar. */
+export const ARKIT_MOUTH_LAYER_NAMES = [
+  'jawOpen',
+  'mouthFunnel',
+  'mouthPucker',
+  'mouthClose',
+  'mouthSmileLeft',
+  'mouthSmileRight',
+  'mouthStretchLeft',
+  'mouthStretchRight',
+  'cheekSquintLeft',
+  'cheekSquintRight',
+  'mouthUpperUpLeft',
+  'mouthUpperUpRight',
+  'mouthLowerDownLeft',
+  'mouthLowerDownRight',
+] as const
+
+export type ArkitMouthLayerName = (typeof ARKIT_MOUTH_LAYER_NAMES)[number]
+export type ArkitMouthShapes = Record<ArkitMouthLayerName, number>
+
+export interface ExtraMouthWeights {
+  aa?: number
+  ih?: number
+  ou?: number
+  ee?: number
+  oh?: number
+  pp?: number
+  ff?: number
+  th?: number
+  dd?: number
+  kk?: number
+  ch?: number
+  ss?: number
+  nn?: number
+  rr?: number
+}
+
+export function emptyArkitMouthShapes(): ArkitMouthShapes {
+  return {
+    jawOpen: 0,
+    mouthFunnel: 0,
+    mouthPucker: 0,
+    mouthClose: 0,
+    mouthSmileLeft: 0,
+    mouthSmileRight: 0,
+    mouthStretchLeft: 0,
+    mouthStretchRight: 0,
+    cheekSquintLeft: 0,
+    cheekSquintRight: 0,
+    mouthUpperUpLeft: 0,
+    mouthUpperUpRight: 0,
+    mouthLowerDownLeft: 0,
+    mouthLowerDownRight: 0,
+  }
+}
+
+/**
+ * Derive expressive ARKit mouth morph weights from the 5 VRM vowels (`aa/ih/ou/ee/oh`)
+ * and optional consonant/sibilant weights (`pp/ff/ss/ch` from wLipSync or alignment).
+ * Always returns all zeros when silent so closed mouths never stay stuck open.
+ */
+export function computeArkitMouthShapes(
+  lip: LipSyncState | null | undefined,
+  extra?: ExtraMouthWeights | null,
+): ArkitMouthShapes {
+  const out = emptyArkitMouthShapes()
+  const aa = clamp01(lip?.aa ?? extra?.aa ?? 0)
+  const ih = clamp01(lip?.ih ?? extra?.ih ?? 0)
+  const ou = clamp01(lip?.ou ?? extra?.ou ?? 0)
+  const ee = clamp01(lip?.ee ?? extra?.ee ?? 0)
+  const oh = clamp01(lip?.oh ?? extra?.oh ?? 0)
+  const pp = clamp01(extra?.pp ?? 0)
+  const ff = clamp01(extra?.ff ?? 0)
+  const ss = clamp01(extra?.ss ?? 0)
+  const ch = clamp01(extra?.ch ?? 0)
+
+  const energy = Math.max(aa, ih, ou, ee, oh, pp, ff, ss, ch)
+  if (energy <= 0.01) return out
+
+  const jaw = clamp01(Math.min(0.88, aa * 0.72 + oh * 0.52 + ee * 0.34 + ih * 0.24 + ou * 0.22))
+  const funnel = clamp01(oh * 0.62 + ou * 0.36 + ch * 0.3)
+  const pucker = clamp01(ou * 0.72 + oh * 0.18)
+  const close = clamp01(pp * 0.75 + ff * 0.25)
+  const smile = clamp01(ee * 0.38 + ih * 0.26)
+  const stretch = clamp01(ih * 0.48 + ee * 0.34 + ss * 0.32)
+  const cheek = clamp01(ee * 0.24 + ih * 0.18 + aa * 0.14)
+  const upperUp = clamp01(ff * 0.4 + ss * 0.24 + ih * 0.2)
+  const lowerDown = clamp01(aa * 0.35 + oh * 0.22)
+
+  out.jawOpen = jaw
+  out.mouthFunnel = funnel
+  out.mouthPucker = pucker
+  out.mouthClose = close
+  out.mouthSmileLeft = smile
+  out.mouthSmileRight = smile
+  out.mouthStretchLeft = stretch
+  out.mouthStretchRight = stretch
+  out.cheekSquintLeft = cheek
+  out.cheekSquintRight = cheek
+  out.mouthUpperUpLeft = upperUp
+  out.mouthUpperUpRight = upperUp
+  out.mouthLowerDownLeft = lowerDown
+  out.mouthLowerDownRight = lowerDown
+  return out
+}
+
 export interface LipSyncTuning {
   fftSize: number
   analyserSmoothing: number
@@ -27,6 +134,8 @@ export interface LipSyncTuning {
 
 export interface LipSyncController {
   update(): LipSyncState
+  /** Optional rich OVR/consonant weights from detectors like wLipSync (used to layer ARKit mouth morphs). */
+  getMouthWeights?(): ExtraMouthWeights | null
   attachAudio(el: HTMLMediaElement): void
   attachStream(stream: MediaStream): void
   configure(tuning: Partial<LipSyncTuning>): void

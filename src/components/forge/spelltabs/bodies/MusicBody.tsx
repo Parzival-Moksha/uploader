@@ -168,7 +168,6 @@ export function MusicBody({ defaultExpandNew = true, defaultExpandGallery = true
   const placeAudioTrack = useCallback((track: GeneratedMusic) => {
     enterPlacementMode(buildAudioPlacementPending({
       name: track.prompt.slice(0, 30) || 'Music speaker',
-      defaultScale: 1,
       audioUrl: track.url,
     }))
   }, [enterPlacementMode])

@@ -19,7 +19,9 @@ import {
 } from '@/lib/spatial-web'
 import { SettingsContext } from '@/components/scene-lib'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { beginSliderDrag, endSliderDragFor, isSliderDragOwner, sliderProgressFromRay, sliderSnap } from '@/lib/spatial-slider'
 import { SpatialDial3D } from './SpatialDial3D'
+import { FormsFrontDoorAltar3D } from './FormsFrontDoorAltar3D'
 import { SpatialFormField3D, isFormFieldPanel } from './SpatialFormField3D'
 import { SpatialFormReceipt3D, isFormReceipt } from './SpatialFormReceipt3D'
 import { SpatialAnswerOrb3D, SpatialAnswerReadout3D, isAnswerOrb, isAnswerReadout } from './SpatialAnswerOrb3D'
@@ -646,6 +648,7 @@ export function SpatialWebObject3D({
   const interactionHint = nearestHere && !agentHasKeys
   const [busy, setBusy] = useState(false)
   const [draggingSlider, setDraggingSlider] = useState(false)
+  const sliderToken = useRef({}).current // this slider instance's identity in the drag-ownership record
   const groupRef = useRef<THREE.Group>(null)
   const { effectiveRp1Mode } = useContext(SettingsContext)
   const interactSpatialWebObject = useOasisStore(s => s.interactSpatialWebObject)
@@ -733,19 +736,59 @@ export function SpatialWebObject3D({
     const min = object.min ?? 0
     const max = object.max ?? 100
     const step = object.step ?? 1
-    const local = groupRef.current.worldToLocal(event.point.clone())
-    const trackWidth = width * 0.72
-    const rawProgress = (local.x + trackWidth / 2) / trackWidth
-    const progress = Math.min(1, Math.max(0, rawProgress))
-    const rawValue = min + progress * (max - min)
-    const snapped = step > 0 ? Math.round(rawValue / step) * step : rawValue
-    const value = Math.min(max, Math.max(min, Number(snapped.toFixed(4))))
-    setSpatialWebObjectValue(object.id, value)
+    // The pointer's CURRENT ray, projected onto the track's own plane: the knob follows the mouse along the track axis however far the cursor
+    // drifts off the thin bar (event.point is the first hit on whatever mesh is under the cursor, stale or missing once it leaves the bar).
+    groupRef.current.updateWorldMatrix(true, false)
+    const progress = sliderProgressFromRay(event.ray, groupRef.current.matrixWorld, depth * 0.9, width * 0.72)
+    if (progress === null) return
+    setSpatialWebObjectValue(object.id, sliderSnap(progress, min, max, step))
   }
+
+  // Only the pointer that pressed the knob owns the drag: another finger's move, release or cancel is not ours to act on.
+  const endSliderDrag = (event?: ThreeEvent<PointerEvent>) => {
+    if (event) {
+      if (!isSliderDragOwner(sliderToken, event.pointerId)) return
+      event.stopPropagation()
+      releasePointerCapture(event)
+      endSliderDragFor(sliderToken, event.pointerId)
+    } else {
+      endSliderDragFor(sliderToken)
+    }
+    setDraggingSlider(false)
+  }
+
+  // A button let go outside the canvas (or over a window) still ends the drag, but only the owner's release does. The same goes for the
+  // owner losing its capture with no release (the browser takes it back) and the window losing focus mid-drag (alt-tab): both end THIS
+  // slider's drag only, so the camera never stays locked.
+  useEffect(() => {
+    if (!draggingSlider) return
+    const end = (e: PointerEvent) => {
+      if (!endSliderDragFor(sliderToken, e.pointerId)) return
+      setDraggingSlider(false)
+    }
+    const endOnBlur = () => {
+      if (!endSliderDragFor(sliderToken)) return
+      setDraggingSlider(false)
+    }
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+    window.addEventListener('lostpointercapture', end, true)
+    window.addEventListener('blur', endOnBlur)
+    return () => {
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      window.removeEventListener('lostpointercapture', end, true)
+      window.removeEventListener('blur', endOnBlur)
+    }
+  }, [draggingSlider])
+
+  // Unmounted mid-drag (world switch, object removed): hand the camera back.
+  useEffect(() => () => { endSliderDragFor(sliderToken) }, [])
 
   const handleSliderPointerDown = (event: ThreeEvent<PointerEvent>) => {
     if (object.type !== 'slider') return
     event.stopPropagation()
+    if (!beginSliderDrag(sliderToken, event.pointerId)) return // another pointer holds a slider drag
     try {
       useAudioManager.getState().play('modeSwitch')
     } catch {}
@@ -755,9 +798,14 @@ export function SpatialWebObject3D({
   }
 
   const handleSliderPointerMove = (event: ThreeEvent<PointerEvent>) => {
-    if (!draggingSlider) return
+    if (!draggingSlider || !isSliderDragOwner(sliderToken, event.pointerId)) return
     event.stopPropagation()
+    if (event.buttons === 0 && event.pointerType === 'mouse') { endSliderDrag(event); return }
     updateSliderFromPointer(event)
+  }
+
+  if (isGoogleFormsAltar && isFormsFrontDoorAltar(object)) {
+    return <FormsFrontDoorAltar3D canClickInteract={canRunDirectMeshInteraction} runInteraction={runInteraction} />
   }
 
   if (isGoogleFormsAltar) {
@@ -902,14 +950,7 @@ export function SpatialWebObject3D({
       }}
       onPointerDown={object.type === 'slider' ? handleSliderPointerDown : undefined}
       onPointerMove={handleSliderPointerMove}
-      onPointerUp={(event) => {
-        if (draggingSlider) {
-          event.stopPropagation()
-          releasePointerCapture(event)
-        }
-        setDraggingSlider(false)
-      }}
-      onPointerLeave={() => setDraggingSlider(false)}
+      onPointerUp={endSliderDrag}
     >
       <mesh castShadow receiveShadow position={[0, 0, -0.03]}>
         <boxGeometry args={[width + 0.16, height + 0.16, depth * 0.52]} />
@@ -972,20 +1013,54 @@ export function SpatialWebObject3D({
         <group
           onPointerDown={handleSliderPointerDown}
           onPointerMove={handleSliderPointerMove}
-          onPointerUp={() => setDraggingSlider(false)}
+          onPointerUp={endSliderDrag}
         >
-          <mesh position={[0, -height * 0.21, depth * 0.72]}>
-            <boxGeometry args={[width * 0.72, 0.08, 0.08]} />
-            <meshBasicMaterial color="#0f172a" />
+          {/* A generous invisible grab zone: the whole strip around the bar answers, so the knob is easy to catch and a click on the bar jumps it there. */}
+          <mesh position={[0, -height * 0.19, depth * 0.9]}>
+            <boxGeometry args={[width * 0.86, height * 0.62, 0.2]} />
+            <meshBasicMaterial transparent opacity={0} depthWrite={false} colorWrite={false} />
           </mesh>
-          <mesh position={[-width * 0.36 + (width * 0.72 * sliderProgress) / 2, -height * 0.21, depth * 0.78]}>
-            <boxGeometry args={[Math.max(0.05, width * 0.72 * sliderProgress), 0.06, 0.1]} />
-            <meshBasicMaterial color={accent} />
+          {/* The groove: a dark, glossy inset capsule with a thin lit rim */}
+          <mesh position={[0, -height * 0.21, depth * 0.7]} rotation={[0, 0, Math.PI / 2]}>
+            <capsuleGeometry args={[0.058, width * 0.72, 6, 16]} />
+            <meshStandardMaterial color="#020617" emissive={accent} emissiveIntensity={0.1} roughness={0.25} metalness={0.5} />
           </mesh>
-          <mesh position={[(sliderProgress - 0.5) * width * 0.72, -height * 0.21, depth * 0.9]}>
-            <boxGeometry args={[0.16, 0.26, 0.12]} />
-            <meshStandardMaterial color={accent} emissive={accent} emissiveIntensity={1.1} />
+          {/* The charge: a glowing capsule filling the groove up to the knob */}
+          <mesh position={[-width * 0.36 + (width * 0.72 * sliderProgress) / 2, -height * 0.21, depth * 0.88]} rotation={[0, 0, Math.PI / 2]}>
+            <capsuleGeometry args={[0.04, Math.max(0.001, width * 0.72 * sliderProgress), 6, 16]} />
+            <meshStandardMaterial color={accent} emissive={accent} emissiveIntensity={1.6} roughness={0.3} metalness={0.2} />
           </mesh>
+          {/* Eleven ticks under the groove; the ones the charge has passed light up */}
+          {Array.from({ length: 11 }, (_, index) => {
+            const at = index / 10
+            const lit = at <= sliderProgress + 1e-6
+            const major = index % 5 === 0
+            return (
+              <mesh key={index} position={[(at - 0.5) * width * 0.72, -height * 0.21 - (major ? 0.2 : 0.18), depth * 0.7]}>
+                <boxGeometry args={[major ? 0.03 : 0.02, major ? 0.11 : 0.07, 0.02]} />
+                <meshBasicMaterial color={lit ? accent : '#334155'} />
+              </mesh>
+            )
+          })}
+          {/* The knob: a lit disc in a bright ring, a soft halo that swells while it is held */}
+          <group position={[(sliderProgress - 0.5) * width * 0.72, -height * 0.21, depth * 0.9]} scale={draggingSlider ? 1.18 : 1}>
+            <mesh position={[0, 0, -0.04]}>
+              <circleGeometry args={[0.3, 32]} />
+              <meshBasicMaterial color={accent} transparent opacity={draggingSlider ? 0.34 : 0.16} depthWrite={false} />
+            </mesh>
+            <mesh rotation={[Math.PI / 2, 0, 0]}>
+              <cylinderGeometry args={[0.15, 0.15, 0.09, 32]} />
+              <meshStandardMaterial color="#f8fafc" emissive={accent} emissiveIntensity={0.55} roughness={0.22} metalness={0.35} />
+            </mesh>
+            <mesh position={[0, 0, 0.0]}>
+              <torusGeometry args={[0.15, 0.022, 12, 40]} />
+              <meshStandardMaterial color={accent} emissive={accent} emissiveIntensity={1.8} roughness={0.3} />
+            </mesh>
+            <mesh position={[0, 0, 0.05]}>
+              <circleGeometry args={[0.055, 20]} />
+              <meshBasicMaterial color={accent} />
+            </mesh>
+          </group>
         </group>
       )}
 

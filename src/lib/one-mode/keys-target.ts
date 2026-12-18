@@ -7,13 +7,14 @@
 // proximity rivals); this file only picks and lists. Pure: no React, no store.
 
 import type { ControlId } from '@/lib/controls/keybindings'
-import type { PlayState } from '@/lib/video-keys'
+import type { BlockedMediaKeys, PlayState } from '@/lib/video-keys'
 
 export type Selection = { kind: 'agent' | 'object'; id: string }
 
 export type Thing =
   | { kind: 'agent'; id: string; name: string }
-  | { kind: 'video'; id: string; name: string; state: PlayState | undefined; arrows: boolean }
+  /** `blocked`: media keys the handler gives to something else now (E is fly-down in free flight); the bar leaves them out. */
+  | { kind: 'video'; id: string; name: string; state: PlayState | undefined; arrows: boolean; blocked?: BlockedMediaKeys }
   | { kind: 'functional'; id: string; name: string }
   | { kind: 'window'; id: string; name: string }
   | { kind: 'object'; id: string; name: string }
@@ -42,9 +43,9 @@ export function keysFor(thing: Thing): KeyAction[] {
       { controls: ['talk'], word: 'talk' },
     ]
     case 'video': return [
-      { controls: ['video-play'], word: (thing.state ?? 'playing') === 'playing' ? 'pause' : 'play' },
-      { controls: ['video-back'], word: '5 s' },
-      { controls: ['video-forward'], word: '15 s' },
+      ...(thing.blocked?.play ? [] : [{ controls: ['video-play' as const], word: (thing.state ?? 'playing') === 'playing' ? 'pause' : 'play' }]),
+      ...(thing.blocked?.back ? [] : [{ controls: ['video-back' as const], word: '5 s' }]),
+      ...(thing.blocked?.forward ? [] : [{ controls: ['video-forward' as const], word: '15 s' }]),
     ]
     case 'functional': return [{ controls: ['use'], word: 'use' }]
     case 'window': return [{ controls: ['use'], word: 'open' }]

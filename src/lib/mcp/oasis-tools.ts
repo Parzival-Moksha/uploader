@@ -32,7 +32,9 @@ import type { SpatialWebObject, SpatialWebObjectType, SpatialWebOption, SpatialW
 import { fetchGoogleFormHtml } from '../google-form-fetch'
 import { googleFormSpecToHallWorld } from '../google-form-hall'
 import { SLIDE_MAX, isSlideLayoutKind, isSlideStyle, slidesToGalleryWorld, type SlideImage, type SlideLayoutKind, type SlideStyle } from '../slide-gallery'
-import { googleFormSpecToJourneyGroundTiles, googleFormSpecToSpatialWebObjects, parseGoogleFormHtml } from '../google-form-spatial'
+import { googleFormSpecToJourneyGroundTiles, googleFormSpecToSpatialWebObjects, parseGoogleFormHtml, type GoogleFormSpatialSpec } from '../google-form-spatial'
+import { showcaseFormSpec } from '../forms-showcase'
+import { formsTemplate, isFormsTemplateId } from '../forms-templates'
 import {
   PORTAL_GATE_VARIANTS,
   WELCOME_HUB_WORLD_ID,
@@ -2276,45 +2278,56 @@ tools.set_studio_station = async (args) => {
 
 async function createWorldFromGoogleForm(args: Record<string, unknown>, options: { testMode?: boolean } = {}) {
   const testMode = options.testMode === true
-  const formUrl = validStr(args.formUrl || args.url, '').trim()
-  if (!formUrl) return { ok: false, message: 'formUrl is required.' }
+  // The Forms front door's "Try a showcase form": a built-in question list, no call to Google (lib/forms-showcase.ts).
+  const showcase = args.showcase === true && !testMode
+  // A sample template (Forms front door, lib/forms-templates.ts): a fixed form in its own look, built here with no call to Google.
+  const template = !testMode && isFormsTemplateId(args.template) ? formsTemplate(args.template) : null
+  let spec: GoogleFormSpatialSpec
+  if (template) {
+    spec = template.spec()
+  } else if (showcase) {
+    spec = showcaseFormSpec()
+  } else {
+    const formUrl = validStr(args.formUrl || args.url, '').trim()
+    if (!formUrl) return { ok: false, message: 'formUrl is required.' }
 
-  let normalizedFormUrl: string
-  try {
-    const url = new URL(formUrl)
-    const isGoogleFormHost = url.hostname === 'forms.gle'
-      || url.hostname === 'google.com'
-      || url.hostname.endsWith('.google.com')
-    const looksLikeGoogleFormPath = url.hostname === 'forms.gle' || url.pathname.includes('/forms/')
-    if (!isGoogleFormHost || !looksLikeGoogleFormPath) {
-      return { ok: false, message: 'formUrl must be a public Google Forms URL.' }
+    let normalizedFormUrl: string
+    try {
+      const url = new URL(formUrl)
+      const isGoogleFormHost = url.hostname === 'forms.gle'
+        || url.hostname === 'google.com'
+        || url.hostname.endsWith('.google.com')
+      const looksLikeGoogleFormPath = url.hostname === 'forms.gle' || url.pathname.includes('/forms/')
+      if (!isGoogleFormHost || !looksLikeGoogleFormPath) {
+        return { ok: false, message: 'formUrl must be a public Google Forms URL.' }
+      }
+      normalizedFormUrl = url.toString()
+    } catch {
+      return { ok: false, message: 'formUrl must be a valid URL.' }
     }
-    normalizedFormUrl = url.toString()
-  } catch {
-    return { ok: false, message: 'formUrl must be a valid URL.' }
+
+    const fetched = await fetchGoogleFormHtml(normalizedFormUrl)
+    if (!fetched.ok) return { ok: false, message: fetched.message }
+
+    const html = fetched.html
+    const finalFormUrl = fetched.finalUrl
+    spec = parseGoogleFormHtml(html, finalFormUrl)
+    if (spec.fields.length === 0) {
+      return {
+        ok: false,
+        message: 'Fetched the Google Form, but could not find supported entry fields. Make sure the form is public.',
+        data: { title: spec.title },
+      }
+    }
   }
 
-  const fetched = await fetchGoogleFormHtml(normalizedFormUrl)
-  if (!fetched.ok) return { ok: false, message: fetched.message }
-
-  const html = fetched.html
-  const finalFormUrl = fetched.finalUrl
-  const spec = parseGoogleFormHtml(html, finalFormUrl)
-  if (spec.fields.length === 0) {
-    return {
-      ok: false,
-      message: 'Fetched the Google Form, but could not find supported entry fields. Make sure the form is public.',
-      data: { title: spec.title },
-    }
-  }
-
-  const answerKey = normalizeAnswerKeyArg(args.answerKey)
+  const answerKey = template ? template.answerKey : normalizeAnswerKeyArg(args.answerKey)
   const formId = `${testMode ? 'google-test' : 'google-form'}-${uid()}`
   // Forms v2: the Hall of Questions is the default look; layout:"journey" keeps the older altar walk, and the test
   // world (its tutor agents are placed along the journey) stays on the journey unless layout:"hall" is asked for.
-  const layout = args.layout === 'journey' ? 'journey' : args.layout === 'hall' ? 'hall' : testMode ? 'journey' : 'hall'
+  const layout = template ? template.layout : args.layout === 'journey' ? 'journey' : args.layout === 'hall' ? 'hall' : testMode ? 'journey' : 'hall'
   const hall = layout === 'hall'
-    ? googleFormSpecToHallWorld(spec, formId, { testMode, answerKey, geminiReview: testMode })
+    ? googleFormSpecToHallWorld(spec, formId, { testMode, answerKey, geminiReview: testMode, ...(template?.theme ? { theme: template.theme } : {}) })
     : null
   const spatialWebObjects = hall
     ? hall.spatialWebObjects
@@ -2332,7 +2345,7 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
   const state: WorldState = {
     version: 1,
     terrain: null,
-    groundPresetId: validStr(args.groundPresetId, hall?.groundPresetId ?? 'grass'),
+    groundPresetId: validStr(args.groundPresetId, hall?.groundPresetId ?? template?.groundPresetId ?? 'grass'),
     groundTiles: hall ? hall.groundTiles : googleFormSpecToJourneyGroundTiles(spec),
     terrainHeights: [],
     craftedScenes: hall ? hall.craftedScenes : [],
@@ -2341,11 +2354,12 @@ async function createWorldFromGoogleForm(args: Record<string, unknown>, options:
     // A gate to Portal Zero only on an Oasis that has it (the deployed Oasis and the package do not).
     portalGates: (await portalZeroExists()) ? [createPortalZeroReturnGate(worldId)] : [],
     spatialWebObjects,
-    ...(hall ? { spawn: hall.spawn } : {}),
+    // The altar walk runs down -z from the title panel; a template (which has no spawn of its own) starts the visitor in front of it, facing the walk.
+    ...(hall ? { spawn: hall.spawn } : template ? { spawn: { position: [0, 0, 8] as [number, number, number], yaw: Math.PI } } : {}),
     transforms: {},
     behaviors: {},
     lights: hall ? (hall.lights as WorldLight[]) : buildSpatialFormLights(),
-    skyBackgroundId: validStr(args.skyBackgroundId, hall?.skyBackgroundId ?? 'sunny_vondelpark'),
+    skyBackgroundId: validStr(args.skyBackgroundId, hall?.skyBackgroundId ?? template?.skyBackgroundId ?? 'sunny_vondelpark'),
     agentWindows: testAgents.agentWindows,
     agentAvatars: testAgents.agentAvatars,
     savedAt: now.toISOString(),

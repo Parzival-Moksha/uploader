@@ -24,6 +24,7 @@ import {
   PAINT_MAX_POINTS,
   PAINT_MIN_POINT_DISTANCE,
   distanceBetween,
+  fitStrokePoints,
   makeStrokeId,
   type PaintStroke,
 } from '@/lib/forge/paint-stroke'
@@ -37,6 +38,9 @@ import { useOasisStore } from '@/store/oasisStore'
 import { Sparkler } from './Sparkler'
 
 const SAMPLE_INTERVAL_MS = 33
+/** The others see the stroke grow at most this often. Every sample went to the room before (30-140 a second), past its
+ *  30 a second for one player: the room refused the rest, and each refusal loaded the world again (16 Dec). */
+const LIVE_POINT_SEND_INTERVAL_MS = 80
 
 interface PaintCursorProps {
   /** When false, the cursor is dormant — no events captured, no sparkler. */
@@ -61,6 +65,7 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
   const strokeIdRef = useRef<string | null>(null)
   const owner = useRef<number | null>(null)
   const lastSampleAtRef = useRef(0)
+  const lastPointSentAtRef = useRef(0)
   const lastSampleRef = useRef<[number, number, number] | null>(null)
   const pointCountRef = useRef(0)
   const allPointsRef = useRef<number[]>([])
@@ -149,7 +154,11 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
       if (from && distanceBetween(point, from) > 0.004) brushStrokeMoved()
       setCursorWorldPos(point)
       appendLiveStrokePoint(id, point)
-      worldMutationBus.broadcast({ kind: 'stroke_pointed', payload: { strokeId: id, point } })
+      const now = performance.now()
+      if (now - lastPointSentAtRef.current >= LIVE_POINT_SEND_INTERVAL_MS) {
+        lastPointSentAtRef.current = now
+        worldMutationBus.broadcast({ kind: 'stroke_pointed', payload: { strokeId: id, point } })
+      }
     }
   })
 
@@ -208,6 +217,7 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
         kind: 'stroke_pointed',
         payload: { strokeId, point: startPoint },
       })
+      lastPointSentAtRef.current = performance.now()
       setCursorWorldPos(startPoint)
     }
 
@@ -272,7 +282,8 @@ export function PaintCursor({ active, authorId, authorColor }: PaintCursorProps)
     brushStrokeEnded()
     const finalPoint = projectPointerToWorld(lastPointerRef.current.x, lastPointerRef.current.y)
     if (finalPoint) sampleIfDue(finalPoint)
-    const points = allPointsRef.current
+    // As the room can take it (lib/forge/paint-stroke.ts fitStrokePoints): the stroke kept here is the one the others get.
+    const points = fitStrokePoints(allPointsRef.current)
     const style = styleRef.current
     const finalStroke: PaintStroke = {
       id: strokeId,

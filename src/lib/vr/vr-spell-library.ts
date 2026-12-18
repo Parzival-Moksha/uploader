@@ -2,7 +2,8 @@ import type { useOasisStore } from '@/store/oasisStore'
 import type { CraftedScene } from '@/lib/conjure/types'
 import type { LibraryAsset } from '@/lib/forge/library/types'
 import { CRAFT_SPAWN_DISTANCE, craftPositionClear } from '@/lib/forge/craft-spawn'
-import { buildAudioPlacementPending, buildImagePlacementPending, buildOwnPicturePlacementPending } from '@/lib/forge/placement-builders'
+import { buildAudioPlacementPending, buildImagePlacementPending, buildOwnPicturePlacementPending, buildVideoPlacementPending } from '@/lib/forge/placement-builders'
+import { placeMediaHere } from '@/lib/forge/place-media-here'
 import type { Page, Site } from './vr-spell-shelf'
 
 const base = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -21,7 +22,7 @@ export const libraryTools: { id: LibraryPage; name: string; icon: string; sub: s
 ]
 
 export function placeVrSound(s: State, site: Site, name: string, audioUrl: string) {
-  const item = buildAudioPlacementPending({ name, audioUrl, defaultScale: 2 })
+  const item = buildAudioPlacementPending({ name, audioUrl })
   const id = s.placeCatalogAssetAt(item.catalogId!, name, item.path!, item.defaultScale!, site.position, audioUrl)
   if (id) s.setObjectBehavior(id, { audioUrl, audioLoop: true, audioMuted: false, audioState: 'playing' })
 }
@@ -125,11 +126,11 @@ export function vrSpellLibrary(redraw: () => void) {
         rows.push({ name, hit: 'pick:' + id + ':' + item.url, icon: id === 'image' ? '▧' : id === 'audio' ? '♫' : '▷',
           apply: site => {
             if (id === 'audio') placeVrSound(s, site, name, item.url)
-            else if (id === 'video') s.placeVideoAt(name, item.url, site.position)
+            else if (id === 'video') void placeMediaHere(buildVideoPlacementPending({ name, videoUrl: item.url }), ready => s.placeVideoAt(name, item.url, site.position, ready.imageFrameStyle, ready.imageFrameThickness, ready.mediaOpacity, ready.imagePlacement, true))
             else {
               const pic = hosted || (!item.made && !item.shipped) ? buildOwnPicturePlacementPending(name, item.url)
                 : buildImagePlacementPending({ name, imageUrl: item.url })
-              s.placeImageAt(name, item.url, site.position, pic.imageFrameStyle, pic.imageFrameThickness, pic.mediaOpacity, pic.imagePlacement)
+              void placeMediaHere(pic, ready => s.placeImageAt(name, item.url, site.position, ready.imageFrameStyle, ready.imageFrameThickness, ready.mediaOpacity, ready.imagePlacement, true))
             }
           } })
       }

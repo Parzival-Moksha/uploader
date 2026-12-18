@@ -246,6 +246,10 @@ function readHermesSessions(dbFile: string): HermesSessionRow[] | null {
 // and checked against itself on this PC's files (7 Dec): field 3 (output) is always field 9 (answer) + field 10 (thinking);
 // field 5 (read from cache) grows through a conversation as the prompt is reused; field 2 is the new input of the call.
 // Field 1 (a constant 1532) is not counted. The meanings are inferred, so the panel says so.
+// When: a gen_metadata row's field 2 is a packed list of the step indexes the call made, and each step's metadata has its
+// own time (1.1). A call is booked on the day of its first step (15 Dec, Citizens): an agent's ACP conversation runs for
+// days, and booking it all on the day it began put a week of Gemini burn on its first morning ("777K" on the owner's
+// screen while the village burned hundreds of millions). Only a call with no dated step falls back to the conversation's start.
 
 interface PbField { field: number; varint?: number; bytes?: Uint8Array }
 /** One protobuf message's fields (varints and length-delimited only; null where the bytes are not a message). */
@@ -298,14 +302,40 @@ export function agyStepSeconds(blob: Uint8Array): number | null {
   return typeof s === 'number' && s > 1_000_000_000 && s < 5_000_000_000 ? s : null
 }
 
-export interface AgyConversation { firstStep: number | null; calls: Array<Uint8Array> }
+/** The step indexes a call made (gen_metadata field 2, packed varints); [] when it names none. */
+export function agyCallSteps(blob: Uint8Array): number[] {
+  const packed = pbGet(pbFields(blob), 2)?.bytes
+  if (!packed) return []
+  const out: number[] = []
+  let i = 0
+  while (i < packed.length) {
+    let r = 0, mul = 1, done = false
+    for (let k = 0; k < 10 && i < packed.length; k++) {
+      const b = packed[i++]
+      r += (b & 0x7f) * mul
+      if (b < 0x80) { done = true; break }
+      mul *= 128
+    }
+    if (!done) return out
+    out.push(r)
+  }
+  return out
+}
 
-/** Conversations -> parts per day, each conversation's calls on the day of its first step (the calls carry no time of their own). */
+/** stepTimes: a step index -> its seconds (from agyStepSeconds); missing for a conversation read before this was kept. */
+export interface AgyConversation { firstStep: number | null; calls: Array<Uint8Array>; stepTimes?: Map<number, number> }
+
+/** Conversations -> parts per day: each call on the day of the first step it made, else on the day the conversation began. */
 export function agyDays(conversations: AgyConversation[], days: DayParts = new Map()): DayParts {
   for (const c of conversations) {
-    if (c.firstStep === null) continue
-    const day = localDay(new Date(c.firstStep * 1000))
-    for (const blob of c.calls) { const p = agyCallParts(blob); if (p) addDay(days, day, p) }
+    for (const blob of c.calls) {
+      const p = agyCallParts(blob)
+      if (!p) continue
+      const own = c.stepTimes ? agyCallSteps(blob).map(i => c.stepTimes!.get(i)).find((t): t is number => typeof t === 'number') : undefined
+      const at = own ?? c.firstStep
+      if (at === null || at === undefined) continue
+      addDay(days, localDay(new Date(at * 1000)), p)
+    }
   }
   return days
 }
@@ -315,8 +345,15 @@ function readAgyConversation(file: string): AgyConversation | null {
     const db = openReadOnly(file)
     try {
       const calls = (db.prepare('SELECT data FROM gen_metadata ORDER BY idx').all() as Array<{ data: Uint8Array | null }>).map(r => r.data).filter((d): d is Uint8Array => Boolean(d))
-      const step = (db.prepare('SELECT metadata FROM steps ORDER BY idx LIMIT 1').all() as Array<{ metadata: Uint8Array | null }>)[0]
-      return { firstStep: step?.metadata ? agyStepSeconds(step.metadata) : null, calls }
+      const stepTimes = new Map<number, number>()
+      let firstStep: number | null = null
+      for (const s of db.prepare('SELECT idx, metadata FROM steps ORDER BY idx').all() as Array<{ idx: number; metadata: Uint8Array | null }>) {
+        const t = s.metadata ? agyStepSeconds(s.metadata) : null
+        if (t === null) continue
+        stepTimes.set(Number(s.idx), t)
+        if (firstStep === null) firstStep = t
+      }
+      return { firstStep, calls, stepTimes }
     } finally { db.close() }
   } catch { return null }
 }
@@ -345,7 +382,7 @@ async function geminiUsage(home: string, now: Date): Promise<RuntimeUsage> {
     }
     for (const [day, p] of entry.days) addDay(days, day, p)
   }
-  const note = 'decoded from its database, which Google does not document: read fresh, read from cache and written (thinking included) are inferred; on the day each conversation began; no cache-write figure'
+  const note = 'decoded from its database, which Google does not document: read fresh, read from cache and written (thinking included) are inferred; on the day of each call (the time of its first step); no cache-write figure'
   return { ...base, ...summarizeDays(days, now, { cacheWrite: null }), note: unread ? `${note}; ${unread} database(s) could not be read here (needs Node 22.13 or newer)` : note, limits }
 }
 

@@ -67,11 +67,21 @@ export type {
 
 // Per-client throttle for terrain-brush broadcasts. Module-level (one per
 // browser tab) is correct here — we want this user's brush rate-limited
-// independently of any other globals.
-const terrainBroadcastClock = { lastAt: 0 }
+// independently of any other globals. Every frame goes out at its own place, at the room's pace
+// (lib/forge/terrain-brush-broadcast.ts); stamps of a world no longer on screen are dropped.
+const terrainBroadcaster = createTerrainBrushBroadcaster(stamp => {
+  worldMutationBus.broadcast({ kind: 'terrain_brushed', payload: stamp })
+}, {
+  currentScope: () => {
+    const state = useOasisStore.getState()
+    return state.viewingWorldId || state.activeWorldId
+  },
+})
 /** Gates a world may hold before a new world from the menu stops opening one there (createNewWorld). */
 export const NEW_WORLD_GATE_CAP = 24
 import { derivePlayerCastSpawn } from '../lib/player-avatar-runtime'
+import { createTerrainBrushBroadcaster } from '../lib/forge/terrain-brush-broadcast'
+import { bumpTerrainResetEpoch } from '../lib/forge/terrain-reset-epoch'
 import {
   WELCOME_HUB_WORLD_ID,
   gatePoseAhead,
@@ -940,7 +950,7 @@ interface OasisState {
   cancelPlacement: () => void
   placeCatalogAssetAt: (catalogId: string, name: string, path: string, defaultScale: number, position: [number, number, number], audioUrl?: string) => string
   placeImageAt: PlacementSlice['placeImageAt']
-  placeVideoAt: (name: string, videoUrl: string, position: [number, number, number], frameStyle?: string, frameThickness?: number, mediaOpacity?: number) => void
+  placeVideoAt: PlacementSlice['placeVideoAt']
   updateCatalogPlacement: (id: string, updates: Partial<import('../lib/conjure/types').CatalogPlacement>) => void
   placeLibrarySceneAt: (sceneId: string, position: [number, number, number]) => void
   setPlacementVfxType: (type: PlacementVfxType) => void
@@ -982,6 +992,8 @@ interface OasisState {
   setTerrainBrushRadius: (radius: number) => void
   setTerrainBrushDirection: (direction: TerrainBrushDirection) => void
   sculptTerrainAt: (x: number, z: number, deltaSeconds: number) => void
+  /** Sends the brush time not sent yet (a stroke ended). */
+  flushTerrainBrushBroadcast: () => void
   applyRemoteTerrainBrush: (x: number, z: number, radius: number, intensity: number, direction: TerrainBrushDirection, deltaSeconds: number) => void
   resetTerrainHeights: () => void
   applyRemoteTerrainReset: () => void
@@ -1126,6 +1138,9 @@ function formAnswersFrozen(objects: ReadonlyArray<SpatialWebObject>, formId: str
   if (sendingFormIds.has(formId)) return true
   return objects.some(entry => entry.formId === formId && entry.action?.type === 'submit_form' && Boolean(entry.submittedAt))
 }
+
+// Identity of the latest enterViewMode request: two reads of the same world id must not be told apart by the id alone.
+let viewModeRequestSeq = 0
 
 export const useOasisStore = create<OasisState>((set, get) => {
   // Expose store to CDP MCP for player tests
@@ -3457,17 +3472,11 @@ export const useOasisStore = create<OasisState>((set, get) => {
     // full heights array (the array is too big for the bus 16KiB cap and
     // most ticks change only a small neighborhood). Receivers re-run the
     // same applyTerrainBrush call against their local heights — deterministic
-    // given the same inputs. Throttle to ~15Hz client-side to keep within
-    // the room's 30/s sustained rate limit when multiple users brush at once.
-    const now = Date.now()
-    if (now - terrainBroadcastClock.lastAt > 65) {
-      terrainBroadcastClock.lastAt = now
-      worldMutationBus.broadcast({
-        kind: 'terrain_brushed',
-        payload: { x, z, radius, intensity, direction, deltaSeconds },
-      })
-    }
+    // given the same inputs. Frames go out as pinned stamps, 20 a second at most
+    // (lib/forge/terrain-brush-broadcast.ts), under the room's 30/s for one player.
+    terrainBroadcaster.add({ x, z, radius, intensity, direction, deltaSeconds }, currentLoadedWorldId())
   },
+  flushTerrainBrushBroadcast: () => terrainBroadcaster.flush(),
   applyRemoteTerrainBrush: (
     x: number,
     z: number,
@@ -3486,10 +3495,16 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }))
   },
   resetTerrainHeights: () => {
+    // Relief stamps not sent yet were raised before this reset: sent after it they would raise the flat ground
+    // again in the room (Merge Kid on 1a97c7c0). The reset supersedes them.
+    terrainBroadcaster.reset()
+    bumpTerrainResetEpoch() // and stamps already handed to the room sender, refused or held, are dropped there
     withUndo('Reset relief', 'terrain', () => runLocalWorldCommand('terrain.reset', {}))
     setTimeout(() => get().saveWorldState(), 100)
   },
   applyRemoteTerrainReset: () => {
+    terrainBroadcaster.reset() // our unsent stamps were raised before this reset, here and in the room's order
+    bumpTerrainResetEpoch() // including ones the room refused for rate or held behind a retry
     set({ terrainHeights: createFlatTerrainHeights() })
   },
   setGroundPreset: (groundPresetId) => {
@@ -4062,6 +4077,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
     // Without this, a stale save timer can fire AFTER the new world loads,
     // overwriting the new world's lights/sky with the old world's stale state.
     cancelPendingSave()
+    // Relief stamps still waiting belong to the old world's visit: never sent into the next one.
+    terrainBroadcaster.reset()
     // Tear down Realtime subscription for the old world
     get()._realtimeChannel?.unsubscribe()
     set({ _realtimeChannel: null })
@@ -4331,23 +4348,23 @@ export const useOasisStore = create<OasisState>((set, get) => {
       setActiveWorldId(preferredWorldId, { publish: true })
       set({ worldRegistry: registry, sceneLibrary: library, activeWorldId: preferredWorldId })
     } else if (serverActiveWorld?.authoritative && serverActiveExists && serverActiveIsStored) {
-      setActiveWorldId(serverActiveWorld.worldId, { publish: true })
+      setActiveWorldId(serverActiveWorld.worldId, { publish: true, keepDeepLink: true })
       set({ worldRegistry: registry, sceneLibrary: library, activeWorldId: serverActiveWorld.worldId })
     } else if (!worldExists && serverActiveExists && serverActiveWorld?.worldId && serverActiveIsStored) {
-      setActiveWorldId(serverActiveWorld.worldId, { publish: true })
+      setActiveWorldId(serverActiveWorld.worldId, { publish: true, keepDeepLink: true })
       set({ worldRegistry: registry, sceneLibrary: library, activeWorldId: serverActiveWorld.worldId })
     } else if (!worldExists && fallbackWorldId && fallbackWorldExists) {
-      setActiveWorldId(fallbackWorldId, { publish: true })
+      setActiveWorldId(fallbackWorldId, { publish: true, keepDeepLink: true })
       set({ worldRegistry: registry, sceneLibrary: library, activeWorldId: fallbackWorldId })
     } else if (serverActiveWorld?.authoritative && serverActiveExists) {
-      setActiveWorldId(serverActiveWorld.worldId, { publish: true })
+      setActiveWorldId(serverActiveWorld.worldId, { publish: true, keepDeepLink: true })
       set({ worldRegistry: registry, sceneLibrary: library, activeWorldId: serverActiveWorld.worldId })
     } else if (!worldExists && serverActiveExists && serverActiveWorld?.worldId) {
-      setActiveWorldId(serverActiveWorld.worldId, { publish: true })
+      setActiveWorldId(serverActiveWorld.worldId, { publish: true, keepDeepLink: true })
       set({ worldRegistry: registry, sceneLibrary: library, activeWorldId: serverActiveWorld.worldId })
     } else if (!worldExists && registry.length > 0) {
       const firstWorld = registry[0]
-      setActiveWorldId(firstWorld.id, { publish: true })
+      setActiveWorldId(firstWorld.id, { publish: true, keepDeepLink: true })
       set({ worldRegistry: registry, sceneLibrary: library, activeWorldId: firstWorld.id })
     } else {
       set({ worldRegistry: registry, sceneLibrary: library })
@@ -4393,6 +4410,16 @@ export const useOasisStore = create<OasisState>((set, get) => {
     const placedWindow = get().placedAgentWindows.find(entry => entry.id === window.id)
     if (placedWindow && !placedWindow.linkedAvatarId && shouldAutoAssignAgentAvatar(placedWindow.agentType)) {
       get().assignAvatarToAgentWindow(placedWindow.id, getDefaultAgentAvatarUrl(placedWindow.agentType))
+      // A window placed by a click stays where it was clicked. Giving it a body snaps it to 'next-to', and from then on the renderer
+      // draws it from the body, which the terrain snaps to the ground: a click on a platform at y = 6 drew the window at y = 2.2
+      // (Merge Kid, 16 Dec). The body keeps its voice link; only the anchor goes back to what the click asked for.
+      if (window.anchorMode === 'detached') {
+        set(state => ({
+          placedAgentWindows: state.placedAgentWindows.map(entry =>
+            entry.id === window.id ? { ...entry, anchorMode: 'detached' as const } : entry,
+          ),
+        }))
+      }
     }
     broadcastAgentWindowAndLinkedAvatar(window.id)
     get().spawnPlacementVfx(window.position)
@@ -4860,6 +4887,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
   // ─═̷─═̷─👁️ VIEW MODE — peek into someone else's world (read-only) ─═̷─═̷─👁️
   enterViewMode: (worldId, allowEdit = true) => {
+    terrainBroadcaster.reset() // waiting relief stamps belong to the world being left
     // Save current world before entering view mode (if not already viewing)
     if (!get().isViewMode && get()._worldReady && canWriteCurrentWorld()) {
       cancelPendingSave()
@@ -4871,11 +4899,16 @@ export const useOasisStore = create<OasisState>((set, get) => {
     // Set view mode flag IMMEDIATELY — prevents initWorlds/loadWorldState from overwriting
     set({ isViewMode: true, isViewModeEditable: false, viewingWorldId: worldId, viewingWorldMeta: { name: 'Loading...', icon: '⏳' }, worldSpawn: null, _worldLoadedAt: null, _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
 
+    const requestId = ++viewModeRequestSeq
     loadPublicWorld(worldId).then(result => {
-      if (get().viewingWorldId !== worldId) return
+      // A newer request (even for the same world) or an exit has replaced this one: it neither loads nor settles anything.
+      if (requestId !== viewModeRequestSeq || get().viewingWorldId !== worldId) return
       if (!result) {
         console.error(`[ViewMode] World ${worldId} not found or not public`)
         set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null })
+        // The deep link failed and the visitor stays in the world initWorlds chose: the address bar (held while the preview
+        // was pending, see keepDeepLink) settles on that world, so a refresh or a shared link never lands on the dead one.
+        setActiveWorldId(get().activeWorldId)
         return
       }
       const { state, meta } = result
@@ -4934,6 +4967,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
   exitViewMode: () => {
     if (!get().isViewMode) return
+    terrainBroadcaster.reset()
     set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldLoadedAt: null, _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
     // Reload user's own active world
     get().loadWorldState()

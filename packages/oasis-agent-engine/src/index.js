@@ -8,6 +8,7 @@
 //   GET  /file/<id>          a file an agent sent with SendUserFile (files.js; only those, by random id)
 import { requiredToken, tokenFile } from './token.js';
 import { originAllowed, requestAllowed } from './guard.js';
+import { summonStandingMode } from './standing-mode.js';
 import { OASIS_ROOT, oasisTodayFile, setting } from './settings.js';
 import { creditIntent, Ledger, lowerOwnValor, MissionState, missionStem, validStem } from './mission-credit.js';
 import { braveLink } from './brave-link.js';
@@ -77,11 +78,11 @@ import { setPaysChoice } from './api-key.js';
 import { addEntry, entryFromEvent, logEntry, ownerLogView } from './owner-log.js';
 import { rulesText } from './allow-rules.js';
 import { appendRestartLog, formatWaitingLine, holdsForRestart, IDLE_WAIT_LOG_INTERVAL_MS, restartBlockers, shouldLogIdleWait, waitingWords } from './restart-wait.js';
-import { summarizeThread, summaryOn, setSummaryOn } from './move-summary.js';
+import { summarizeThread, summaryOn, setSummaryOn, summaryCoverage } from './move-summary.js';
 import { olderAcross, slotOf, stretchRecord } from './stretches.js';
 import { bookedLine, bookingDecision, bookingDue, cleanBooking, failedLine, takenBackLine } from './booked-move.js';
 import { MOVE_MS, clockOf, moveTargets } from './agy-quota.js';
-import { moveNote, namedRefs, openMissions, readHandover, recentWork } from './runtime-note.js';
+import { condenseBrief, moveNote, namedRefs, olderAsks, openMissions, readHandover, recentWork } from './runtime-note.js';
 import { appendShipped, cleanShipped, readShipped } from './shipped.js';
 import { BUILD_JOB, buildAgentNameProblem, buildAskWords, buildCapProblem, buildExtrasAdded, buildStopLine, buildRulesWithin, cleanBuildProfile, profileForJob, restsAfterBuild } from './build.js';
 import fs from 'node:fs';
@@ -1390,8 +1391,12 @@ const commands = {
         await stopOtherHolders(sessionId, ours);
       }
     }
+    // His standing pick on Gemini (standing-mode.js): a fresh summon with no mode asks nothing, as a move there does. A move
+    // away later starts from no mode (beforeStanding), as a move there remembers the mode it had.
+    const standing = summonStandingMode({ runtime, permissionMode, strict: strictOn() });
+    if (standing) permissionMode = standing;
     const agent = ACP_RUNTIMES[runtime]
-      ? new HermesAgent({ id: newId('agent'), runtime, name: name || (remote?.host ?? path.basename(cwd)), cwd, sessionId, continueSession: Boolean(sessionId), model, permissionMode, worldTools, command, hermesHome, remote, ...(runtime === 'pi' && endpoint ? { endpoint } : {}) }, hub)
+      ? new HermesAgent({ id: newId('agent'), runtime, ...(standing ? { beforeStanding: { mode: null } } : {}), name: name || (remote?.host ?? path.basename(cwd)), cwd, sessionId, continueSession: Boolean(sessionId), model, permissionMode, worldTools, command, hermesHome, remote, ...(runtime === 'pi' && endpoint ? { endpoint } : {}) }, hub)
       : new Agent({ id: newId('agent'), name: name || path.basename(cwd), cwd, sessionId, model, permissionMode, effort, fork, worldTools, chrome: chrome === true,
         // Its allowed list at the summon (Anorak, 2 Dec: Summon Tyler; the person's press is the yes). With Strict
         // permissions on, it starts with none and the list waits for his YES like any widening.
@@ -1953,11 +1958,12 @@ ${you.note}` : text);
       let file = null;
       try { file = !oldSession ? null : from === 'claude' ? findSessionFile(oldSession, a.cwd) : from === 'grok' ? grokEventsFile(oldSession) : null; } catch { file = null; }
       const messages = recentWork(events, { limit: 20, maxChars: 4000 });
+      const asks = olderAsks(events, { window: 0, limit: 10 });
       // Step two, off unless OASIS_MOVE_SUMMARY=1: a cheap model pass over a long thread; any failure leaves the code brief alone.
       const summary = await summarizeThread(events, { file: SUMMARY_FILE, login: () => { const acc = accounts.choose({}); return acc ? accounts.envFor(acc.id) : null; } }).catch(() => null);
-      spec.moveNote = moveNote({ name: a.name, from, to, summary, earlier: a.lastMoveNote || null, toModel: spec.model || null, fromModel: a.resolvedModel || a.model || null, handover, messages, missions: today ? openMissions(path.dirname(today), a.name) : [], refs: namedRefs(messages), oldThread: oldSession ? { runtime: from, sessionId: oldSession, file } : null, back });
+      spec.moveNote = moveNote({ name: a.name, from, to, summary, coverage: summary ? summaryCoverage(events) : null, earlier: a.lastMoveNote || null, toModel: spec.model || null, fromModel: a.resolvedModel || a.model || null, handover, messages, missions: today ? openMissions(path.dirname(today), a.name) : [], refs: namedRefs(messages), asks, oldThread: oldSession ? { runtime: from, sessionId: oldSession, file } : null, back });
     } catch (e) { hub.log(`[${a.name}] move note: ${e.message}`); }
-    if (spec.moveNote) spec.lastMoveNote = spec.moveNote.slice(0, 9000);
+    if (spec.moveNote) spec.lastMoveNote = condenseBrief(spec.moveNote).slice(0, 9000);
     const next = to === 'claude' ? new Agent(spec, hub) : new HermesAgent({ ...spec, runtime: to, ...(piEndpoint ? { endpoint: piEndpoint } : {}) }, hub);
     const carry = Boolean(a.agyHeld); // messages that waited for Antigravity's quota go with it
     // The old process ends first (its exit is quiet, as for a new thread), so nothing of it lands under the new one.

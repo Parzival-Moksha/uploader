@@ -1,5 +1,6 @@
 import type { PlacementPending } from './placement-types'
 import type { PortalAction, PortalGateVariant } from '../portal-gates'
+import { currentPoolSpeaker } from './speaker-pool'
 
 export type PortalActionPreset =
   | 'load_world'
@@ -72,11 +73,14 @@ export function buildAudioPlacementPending(args: {
   path?: string
   defaultScale?: number
 }): PlacementPending {
+  // No model named: the five loudspeakers' current turn (lib/forge/speaker-pool.ts), each its real size at scale 1.
+  // Building the ghost only looks; the turn moves when the sound is placed (placementSlice's placeCatalogAssetAt).
+  const speaker = args.path ? null : currentPoolSpeaker()
   return {
     type: 'catalog',
-    catalogId: args.catalogId || 'kf_speaker',
+    catalogId: speaker ? speaker.id : (args.catalogId || 'kf_speaker'),
     name: args.name,
-    path: args.path || '/models/kenney-furniture/speaker.glb',
+    path: speaker ? speaker.path : args.path!,
     defaultScale: args.defaultScale ?? 1,
     audioUrl: args.audioUrl,
   }

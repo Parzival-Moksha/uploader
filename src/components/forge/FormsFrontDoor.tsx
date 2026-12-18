@@ -15,9 +15,11 @@ import { getCameraSnapshot } from '@/lib/camera-bridge'
 import { FORMS_DOOR_OPEN_EVENT, isFormsFrontDoorAltar } from '@/lib/spatial-web'
 import { isPublicGoogleFormUrl } from '@/lib/forms-url'
 import { formsDoorHint, formsDoorInReach } from '@/lib/forms-front-door-hint'
+import { FORMS_TEMPLATES, FORMS_TEMPLATE_IDS, type FormsTemplateId } from '@/lib/forms-templates'
+import { FormsTemplatePreview } from '@/components/forge/FormsTemplatePreview'
 import { useOasisStore } from '@/store/oasisStore'
 
-type Made = { worldUrl: string; qrUrl?: string; worldName: string; fieldCount: number }
+type Made = { worldUrl: string; qrUrl?: string; worldName: string; fieldCount: number; showcase?: boolean; template?: FormsTemplateId }
 
 export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
   const altar = useOasisStore(s => s.spatialWebObjects.find(isFormsFrontDoorAltar) ?? null)
@@ -54,14 +56,9 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
 
   const close = useCallback(() => { if (!busy) setOpen(false) }, [busy])
 
-  const build = useCallback(async (event?: React.FormEvent) => {
-    event?.preventDefault()
-    const formUrl = url.trim()
+  // One runner for both doors: a pasted Google Form link, or the built-in showcase (no Google involved at all).
+  const run = useCallback(async (payload: { formUrl: string } | { showcase: true } | { template: FormsTemplateId }) => {
     if (busy) return
-    if (!isPublicGoogleFormUrl(formUrl)) {
-      setError('Paste a public Google Forms link: docs.google.com/forms/... or forms.gle/...')
-      return
-    }
     setBusy(true)
     setError('')
     try {
@@ -70,20 +67,34 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ formUrl }),
+        body: JSON.stringify(payload),
       })
       const result = await response.json().catch(() => null) as { ok?: boolean; message?: string; worldUrl?: string; qrUrl?: string; worldName?: string; fieldCount?: number } | null
       if (!response.ok || !result?.ok || !result.worldUrl) {
-        setError(result?.message || 'Could not build the hall. Is the form public?')
+        setError(result?.message || ('formUrl' in payload ? 'Could not build the hall. Is the form public?' : 'Could not build the sample. Try again in a moment.'))
         return
       }
-      setMade({ worldUrl: result.worldUrl, qrUrl: result.qrUrl, worldName: result.worldName || 'Your form', fieldCount: result.fieldCount ?? 0 })
+      setMade({ worldUrl: result.worldUrl, qrUrl: result.qrUrl, worldName: result.worldName || 'Your form', fieldCount: result.fieldCount ?? 0, showcase: 'showcase' in payload, template: 'template' in payload ? payload.template : undefined })
     } catch {
       setError('The network dropped. Try again.')
     } finally {
       setBusy(false)
     }
-  }, [url, busy])
+  }, [busy])
+
+  const build = useCallback(async (event?: React.FormEvent) => {
+    event?.preventDefault()
+    const formUrl = url.trim()
+    if (busy) return
+    if (!isPublicGoogleFormUrl(formUrl)) {
+      setError('Paste a public Google Forms link: docs.google.com/forms/... or forms.gle/...')
+      return
+    }
+    await run({ formUrl })
+  }, [url, busy, run])
+
+  const buildShowcase = useCallback(() => { void run({ showcase: true }) }, [run])
+  const buildTemplate = useCallback((template: FormsTemplateId) => { void run({ template }) }, [run])
 
   const pasteFromClipboard = useCallback(async () => {
     try {
@@ -122,13 +133,13 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
           <button
             type="button"
             onClick={() => setOpen(true)}
-            className="pointer-events-auto flex max-w-full flex-col items-center gap-0.5 rounded-xl border border-amber-200/45 bg-black/70 px-5 py-2.5 text-center text-amber-50 shadow-[0_0_28px_rgba(251,191,36,0.28)] backdrop-blur-sm"
-            style={{ animation: near ? 'formsDoorPulse 1.6s ease-in-out infinite' : undefined }}
+            className="pointer-events-auto flex max-w-full flex-col items-center gap-1 rounded-2xl border-2 border-white bg-[#070b1a] px-7 py-3.5 text-center text-white shadow-[0_0_34px_rgba(255,255,255,0.35)]"
+            style={{ animation: 'formsDoorPulse 1.6s ease-in-out infinite' }}
           >
-            <span className="text-[15px] font-black uppercase tracking-[0.16em]">{hint.title}</span>
-            <span className="text-[12px] tracking-wide text-amber-100/70">{hint.sub}</span>
+            <span className="text-[22px] font-black uppercase leading-tight tracking-[0.1em] text-white">{hint.title}</span>
+            <span className="text-[15px] font-semibold tracking-wide text-[#9fd8ff]">{hint.sub}</span>
           </button>
-          <style>{'@keyframes formsDoorPulse{0%,100%{box-shadow:0 0 18px rgba(251,191,36,.25)}50%{box-shadow:0 0 38px rgba(251,191,36,.6)}}/* Phones: the menu column (left) and Fullscreen (right) own the top corners and the altar is ahead, so portrait puts the pill low, over the aisle and above the thumbs; landscape keeps it at the top between the buttons. */[data-forms-door-hint][data-mobile]{top:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 205px)}[data-forms-door-hint][data-mobile] button{padding:8px 14px}[data-forms-door-hint][data-mobile] button span:first-child{font-size:13px}[data-forms-door-hint][data-mobile] button span:last-child{font-size:11px}@media (orientation:landscape){[data-forms-door-hint][data-mobile]{top:12px;bottom:auto;padding-left:120px;padding-right:112px}}@media (prefers-reduced-motion:reduce){[data-forms-door-hint] button{animation:none!important}}'}</style>
+          <style>{'@keyframes formsDoorPulse{0%,100%{box-shadow:0 0 22px rgba(255,255,255,.3)}50%{box-shadow:0 0 46px rgba(255,255,255,.75)}}/* Desktop: low and centred, over the walk, so it never covers the sign on the entrance arch. */[data-forms-door-hint]:not([data-mobile]){top:auto;bottom:36px}/* Phones: the menu column (left) and Fullscreen (right) own the top corners and the altar is ahead, so portrait puts the pill low, over the aisle and above the thumbs; landscape keeps it low between the thumbstick and the jump/dash buttons, so it never covers the sign on the entrance arch. */[data-forms-door-hint][data-mobile]{top:auto;bottom:calc(env(safe-area-inset-bottom,0px) + 205px)}[data-forms-door-hint][data-mobile] button{padding:10px 18px}[data-forms-door-hint][data-mobile] button span:first-child{font-size:18px}[data-forms-door-hint][data-mobile] button span:last-child{font-size:13px}@media (orientation:landscape){[data-forms-door-hint][data-mobile]{top:auto;bottom:10px;padding-left:150px;padding-right:190px}}@media (prefers-reduced-motion:reduce){[data-forms-door-hint] button{animation:none!important}}'}</style>
         </div>
       )}
       <KitDialog
@@ -155,6 +166,8 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
                 <div style={{ fontWeight: 800, fontSize: 16, overflowWrap: 'anywhere' }}>{made.worldName}</div>
                 <div style={{ opacity: 0.8, margin: '2px 0 10px' }}>{made.fieldCount} gate{made.fieldCount === 1 ? '' : 's'} to walk through. Share the link or let someone scan the code.</div>
                 <div style={{ fontSize: 12, wordBreak: 'break-all', opacity: 0.75, marginBottom: 10 }}>{made.worldUrl}</div>
+                {made.showcase ? <div style={{ fontSize: 12.5, opacity: 0.85, marginBottom: 10 }}>This is a showcase: every question type is here to try. Its Send button keeps nothing.</div> : null}
+                {made.template ? <div data-forms-template-note={made.template} style={{ fontSize: 12.5, opacity: 0.85, marginBottom: 10 }}>{made.template === 'quiz' ? 'A sample: Send has the Oasis check your answers and tell you which you missed. It does not save them or send them to Google or Gemini.' : 'A sample to look around: Send keeps nothing.'}</div> : null}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   <KitButton onClick={() => void copyLink()}>{copied ? 'Copied' : 'Copy link'}</KitButton>
                   {canShare && <KitButton onClick={share}>Share</KitButton>}
@@ -183,11 +196,39 @@ export function FormsFrontDoor({ mobile }: { mobile: boolean }) {
                 )}
                 <span style={{ opacity: 0.75, fontSize: 12.5 }}>The form must be public (no sign-in).</span>
               </div>
+              <div data-forms-templates style={{ margin: '14px 0 0', borderTop: '1px solid rgba(255,255,255,0.14)', paddingTop: 12 }}>
+                <div style={{ fontWeight: 800, fontSize: 13.5, marginBottom: 2 }}>No form handy? Start from a sample</div>
+                <div style={{ opacity: 0.75, fontSize: 12, marginBottom: 8 }}>Same kind of form, a different kind of world. One click builds it.</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+                  {FORMS_TEMPLATE_IDS.map(id => {
+                    const template = FORMS_TEMPLATES[id]
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        data-forms-template={id}
+                        onClick={() => buildTemplate(id)}
+                        disabled={busy}
+                        style={{ textAlign: 'left', cursor: busy ? 'default' : 'pointer', color: 'inherit', font: 'inherit', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.18)', borderRadius: 12, padding: 8, display: 'flex', flexDirection: 'column', gap: 6, opacity: busy ? 0.6 : 1 }}
+                      >
+                        <FormsTemplatePreview id={id} />
+                        <span style={{ fontWeight: 800, fontSize: 13.5 }}>{template.title}</span>
+                        <span style={{ fontSize: 12, opacity: 0.85 }}>{template.blurb}</span>
+                        <span style={{ fontSize: 11.5, opacity: 0.6 }}>{template.look}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10, flexWrap: 'wrap' }}>
+                  <KitButton type="button" data-forms-door-showcase onClick={buildShowcase} disabled={busy}>Every question type</KitButton>
+                  <span style={{ opacity: 0.75, fontSize: 12, flex: '1 1 160px' }}>A desert hall with one of each kind of question.</span>
+                </div>
+              </div>
               {error ? <p role="alert" style={{ color: '#fda4af', margin: '10px 0 0' }}>{error}</p> : null}
               {busy ? <p role="status" style={{ margin: '10px 0 0', opacity: 0.85 }}>Building your hall…</p> : null}
               <button type="submit" hidden aria-hidden tabIndex={-1} />
               <p style={{ opacity: 0.6, fontSize: 11.5, margin: '12px 0 0' }}>
-                We keep only the questions and choices, as an unlisted world, so your link keeps working. Answers go straight to your Google Form. The QR picture is drawn by api.qrserver.com, which sees your world link.
+                We keep only the questions and choices, as an unlisted world, so your link keeps working. Answers to your own form go straight to your Google Form. The QR picture is drawn by api.qrserver.com, which sees your world link.
               </p>
             </form>
           )}

@@ -33,7 +33,8 @@ export function vrSpellRows(options: {
     current: !options.selectedId, disabled: false,
     ...(!options.selectedId ? { tag: 'IN HAND', tagColor: '#67e8f9' } : {}),
   }
-  const spells = SPELL_IDS.filter(id => SPELL_DEFS[id].category === 'combat').map(id => {
+  // The Sky Leap is a Space press in the air: a headset has no jump, so it is not offered here.
+  const spells = SPELL_IDS.filter(id => SPELL_DEFS[id].category === 'combat' && id !== 'sky-leap').map(id => {
     const def = SPELL_DEFS[id]
     const reason = options.notInBuild?.[id]
     const held = !reason && locked.has(id)

@@ -7,7 +7,7 @@
 // materials, no textures, one instanced burst, and per-frame work only while something moves.
 // Its size follows the dummy's hit sphere (centre height, radius), so what you see is what a bolt hits.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { Billboard, Text } from '@react-three/drei'
 import * as THREE from 'three'
@@ -23,6 +23,17 @@ import { dummyPose, hitCountFor } from './target-dummy-motion'
 
 // The hit count must work even when the external Unicode font resolver is unavailable.
 const HIT_FONT = `${process.env.NEXT_PUBLIC_BASE_PATH || ''}/fonts/inter-latin-700.woff`
+const HIT_GLYPHS = '0123hits'
+
+/** Fill the same Troika font and glyph cache that the visible hit counter will use. */
+export function TargetDummyFontWarmup() {
+  return (
+    <Suspense fallback={null}>
+      <Text visible={false} font={HIT_FONT} characters={HIT_GLYPHS}>{''}</Text>
+    </Suspense>
+  )
+}
+
 const BURST_COUNT = 18
 const BURST_MS = 700
 
@@ -139,16 +150,18 @@ function DummyBody({ position, yaw, lastHitAt, downAt, count }: { position: [num
         <meshBasicMaterial color={STRAW} />
       </instancedMesh>
       {/* the count, big enough to read from where you land */}
-      <Billboard position={[0, torsoY + 1.25, 0]}>
-        <Text font={HIT_FONT} fontSize={0.55} anchorX="center" anchorY="middle" outlineWidth={0.035} outlineColor="#1a0f05">
-          {String(count)}
-          <meshBasicMaterial color={count > 0 ? '#ffe08a' : '#fff4d6'} toneMapped={false} />
-        </Text>
-        <Text font={HIT_FONT} position={[0, -0.42, 0]} fontSize={0.16} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#1a0f05">
-          {count === 1 ? 'hit' : 'hits'}
-          <meshBasicMaterial color="#fff4d6" toneMapped={false} />
-        </Text>
-      </Billboard>
+      <Suspense fallback={null}>
+        <Billboard position={[0, torsoY + 1.25, 0]}>
+          <Text font={HIT_FONT} characters={HIT_GLYPHS} fontSize={0.55} anchorX="center" anchorY="middle" outlineWidth={0.035} outlineColor="#1a0f05">
+            {String(count)}
+            <meshBasicMaterial color={count > 0 ? '#ffe08a' : '#fff4d6'} toneMapped={false} />
+          </Text>
+          <Text font={HIT_FONT} characters={HIT_GLYPHS} position={[0, -0.42, 0]} fontSize={0.16} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#1a0f05">
+            {count === 1 ? 'hit' : 'hits'}
+            <meshBasicMaterial color="#fff4d6" toneMapped={false} />
+          </Text>
+        </Billboard>
+      </Suspense>
     </group>
   )
 }

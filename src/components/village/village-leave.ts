@@ -45,6 +45,21 @@ export function playVillageLeave(agentId: string, effect: LeaveEffect = getVilla
   return leaveEffectMs(effect)
 }
 
+/**
+ * Plays the leaving effect on an agent's body, waits it out, runs `then` (what makes it go: stopping its process, ending its build),
+ * and puts the body back if that fails. Every way of dismissing an agent comes through here, so none of them just vanishes
+ * (the owner, 16 Dec: a dismissed Daily Pill agent disappeared with no effect).
+ */
+export async function leaveVillageThen<T>(agentId: string, then: () => Promise<T>): Promise<T> {
+  const ms = playVillageLeave(agentId)
+  await new Promise(resolve => window.setTimeout(resolve, ms))
+  try {
+    return await then()
+  } finally {
+    endLeaving(agentId)
+  }
+}
+
 function endLeaving(agentId: string): void {
   if (leaving.delete(agentId)) changed()
 }
@@ -65,18 +80,14 @@ export async function dismissVillageAgent(agentId: string, onGone?: () => void):
     ? { title: `Dismiss ${label}?`, body: 'Its Claude Code process stops and it leaves the village. The session stays on disk: summon it again from the picker to resume.', confirm: 'Dismiss', danger: true }
     : { title: `Stop watching ${label}?`, body: 'It runs elsewhere; it only leaves this village.', confirm: 'Stop watching', danger: true })
   if (!ok) return false
-  const ms = playVillageLeave(agentId)
-  await new Promise(resolve => window.setTimeout(resolve, ms))
   const client = getAgentEngineClient()
   try {
-    await (agent.owned ? client.kill(agentId) : client.unobserve(agentId))
+    await leaveVillageThen(agentId, () => (agent.owned ? client.kill(agentId) : client.unobserve(agentId)))
     onGone?.()
     return true
   } catch (error) {
     showNotice(`${agent.owned ? 'Dismiss' : 'Unobserve'} failed: ${describeError(error)}`, 'error')
     return false
-  } finally {
-    endLeaving(agentId)
   }
 }
 

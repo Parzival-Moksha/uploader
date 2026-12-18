@@ -67,8 +67,8 @@ export function usesAnswerOrbs(field: GoogleFormFieldSpec): boolean {
   return options.length >= 2 && options.length <= HALL_MAX_ORBS && options.every(option => option.length <= 34)
 }
 
-function accentFor(index: number): string {
-  return HALL_ACCENTS[index % HALL_ACCENTS.length]
+function accentFor(index: number, theme: HallTheme = DESERT_THEME): string {
+  return theme.accents[index % theme.accents.length]
 }
 
 function initialValue(field: GoogleFormFieldSpec) {
@@ -81,6 +81,45 @@ function initialValue(field: GoogleFormFieldSpec) {
 export const SANDSTONE = '#fff3d6'
 export const STUCCO = '#f1e2c0'
 export const GOLD = '#d9a441'
+
+/**
+ * A hall's look (Forms templates, Architect, 16 Dec 2026): the same corridor of gates in another dress. The default
+ * is the desert hall above, byte for byte; a template picks another stone, trim, sky, ground and light.
+ */
+export interface HallTheme {
+  stone: string
+  stucco: string
+  trim: string
+  stoneTexture: string
+  stuccoTexture: string
+  accents: readonly string[]
+  crystal: string
+  skyBackgroundId: string
+  groundPresetId: string
+  /** Ground tile ids (see ground-textures) for the aisle and its edging. */
+  aisleTile: string
+  edgeTile: string
+  ambient: { color: string; intensity: number }
+  sun: { color: string; intensity: number }
+  finishLight: { color: string; intensity: number }
+}
+
+export const DESERT_THEME: HallTheme = {
+  stone: SANDSTONE,
+  stucco: STUCCO,
+  trim: GOLD,
+  stoneTexture: 'flagstones',
+  stuccoTexture: 'tan-stucco',
+  accents: HALL_ACCENTS,
+  crystal: '#f7d58a',
+  skyBackgroundId: 'oasis_dusk',
+  groundPresetId: 'sand',
+  aisleTile: 'marble',
+  edgeTile: 'cobble',
+  ambient: { color: '#c4b5fd', intensity: 0.55 },
+  sun: { color: '#ffd9a8', intensity: 1.1 },
+  finishLight: { color: '#fbbf24', intensity: 2.6 },
+}
 
 /** The arches stand this high under their lintel: well over a walking avatar, so nothing grazes the head. */
 export const HALL_GATE_CLEARANCE = 5
@@ -101,26 +140,28 @@ export function trim(position: [number, number, number], scale: [number, number,
 }
 
 /** One arch: sandstone pillars on stucco plinths, gold capitals, a deep lintel with a gold band. Returns the pieces. */
-export function archPrimitives(halfWidth: number, clearance: number, pillar: number, color: string): CraftedPrimitive[] {
+export function archPrimitives(halfWidth: number, clearance: number, pillar: number, color: string, theme: HallTheme = DESERT_THEME): CraftedPrimitive[] {
   const lintelY = clearance + 0.35
+  const block = (position: [number, number, number], scale: [number, number, number]) => stone(position, scale, theme.stoneTexture, theme.stone)
   return [
-    stone([-halfWidth, clearance / 2, 0], [pillar, clearance, pillar]),
-    stone([halfWidth, clearance / 2, 0], [pillar, clearance, pillar]),
-    stone([-halfWidth, 0.2, 0], [pillar + 0.35, 0.4, pillar + 0.35], 'tan-stucco', STUCCO),
-    stone([halfWidth, 0.2, 0], [pillar + 0.35, 0.4, pillar + 0.35], 'tan-stucco', STUCCO),
+    block([-halfWidth, clearance / 2, 0], [pillar, clearance, pillar]),
+    block([halfWidth, clearance / 2, 0], [pillar, clearance, pillar]),
+    stone([-halfWidth, 0.2, 0], [pillar + 0.35, 0.4, pillar + 0.35], theme.stuccoTexture, theme.stucco),
+    stone([halfWidth, 0.2, 0], [pillar + 0.35, 0.4, pillar + 0.35], theme.stuccoTexture, theme.stucco),
     trim([-halfWidth, clearance - 0.12, 0], [pillar + 0.18, 0.24, pillar + 0.18], color),
     trim([halfWidth, clearance - 0.12, 0], [pillar + 0.18, 0.24, pillar + 0.18], color),
-    stone([0, lintelY, 0], [halfWidth * 2 + pillar + 0.7, 0.7, pillar + 0.15]),
+    block([0, lintelY, 0], [halfWidth * 2 + pillar + 0.7, 0.7, pillar + 0.15]),
     trim([0, clearance + 0.02, pillar / 2 + 0.05], [halfWidth * 2 + pillar, 0.1, 0.06], color),
     trim([0, clearance + 0.7, pillar / 2 + 0.05], [halfWidth * 2 + pillar + 0.6, 0.08, 0.06], color),
   ]
 }
 
 /** The gate for one question: a sandstone arch with gold trim, its number in gold, a drifting crystal and fluffs. */
-function gatePrimitives(index: number, accent: string): CraftedPrimitive[] {
+function gatePrimitives(index: number, accent: string, theme: HallTheme): CraftedPrimitive[] {
   const hw = HALL_GATE_HALF_WIDTH
+  const GOLD = theme.trim
   return [
-    ...archPrimitives(hw, HALL_GATE_CLEARANCE, 0.8, GOLD),
+    ...archPrimitives(hw, HALL_GATE_CLEARANCE, 0.8, GOLD, theme),
     // A slim accent inlay keeps each gate's colour without going neon.
     { type: 'box', position: [0, HALL_GATE_CLEARANCE + 0.35, 0.5], scale: [1.4, 0.18, 0.05], color: accent, emissive: accent, emissiveIntensity: 0.55, roughness: 0.5, metalness: 0.2 },
     { type: 'text', text: String(index + 1), position: [0, HALL_GATE_CLEARANCE + 1.35, 0.1], scale: [1, 1, 1], color: GOLD, emissive: GOLD, emissiveIntensity: 0.35, metalness: 0.7, fontSize: 0.8, textDepth: 0.25, textBevel: true, textCurveSegments: 4, anchorX: 'center', anchorY: 'middle' },
@@ -129,21 +170,22 @@ function gatePrimitives(index: number, accent: string): CraftedPrimitive[] {
   ]
 }
 
-function entrancePrimitives(): CraftedPrimitive[] {
+function entrancePrimitives(theme: HallTheme): CraftedPrimitive[] {
   const hw = HALL_GATE_HALF_WIDTH + 0.6
   return [
-    ...archPrimitives(hw, HALL_ENTRANCE_CLEARANCE, 0.9, GOLD),
-    { type: 'crystal', position: [-hw, HALL_ENTRANCE_CLEARANCE + 1.3, 0], scale: [0.45, 0.9, 0.45], color: '#f7d58a', color2: '#ffffff', intensity: 1.2 },
-    { type: 'crystal', position: [hw, HALL_ENTRANCE_CLEARANCE + 1.3, 0], scale: [0.45, 0.9, 0.45], color: '#f7d58a', color2: '#ffffff', intensity: 1.2 },
+    ...archPrimitives(hw, HALL_ENTRANCE_CLEARANCE, 0.9, theme.trim, theme),
+    { type: 'crystal', position: [-hw, HALL_ENTRANCE_CLEARANCE + 1.3, 0], scale: [0.45, 0.9, 0.45], color: theme.crystal, color2: '#ffffff', intensity: 1.2 },
+    { type: 'crystal', position: [hw, HALL_ENTRANCE_CLEARANCE + 1.3, 0], scale: [0.45, 0.9, 0.45], color: theme.crystal, color2: '#ffffff', intensity: 1.2 },
   ]
 }
 
-function finishPrimitives(): CraftedPrimitive[] {
+function finishPrimitives(theme: HallTheme): CraftedPrimitive[] {
   const hw = HALL_GATE_HALF_WIDTH + 0.6
+  const GOLD = theme.trim
   return [
-    ...archPrimitives(hw, HALL_FINISH_CLEARANCE, 0.9, GOLD),
+    ...archPrimitives(hw, HALL_FINISH_CLEARANCE, 0.9, GOLD, theme),
     { type: 'torus', position: [0, 3.4, -0.2], rotation: [0, 0, 0], scale: [2.2, 2.2, 0.4], color: GOLD, emissive: GOLD, emissiveIntensity: 0.5, metalness: 0.8, roughness: 0.3, animation: { type: 'rotate', speed: 0.3, axis: 'z' } },
-    { type: 'particle_emitter', particleType: 'firefly', particleCount: 40, particleSize: HALL_PARTICLE_SIZE, position: [0, 2.4, -1.5], scale: [6, 3.5, 4], color: '#f7d58a', intensity: 1 },
+    { type: 'particle_emitter', particleType: 'firefly', particleCount: 40, particleSize: HALL_PARTICLE_SIZE, position: [0, 2.4, -1.5], scale: [6, 3.5, 4], color: theme.crystal, intensity: 1 },
   ]
 }
 
@@ -165,21 +207,22 @@ export function craft(id: string, name: string, z: number, objects: CraftedPrimi
  *   pads   x -4..3   -> covers -4..4   marble, edged x -5, 4 cobble   (at each gate and the finish)
  * Everything else is the world's sand.
  */
-export function googleFormSpecToHallGroundTiles(spec: Pick<GoogleFormSpatialSpec, 'fields'>): Record<string, string> {
+export function googleFormSpecToHallGroundTiles(spec: Pick<GoogleFormSpatialSpec, 'fields'>, theme: HallTheme = DESERT_THEME): Record<string, string> {
   const tiles: Record<string, string> = {}
+  const { aisleTile, edgeTile } = theme
   const finishZ = hallFinishZ(spec.fields.length)
   const endZ = Math.floor(finishZ) - 4
   for (let z = endZ; z <= 5; z += 1) {
-    for (let x = -2; x <= 1; x += 1) tiles[`${x},${z}`] = 'marble'
-    tiles[`-3,${z}`] = 'cobble'
-    tiles[`2,${z}`] = 'cobble'
+    for (let x = -2; x <= 1; x += 1) tiles[`${x},${z}`] = aisleTile
+    tiles[`-3,${z}`] = edgeTile
+    tiles[`2,${z}`] = edgeTile
   }
   const pad = (centreZ: number, half: number, reach: number) => {
     const z0 = Math.floor(centreZ)
     for (let z = z0 - half; z < z0 + half; z += 1) {
-      for (let x = -reach; x < reach; x += 1) tiles[`${x},${z}`] = 'marble'
-      tiles[`${-reach - 1},${z}`] = 'cobble'
-      tiles[`${reach},${z}`] = 'cobble'
+      for (let x = -reach; x < reach; x += 1) tiles[`${x},${z}`] = aisleTile
+      tiles[`${-reach - 1},${z}`] = edgeTile
+      tiles[`${reach},${z}`] = edgeTile
     }
   }
   spec.fields.forEach((_, index) => pad(hallGateZ(index), 4, 4))
@@ -187,22 +230,24 @@ export function googleFormSpecToHallGroundTiles(spec: Pick<GoogleFormSpatialSpec
   return tiles
 }
 
-export function hallLights(fieldCount: number): HallLight[] {
+export function hallLights(fieldCount: number, theme: HallTheme = DESERT_THEME): HallLight[] {
   const endZ = hallFinishZ(fieldCount)
   // Dusk: the glow has to read, so the light is low. One point light only (they cost every floor pixel).
   return [
     { id: 'light-environment-form-hall', type: 'environment', color: '#ffffff', intensity: 0.55, position: [0, 0, 0], visible: true },
-    { id: 'light-ambient-form-hall', type: 'ambient', color: '#c4b5fd', intensity: 0.55, position: [0, 0, 0], visible: true },
-    { id: 'light-directional-form-hall', type: 'directional', color: '#ffd9a8', intensity: 1.1, position: [-6, 12, 8], target: [0, 0, endZ / 2], castShadow: false, visible: true },
-    { id: 'light-point-finish-form-hall', type: 'point', color: '#fbbf24', intensity: 2.6, position: [0, 3, endZ - 1.5], visible: true },
+    { id: 'light-ambient-form-hall', type: 'ambient', color: theme.ambient.color, intensity: theme.ambient.intensity, position: [0, 0, 0], visible: true },
+    { id: 'light-directional-form-hall', type: 'directional', color: theme.sun.color, intensity: theme.sun.intensity, position: [-6, 12, 8], target: [0, 0, endZ / 2], castShadow: false, visible: true },
+    { id: 'light-point-finish-form-hall', type: 'point', color: theme.finishLight.color, intensity: theme.finishLight.intensity, position: [0, 3, endZ - 1.5], visible: true },
   ]
 }
 
 export function googleFormSpecToHallWorld(
   spec: GoogleFormSpatialSpec,
   formId: string,
-  options: GoogleFormSpatialWorldOptions = {},
+  options: GoogleFormSpatialWorldOptions & { theme?: HallTheme } = {},
 ): HallWorldParts {
+  const theme = options.theme ?? DESERT_THEME
+  const GOLD = theme.trim
   const testMode = options.testMode === true
   const fieldMap: Record<string, string> = {}
   const staticFormId = `${formId}-static`
@@ -225,15 +270,15 @@ export function googleFormSpecToHallWorld(
       visualStyle: 'answer-readout',
     },
   ]
-  const scenes: CraftedScene[] = [craft(`${formId}-entrance`, 'Hall entrance', -2.5, entrancePrimitives())]
+  const scenes: CraftedScene[] = [craft(`${formId}-entrance`, 'Hall entrance', -2.5, entrancePrimitives(theme))]
 
   spec.fields.forEach((field, index) => {
     const gz = hallGateZ(index)
-    const accent = accentFor(index)
+    const accent = accentFor(index, theme)
     const fieldId = `${formId}-field-${index + 1}`
     fieldMap[fieldId] = field.entryId
     fieldMap[field.label] = field.entryId
-    scenes.push(craft(`${formId}-gate-${index + 1}`, `Gate ${index + 1}`, gz, gatePrimitives(index, accent)))
+    scenes.push(craft(`${formId}-gate-${index + 1}`, `Gate ${index + 1}`, gz, gatePrimitives(index, accent, theme)))
 
     objects.push({
       id: `${formId}-question-${index + 1}`,
@@ -306,7 +351,7 @@ export function googleFormSpecToHallWorld(
   })
 
   const finishZ = hallFinishZ(spec.fields.length)
-  scenes.push(craft(`${formId}-finish`, 'Finish arch', finishZ, finishPrimitives()))
+  scenes.push(craft(`${formId}-finish`, 'Finish arch', finishZ, finishPrimitives(theme)))
   objects.push(
     {
       id: `${formId}-submit`,
@@ -318,7 +363,7 @@ export function googleFormSpecToHallWorld(
       rotation: [0, 0, 0],
       width: 1.45,
       height: 1.05,
-      accentColor: '#d9a441',
+      accentColor: GOLD,
       visualStyle: 'portal-zero-button',
       action: {
         type: 'submit_form',
@@ -351,10 +396,10 @@ export function googleFormSpecToHallWorld(
   return {
     spatialWebObjects: objects,
     craftedScenes: scenes,
-    groundTiles: googleFormSpecToHallGroundTiles(spec),
-    lights: hallLights(spec.fields.length),
-    skyBackgroundId: 'oasis_dusk',
-    groundPresetId: 'sand',
+    groundTiles: googleFormSpecToHallGroundTiles(spec, theme),
+    lights: hallLights(spec.fields.length, theme),
+    skyBackgroundId: theme.skyBackgroundId,
+    groundPresetId: theme.groundPresetId,
     spawn: { position: [0, 0, 5.5], yaw: Math.PI },
   }
 }

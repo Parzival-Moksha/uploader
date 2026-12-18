@@ -6,6 +6,7 @@
 // walls and undersides. Nothing fit: the ground plane at y = 0, as before.
 
 import * as THREE from 'three'
+import { raycastPlacementMesh } from './placement-mesh-index'
 
 export type Vec3 = [number, number, number]
 
@@ -82,9 +83,18 @@ export function collectPlacementSurfaces(root: THREE.Object3D, out: THREE.Object
 
 /** The spot on the first standable surface along the raycaster's ray, or null (then use the ground). */
 export function placementSurfacePoint(raycaster: THREE.Raycaster, root: THREE.Object3D): Vec3 | null {
-  // three.js drops meshes beyond far by their bounding spheres before testing any triangle (Merge Goat, 28 Nov).
   raycaster.far = MAX_DISTANCE
-  const hits = raycaster.intersectObjects(collectPlacementSurfaces(root), false)
+  const surfaces = collectPlacementSurfaces(root)
+  const hits = raycaster instanceof PlacementRaycaster ? [] as THREE.Intersection[] : raycaster.intersectObjects(surfaces, false)
+  if (raycaster instanceof PlacementRaycaster) {
+    for (const object of surfaces) {
+      if (!object.layers.test(raycaster.layers)) continue
+      const standard = object.raycast === THREE.Mesh.prototype.raycast || object.raycast === placementOnlyRaycast
+      if (standard && raycastPlacementMesh(object as THREE.Mesh, raycaster, hits)) continue
+      object.raycast(raycaster, hits)
+    }
+    hits.sort((a, b) => a.distance - b.distance)
+  }
   for (const hit of hits) {
     if (hit.distance > MAX_DISTANCE) break
     if (!isPlacementSurface(hit.object)) continue

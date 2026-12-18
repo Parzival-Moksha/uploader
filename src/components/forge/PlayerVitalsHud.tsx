@@ -12,6 +12,8 @@ import { getLocalSessionId, getPvpEnabled, onPlayerState, sendPvpVitals } from '
 import { SettingsContext } from '@/components/scene-lib/contexts'
 import { resolveFontFamily } from '@/lib/fonts'
 import { readProfile } from '@/lib/profile-client'
+import { manaAfterRecharge, manaUncertain } from '@/lib/mana-view'
+import { createRechargeTick } from '@/lib/mana-recharge-tick'
 import { manaDanceTakesM } from '@/lib/mana-dance-key'
 import { SpellDock } from './SpellDock'
 import { PhoneDock } from './PhoneDock'
@@ -118,6 +120,14 @@ function vitalsDetail(vitals: PlayerVitals): PlayerVitals & { manaNextInMs: numb
   return { ...vitals, manaNextInMs: vitals.manaNextAt === null ? null : Math.max(0, vitals.manaNextAt - performance.now()) }
 }
 
+/**
+ * A count the server sent (a profile read, a recharge reply, a spend's answer) while a spend of ours is uncertain may lower
+ * the bar but never raise it: it can be from before that spend committed. Only the bar's own regen tick raises it (lib/mana-view.ts).
+ */
+export function guardServerMana(next: PlayerVitals, held: PlayerVitals): PlayerVitals {
+  return next.mana > held.mana && manaUncertain() ? { ...next, mana: held.mana, manaNextAt: held.manaNextAt } : next
+}
+
 function manaRateText(perSecond: number): string {
   return `+${perSecond < 0.095 ? perSecond.toFixed(2) : perSecond.toFixed(1)}/s`
 }
@@ -205,7 +215,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
       // One shared profile read for the page (src/lib/profile-client.ts).
       const data = await readProfile(fresh)
       if (!data) return
-      const nextVitals = normalizeVitals(data, vitalsRef.current)
+      const nextVitals = guardServerMana(normalizeVitals(data, vitalsRef.current), vitalsRef.current)
       vitalsRef.current = nextVitals
       setVitals(nextVitals)
       publishPvpVitals(nextVitals)
@@ -230,52 +240,41 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
     }
   }, [])
 
-  const rechargeTick = useCallback(async () => {
-    if (!rechargeActiveRef.current) return
-    const current = vitalsRef.current
-    if (current.mana >= current.maxMana) {
-      stopRecharge()
-      return
-    }
-    const now = performance.now()
-    const elapsedMs = now - lastRechargeAtRef.current
-    // The server's tick (computeManaRechargeTicks): 50 ms = 20 mana a second at multiplier 1; Focus scales it.
-    const tickIntervalMs = MANA_REGEN_BASE_INTERVAL_MS_EXPORT / Math.max(0.1, current.manaRegenMultiplier)
-    if (elapsedMs < tickIntervalMs) return
-
-    try {
-      const response = await fetch('/api/profile/mana/recharge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ elapsedMs }),
+  const rechargeTick = useMemo(() => createRechargeTick({
+    active: () => rechargeActiveRef.current,
+    vitals: () => vitalsRef.current,
+    now: () => performance.now(),
+    lastAt: () => lastRechargeAtRef.current,
+    setLastAt: t => { lastRechargeAtRef.current = t },
+    baseIntervalMs: MANA_REGEN_BASE_INTERVAL_MS_EXPORT,
+    onFull: stopRecharge,
+    post: (elapsedMs, signal) => fetch('/api/profile/mana/recharge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ elapsedMs }),
+      signal,
+    }),
+    onReply: (data, gained) => {
+      // The dance's reply says what it earned: while a spend is uncertain that gain is added to the bar, not the reply's absolute count.
+      const read = normalizeVitals(data.progression as VitalsSource, vitalsRef.current)
+      const rechargedVitals = { ...read, mana: manaAfterRecharge(read.mana, gained, vitalsRef.current.mana, read.maxMana) }
+      const nextVitals = getPvpEnabled()
+        ? {
+            ...rechargedVitals,
+            hp: vitalsRef.current.hp,
+            maxHp: vitalsRef.current.maxHp,
+          }
+        : rechargedVitals
+      vitalsRef.current = nextVitals
+      setVitals(nextVitals)
+      sendPvpVitals({
+        mana: nextVitals.mana,
+        maxMana: nextVitals.maxMana,
+        ...(getPvpEnabled() ? {} : { hp: nextVitals.hp, maxHp: nextVitals.maxHp }),
       })
-      if (!response.ok) return
-      const data = await response.json()
-      if (typeof data?.recharged === 'number' && data.recharged > 0) {
-        lastRechargeAtRef.current = now
-      }
-      if (data?.progression) {
-        const rechargedVitals = normalizeVitals(data.progression, vitalsRef.current)
-        const nextVitals = getPvpEnabled()
-          ? {
-              ...rechargedVitals,
-              hp: vitalsRef.current.hp,
-              maxHp: vitalsRef.current.maxHp,
-            }
-          : rechargedVitals
-        vitalsRef.current = nextVitals
-        setVitals(nextVitals)
-        sendPvpVitals({
-          mana: nextVitals.mana,
-          maxMana: nextVitals.maxMana,
-          ...(getPvpEnabled() ? {} : { hp: nextVitals.hp, maxHp: nextVitals.maxHp }),
-        })
-        window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: vitalsDetail(nextVitals) }))
-      }
-    } catch {
-      // Recharge is best-effort; direct profile refresh will recover.
-    }
-  }, [stopRecharge])
+      window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { ...vitalsDetail(nextVitals), ...(gained > 0 ? { manaGained: gained } : {}) } }))
+    },
+  }), [stopRecharge])
 
   /** A refill can claim the held M when there is mana to restore. */
   const startRecharge = useCallback((): boolean => {
@@ -347,7 +346,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
     const onVitals = (event: Event) => {
       const detail = (event as CustomEvent<VitalsSource>).detail
       if (!detail) return
-      const nextVitals = normalizeVitals(detail, vitalsRef.current)
+      const nextVitals = guardServerMana(normalizeVitals(detail, vitalsRef.current), vitalsRef.current)
       vitalsRef.current = nextVitals
       setVitals(nextVitals)
       publishPvpVitals(nextVitals)
@@ -357,7 +356,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
     const onCastFailed = (event: Event) => {
       const detail = (event as CustomEvent<{ error?: string; progression?: VitalsSource }>).detail
       if (detail?.progression) {
-        const nextVitals = normalizeVitals(detail.progression, vitalsRef.current)
+        const nextVitals = guardServerMana(normalizeVitals(detail.progression, vitalsRef.current), vitalsRef.current)
         vitalsRef.current = nextVitals
         setVitals(nextVitals)
         publishPvpVitals(nextVitals)

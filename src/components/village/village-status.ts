@@ -25,6 +25,9 @@ export const VILLAGE_STATUS_LABEL: Record<EngineAgentStatus, string> = {
 
 export function statusColor(status: string | null | undefined): string {
   if (status === 'helpers') return VILLAGE_HELPERS_COLOR
+  // One idle colour (Hipster, 17 Dec): 'waiting' is idle with an unread reply or a question in text, and the label already says
+  // idle for both; the quiet unread tick marks what is new. Blue and gray read as two states that were one.
+  if (status === 'waiting') return VILLAGE_STATUS_COLOR.idle
   return VILLAGE_STATUS_COLOR[(status || 'idle') as EngineAgentStatus] || VILLAGE_STATUS_COLOR.idle
 }
 
@@ -88,15 +91,19 @@ export function buildLabel(build: EngineAgentState['build'] | null | undefined):
   return build.step ? `building · ${build.step.length > 40 ? `${build.step.slice(0, 39)}…` : build.step}` : 'building'
 }
 
-export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions' | 'subagents' | 'lastEventAt'> & { asks?: EngineAgentState['asks']; statusReason?: string | null; openMissions?: number; resumedAt?: number | null; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; build?: EngineAgentState['build']; watch?: EngineAgentState['watch']; building?: EngineAgentState['building']; lastTurn?: { forOwner?: boolean } | null }, now?: number): VillageAgentLook {
+export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions' | 'subagents' | 'lastEventAt'> & { asks?: EngineAgentState['asks']; statusReason?: string | null; openMissions?: number; resumedAt?: number | null; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; build?: EngineAgentState['build']; watch?: EngineAgentState['watch']; building?: EngineAgentState['building']; lastTurn?: { forOwner?: boolean; ts?: number } | null; lastOutcomeAt?: number | null }, now?: number): VillageAgentLook {
   const status = effectiveStatus(agent)
   const helpers = runningSubagentCount(agent, now)
   // Its build runs: the sign says so for the whole build (a card for him still wins, below).
   const building = buildLabel(agent.build)
   if (building && !(agent.decisions || []).length) return { status: 'working', color: VILLAGE_STATUS_COLOR.working, label: `${building}${missionsNote(agent)}`, helpers }
   // A build agent whose build ended (one agent per video, 5 Dec): 'built', until he dismisses it.
-  const built = buildAgentStatusWord({ building: agent.building, status })
-  if (built && !(agent.decisions || []).length) return built === 'failed' ? { status: 'error', color: VILLAGE_STATUS_COLOR.error, label: built, helpers } : { status: 'waiting', color: VILLAGE_STATUS_COLOR.waiting, label: built, helpers }
+  const built = buildAgentStatusWord({
+    building: agent.building, status,
+    // A live turn.end updates lastTurn. The reconnect snapshot carries lastOutcomeAt instead.
+    lastTurnAt: Math.max(agent.lastTurn?.ts ?? 0, agent.lastOutcomeAt ?? 0),
+  })
+  if (built && status !== 'needs-decision') return built === 'failed' ? { status: 'error', color: VILLAGE_STATUS_COLOR.error, label: built, helpers } : { status: 'waiting', color: VILLAGE_STATUS_COLOR.waiting, label: built, helpers }
   // A video waiting for him (Anorak, 2 Dec 08:44): 'WATCH: <title> · until <day>', lit at home too while it waits.
   const watching = watchSign(agent.watch, now ? new Date(now) : new Date())
   if (watching && !(agent.decisions || []).length) return { status: 'waiting', color: VILLAGE_WATCH_COLOR, label: watching, helpers }

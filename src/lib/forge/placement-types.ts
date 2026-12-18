@@ -75,6 +75,8 @@ export interface PlacementPending {
   sceneId?: string
   imageUrl?: string
   imagePlacement?: { scale: number; lift: number }
+  /** A picture or video whose shape is still being read: its size is not final, so a click does not place it yet (media-area.ts). */
+  sizing?: boolean
   videoUrl?: string
   audioUrl?: string
   mediaOpacity?: number

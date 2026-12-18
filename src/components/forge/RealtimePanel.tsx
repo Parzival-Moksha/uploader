@@ -16,6 +16,7 @@ import { getLiveObjectTransform } from '@/lib/live-object-transforms'
 import { PLAYER_AVATAR_LIPSYNC_ID, getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { fetchOasisToolFromBrowser, readOasisToolJson } from '@/lib/browser-oasis-tool-client'
 import { useOasisStore } from '@/store/oasisStore'
+import { useVoiceWindowLine } from '@/lib/village/voice-window-menu'
 import {
   REALTIME_AGENT_TYPE,
   REALTIME_MODELS,
@@ -549,6 +550,7 @@ export function RealtimePanel({
   })
   const transforms = useOasisStore(state => state.transforms)
   const realtimeVoiceAvatar = npcAvatar || realtimeAvatar || merlinAvatar
+  useVoiceWindowLine(windowId, connectionState, sessionSettings?.model || npcDefinition?.model || config?.model, realtimeVoiceAvatar?.avatar3dUrl)
   const defaultVisionAgentType = npcAvatar ? 'npc' : realtimeAvatar ? REALTIME_AGENT_TYPE : merlinAvatar ? 'merlin' : 'player'
 
   const audioRef = useRef<HTMLAudioElement | null>(null)

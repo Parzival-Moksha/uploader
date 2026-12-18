@@ -27,6 +27,19 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
+import {
+  applyLivingFaceFrame,
+  applySoftEyeContact,
+  computeRemotePlayerMood,
+  createRemoteChatSpeechState,
+  createSoftEyeContactState,
+  peerBlinkOffset,
+  sampleTextSpeechVisemes,
+  stepMoodWeights,
+  syncRemoteChatSpeech,
+  type LivingFaceMoodWeights,
+} from '../../lib/forge/living-faces'
+import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 const PHONE = typeof window !== 'undefined' && isProbablyMobileDevice()
 /** On a phone, a body further than this from the camera animates every third frame (Perf, 29 Nov: 16 bodies' mixers and
@@ -65,6 +78,8 @@ export interface RemoteVRMAvatarProps {
   combatId?: string
   /** What this player said in the chat in the last few seconds: shown over the head. */
   chatBubble?: string
+  /** Unique message id for `chatBubble` so repeated identical text still replays mouth movement. */
+  chatBubbleId?: string
 }
 
 // Animation thresholds aligned with PlayerAvatar's TPS speeds:
@@ -263,7 +278,9 @@ function VRMBody({
   speedRef,
   animStateRef,
   animOnceRef,
+  combatMoodRef,
   bubble,
+  bubbleId,
 }: {
   avatarUrl: string
   cacheKey: string
@@ -273,7 +290,9 @@ function VRMBody({
   speedRef: React.MutableRefObject<number>
   animStateRef: React.MutableRefObject<string>
   animOnceRef?: React.MutableRefObject<boolean>
+  combatMoodRef?: React.MutableRefObject<'hit' | 'ko' | null>
   bubble?: string
+  bubbleId?: string
 }) {
   const vrmRef = useRef<VRM | null>(null)
   const farClock = useRef({ pending: 0, frame: 0, at: new THREE.Vector3() })
@@ -281,6 +300,17 @@ function VRMBody({
   const lastCustomAnimRef = useRef<string | null>(null)
   const lastCastAtRef = useRef<number | null>(null)
   const effectiveStateRef = useRef('idle')
+  const blinkOffset = useMemo(() => peerBlinkOffset(cacheKey), [cacheKey])
+  const moodStateRef = useRef<LivingFaceMoodWeights>({ happy: 0.1, angry: 0, sad: 0, surprised: 0, relaxed: 0.06 })
+  const eyeStateRef = useRef(createSoftEyeContactState())
+  const viewerEyeRef = useRef(new THREE.Vector3())
+  const bubbleRef = useRef<string | undefined>(bubble)
+  bubbleRef.current = bubble
+  const chatSpeechRef = useRef(createRemoteChatSpeechState())
+  useEffect(() => {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    syncRemoteChatSpeech(chatSpeechRef.current, bubble, bubbleId, nowMs)
+  }, [bubble, bubbleId])
   // Tracks which scene.environment was last baked into the materials. Re-runs
   // the IBL pass when the environment identity changes (e.g. mid-session HDRI
   // swap via SkyPanel's now-live sky_changed mutation). Without this, remote
@@ -350,6 +380,7 @@ function VRMBody({
     })
 
     vrmRef.current = loaded
+    eyeStateRef.current.hasPrev = false
     setVrm(loaded)
 
     // Cleanup: dispose the parsed VRM + GPU resources when this peer leaves
@@ -468,23 +499,63 @@ function VRMBody({
       if (far && farClock.current.frame !== 0) step = 0
       else { step = Math.min(farClock.current.pending, 0.15); farClock.current.pending = 0 }
     }
+    const castNow = getRemoteCast(cacheKey)
+    const isCastingNow = Boolean(castNow && performance.now() - castNow.at < REMOTE_CAST_GESTURE_MS)
+
     if (step > 0) {
       controller?.update(step)
+
+      // Living faces for remote players: blink + chat-bubble speech lip-sync + contextual mood + soft eye contact.
+      const t = state.clock.elapsedTime + blinkOffset
+      const expr = v.expressionManager
+      let lipState = null
+      if (chatSpeechRef.current.timeline) {
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+        const elapsedSec = (nowMs - chatSpeechRef.current.startedAt) / 1000
+        lipState = sampleTextSpeechVisemes(chatSpeechRef.current.timeline, elapsedSec)
+      }
+      if (expr) {
+        const blinkPhase = t % 4
+        const blink = (blinkPhase > 3.7 && blinkPhase < 3.9) ? 1 : 0
+        const targetMood = computeRemotePlayerMood({
+          chatBubble: bubbleRef.current,
+          casting: isCastingNow,
+          combat: combatMoodRef?.current ?? null,
+          animState: animStateRef.current,
+          t,
+        })
+        stepMoodWeights(moodStateRef.current, targetMood, step)
+        applyLivingFaceFrame(expr, {
+          blink,
+          lipState,
+          mood: moodStateRef.current,
+        })
+      }
+      if (v.lookAt) {
+        const viewerEye = viewerEyeRef.current
+        const playerPose = state.gl.xr.isPresenting ? null : getPlayerAvatarPose()
+        if (playerPose) {
+          viewerEye.set(playerPose.position[0], playerPose.position[1] + 1.52, playerPose.position[2])
+        } else {
+          state.camera.getWorldPosition(viewerEye)
+        }
+        applySoftEyeContact(v.lookAt, eyeStateRef.current, viewerEye, t, step, {
+          engaged: Boolean(lipState || bubbleRef.current),
+        })
+      }
+
       v.update(step)
     }
     let networkAnimState = animStateRef.current || 'idle'
     let once = Boolean(animOnceRef?.current)
     // A cast that just arrived from this player (remote-cast.ts) plays its gesture once, unless a hit pose rules.
-    if (!once) {
-      const cast = getRemoteCast(cacheKey)
-      if (cast && performance.now() - cast.at < REMOTE_CAST_GESTURE_MS) {
-        networkAnimState = `custom:${cast.clip}`
-        once = true
-        if (lastCastAtRef.current !== cast.at) {
-          // A new cast restarts the gesture, even the same one again.
-          lastCastAtRef.current = cast.at
-          lastCustomAnimRef.current = null
-        }
+    if (!once && castNow && isCastingNow) {
+      networkAnimState = `custom:${castNow.clip}`
+      once = true
+      if (lastCastAtRef.current !== castNow.at) {
+        // A new cast restarts the gesture, even the same one again.
+        lastCastAtRef.current = castNow.at
+        lastCustomAnimRef.current = null
       }
     }
     effectiveStateRef.current = networkAnimState
@@ -560,13 +631,15 @@ class VRMErrorBoundary extends React.Component<VRMBoundaryProps, { hasError: boo
 // ═══════════════════════════════════════════════════════════════════════════
 
 export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(function RemoteVRMAvatar(
-  { avatarUrl, profileAvatarUrl, cacheKey, displayName, color, speed, animState, chatBubble, combatId },
+  { avatarUrl, profileAvatarUrl, cacheKey, displayName, color, speed, animState, chatBubble, chatBubbleId, combatId },
   ref,
 ) {
   // Party combat: a hit on this player (decided by the room) flinches or knocks the body down.
   const combatPose = useVillageCombatPose(combatId || '')
   const animOnceRef = useRef(false)
   animOnceRef.current = Boolean(combatPose?.once)
+  const combatMoodRef = useRef<'hit' | 'ko' | null>(null)
+  combatMoodRef.current = combatPose ? (/death/i.test(combatPose.animationId) ? 'ko' : 'hit') : null
   // Speed mirror — the body's useFrame reads from a ref so we don't re-render
   // the entire VRM subtree on every speed change.
   const speedRef = useRef(0)
@@ -601,7 +674,9 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
               speedRef={speedRef}
               animStateRef={animStateRef}
               animOnceRef={animOnceRef}
+              combatMoodRef={combatMoodRef}
               bubble={chatBubble}
+              bubbleId={chatBubbleId}
             />
           </VillageCorpseDrop>
         </Suspense>

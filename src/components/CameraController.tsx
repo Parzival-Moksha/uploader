@@ -44,6 +44,8 @@ import { deriveAvatarAnchoredWindowPlacement, resolveAgentWindowRenderScale } fr
 import { getLiveObjectTransform } from '../lib/live-object-transforms'
 import { SettingsContext, DragContext } from './scene-lib'
 import { useOasisVR } from '../lib/vr-state'
+import { isSliderDragActive, subscribeSliderDrag } from '../lib/spatial-slider'
+import { focusDistance, focusFrameAspect } from '../lib/slide-gallery'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // SPRINT STATE — shared with SprintParticles + PostProcessing
@@ -346,15 +348,12 @@ function useAgentFocusUpdate() {
           const baseScale = img!.scale || 1  // CatalogPlacement.scale (1 for images, 2 for videos)
           const groupScale = typeof t?.scale === 'number' ? t.scale : Array.isArray(t?.scale) ? t.scale[1] : 1
           const worldHeight = baseScale * groupScale
-          const estAspect = img!.videoUrl ? 16 / 9 : 1
-          const worldWidth = worldHeight * estAspect
+          // A slide board knows its own shape (imageBoardAspect, frame included); else a video is 16:9 and a picture a square.
+          const worldWidth = worldHeight * focusFrameAspect(img!.imageBoardAspect, !!img!.videoUrl)
 
           const fovRad = (camera.fov * Math.PI) / 180
-          const hFov = 2 * Math.atan(Math.tan(fovRad / 2) * viewport.aspect)
           // Distance to fill 85% on the limiting axis
-          const distV = (worldHeight / 2) / Math.tan(fovRad / 2) / 0.85
-          const distH = (worldWidth / 2) / Math.tan(hFov / 2) / 0.85
-          dist = Math.max(distV, distH)
+          dist = focusDistance(worldHeight, worldWidth, fovRad, viewport.aspect, 0.85)
           // A picture shown as a building (a cube as deep as it is tall): the face is half its depth nearer than the
           // centre this measures from, so frame the face (the owner, 27 Nov: Page Down "zooms on it way too close").
           const asBuilding = img!.imageDisplayMode === '3d' || (!img!.imageDisplayMode && img!.imageFrameStyle === 'building')
@@ -457,6 +456,12 @@ export function CameraController() {
   const focusedAgentWindowId = useOasisStore(s => s.focusedAgentWindowId)
   const focusedImageId = useOasisStore(s => s.focusedImageId)
   const orbitControlsRef = useRef<any>(null)
+  // A slider drag owns the pointer: take the orbit controls off the moment it starts (not on the next frame), hand them back when it ends.
+  useEffect(() => subscribeSliderDrag(() => {
+    const controls = orbitControlsRef.current
+    if (!controls) return
+    if (isSliderDragActive()) controls.enabled = false
+  }), [])
   const prevInputStateRef = useRef<string>(inputState)
   const { camera, gl } = useThree()
   const craftTurn = useRef<null | {
@@ -665,7 +670,7 @@ export function CameraController() {
       case 'orbit':
         // OrbitControls handles itself — we just ensure it's enabled
         if (orbitControlsRef.current) {
-          orbitControlsRef.current.enabled = !isDragging
+          orbitControlsRef.current.enabled = !isDragging && !isSliderDragActive()
         }
         // Apply settings FOV (orbit doesn't have sprint ramp)
         if (Math.abs(camera.fov - settings.fov) > 0.1) {

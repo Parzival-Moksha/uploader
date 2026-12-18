@@ -1,7 +1,7 @@
 import 'server-only'
 
 import { prisma } from '@/lib/db'
-import { DEFAULT_XP_AWARDS, levelFromXp, type XpAction } from '@/lib/xp'
+import { DEFAULT_XP_AWARDS, PROFILE_CHANGE_STEPS, levelFromXp, type XpAction } from '@/lib/xp'
 import { profileFollowsMindcraft, profileXp } from '@/lib/profile-xp'
 import { isHostedProfileDefaults, starterAvatar3dUrl, starterDisplayName } from '@/lib/profile-defaults'
 
@@ -113,7 +113,7 @@ export async function awardXpActionToUser(userId: string, action: XpAction | str
  */
 export async function awardFirstStepXp(userId: string, step: string): Promise<ServerXpResult & { claimed: boolean }> {
   const awarded = `FIRST_STEP:${step}`
-  const xpGained = DEFAULT_XP_AWARDS.QUEST_STEP_COMPLETE
+  const xpGained = (PROFILE_CHANGE_STEPS as readonly string[]).includes(step) ? DEFAULT_XP_AWARDS.PROFILE_CHANGE : DEFAULT_XP_AWARDS.QUEST_STEP_COMPLETE
   // The local Oasis: XP is Mindcraft's, nothing is booked (as awardXpToUser).
   if (profileFollowsMindcraft()) return { ...(await awardXpToUser(userId, xpGained, awarded)), claimed: false }
   try {

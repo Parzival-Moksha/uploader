@@ -5,15 +5,101 @@
 // written every 15 s (his time) and at the end of each turn (the agents'); in between, the page adds what it knows:
 // his seconds not yet reported, and the running time of every agent turn going on now. Ticks once a second.
 
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import { localMidnight } from '../../lib/village/work-vow'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { hourKey, localDay, localMidnight, localOffsetMinutes } from '../../lib/village/work-vow'
 import { useOasisStore } from '../../store/oasisStore'
+import { bookKey, type BookKind, type EndedSplit, type RunMark } from './MindcraftChart'
 import { SUBAGENT_STALE_MS } from '../../store/slices/agentEngineSlice'
 import { getWorkVowState, refreshWorkVow, subscribeWorkVow } from './work-vow-client'
 
 /** Seconds of agent turns running now, since the later of their start and the day's start (04:20). */
 export function runningTurnSeconds(working: number[], now: number, dayStart: number): number {
   return working.reduce((sum, since) => sum + Math.max(0, now - Math.max(since, dayStart)) / 1000, 0)
+}
+
+/**
+ * The same running time, by local clock hour ("2026-12-17T19"): each run gives each hour only the part that fell in it
+ * (the owner, 17 Dec: a turn running since the morning had put sixteen hours into the hour running now), as the book's
+ * addHourly will when the run ends. `floor`: no time before it (for the 24 h chart, liveHourFloor: clock hours, not 04:20).
+ */
+export function runningSecondsByHour(working: number[], now: number, floor: number, offsetMinutes = localOffsetMinutes(now)): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const since of working) {
+    let end = now
+    const start = Math.max(since, floor)
+    for (let guard = 0; end > start && guard < 48; guard += 1) {
+      const local = end + offsetMinutes * 60_000
+      const hourStart = Math.floor((local - 1) / 3600_000) * 3600_000 - offsetMinutes * 60_000
+      const from = Math.max(start, hourStart)
+      const key = hourKey(end - 1, offsetMinutes)
+      out[key] = (out[key] || 0) + (end - from) / 1000
+      end = from
+    }
+  }
+  return out
+}
+
+/**
+ * A run going on now: whose (the agent's name, as the book labels its hours), which of the agent's book entries it will
+ * land in (a turn: its own seconds; a helper: its helpers' seconds), its split by hour, and `mark`: that entry in the live
+ * figure's book when the page first saw it run (on the book day of that read). A running turn is not in the book yet,
+ * so the mark can never hold the run itself (Merge Kid, 17 Dec: the booking and the idle status reach the page together).
+ */
+export interface LiveRun { name: string; kind: BookKind; byHour: Record<string, number>; mark?: RunMark }
+
+/**
+ * A run that ended (left the working list): whose, which entry, when, its last split by hour, and its marks. The chart
+ * compares those entries in its own book with the marks to tell whether this very run is in it.
+ */
+export interface EndedRun extends EndedSplit { key: string }
+
+/** How long an ended run's split is kept: well past the chart's next read of the book (it only fills what the book lacks). */
+export const ENDED_RUN_KEEP_MS = 30 * 60_000
+
+/** The live figure's book today by entry (bookKey: day, own or helpers, name); several entries of one name add up. */
+export function bookedEntries(date: string, agents: Array<{ name: string; ownSeconds: number; helperSeconds: number }>): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const a of agents) {
+    out[bookKey(date, 'own', a.name)] = (out[bookKey(date, 'own', a.name)] || 0) + a.ownSeconds
+    out[bookKey(date, 'helpers', a.name)] = (out[bookKey(date, 'helpers', a.name)] || 0) + a.helperSeconds
+  }
+  return out
+}
+
+/**
+ * A running run with its mark: kept from the first sighting, taken again only when the book's day changed under it
+ * (a turn across 04:20 books on the day it ends). No book read yet: no mark, taken at the next read.
+ */
+export function markRun(prev: LiveRun | undefined, run: Omit<LiveRun, 'mark'>, date: string | null, booked: Record<string, number>): LiveRun {
+  if (prev?.mark && (!date || prev.mark.date === date)) return { ...run, mark: prev.mark }
+  if (!date) return { ...run }
+  return { ...run, mark: { date, booked: booked[bookKey(date, run.kind, run.name)] || 0 } }
+}
+
+/**
+ * The runs that ended since the last tick, put in front of those kept, each with the split it had when last seen and its
+ * marks (Merge Kid, 17 Dec: a 17:30-19:15 turn must stay 30/60/15 until the chart's book holds it). `days`: the book days
+ * the end may be booked to (the end tick's own day by the clock, and the live figure's book day then). A later one than
+ * the run's mark gets a mark of 0: the run was going when that day began at 04:20, its entry empty then (Merge Kid: a
+ * turn 03:50-04:20 first read idle on the new day, booked there). A run that ended before any book read has no mark and
+ * is not kept: better a gap until the chart reads the book than counting it twice.
+ */
+export function nextEndedRuns(prev: Record<string, LiveRun>, current: Record<string, LiveRun>, ended: EndedRun[], now: number, days: Array<string | null> = []): EndedRun[] {
+  const fresh: EndedRun[] = []
+  for (const key of Object.keys(prev)) {
+    const run = prev[key]
+    if (key in current || !run.mark) continue
+    const marks: RunMark[] = [run.mark]
+    for (const day of days) if (day && day > run.mark.date && !marks.some(m => m.date === day)) marks.push({ date: day, booked: 0 })
+    fresh.push({ key, name: run.name, kind: run.kind, at: now, marks, byHour: run.byHour })
+  }
+  const kept = ended.filter(run => now - run.at <= ENDED_RUN_KEEP_MS && !(run.key in current))
+  return fresh.length || kept.length !== ended.length ? [...fresh, ...kept] : ended
+}
+
+/** The 24 h chart's floor: a day back, so a run across 04:20 keeps its hours before it (they are on the chart too). */
+export function liveHourFloor(now: number): number {
+  return now - 24 * 3600_000
 }
 
 /**
@@ -34,7 +120,7 @@ export function runningHelperStarts(subagents: Array<{ status: string; startedAt
   return (subagents || []).filter(s => s.status === 'running' && s.startedAt > 0 && now - s.startedAt <= SUBAGENT_STALE_MS).map(s => s.startedAt)
 }
 
-export function useLiveWork(): { mine: number; agents: number; date: string | null; working: WorkingAgent[] } {
+export function useLiveWork(): { mine: number; agents: number; agentsRunning: number; agentsByHour: Record<string, number>; agentsEnded: EndedSplit[]; date: string | null; working: WorkingAgent[] } {
   const state = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
   // When each working agent's running turn began (not its status: a queued message waits as "working" too); for an agent between turns
   // with helpers still running, when each of them began.
@@ -60,9 +146,28 @@ export function useLiveWork(): { mine: number; agents: number; date: string | nu
     const [id, name, since, sessionId, sinces, helpersOnly] = item.split('')
     return { id, name, since: Number(since), sessionId, sinces: sinces.split(',').map(Number), ...(helpersOnly ? { helpersOnly: true } : {}) }
   }) : []
-  if (!snapshot) return { mine: 0, agents: 0, date: null, working: list }
+  // Each run's split by hour, and those that just ended, kept for the chart until its book holds them.
+  const runsRef = useRef<Record<string, LiveRun>>({})
+  const endedRef = useRef<EndedRun[]>([])
+  const bookDate = snapshot?.date || null
+  const booked = bookDate ? bookedEntries(bookDate, snapshot?.summary?.agentHours?.agents || []) : {}
+  const runs: Record<string, LiveRun> = {}
+  for (const w of list) {
+    for (const since of w.sinces) {
+      const key = `${w.id}|${since}`
+      runs[key] = markRun(runsRef.current[key], { name: w.name, kind: w.helpersOnly ? 'helpers' : 'own', byHour: runningSecondsByHour([since], now, liveHourFloor(now)) }, bookDate, booked)
+    }
+  }
+  endedRef.current = nextEndedRuns(runsRef.current, runs, endedRef.current, now, [localDay(now), bookDate])
+  runsRef.current = runs
+  const agentsEnded: EndedSplit[] = endedRef.current.map(({ key: _key, ...run }) => run)
+  if (!snapshot) return { mine: 0, agents: 0, agentsRunning: 0, agentsByHour: {}, agentsEnded, date: null, working: list }
   const mine = snapshot.today.seconds + state.pendingSeconds
   const dayStart = localMidnight(now)
-  const agents = (snapshot.agentHours?.today || 0) + list.reduce((sum, w) => sum + runningAgentSeconds(w, now, dayStart), 0)
-  return { mine, agents, date: snapshot.date, working: list }
+  // agentsRunning: today's part not booked yet (from 04:20); agentsByHour: the same runs by clock hour for the 24 h chart.
+  const agentsRunning = list.reduce((sum, w) => sum + runningAgentSeconds(w, now, dayStart), 0)
+  const agents = (snapshot.agentHours?.today || 0) + agentsRunning
+  const agentsByHour: Record<string, number> = {}
+  for (const run of Object.values(runs)) for (const [hour, seconds] of Object.entries(run.byHour)) agentsByHour[hour] = (agentsByHour[hour] || 0) + seconds
+  return { mine, agents, agentsRunning, agentsByHour, agentsEnded, date: snapshot.date, working: list }
 }

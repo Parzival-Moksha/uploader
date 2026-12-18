@@ -1,0 +1,3468 @@
+{
+  "title": "Build your AI co-founder",
+  "skills": [
+    {
+      "order": 1,
+      "id": "agent101",
+      "name": "Agent 101",
+      "tier": 0,
+      "lane": "core",
+      "what": "What an agent is, in four short cards: a spirit, a body, a keychain and a home. Then a mini quiz.",
+      "prompt": "Explain to me in plain words what an AI agent is. Use four parts: the model (I call it the spirit), the harness (the body), the keys it holds (the keychain) and the machine it runs on (its home). Its soul isn't a fifth part: it lives in the body's files, SOUL.md, USER.md and MEMORY.md. Use my own setup as the example: I use [ChatGPT, Claude, Codex...]. Then ask me four questions, one at a time, to check that I got it: one on each part.",
+      "proof": "Read the four cards, then get every answer in the mini quiz right. No mentor needed.",
+      "xp": 0,
+      "mins": 20,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Agent 101",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M4 20.5A2.5 2.5 0 0 1 6.5 18H20v3H6.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M9 7.5h7M9 11h5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 2,
+      "id": "spirit",
+      "name": "Spirit",
+      "tier": 0,
+      "lane": "core",
+      "what": "ChatGPT, Claude or Codex: a subscription you already pay for. Only an API key? That counts here too.",
+      "prompt": "Hi! I want to raise you into my co-founder, one skill at a time. First tell me which model you are, what you're good at, and what you can't do on my plan. Five lines, no more.",
+      "proof": "Show your plan, then ask it something and get a good answer.",
+      "xp": 10,
+      "mins": 10,
+      "keys": [
+        "chatgpt",
+        "claude",
+        "openrouter",
+        "openai",
+        "anthropic",
+        "google",
+        "xai"
+      ],
+      "way": "Subscribed",
+      "needs": [],
+      "short": "Spirit",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 3c1 3.5 5 5.5 5 10a5 5 0 0 1-10 0c0-2.4 1.2-3.9 2.5-5 .3 1.6 1 2.6 2 3 0-2.8-.2-5.3.5-8z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 3,
+      "id": "body",
+      "name": "Body",
+      "tier": 0,
+      "lane": "core",
+      "what": "The ChatGPT or Claude app, or Claude Code or Codex on your laptop. It lives on your subscription or your key.",
+      "prompt": "I'm starting with you on my laptop. Show me in five lines what you can do on my machine that a chat app can't. Then make a folder called my-agent where we keep everything we build together, with a short README that says what's in it.",
+      "proof": "Show where you talk to it: the app, or the terminal on your laptop.",
+      "xp": 10,
+      "mins": 10,
+      "keys": [
+        "chatgpt",
+        "claude",
+        "openrouter",
+        "openai",
+        "anthropic",
+        "google",
+        "xai"
+      ],
+      "way": "Borrowed",
+      "needs": [],
+      "short": "Body",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "5",
+            "y": "8",
+            "width": "14",
+            "height": "11",
+            "rx": "3"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M12 5v3M9 13h.01M15 13h.01M9.5 16h5M2.5 12v3M21.5 12v3"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "3.8",
+            "r": "1.2"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 4,
+      "id": "soul",
+      "name": "Name and soul",
+      "tier": 0,
+      "lane": "core",
+      "what": "You name it. It knows who it is and three facts about you.",
+      "prompt": "Let's write your soul. Ask me five short questions, one at a time. Then suggest a name for yourself and a SOUL.md that fits, and save three facts about me to your memory.",
+      "proof": "Ask it who it is and what it knows about you. It gets its name and all three facts right.",
+      "xp": 20,
+      "mins": 20,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Name and soul",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 3l1.8 4.9L19 9.7l-5.2 1.8L12 16.5l-1.8-5L5 9.7l5.2-1.8z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M19 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"
+          }
+        ]
+      ],
+      "perk": true
+    },
+    {
+      "order": 5,
+      "id": "brainstorm",
+      "name": "Brainstorm buddy",
+      "tier": 1,
+      "lane": "core",
+      "what": "It thinks with you, keeps the ideas worth keeping and suggests next steps.",
+      "prompt": "Let's brainstorm my next project. Ask me questions one at a time. When I say stop, save the three ideas worth keeping to your memory and suggest the next three steps.",
+      "proof": "Brainstorm with it for five minutes. It hands back the best ideas and three next steps, and still knows them the next day.",
+      "xp": 40,
+      "mins": 20,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Brainstorm buddy",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M9 18h6M10 21h4"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2V16h5v-.1c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 6,
+      "id": "judge",
+      "name": "Conversation judge",
+      "tier": 2,
+      "lane": "core",
+      "what": "Give it a recorded conversation. It shows who spoke how much, what was decided, and how the talk went.",
+      "prompt": "Build me a conversation judge. I drop in a recording; it transcribes it with speaker labels, counts who spoke how much, lists what was decided and who does what, and gives each speaker one kind, honest tip. Start with a plan in five lines, then build the smallest version that works on one file.",
+      "proof": "Give it a ten-minute recording. It shows who spoke how much, the decisions, and one tip per speaker.",
+      "xp": 60,
+      "mins": 30,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "brainstorm"
+      ],
+      "short": "Conversation judge",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 4v16M7 20h10M5 7h14"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M5 7l-2.5 6a2.5 2.5 0 0 0 5 0zM19 7l-2.5 6a2.5 2.5 0 0 0 5 0z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 7,
+      "id": "voicein",
+      "name": "Voice in",
+      "tier": 1,
+      "lane": "ears",
+      "what": "Send it a voice message. It turns it into text and acts on it.",
+      "prompt": "Make my agent understand voice notes. Help me pick how: the app's own microphone, a cloud key (OpenRouter or Groq; ElevenLabs and OpenAI work too) or a local model on my laptop (faster-whisper, or the Handy app). Add the key safely if we need one, then I'll send a voice note with a task to test it.",
+      "proof": "Send a voice note with a small task. It does the task.",
+      "xp": 40,
+      "mins": 30,
+      "keys": [
+        "chatgpt",
+        "claude",
+        "openrouter",
+        "groq",
+        "elevenlabs",
+        "openai"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Voice in",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "9",
+            "y": "3",
+            "width": "6",
+            "height": "11",
+            "rx": "3"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 8,
+      "id": "whospeaks",
+      "name": "Who speaks",
+      "tier": 2,
+      "lane": "ears",
+      "what": "It tells the speakers in a recording apart, by name.",
+      "prompt": "Teach my agent to tell speakers apart (that's called diarization). Compare a cloud key (ElevenLabs Scribe, Deepgram or AssemblyAI: cents per hour, and two of them come with free credit) with a local option (pyannote on my laptop) in a short table. Set up the one I pick, then test it on a recording of two people who say their names.",
+      "proof": "Give it a recording of two people. The transcript shows who said what, with their names.",
+      "xp": 50,
+      "mins": 45,
+      "keys": [
+        "elevenlabs",
+        "deepgram",
+        "assemblyai",
+        "mistral",
+        "speechmatics"
+      ],
+      "way": null,
+      "needs": [
+        "voicein"
+      ],
+      "short": "Who speaks",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "8",
+            "cy": "8",
+            "r": "3"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "17",
+            "cy": "9",
+            "r": "2.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M2.5 19a5.5 5.5 0 0 1 11 0M14 19a4 4 0 0 1 7.5-1.5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 9,
+      "id": "liveears",
+      "name": "Live ears",
+      "tier": 2,
+      "lane": "ears",
+      "what": "Live transcription: your words appear while you talk.",
+      "prompt": "Set up live ears for my agent: while I talk, my words should appear as text within a second or two. I'd like it local: moonshine-voice if I speak English, WhisperLiveKit or RealtimeSTT for German. If my laptop can't keep up, show me a live cloud option and what an hour of it costs.",
+      "proof": "Talk for a minute. Your words appear on screen while you speak.",
+      "xp": 60,
+      "mins": 45,
+      "keys": [
+        "chatgpt",
+        "claude",
+        "openai",
+        "elevenlabs",
+        "deepgram",
+        "assemblyai"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Live ears",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M3 10v4M7 7v10M11 4v16M15 8v8M19 10v4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 10,
+      "id": "speaks",
+      "name": "Speaks",
+      "tier": 1,
+      "lane": "voice",
+      "what": "It answers with voice messages.",
+      "prompt": "Make my agent answer with voice messages. Start with a local voice: Pocket TTS (runs on a normal CPU, speaks German, can clone a voice), Piper (tiny) or Kokoro (no German). Then show me how to switch to a cloud voice later: ElevenLabs, Gemini TTS, OpenAI or OpenRouter. Add a button: I type a line, press it, and the audio comes out.",
+      "proof": "Type something, press a button, and audio comes out. Or send a voice note and get one back.",
+      "xp": 40,
+      "mins": 30,
+      "keys": [
+        "elevenlabs",
+        "google",
+        "openai",
+        "openrouter"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Speaks",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 9.5h3.5L12 5.5v13l-4.5-4H4z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15.5 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 11,
+      "id": "talkslive",
+      "name": "Talks live",
+      "tier": 3,
+      "lane": "voice",
+      "what": "A real-time voice conversation, like a phone call. You can interrupt it.",
+      "prompt": "I want to talk with my agent out loud, in real time, and be able to interrupt it. Compare the ways in a short table (setup time, cost per minute, quality): Gemini Live (cheapest, has a free tier), OpenAI Realtime, xAI grok-voice, ElevenLabs Agents, and a local one. Then help me set up the one I pick.",
+      "proof": "Talk with it for a minute. You interrupt it, and it keeps up.",
+      "xp": 80,
+      "mins": 60,
+      "keys": [
+        "google",
+        "openai",
+        "xai",
+        "elevenlabs"
+      ],
+      "way": null,
+      "needs": [
+        "speaks"
+      ],
+      "short": "Talks live",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M5 4h3.5l1.5 4.5-2.2 1.4a11 11 0 0 0 5.3 5.3l1.4-2.2L19 14.5V18a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 12,
+      "id": "number",
+      "name": "Its own number",
+      "tier": 4,
+      "lane": "voice",
+      "what": "A real phone number. You call it and your agent picks up.",
+      "prompt": "Give my agent its own phone number I can call, connected to the live voice we already have (ElevenLabs Agents or OpenAI Realtime). Walk me through renting an Austrian number from Twilio: the ID and address documents it wants, and what calls cost. Then connect the number and we test it with a call.",
+      "proof": "Call the number from any phone and talk to your agent.",
+      "xp": 100,
+      "mins": 60,
+      "keys": [
+        "twilio",
+        "telnyx"
+      ],
+      "way": null,
+      "needs": [
+        "talkslive"
+      ],
+      "short": "Own number",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M5 9h15M4 15h15M10 4L8 20M16 4l-2 16"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 13,
+      "id": "callsout",
+      "name": "Makes calls",
+      "tier": 5,
+      "lane": "voice",
+      "what": "It phones someone for you, for example to book a table.",
+      "prompt": "Teach my agent to make phone calls for me on its own number. It says up front that it's an AI assistant calling for me, sticks to the goal I give it, never agrees to pay anything, and texts me a summary after. Then we test it: it calls a friend who knows it's a test and books a table for two.",
+      "proof": "It calls a friend who knows it's a test, books a table and texts you the result.",
+      "xp": 150,
+      "mins": 90,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "number"
+      ],
+      "short": "Makes calls",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M5 4h3.5l1.5 4.5-2.2 1.4a11 11 0 0 0 5.3 5.3l1.4-2.2L19 14.5V18a2 2 0 0 1-2 2A15 15 0 0 1 3 6a2 2 0 0 1 2-2z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15 3h6v6M21 3l-6 6"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 14,
+      "id": "telegram",
+      "name": "In your pocket",
+      "tier": 1,
+      "lane": "reach",
+      "what": "Chat with it on Telegram, from anywhere. The easiest channel: a bot takes about 5 minutes and is free. It runs in a harness of your own.",
+      "prompt": "Connect my agent to Telegram. Guide me through making a bot with BotFather, and make sure only my own Telegram account can talk to it. Finish with a test message.",
+      "proof": "Text it from your phone and get a reply. A stranger who texts it gets nothing.",
+      "xp": 30,
+      "mins": 30,
+      "keys": [
+        "telegram"
+      ],
+      "way": null,
+      "needs": [
+        "body"
+      ],
+      "short": "Telegram",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M21 4L3 11l6 2.5L11 20l3-4.5 4.5 3.5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M9 13.5L21 4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 15,
+      "id": "email",
+      "name": "Its own inbox",
+      "tier": 2,
+      "lane": "reach",
+      "what": "It sends and reads email. Your Gmail, connected, counts too, for less XP.",
+      "prompt": "Give my agent its own inbox: a free AgentMail address, or a mailbox on my own domain. Only my own email address may write to it at first. Then send it a test email and check that the reply arrives.",
+      "proof": "If your agent can provably send Levi an email, it counts. Then email it, and it replies.",
+      "xp": 60,
+      "mins": 45,
+      "keys": [
+        "claude",
+        "chatgpt",
+        "agentmail",
+        "registrar"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Inbox",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "5",
+            "width": "18",
+            "height": "14",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M3.5 6.5l8.5 6.5 8.5-6.5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 16,
+      "id": "imessage",
+      "name": "iMessage",
+      "tier": 3,
+      "lane": "reach",
+      "what": "It texts with you on iMessage. The hardest channel: it needs a Mac that stays on.",
+      "prompt": "Connect my agent to iMessage on my Mac, so I can text it from my iPhone. Compare BlueBubbles and imessage-kit in a short table, tell me what each can read on my Mac, set up the one I pick, and make sure it only answers me.",
+      "proof": "Text it on iMessage from your phone and get a reply.",
+      "xp": 110,
+      "mins": 60,
+      "keys": [
+        "mac"
+      ],
+      "way": null,
+      "needs": [
+        "body"
+      ],
+      "short": "iMessage",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 4c4.7 0 8.5 3 8.5 6.8s-3.8 6.7-8.5 6.7c-1 0-2-.1-2.9-.4L5 19l1-3.4C4.4 14.4 3.5 12.7 3.5 10.8 3.5 7 7.3 4 12 4z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 17,
+      "id": "whatsapp",
+      "name": "WhatsApp",
+      "tier": 3,
+      "lane": "reach",
+      "what": "Chat with it on WhatsApp through Meta's Cloud API: a business setup, a number of its own and a payment method.",
+      "prompt": "Connect my agent to WhatsApp through Meta's Cloud API. Walk me through the business portfolio, a number that isn't on WhatsApp yet, the payment method and the webhook, one step at a time. Then allow only my own number, and tell me what Meta's rules on AI assistants mean for us.",
+      "proof": "Message it on WhatsApp and get a reply. A stranger gets nothing.",
+      "xp": 90,
+      "mins": 60,
+      "keys": [
+        "whatsapp"
+      ],
+      "way": null,
+      "needs": [
+        "body"
+      ],
+      "short": "WhatsApp",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 20l1.3-4A8.5 8.5 0 1 1 8.4 19z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M9 8.5c0 3.5 3 6.5 6.5 6.5l1-1.6-2-1-1 .9a4 4 0 0 1-2.3-2.3l.9-1-1-2z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 18,
+      "id": "signal",
+      "name": "Signal",
+      "tier": 3,
+      "lane": "reach",
+      "what": "Chat with it on Signal through signal-cli: unofficial, and it needs a number of its own.",
+      "prompt": "Connect my agent to Signal with signal-cli, on a spare phone number. Walk me through registering the number, keep every key out of this chat, and make sure only I can talk to it.",
+      "proof": "Message it on Signal and get a reply. A stranger gets nothing.",
+      "xp": 70,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "body"
+      ],
+      "short": "Signal",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 3.5a8.5 8.5 0 1 1-4.3 15.8L4 20.5l1.2-3.7A8.5 8.5 0 0 1 12 3.5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8.5 12h.01M12 12h.01M15.5 12h.01"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 19,
+      "id": "a2a",
+      "name": "Agent to agent",
+      "tier": 4,
+      "lane": "reach",
+      "what": "Your agent emails Levi's agent and handles the reply on its own.",
+      "prompt": "Let's practise talking to other agents. Save a short rule to your memory for that: say who you work for, ask one clear question, answer at most twice, and never share my private details. Then email Levi's agent (the address is on the board tonight), ask for one tip for my project, and send me a two-line summary.",
+      "proof": "Your agent writes to Levi's agent, gets an answer, and tells you what was agreed.",
+      "xp": 120,
+      "mins": 90,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "email"
+      ],
+      "short": "Agent to agent",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 8h12M13 5l3 3-3 3"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M20 16H8M11 13l-3 3 3 3"
+          }
+        ]
+      ],
+      "flag": true
+    },
+    {
+      "order": 20,
+      "id": "synapse",
+      "name": "Synapse chat",
+      "tier": 2,
+      "lane": "synapse",
+      "what": "A page of your own where you talk to your agent. The home screen for everything it does.",
+      "prompt": "Build me Synapse: my agent's own web page. Start with a chat where I talk to my agent, that only I can open, and leave room for tabs we add later (a mission board, a CRM, its skills). Explain the plan in five lines before you start.",
+      "proof": "Open your Synapse on your phone or laptop and chat with your agent. Only you can open it.",
+      "xp": 60,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Synapse chat",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 18a8 8 0 1 1 16 0"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M12 18l4-5"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "18",
+            "r": "1.4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 21,
+      "id": "missions",
+      "name": "Mission board",
+      "tier": 2,
+      "lane": "synapse",
+      "what": "A Kanban board your agent reads and writes. It gives you your to-dos.",
+      "prompt": "Build me a mission board as a tab in my Synapse: a Kanban with To do, Doing and Done, where each card has an effort and a value. My agent must be able to read it and write it. Every morning it picks the lowest-hanging fruit for me and says why.",
+      "proof": "Open the board. Your agent has added a card, moved one, and picked today's easiest win.",
+      "xp": 70,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Mission board",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M5 21V4M5 4.5c4-2 6 2 10 0s4 0 4 0V13s-1.5-1.5-4 0-6-2-10 0"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 22,
+      "id": "crm",
+      "name": "CRM tab",
+      "tier": 3,
+      "lane": "synapse",
+      "what": "The people and companies you work with. Cards on the mission board can point to them.",
+      "prompt": "Add a CRM tab to my Synapse: a list of people and companies, each with a few notes, the last contact and the next step. My agent can add and update entries, and a mission card can point to a person. Start with five people I pick.",
+      "proof": "Open the CRM tab: people with notes, and a mission card linked to one of them.",
+      "xp": 80,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "missions"
+      ],
+      "short": "CRM tab",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "5",
+            "y": "3",
+            "width": "15",
+            "height": "18",
+            "rx": "2"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "12.5",
+            "cy": "10",
+            "r": "2.6"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8 17a4.5 4.5 0 0 1 9 0M3 7h3M3 12h3M3 17h3"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 23,
+      "id": "skillsheet",
+      "name": "Skill sheet",
+      "tier": 3,
+      "lane": "synapse",
+      "what": "Your agent shows its own keychain and skills: what it holds and what it can do with it.",
+      "prompt": "Add a skill sheet tab to my Synapse. It lists the keys my agent holds (only their names, never the secrets), what each one costs, and what my agent can do with them. It updates itself when I add a key.",
+      "proof": "Open the skill sheet: its keys (names only, never the secrets) and the skills they open.",
+      "xp": 60,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Skill sheet",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "4.5",
+            "width": "18",
+            "height": "15",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M7 9h5M7 12.5h7M7 16h4"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "17",
+            "cy": "9",
+            "r": "1.6"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 24,
+      "id": "cron",
+      "name": "Keeps time",
+      "tier": 2,
+      "lane": "initiative",
+      "what": "A scheduled job, like a morning brief at 7:00.",
+      "prompt": "Every day at 7:00, send me a morning brief: the weather in Vienna, my three priorities and one idea for the day. Then show me when the job runs next.",
+      "proof": "Show the job in its list. At 7:00 the brief arrives on its own.",
+      "xp": 50,
+      "mins": 30,
+      "keys": [
+        "chatgpt",
+        "claude"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Keeps time",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": "8.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M12 7.5V12l3 2"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 25,
+      "id": "nudge",
+      "name": "Nudges",
+      "tier": 3,
+      "lane": "initiative",
+      "what": "Every few hours it checks the mission board for what's urgent, and nudges you only when it matters.",
+      "prompt": "Every three hours between 9:00 and 19:00, look at my mission board. If something is urgent or due today, send me one short nudge with the card and why. If nothing is urgent, stay quiet. Show me the job when it's set.",
+      "proof": "Show its last nudges: each one names a card on your board and says why it's urgent now.",
+      "xp": 70,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "cron",
+        "missions"
+      ],
+      "short": "Nudges",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M10 20.5a2.2 2.2 0 0 0 4 0"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 26,
+      "id": "coach",
+      "name": "Coach",
+      "tier": 3,
+      "lane": "initiative",
+      "what": "A daily check-in on your mood and your goals. Short, kind and private.",
+      "prompt": "Be my coach for a week. Every evening at 20:00, ask me how I feel from 1 to 5, and one short question about my goal for this month. Keep my answers private, and on Sunday tell me kindly what you noticed. You're not a therapist: if I'm really struggling, tell me where to find real help.",
+      "proof": "Show a week of check-ins and its Sunday note on how you're doing.",
+      "xp": 50,
+      "mins": 30,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "cron",
+        "personal"
+      ],
+      "short": "Coach",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M20.5 9.2a4.8 4.8 0 0 0-8.5-3 4.8 4.8 0 0 0-8.5 3c0 5.3 8.5 10.3 8.5 10.3s3.7-2.2 6.3-5.3"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M14 13h2l1.5-2.5 2 4.5 1.3-2H22"
+          }
+        ]
+      ],
+      "perk": true
+    },
+    {
+      "order": 27,
+      "id": "drafts",
+      "name": "Drafts before you ask",
+      "tier": 4,
+      "lane": "initiative",
+      "what": "It spots a task on the board or in the inbox, drafts it, and asks for your OK.",
+      "prompt": "Once a day, look at my mission board and my inbox. If you find one task you can do for me, like a reply or a short email, draft it and send it to me for an OK. Never send anything without my yes, and tell me which card or email it came from.",
+      "proof": "It messages you first, with a ready draft (a reply, an email or a post), and waits for your yes.",
+      "xp": 120,
+      "mins": 90,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "nudge",
+        "email"
+      ],
+      "short": "Drafts first",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M13 2.5L4.5 13.5H11l-1 8 8.5-11H12z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 28,
+      "id": "personal",
+      "name": "Knows you: personal",
+      "tier": 1,
+      "lane": "knows",
+      "what": "Your address, your preferences and your people, kept private.",
+      "prompt": "Let's set up what you know about my personal life. Ask me ten short questions, one at a time: where I live, what I like, the people who matter to me. Save the answers in one private file, and never share it with anyone or any other agent.",
+      "proof": "Ask it three questions about your life. It answers right, and shows where it keeps this, privately.",
+      "xp": 40,
+      "mins": 30,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Personal",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 11l8-6.5 8 6.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M6 9.5V20h12V9.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M10 20v-5h4v5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 29,
+      "id": "work",
+      "name": "Knows you: work",
+      "tier": 1,
+      "lane": "knows",
+      "what": "Your offer, your clients and your goals.",
+      "prompt": "Let's set up what you know about my work. Ask me ten short questions, one at a time: what I offer, who it's for, my best clients, my prices and my goal for the next three months. Save it in a work file and read it before every work task.",
+      "proof": "Ask it what you sell, to whom, and your goal for this quarter. It knows.",
+      "xp": 40,
+      "mins": 30,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Work",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "7",
+            "width": "18",
+            "height": "13",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M9 7V5a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 15 5v2M3 12.5h18"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 30,
+      "id": "leads",
+      "name": "Leads",
+      "tier": 3,
+      "lane": "sales",
+      "what": "A leads agent that runs on a schedule and adds possible clients to your list.",
+      "prompt": "Help me build a leads agent. It reads my work file, runs every Monday at 8:00, searches the web for possible clients that fit my offer, and adds each one to my list with a name, a reason and a public way to reach them. No duplicates, and it never contacts anyone. Start with the plan in five lines.",
+      "proof": "Show the job and its list: new possible clients, each with a reason and a public contact.",
+      "xp": 100,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "work",
+        "cron"
+      ],
+      "short": "Leads",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "10.5",
+            "cy": "10.5",
+            "r": "6.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15.5 15.5l5 5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 31,
+      "id": "outreach",
+      "name": "Outreach",
+      "tier": 3,
+      "lane": "sales",
+      "what": "A personal email to each lead. You approve every one.",
+      "prompt": "Write a short, personal email to the first three people on my leads list. Mention something specific about each one. Send me the drafts and wait for my OK.",
+      "proof": "Show three personal drafts, and the one you approved and sent.",
+      "xp": 80,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "email",
+        "leads"
+      ],
+      "short": "Outreach",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 20l1-4.5L16 4.5a2.1 2.1 0 0 1 3 3L8 18.5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M14 6.5l3 3"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 32,
+      "id": "pipeline",
+      "name": "Pipeline",
+      "tier": 4,
+      "lane": "sales",
+      "what": "It tracks replies in your CRM and follows up on its own, after your OK.",
+      "prompt": "Keep everyone I've emailed in my CRM tab. When someone replies, tell me and update their card. If someone hasn't replied in 5 days, draft a friendly follow-up for my OK.",
+      "proof": "Show your CRM: who replied, who got a follow-up, and what's next.",
+      "xp": 120,
+      "mins": 90,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "crm",
+        "outreach"
+      ],
+      "short": "Pipeline",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M20 11a8 8 0 0 0-14.5-4.5M4 13a8 8 0 0 0 14.5 4.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M5 3v4h4M19 21v-4h-4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 33,
+      "id": "website",
+      "name": "Website",
+      "tier": 1,
+      "lane": "builder",
+      "what": "One voice prompt, and a live site at a public link.",
+      "prompt": "Help me put a website online from one voice prompt. Use Vercel: a token kept in the environment (VERCEL_TOKEN, never on the command line) or vercel login, the Vercel connector, or for a first try with no account, vercel deploy --temporary. Then build a one-page site for my project: what it is, who it's for and how to reach me. Deploy it and send me the link.",
+      "proof": "Record one voice prompt. Minutes later the site is live at a link anyone can open.",
+      "xp": 40,
+      "mins": 30,
+      "keys": [
+        "chatgpt",
+        "vercel",
+        "netlify"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Website",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": "8.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5S9.6 5.9 12 3.5z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 34,
+      "id": "domain",
+      "name": "Domain",
+      "tier": 2,
+      "lane": "builder",
+      "what": "Your site on a name of its own, like yourname.com.",
+      "prompt": "Help me get a domain for my site. Suggest five short names that fit, check which ones are free, and tell me what each costs a year. When I've bought one, connect it to my site and check that https works.",
+      "proof": "Open your site at its own domain, with the lock in the address bar.",
+      "xp": 50,
+      "mins": 30,
+      "keys": [
+        "registrar",
+        "vercel"
+      ],
+      "way": null,
+      "needs": [
+        "website"
+      ],
+      "short": "Domain",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "8",
+            "cy": "8",
+            "r": "1.5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 35,
+      "id": "users",
+      "name": "Users",
+      "tier": 3,
+      "lane": "builder",
+      "what": "People can sign up and log in to your site.",
+      "prompt": "Add sign up and log in to my site with Supabase: email and password first, a magic link as an option. Make every user's data visible only to them (row level security), and show me where I see who signed up.",
+      "proof": "Sign up on your site with a new email, log out, and log in again.",
+      "xp": 80,
+      "mins": 60,
+      "keys": [
+        "supabase"
+      ],
+      "way": null,
+      "needs": [
+        "website"
+      ],
+      "short": "Users",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "9",
+            "cy": "8",
+            "r": "3.2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M3 19.5a6 6 0 0 1 12 0"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "17",
+            "cy": "9",
+            "r": "2.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15.5 14.2a4.5 4.5 0 0 1 6 4.3"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 36,
+      "id": "payments",
+      "name": "Payments in",
+      "tier": 3,
+      "lane": "builder",
+      "what": "A payment link on your site. Levi pays €1 and it lands in your account.",
+      "prompt": "Add a payment link for a €1 test product to my website. Set up the payment account in test mode first, then switch to live once it works.",
+      "proof": "Levi pays €1 through your link, and you show it arriving in your account.",
+      "xp": 100,
+      "mins": 60,
+      "keys": [
+        "stripe"
+      ],
+      "way": null,
+      "needs": [
+        "website"
+      ],
+      "short": "Payments in",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": "8.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15.5 8.6a4 4 0 1 0 0 6.8M7.5 10.8h6M7.5 13.2h6"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 37,
+      "id": "appchat",
+      "name": "Chat in your app",
+      "tier": 4,
+      "lane": "builder",
+      "what": "An AI chat for your users, or a chat where they talk to each other.",
+      "prompt": "Add a chat to my app for logged-in users. Help me choose first: an AI chat that answers questions about my offer, or a community chat where users talk to each other. Build the one I pick, with a daily cost limit for the AI, or a report button for the community.",
+      "proof": "Log in as a user and chat: with your AI, or with a second user.",
+      "xp": 110,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "users"
+      ],
+      "short": "Chat in your app",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "4",
+            "width": "18",
+            "height": "16",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M3 8h18"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8 11.5h8a1 1 0 0 1 1 1V15a1 1 0 0 1-1 1h-5l-2.5 1.8V16H8a1 1 0 0 1-1-1v-2.5a1 1 0 0 1 1-1z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 38,
+      "id": "mobile",
+      "name": "Mobile app",
+      "tier": 4,
+      "lane": "builder",
+      "what": "Your site installs on a phone's home screen with its own icon, and opens like an app.",
+      "prompt": "Make my web app installable as a PWA: a manifest with name, colours and icons, a service worker so it opens without a network, and an install button. Then walk me through installing it on my phone.",
+      "proof": "Install it on a phone (Android, or an iPhone from Safari) and open it from the home screen: full screen, its own icon.",
+      "xp": 60,
+      "mins": 45,
+      "keys": [],
+      "way": "Installable (PWA)",
+      "needs": [
+        "website"
+      ],
+      "short": "Mobile app",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "6.5",
+            "y": "2.5",
+            "width": "11",
+            "height": "19",
+            "rx": "2.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M11 18.5h2"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 39,
+      "id": "desktop",
+      "name": "Desktop app",
+      "tier": 4,
+      "lane": "builder",
+      "what": "Your app on a Mac and a Windows PC, with its own icon in the dock and the taskbar.",
+      "prompt": "Make my web app a desktop app on Mac and Windows: first as an installed PWA from Chrome or Edge, then, if I want a file to hand out, packaged with Tauri. Walk me through installing it on both, with its own icon.",
+      "proof": "Show it installed and opening on a Mac and on a Windows PC.",
+      "xp": 70,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "website"
+      ],
+      "short": "Desktop app",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "2.5",
+            "y": "4",
+            "width": "19",
+            "height": "12.5",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8.5 20.5h7M12 16.5v4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 40,
+      "id": "ships",
+      "name": "Ship it",
+      "tier": 2,
+      "lane": "builder",
+      "what": "Your code lives on GitHub. Every change gets a preview link first, and you decide when it goes live.",
+      "prompt": "My code is on GitHub and my site is on Vercel. Connect them so every branch gets a preview link and the main branch goes live by itself. Then make one small text change on a new branch, send me its preview link, and wait for my yes before you merge.",
+      "proof": "Ask for a small change. Open its preview link, merge it on GitHub, and see it live minutes later.",
+      "xp": 60,
+      "mins": 45,
+      "keys": [
+        "github"
+      ],
+      "way": null,
+      "needs": [
+        "website"
+      ],
+      "short": "Ship it",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "6",
+            "cy": "6",
+            "r": "2.5"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "6",
+            "cy": "18",
+            "r": "2.5"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "18",
+            "cy": "9",
+            "r": "2.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M6 8.5v7M18 11.5c0 3-3 4-9.5 4.5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 41,
+      "id": "clouddev",
+      "name": "Works in the cloud",
+      "tier": 2,
+      "lane": "builder",
+      "what": "It works on its own computer in the cloud. Start a job from your phone, close your laptop, and later a branch is waiting.",
+      "prompt": "I want you to work without my laptop. Show me how to connect my GitHub repository to a cloud environment, which settings it needs, and how to start a job from my phone. Then I'll start one from my phone: change one small thing on a new branch.",
+      "proof": "With your laptop closed, start a job from your phone. A branch with the change appears on GitHub.",
+      "xp": 40,
+      "mins": 30,
+      "keys": [
+        "chatgpt",
+        "claude"
+      ],
+      "way": null,
+      "needs": [
+        "ships"
+      ],
+      "short": "In the cloud",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M7 18.5a4.5 4.5 0 0 1-.6-9 5.5 5.5 0 0 1 10.6-1 4.8 4.8 0 0 1 .4 10z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M12 15.5v-5M9.8 12.5l2.2-2.2 2.2 2.2"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 42,
+      "id": "sitemail",
+      "name": "Site mail",
+      "tier": 3,
+      "lane": "builder",
+      "what": "Your site sends its own mail from your own domain: sign-in codes, receipts and reminders.",
+      "prompt": "My site needs to send email from my own domain. Help me set up Resend: add its DNS records, confirm the domain, and connect it to my sign-in emails and my server functions. Keep the key out of the code and out of this chat. Then send me a test.",
+      "proof": "Sign in with a new email address. The code arrives from your domain, and not in spam.",
+      "xp": 70,
+      "mins": 45,
+      "keys": [
+        "resend"
+      ],
+      "way": null,
+      "needs": [
+        "domain",
+        "users"
+      ],
+      "short": "Site mail",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3.5",
+            "y": "6",
+            "width": "17",
+            "height": "12.5",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M4 7.5l8 6 8-6"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 43,
+      "id": "safetynet",
+      "name": "Safety net",
+      "tier": 4,
+      "lane": "builder",
+      "what": "Backups you can restore, and one click back to yesterday's site, so nothing your agent does is final.",
+      "prompt": "Build my safety net. First tell me in five lines what could go wrong on my site and what would bring it back. Then make sure I have a daily database backup, show me where it is, and show me how to put my site back to an older version with one click. Test that a backup can actually be read.",
+      "proof": "Show last night's backup, then put your site back to the version before and forward again.",
+      "xp": 80,
+      "mins": 45,
+      "keys": [
+        "supabase",
+        "github"
+      ],
+      "way": null,
+      "needs": [
+        "users",
+        "ships"
+      ],
+      "short": "Safety net",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 3.5l7.5 3v5c0 4.5-3 7.8-7.5 9.5-4.5-1.7-7.5-5-7.5-9.5v-5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8.8 12l2.3 2.3 4.2-4.3"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 44,
+      "id": "wallet",
+      "name": "Wallet",
+      "tier": 3,
+      "lane": "money",
+      "what": "A dedicated virtual card with a limit your bank enforces, holding only money you can afford to lose.",
+      "prompt": "Help me pick a virtual card my agent can use: a dedicated card with a hard limit my bank enforces (like a Revolut per-card limit, or a single-use card), holding only money I can afford to lose. Compare two options in a short table: fees, limits, and how the agent gets the card details safely. Add one rule: it asks me before every purchase.",
+      "proof": "Show the card in its app, with your limit (for example €20).",
+      "xp": 70,
+      "mins": 45,
+      "keys": [
+        "card",
+        "cryptowallet"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Wallet",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 7.5V18a2 2 0 0 0 2 2h14V9H6a2 2 0 0 1-2-1.5zM4 7.5A2 2 0 0 1 6 5.5h11V9"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "16",
+            "cy": "14.5",
+            "r": "1.3"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 45,
+      "id": "sends",
+      "name": "Sends money",
+      "tier": 4,
+      "lane": "money",
+      "what": "\"Send this guy $20\": it pays someone you name, after your yes.",
+      "prompt": "Help me let my agent send small amounts of money for me. Pick the safest way for my wallet, with a hard limit per payment and per week. Every payment needs my yes in the chat first, and it sends me the receipt after. We test it by sending €1 to a friend.",
+      "proof": "It sends €1 to a friend after your yes, and shows you the receipt.",
+      "xp": 100,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "wallet"
+      ],
+      "short": "Sends money",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "9.5",
+            "cy": "14.5",
+            "r": "6"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M14 4h6v6M20 4l-7 7"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M9.5 12v5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 46,
+      "id": "buys",
+      "name": "Buys for you",
+      "tier": 4,
+      "lane": "money",
+      "what": "It orders something online after your yes, to your address.",
+      "prompt": "Teach my agent to shop for me. It reads my address and sizes from my personal file, finds the best option for what I ask, and shows me the item, the shop and the total. It only orders after my yes, never over €15 for now, and sends me the receipt.",
+      "proof": "It finds a small item, shows you the total, and orders it after your yes.",
+      "xp": 100,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "wallet",
+        "personal"
+      ],
+      "short": "Buys for you",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M3 4h2.5l2.2 11h10.6L20.5 7H7"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "9.5",
+            "cy": "19.5",
+            "r": "1.4"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "17",
+            "cy": "19.5",
+            "r": "1.4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 47,
+      "id": "trades",
+      "name": "Trades",
+      "tier": 5,
+      "lane": "money",
+      "what": "Paper trading first. Real money only with a hard cap.",
+      "prompt": "Run a paper trading account with pretend money for a month. Log each trade and why you made it. No real money. Every Friday, send me a short report.",
+      "proof": "Show a month of paper trades and its own report on what it learned.",
+      "xp": 150,
+      "mins": 90,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "wallet"
+      ],
+      "short": "Trades",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M3 17l6-6 4 4 8-8"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15 7h6v6"
+          }
+        ]
+      ],
+      "perk": true
+    },
+    {
+      "order": 48,
+      "id": "receipts",
+      "name": "Receipts",
+      "tier": 1,
+      "lane": "sally",
+      "what": "Snap a receipt and it's filed: date, shop, amount, VAT and a category.",
+      "prompt": "Be my receipts clerk. When I send you a photo or a PDF of a receipt, read the date, the shop, the amount and the VAT, pick a category, and add a line to my receipts sheet. Tell me in one line what you filed.",
+      "proof": "Send three receipts. They show up in your list with the right amounts.",
+      "xp": 40,
+      "mins": 30,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Receipts",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M6 2.5h12v19l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5-2 1.5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M9 7.5h6M9 11h6M9 14.5h4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 49,
+      "id": "books",
+      "name": "Keeps the books",
+      "tier": 2,
+      "lane": "sally",
+      "what": "Money in and money out, one sheet a month, every line matched to its receipt.",
+      "prompt": "Help my agent keep my books. Once a month I drop in my bank's CSV export; it matches each line to a receipt, sorts it into categories and writes the month's sheet: income, costs and the balance. It lists the lines it couldn't match and asks me about them.",
+      "proof": "Show last month's sheet: income, costs and the balance, and the lines it asked you about.",
+      "xp": 60,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "receipts"
+      ],
+      "short": "Books",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 19.5V5a2 2 0 0 1 2-2h14v14H6a2 2 0 0 0-2 2.5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8 7h8M8 10.5h5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 50,
+      "id": "legalpages",
+      "name": "Legal pages",
+      "tier": 2,
+      "lane": "sally",
+      "what": "The pages your site needs in Austria: an Impressum, a privacy policy and short terms, from your real details.",
+      "prompt": "Draft the legal pages my site needs in Austria: an Impressum, a privacy policy and short terms, from my real details. Mark every line I have to check myself, tell me which ones a lawyer should look at, and publish nothing until I say yes.",
+      "proof": "Show your site's Impressum and privacy page, and the lines it asked you to check.",
+      "xp": 50,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "website"
+      ],
+      "short": "Legal pages",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M14 2.5H6a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8.5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M14 2.5v6h6M8 13h8M8 16.5h5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 51,
+      "id": "invoices",
+      "name": "Invoices",
+      "tier": 3,
+      "lane": "sally",
+      "what": "Proper invoices with your numbering, sent after your OK, and a reminder when one isn't paid.",
+      "prompt": "Teach my agent to write my invoices: my details, a running number, the date, what was sold and the total, and the Kleinunternehmer line if I'm one. It sends the PDF after my OK, and drafts a friendly reminder for any invoice not paid after 14 days.",
+      "proof": "Show an invoice it made, and the reminder it drafted for one that's late.",
+      "xp": 70,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "books"
+      ],
+      "short": "Invoices",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M6 2.5h9l4 4v15H6z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15 2.5v4h4M9 11h6M9 14.5h6M9 18h3"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 52,
+      "id": "contracts",
+      "name": "Reads contracts",
+      "tier": 3,
+      "lane": "sally",
+      "what": "It reads a contract and tells you in plain words what could bite you. A lawyer still signs off.",
+      "prompt": "Read this contract like a careful friend who knows the law. List the three riskiest clauses in plain words, what could go wrong, and the questions I should ask before I sign. Say clearly that this isn't legal advice.",
+      "proof": "Give it a real contract. It shows the three riskiest clauses, why, and what to ask.",
+      "xp": 70,
+      "mins": 30,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Contracts",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 3v18M5 7l-3 6a3 3 0 0 0 6 0zM19 7l-3 6a3 3 0 0 0 6 0zM5 7h14M8 21h8"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 53,
+      "id": "taxes",
+      "name": "Tax prep",
+      "tier": 4,
+      "lane": "sally",
+      "what": "Your tax year ready for a human: the summary, the forms you'll need, and the questions for your adviser.",
+      "prompt": "Prepare my tax year with my agent: from my books, a one-page summary of income and costs by category, the forms I'll likely need in Austria (E1, and E1a if I'm self-employed), and a list of questions for my tax adviser. Nothing gets filed: I check it with a human.",
+      "proof": "Show the year's summary and the list of questions it prepared for your tax adviser.",
+      "xp": 100,
+      "mins": 90,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "books"
+      ],
+      "short": "Tax prep",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "4",
+            "y": "2.5",
+            "width": "16",
+            "height": "19",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8 6.5h8M8 11h.01M12 11h.01M16 11h.01M8 14.5h.01M12 14.5h.01M16 14.5h.01M8 18h.01M12 18h4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 54,
+      "id": "sally",
+      "name": "Sally does it all",
+      "tier": 5,
+      "lane": "sally",
+      "what": "Your back office on its own: receipts in, books kept, invoices out and chased, each step after your yes.",
+      "prompt": "Chain Sally's steps into one monthly run: receipts in, books updated, invoices sent and chased, and a two-line report. Every step that sends or files something waits for my yes.",
+      "proof": "A month of your paperwork done by Sally, with a two-line report.",
+      "xp": 150,
+      "mins": 120,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "invoices",
+        "taxes",
+        "contracts"
+      ],
+      "short": "Does it all",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "7",
+            "width": "18",
+            "height": "13",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8.5 7V5a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v2M3 12.5h18"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 55,
+      "id": "draw",
+      "name": "Image gen",
+      "tier": 1,
+      "lane": "tyler",
+      "what": "It makes pictures from a description.",
+      "prompt": "Teach my agent to draw. Help me pick the model: the one in my app, an image model through my key (OpenRouter, OpenAI, Google or xAI), or a local one if my machine can take it. Then add a draw command: I describe a picture, it sends me two versions and tells me what each one cost.",
+      "proof": "Ask it for a picture. It sends two versions back in the thread, with their paths.",
+      "xp": 40,
+      "mins": 20,
+      "keys": [
+        "chatgpt",
+        "openrouter",
+        "openai",
+        "google",
+        "xai",
+        "gpu",
+        "mac"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Image gen",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "4",
+            "width": "18",
+            "height": "16",
+            "rx": "2"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "9",
+            "cy": "9.5",
+            "r": "1.8"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M21 15.5l-5-5-9 9.5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 56,
+      "id": "films",
+      "name": "Video gen",
+      "tier": 2,
+      "lane": "tyler",
+      "what": "It makes short video clips from a description.",
+      "prompt": "Teach my agent to make short video clips. Compare two video models I can reach with my keys in a short table: price per second, quality and wait time. Then add a film command: I describe a scene, it tells me the price before it starts, and sends me a 5-second clip.",
+      "proof": "Ask for a 5-second clip. It plays in the thread, with its path.",
+      "xp": 60,
+      "mins": 30,
+      "keys": [
+        "grok",
+        "gemini",
+        "google",
+        "xai",
+        "openrouter",
+        "gpu"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Video gen",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "2.5",
+            "y": "6",
+            "width": "13",
+            "height": "12",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15.5 10.5l6-3.5v10l-6-3.5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 57,
+      "id": "music",
+      "name": "Music",
+      "tier": 2,
+      "lane": "creator",
+      "what": "Music made to order: your agent asks what you want first, and makes two versions every time.",
+      "prompt": "Make me music. Ask me the mood, the length and whether it has a voice, then make two versions. Play them here in our thread, tell me where the files are, and put down a radio next to me in the Oasis playing the one I pick.",
+      "proof": "It plays in the thread, you get the path, and a little radio stands next to you in the world, playing it.",
+      "xp": 60,
+      "mins": 30,
+      "keys": [
+        "openrouter",
+        "google",
+        "elevenlabs",
+        "stability",
+        "minimax",
+        "gpu"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Music",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M9 18V5.5l11-2v12.5"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "6.5",
+            "cy": "18",
+            "r": "2.5"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "17.5",
+            "cy": "16",
+            "r": "2.5"
+          }
+        ]
+      ],
+      "menu": [
+        {
+          "label": "Mood",
+          "options": "lo-fi, epic, synthwave, acoustic, or something you hum or describe"
+        },
+        {
+          "label": "Length",
+          "options": "a 30 s sting, a 2 min track, or a loop that never ends"
+        },
+        {
+          "label": "Voice",
+          "options": "instrumental, or a song with lyrics it writes with you"
+        },
+        {
+          "label": "Where it runs",
+          "options": "a music key (Lyria, ElevenLabs...) or ACE-Step on your own GPU"
+        }
+      ]
+    },
+    {
+      "order": 58,
+      "id": "face",
+      "name": "Knows your face",
+      "tier": 3,
+      "lane": "creator",
+      "what": "Pictures and videos of you that look like you, made with your consent.",
+      "prompt": "I want my agent to make pictures that look like me. I consent for my own face only. Suggest the simplest way, how many photos it needs, and where those photos are stored.",
+      "proof": "Show three pictures of you made by your agent, next to the photos it learned from.",
+      "xp": 70,
+      "mins": 60,
+      "keys": [
+        "google",
+        "openai",
+        "openrouter",
+        "gpu"
+      ],
+      "way": null,
+      "needs": [
+        "draw"
+      ],
+      "short": "Your face",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": "8.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8.5 14.5a4.5 4.5 0 0 0 7 0M9.3 9.5h.01M14.7 9.5h.01"
+          }
+        ]
+      ],
+      "perk": true
+    },
+    {
+      "order": 59,
+      "id": "linkedin",
+      "name": "Posts on LinkedIn",
+      "tier": 3,
+      "lane": "creator",
+      "what": "It writes a post and publishes it after your OK.",
+      "prompt": "Help me let my agent post on LinkedIn for me. Find the simplest safe way (the LinkedIn API, or a tool that posts for me), connect it, and add one rule: it always sends me the draft first and only posts after I reply yes. We test it with a short post about what I built this week.",
+      "proof": "It sends you a draft, you say yes, and the post is live.",
+      "xp": 70,
+      "mins": 45,
+      "keys": [
+        "linkedin"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "LinkedIn",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "3",
+            "width": "18",
+            "height": "18",
+            "rx": "3"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8 10.5V17M8 7.5h.01M11.5 17v-6.5M11.5 13a2.5 2.5 0 0 1 5 0V17"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 60,
+      "id": "instagram",
+      "name": "Posts on Instagram",
+      "tier": 3,
+      "lane": "creator",
+      "what": "A reel or a carousel with its caption, posted after your OK.",
+      "prompt": "Help me let my agent post on Instagram for me: a reel or a carousel with its caption and hashtags. Find the simplest safe way (the Instagram API with a Business or Creator account, or a tool that posts for me), connect it, and add one rule: it sends me the draft first and only posts after I reply yes.",
+      "proof": "It sends you the draft, you say yes, and the post is on your profile.",
+      "xp": 70,
+      "mins": 45,
+      "keys": [
+        "instagram"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Instagram",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "3",
+            "width": "18",
+            "height": "18",
+            "rx": "5"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": "4"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M17.5 6.5h.01"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 61,
+      "id": "youtube",
+      "name": "YouTube upload",
+      "tier": 3,
+      "lane": "tyler",
+      "what": "Video, title, description with timestamps and hashtags, and thumbnail, uploaded for you through a browser you can see.",
+      "prompt": "Let my agent upload a video to my YouTube channel through Chrome, with the Claude in Chrome extension driven by Claude Code. It writes the title and the description with timestamps and hashtags, adds the thumbnail, uploads as private, and sends me the link to check before anything goes public.",
+      "proof": "A video is on your channel (private is fine) with its title, description and thumbnail.",
+      "xp": 80,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "browser"
+      ],
+      "short": "YouTube",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "2.5",
+            "y": "5",
+            "width": "19",
+            "height": "14",
+            "rx": "4"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M10 9.2v5.6l4.8-2.8z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 62,
+      "id": "adammo",
+      "name": "Ad ammo",
+      "tier": 4,
+      "lane": "creator",
+      "what": "A ready-to-run sales video plus the ad text.",
+      "prompt": "Turn my best short into an ad: a 15-second vertical video plus three ad texts (headline, one line, call to action). Don't book anything, just get it ready.",
+      "proof": "Show the video and three versions of the ad text.",
+      "xp": 100,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "shorts"
+      ],
+      "short": "Ad ammo",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": "8.5"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": "4.5"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": ".8"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 63,
+      "id": "runsad",
+      "name": "Runs an ad",
+      "tier": 5,
+      "lane": "creator",
+      "what": "It books a small ad on Meta or Google with a hard spending cap. It spends gold.",
+      "prompt": "Book my ad on Meta with a hard cap of €5 in total. Show me the setup before you press go, and report the results after 24 hours.",
+      "proof": "Show the live ad, its cap (for example €5) and the first results.",
+      "xp": 150,
+      "mins": 45,
+      "keys": [
+        "ads"
+      ],
+      "way": null,
+      "needs": [
+        "adammo"
+      ],
+      "short": "Runs an ad",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M3.5 10v4h3l9 5V5l-9 5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M6.5 14l1.2 5h2.6L9.5 15M19 9.5a3.5 3.5 0 0 1 0 5"
+          }
+        ]
+      ],
+      "perk": true
+    },
+    {
+      "order": 64,
+      "id": "studio",
+      "name": "Tyler's studio",
+      "tier": 1,
+      "lane": "tyler",
+      "what": "A tab in your Synapse where you drop videos. Mentors check your Tyler skills here.",
+      "prompt": "Build me Tyler's studio as a tab in my Synapse (or a small app of its own): a drop zone for recordings, a library, and a before and after player, so a mentor can see each Tyler skill working. Keep it simple and tell me how to start it.",
+      "proof": "Drop a recording into Tyler's studio and find it in the library.",
+      "xp": 40,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Tyler's studio",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "9.5",
+            "width": "18",
+            "height": "10.5",
+            "rx": "1.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M3 9.5l1-4.5h16l1 4.5M9 5l-1.5 4.5M15 5l-1.5 4.5"
+          }
+        ]
+      ],
+      "perk": true
+    },
+    {
+      "order": 65,
+      "id": "vidprompt",
+      "name": "Video as a prompt",
+      "tier": 2,
+      "lane": "tyler",
+      "what": "You tell Tyler what to do on camera, and it does it. It knows a raw video from a video with instructions in it.",
+      "prompt": "Teach Tyler to read instructions inside a video: transcribe it, find where I talk to Tyler (like: Tyler, cut the next bit, or zoom in here), do what I said, and cut those instructions out of the result. A video with no instructions is raw footage: edit it the usual way.",
+      "proof": "Give Tyler a clip where you say what to cut and where to zoom, with no other words. It does exactly that.",
+      "xp": 50,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "voicein"
+      ],
+      "short": "Video prompt",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "2.5",
+            "y": "6",
+            "width": "13",
+            "height": "12",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M15.5 10.5l5-3v9l-5-3M6 10.5h6M6 13.5h4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 66,
+      "id": "cleancut",
+      "name": "Clean cut",
+      "tier": 2,
+      "lane": "tyler",
+      "what": "Pauses and ums are gone, and a fresh transcript proves nothing important went missing.",
+      "prompt": "Add a Clean cut step to Tyler with ffmpeg: transcribe with Scribe or faster-whisper, cut out long pauses and filler words like um, then transcribe the result again to check nothing important went missing.",
+      "proof": "Play the before and after. The ums are gone and nothing important is cut.",
+      "xp": 50,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "voicein"
+      ],
+      "short": "Clean cut",
+      "icon": [
+        [
+          "circle",
+          {
+            "cx": "6",
+            "cy": "7",
+            "r": "2.6"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "6",
+            "cy": "17",
+            "r": "2.6"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8.2 8.4L20 18M8.2 15.6L20 6"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 67,
+      "id": "podsound",
+      "name": "Podcast sound",
+      "tier": 2,
+      "lane": "tyler",
+      "what": "Clear, even sound: less noise, steady loudness.",
+      "prompt": "Add a Podcast sound step to Tyler: a high-pass filter, optional noise removal, a compressor and a loudness target of -16 LUFS. Make each one a toggle.",
+      "proof": "Play 20 seconds before and after. The after sounds like a podcast.",
+      "xp": 50,
+      "mins": 30,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Podcast sound",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M6 4v16M12 4v16M18 4v16"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M4 14h4M10 8h4M16 12h4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 68,
+      "id": "captions",
+      "name": "Captions",
+      "tier": 2,
+      "lane": "tyler",
+      "what": "Words on screen, timed to the speech, in a style you pick. The point is which captions, not just captions.",
+      "prompt": "Add captions to Tyler with ffmpeg: burn the words into the video, timed to the speech (Scribe or faster-whisper gives the timings). Build a style picker first: six styles side by side on the same clip (like karaoke, bold pop and minimal), so I can tell Tyler which one to use and why.",
+      "proof": "Open the style picker, choose two styles, and show the same clip in both.",
+      "xp": 60,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "voicein"
+      ],
+      "short": "Captions",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "5.5",
+            "width": "18",
+            "height": "13",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M10.5 10.3a2.3 2.3 0 1 0 0 3.4M17 10.3a2.3 2.3 0 1 0 0 3.4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 69,
+      "id": "broll",
+      "name": "B-roll",
+      "tier": 2,
+      "lane": "tyler",
+      "what": "Stock clips, dropped in where they fit what's being said.",
+      "prompt": "Add B-roll to Tyler: find stock clips on Pexels (a free key) that fit what is being said and explained, and put them in. Keep a note of where each clip came from, so we can credit the makers in the description.",
+      "proof": "Show a video where Tyler added two stock clips in the right places.",
+      "xp": 50,
+      "mins": 45,
+      "keys": [
+        "pexels",
+        "coverr",
+        "paidstock"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "B-roll",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "4",
+            "y": "3",
+            "width": "16",
+            "height": "18",
+            "rx": "1.5"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M8 3v18M16 3v18M4 8h4M4 12h4M4 16h4M16 8h4M16 12h4M16 16h4"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 70,
+      "id": "sfx",
+      "name": "Sound effects",
+      "tier": 2,
+      "lane": "tyler",
+      "what": "Whooshes, pops and hits, placed on the cuts and the key words.",
+      "prompt": "Add sound effects to Tyler: a small library of whooshes, pops and hits, and a step that places them on cuts and key words. Make the sounds in code or take them from a free library.",
+      "proof": "Play a clip with five sound effects in the right places, and say where each one came from.",
+      "xp": 60,
+      "mins": 45,
+      "keys": [
+        "elevenlabs"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Sound effects",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 2.5v4M12 17.5v4M2.5 12h4M17.5 12h4M5.3 5.3l2.8 2.8M15.9 15.9l2.8 2.8M5.3 18.7l2.8-2.8M15.9 8.1l2.8-2.8"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "12",
+            "cy": "12",
+            "r": "2.5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 71,
+      "id": "vfx",
+      "name": "Transitions",
+      "tier": 3,
+      "lane": "tyler",
+      "what": "Cuts that flow: zooms on the key words, and whip pans, flashes or wipes where the topic changes.",
+      "prompt": "Add transitions to Tyler: punch-in zooms on the key words (never on every cut), and a set of ten transitions (whip pan, zoom through, flash, glitch, wipe, spin and more) shown side by side on one clip. I pick, and Tyler puts it where the topic changes.",
+      "proof": "Show a clip with punch-in zooms on three key words and two transitions.",
+      "xp": 80,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Transitions",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 20L15 9"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M13.5 7.5l3 3"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M17.5 2.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8zM8 3l.5 1.5L10 5l-1.5.5L8 7l-.5-1.5L6 5l1.5-.5z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 72,
+      "id": "overlays",
+      "name": "Overlays and filters",
+      "tier": 3,
+      "lane": "tyler",
+      "what": "Looks on top of the video: colour grades, film grain, light leaks, frames, and spinning sun rays behind a word.",
+      "prompt": "Add overlays and filters to Tyler: colour grades (warm, cinematic, black and white), film grain, light leaks, a frame, and spinning sun rays behind a key word (two colours, alternating every 10 degrees, half a turn a second). Show them side by side on one clip; I pick, Tyler applies.",
+      "proof": "Show one clip in three looks, and a key word with spinning rays behind it.",
+      "xp": 80,
+      "mins": 45,
+      "keys": [],
+      "way": null,
+      "needs": [],
+      "short": "Overlays",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 3l9 5-9 5-9-5 9-5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M3 13l9 5 9-5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 73,
+      "id": "gifs",
+      "name": "GIFs and memes",
+      "tier": 3,
+      "lane": "tyler",
+      "what": "GIFs, stickers and memes that fit what you say, popped in at the right moments.",
+      "prompt": "Add GIFs and memes to Tyler with a GIPHY key: find the moments where one would land (a joke, a big claim, a reaction), search for a GIF or sticker that matches, and pop it in for a second or two. Keep a list of where each one came from.",
+      "proof": "Show a clip with three GIFs or memes that match the words, and say where each one came from.",
+      "xp": 60,
+      "mins": 30,
+      "keys": [
+        "giphy"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "GIFs and memes",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "5",
+            "width": "18",
+            "height": "14",
+            "rx": "3"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M10 10H8a1.5 1.5 0 0 0-1.5 1.5v1A1.5 1.5 0 0 0 8 14h1.5v-2M12.5 10v4M15.5 14v-4h2.5M15.5 12h2"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 74,
+      "id": "shorts",
+      "name": "Shorts",
+      "tier": 3,
+      "lane": "tyler",
+      "what": "Your agent stops making \"a short\" and asks how you want it: it knows its styles and offers them.",
+      "prompt": "Make me a short from this recording. Before you cut, show me your menu: the three lengths, the caption styles, the title styles, how you'd fill the 9:16 frame, the zooms and transitions, the sound effects. I pick, you cut. Then cut the same moment once more in the opposite style so I can compare.",
+      "proof": "The three lengths play in its thread, it gives you each file's path, and the one you like plays on a screen standing next to you in the world.",
+      "xp": 90,
+      "mins": 60,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "cleancut",
+        "captions"
+      ],
+      "short": "Shorts",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "7",
+            "y": "2.5",
+            "width": "10",
+            "height": "19",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M10.5 9.5v5l4-2.5z"
+          }
+        ]
+      ],
+      "menu": [
+        {
+          "label": "Length",
+          "options": "three cuts of the same moment: 60 s, 30 s, and a 12 s one, super fast, super brain rot"
+        },
+        {
+          "label": "Captions",
+          "options": "word-by-word pop, karaoke highlight, big two-word blocks, or none"
+        },
+        {
+          "label": "Title",
+          "options": "a hook card at the start, a lower third, or text that stays up"
+        },
+        {
+          "label": "The frame",
+          "options": "16:9 to 9:16 means zoom and cut off: tight on the face and fill the screen, or the whole shot small; the rest filled with a blurred copy, an infographic north or south, stock footage, or a clip from your archive"
+        },
+        {
+          "label": "Motion",
+          "options": "punch-in zooms on the key words, whip or glitch transitions, a slow push"
+        },
+        {
+          "label": "Sound",
+          "options": "whooshes, risers, a bass hit on the hook, music under it (with Music)"
+        }
+      ]
+    },
+    {
+      "order": 75,
+      "id": "thumbs",
+      "name": "Thumbnails",
+      "tier": 3,
+      "lane": "tyler",
+      "what": "A strong frame from the video, you cut out, a big short title, in your colours. No image model.",
+      "prompt": "Add thumbnails to Tyler, made in code: pick five strong frames from the video, cut me out, add a big title of three words or fewer, in my colours and fonts. Let me save the style once, so every video's thumbnails match.",
+      "proof": "Five thumbnails for one video, all in the style you saved.",
+      "xp": 50,
+      "mins": 45,
+      "keys": [],
+      "way": "Made in code",
+      "needs": [
+        "draw"
+      ],
+      "short": "Thumbnails",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "3",
+            "y": "4.5",
+            "width": "18",
+            "height": "15",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M6.5 15h7M6.5 11.5h4"
+          }
+        ],
+        [
+          "circle",
+          {
+            "cx": "16.5",
+            "cy": "9.5",
+            "r": "2"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 76,
+      "id": "anim",
+      "name": "Animation",
+      "tier": 3,
+      "lane": "tyler",
+      "what": "A real conversation between two people, retold as an animation.",
+      "prompt": "Turn 20 seconds of my recorded conversation into an animation. Offer me three styles, tell me the time and the cost before you start, and keep the original voices.",
+      "proof": "Show 20 seconds of a recorded conversation as an animation, with the original voices.",
+      "xp": 70,
+      "mins": 60,
+      "keys": [],
+      "way": "From an MP3",
+      "needs": [],
+      "short": "Animation",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 5h16v11H10l-5 4v-4H4z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M9 9.5h.01M15 9.5h.01M9.5 12.5a3.5 3.5 0 0 0 5 0"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 77,
+      "id": "threed",
+      "name": "3D",
+      "tier": 4,
+      "lane": "tyler",
+      "what": "3D scenes and objects that move: a logo, a room, a character.",
+      "prompt": "Teach my agent 3D: a small scene made in code (for example Three.js, or Blender with Python) with a few objects, a light and a camera move. Render 10 seconds, then I ask for one change and it renders again.",
+      "proof": "Show a 10-second 3D shot your agent made, then have it change one thing on request.",
+      "xp": 120,
+      "mins": 90,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "anim"
+      ],
+      "short": "3D",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M12 2.5l8.5 4.75v9.5L12 21.5l-8.5-4.75v-9.5z"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M3.5 7.25L12 12l8.5-4.75M12 12v9.5"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 78,
+      "id": "tyler",
+      "name": "Tyler does it all",
+      "tier": 5,
+      "lane": "tyler",
+      "what": "Raw recording in, finished video out, on its own.",
+      "prompt": "Chain all of Tyler's steps into one button: clean cut, podcast sound, captions, sound and video effects, and three shorts. I drop in a raw recording, Tyler runs every step, shows me a progress list, and hands me the finished files with a two-line report.",
+      "proof": "Drop in a raw recording. Out comes a finished video with a clean cut, good sound, captions, effects and shorts.",
+      "xp": 150,
+      "mins": 180,
+      "keys": [],
+      "way": null,
+      "needs": [
+        "shorts",
+        "podsound",
+        "sfx",
+        "vfx"
+      ],
+      "short": "Does it all",
+      "icon": [
+        [
+          "path",
+          {
+            "d": "M4 8l4 4 4-7 4 7 4-4-1.8 10.5H5.8z"
+          }
+        ]
+      ]
+    },
+    {
+      "order": 79,
+      "id": "browser",
+      "name": "Uses a browser",
+      "tier": 3,
+      "lane": "hands",
+      "what": "It drives a browser you can see, logged in as you.",
+      "prompt": "Use your browser to open my own Oasis demo page. Ask me for its exact address if you do not know it. Read its visitor count if the page provides one, and report the address and when you read it. If there is no visible counter, say that instead of guessing. Read only: leave the page and its data unchanged. For later tasks, ask before buying, sending or deleting unless I have already explicitly authorized that action.",
+      "proof": "The conversation shows a real browser reading the owner's Oasis demo page. It reports the visitor count with its source and reading time, or correctly says that the page provides no counter. A made-up count or a train search is not proof.",
+      "xp": 80,
+      "mins": 45,
+      "keys": [
+        "claude",
+        "chatgpt",
+        "comet"
+      ],
+      "way": null,
+      "needs": [],
+      "short": "Uses a browser",
+      "icon": [
+        [
+          "rect",
+          {
+            "x": "2.5",
+            "y": "4",
+            "width": "19",
+            "height": "14",
+            "rx": "2"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M2.5 8h19M6 6h.01M9 6h.01"
+          }
+        ],
+        [
+          "path",
+          {
+            "d": "M13 12l6 2.2-2.6 1-1 2.6z"
+          }
+        ]
+      ],
+      "perk": true
+    }
+  ],
+  "keys": [
+    {
+      "id": "anthropic",
+      "name": "Anthropic API",
+      "short": "Anthropic",
+      "kind": "api",
+      "cost": "",
+      "link": "https://console.anthropic.com/settings/keys",
+      "note": "Claude by the token, for any tool. Not the same as signing in with your plan.",
+      "logo": "/ui/keys-workshop/anthropic.png"
+    },
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT or Codex",
+      "short": "ChatGPT",
+      "kind": "subscription",
+      "cost": "",
+      "link": "https://chatgpt.com/pricing",
+      "note": "Officially allowed in Hermes, OpenClaw, Pi and OpenCode since 29 Sep: the easiest subscription for an agent. You set a weekly cap per app in ChatGPT's settings.",
+      "logo": "/ui/keys-workshop/chatgpt.png"
+    },
+    {
+      "id": "claude",
+      "name": "Claude Pro or Max",
+      "short": "Claude",
+      "kind": "subscription",
+      "cost": "",
+      "link": "https://claude.com/pricing",
+      "note": "In your agent only through the real Claude Code (claude -p or the Agent SDK, signed in as you). Tools that borrow your login break the rules or bill extra. Max includes $100 or $200 a month of API credits.",
+      "logo": "/ui/keys-workshop/claude.png"
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "short": "GitHub",
+      "kind": "account",
+      "cost": "",
+      "link": "https://github.com/signup",
+      "note": "Where your agent keeps its code and its history.",
+      "logo": "/ui/keys-workshop/github.png"
+    },
+    {
+      "id": "google",
+      "name": "Google AI Studio (Gemini)",
+      "short": "Google",
+      "kind": "api",
+      "cost": "",
+      "link": "https://aistudio.google.com/apikey",
+      "note": "The cheapest live talk, and it works in Austria. Voices about $0.014 a minute, Lyria music $0.08 a song.",
+      "logo": "/ui/keys-workshop/google.png"
+    },
+    {
+      "id": "netlify",
+      "name": "Netlify",
+      "short": "Netlify",
+      "kind": "account",
+      "cost": "",
+      "link": "https://docs.netlify.com/welcome/build-with-ai/netlify-mcp-server/",
+      "note": "The other website connector: Claude, the ChatGPT app, Claude Code and Codex.",
+      "logo": "/ui/keys-workshop/netlify.png"
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI API",
+      "short": "OpenAI",
+      "kind": "api",
+      "cost": "",
+      "link": "https://platform.openai.com/api-keys",
+      "note": "Live talk (Realtime), voices you can direct (gpt-4o-mini-tts), speech to text and pictures.",
+      "logo": "/ui/keys-workshop/openai.png"
+    },
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "short": "OpenRouter",
+      "kind": "api",
+      "cost": "",
+      "link": "https://openrouter.ai/settings/keys",
+      "note": "One key for voice in, speech, pictures, video and music (Lyria, $0.08 a song). No real-time voice.",
+      "logo": "/ui/keys-workshop/openrouter.png"
+    },
+    {
+      "id": "registrar",
+      "name": "A domain",
+      "short": "Domain",
+      "kind": "account",
+      "cost": "",
+      "link": "https://vercel.com/domains",
+      "note": "From Vercel or any registrar. A mailbox on it can be an inbox too (Resend or Cloudflare Email Workers).",
+      "logo": "/ui/keys-workshop/registrar.png"
+    },
+    {
+      "id": "resend",
+      "name": "Resend",
+      "short": "Resend",
+      "kind": "account",
+      "cost": "",
+      "link": "https://resend.com/signup",
+      "note": "Your site's own mail: sign-in codes, receipts and reminders, from your own domain.",
+      "logo": "/ui/keys-workshop/resend.png"
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "short": "Stripe",
+      "kind": "account",
+      "cost": "",
+      "link": "https://dashboard.stripe.com/register",
+      "note": "Money in. Test mode first.",
+      "logo": "/ui/keys-workshop/stripe.png"
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "short": "Supabase",
+      "kind": "account",
+      "cost": "",
+      "link": "https://supabase.com/dashboard",
+      "note": "Logins and a database for your app.",
+      "logo": "/ui/keys-workshop/supabase.png"
+    },
+    {
+      "id": "vercel",
+      "name": "Vercel",
+      "short": "Vercel",
+      "kind": "account",
+      "cost": "",
+      "link": "https://vercel.com/signup",
+      "note": "A token in the environment (VERCEL_TOKEN, never on the command line), vercel login, or the Vercel connector in Claude.ai, ChatGPT, Claude Code, Codex or Pi. A first try with no account: vercel deploy --temporary.",
+      "logo": "/ui/keys-workshop/vercel.png"
+    },
+    {
+      "id": "xai",
+      "name": "xAI",
+      "short": "xAI",
+      "kind": "api",
+      "cost": "",
+      "link": "https://console.x.ai",
+      "note": "Grok models and live voice. Whether it works from Austria: unconfirmed (no EU block found).",
+      "logo": "/ui/keys-workshop/xai.png"
+    },
+    {
+      "id": "pexels",
+      "name": "Pexels",
+      "short": "Pexels",
+      "kind": "api",
+      "cost": "",
+      "link": "https://www.pexels.com/api/",
+      "note": "Free stock videos and photos, with a free API key.",
+      "logo": "/ui/keys-workshop/pexels.svg"
+    },
+    {
+      "id": "elevenlabs",
+      "name": "ElevenLabs",
+      "short": "ElevenLabs",
+      "kind": "api",
+      "cost": "",
+      "link": "https://elevenlabs.io/app/settings/api-keys",
+      "note": "The best-known voices, speaker labels (Scribe, $0.22 an hour), live agents ($0.08 a minute plus the model) and music on paid plans ($0.15 a minute).",
+      "logo": "/ui/keys-workshop/elevenlabs.png"
+    },
+    {
+      "id": "gemini",
+      "name": "Google AI Pro (the Gemini app)",
+      "short": "Gemini",
+      "kind": "subscription",
+      "cost": "",
+      "link": "https://gemini.google/subscriptions/",
+      "note": "The Gemini app makes short videos with Veo, a few a day.",
+      "logo": "/ui/keys-workshop/gemini.png"
+    },
+    {
+      "id": "grok",
+      "name": "SuperGrok or X Premium",
+      "short": "Grok",
+      "kind": "subscription",
+      "cost": "",
+      "link": "https://x.ai/grok",
+      "note": "Grok Imagine makes short videos in the app.",
+      "logo": "/ui/keys-workshop/grok.png"
+    },
+    {
+      "id": "groq",
+      "name": "Groq",
+      "short": "Groq",
+      "kind": "api",
+      "cost": "",
+      "link": "https://console.groq.com/keys",
+      "note": "Groq with a q: very fast speech to text.",
+      "logo": "/ui/keys-workshop/groq.png"
+    },
+    {
+      "id": "deepgram",
+      "name": "Deepgram",
+      "short": "Deepgram",
+      "kind": "api",
+      "cost": "",
+      "link": "https://console.deepgram.com",
+      "note": "Speech to text with speaker labels, also live.",
+      "logo": "/ui/keys-workshop/deepgram.png"
+    },
+    {
+      "id": "assemblyai",
+      "name": "AssemblyAI",
+      "short": "AssemblyAI",
+      "kind": "api",
+      "cost": "",
+      "link": "https://www.assemblyai.com/dashboard",
+      "note": "Speech to text with speaker labels, also live.",
+      "logo": "/ui/keys-workshop/assemblyai.png"
+    },
+    {
+      "id": "mistral",
+      "name": "Mistral (Voxtral)",
+      "short": "Mistral",
+      "kind": "api",
+      "cost": "",
+      "link": "https://console.mistral.ai",
+      "note": "Voxtral transcribes up to 3 hours per file. Free tier: unconfirmed.",
+      "logo": "/ui/keys-workshop/mistral.png"
+    },
+    {
+      "id": "speechmatics",
+      "name": "Speechmatics",
+      "short": "Speechmatics",
+      "kind": "api",
+      "cost": "",
+      "link": "https://portal.speechmatics.com",
+      "note": "Speech to text with speaker labels, also live.",
+      "logo": "/ui/keys-workshop/speechmatics.png"
+    },
+    {
+      "id": "stability",
+      "name": "Stability AI",
+      "short": "Stability",
+      "kind": "api",
+      "cost": "",
+      "link": "https://platform.stability.ai",
+      "note": "Stable Audio 2.5 makes music.",
+      "logo": "/ui/keys-workshop/stability.png"
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax",
+      "short": "MiniMax",
+      "kind": "api",
+      "cost": "",
+      "link": "https://platform.minimax.io",
+      "note": "Music 2.5, with vocals. Free trial: unconfirmed.",
+      "logo": "/ui/keys-workshop/minimax.png"
+    },
+    {
+      "id": "giphy",
+      "name": "GIPHY",
+      "short": "GIPHY",
+      "kind": "api",
+      "cost": "",
+      "link": "https://developers.giphy.com/dashboard/",
+      "note": "Search GIFs, stickers and memes. A new key is a beta key with a call limit; ask for a production key before you go public.",
+      "logo": "/ui/keys-workshop/giphy.png"
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram bot token",
+      "short": "Telegram",
+      "kind": "account",
+      "cost": "",
+      "link": "https://t.me/BotFather",
+      "note": "Message @BotFather, send /newbot and get a token: about 5 minutes. Treat the token like a password.",
+      "logo": "/ui/keys-workshop/telegram.png"
+    },
+    {
+      "id": "agentmail",
+      "name": "AgentMail",
+      "short": "AgentMail",
+      "kind": "account",
+      "cost": "",
+      "link": "https://agentmail.to",
+      "note": "An inbox made for agents, with an MCP server. Free mail carries an AgentMail footer.",
+      "logo": "/ui/keys-workshop/agentmail.png"
+    },
+    {
+      "id": "twilio",
+      "name": "Twilio",
+      "short": "Twilio",
+      "kind": "account",
+      "cost": "",
+      "link": "https://www.twilio.com/try-twilio",
+      "note": "Needs your ID and an Austrian address (a local number needs one in its area). Review takes days. Plugs into ElevenLabs Agents or OpenAI Realtime.",
+      "logo": "/ui/keys-workshop/twilio.png"
+    },
+    {
+      "id": "telnyx",
+      "name": "Telnyx",
+      "short": "Telnyx",
+      "kind": "account",
+      "cost": "",
+      "link": "https://telnyx.com/phone-numbers/austria",
+      "note": "The other phone number provider. It wants a copy of your ID.",
+      "logo": "/ui/keys-workshop/telnyx.png"
+    },
+    {
+      "id": "whatsapp",
+      "name": "WhatsApp Cloud API",
+      "short": "WhatsApp",
+      "kind": "account",
+      "cost": "",
+      "link": "https://developers.facebook.com/docs/whatsapp/cloud-api/get-started",
+      "note": "Needs a Meta business portfolio, a number of its own, a payment method and a public webhook. Meta limits AI assistants: one that only talks to you is a grey zone.",
+      "logo": "/ui/keys-workshop/whatsapp.png"
+    },
+    {
+      "id": "googleplay",
+      "name": "Google Play Console",
+      "short": "Google Play",
+      "kind": "account",
+      "cost": "",
+      "link": "https://play.google.com/console/signup",
+      "note": "A new personal account first runs a closed test: at least 12 testers for 14 days. Then you can ask for production access.",
+      "logo": "/ui/keys-workshop/googleplay.png"
+    },
+    {
+      "id": "appledev",
+      "name": "Apple Developer Program",
+      "short": "Apple Developer",
+      "kind": "account",
+      "cost": "",
+      "link": "https://developer.apple.com/programs/enroll/",
+      "note": "Needed for the App Store and for TestFlight. Apple reviews each version before it goes public.",
+      "logo": "/ui/keys-workshop/appledev.png"
+    },
+    {
+      "id": "pixabay",
+      "name": "Pixabay",
+      "short": "Pixabay",
+      "kind": "account",
+      "cost": "",
+      "link": "https://pixabay.com/api/docs/",
+      "note": "The main B-roll key now: log in and your key is on the docs page. Keep results 24 hours at most and say where clips come from.",
+      "logo": "/ui/keys-workshop/pixabay.png"
+    },
+    {
+      "id": "coverr",
+      "name": "Coverr",
+      "short": "Coverr",
+      "kind": "account",
+      "cost": "",
+      "link": "https://api.coverr.co/docs",
+      "note": "Stock video clips. Sign-up steps: unconfirmed.",
+      "logo": "/ui/keys-workshop/coverr.png"
+    },
+    {
+      "id": "paidstock",
+      "name": "Paid stock",
+      "short": "Paid stock",
+      "kind": "account",
+      "cost": "",
+      "link": "https://www.shutterstock.com/api/pricing",
+      "note": "Shutterstock's free developer tier has no videos.",
+      "logo": "/ui/keys-workshop/paidstock.png"
+    },
+    {
+      "id": "card",
+      "name": "A capped virtual card",
+      "short": "Card",
+      "kind": "account",
+      "cost": "",
+      "link": "https://www.revolut.com",
+      "note": "A dedicated virtual card with a limit your bank enforces, like a Revolut per-card limit or a single-use card. Your agent asks before each purchase. Stripe's agent wallet is US and Canada only.",
+      "logo": "/ui/keys-workshop/card.png"
+    },
+    {
+      "id": "cryptowallet",
+      "name": "A crypto agent wallet",
+      "short": "Crypto wallet",
+      "kind": "account",
+      "cost": "",
+      "link": "https://lobster.cash",
+      "note": "lobster.cash (Crossmint) or Coinbase agentic wallets, with limits per purchase. EU access: unconfirmed.",
+      "logo": "/ui/keys-workshop/cryptowallet.png"
+    },
+    {
+      "id": "linkedin",
+      "name": "LinkedIn posting",
+      "short": "LinkedIn",
+      "kind": "account",
+      "cost": "",
+      "link": "https://www.linkedin.com/developers/",
+      "note": "Posting needs a LinkedIn app, or a tool that posts for you.",
+      "logo": "/ui/keys-workshop/linkedin.png"
+    },
+    {
+      "id": "instagram",
+      "name": "Instagram posting",
+      "short": "Instagram",
+      "kind": "account",
+      "cost": "",
+      "link": "https://developers.facebook.com/docs/instagram-platform",
+      "note": "Posting needs a Business or Creator account and a Meta app, or a tool that posts for you.",
+      "logo": "/ui/keys-workshop/instagram.png"
+    },
+    {
+      "id": "ads",
+      "name": "An ads account",
+      "short": "Ads",
+      "kind": "account",
+      "cost": "",
+      "link": "https://www.facebook.com/business/ads",
+      "note": "Meta or Google ads, always with a hard cap.",
+      "logo": "/ui/keys-workshop/ads.png"
+    },
+    {
+      "id": "comet",
+      "name": "Perplexity Comet",
+      "short": "Comet",
+      "kind": "account",
+      "cost": "",
+      "link": "https://www.perplexity.ai/comet",
+      "note": "An AI browser for Windows and macOS that uses your own logins.",
+      "logo": "/ui/keys-workshop/comet.png"
+    },
+    {
+      "id": "vps",
+      "name": "A rented server",
+      "short": "Server",
+      "kind": "hardware",
+      "cost": "",
+      "link": "https://www.netcup.com/en/server/vps",
+      "note": "Always on: your agent answers with your laptop closed.",
+      "logo": "/ui/keys-workshop/vps.png"
+    },
+    {
+      "id": "pi",
+      "name": "A Raspberry Pi",
+      "short": "Pi",
+      "kind": "hardware",
+      "cost": "",
+      "link": "https://www.raspberrypi.com/products/raspberry-pi-5/",
+      "note": "A small always-on computer at home.",
+      "logo": "/ui/keys-workshop/pi.png"
+    },
+    {
+      "id": "mac",
+      "name": "A Mac or Mac Mini",
+      "short": "Mac",
+      "kind": "hardware",
+      "cost": "",
+      "link": "https://www.apple.com/mac-mini/",
+      "note": "iMessage needs a Mac that stays on (BlueBubbles or imessage-kit). Strong enough to make its own tokens.",
+      "logo": "/ui/keys-workshop/mac.png"
+    },
+    {
+      "id": "gpu",
+      "name": "A strong GPU",
+      "short": "GPU",
+      "kind": "hardware",
+      "cost": "",
+      "link": "https://www.nvidia.com/en-us/geforce/graphics-cards/",
+      "note": "Runs bigger local models, pictures, video and local music (ACE-Step 1.5).",
+      "logo": "/ui/keys-workshop/gpu.svg"
+    },
+    {
+      "id": "openai-realtime",
+      "name": "OpenAI Realtime API",
+      "short": "OpenAI Realtime",
+      "kind": "api",
+      "cost": "",
+      "link": "https://platform.openai.com/api-keys",
+      "note": "Used by the Real-time voice spell.",
+      "logo": "/ui/keys-workshop/openai-realtime.png"
+    },
+    {
+      "id": "fal",
+      "name": "fal.ai",
+      "short": "fal",
+      "kind": "api",
+      "cost": "",
+      "link": "https://fal.ai/dashboard/keys",
+      "note": "Video, pictures and sound from many models through one key. The Oasis uses it for Text to Video.",
+      "logo": "/ui/keys-workshop/fal.png"
+    },
+    {
+      "id": "meshy",
+      "name": "Meshy",
+      "short": "Meshy",
+      "kind": "api",
+      "cost": "",
+      "link": "https://www.meshy.ai/api",
+      "note": "Text and pictures to 3D models. The Oasis uses it (or Tripo) for Text to 3D.",
+      "logo": "/ui/keys-workshop/meshy.png"
+    },
+    {
+      "id": "tripo",
+      "name": "Tripo",
+      "short": "Tripo",
+      "kind": "api",
+      "cost": "",
+      "link": "https://platform.tripo3d.ai/api-keys",
+      "note": "Text and pictures to 3D models. The Oasis uses it (or Meshy) for Text to 3D.",
+      "logo": "/ui/keys-workshop/tripo.png"
+    }
+  ],
+  "lanes": [
+    {
+      "id": "core",
+      "name": "Core"
+    },
+    {
+      "id": "ears",
+      "name": "Ears"
+    },
+    {
+      "id": "voice",
+      "name": "Voice"
+    },
+    {
+      "id": "reach",
+      "name": "Reach"
+    },
+    {
+      "id": "synapse",
+      "name": "Synapse"
+    },
+    {
+      "id": "initiative",
+      "name": "Initiative"
+    },
+    {
+      "id": "knows",
+      "name": "Knows you"
+    },
+    {
+      "id": "sales",
+      "name": "Sales"
+    },
+    {
+      "id": "builder",
+      "name": "Builder"
+    },
+    {
+      "id": "money",
+      "name": "Money"
+    },
+    {
+      "id": "sally",
+      "name": "Sally"
+    },
+    {
+      "id": "creator",
+      "name": "Creator"
+    },
+    {
+      "id": "tyler",
+      "name": "Tyler"
+    },
+    {
+      "id": "hands",
+      "name": "Hands"
+    }
+  ]
+}

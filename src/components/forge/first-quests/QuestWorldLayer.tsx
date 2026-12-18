@@ -20,6 +20,8 @@ import { firstMinuteEnabled, getFirstMinuteState, resetFirstMinute, startFirstMi
 import { firstQuestPlaces } from '@/lib/first-quests/world-places'
 import { questWorldIdOf } from '@/lib/first-quests/quiet-worlds'
 import { useOasisStore } from '@/store/oasisStore'
+import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
+import { TargetDummyFontWarmup } from '../first-minute/TargetDummy'
 
 function useFirstQuests(): FirstQuests {
   const [state, setState] = useState(() => getFirstQuests())
@@ -38,6 +40,7 @@ export function questStage(state: Pick<FirstQuests, 'active' | 'current' | 'done
 export function QuestWorldLayer() {
   const state = useFirstQuests()
   const places = useMemo(() => firstQuestPlaces(), [])
+  const walkable = useWorldWalkable()
   const ring = questStage(state, 'walk-to-light')
   const dummy = questStage(state, 'cast-dummy')
   const summon = questStage(state, 'summon-agent')
@@ -71,6 +74,7 @@ export function QuestWorldLayer() {
   if (!state.active || !atHome) return null
   return (
     <>
+      {walkable && dummy === 'waiting' && <TargetDummyFontWarmup />}
       {ring !== 'gone' && <LightRing position={places.ring} radius={places.ringRadius} bright={ring === 'current'} />}
       {summon !== 'gone' && <SummonCircle position={places.summon} radius={places.summonRadius} bright={summon === 'current'} />}
     </>

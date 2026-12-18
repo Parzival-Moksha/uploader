@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Slider thumbnail">
+  <defs>
+    <linearGradient id="bg-slider" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#451a03"/><stop offset="1" stop-color="#0b1020"/></linearGradient>
+    <radialGradient id="glow-slider" cx=".5" cy=".5" r=".6"><stop offset="0" stop-color="#f59e0b" stop-opacity=".55"/><stop offset="1" stop-color="#f59e0b" stop-opacity="0"/></radialGradient>
+    <linearGradient id="face-slider" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16233a"/><stop offset="1" stop-color="#0a1222"/></linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="28" fill="url(#bg-slider)"/>
+  <ellipse cx="128" cy="132" rx="118" ry="96" fill="url(#glow-slider)"/>
+  <rect x="26" y="58" width="204" height="140" rx="20" fill="#020617" opacity=".6" transform="translate(0 6)"/>
+  <rect x="26" y="58" width="204" height="140" rx="20" fill="url(#face-slider)" stroke="#f59e0b" stroke-width="5"/>
+  <rect x="36" y="68" width="184" height="6" rx="3" fill="#f59e0b" opacity=".35"/>
+  <rect x="56" y="124" width="144" height="16" rx="8" fill="#020617" stroke="#78350f" stroke-width="3"/>
+  <rect x="58" y="126" width="84" height="12" rx="6" fill="#f59e0b"/>
+  <g stroke="#fde68a" stroke-opacity=".5" stroke-width="3" stroke-linecap="round"><path d="M64 156v8M92 156v8M120 156v8M148 156v8M176 156v8M200 156v8"/></g>
+  <rect x="130" y="104" width="24" height="56" rx="10" fill="#fef3c7"/>
+  <rect x="130" y="104" width="24" height="56" rx="10" fill="none" stroke="#f59e0b" stroke-width="4"/>
+  <path d="M142 114v36" stroke="#f59e0b" stroke-width="3" stroke-linecap="round"/>
+  <path d="M60 222h136" stroke="#f59e0b" stroke-opacity=".4" stroke-width="5" stroke-linecap="round"/>
+</svg>

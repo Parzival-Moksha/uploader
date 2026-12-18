@@ -6,6 +6,7 @@ import { buildPlayerProgression, withPassiveMana } from '@/lib/player-progressio
 import { recordSpellUse } from '@/lib/player-progression-server'
 import { levelFromXp } from '@/lib/xp'
 import { manaClockFor, setManaClock } from '@/lib/mana-clock'
+import { SKY_LEAP_MANA, SKY_LEAP_SPELL_ID } from '@/lib/forge/air-jump'
 
 async function ensureProfile(userId: string) {
   return prisma.profile.upsert({
@@ -26,7 +27,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'oasis_session cookie required' }, { status: 401 })
     }
 
-    const body = await request.json().catch(() => ({})) as { worldId?: unknown }
+    const body = await request.json().catch(() => ({})) as { worldId?: unknown; spell?: unknown }
+    // The one-point spend is the bolts' and the Sky Leap's: the leap costs its own point and counts as its own spell,
+    // not a Firebolt use. (The bolts name their element too; they have always counted as the Firebolt here.)
+    const leap = body.spell === SKY_LEAP_SPELL_ID
     const worldId = typeof body.worldId === 'string' ? body.worldId : undefined
     // Spend with a compare-and-set on updatedAt: two overlapping casts must not both spend the
     // same mana (the client fires without waiting, so casts overlap). Mana refills on its own
@@ -43,18 +47,20 @@ export async function POST(request: NextRequest) {
       const profile = withPassiveMana(raw, { level, clockMs: manaClockFor(userId, raw.updatedAt) })
       clock = profile.manaClockMs
       progression = buildPlayerProgression({ ...profile, level })
-      cost = progression.stats.fireboltManaCost
+      cost = leap ? SKY_LEAP_MANA : progression.stats.fireboltManaCost
       if (progression.mana < cost) {
         return NextResponse.json({
           ok: false,
           error: 'Not enough mana',
           progression,
-          spell: {
-            id: 'firebolt',
-            cost,
-            damage: progression.stats.fireboltDamage,
-            speedMetersPerSecond: progression.stats.fireboltSpeedMetersPerSecond,
-          },
+          spell: leap
+            ? { id: SKY_LEAP_SPELL_ID, cost }
+            : {
+              id: 'firebolt',
+              cost,
+              damage: progression.stats.fireboltDamage,
+              speedMetersPerSecond: progression.stats.fireboltSpeedMetersPerSecond,
+            },
         }, { status: 409 })
       }
       const result = await prisma.profile.updateMany({
@@ -68,17 +74,19 @@ export async function POST(request: NextRequest) {
     }
     if (!updated || !progression) return NextResponse.json({ ok: false, error: 'Busy, cast again', progression }, { status: 409 })
     const nextProgression = buildPlayerProgression({ ...withPassiveMana(updated, { level, clockMs: manaClockFor(userId, updated.updatedAt) }), level })
-    await recordSpellUse(userId, 'firebolt').catch(() => null)
+    await recordSpellUse(userId, leap ? SKY_LEAP_SPELL_ID : 'firebolt').catch(() => null)
 
     return NextResponse.json({
       ok: true,
       progression: nextProgression,
-      spell: {
-        id: 'firebolt',
-        cost,
-        damage: progression.stats.fireboltDamage,
-        speedMetersPerSecond: progression.stats.fireboltSpeedMetersPerSecond,
-      },
+      spell: leap
+        ? { id: SKY_LEAP_SPELL_ID, cost }
+        : {
+          id: 'firebolt',
+          cost,
+          damage: progression.stats.fireboltDamage,
+          speedMetersPerSecond: progression.stats.fireboltSpeedMetersPerSecond,
+        },
     })
   } catch (err) {
     console.error('[ProfileFirebolt] POST error:', err)

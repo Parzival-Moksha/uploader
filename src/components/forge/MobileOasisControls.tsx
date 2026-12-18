@@ -515,7 +515,8 @@ const ACTION_BUTTON_CSS = `
 `
 
 function isCombatSpell(id: SpellId | null): boolean {
-  return id !== null && SPELL_DEFS[id]?.category === 'combat'
+  // The Sky Leap is armed but is no weapon: the Fire button stays out of it (the Jump button, pressed in the air, leaps).
+  return id !== null && id !== 'sky-leap' && SPELL_DEFS[id]?.category === 'combat'
 }
 
 // ─═̷─═̷─🖱─═̷─═̷─{ MOBILE PRIMARY-ACTION BUTTON — the touch equivalent of LMB }─═̷─═̷─🖱─═̷─═̷─

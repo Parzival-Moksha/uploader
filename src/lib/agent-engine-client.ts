@@ -139,7 +139,7 @@ export type EyesCapturer = (agentId: string) => EyesPicture | null
 /** Does one step of the Council's scene and resolves with what to tell the moderator (rejects with why not). */
 export type StageHandler = (request: { action: string } & Record<string, unknown>) => Promise<unknown>
 
-const LONG_COMMANDS: Partial<Record<EngineCommandName, number>> = { listSessions: 60000, spawnAgent: 45000, observe: 45000 }
+const LONG_COMMANDS: Partial<Record<EngineCommandName, number>> = { listSessions: 60000, spawnAgent: 45000, observe: 45000, changeRuntime: 90000 }
 
 export class AgentEngineClient {
   readonly url: string

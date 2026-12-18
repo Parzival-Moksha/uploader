@@ -32,11 +32,35 @@ export function formsLobbyWorldState(now = new Date()): WorldState {
   } as unknown as WorldState
 }
 
+/** The stored world against the one the code builds now, ignoring the save time. */
+export function sameLobbyLayout(stored: string | null | undefined, state: WorldState): boolean {
+  if (!stored) return false
+  try {
+    const { savedAt: _a, ...a } = JSON.parse(stored) as Record<string, unknown>
+    const { savedAt: _b, ...b } = JSON.parse(JSON.stringify(state)) as Record<string, unknown>
+    return JSON.stringify(a) === JSON.stringify(b)
+  } catch {
+    return false
+  }
+}
+
 export async function ensureFormsLobby(): Promise<void> {
   if (known) return
-  const found = await prisma.world.findUnique({ where: { id: FORMS_LOBBY_ID }, select: { id: true } })
-  if (found) { known = true; return }
+  const found = await prisma.world.findUnique({ where: { id: FORMS_LOBBY_ID }, select: { id: true, data: true } })
   const state = formsLobbyWorldState()
+  if (found) {
+    // A lobby made by an older build keeps its old layout unless it is renewed: the world is system-owned, nobody edits
+    // it, so it is rewritten whenever the code's layout differs from the stored one (the owner's 15 Dec fixes to the
+    // arches, the title and the altar must reach a database that already holds the first lobby).
+    if (!sameLobbyLayout(found.data, state)) {
+      await prisma.world.update({
+        where: { id: FORMS_LOBBY_ID },
+        data: { data: JSON.stringify(state), objectCount: (state.craftedScenes?.length ?? 0) + (state.spatialWebObjects?.length ?? 0) },
+      })
+    }
+    known = true
+    return
+  }
   try {
     await prisma.world.create({
       data: {

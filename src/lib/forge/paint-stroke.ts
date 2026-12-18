@@ -103,3 +103,35 @@ export function makeStrokeId(): string {
   }
   return `stroke-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
+
+/** What a finished stroke's points may take as JSON: the room refuses a command over 16 KiB (oasis-room-server
+ *  WorldRoom WORLD_COMMAND_MAX_BYTES), and the style, ids and envelope ride along. */
+export const PAINT_STROKE_POINTS_MAX_BYTES = 12_000
+
+/**
+ * A finished stroke's points as the room can take them (the owner and Yuri on the demo, 16 Dec: a stroke drew while
+ * dragging and vanished on release). Raw points carry 17 digits each, so a stroke of two seconds or more passed the
+ * room's 16 KiB; the room refused it, and the page loaded the world again without it. Points are kept to the
+ * millimetre, and only a stroke still too long keeps every k-th point (the first and the last always).
+ */
+export function fitStrokePoints(points: number[], maxBytes = PAINT_STROKE_POINTS_MAX_BYTES): number[] {
+  const count = Math.floor(points.length / 3)
+  const rounded: number[] = new Array(count * 3)
+  for (let i = 0; i < count * 3; i += 1) {
+    const value = Number(points[i])
+    rounded[i] = Number.isFinite(value) ? Math.round(value * 1000) / 1000 : 0
+  }
+  if (count < 3) return rounded
+  const size = JSON.stringify(rounded).length
+  if (size <= maxBytes) return rounded
+  const stride = Math.ceil(size / maxBytes)
+  for (let k = stride; ; k += 1) {
+    const kept: number[] = []
+    for (let p = 0; p < count; p += k) kept.push(rounded[p * 3], rounded[p * 3 + 1], rounded[p * 3 + 2])
+    if ((count - 1) % k !== 0) {
+      const last = (count - 1) * 3
+      kept.push(rounded[last], rounded[last + 1], rounded[last + 2])
+    }
+    if (JSON.stringify(kept).length <= maxBytes || kept.length <= 6) return kept
+  }
+}

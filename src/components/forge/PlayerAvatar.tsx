@@ -17,6 +17,9 @@ import { useRef, useEffect, useState, useContext, useMemo, useSyncExternalStore,
 import { geometryVersion, groundHeightAt, groundUnder, guardStep } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
 import { bodyStep, isAirborne, jumpPressedNow, type Body } from '../../lib/forge/jump'
+import { useSkyLeap } from './useSkyLeap'
+import { followCameraY } from '../../lib/forge/camera-follow-y'
+import { followBodyVisualY } from '../../lib/forge/avatar-visual-y'
 import { floorAt, moveWithSolids, solidsOn } from '../../lib/forge/solids'
 import { phoneShoulderWeight } from '../../lib/forge/phone-camera'
 import { worldSolidIndex } from '../../lib/forge/world-solids'
@@ -34,6 +37,7 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
+import { applyLivingFaceFrame } from '../../lib/forge/living-faces'
 import {
   cameraHeightScaleFrom,
   disposeOwnedBodyScene,
@@ -242,31 +246,6 @@ function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value
 }
 
-const PLAYER_EXPRESSION_ALIASES = {
-  blink: ['blink', 'blink_l', 'blink_r'],
-  aa: ['aa', 'a'],
-  ih: ['ih', 'i'],
-  ou: ['ou', 'u'],
-  ee: ['ee', 'e'],
-  oh: ['oh', 'o'],
-  happy: ['happy', 'joy', 'fun'],
-} as const
-
-function setPlayerExpressionValue(
-  expr: {
-    setValue: (name: string, value: number) => void
-    expressionMap?: Record<string, unknown>
-  },
-  aliases: readonly string[],
-  value: number,
-) {
-  const expressionMap = expr.expressionMap
-  const target = expressionMap
-    ? aliases.find(name => Object.prototype.hasOwnProperty.call(expressionMap, name))
-    : aliases[0]
-  expr.setValue(target || aliases[0], value)
-}
-
 function smoothstep01(value: number): number {
   const t = clamp01(value)
   return t * t * (3 - 2 * t)
@@ -344,6 +323,7 @@ export function PlayerAvatar({
   const groundRef = useRef(0)
   const lastXZRef = useRef<[number, number] | null>(null)
   const jumpKeyDownRef = useRef(false)
+  const skyLeap = useSkyLeap() // the Sky Leap spell: a Space press already in the air leaps again (lib/forge/air-jump.ts)
   const wasAirborneRef = useRef(false)
   const jumpClipLoadedForRef = useRef<object | null>(null)
   const [vrm, setVrm] = useState<VRM | null>(null)
@@ -387,6 +367,13 @@ export function PlayerAvatar({
   const _cameraOffset = useRef(new THREE.Vector3())
   const _lookTarget = useRef(new THREE.Vector3())
   const _tempVec = useRef(new THREE.Vector3())
+  // The height the third-person camera looks at and stands over: eases to the body's height (stairs), never the angles.
+  const cameraFocusRef = useRef(new THREE.Vector3())
+  const cameraFocusYRef = useRef<number | null>(null)
+  // The height the body is DRAWN at (eases on stairs; the real height, positionRef.y, stays exact) and how far that is
+  // from the real one: the feet-on-ground below aims at the drawn ground, so it does not fight the ease.
+  const visualYRef = useRef<number | null>(null)
+  const visualOffsetYRef = useRef(0)
   const _zeroVec = useRef(new THREE.Vector3())
 
   // ── Animation Controller (state machine) ──────────────────────────
@@ -982,6 +969,9 @@ export function PlayerAvatar({
       cameraZoomTarget.current = orbit ? clamp01(orbit.zoom) : DEFAULT_TPS_CAMERA_ZOOM
       cameraZoom.current = cameraZoomTarget.current
       teleportCameraResetPendingRef.current = true
+      cameraFocusYRef.current = null // a teleport, near or far, is not a stair: the camera stands at the new place at once
+      visualYRef.current = null // and the body is drawn there at once
+      visualOffsetYRef.current = 0 // the group is written below with no offset, so the next grounding pass must not still correct for one
       movementSuppressedUntilReleaseRef.current = true
       velocityRef.current.set(0, 0, 0)
       isMovingRef.current = false
@@ -1020,6 +1010,8 @@ export function PlayerAvatar({
     if (group) group.visible = !state.gl.xr.isPresenting
     if (!isThirdPersonActive || state.gl.xr.isPresenting) { if (wasDashing.current) dashLoopSet(false); wasDashing.current = false }
     if (state.gl.xr.isPresenting) {
+      cameraFocusYRef.current = null // the headset drives the view: the walking camera starts at the body when it comes back
+      visualYRef.current = null // (visualOffsetYRef stays: it is what group.position still carries, and the first pass after the headset reads it)
       sitKeyPressedRef.current = false
       pendingSitRef.current = null
       return
@@ -1117,7 +1109,7 @@ export function PlayerAvatar({
         // Height from what is under the feet NOW: when that floor drops (stepped off a platform) the body comes down.
         const groundNow = Math.max(baseY, floor ?? -Infinity)
         const lift = groundNow - baseY
-        groundShiftRef.current = groundingStep(groundShiftRef.current, groundNow - sole, delta, floorLiftRef.current - lift)
+        groundShiftRef.current = groundingStep(groundShiftRef.current, groundNow + visualOffsetYRef.current - sole, delta, floorLiftRef.current - lift)
         floorLiftRef.current = lift
         v.scene.position.y = groundShiftRef.current
       }
@@ -1201,35 +1193,24 @@ export function PlayerAvatar({
       }
     }
 
-    // ── Blink + subtle smile ─────────────────────────────────────
+    // ── Blink + subtle smile + layered ARKit mouth morphs ───────
     const t = state.clock.elapsedTime
     const expr = v?.expressionManager
     if (expr) {
       const lipCtrl = getLipSync(PLAYER_AVATAR_LIPSYNC_ID)
-      const lipState = lipCtrl?.isActive ? lipCtrl.update() : null
+      const lipActive = Boolean(lipCtrl?.isActive)
+      const lipState = lipActive && lipCtrl ? lipCtrl.update() : null
+      const extraMouth = lipActive && lipCtrl ? (lipCtrl.getMouthWeights?.() ?? null) : null
       const blinkPhase = t % 4
-      setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.blink, (blinkPhase > 3.7 && blinkPhase < 3.9) ? 1 : 0)
-      const smileAmount = Math.sin(t * 0.3) * 0.15 + 0.1
+      const blink = (blinkPhase > 3.7 && blinkPhase < 3.9) ? 1 : 0
+      const smileAmount = Math.max(0, Math.sin(t * 0.3) * 0.15 + 0.1)
 
-      const clearLipVisemes = () => {
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.aa, 0)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.ih, 0)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.ou, 0)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.ee, 0)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.oh, 0)
-      }
-
-      if (lipState && (lipState.aa > 0.01 || lipState.ih > 0.01 || lipState.ou > 0.01 || lipState.ee > 0.01 || lipState.oh > 0.01)) {
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.aa, lipState.aa)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.ih, lipState.ih)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.ou, lipState.ou)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.ee, lipState.ee)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.oh, lipState.oh)
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.happy, Math.max(0, smileAmount * 0.45))
-      } else {
-        clearLipVisemes()
-        setPlayerExpressionValue(expr, PLAYER_EXPRESSION_ALIASES.happy, Math.max(0, smileAmount))
-      }
+      applyLivingFaceFrame(expr, {
+        blink,
+        lipState,
+        extraMouth,
+        mood: { happy: smileAmount, angry: 0, sad: 0, surprised: 0, relaxed: 0.06 },
+      })
     }
 
     // ── Third-person movement + camera ───────────────────────────
@@ -1433,6 +1414,9 @@ export function PlayerAvatar({
       const jumpTap = takeMobileJumpTap() // the touch Jump button: taken every walking frame, so a press that cannot jump is dropped, not saved
       const jumpPressed = jumpPressedNow(jumpHeld, jumpKeyDownRef.current, jumpTap) && !cinematic && !localCombatPose()?.down && !rollMotionRef.current
       jumpKeyDownRef.current = jumpHeld
+      // Armed with the Sky Leap and already in the air, the press is a fresh take-off (a mana point); on the ground it is the plain jump below.
+      const leapt = skyLeap({ pressed: jumpPressed, body: bodyRef.current, ground: groundRef.current, x: positionRef.current.x, z: positionRef.current.z })
+      if (leapt) bodyRef.current = leapt
       const jumpStep = bodyStep(bodyRef.current, groundRef.current, delta, jumpPressed)
       bodyRef.current = jumpStep.body
       // The first quests' Jump step listens (FirstQuestsLayer): only a real take-off, not a press that could not jump.
@@ -1473,18 +1457,23 @@ export function PlayerAvatar({
       cameraShoulder.current = shoulderOffset
       offset.addScaledVector(camRight, shoulderOffset)
 
-      const lookTarget = _lookTarget.current.copy(positionRef.current).add(cameraLagRef.current)
+      // The camera's own focus: the body's place, with its height eased so a stair's step is not a jump of the view.
+      // Yaw and pitch (az, el) are used above exactly as the mouse set them: no lag there.
+      cameraFocusYRef.current = followCameraY(cameraFocusYRef.current, positionRef.current.y, delta, isAirborne(bodyRef.current, groundRef.current))
+      const focus = cameraFocusRef.current.copy(positionRef.current)
+      focus.y = cameraFocusYRef.current
+      const lookTarget = _lookTarget.current.copy(focus).add(cameraLagRef.current)
       lookTarget.addScaledVector(camRight, shoulderOffset)
       lookTarget.addScaledVector(camForward, lookAhead)
       lookTarget.y += lookTargetHeight
 
-      state.camera.position.copy(positionRef.current).add(cameraLagRef.current).add(offset)
+      state.camera.position.copy(focus).add(cameraLagRef.current).add(offset)
       // The first-person end of the zoom (third person, free mouse; lib/camera-modes.ts): the camera goes to the
       // eyes, a little in front of them, looking where the third-person camera looked; the body is hidden from halfway
       // in, so the camera never shows the inside of the head.
       const fp = firstPersonBlend(cameraZoom.current)
       if (fp > 0) {
-        const feet = _fpFeet.current.copy(positionRef.current).add(cameraLagRef.current)
+        const feet = _fpFeet.current.copy(focus).add(cameraLagRef.current)
         const eye = firstPersonCamera(feet, cameraHeightRef.current, az, el, k)
         state.camera.position.lerp(_fpPos.current.set(eye.position.x, eye.position.y, eye.position.z), fp)
         lookTarget.lerp(_fpPos.current.addScaledVector(_fpLook.current.set(eye.look.x, eye.look.y, eye.look.z), 10), fp)
@@ -1518,6 +1507,9 @@ export function PlayerAvatar({
     }
 
     if (!isThirdPersonActive) {
+      cameraFocusYRef.current = null // the next time the camera follows, it starts at the body
+      visualYRef.current = null
+      visualOffsetYRef.current = 0
       jumpKeyDownRef.current = false
       lastXZRef.current = null
       positionRef.current.y = sampleTerrainHeightAt(
@@ -1541,7 +1533,12 @@ export function PlayerAvatar({
       cameraLagRef.current.z -= before.z - after.z
     }
     rootFacingRef.current = facingAngle.current
-    group.position.copy(positionRef.current)
+    // Drawn height: eased on foot (a stair is not a pop), exact in every other mode; the real position is untouched.
+    visualYRef.current = isThirdPersonActive
+      ? followBodyVisualY(visualYRef.current, positionRef.current.y, delta, isAirborne(bodyRef.current, groundRef.current))
+      : null
+    visualOffsetYRef.current = visualYRef.current === null ? 0 : visualYRef.current - positionRef.current.y
+    group.position.set(positionRef.current.x, positionRef.current.y + visualOffsetYRef.current, positionRef.current.z)
     group.rotation.y = facingAngle.current
     setPlayerAvatarPose({
       position: [positionRef.current.x, positionRef.current.y, positionRef.current.z],

@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
-import { HoursChart, type ChartSeries, type HourBar, type RebuiltDays, type SiliconLedgerBucket } from './MindcraftChart'
+import { HoursChart, type ChartSeries, type EndedSplit, type HourBar, type RebuiltDays, type SiliconLedgerBucket } from './MindcraftChart'
 import { addDays, formatClock, localDay, type MindcraftBook, type WorkSnapshot } from '../../lib/village/work-vow'
 import {
   filterAgentsByScope,
@@ -256,7 +256,7 @@ function TodayAtAGlance({
   periodKey: string
   periodLabel: string
   snapshot: WorkSnapshot
-  liveToday?: { carbon: number; silicon: number }
+  liveToday?: { carbon: number; silicon: number; siliconByHour?: Record<string, number>; siliconRunning?: number; siliconEnded?: EndedSplit[] }
   carbonOn: boolean
   siliconOn: boolean
 }) {
@@ -585,7 +585,7 @@ export interface MindcraftStatsPanelProps {
   /** Local Mindcraft day key (`YYYY-MM-DD`); defaults to newest ledger day or UTC today. */
   today?: string
   /** Live ticking Carbon & Silicon seconds for today's chart bar and Today totals. */
-  liveToday?: { carbon: number; silicon: number }
+  liveToday?: { carbon: number; silicon: number; siliconByHour?: Record<string, number>; siliconRunning?: number; siliconEnded?: EndedSplit[] }
   /** Optional live work snapshot for Today's Carbon breakdown and Silicon working-now card. */
   snapshot?: WorkSnapshot | null
   /** Optional preloaded ledger data (used in tests or SSR). */

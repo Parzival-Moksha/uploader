@@ -12,6 +12,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { ACADEMY_KEY_COLOR, type AcademyKeyKind } from '../../lib/village/village-academy'
 import type { KeychainKeyView } from '../../lib/village/keychain'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
+import { HostedKeychainPanel } from './HostedKeychainPanel'
+import { workshopKeys } from './workshop-progress'
 import { showNotice } from '../forge/GlobalNotice'
 import { changeKeychain, getKeychainState, refreshKeychain, subscribeKeychain } from './keychain-store'
 import { KitButton, KitCard, KitTabs, useKitStyle } from '../ui-kit'
@@ -62,6 +65,7 @@ function Logo({ item, size = 40 }: { item: KeychainKeyView; size?: number }) {
 
 function KeyCard({ item, focused = false }: { item: KeychainKeyView; focused?: boolean }) {
   // Shown because something needed it: its field is open at once, if it is a key you paste.
+  const localHeld = workshopKeys.useFlags()
   const [adding, setAdding] = useState(focused && item.state !== 'have' && item.envNames.length > 0)
   const [why, setWhy] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -70,6 +74,7 @@ function KeyCard({ item, focused = false }: { item: KeychainKeyView; focused?: b
   const kitStyle = useKitStyle()
   const color = ACADEMY_KEY_COLOR[item.kind]
   const held = item.state === 'have'
+  const reported = item.kind === 'api' && localHeld.has(item.id)
   const blocked = !held ? item.skills.filter(skill => !skill.open) : []
   const others = item.skills.filter(skill => !blocked.includes(skill))
   const details = Boolean(item.note || item.found.length || item.spells.length || item.skills.length)
@@ -115,7 +120,7 @@ function KeyCard({ item, focused = false }: { item: KeychainKeyView; focused?: b
         <div className="min-w-0 flex-1">
           <div className="text-[16px] font-bold leading-tight">{item.name}</div>
           <div className="mt-0.5 flex flex-wrap items-baseline gap-x-2 text-[11.5px]">
-            {held
+            {held || reported
               ? <span data-key-state="have" className="font-bold" style={{ color: HAVE }}>✓ Have</span>
               : item.state === 'unknown'
                 ? <span data-key-state="not-checked" className="opacity-70" title="No script can see this one on your machine: press I have it if you do">To get · not checked</span>
@@ -127,9 +132,13 @@ function KeyCard({ item, focused = false }: { item: KeychainKeyView; focused?: b
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         {item.envNames.length > 0 && !adding && <KitButton variant={held ? 'plain' : 'primary'} data-keychain-add disabled={busy} onClick={() => setAdding(true)}>{held ? 'replace' : 'add key'}</KitButton>}
-        {item.canMark && !item.marked && !held && <KitButton data-keychain-mark disabled={busy} onClick={() => { void mark('have') }}>I have it</KitButton>}
-        {item.marked && <KitButton data-keychain-unmark disabled={busy} onClick={() => { void mark('unmark') }}>unmark</KitButton>}
-        {item.link && !held && <a href={item.link} target="_blank" rel="noreferrer" className="text-[12px] font-bold underline underline-offset-2">get it ↗</a>}
+        <label className="flex cursor-pointer items-center gap-1.5 text-[12px]" title={held && !item.marked ? 'Already detected on this computer' : item.kind === 'api' ? 'An access checklist only; Add key still configures the app' : 'Mark this account as held'}>
+          <input data-keychain-have type="checkbox" checked={held || localHeld.has(item.id)} disabled={busy || (held && !item.marked)} onChange={event => {
+            if (item.kind === 'api') workshopKeys.set(item.id, event.target.checked)
+            else void mark(event.target.checked ? 'have' : 'unmark')
+          }} />Have it
+        </label>
+        {item.link && <a href={item.link} target="_blank" rel="noreferrer" className="text-[12px] font-bold underline underline-offset-2">get it ↗</a>}
         {details && <button type="button" data-keychain-why className="ml-auto text-[11px] underline underline-offset-2 opacity-60 hover:opacity-100" onClick={() => setWhy(open => !open)}>{why ? 'less' : 'why'}</button>}
       </div>
 
@@ -191,19 +200,20 @@ function KeyCard({ item, focused = false }: { item: KeychainKeyView; focused?: b
 }
 
 /** The keychain, filling the box it is put in (the Character menu's Keys tab). `focusKey`: a key to show. */
-export function KeychainPanel({ focusKey, focusNonce }: { focusKey: string | null; focusNonce: number }) {
+function LocalKeychainPanel({ focusKey, focusNonce }: { focusKey: string | null; focusNonce: number }) {
+  const localHeld = workshopKeys.useFlags()
   const { keys, sources, loading, error, scannedAt } = useSyncExternalStore(subscribeKeychain, getKeychainState, getKeychainState)
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const [lit, setLit] = useState<string | null>(null)
   const list = useRef<HTMLDivElement>(null)
   const kitStyle = useKitStyle()
-  const held = keys.filter(key => key.state === 'have').length
+  const held = keys.filter(key => key.state === 'have' || localHeld.has(key.id)).length
   const shown = useMemo(() => {
     const words = query.trim().toLowerCase()
-    const inTab = (key: KeychainKeyView) => filter === 'all' || (filter === 'mine' ? key.state === 'have' : key.state !== 'have')
+    const inTab = (key: KeychainKeyView) => filter === 'all' || (filter === 'mine' ? key.state === 'have' || localHeld.has(key.id) : key.state !== 'have' && !localHeld.has(key.id))
     return keys.filter(key => inTab(key) && (!words || `${key.name} ${key.short} ${key.id} ${key.kind}`.toLowerCase().includes(words)))
-  }, [keys, filter, query])
+  }, [keys, filter, query, localHeld])
   const counts: Record<Filter, number> = { all: keys.length, mine: held, get: keys.length - held }
   const [looked, setLooked] = useState(false)
 
@@ -256,10 +266,16 @@ export function KeychainPanel({ focusKey, focusNonce }: { focusKey: string | nul
       </div>
 
       <div className="shrink-0 pt-2 text-[10.5px] leading-snug opacity-60">
-        Only names are read, never values. Nothing leaves this machine.{' '}
+        Have it notes your access. Add key configures an API on this computer; your access checkmarks stay in this browser.{' '}
         {sources && <button type="button" className="underline underline-offset-2" onClick={() => setLooked(open => !open)}>{looked ? 'less' : 'where it looked'}</button>}
         {looked && sources && <div className="mt-1">{`${sources.envFiles} .env file${sources.envFiles === 1 ? '' : 's'} (this Oasis and ${Math.max(0, sources.folders - 1)} agent folder${sources.folders === 2 ? '' : 's'}) · Claude CLI: ${sources.claudeLogin} · Codex CLI: ${sources.codexLogin} · GitHub CLI: ${sources.ghLogin} · ${sources.plugins} Claude plugin${sources.plugins === 1 ? '' : 's'}`}</div>}
       </div>
     </div>
   )
+}
+
+/** Hosted visitors get only the browser-local checklist; local secret entry never mounts there. */
+export function KeychainPanel(props: { focusKey: string | null; focusNonce: number }) {
+  const hosted = useIsHostedOasis()
+  return hosted ? <HostedKeychainPanel /> : <LocalKeychainPanel {...props} />
 }

@@ -40,8 +40,13 @@ export function studioSpot(station: { x: number; z: number }, index: number): Sp
 }
 
 /** The sign under its name: 'built' once its build ended and it is not working; else its own status. */
-export function buildAgentStatusWord(agent: { building?: { endedAt?: number | null; state?: string | null } | null; status?: string }): string | null {
+export function buildAgentStatusWord(agent: { building?: { endedAt?: number | null; state?: string | null } | null; status?: string; lastTurnAt?: number }): string | null {
   if (!agent.building || agent.status === 'working') return null
-  if (agent.building.state === 'failed') return 'failed'
+  // The engine retains the build result for history even when the owner talks to this agent again.
+  // Keep the failure until a newer turn finishes. A later presence update alone says nothing.
+  if (agent.building.state === 'failed') {
+    if (agent.building.endedAt != null && (agent.lastTurnAt ?? 0) > agent.building.endedAt) return null
+    return 'failed'
+  }
   return agent.building.state === 'built' || agent.building.endedAt ? 'built' : null
 }

@@ -5,6 +5,9 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 
 import { getCameraSnapshot } from '@/lib/camera-bridge'
+import { wrapYaw } from '@/lib/wrap-yaw'
+import { createRoomCommandSender } from '@/lib/world-commands/room-command-sender'
+import { terrainResetEpoch } from '@/lib/forge/terrain-reset-epoch'
 import { getPlayerAnimationState, getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import {
   connectToWorldRoom,
@@ -14,8 +17,7 @@ import {
   type MultiplayerRoomPlayer,
 } from '@/lib/multiplayer-room-client'
 import { worldMutationBus, type WorldMutation } from '@/lib/world-mutation-bus'
-import { legacyMutationToWorldCommand, worldCommandToLegacyMutation } from '@/lib/world-commands/legacy-map'
-import { commandTouchesDurableWorldState } from '@/lib/world-commands/types'
+import { worldCommandToLegacyMutation } from '@/lib/world-commands/legacy-map'
 import { colorForPlayerId as colorForId } from '@/lib/multiplayer-color'
 import {
   getOrCreatePresencePlayerId,
@@ -33,7 +35,7 @@ import { hopFromFullCopy, isCopyFullError, useRoomChip } from '@/lib/room-chip'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useOasisStore } from '@/store/oasisStore'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
-import { appendWorldChatMessage, recentChatBySession, setWorldChatSender, useWorldChat } from '@/lib/world-chat'
+import { appendWorldChatMessage, recentChatBubbleBySession, setWorldChatSender, useWorldChat, type RecentChatBubble } from '@/lib/world-chat'
 import { getRemoteCast } from '../../lib/remote-cast'
 import { RemoteVRMAvatar } from './RemoteVRMAvatar'
 import {
@@ -59,18 +61,6 @@ const INPUT_HEIGHT_EPSILON = 0.06
 const INPUT_YAW_EPSILON = 0.04
 const INPUT_IDLE_SPEED_EPSILON = 0.12
 const REMOTE_RENDER_DELAY_MS = 120
-
-function shouldFallbackToLegacyMutation(error: string | undefined): boolean {
-  if (!error) return true
-  return /unsupported command kind/i.test(error)
-}
-
-function shouldFallbackAfterCommandSendError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  if (/command ack timeout/i.test(message)) return false
-  if (/room left|room disposed|room error/i.test(message)) return false
-  return true
-}
 
 function countLoadedObjects(state: ReturnType<typeof useOasisStore.getState>): number {
   return state.placedCatalogAssets.length
@@ -192,7 +182,9 @@ function makePresenceName(playerId: string): string {
 
 function getLocalPose(): { position: [number, number, number]; yaw: number } | null {
   const avatarPose = getPlayerAvatarPose()
-  if (avatarPose) return { position: avatarPose.position, yaw: avatarPose.yaw }
+  // The walker's facing adds up every turn (PlayerAvatar never wraps it); the room clamped it at +-4 PI, so after a few
+  // circles everyone else saw this body frozen facing one way, running backwards (the owner and Yuri, 16 Dec).
+  if (avatarPose) return { position: avatarPose.position, yaw: wrapYaw(avatarPose.yaw) }
   const camera = getCameraSnapshot()
   if (!camera) return null
   const [fx, , fz] = camera.forward
@@ -236,7 +228,7 @@ function animationStateForSpeed(speed: number): string {
 const TALKABLE_PLAYER_PREFIX = 'party-djinn'
 const TALK_RADIUS_M = 4
 
-function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomPlayer; chatBubble?: string }) {
+function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomPlayer; chatBubble?: RecentChatBubble }) {
   const groupRef = useRef<THREE.Group>(null)
   const hosted = useIsHostedOasis()
   useBodySolid(groupRef, !hosted)
@@ -426,7 +418,8 @@ function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomP
       color={color}
       speed={speed}
       animState={player.animState}
-      chatBubble={chatBubble}
+      chatBubble={chatBubble?.text}
+      chatBubbleId={chatBubble?.id}
     />
   )
 }
@@ -798,67 +791,23 @@ export function MultiplayerPresenceLayer() {
           canWrite: next.canWrite,
           connectedAt: Date.now(),
         })
-        worldMutationBus.setSender(mutation => {
-          const command = legacyMutationToWorldCommand(mutation, {
-            worldId: activeWorldId,
-            actorId: playerId,
-            actorDisplayName: playerNameRef.current,
-            clientId: next.sessionId,
-          })
-          if (!command) {
-            next.sendMutation(mutation)
-            return
-          }
-          const commandIsDurable = commandTouchesDurableWorldState(command.kind)
-          if (commandIsDurable) {
-            useOasisStore.getState().markWorldCommandSubmitted(activeWorldId, command.id)
-          }
-          void next.sendCommand(command).then(event => {
-            if (commandIsDurable) {
-              useOasisStore.getState().markWorldCommandSettled(
-                activeWorldId,
-                command.id,
-                event.kind === 'command.accepted' ? 'accepted' : 'rejected',
-              )
-            }
-            if (event.kind === 'command.rejected') {
-              console.warn('[oasis-room] command rejected:', command.kind, event.error || command.id)
-              if (shouldFallbackToLegacyMutation(event.error)) {
-                try {
-                  if (commandIsDurable) {
-                    useOasisStore.getState().markWorldCommandSettled(activeWorldId, command.id, 'legacy')
-                  }
-                  next.sendMutation(mutation)
-                  window.setTimeout(() => useOasisStore.getState().saveWorldState(), 0)
-                } catch (fallbackError) {
-                  console.warn('[oasis-room] legacy mutation fallback failed:', mutation.kind, fallbackError)
-                  requestCommandRejectRecovery()
-                }
-              } else {
-                requestCommandRejectRecovery()
-              }
-            }
-          }).catch(error => {
-            console.warn('[oasis-room] command send failed:', command.kind, error)
-            if (shouldFallbackAfterCommandSendError(error)) {
-              try {
-                if (commandIsDurable) {
-                  useOasisStore.getState().markWorldCommandSettled(activeWorldId, command.id, 'legacy')
-                }
-                next.sendMutation(mutation)
-                window.setTimeout(() => useOasisStore.getState().saveWorldState(), 0)
-              } catch (fallbackError) {
-                console.warn('[oasis-room] legacy mutation fallback failed:', mutation.kind, fallbackError)
-                requestCommandRejectRecovery()
-              }
-            } else {
-              if (commandIsDurable) {
-                useOasisStore.getState().markWorldCommandSettled(activeWorldId, command.id, 'rejected')
-              }
-              requestCommandRejectRecovery()
-            }
-          })
-        })
+        // Retries in order, nothing through a retired connection, no relief stamp after a reset:
+        // lib/world-commands/room-command-sender.ts.
+        worldMutationBus.setSender(createRoomCommandSender({
+          worldId: activeWorldId,
+          actorId: playerId,
+          actorDisplayName: () => playerNameRef.current,
+          clientId: next.sessionId,
+          sendCommand: command => next.sendCommand(command),
+          sendMutation: mutation => next.sendMutation(mutation),
+          isLive: () => !disposed && connectionRef.current === next,
+          markSubmitted: commandId => useOasisStore.getState().markWorldCommandSubmitted(activeWorldId, commandId),
+          markSettled: (commandId, outcome) => useOasisStore.getState().markWorldCommandSettled(activeWorldId, commandId, outcome),
+          saveWorldState: () => useOasisStore.getState().saveWorldState(),
+          requestRecovery: requestCommandRejectRecovery,
+          terrainResetEpoch,
+          setTimer: (fn, ms) => window.setTimeout(fn, ms),
+        }))
         lastSentPoseRef.current = null
         previousPoseRef.current = null
         lastSentAnimStateRef.current = null
@@ -986,7 +935,7 @@ export function MultiplayerPresenceLayer() {
 
   if (!activeWorldId || players.length === 0) return null
 
-  const bubbles = recentChatBySession(chatMessages, chatNow)
+  const bubbles = recentChatBubbleBySession(chatMessages, chatNow)
   return (
     <group name="multiplayer-presence-layer">
       {players.map(player => (

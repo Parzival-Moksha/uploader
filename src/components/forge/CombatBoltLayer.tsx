@@ -23,10 +23,16 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
-import { BASE_PASSIVE_MANA_PER_SECOND, PLAYER_BASE_STATS, passiveManaIntervalMs } from '@/lib/player-progression'
-import { useAudioManager } from '@/lib/audio-manager'
+import { PLAYER_BASE_STATS } from '@/lib/player-progression'
+import { beginManaSpend, holdManaSpend, manaNow, manaViewFromVitals, queueManaSpend, settleManaSpend, type ManaView, type VitalsDetail } from '@/lib/mana-view'
+import { preloadSound, useAudioManager } from '@/lib/audio-manager'
 import { setPlayerSpellCasting } from '@/lib/player-avatar-runtime'
-import { preloadSpellSoundManifest, spellSoundFor } from '@/lib/spell-sounds'
+import { preloadSpellSoundManifest, spellSoundFor, spellSoundUrlsFor } from '@/lib/spell-sounds'
+import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
+import { loadAnimationClip } from '@/lib/forge/animation-library'
+import { scheduleIdleWork } from '@/lib/schedule-idle-work'
+import { questWorldLoaded } from '@/lib/first-quests/quiet-worlds'
+import { castGestureFor } from './combat-stance'
 import { useOasisStore } from '@/store/oasisStore'
 import { getPvpEnabled, onHitAward, onRemoteBolt, sendPvpCast, sendPvpReportHit, type PvpHitAwardEvent, type PvpRemoteBolt } from '@/lib/pvp-bridge'
 import { VILLAGE_TARGET_PREFIX, damageVillageAgent } from '@/lib/village/village-combat'
@@ -111,11 +117,12 @@ function flightKindFor(spell: CombatSpellId, design: string): FlightKind | null 
   return null
 }
 
+function combatBoltSpell(selected: string | null): CombatSpellId | null {
+  return selected === 'firebolt' || selected === 'lightning-bolt' || selected === 'ice-bolt' ? selected : null
+}
+
 function resolveActiveSpell(): CombatSpellId | null {
-  const selected = useOasisStore.getState().selectedSpellId
-  if (selected === 'firebolt' || selected === 'lightning-bolt' || selected === 'ice-bolt') return selected
-  // No spell armed, or another one (the machine gun, a creation spell): the click is not ours.
-  return null
+  return combatBoltSpell(useOasisStore.getState().selectedSpellId)
 }
 
 /** Each spell's designs (the Bolt lab's letters). */
@@ -207,9 +214,19 @@ const EXPLOSION_SOUND_ID = 'mixkit-explosion-hit'
 const CAST_WHOOSH_ID = 'mixkit-magic-sparkle-whoosh'
 
 /** The cast's sound and level: the owner's own, else the shipped pick for this spell (spell-sounds.ts). */
+function castSoundId(id: string | undefined): string {
+  return !id || id === EXPLOSION_SOUND_ID ? CAST_WHOOSH_ID : id
+}
+
 function castSound(spell: CombatSpellId, settings: OasisSettings): { url: string; volume: number } | null {
-  const id = settings.spellSounds?.[spell]
-  return spellSoundFor([spell, 'bolt-cast'], !id || id === EXPLOSION_SOUND_ID ? CAST_WHOOSH_ID : id)
+  return spellSoundFor([spell, 'bolt-cast'], castSoundId(settings.spellSounds?.[spell]))
+}
+
+function preloadSpellBolt(spell: CombatSpellId, configuredSound: string | undefined): void {
+  preloadBoltSounds([
+    ...spellSoundUrlsFor([spell, 'bolt-cast'], castSoundId(configuredSound)),
+    ...spellSoundUrlsFor([IMPACT_KEY[spell], 'impact'], EXPLOSION_SOUND_ID),
+  ])
 }
 
 const IMPACT_KEY: Record<CombatSpellId, string> = { firebolt: 'impact-fire', 'lightning-bolt': 'impact-lightning', 'ice-bolt': 'impact-ice' }
@@ -220,15 +237,6 @@ function playImpactSound(position: Vec3, spell: CombatSpellId) {
   if (!playBoltSound(impact?.url ?? null, position, 0.9 * (impact?.volume ?? 1))) useAudioManager.getState().play('fireboltHit')
 }
 
-// ─═̷─═̷─💧 MANA, as the client knows it ─═̷─═̷─💧
-/** `at`: when the last point came back (so the next one is due one interval later). */
-interface ManaView { mana: number; maxMana: number; perSecond: number; at: number }
-
-function manaNow(view: ManaView | null, now = Date.now()): number | null {
-  if (!view) return null
-  const gained = Math.floor((now - view.at) / passiveManaIntervalMs(view.perSecond))
-  return Math.min(view.maxMana, view.mana + Math.max(0, gained))
-}
 
 /** Test and debug handle: the last casts (aim, origin, impact), read by the playtest. */
 interface BoltDebugEntry { id: string; spell: CombatSpellId; design: string; fromHand: boolean; origin: Vec3; direction: Vec3; aimPoint: Vec3; impactDistance: number | null; impactObjectId: string | null; impact?: Vec3 | null; impactTarget?: string | null }
@@ -259,7 +267,9 @@ const emptyFx = (): FxState => ({ hits: [], bolts: [], trails: [], impacts: [], 
 const v3 = (v: THREE.Vector3): Vec3 => [v.x, v.y, v.z]
 
 // ─═̷─═̷─🎯 THE LAYER ─═̷─═̷─🎯
-export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; settings: OasisSettings }) {
+export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
+  enabled: boolean; settings: OasisSettings; warmOnLoad?: boolean
+}) {
   const { camera, gl, scene } = useThree()
   // Everything alive lives in one ref, advanced in one frame loop; one render per frame while anything is alive.
   const fxRef = useRef<FxState>(emptyFx())
@@ -282,7 +292,6 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   const localBoltIdsRef = useRef<Set<string>>(new Set())
   const manaRef = useRef<ManaView | null>(null)
   // Casts sent whose reply has not come back: a reply's mana is from before them, so they are taken off it.
-  const pendingCastsRef = useRef(0)
   const spellStatsRef = useRef<{ speed: number; damage: number; cost: number }>({ speed: PLAYER_BASE_STATS.fireboltSpeedMetersPerSecond, damage: 14, cost: PLAYER_BASE_STATS.fireboltManaCost })
   const flashRef = useRef<{ el: HTMLDivElement | null; alpha: number }>({ el: null, alpha: 0 })
 
@@ -389,21 +398,9 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   useEffect(() => {
     const onVitals = (event: Event) => {
       type Stats = { passiveManaPerSecond?: unknown; fireboltDamage?: unknown; fireboltManaCost?: unknown }
-      const detail = (event as CustomEvent<{ mana?: unknown; maxMana?: unknown; manaPerSecond?: unknown; manaNextInMs?: unknown; stats?: Stats; playerStats?: Stats }>).detail
+      const detail = (event as CustomEvent<VitalsDetail & { stats?: Stats }>).detail
       if (!detail || typeof detail.mana !== 'number') return
-      const perSecond = typeof detail.manaPerSecond === 'number' ? detail.manaPerSecond
-        : typeof detail.stats?.passiveManaPerSecond === 'number' ? detail.stats.passiveManaPerSecond
-        : typeof detail.playerStats?.passiveManaPerSecond === 'number' ? detail.playerStats.passiveManaPerSecond
-        : manaRef.current?.perSecond ?? BASE_PASSIVE_MANA_PER_SECOND
-      // The server says when the next point is due; otherwise count from now (never ahead of the server).
-      const interval = passiveManaIntervalMs(perSecond)
-      const nextIn = typeof detail.manaNextInMs === 'number' ? Math.max(0, Math.min(interval, detail.manaNextInMs)) : interval
-      manaRef.current = {
-        mana: detail.mana,
-        maxMana: typeof detail.maxMana === 'number' ? detail.maxMana : manaRef.current?.maxMana ?? PLAYER_BASE_STATS.mana,
-        perSecond,
-        at: Date.now() - (interval - nextIn),
-      }
+      manaRef.current = manaViewFromVitals(detail, manaRef.current)
       if (typeof detail.stats?.fireboltDamage === 'number') spellStatsRef.current.damage = detail.stats.fireboltDamage
       if (typeof detail.stats?.fireboltManaCost === 'number') spellStatsRef.current.cost = detail.stats.fireboltManaCost
     }
@@ -460,40 +457,49 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     // The bolt leaves the hand a third into the throw, with its sound and, in a shared world, its message.
     // (Not after a world switch or a K.O. in the throw's first third, nor after the layer is gone: Merge Goat, 69c5eac1.)
     const castWorld = useOasisStore.getState().activeWorldId
-    const spendMana = () => {
-      // Spend locally at the release; the server records it (and corrects us) behind.
-      if (known !== null && manaRef.current) {
+    const spendMana = (have: number | null) => {
+      // Spend locally at the release, from what is left THEN (not at the click: a Sky Leap in the throw's wind-up may have spent since); the server records it (and corrects us) behind.
+      if (have !== null && manaRef.current) {
         const view = manaRef.current
-        window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { mana: known - cost, maxMana: view.maxMana, manaPerSecond: view.perSecond } }))
+        window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: { mana: have - cost, maxMana: view.maxMana, manaPerSecond: view.perSecond } }))
       }
-      pendingCastsRef.current += 1
-      const settle = (progression: unknown) => {
-        pendingCastsRef.current = Math.max(0, pendingCastsRef.current - 1)
-        const p = progression as { mana?: unknown } | undefined
-        if (!p || typeof p.mana !== 'number') return null
-        return { ...p, mana: Math.max(0, p.mana - cost * pendingCastsRef.current) }
-      }
-      void fetch('/api/profile/spells/firebolt', {
+      // One ledger for every spell that spends (the Sky Leap too): an older answer arriving late is dropped, not taken.
+      const seq = beginManaSpend()
+      const worldId = useOasisStore.getState().activeWorldId
+      // One spend at the server at a time (lib/mana-view.ts): the answers then come back in the order it committed them.
+      queueManaSpend(signal => fetch('/api/profile/spells/firebolt', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ worldId: useOasisStore.getState().activeWorldId, spell }),
+        body: JSON.stringify({ worldId, spell }),
+        signal,
       })
         .then(async response => {
           const data = await response.json().catch(() => ({})) as SpellCastResponse
+          if (signal.aborted) return // given up on while it was out: its late reply is not taken (lib/mana-view.ts)
           if (typeof data.spell?.speedMetersPerSecond === 'number') spellStatsRef.current.speed = data.spell.speedMetersPerSecond
           if (typeof data.spell?.damage === 'number') spellStatsRef.current.damage = data.spell.damage
-          const progression = settle(data.progression)
+          const progression = settleManaSpend(seq, data.progression)
           if (!response.ok || !data.ok) {
-            if (progression) window.dispatchEvent(new CustomEvent('oasis:firebolt-failed', { detail: { ...data, progression } }))
+            if (progression) {
+              window.dispatchEvent(new CustomEvent('oasis:firebolt-failed', { detail: { ...data, progression } }))
+              // The server's count is the truth: every view (the leap's too) takes it, so a denied cast is not followed by a free one.
+              window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: progression }))
+            }
             return
           }
           if (progression) window.dispatchEvent(new CustomEvent('oasis:player-vitals', { detail: progression }))
         })
-        .catch(() => { settle(undefined) })
+        .catch(() => { holdManaSpend(seq) }), () => holdManaSpend(seq)) // no answer: the point stays reserved (it may still commit)
     }
     const release = () => {
       releaseTimerRef.current = null
       if (useOasisStore.getState().activeWorldId !== castWorld || !canCastBolt()) return
+      // The mana is looked at again as the bolt leaves: a Sky Leap in the wind-up may have spent it since the click.
+      const have = manaNow(manaRef.current)
+      if (have !== null && have < cost) {
+        window.dispatchEvent(new CustomEvent('oasis:firebolt-failed', { detail: { error: 'Not enough mana' } }))
+        return
+      }
       spawn(spell, design, aim, speed, damage, id, true)
       const log = debugLog()
       if (log) {
@@ -518,7 +524,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
       // (direction: where it flew, for page probes of the aim; website/docs/developer/free-mouse-camera.md.)
       window.dispatchEvent(new CustomEvent('oasis:spell-cast', { detail: { spell, damage, direction: [aim.direction.x, aim.direction.y, aim.direction.z] } }))
       // The mana goes when the bolt leaves the hand: one cancelled by a K.O. or a world switch costs nothing (Merge Goat, 354460b6).
-      spendMana()
+      spendMana(have)
     }
     if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current)
     releaseTimerRef.current = window.setTimeout(release, Math.round(interval * RELEASE_FRACTION))
@@ -530,11 +536,27 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     if (releaseTimerRef.current !== null) window.clearTimeout(releaseTimerRef.current)
   }, [])
 
+  const selectedBolt = useOasisStore(s => combatBoltSpell(s.selectedSpellId))
+  const worldReady = useOasisStore(questWorldLoaded)
+  const walkable = useWorldWalkable()
+  const fireSound = settings.spellSounds?.firebolt
+  const selectedSound = selectedBolt ? settings.spellSounds?.[selectedBolt] : undefined
   useEffect(() => {
-    void preloadSpellSoundManifest().then(() => {
-      preloadBoltSounds([spellSoundFor('impact', EXPLOSION_SOUND_ID)?.url, spellSoundFor('firebolt', CAST_WHOOSH_ID)?.url])
-    })
-  }, [])
+    if (!worldReady || !walkable || !warmOnLoad) return
+    let cancelled = false
+    const warmAudio = () => {
+      if (cancelled) return
+      preloadSpellBolt('firebolt', fireSound)
+      if (selectedBolt && selectedBolt !== 'firebolt') preloadSpellBolt(selectedBolt, selectedSound)
+    }
+    warmAudio()
+    void preloadSpellSoundManifest().then(warmAudio)
+    preloadSound('fireboltCast')
+    preloadSound('fireboltHit')
+    void loadAnimationClip(castGestureFor('firebolt').clip)
+    if (selectedBolt && selectedBolt !== 'firebolt') void loadAnimationClip(castGestureFor(selectedBolt).clip)
+    return () => { cancelled = true }
+  }, [worldReady, walkable, warmOnLoad, fireSound, selectedBolt, selectedSound])
 
   useEffect(() => onHitAward(awardPvpDamageXp), [awardPvpDamageXp])
 
@@ -619,12 +641,33 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
     }
   }, [castBolt, enabled, gl])
 
-  // ─═̷─ Shader warm-up: the first time play mode is on, every design's look is mounted once
-  // and stays (BoltWarmup): drawn for three frames through the real pipeline, then hidden, so
-  // its shader programs are built then and never released (Storm Lance used to rebuild its
-  // shader on every cast; a design's first cast stalled 80-180 ms). ─═̷─
-  const [warm, setWarm] = useState(false)
-  useEffect(() => { if (enabled) setWarm(true) }, [enabled])
+  // Firebolt and the armed spell get their programs first. Keep the warm materials mounted
+  // so Three can reuse them. The other existing warmups run in idle periods after entry.
+  const [warmGroups, setWarmGroups] = useState<WarmupGroup[]>([])
+  useEffect(() => {
+    if (!worldReady || !walkable || !warmOnLoad) return
+    setWarmGroups(current => {
+      const next = new Set(current).add('firebolt')
+      if (selectedBolt) next.add(selectedBolt)
+      return next.size === current.length ? current : [...next]
+    })
+  }, [worldReady, walkable, warmOnLoad, selectedBolt])
+
+  useEffect(() => {
+    if (!worldReady || !walkable || !warmOnLoad || !enabled) return
+    const groups: WarmupGroup[] = ['lightning-bolt', 'ice-bolt', 'placement']
+    let cancelIdle = () => {}
+    const next = () => {
+      const group = groups.shift()
+      if (!group) return
+      cancelIdle = scheduleIdleWork(() => {
+        setWarmGroups(current => current.includes(group) ? current : [...current, group])
+        next()
+      })
+    }
+    next()
+    return () => cancelIdle()
+  }, [worldReady, walkable, warmOnLoad, enabled])
 
   // ─═̷─ Thunder flash: one DOM div, its opacity set from the frame loop (no React state) ─═̷─
   useEffect(() => {
@@ -731,7 +774,7 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
   const fx = fxRef.current
   return (
     <group name="combat-bolt-layer">
-      {warm && <BoltWarmup />}
+      {warmGroups.map(group => <BoltWarmup key={group} group={group} />)}
       <BoltSmoke enabled={settings.boltSmoke !== false} />
       {fx.trails.map(t => <TrailView key={t.id} fx={t} />)}
       {fx.bolts.map(b => <BoltView key={b.id} bolt={b} />)}
@@ -748,7 +791,12 @@ export function CombatBoltLayer({ enabled, settings }: { enabled: boolean; setti
 
 // ─═̷─═̷─🔥 WARM-UP SET ─═̷─═̷─🔥
 const WARM_Y = -1000
-const FLIGHT_KINDS: FlightKind[] = ['comet', 'solar', 'phoenix', 'tesla', 'crystal', 'frozen', 'boreal']
+type WarmupGroup = CombatSpellId | 'placement'
+const WARM_IMPACTS: Record<WarmupGroup, readonly ImpactFxKind[]> = {
+  firebolt: ['critical'], 'lightning-bolt': ['energy'], 'ice-bolt': [],
+  placement: ['groundslam', 'stonespikes', 'tidalnova', 'tornado', 'waterimpact',
+    'skypillar', 'prismshatter', 'inkbloom', 'fireflies', 'confettipop'],
+}
 const KIND_SPELL: Record<FlightKind, [CombatSpellId, string]> = {
   comet: ['firebolt', 'A'], solar: ['firebolt', 'B'], phoenix: ['firebolt', 'C'],
   tesla: ['lightning-bolt', 'B'],
@@ -756,15 +804,17 @@ const KIND_SPELL: Record<FlightKind, [CombatSpellId, string]> = {
 }
 
 /** One of every look, frozen mid-life, out of sight (frustum-culled, never drawn). Mounted once, never re-rendered. */
-const BoltWarmup = memo(function BoltWarmup() {
+const BoltWarmup = memo(function BoltWarmup({ group }: { group: WarmupGroup }) {
   const set = useMemo(() => {
     const p: Vec3 = [0, 0, 0]
-    const bolts = FLIGHT_KINDS.map(kind => {
+    const kinds = (Object.keys(KIND_SPELL) as FlightKind[]).filter(kind => KIND_SPELL[kind][0] === group)
+    const bolts = kinds.map(kind => {
       const [spell, design] = KIND_SPELL[kind]
       return { ...createBolt({ id: `warm-${kind}`, spell, design, origin: p, direction: [0, 0, -1], speed: 24, damage: 0, impactDistance: null, impactObjectId: null, local: false }), age: 0.2 }
     })
     const trails = bolts.map(b => ({ ...FLIGHT[flightKindFor(b.spell, b.design) ?? 'comet'].trail(p, b), age: 0.1 }))
     const impacts: ImpactFx[] = bolts.map(b => ({ ...FLIGHT[flightKindFor(b.spell, b.design) ?? 'comet'].impact(p, b), age: 0.1 }))
+    if (group !== 'lightning-bolt') return { bolts, trails, impacts, plasma: null, strike: null }
     impacts.push({ kind: 'plasma', id: 'warm-plasma-i', position: p, age: 0.1, ttl: 0.7, seed: 1, groundingTargets: [] })
     impacts.push({ kind: 'thunder', id: 'warm-thunder-i', position: p, age: 0.1, ttl: 0.85, seed: 1 })
     const zero = new THREE.Vector3()
@@ -772,7 +822,7 @@ const BoltWarmup = memo(function BoltWarmup() {
     const plasma: PlasmaFilamentBolt = { id: 'warm-plasma', origin: p, length: 4, direction: [0, 0, -1], age: 0.1, ttl: 0.9, damage: 0, seed: 1, curves: buildPlasmaBolt(zero, dir, 4, 1) }
     const strike: ThunderboltStrike = { id: 'warm-strike', groundPoint: p, age: 0.5, ttl: 1, damage: 0, seed: 1, segments: buildThunderbolt(zero, 1), target: null }
     return { bolts, trails, impacts, plasma, strike }
-  }, [])
+  }, [group])
   const groupRef = useRef<THREE.Group>(null)
   useEffect(() => {
     const group = groupRef.current
@@ -793,20 +843,9 @@ const BoltWarmup = memo(function BoltWarmup() {
       {set.trails.map(t => <TrailView key={t.id} fx={t} />)}
       {set.bolts.map(b => <BoltView key={b.id} bolt={b} />)}
       {set.impacts.map(i => <ImpactView key={i.id} fx={i} />)}
-      <PlasmaFilamentMesh bolt={set.plasma} />
-      <ThunderboltMesh strike={set.strike} />
-      <ImpactFx kind="critical" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="energy" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="groundslam" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="stonespikes" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="tidalnova" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="tornado" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="waterimpact" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="skypillar" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="prismshatter" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="inkbloom" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="fireflies" position={[0, 0, 0]} hold={0.1} />
-      <ImpactFx kind="confettipop" position={[0, 0, 0]} hold={0.1} />
+      {set.plasma && <PlasmaFilamentMesh bolt={set.plasma} />}
+      {set.strike && <ThunderboltMesh strike={set.strike} />}
+      {WARM_IMPACTS[group].map(kind => <ImpactFx key={kind} kind={kind} position={[0, 0, 0]} hold={0.1} />)}
     </group>
   )
 })

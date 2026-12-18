@@ -9,6 +9,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { useAudioManager } from '@/lib/audio-manager'
 import { useUILayer } from '@/lib/input-manager'
 import { exportWorld, importWorld, type WorldMeta } from '@/lib/forge/world-persistence'
+import { newestWorldsFirst } from '@/lib/forge/world-list-order'
 import { SettingsContext } from '@/components/scene-lib'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { ensureViewerCookie, VIEWER_IDENTITY_EVENT } from '@/lib/viewer-identity-bootstrap'
@@ -874,10 +875,10 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               filters strictly so multi-user privacy holds. */}
           {(tab === 'my' || (tab === 'public' && publicFilter === 'mine')) && (() => {
             const isLocal = oasisMode === 'local'
-            const myWorlds = worldRegistry.filter(w =>
+            const myWorlds = newestWorldsFirst(worldRegistry.filter(w =>
               w.id !== WELCOME_HUB_WORLD_ID
               && (isLocal || w.ownedByViewer === true || w.userId === viewerUserId),
-            )
+            ))
             return (
               <div className="mb-3 mt-3">
                 {multiplayer && publicFilter === 'mine' && (
@@ -977,7 +978,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               if (publicFilter === 'unlisted') return v === 'unlisted' || v === 'only-with-link' || v === 'unlisted_edit'
               return false
             }
-            const publicWorlds = worldRegistry.filter(w => filterVis(w))
+            const publicWorlds = newestWorldsFirst(worldRegistry.filter(w => filterVis(w)))
             const PILL = WORLD_PILLS
             return (
               <div className="mb-3 rounded-md border border-white/10 bg-white/5 p-2">

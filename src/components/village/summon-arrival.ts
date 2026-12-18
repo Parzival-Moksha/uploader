@@ -12,6 +12,8 @@ import { setVillageAgentSkin } from '../../lib/village/village-memory'
 import { spotInFront } from '../../lib/village/summon-defaults'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { callVillageAgent, currentVillageWorld, setVillageHome } from './village-homes'
+import { startSummonShow } from './summon-cast'
+import { watchWorldVisit } from '../../lib/forge/place-media-here'
 
 export interface ArrivalChoices {
   /** /avatars/gallery/….vrm, or '' to let the village pick. */
@@ -39,14 +41,30 @@ export function afterSummon(agentId: string, choices: ArrivalChoices): void {
   // Taken now, while the caster still stands where the spell was cast.
   const pose = choices.here ? getPlayerAvatarPose() : null
   const world = choices.here ? currentVillageWorld() : null
+  // The show belongs to the world this was cast in: it is dropped if he has been anywhere else by the time it would start.
+  const visit = watchWorldVisit()
+  window.setTimeout(() => visit.stop(), SHOW_WAIT_MS)
   whenSession(agentId, key => {
     if (choices.avatar) setVillageAgentSkin(key, choices.avatar)
     const role = choices.role?.trim()
     if (role) getAgentEngineClient().setCharacter(agentId, { role }).catch(() => { /* it can be written in its settings */ })
     if (pose && world) {
-      void setVillageHome(world, key, spotInFront(pose.position, pose.forward))
+      const spot = spotInFront(pose.position, pose.forward)
+      void setVillageHome(world, key, spot)
         .then(() => callVillageAgent(key, world))
-        .catch(() => { /* it stands on the ring instead */ })
+        // Its circle opens where it stands and it steps out of nothing inside it (summon-cast.ts).
+        .then(() => startSummonShow(agentId, spot, visit))
+        .catch(() => { visit.stop() /* it stands on the ring instead */ })
+    } else {
+      startSummonShow(agentId, null, visit)
     }
   })
+}
+
+/** An agent that never gets a session: its show's watch ends with whenSession's own wait. */
+const SHOW_WAIT_MS = 5 * 60_000 + 1000
+
+/** The circle's show for a summon that has no afterSummon of its own (a continued session): at the agent's own place. */
+export function showSummonCircle(agentId: string): void {
+  startSummonShow(agentId, null, watchWorldVisit())
 }

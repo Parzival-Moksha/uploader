@@ -31,7 +31,7 @@ export function getVillageIdentity(): IdentityFile | null { return file }
 export function getVillageIdentityVersion(): number { return version }
 
 /** The choices an agent keeps (its voice and how it speaks, its panel colour, the body he picked). */
-export const STORED_CHOICES = ['voice', 'voicePicked', 'ownVoice', 'speed', 'accent', 'skin', 'skinPicked'] as const
+export const STORED_CHOICES = ['voice', 'voicePicked', 'ownVoice', 'speed', 'accent', 'skin', 'skinPicked', 'autoSpeak'] as const
 const VOICE_CHOICES = ['voice', 'ownVoice', 'speed', 'accent'] as const
 
 type KeyedAgent = { id: string; sessionId?: string | null; identity?: string | null }
@@ -155,6 +155,7 @@ function importThisBrowser(): IdentityOp[] {
     accent: readLocal('oasis.village.accentColors.v1') as never,
     come: readLocal('oasis.village.come') as never,
     follow: readLocal('oasis.village.follow') as never,
+    autoSpeak: readLocal('oasis.village.autoSpeak') as never,
   })
 }
 

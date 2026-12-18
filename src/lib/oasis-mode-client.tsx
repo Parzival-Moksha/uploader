@@ -94,7 +94,10 @@ export function useClientOasisMode(): ClientOasisMode {
 }
 
 export function useIsHostedOasis(): boolean {
-  return useClientOasisMode() === 'hosted'
+  const mode = useClientOasisMode()
+  // A failed session init can leave the runtime context at its local default.
+  // A hosted build must keep local account/key forms out even in that state.
+  return process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted' || mode === 'hosted'
 }
 
 export function useOasisCapabilities(): ClientOasisCapabilities {

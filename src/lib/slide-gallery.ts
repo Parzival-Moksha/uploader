@@ -60,12 +60,74 @@ function clamp(value: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, value))
 }
 
-/** Board height grows with the deck so a long deck's arc is not a row of specks; the radius follows from the pitch. */
+/** The ground is 100 x 100 m around the centre; a circle's boards stay within this reach of it (board half-width and the star platform's rim fit in the rest). */
+export const CIRCLE_REACH = 36
+
+/** The shape range of a slide board, width over height: wider or taller pictures sit letterboxed or pillarboxed inside a board of this limit.
+ *  The ONE sizing contract: the layout spaces boards by this number, each placement carries it (imageBoardAspect), and the renderer draws
+ *  exactly that board whatever the picture really is (or a caller claimed it to be). */
+export const SLIDE_BOARD_ASPECT_MIN = 1 / 8
+export const SLIDE_BOARD_ASPECT_MAX = 8
+export function slideBoardAspect(width: unknown, height: unknown): number {
+  const w = Number(width)
+  const h = Number(height)
+  if (!(w > 0) || !(h > 0) || !Number.isFinite(w) || !Number.isFinite(h)) return DEFAULT_ASPECT
+  return Math.min(SLIDE_BOARD_ASPECT_MAX, Math.max(SLIDE_BOARD_ASPECT_MIN, w / h))
+}
+/** The drawn board and the picture fitted inside it, for a board of `scale` metres high. No boardAspect: the board takes the picture's own shape.
+ *  A boardAspect (clamped to the contract's range): the board is exactly that shape and the whole picture sits inside it, letterboxed or pillarboxed. */
+export function fitPictureInBoard(pictureAspect: number, boardAspect: number | undefined, scale: number): { w: number; h: number; fitW: number; fitH: number; letterboxed: boolean } {
+  const a = Number.isFinite(pictureAspect) && pictureAspect > 0 ? pictureAspect : 1
+  if (typeof boardAspect !== 'number' || !Number.isFinite(boardAspect) || !(boardAspect > 0)) {
+    return { w: scale * a, h: scale, fitW: scale * a, fitH: scale, letterboxed: false }
+  }
+  const board = Math.min(SLIDE_BOARD_ASPECT_MAX, Math.max(SLIDE_BOARD_ASPECT_MIN, boardAspect))
+  const w = scale * board
+  const h = scale
+  const wide = a >= board
+  return { w, h, fitW: wide ? w : h * a, fitH: wide ? w / a : h, letterboxed: Math.abs(a - board) > 0.01 }
+}
+/** How far a slide's frame reaches past the board on each side, in board heights (rustic bars 0.05, hologram corners 0.09): spacing and focus count the
+ *  OUTER width, board + two reaches, so a thin portrait's frame never meets its neighbour's. */
+export const SLIDE_FRAME_REACH = 0.1
+export function slideOuterAspect(boardAspect: number): number {
+  return boardAspect + 2 * SLIDE_FRAME_REACH
+}
+/** What the camera frames when it focuses a picture: a slide board (frame included), else a video's 16:9, else a square. */
+export function focusFrameAspect(imageBoardAspect: number | undefined, isVideo: boolean): number {
+  if (typeof imageBoardAspect === 'number' && Number.isFinite(imageBoardAspect) && imageBoardAspect > 0) {
+    return slideOuterAspect(Math.min(SLIDE_BOARD_ASPECT_MAX, Math.max(SLIDE_BOARD_ASPECT_MIN, imageBoardAspect)))
+  }
+  return isVideo ? 16 / 9 : 1
+}
+/** How far the camera stands from a flat face of `height` x `width` so it fills `fill` of the limiting axis. */
+export function focusDistance(height: number, width: number, vFovRad: number, viewportAspect: number, fill: number): number {
+  const hFov = 2 * Math.atan(Math.tan(vFovRad / 2) * viewportAspect)
+  return Math.max((height / 2) / Math.tan(vFovRad / 2) / fill, (width / 2) / Math.tan(hFov / 2) / fill)
+}
+/** The widest the curve opens: a bit short of a full ring, so the first and last boards never meet behind the walker. */
+const ARC_MAX = Math.PI * 1.8
+/** A corridor longer than this runs off the 100 m ground; a boards deck that long gets its own slab to stand on. */
+export const CORRIDOR_ON_GROUND = 44
+
+/** Board height grows with the deck so a long deck's arc is not a row of specks; the radius follows from the pitch.
+ *  A long deck would push the radius past the ground (slides hanging over the void): the radius stops at CIRCLE_REACH, the curve opens wider
+ *  (up to a 1.8 pi ring around the walker), and only then do the boards get smaller. */
 export function slideLayout(count: number, maxAspect: number): { radius: number; boardHeight: number; arcRadians: number } {
-  const boardHeight = clamp(2.6 + 0.12 * count, 3.2, 6.5)
-  const pitch = boardHeight * maxAspect * 1.1
-  const arcRadians = count <= 1 ? 0 : ARC
-  const radius = count <= 1 ? 9 : Math.max(10, ((count - 1) * pitch) / arcRadians)
+  let boardHeight = clamp(2.6 + 0.12 * count, 3.2, 6.5)
+  if (count <= 1) return { radius: 9, boardHeight, arcRadians: 0 }
+  const pitchPerHeight = maxAspect * 1.1
+  let arcRadians = ARC
+  let radius = Math.max(10, ((count - 1) * boardHeight * pitchPerHeight) / arcRadians)
+  if (radius > CIRCLE_REACH) {
+    radius = CIRCLE_REACH
+    const needed = ((count - 1) * boardHeight * pitchPerHeight) / radius
+    if (needed <= ARC_MAX) arcRadians = needed
+    else {
+      arcRadians = ARC_MAX
+      boardHeight = Math.max(1e-6, (radius * arcRadians) / ((count - 1) * pitchPerHeight))
+    }
+  }
   return { radius, boardHeight, arcRadians }
 }
 
@@ -117,6 +179,19 @@ function corridorPlatform(length: number, halfWidth: number, centerZ: number): C
       { type: 'box', position: [0, -0.1, 0], scale: [width - 0.7, 0.3, length + 11.3], color: '#0b1020', roughness: 0.35, metalness: 0.6 },
       { type: 'particle_emitter', position: [0, 3, 0], scale: [width, 5, length], color: '#c7d2fe', particleCount: 140, particleType: 'dust', speed: 0.4 },
     ],
+  }
+}
+
+/** A long boards corridor runs past the 100 m ground: a pale stone slab (top 3 cm above the ground, so no flicker) keeps every slide standing on something. */
+function boardsCorridorSlab(length: number, halfWidth: number, centerZ: number): CraftedScene {
+  const width = (halfWidth + 6) * 2
+  return {
+    id: 'slides-platform',
+    name: 'Gallery floor',
+    prompt: 'Slide gallery floor (generated)',
+    position: [0, 0, centerZ],
+    createdAt: EPOCH,
+    objects: [{ type: 'box', position: [0, -0.12, 0], scale: [width, 0.3, length + 12], color: '#d9d2c3', roughness: 0.85, metalness: 0 }],
   }
 }
 
@@ -173,8 +248,8 @@ function slidePoses(kind: SlideLayoutKind, count: number, boardHeight: number, m
 export function slidesToGalleryWorld(slides: SlideImage[], style: SlideStyle, deckId = 'slides', layoutKind: SlideLayoutKind = 'circle'): SlideWorldParts {
   const deck = slides.slice(0, SLIDE_MAX).filter(slide => slide.url)
   const count = deck.length
-  const aspects = deck.map(slide => (slide.width > 0 && slide.height > 0 ? clamp(slide.width / slide.height, 0.5, 3) : DEFAULT_ASPECT))
-  const maxAspect = aspects.length ? Math.max(...aspects) : DEFAULT_ASPECT
+  const aspects = deck.map(slide => slideBoardAspect(slide.width, slide.height))
+  const maxAspect = aspects.length ? slideOuterAspect(Math.max(...aspects)) : slideOuterAspect(DEFAULT_ASPECT)
   const { radius, boardHeight, arcRadians } = slideLayout(count, maxAspect)
   const { poses, extent } = slidePoses(layoutKind, count, boardHeight, maxAspect, { radius, arcRadians })
   const lift = style === 'boards' ? Math.max(1.0, boardHeight * 0.3) : Math.max(1.4, boardHeight * 0.4)
@@ -199,6 +274,7 @@ export function slidesToGalleryWorld(slides: SlideImage[], style: SlideStyle, de
       imageUrl: slide.url,
       imageFrameStyle: style === 'boards' ? 'rustic' : 'hologram',
       imageFrameThickness: 1,
+      imageBoardAspect: aspect,
     })
 
     craftedScenes.push({
@@ -212,6 +288,7 @@ export function slidesToGalleryWorld(slides: SlideImage[], style: SlideStyle, de
   })
 
   if (style === 'stars' && count > 0) craftedScenes.push(layoutKind === 'circle' ? starPlatform(radius) : corridorPlatform(extent.length, extent.halfWidth, extent.centerZ))
+  else if (style === 'boards' && layoutKind !== 'circle' && extent.length > CORRIDOR_ON_GROUND) craftedScenes.push(boardsCorridorSlab(extent.length, extent.halfWidth, extent.centerZ))
 
   const lights: SlideLight[] = style === 'boards'
     ? [

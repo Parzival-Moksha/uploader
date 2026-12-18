@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Forms altar thumbnail">
+  <defs>
+    <linearGradient id="bg-forms" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#083344"/><stop offset="1" stop-color="#0b1020"/></linearGradient>
+    <radialGradient id="glow-forms" cx=".5" cy=".5" r=".6"><stop offset="0" stop-color="#22d3ee" stop-opacity=".55"/><stop offset="1" stop-color="#22d3ee" stop-opacity="0"/></radialGradient>
+    <linearGradient id="face-forms" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16233a"/><stop offset="1" stop-color="#0a1222"/></linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="28" fill="url(#bg-forms)"/>
+  <ellipse cx="128" cy="132" rx="118" ry="96" fill="url(#glow-forms)"/>
+  <rect x="26" y="58" width="204" height="140" rx="20" fill="#020617" opacity=".6" transform="translate(0 6)"/>
+  <rect x="26" y="58" width="204" height="140" rx="20" fill="url(#face-forms)" stroke="#22d3ee" stroke-width="5"/>
+  <rect x="36" y="68" width="184" height="6" rx="3" fill="#22d3ee" opacity=".35"/>
+  <path d="M82 178l16-70h60l16 70z" fill="#0b2a3a" stroke="#67e8f9" stroke-width="3" stroke-linejoin="round"/>
+  <rect x="96" y="96" width="64" height="12" rx="4" fill="#164e63" stroke="#a5f3fc" stroke-width="2"/>
+  <rect x="104" y="116" width="48" height="8" rx="4" fill="#a5f3fc" opacity=".85"/>
+  <rect x="104" y="132" width="48" height="8" rx="4" fill="#a5f3fc" opacity=".55"/>
+  <rect x="104" y="148" width="30" height="8" rx="4" fill="#a5f3fc" opacity=".4"/>
+  <circle cx="128" cy="82" r="11" fill="#22d3ee"/>
+  <circle cx="128" cy="82" r="11" fill="none" stroke="#ecfeff" stroke-width="2.5"/>
+  <g stroke="#67e8f9" stroke-opacity=".7" stroke-width="3" stroke-linecap="round"><path d="M104 74l-8-6M152 74l8-6M128 62v-8"/></g>
+  <path d="M60 222h136" stroke="#22d3ee" stroke-opacity=".4" stroke-width="5" stroke-linecap="round"/>
+</svg>

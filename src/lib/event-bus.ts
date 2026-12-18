@@ -37,7 +37,7 @@ export type OasisCommand =
   | { type: 'UNFOCUS_IMAGE' }
   | { type: 'NEXT_SLIDE' }
   | { type: 'PREV_SLIDE' }
-  | { type: 'ADD_AGENT_WINDOW'; payload: { agentType: AgentWindowType; position: [number, number, number]; sessionId?: string; npcId?: string; label?: string; renderMode?: AgentWindowRenderMode; width?: number; height?: number; scale?: number; frameStyle?: string; frameThickness?: number; browserSurfaceMode?: BrowserSurfaceMode; surfaceUrl?: string; captureSourceId?: string; captureSourceName?: string; captureFps?: number } }
+  | { type: 'ADD_AGENT_WINDOW'; payload: { agentType: AgentWindowType; position: [number, number, number]; sessionId?: string; npcId?: string; label?: string; renderMode?: AgentWindowRenderMode; width?: number; height?: number; scale?: number; frameStyle?: string; frameThickness?: number; browserSurfaceMode?: BrowserSurfaceMode; surfaceUrl?: string; captureSourceId?: string; captureSourceName?: string; captureFps?: number; anchorMode?: 'detached' | 'next-to' | 'above' } }
   | { type: 'REMOVE_AGENT_WINDOW'; payload: { id: string } }
 
   // Camera
@@ -157,6 +157,36 @@ export function dispatch(cmd: OasisCommand): void {
 
 let storeHandlerUnsub: (() => void) | null = null
 
+/**
+ * The window a placement click makes. It is DETACHED: it stands at the clicked position and keeps its own transform. Left to
+ * the store's default, a new window of an agent type that shares one body (Real-Time, Hermes, ...) was anchored 'next-to' that
+ * body, which puts it at the body's spot whatever was clicked: each click stacked one more window on the old agent (the owner,
+ * 16 Dec 19:40). A window that should ride its body names 'next-to' itself (the tools do).
+ */
+export function agentWindowForPlacement(payload: Extract<OasisCommand, { type: 'ADD_AGENT_WINDOW' }>['payload'], now: number) {
+  return {
+    id: `agent-${payload.agentType}-${now}`,
+    agentType: payload.agentType,
+    position: payload.position,
+    rotation: [0, 0, 0] as [number, number, number],
+    scale: payload.scale ?? 0.15,
+    width: payload.width || 800,
+    height: payload.height || 600,
+    sessionId: payload.sessionId,
+    npcId: payload.npcId,
+    label: payload.label,
+    renderMode: payload.renderMode,
+    frameStyle: payload.frameStyle,
+    frameThickness: payload.frameThickness,
+    browserSurfaceMode: payload.browserSurfaceMode,
+    surfaceUrl: payload.surfaceUrl,
+    captureSourceId: payload.captureSourceId,
+    captureSourceName: payload.captureSourceName,
+    captureFps: payload.captureFps,
+    anchorMode: payload.anchorMode ?? ('detached' as const),
+  }
+}
+
 export function registerStoreHandler(): () => void {
   // If already registered, clean up old one first (handles HMR + StrictMode)
   if (storeHandlerUnsub) {
@@ -257,26 +287,7 @@ export function registerStoreHandler(): () => void {
         store.enterPaintMode(cmd.payload.presetId)
         break
       case 'ADD_AGENT_WINDOW':
-        store.addAgentWindow({
-          id: `agent-${cmd.payload.agentType}-${Date.now()}`,
-          agentType: cmd.payload.agentType,
-          position: cmd.payload.position,
-          rotation: [0, 0, 0],
-          scale: cmd.payload.scale ?? 0.15,
-          width: cmd.payload.width || 800,
-          height: cmd.payload.height || 600,
-          sessionId: cmd.payload.sessionId,
-          npcId: cmd.payload.npcId,
-          label: cmd.payload.label,
-          renderMode: cmd.payload.renderMode,
-          frameStyle: cmd.payload.frameStyle,
-          frameThickness: cmd.payload.frameThickness,
-          browserSurfaceMode: cmd.payload.browserSurfaceMode,
-          surfaceUrl: cmd.payload.surfaceUrl,
-          captureSourceId: cmd.payload.captureSourceId,
-          captureSourceName: cmd.payload.captureSourceName,
-          captureFps: cmd.payload.captureFps,
-        })
+        store.addAgentWindow(agentWindowForPlacement(cmd.payload, Date.now()))
         break
       case 'REMOVE_AGENT_WINDOW':
         store.removeAgentWindow(cmd.payload.id)

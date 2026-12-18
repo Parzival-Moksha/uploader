@@ -19,7 +19,7 @@ import { accountChoices, shownAccounts } from '../../lib/village/village-account
 import { FOLDER_SOURCE_WORD, pickDefaultFolder, type HermesProfile } from '../../lib/village/summon-defaults'
 import { VILLAGE_PICKER_LAYER, focusVillageAgent, openVillagePicker } from './village-actions'
 import { takeSummonRequest, type SummonKind } from './summon-request'
-import { afterSummon } from './summon-arrival'
+import { afterSummon, showSummonCircle } from './summon-arrival'
 import { START_PACKAGED } from '../../lib/connection-watch'
 import { SummonAvatarPicker, randomSummonAvatar } from './SummonAvatarPicker'
 import { CODEX_BODY, GROK_BODY, hermesProfileLabel, hermesProfileState, kindStates, pickHermesProfile, useEngineRuntimes, type KindState, type SummonRuntime } from './summon-runtimes'
@@ -1031,6 +1031,7 @@ export function SessionPicker() {
     if (cwd) remember({ lastCwd: cwd })
     const made = cwd !== undefined
     if (made || here) afterSummon(agentId, { here, ...(made ? { avatar, role } : {}) })
+    else showSummonCircle(agentId)
     close()
     window.setTimeout(() => focusVillageAgent(agentId), 0)
   }

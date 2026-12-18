@@ -3,7 +3,7 @@
 // ░▒▓ CREDITS — the rolling kind every game has (the owner, 1 Dec: "not about attribution manifest... every game has a
 // real credits thing... rolling") ▓▒░
 // The names roll up slowly (about 14 px a second); a tap holds them (they ease down to a stop, no jolt) and the next tap sets
-// them going again; with reduced motion they stand still and scroll by hand. First the owner's words (the carbon dev, the
+// them going again; a wheel, a finger or the arrow keys move them by hand (the owner, 17 Dec); with reduced motion they stand still and scroll by hand. First the owner's words (the carbon dev, the
 // inspiration, who we thank), then each maker once with what they made (src/lib/credits-groups.ts, read from
 // data/credits.json), and at the very end "Licences": the full attribution list (CreditsTab), which several shipped packs
 // require to stay reachable.
@@ -32,6 +32,54 @@ export function easeSpeed(speed: number, target: number, seconds: number): numbe
   return Math.abs(target - next) < 0.05 ? target : next
 }
 
+/**
+ * Where the track's top stands after a hand scroll of `delta` px (down = positive, the names move up): from the top
+ * of the names (0) to their end at the bottom of the view (room - height), never past either (the owner, 17 Dec:
+ * "I wanna be able to scroll it because I don't wanna wait").
+ */
+export function scrollRoll(y: number, delta: number, room: number, height: number): number {
+  const top = 0
+  const end = Math.min(0, room - height)
+  return Math.max(end, Math.min(top, Math.min(y, top) - delta))
+}
+
+/** A press on the roll that may become a drag: the pointer that owns it, where it last was, whether it has moved yet. */
+export type RollDrag = { id: number; y: number; moved: boolean } | null
+
+/** A pointer event on the roll, as the press reads it. */
+export type RollPointer = { type: 'down' | 'move' | 'up' | 'cancel' | 'leave'; pointerId: number; clientY: number; buttons: number }
+
+/**
+ * One pointer event during a press: the press after it, how far to scroll, and whether it ended a drag (the click that
+ * follows must not toggle hold). The press belongs to the pointer that pressed: while it lasts, every other pointer's
+ * down, move, release or cancel is ignored (Merge Kid, 17 Dec: a second pointerdown mid-drag had taken it over). A move
+ * of the owner with no button down means its release landed outside, where the roll never heard it: the press ends,
+ * nothing scrolls (a later hover must never move the roll). So does leaving the roll before it became a drag (no
+ * capture yet). Under 6 px it is still a tap. A down by the owner's own pointer starts afresh (its last release was lost).
+ */
+export function rollPointer(drag: RollDrag, ev: RollPointer): { drag: RollDrag; delta: number; dragged: boolean } {
+  const same = { drag, delta: 0, dragged: false }
+  if (ev.type === 'down') return drag && ev.pointerId !== drag.id ? same : { drag: { id: ev.pointerId, y: ev.clientY, moved: false }, delta: 0, dragged: false }
+  if (!drag || ev.pointerId !== drag.id) return same
+  if (ev.type === 'up') return { drag: null, delta: 0, dragged: drag.moved }
+  if (ev.type === 'cancel') return { drag: null, delta: 0, dragged: false }
+  if (ev.type === 'leave') return drag.moved ? same : { drag: null, delta: 0, dragged: false }
+  if (ev.buttons === 0) return { drag: null, delta: 0, dragged: false }
+  const delta = drag.y - ev.clientY
+  if (!drag.moved && Math.abs(delta) < 6) return same
+  return { drag: { id: drag.id, y: ev.clientY, moved: true }, delta, dragged: false }
+}
+
+/**
+ * Whether a press toggles hold. Only the click a pointer makes as a drag ends is swallowed (and that clears the mark).
+ * A key (Enter, Space) always toggles: a touch drag gives a pointerup but no click, so its mark stays set, and the next
+ * Enter must not be taken for that drag's end (Merge Kid, 17 Dec: the first Enter after a touch drag did nothing).
+ */
+export function rollPress(kind: 'click' | 'key', dragged: boolean): { toggles: boolean; dragged: boolean } {
+  if (kind === 'key') return { toggles: true, dragged }
+  return dragged ? { toggles: false, dragged: false } : { toggles: true, dragged: false }
+}
+
 function makers() {
   const categories = (creditsData as { categories?: Record<string, CreditSource[]> }).categories ?? {}
   return groupCredits(categories, ['user-generated'])
@@ -55,6 +103,28 @@ export function CreditsRoll() {
   }, [])
 
   useEffect(() => { motion.current.target = held ? 0 : CREDITS_SPEED }, [held])
+
+  // A wheel or a finger moves the names by hand, rolling or held; the roll goes on from where they were left.
+  const drag = useRef<RollDrag>(null)
+  const dragged = useRef(false)
+  const scrollBy = (delta: number) => {
+    const m = motion.current
+    const view = viewRef.current
+    const track = trackRef.current
+    if (!view || !track || !m.started) return
+    m.y = scrollRoll(m.y, delta, view.clientHeight, track.offsetHeight)
+    track.style.transform = `translate3d(0, ${m.y.toFixed(2)}px, 0)`
+  }
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view || licences || reduced) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      scrollBy(event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY)
+    }
+    view.addEventListener('wheel', onWheel, { passive: false })
+    return () => view.removeEventListener('wheel', onWheel)
+  }, [licences, reduced])
 
   useEffect(() => {
     if (licences || reduced) {
@@ -98,7 +168,10 @@ export function CreditsRoll() {
 
   const toggle = (event: MouseEvent | KeyboardEvent) => {
     if ((event.target as Element).closest('button')) return
-    if (reduced) return
+    // The end of a drag is no tap; a key is never a drag's end.
+    const press = rollPress(event.type === 'click' ? 'click' : 'key', dragged.current)
+    dragged.current = press.dragged
+    if (!press.toggles || reduced) return
     setHeld(value => !value)
   }
 
@@ -110,20 +183,41 @@ export function CreditsRoll() {
         role={reduced ? 'region' : 'button'}
         tabIndex={0}
         aria-pressed={reduced ? undefined : held}
-        aria-label={reduced ? 'Credits' : held ? 'Credits, held. Tap to roll on' : 'Credits, rolling. Tap to hold'}
+        aria-label={reduced ? 'Credits' : held ? 'Credits, held. Tap to roll on, scroll to move' : 'Credits, rolling. Tap to hold, scroll to move'}
         className="oasis-credits relative overflow-hidden rounded-md"
         data-credits-roll
         data-credits-held={held ? '' : undefined}
         onClick={toggle}
+        onPointerDown={event => {
+          if (reduced || (event.target as Element).closest('button')) return
+          const owner = drag.current
+          drag.current = rollPointer(owner, { type: 'down', pointerId: event.pointerId, clientY: event.clientY, buttons: event.buttons }).drag
+          if (drag.current !== owner) dragged.current = false
+        }}
+        onPointerMove={event => {
+          const was = drag.current
+          const next = rollPointer(was, { type: 'move', pointerId: event.pointerId, clientY: event.clientY, buttons: event.buttons })
+          drag.current = next.drag
+          if (was && next.drag?.moved && !was.moved) event.currentTarget.setPointerCapture?.(event.pointerId)
+          if (next.delta) scrollBy(next.delta)
+        }}
+        onPointerUp={event => {
+          const next = rollPointer(drag.current, { type: 'up', pointerId: event.pointerId, clientY: event.clientY, buttons: event.buttons })
+          drag.current = next.drag
+          if (next.dragged) dragged.current = true
+        }}
+        onPointerCancel={event => { drag.current = rollPointer(drag.current, { type: 'cancel', pointerId: event.pointerId, clientY: event.clientY, buttons: event.buttons }).drag }}
+        onPointerLeave={event => { drag.current = rollPointer(drag.current, { type: 'leave', pointerId: event.pointerId, clientY: event.clientY, buttons: event.buttons }).drag }}
         onKeyDown={event => {
           // Only the roll's own keys: none in reduced motion (the region scrolls natively), and Enter or Space on the Licences button inside it is that button's press.
           if (reduced || (event.target as Element).closest('button')) return
           if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(event) }
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); scrollBy(event.key === 'ArrowDown' ? 40 : -40) }
         }}
         style={{
           height: 'clamp(150px, calc(100dvh - 230px), 380px)',
           cursor: reduced ? 'default' : 'pointer',
-          touchAction: reduced ? 'auto' : 'manipulation',
+          touchAction: reduced ? 'auto' : 'none',
           overflowY: reduced ? 'auto' : 'hidden',
           maskImage: 'linear-gradient(transparent, #000 14%, #000 86%, transparent)',
           WebkitMaskImage: 'linear-gradient(transparent, #000 14%, #000 86%, transparent)',
@@ -144,7 +238,7 @@ export function CreditsRoll() {
       </div>
       {/* Always reachable, not only when the roll reaches it. */}
       <div className="mt-1.5 flex items-center justify-between gap-2">
-        <span className="text-[10.5px] text-white/45" data-credits-hint>{reduced ? '' : held ? 'Tap to roll on' : 'Tap to hold'}</span>
+        <span className="text-[10.5px] text-white/45" data-credits-hint>{reduced ? '' : held ? 'Tap to roll on · scroll to move' : 'Tap to hold · scroll to move'}</span>
         <button type="button" onClick={() => setLicences(true)} className="text-[10.5px] text-white/45 underline decoration-dotted underline-offset-2 hover:text-white/80">Licences</button>
       </div>
     </div>

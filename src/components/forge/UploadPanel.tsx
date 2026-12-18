@@ -177,15 +177,10 @@ export function UploadPanel() {
       store.enterPlacementMode(buildVideoPlacementPending({
         name: uploadedName,
         videoUrl: uploadedUrl,
-        frameStyle: 'baroque',
-        frameThickness: 7,
       }))
     } else {
       store.enterPlacementMode(buildAudioPlacementPending({
-        catalogId: 'kf_radio',
         name: uploadedName,
-        path: '/models/kenney-furniture/radio.glb',
-        defaultScale: 2,
         audioUrl: uploadedUrl,
       }))
     }

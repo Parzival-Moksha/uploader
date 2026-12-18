@@ -1,0 +1,46 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import catalog from '@/lib/village/academy-public-catalog.json'
+import { KitCard, KitTextField, KitSelectField } from '../ui-kit'
+import { workshopKeys } from './workshop-progress'
+
+/** The first two letters of a service's name: what its tile shows when it has no picture (as the owner's Keys tab does). */
+export function keyInitials(name: string): string {
+  return name.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '?'
+}
+
+/** The tile's picture, given whether it failed to load (so both looks can be shown and tested). */
+export function KeyLogoView({ name, logo, failed, onError, imgRef }: { name: string; logo: string; failed: boolean; onError?: () => void; imgRef?: React.Ref<HTMLImageElement> }) {
+  if (failed) return <span data-workshop-logo="initials" className="flex h-9 w-9 shrink-0 items-center justify-center rounded bg-black/30 text-[13px] font-black">{keyInitials(name)}</span>
+  return <img ref={imgRef} data-workshop-logo src={logo} alt="" width={36} height={36} onError={onError} className={`h-9 w-9 shrink-0 rounded object-contain ${logo.endsWith('.svg') ? 'bg-white p-1' : 'bg-black/20'}`} />
+}
+
+/** Use the demo's open-license icons; a service without one shows initials. */
+function KeyLogo({ id, name }: { id: string; name: string }) {
+  const logo = `/ui/keys-open/${id}.svg`
+  const [failed, setFailed] = useState(false)
+  const img = useRef<HTMLImageElement>(null)
+  // A picture that failed before the page woke up has already fired its error: read it from the element.
+  useEffect(() => { const el = img.current; if (el && el.complete && el.naturalWidth === 0) setFailed(true) }, [logo])
+  return <KeyLogoView name={name} logo={logo} failed={failed} onError={() => setFailed(true)} imgRef={img} />
+}
+
+/** No key input, local scan, request or server write exists in this hosted checklist. */
+export function HostedKeychainPanel() {
+  const held = workshopKeys.useFlags()
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('all')
+  const keys = catalog.keys.filter(item => `${item.name} ${item.kind}`.toLowerCase().includes(query.toLowerCase()) && (filter === 'all' || (filter === 'mine') === held.has(item.id)))
+  return <div data-workshop="keys" className="flex h-full min-h-0 flex-col gap-3">
+    <div className="shrink-0"><h2 className="text-xl font-bold">Your keys and accounts</h2><p className="text-sm opacity-75">Tick what you have. Your checklist stays in this browser.</p><p className="text-sm opacity-75">No secret keys are needed or collected here.</p></div>
+    <div className="flex shrink-0 gap-2"><div className="min-w-0 flex-1"><KitTextField data-voice-mic="off" aria-label="Find a service" placeholder="Find a service" value={query} onChange={event => setQuery(event.target.value)} className="w-full" /></div><KitSelectField aria-label="Key filter" value={filter} onChange={event => setFilter(event.target.value)} className="rounded px-2"><option value="all">All {catalog.keys.length}</option><option value="mine">Have it</option><option value="get">To get</option></KitSelectField></div>
+    <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+      {(['subscription','api','account','hardware'] as const).map(kind => <section key={kind} className="mb-4"><h3 className="mb-2 text-sm font-bold uppercase tracking-wider">{{ subscription:'Subscriptions', api:'API services', account:'Accounts', hardware:'Hardware' }[kind]}</h3><div className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-3">{keys.filter(item => item.kind === kind).map(item => <KitCard key={item.id} data-workshop-key={item.id}>
+        <div className="mb-3 flex items-center gap-3"><KeyLogo id={item.id} name={item.name} /><h4 className="font-bold">{item.name}</h4></div>
+        <div className="flex flex-wrap items-center justify-between gap-3"><label className="flex cursor-pointer items-center gap-2 text-sm"><input type="checkbox" checked={held.has(item.id)} onChange={event => workshopKeys.set(item.id, event.target.checked)} />Have it</label><a href={item.link} target="_blank" rel="noopener noreferrer" className="text-sm font-bold underline">Get it ↗</a></div>
+      </KitCard>)}</div></section>)}
+      {!keys.length && <p className="p-3 text-sm">No matching services.</p>}
+    </div>
+  </div>
+}

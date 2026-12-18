@@ -5,10 +5,12 @@
 // Walking: a small "Present" button brings it back. The slides are the world's own pictures (src/lib/presentation-mode.ts); the camera framing
 // is the existing image focus, so Esc leaves it as it always did.
 
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { KitButton } from '@/components/ui-kit'
 import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
+import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
+import { getPlayerAvatarPose, getPlayerAvatarPoseCount, getPlayerAvatarPoseSeq } from '@/lib/player-avatar-runtime'
 import { layerZ, topmostLayer } from '@/lib/ui-kit/layers'
 import {
   isSlideDeckWorld,
@@ -16,6 +18,7 @@ import {
   worldSettled,
   slideCounterText,
   slideDeckSlides,
+  slideToPresentNow,
   stepSlide,
   usePresentationState,
 } from '@/lib/presentation-mode'
@@ -90,15 +93,85 @@ export function PresentationLayer() {
     if (target) store.focusImage(target.id)
   }, [])
 
-  const present = useCallback(() => {
+  const present = useCallback((slideId?: string) => {
     const store = useOasisStore.getState()
     if (!worldSettled(store)) return
     const all = slideDeckSlides(store.placedCatalogAssets)
     if (all.length === 0) return
+    const wanted = slideId ? all.find(slide => slide.id === slideId) : undefined
     const current = all.find(slide => slide.id === (store.focusedImageId ?? lastSlideId.current))
-    store.focusImage((current ?? all[0]).id)
+    store.focusImage((wanted ?? current ?? all[0]).id)
     setPhase('presenting')
   }, [setPhase])
+
+  // Walking up to a slide: the slide in reach (face toward the walker), polled lightly; "E" (or a tap on the chip) presents from THAT slide.
+  const [nearSlideId, setNearSlideId] = useState<string | null>(null)
+  // What is in reach at this instant, from the live store, the live phase and the walker's live pose: the chip and the polled state can be 200 ms old,
+  // or from the world before a switch, so neither a key nor a click trusts them.
+  // A pose belongs to a deck only if it was published after that deck settled: when another deck (even an identical one) arrives,
+  // the last pose is still the old world's until the avatar publishes its next frame.
+  const deckEpoch = useRef<{ world: string | null; settled: boolean; assets: unknown; poseCount: number }>({ world: null, settled: false, assets: null, poseCount: 0 })
+  const noteDeck = useCallback((store: ReturnType<typeof useOasisStore.getState>) => {
+    const world = store.viewingWorldId ?? store.activeWorldId ?? null
+    const settledNow = worldSettled(store)
+    const epoch = deckEpoch.current
+    if (epoch.world !== world || epoch.settled !== settledNow || epoch.assets !== store.placedCatalogAssets) {
+      deckEpoch.current = { world, settled: settledNow, assets: store.placedCatalogAssets, poseCount: getPlayerAvatarPoseCount() }
+    }
+  }, [])
+  useEffect(() => {
+    noteDeck(useOasisStore.getState())
+    return useOasisStore.subscribe(noteDeck)
+  }, [noteDeck])
+
+  const slideNow = useCallback(() => {
+    const store = useOasisStore.getState()
+    noteDeck(store)
+    return slideToPresentNow({
+      settled: worldSettled(store),
+      phase: usePresentationState.getState().phase,
+      slides: slideDeckSlides(store.placedCatalogAssets),
+      walker: getPlayerAvatarPose()?.position,
+      poseSeq: getPlayerAvatarPoseSeq(),
+      deckPoseCount: deckEpoch.current.poseCount,
+    })
+  }, [noteDeck])
+
+  // A key presents whatever is in reach now; a tap on the chip presents only the slide the chip names (else the chip was stale: drop the tap, show the truth).
+  const presentNear = useCallback((expectedId?: string) => {
+    const near = slideNow()
+    if (!near) { setNearSlideId(null); return false }
+    if (expectedId && near.id !== expectedId) { setNearSlideId(near.id); return false }
+    present(near.id)
+    return true
+  }, [slideNow, present])
+
+  useEffect(() => {
+    if (!deck || phase === 'presenting') { setNearSlideId(null); return }
+    const look = () => {
+      const near = slideNow()
+      setNearSlideId(near ? near.id : null)
+    }
+    look()
+    const timer = window.setInterval(look, 200)
+    return () => window.clearInterval(timer)
+  }, [deck, phase, slideNow])
+
+  // One listener for the life of a deck (no stale closure over an old slide): E is taken only when a slide is truly in reach now.
+  useEffect(() => {
+    if (!deck || phase === 'presenting') return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (!matchesControl(event.code, 'use') || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      if (keyBelongsToOthers(event)) return
+      if (!slideNow()) return // nothing in reach: E is somebody else's
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      presentNear()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [deck, phase, slideNow, presentNear])
 
   const walk = useCallback(() => {
     setPhase('walking')
@@ -125,23 +198,45 @@ export function PresentationLayer() {
   const z = layerZ('hud', 60)
   const counter = slideCounterText(slides, focusedImageId)
 
+  const nearIndex = nearSlideId ? slides.findIndex(slide => slide.id === nearSlideId) : -1
+  const nearChip = nearIndex >= 0 && (
+    <KitButton
+      variant="primary"
+      className="pointer-events-auto !px-5 !py-2 !text-sm shadow-[0_0_24px_rgba(125,211,252,0.35)]"
+      onClick={() => { presentNear(nearSlideId ?? undefined) }}
+      data-presentation-near=""
+      aria-label={`Present from slide ${nearIndex + 1}`}
+    >
+      {mobile ? `Present slide ${nearIndex + 1}` : `${keyShort(controlCode('use'))}  ·  Present from slide ${nearIndex + 1}`}
+    </KitButton>
+  )
+
   if (phase === 'arrival') {
     return (
-      <div data-presentation="arrival" className="fixed inset-x-0 bottom-16 flex justify-center pointer-events-none" style={{ zIndex: z }}>
-        <KitButton variant="primary" className="pointer-events-auto !px-8 !py-3 !text-base" onClick={present} data-presentation-start="">
+      <div data-presentation="arrival" className="fixed inset-x-0 bottom-16 flex flex-col items-center gap-2 pointer-events-none" style={{ zIndex: z }}>
+        {nearChip}
+        <KitButton variant="primary" className="pointer-events-auto !px-8 !py-3 !text-base" onClick={() => present()} data-presentation-start="">
           Start Presentation
         </KitButton>
+        {!mobile && (
+          <div className="rounded-md bg-black/40 px-3 py-1 text-xs font-semibold tracking-wide text-white/80" data-presentation-hint="">
+            Walk up to a slide and press {keyShort(controlCode('use'))} to present from it
+          </div>
+        )}
       </div>
     )
   }
 
   if (phase === 'walking') {
     return (
-      <div data-presentation="walking" className="fixed inset-x-0 top-3 flex justify-center pointer-events-none" style={{ zIndex: z }}>
-        <KitButton className="pointer-events-auto opacity-80 hover:opacity-100" onClick={present} data-presentation-present="">
-          Present
-        </KitButton>
-      </div>
+      <>
+        <div data-presentation="walking" className="fixed inset-x-0 top-3 flex justify-center pointer-events-none" style={{ zIndex: z }}>
+          <KitButton className="pointer-events-auto opacity-80 hover:opacity-100" onClick={() => present()} data-presentation-present="">
+            Present
+          </KitButton>
+        </div>
+        {nearChip && <div className="fixed inset-x-0 bottom-16 flex justify-center pointer-events-none" style={{ zIndex: z }}>{nearChip}</div>}
+      </>
     )
   }
 
@@ -159,8 +254,15 @@ export function PresentationLayer() {
           {mobile ? 'Prev' : '← Prev'}
         </KitButton>
       </div>
-      <div className="absolute bottom-5 left-1/2 -translate-x-1/2 rounded-md bg-black/40 px-3 py-1 text-xs font-semibold tracking-widest text-white/80" data-presentation-counter="">
-        {counter}
+      <div className="absolute bottom-5 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
+        {!mobile && (
+          <div className="rounded-md bg-black/40 px-3 py-1 text-[11px] font-semibold tracking-wide text-white/70" data-presentation-hint="">
+            ← → or F / G: previous / next &nbsp;·&nbsp; Space: next &nbsp;·&nbsp; Esc: walk around
+          </div>
+        )}
+        <div className="rounded-md bg-black/40 px-3 py-1 text-xs font-semibold tracking-widest text-white/80" data-presentation-counter="">
+          {counter}
+        </div>
       </div>
       <div className="absolute bottom-4 right-4 pointer-events-auto opacity-60 hover:opacity-100 transition-opacity">
         <KitButton onClick={() => show(1)} disabled={atLast} aria-label="Next slide" data-presentation-next="">

@@ -3,6 +3,9 @@ import { PLACEMENT_VFX_LIST, normalizePlacementVfx, type PlacementPending, type 
 import { worldMutationBus } from '../../lib/world-mutation-bus'
 import { applyCatalogPlacementUpdateCommand } from '../../lib/world-commands/catalog-placement'
 import { awardXp } from '../../hooks/useXp'
+import { refineMediaPlacement, withMediaDefaults } from '../../lib/forge/media-area'
+import { isProceduralPath } from '../../lib/procedural-objects'
+import { poolSpeakerPlaced } from '../../lib/forge/speaker-pool'
 
 export interface ActivePlacementVfxState {
   id: string
@@ -31,6 +34,8 @@ export interface PlacementSlice {
     frameThickness?: number,
     mediaOpacity?: number,
     imagePlacement?: PlacementPending['imagePlacement'],
+    /** Placed from outside the placement ghost (VR shelf, page drop): a placement the visitor has pending is left as it is. */
+    keepPending?: boolean,
   ) => void
   placeVideoAt: (
     name: string,
@@ -39,6 +44,9 @@ export interface PlacementSlice {
     frameStyle?: string,
     frameThickness?: number,
     mediaOpacity?: number,
+    imagePlacement?: PlacementPending['imagePlacement'],
+    /** Placed from outside the placement ghost (VR shelf, page drop): a placement the visitor has pending is left as it is. */
+    keepPending?: boolean,
   ) => void
   updateCatalogPlacement: (id: string, updates: Partial<CatalogPlacement>) => void
   placeLibrarySceneAt: (sceneId: string, position: [number, number, number]) => void
@@ -125,11 +133,17 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
   }
 
   return {
-    enterPlacementMode: (pending) => {
-      if (pending.path && pending.type !== 'image') {
+    enterPlacementMode: (given) => {
+      // A picture or video is framed, lifted and sized by area (lib/forge/media-area.ts); its shape refines the size once read.
+      const pending = withMediaDefaults(given)
+      // A model is fetched ahead of the click; an object drawn by code has no file (lib/procedural-objects.ts).
+      if (pending.path && pending.type !== 'image' && !isProceduralPath(pending.path)) {
         import('@react-three/drei').then(drei => drei.useGLTF.preload(pending.path!))
       }
       set({ placementPending: pending } as Partial<TState>)
+      refineMediaPlacement(pending, refined => {
+        if (get().placementPending === pending) set({ placementPending: refined } as Partial<TState>)
+      })
       try {
         const im = require('../../lib/input-manager').useInputManager.getState()
         const stack = [...im._uiLayerStack]
@@ -168,6 +182,8 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
       })
       if (placedPlacement) {
         worldMutationBus.broadcast({ kind: 'object_added', payload: placedPlacement })
+        // A sound placed on one of the five loudspeakers: the next sound gets the next one (a ghost alone never moves it).
+        if (audioUrl) poolSpeakerPlaced(path)
       }
       exitPlacementIfActive()
       get().spawnPlacementVfx(position)
@@ -176,7 +192,7 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
       return placedId
     },
 
-    placeImageAt: (name, imageUrl, position, frameStyle, frameThickness, mediaOpacity, imagePlacement) => {
+    placeImageAt: (name, imageUrl, position, frameStyle, frameThickness, mediaOpacity, imagePlacement, keepPending) => {
       let placedPlacement: CatalogPlacement | null = null
       withUndo(`Place ${name}`, '\uD83D\uDDBC\uFE0F', () => {
         const id = `image-${now()}`
@@ -196,17 +212,17 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
         placedPlacement = placement
         set(state => ({
           placedCatalogAssets: [...state.placedCatalogAssets, placement],
-          placementPending: null,
+          ...(keepPending ? {} : { placementPending: null }),
         } as Partial<TState>))
       })
       if (placedPlacement) broadcastPlacementIfRealtimeSafe(placedPlacement, 'image')
-      exitPlacementIfActive()
+      if (!keepPending) exitPlacementIfActive()
       get().spawnPlacementVfx(position)
       scheduleSave()
       awardXp('PLACE_CATALOG_OBJECT', get().activeWorldId)
     },
 
-    placeVideoAt: (name, videoUrl, position, frameStyle, frameThickness, mediaOpacity) => {
+    placeVideoAt: (name, videoUrl, position, frameStyle, frameThickness, mediaOpacity, imagePlacement, keepPending) => {
       let placedPlacement: CatalogPlacement | null = null
       withUndo(`Place video ${name}`, '\uD83C\uDFA5', () => {
         const id = `video-${now()}`
@@ -215,8 +231,8 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
           catalogId: 'video',
           name,
           glbPath: '',
-          position,
-          scale: 2,
+          position: imagePlacement ? [position[0], position[1] + imagePlacement.lift, position[2]] : position,
+          scale: imagePlacement?.scale ?? 2,
           videoUrl,
           ...(frameStyle && { imageFrameStyle: frameStyle }),
           ...(frameThickness !== undefined && { imageFrameThickness: frameThickness }),
@@ -225,11 +241,11 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
         placedPlacement = placement
         set(state => ({
           placedCatalogAssets: [...state.placedCatalogAssets, placement],
-          placementPending: null,
+          ...(keepPending ? {} : { placementPending: null }),
         } as Partial<TState>))
       })
       if (placedPlacement) broadcastPlacementIfRealtimeSafe(placedPlacement, 'video')
-      exitPlacementIfActive()
+      if (!keepPending) exitPlacementIfActive()
       get().spawnPlacementVfx(position)
       scheduleSave()
       awardXp('PLACE_CATALOG_OBJECT', get().activeWorldId)

@@ -1,6 +1,8 @@
 import {
   DEFAULT_LIP_SYNC_TUNING,
+  computeArkitMouthShapes,
   resumeLipSyncContext,
+  type ArkitMouthShapes,
   type LipSyncController,
   type LipSyncState,
   type LipSyncTuning,
@@ -307,8 +309,15 @@ export function createWLipSyncController(initialTuning?: Partial<WLipSyncTuning>
   }
 }
 
+/** Convert wLipSync's full OVR mouth weights (including sibilants) into layered ARKit mouth shapes. */
+export function computeWLipSyncArkitMouthShapes(weights: MouthShapeWeights | null | undefined): ArkitMouthShapes {
+  if (!weights) return computeArkitMouthShapes(null, null)
+  return computeArkitMouthShapes(mouthWeightsToLegacyState(weights), weights)
+}
+
 export function createWLipSyncLegacyController(initialTuning?: Partial<WLipSyncTuning>): LipSyncController {
   const controller = createWLipSyncController(initialTuning)
+  let latestWeights: MouthShapeWeights = { ...ZERO_WEIGHTS }
 
   return {
     get isActive() {
@@ -327,9 +336,14 @@ export function createWLipSyncLegacyController(initialTuning?: Partial<WLipSyncT
       return { ...DEFAULT_LIP_SYNC_TUNING }
     },
     update() {
-      return mouthWeightsToLegacyState(controller.update())
+      latestWeights = controller.update()
+      return mouthWeightsToLegacyState(latestWeights)
+    },
+    getMouthWeights() {
+      return controller.isActive ? { ...latestWeights } : null
     },
     detach() {
+      latestWeights = { ...ZERO_WEIGHTS }
       controller.detach()
     },
   }

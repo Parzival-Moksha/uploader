@@ -31,6 +31,14 @@ export function freeMouseCasting(): boolean {
   return s.freeMouse && s.inputState === 'third-person' && !document.pointerLockElement
 }
 
+/** Whether a ground brush (relief, ground paint) aims through the cursor: any free cursor on a computer, orbit or
+ *  third person (the owner and Yuri on the demo, 16 Dec: relief raised only at the screen's centre under a free mouse and
+ *  felt stuck). With the pointer locked or on a phone the brush keeps the crosshair, the only place a stroke can aim. */
+export function brushFollowsCursor(): boolean {
+  if (typeof document === 'undefined' || isProbablyMobileDevice()) return false
+  return !document.pointerLockElement
+}
+
 const _ray = new THREE.Raycaster()
 const _ndc = new THREE.Vector2()
 /** The direction from the camera through a screen point (or its own forward without one). */

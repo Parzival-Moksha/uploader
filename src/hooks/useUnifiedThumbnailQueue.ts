@@ -27,6 +27,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { ASSET_CATALOG } from '../components/scene-lib/constants'
 import { useOasisStore } from '../store/oasisStore'
 import { useThumbnailStore } from '../lib/thumbnail-store'
+import { isProceduralPath } from '@/lib/procedural-objects'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const THUMB_SIZE = 192
@@ -208,6 +209,7 @@ export function useUnifiedThumbnailQueue() {
 
         // Catalog scan
         const catalog = ASSET_CATALOG.filter(a => {
+          if (isProceduralPath(a.path)) return false // drawn by code: no model to render (procedural-objects.ts)
           const st = s.status[a.id]
           return !st || st === 'missing' || (st === 'failed' && (failureCountsRef.current[a.id] || 0) < 2)
         })

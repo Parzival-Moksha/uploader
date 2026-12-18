@@ -80,6 +80,8 @@ import { AcademyLevelTag, AcademyVillageBody, useAcademyStone, useAcademyTrainee
 import { VillageVoice } from './VillageVoice'
 import { VillageTag, VillageTagDriver, deskScreenHeight, useVillageTagReach, villageTagReach } from './VillageTags'
 import { VillageLeaveEffect } from './VillageLeaveEffect'
+import { SummoningCircle } from './SummoningCircle'
+import { SummonCastCircles } from './SummonCastCircles'
 import { ThreadFontScale, useAgentPanelTab } from './AgentPanelTabs'
 import { AgentMissionsPage } from './AgentMissionsPage'
 import { isComeToMeOn, subscribeComeToMe } from './come-to-me'
@@ -91,7 +93,7 @@ import { isStageWorldName, stationAtAnchor } from '../../lib/village/village-sta
 import { getTagSettings } from '../../lib/village/tag-style'
 import { getVillageLooks, subscribeVillageLooks } from '../../lib/village/village-looks'
 import { getVillageHome, getVillageHomesFile, getVillageHomesVersion, subscribeVillageHomes, useVillageHomesSync } from './village-homes'
-import { staysIn } from '../../lib/village/village-homes'
+import { isFollowerArrived } from '../../lib/village/voice-autoplay'
 import { isVillageAgentHere, useVillageWorldsVersion } from './village-worlds'
 import { readableAccent, tagMarker } from '../../lib/village/village-tags'
 import { getAgentAccent, getPanelLookVersion, subscribePanelLook } from '../../lib/village/panel-look'
@@ -609,9 +611,10 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       follow.goalDistance = 0
       follow.goalArrived = false
       stageSeq.current = -1
+      setVillageArrived(agentId, false)
     } else if (!want && (follow.mode === 'follow' || follow.mode === 'visit' || follow.mode === 'stage')) follow.mode = 'return'
-    if (follow.mode !== 'visit') {
-      // Not (or no longer) on a visit: it is not standing in front of the owner.
+    if (follow.mode !== 'visit' && follow.mode !== 'follow') {
+      // Not (or no longer) visiting or following: it is not arrived beside the owner.
       setVillageArrived(agentId, false)
     }
     if (follow.mode === 'home') {
@@ -696,6 +699,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
         follow.goalZ = rolling.z
         spot.current.x = rolling.x
         spot.current.z = rolling.z
+        setVillageArrived(agentId, false)
         writePose(follow, true)
         return
       }
@@ -742,9 +746,15 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       result = visit
     } else {
       result = stepFollow(follow, stand ? to : null, home, delta, frozenRef.current, behindRef.current)
-      if (result.moved && follow.mode === 'follow') {
-        spot.current.x = follow.x
-        spot.current.z = follow.z
+      if (follow.mode === 'follow') {
+        if (result.moved) {
+          spot.current.x = follow.x
+          spot.current.z = follow.z
+        }
+        // Only arrived once settled standing beside the owner (never while still walking toward him).
+        setVillageArrived(agentId, isFollowerArrived(follow, stand ? to : null, holdRef.current))
+      } else {
+        setVillageArrived(agentId, false)
       }
     }
     // Personal space: standing, it never shares a spot with another avatar (an agent at its desk, one that
@@ -913,15 +923,14 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   const castPhase = useCastPhase(agentId)
   // Coming out of the portal after him (travel-companions.ts): the roll.
   const companionRolling = useSyncExternalStore(subscribeCompanions, () => { void getCompanionsVersion(); return isCompanionRolling(agentId) }, () => false)
-  // It stays at its home in this world instead of following (homes file `stays`; Anorak in the Studio, 1 Dec).
-  useSyncExternalStore(subscribeVillageHomes, getVillageHomesVersion, () => 0)
-  const staysHere = staysIn(getVillageHomesFile(), useOasisStore.getState().viewingWorldId || useOasisStore.getState().activeWorldId, followKey)
   // A video for him to watch (watch-video.ts; the engine chose it to follow): it follows, behind him, until he has
-  // watched it or said later, whatever its own Follow switch or a stay-here home says.
+  // watched it or said later, whatever its own Follow switch says.
   const watching = useOasisStore(s => isWatchFollowing(s.agentEngine.agents[agentId]))
-  // Sent somewhere while Follow is on: it holds there 10 s once it has arrived, then follows him again (13 Dec). Follow
-  // off, or a stay-at-home world: it stays where it was sent.
-  const followsHim = isVillageFollowOn(followKey, name) && !staysHere
+  // Follow me is explicit (FOLLOW_DEFAULT matches nobody), so when it is ON the agent follows in every world,
+  // including Studio — legacy `stays` entries in village-homes no longer block an explicit Follow me switch.
+  // Sent somewhere while Follow is on: it holds there 10 s once it has arrived, then follows him again (13 Dec).
+  // Follow off: it stays at its home or last sent spot.
+  const followsHim = isVillageFollowOn(followKey, name)
   useEffect(() => {
     if (!sent || !followsHim) return
     const timer = window.setInterval(() => { expireSentGoal(agentId, true) }, 1000)
@@ -1045,6 +1054,10 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
                 activityFade={companionRolling ? 0.1 : castPhase ? 0.12 : undefined}
                 moving={follower.walking && !combatPose}
                 lipSyncId={villageLipSyncId(agentId)}
+                moodStatus={status}
+                asking={asksSince !== null}
+                speaking={speaking}
+                combatMood={combatPose ? (/death/i.test(combatPose.animationId) ? 'ko' : 'hit') : null}
               />
             </Suspense>
           </VillageBodyBoundary>
@@ -1070,11 +1083,11 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
             <StationExtras agentId={agentId} />
           </Html>
         )}
-        {/* F: its face on the left, its screen with the thread in the rest, where the agent is. (E: the side panel.) */}
+        {/* The F screen stays projected beside the face. Native HTML scrolls without uploading the full panel texture on each paint. */}
         {focused && onScreen && (
           <group position={screenLayout ? screenLayout.window : STATION.window}>
             <HtmlInScene
-              inScene={DESK_WINDOW_IN_SCENE}
+              inScene={false}
               distanceFactor={deskWindowDistanceFactor('screen')}
               screenScale={screenLayout ? screenScaleOf(screenLayout, viewSize.width) : undefined}
               zIndexRange={overlayZ}
@@ -1191,15 +1204,9 @@ function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin
   }, [center.x, center.z, y])
   return (
     <group position={[center.x, y, center.z]}>
-      {/* A few cm up: worlds lay floor mosaics here (Oasis Dusk's tops out at 3.5 cm). */}
-      <mesh rotation-x={-Math.PI / 2} position={[0, 0.052, 0]}>
-        <ringGeometry args={[2.1, 2.22, 72]} />
-        <meshBasicMaterial color="#34d399" transparent opacity={0.35} depthWrite={false} />
-      </mesh>
-      <mesh rotation-x={-Math.PI / 2} position={[0, 0.048, 0]}>
-        <circleGeometry args={[2.1, 72]} />
-        <meshBasicMaterial color="#0f172a" transparent opacity={0.22} depthWrite={false} />
-      </mesh>
+      {/* The summoning circle: runes turning, a breathing glow, motes rising (SummoningCircle.tsx). A few cm up: worlds lay
+          floor mosaics here (Oasis Dusk's tops out at 3.5 cm). */}
+      <SummoningCircle />
       {empty && !studioHere && (
         // A sign standing in the world, not a page element over it (the owner's install film, 4 Dec 08:11: "an ugly HTML
         // that draws over all the rest of the scene"; PlazaSign3D.tsx). Not in the Studio, where it means nothing. 3.4 m
@@ -1416,6 +1423,8 @@ export function VillageWorld() {
   return (
     <group name="oasis-village">
       {!stage && <VillagePlaza empty={roster.length === 0} origin={origin} />}
+      {/* A summon playing: its circle opens where the agent will stand (summon-cast.ts). */}
+      <SummonCastCircles />
       {/* Blood when the player's bolts hit an agent (VillageGore, village-combat.ts). */}
       <VillageGore />
       {roster.map(agent => {

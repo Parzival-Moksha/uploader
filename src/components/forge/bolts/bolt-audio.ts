@@ -17,14 +17,19 @@ function loadBuffer(url: string): Promise<AudioBuffer | null> {
   const known = buffers.get(url)
   if (known) return known
   const promise = new Promise<AudioBuffer | null>(resolve => {
-    new THREE.AudioLoader().load(url, buffer => resolve(buffer), undefined, () => resolve(null))
+    try {
+      new THREE.AudioLoader().load(url, buffer => resolve(buffer), undefined, () => resolve(null))
+    } catch { resolve(null) }
   })
   buffers.set(url, promise)
+  void promise.then(buffer => {
+    if (!buffer && buffers.get(url) === promise) buffers.delete(url)
+  })
   return promise
 }
 
 /** Starts loading sounds ahead of the first cast, so the first bolt is not silent. */
-export function preloadBoltSounds(urls: Array<string | null | undefined>): void {
+export function preloadBoltSounds(urls: readonly (string | null | undefined)[]): void {
   for (const url of urls) if (url) void loadBuffer(url)
 }
 

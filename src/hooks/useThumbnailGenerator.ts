@@ -20,6 +20,7 @@ import { ASSET_CATALOG } from '../components/scene-lib/constants'
 import type { CraftedScene, CraftedPrimitive, PrimitiveType } from '../lib/conjure/types'
 import { hasLocalCraftedThumb, rememberLocalCraftedThumb } from '../lib/forge/crafted-thumb-local'
 import { waitForBackgroundSlot } from '../lib/background-work'
+import { isProceduralPath } from '@/lib/procedural-objects'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const THUMB_SIZE = 256                              // px — square thumbnail
@@ -210,7 +211,7 @@ export function useCatalogThumbnailGenerator() {
       const existing: string[] = checkRes.ok ? (await checkRes.json()).existing : []
       const existingSet = new Set(existing)
 
-      const toGenerate = ASSET_CATALOG.filter(a => !existingSet.has(a.id))
+      const toGenerate = ASSET_CATALOG.filter(a => !existingSet.has(a.id) && !isProceduralPath(a.path))
       setProgress({ done: 0, total: toGenerate.length, skipped: ASSET_CATALOG.length - toGenerate.length })
 
       if (toGenerate.length === 0) {

@@ -326,10 +326,12 @@ function clampVel(value: unknown, fallback: number): number {
   return Math.max(-50, Math.min(50, n))
 }
 
+// Wrapped into -PI..PI, never clamped: a walker's facing keeps adding turns (circling with W held), and a clamp at
+// +-4 PI froze every other screen's copy of them facing one way, running backwards (the owner and Yuri, 16 Dec).
 function clampYaw(value: unknown, fallback: number): number {
   const n = Number(value)
   if (!Number.isFinite(n)) return fallback
-  return Math.max(-Math.PI * 4, Math.min(Math.PI * 4, n))
+  return Math.atan2(Math.sin(n), Math.cos(n))
 }
 
 function clampHp(value: unknown, fallback: number): number {

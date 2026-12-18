@@ -4,6 +4,7 @@ import { join } from 'path'
 import { NextRequest, NextResponse } from 'next/server'
 
 import { isFormHop } from '@/lib/google-form-fetch'
+import { SHOWCASE_SEND_MESSAGE, isShowcaseResponseUrl } from '@/lib/forms-showcase'
 import { buildGoogleFormParams } from '@/lib/google-form-params'
 import { clientKeyFromRequest, consumeRateLimit } from '@/lib/relay/rate-limit'
 import { getOasisMode } from '@/lib/session'
@@ -177,6 +178,8 @@ function buildGeminiReviewPrompt(payload: SpatialWebSubmissionPayload, grade: Re
 }
 
 async function forwardToGoogleForm(payload: SpatialWebSubmissionPayload, destination: SpatialWebSubmitDestination) {
+  // The built-in showcase form (Forms front door): there is no Google Form behind it. Nothing is sent, nothing is kept.
+  if (isShowcaseResponseUrl(destination.responseUrl)) return { ok: true, message: SHOWCASE_SEND_MESSAGE, mappedCount: 0 }
   const responseUrl = googleFormResponseUrl(destination)
   const fieldMap = destination.fieldMap || {}
   if (!responseUrl) {
@@ -310,8 +313,14 @@ export async function POST(request: NextRequest) {
   }
 
   const grade = gradeSubmission(payload, payload.destination)
-  const geminiPrompt = payload.destination?.geminiReview ? buildGeminiReviewPrompt(payload, grade) : ''
-  const scoreMessage = grade ? ` Score: ${grade.correctCount}/${grade.totalCount} (${grade.percent}%).` : ''
+  // The sample templates (lib/forms-templates.ts) are scored by the comparison above and nothing else: no Gemini prompt,
+  // whatever the page asks for, and the answer says which questions were missed.
+  const sample = payload.destination?.type === 'google_form' && isShowcaseResponseUrl(payload.destination.responseUrl)
+  const geminiPrompt = payload.destination?.geminiReview && !sample ? buildGeminiReviewPrompt(payload, grade) : ''
+  const missed = sample && grade ? grade.details.filter(detail => !detail.correct).map(detail => detail.label.length > 48 ? `${detail.label.slice(0, 45).trimEnd()}...` : detail.label) : []
+  const scoreMessage = grade
+    ? ` Score: ${grade.correctCount}/${grade.totalCount} (${grade.percent}%).${missed.length ? ` Missed: ${missed.join('; ')}.` : sample ? ' Every answer right.' : ''}`
+    : ''
   const forwardWarning = forwardResult && !forwardResult.ok ? forwardResult.message : ''
   const baseMessage = forwardResult?.ok
     ? forwardResult.message

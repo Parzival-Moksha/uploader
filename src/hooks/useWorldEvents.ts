@@ -104,6 +104,7 @@ function readCatalogPlacement(value: unknown): CatalogPlacement | null {
     ...(typeof record.audioUrl === 'string' ? { audioUrl: record.audioUrl } : {}),
     ...(typeof record.imageFrameStyle === 'string' ? { imageFrameStyle: record.imageFrameStyle } : {}),
     ...(typeof record.imageFrameThickness === 'number' ? { imageFrameThickness: record.imageFrameThickness } : {}),
+    ...(typeof record.imageBoardAspect === 'number' && record.imageBoardAspect > 0 ? { imageBoardAspect: record.imageBoardAspect } : {}),
     // A video an agent placed for him to review: framed, titled, three buttons (the owner, 1 Dec; lib/video-keys.ts).
     ...(record.reviewControls === true ? { reviewControls: true } : {}),
   }

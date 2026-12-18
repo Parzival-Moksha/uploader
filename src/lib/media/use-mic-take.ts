@@ -60,10 +60,7 @@ export function useMicTake() {
       const data = { url: up.url }
       // Placed like an uploaded sound (UploadPanel's audio branch): he taps where it goes.
       useOasisStore.getState().enterPlacementMode(buildAudioPlacementPending({
-        catalogId: 'kf_radio',
         name: name.replace(/\.[a-z0-9]+$/, ''),
-        path: '/models/kenney-furniture/radio.glb',
-        defaultScale: 2,
         audioUrl: data.url,
       }))
       setState('idle')

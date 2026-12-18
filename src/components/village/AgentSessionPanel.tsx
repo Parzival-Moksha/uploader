@@ -15,6 +15,7 @@ import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
 import { effectiveStatus, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
+import { beginCancel, beginMove, moveView, movePhase, runtimeMoves, type MovePhase } from '../../lib/village/runtime-move'
 import { showNotice } from '../forge/GlobalNotice'
 import { AgentSessionView, StatusPill } from './AgentSessionView'
 import {
@@ -36,7 +37,7 @@ import { EffortSelect } from './EffortSelect'
 import { AccountSelect } from './AccountSelect'
 import { EyesToggle } from './EyesToggle'
 import { ChromeToggle } from './ChromeToggle'
-import { FollowKitToggle, VoiceKitToggle } from './CompanionToggles'
+import { AutoSpeakKitToggle, FollowKitToggle, VoiceKitToggle } from './CompanionToggles'
 import { FollowWorldsToggle } from './FollowWorldsToggle'
 import { AgentSettingsSections } from './AgentSettingsMenu'
 import { usePanelLook } from './PanelLook'
@@ -224,7 +225,7 @@ export function AgentSessionPanel() {
             <span className="min-w-0 break-words text-[17px] font-bold leading-tight tracking-wide" style={{ fontFamily: VILLAGE_FONT_BODY }}>{agentDisplayName(agent)}</span>
             <StatusPill
               status={shownStatus}
-              label={`${statusLabel({ status: shownStatus, unseen: agent.unseen, parked: agent.parked, offline: agent.offline })}${agent.bridged ? ' · desktop app' : agent.readOnly ? ' · read-only' : ''}`}
+              label={`${statusLabel({ status: shownStatus, unseen: agent.unseen, parked: agent.parked, offline: agent.offline })}${shownStatus === 'waiting' && agent.unseen && !agent.parked && !agent.offline ? ' · new reply' : ''}${agent.bridged ? ' · desktop app' : agent.readOnly ? ' · read-only' : ''}`}
             />
           </div>
           {/* The repo it works in. Its session id is on the Settings page (with Copy); the engine's status word and the
@@ -409,8 +410,30 @@ const PANEL_RUNTIMES: Array<[EngineRuntime, string]> = [
 /** The mode a move starts from: on Gemini by the standing pick, the one from before it (as the engine reads it). */
 const modeOfMove = (agent: EngineAgentState) => (agent.runtime === 'gemini' && agent.permissionMode === 'bypassPermissions' && agent.beforeStanding ? agent.beforeStanding.mode : agent.permissionMode) || null
 
+/**
+ * The move in flight and its result, per agent and per request, kept in the page-wide store (runtime-move.ts) so leaving
+ * Settings for the chat and coming back finds it still going. The handlers below are thin: beginMove / beginCancel hold the rules.
+ */
+type MoveCall = () => Promise<{ booked?: boolean } | null | undefined>
+function useRuntimeMove(agent: EngineAgentState) {
+  const state = useSyncExternalStore(runtimeMoves.subscribe, runtimeMoves.get, runtimeMoves.get)
+  const runtimeNow = agent.runtime || 'claude'
+  // The engine's snapshot is the truth: a move that landed ends the wait, and a "timed out" that was only slow turns ready.
+  const phase: MovePhase = movePhase(agent, runtimeNow)
+  useEffect(() => { runtimeMoves.dispatch({ type: 'observe', agentId: agent.id, runtime: runtimeNow, phase, reason: agent.statusReason || undefined }) }, [agent.id, runtimeNow, phase, agent.statusReason])
+  const run = (target: string, label: string, lands: string, call: MoveCall) => beginMove(runtimeMoves, {
+    agent: { id: agent.id, name: agent.name, runtime: runtimeNow },
+    target, label, lands, call,
+    fromLabel: RUNTIME_LABEL[runtimeNow as EngineRuntime] || runtimeNow,
+    describe: describeError,
+    say: (text, kind) => showNotice(text, kind, kind === 'info' ? { hint: true } : undefined),
+  })
+  const cancel = () => beginCancel(runtimeMoves, agent.id, () => getAgentEngineClient().cmd('cancelRuntimeMove', { agentId: agent.id }), error => showNotice(`Could not take the move back: ${describeError(error)}`, 'error'))
+  return { view: moveView(state, agent.id, runtimeNow), run, cancel }
+}
+
 /** Address, model and key for a move onto Any model. The command waits until Move. The key, if typed, is kept on this page first. */
-function PiMove({ agent, pending, setPending, onCancel }: { agent: EngineAgentState; pending: boolean; setPending: (v: boolean) => void; onCancel: () => void }) {
+function PiMove({ agent, pending, run, onCancel }: { agent: EngineAgentState; pending: boolean; run: (target: string, label: string, lands: string, call: MoveCall) => boolean; onCancel: () => void }) {
   const [address, setAddress] = useState(ENDPOINT_PICKS[0].baseUrl)
   const [model, setModel] = useState('')
   const [api, setApi] = useState<'openai' | 'anthropic'>('openai')
@@ -430,10 +453,10 @@ function PiMove({ agent, pending, setPending, onCancel }: { agent: EngineAgentSt
     return () => { live = false }
   }, [])
   const stopKeys = (event: { stopPropagation: () => void }) => event.stopPropagation()
-  const move = async () => {
+  const move = () => {
     if (!ready || pending) return
-    setPending(true)
-    try {
+    const endpoint = { baseUrl: address.trim(), model: model.trim(), api }
+    run('pi', 'Pi', '', async () => {
       let used: string | undefined
       if (keyName && key.trim()) {
         const r = await getAgentEngineClient().cmd('setModelKey', { keyName, key: key.trim(), baseUrl: address.trim() })
@@ -441,20 +464,14 @@ function PiMove({ agent, pending, setPending, onCancel }: { agent: EngineAgentSt
         setKey('')
         used = keyName
       } else if (keyKept) used = keyName
-      await getAgentEngineClient().cmd('changeRuntime', {
+      return getAgentEngineClient().cmd('changeRuntime', {
         agentId: agent.id,
         runtime: 'pi',
         book: true,
         ...(!modeOk && askFirst ? { mode: 'default' } : {}),
-        endpoint: { baseUrl: address.trim(), model: model.trim(), api, ...(used ? { keyName: used } : {}) },
-      }).then(r => r?.booked
-        ? showNotice(`${agent.name} moves to Pi at its next pause.`, 'info', { hint: true })
-        : showNotice(`${agent.name} is moving to Pi. Same avatar and home, a fresh session.`, 'info', { hint: true }))
-    } catch (error) {
-      showNotice(`Runtime switch failed: ${describeError(error)}`, 'error')
-    } finally {
-      setPending(false)
-    }
+        endpoint: { ...endpoint, ...(used ? { keyName: used } : {}) },
+      })
+    })
   }
   return (
     <div data-agent-runtime-pi className="flex flex-col gap-2">
@@ -476,7 +493,7 @@ function PiMove({ agent, pending, setPending, onCancel }: { agent: EngineAgentSt
         <option value="anthropic">Anthropic style</option>
       </KitSelectField>
       <div className="flex flex-wrap gap-2">
-        <KitButton type="button" variant="primary" disabled={pending || !ready} onClick={() => { void move() }}>Move</KitButton>
+        <KitButton type="button" variant="primary" disabled={pending || !ready} onClick={move}>Move</KitButton>
         <KitButton type="button" variant="plain" disabled={pending} onClick={onCancel}>Cancel</KitButton>
       </div>
     </div>
@@ -484,8 +501,10 @@ function PiMove({ agent, pending, setPending, onCancel }: { agent: EngineAgentSt
 }
 
 /** Runtime, from his click, between turns: same avatar, home, memory and mission, a fresh session. Any model waits for an address and a model. */
-function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
-  const [pending, setPending] = useState(false)
+export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
+  // The move in flight, from his click until the engine answers (it summarizes the thread and waits for the old process to stop).
+  const { view: { switching, result: moveResult, cancelling }, run, cancel: takeBack } = useRuntimeMove(agent)
+  const pending = cancelling || Boolean(switching)
   const [picked, setPicked] = useState<EngineRuntime | null>(null)
   const [needsMode, setNeedsMode] = useState<EngineRuntime | null>(null)
   const [rememberFor, setRememberFor] = useState<EngineRuntime | null>(null)
@@ -510,26 +529,14 @@ function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
     ? 'This agent runs on another machine. Its runtime stays there.'
     : working
       ? 'It is working. Pick a runtime and it moves at its next pause.'
-      : 'Same avatar, home, memory and mission. A fresh session on the runtime you pick.'
+      : 'Same avatar, home, memory and mission. A fresh session on the runtime you pick. It is told its handover file, up to 20 recent messages, excerpts of up to 10 of your recent requests (400 characters each), and a short summary of its recent history when one could be written. The rest of the older thread stays on disk; the new session does not read it.'
   useEffect(() => { setPicked(null); setNeedsMode(null); setRememberFor(null) }, [agent.id, current])
   const moveTo = (runtime: string, mode?: string) => {
     const label = labelOf(runtime)
     const lands = mode || (runtime === 'gemini' && !strict ? 'bypassPermissions' : '') // what the move lands in, for the words
-    setPending(true)
     setNeedsMode(null)
     setRememberFor(null)
-    getAgentEngineClient().cmd('changeRuntime', { agentId: agent.id, runtime, book: true, ...(mode ? { mode } : {}) })
-      .then(r => showNotice(r?.booked
-        ? `${agent.name} moves to ${label} at its next pause${lands ? `, set to: ${moveModeWords(runtime, lands).toLowerCase()}` : ''}.`
-        : `${agent.name} is moving to ${label}${lands ? `, set to: ${moveModeWords(runtime, lands).toLowerCase()}` : ''}. Same avatar and home, a fresh session.`, 'info', { hint: true }))
-      .catch(error => showNotice(`Runtime switch failed: ${describeError(error)}`, 'error'))
-      .finally(() => setPending(false))
-  }
-  const takeBack = () => {
-    setPending(true)
-    getAgentEngineClient().cmd('cancelRuntimeMove', { agentId: agent.id })
-      .catch(error => showNotice(`Could not take the move back: ${describeError(error)}`, 'error'))
-      .finally(() => setPending(false))
+    run(runtime, label, lands ? moveModeWords(runtime, lands).toLowerCase() : '', () => getAgentEngineClient().cmd('changeRuntime', { agentId: agent.id, runtime, book: true, ...(mode ? { mode } : {}) }))
   }
   const choices: readonly MoveModeChoice[] = needsMode ? modePickFor(needsMode, moveFrom) : []
   const savedForAny = (['gemini', 'grok', 'codex', 'hermes'] as const).filter(r => savedMoveMode(r))
@@ -538,7 +545,7 @@ function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
       <KitSelectField
         label="Runtime"
         data-agent-runtime={shown}
-        value={shown}
+        value={switching ? switching.runtime : shown}
         disabled={!can}
         hint={hint}
         onChange={event => {
@@ -565,6 +572,17 @@ function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
         {!PANEL_RUNTIMES.some(([id]) => id === current) && <option value={current}>{RUNTIME_LABEL[current]}</option>}
         {PANEL_RUNTIMES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </KitSelectField>
+      {switching && (
+        <div data-runtime-switching={switching.runtime} role="status" aria-live="polite" className="flex items-center gap-2 text-[12px] text-sky-100">
+          <span aria-hidden className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-sky-300/40 border-t-sky-200" />
+          <span>Switching {agent.name} to {switching.label}... it is handing over what it was working on; this can take a little while.</span>
+        </div>
+      )}
+      {!switching && moveResult && (
+        <div data-runtime-result={moveResult.kind} role="status" className={`text-[12px] ${moveResult.kind === 'failed' ? 'text-rose-200' : moveResult.kind === 'ready' ? 'text-emerald-200' : 'text-amber-100'}`}>
+          {moveResult.kind === 'ready' ? '✓ ' : moveResult.kind === 'unsure' ? '⏳ ' : '✗ '}{moveResult.text}
+        </div>
+      )}
       {booked && (
         <div data-runtime-booked={booked.runtime} className="flex flex-wrap items-center gap-2 text-[12px]">
           <span>Moves to {labelOf(booked.runtime)} at its next pause{booked.mode || (booked.runtime === 'gemini' && !strict) ? ` (${moveModeWords(booked.runtime, booked.mode || 'bypassPermissions').toLowerCase()})` : ''}.</span>
@@ -594,7 +612,7 @@ function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
           ))}
         </div>
       )}
-      {picked === 'pi' && current !== 'pi' && <PiMove agent={agent} pending={pending} setPending={setPending} onCancel={() => setPicked(null)} />}
+      {picked === 'pi' && current !== 'pi' && <PiMove agent={agent} pending={pending} run={run} onCancel={() => setPicked(null)} />}
     </div>
   )
 }
@@ -670,6 +688,7 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
           <ChromeToggle agent={agent} />
           </div>
           <VoiceKitToggle agent={agent} />
+          <AutoSpeakKitToggle agent={agent} />
         </>
       ) : (
         <>

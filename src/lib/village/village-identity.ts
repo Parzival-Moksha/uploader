@@ -40,6 +40,8 @@ export interface IdentityAgent {
   homeWorld?: string | null
   /** Follow across worlds: it is in whatever world the owner is in. Absent: the page's default (on for Anorak, off for the rest). */
   followWorlds?: boolean
+  /** Play this agent's spoken reply automatically when it reaches the owner on arrival (absent: off). */
+  autoSpeak?: boolean
 }
 
 export interface IdentitySettings {
@@ -86,7 +88,7 @@ export function isIdentityKey(value: unknown): value is string {
   return typeof value === 'string' && KEY.test(value)
 }
 
-const FIELDS = ['seat', 'skin', 'skinPicked', 'seenAt', 'voice', 'voicePicked', 'ownVoice', 'speed', 'accent', 'come', 'follow', 'homeWorld', 'followWorlds'] as const
+const FIELDS = ['seat', 'skin', 'skinPicked', 'seenAt', 'voice', 'voicePicked', 'ownVoice', 'speed', 'accent', 'come', 'follow', 'homeWorld', 'followWorlds', 'autoSpeak'] as const
 type FieldName = typeof FIELDS[number]
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
 
@@ -101,7 +103,7 @@ export function cleanField(name: FieldName, value: unknown): unknown {
     case 'speed': return finite(value) && value >= 0.3 && value <= 4 ? Math.round(value * 100) / 100 : undefined
     case 'accent': return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : undefined
     case 'homeWorld': return typeof value === 'string' && value.length > 0 && value.length <= 200 ? value : undefined
-    case 'skinPicked': case 'voicePicked': case 'come': case 'follow': case 'followWorlds': return typeof value === 'boolean' ? value : undefined
+    case 'skinPicked': case 'voicePicked': case 'come': case 'follow': case 'followWorlds': case 'autoSpeak': return typeof value === 'boolean' ? value : undefined
   }
 }
 
@@ -261,8 +263,8 @@ export function voicesFromIdentity(file: IdentityFile): Record<string, VoiceEntr
   return out
 }
 
-/** One field of every agent that has it: accent colours, come and follow choices. */
-export function fieldMap<K extends 'accent' | 'come' | 'follow'>(file: IdentityFile, field: K): Record<string, NonNullable<IdentityAgent[K]>> {
+/** One field of every agent that has it: accent colours, come, follow and auto-speak choices. */
+export function fieldMap<K extends 'accent' | 'come' | 'follow' | 'autoSpeak'>(file: IdentityFile, field: K): Record<string, NonNullable<IdentityAgent[K]>> {
   const out: Record<string, NonNullable<IdentityAgent[K]>> = {}
   for (const [key, a] of Object.entries(file.agents)) {
     const value = a[field]
@@ -352,6 +354,7 @@ export function importOps(local: {
   accent?: Record<string, string> | null
   come?: Record<string, boolean> | null
   follow?: Record<string, boolean> | null
+  autoSpeak?: Record<string, boolean> | null
 }): IdentityOp[] {
   const byKey = new Map<string, Fields>()
   const put = (key: string, fields: Fields) => {
@@ -365,6 +368,7 @@ export function importOps(local: {
   for (const [key, c] of Object.entries(local.accent || {})) put(key, { accent: c })
   for (const [key, c] of Object.entries(local.come || {})) put(key, { come: c })
   for (const [key, c] of Object.entries(local.follow || {})) put(key, { follow: c })
+  for (const [key, c] of Object.entries(local.autoSpeak || {})) put(key, { autoSpeak: c })
   const ops: IdentityOp[] = []
   for (const [agent, fields] of byKey) {
     const clean = cleanFields(fields)

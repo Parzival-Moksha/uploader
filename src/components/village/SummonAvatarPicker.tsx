@@ -8,6 +8,7 @@
 import { useState } from 'react'
 import { KitPickTile } from '@/components/ui-kit'
 import { AGENT_AVATAR_CATALOG } from '@/lib/agent-avatar-catalog'
+import { withAvatarThumbVersion } from '@/lib/avatar-thumb-version'
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -16,7 +17,11 @@ export interface SummonAvatar { path: string; name: string; thumb: string }
 /** The gallery's avatars with a thumbnail. */
 export const SUMMON_AVATARS: SummonAvatar[] = AGENT_AVATAR_CATALOG
   .filter(entry => /\/avatars\/gallery\/.+\.vrm$/i.test(entry.path))
-  .map(entry => ({ path: entry.path, name: entry.name, thumb: `${BASE}/avatars/gallery/thumbs/${entry.id.replace(/^av_/, '')}.jpg` }))
+  .map(entry => ({
+    path: entry.path,
+    name: entry.name,
+    thumb: withAvatarThumbVersion(`${BASE}/avatars/gallery/thumbs/${entry.id.replace(/^av_/, '')}.jpg`),
+  }))
 
 export function randomSummonAvatar(): string {
   return SUMMON_AVATARS.length ? SUMMON_AVATARS[Math.floor(Math.random() * SUMMON_AVATARS.length)].path : ''

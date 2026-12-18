@@ -275,6 +275,23 @@ function getAudio(path: string): HTMLAudioElement {
   return audio
 }
 
+function selectedSoundPath(event: SoundEvent, selections: Record<SoundEvent, string>): string | undefined {
+  const options = SOUND_OPTIONS[event]
+  return (options.find(option => option.id === selections[event]) ?? options[0])?.path
+}
+
+/** Warm the exact element playback uses, without playing or unlocking audio. */
+export function preloadSoundUrl(path: string): void {
+  if (typeof Audio !== 'undefined' && path && !brokenPaths.has(path)) {
+    try { getAudio(path) } catch { /* the browser can still try playback later */ }
+  }
+}
+
+export function preloadSound(event: SoundEvent): void {
+  const path = selectedSoundPath(event, useAudioManager.getState().selections)
+  if (path) preloadSoundUrl(path)
+}
+
 /** Web Audio API oscillator — fallback beep when sound files are missing */
 let _fallbackCtx: AudioContext | null = null
 function getFallbackCtx(): AudioContext | null {
@@ -423,26 +440,24 @@ export const useAudioManager = create<AudioManagerState>((set, get) => {
       if (uiSoundRouter && (event === 'buttonHover' || event === 'buttonClick') && uiSoundRouter(event)) return
       if (shouldSkipForCooldown(event)) return
 
-      const optionId = selections[event]
-      const options = SOUND_OPTIONS[event]
-      const option = options.find(o => o.id === optionId) || options[0]
-      if (!option || !option.path) return // "Silent"
+      const path = selectedSoundPath(event, selections)
+      if (!path) return // "Silent"
       const effectiveVolume = volume * getSoundVolumeMultiplier(event)
 
       // If this sound file is known-broken, use oscillator fallback immediately
-      if (brokenPaths.has(option.path)) {
+      if (brokenPaths.has(path)) {
         playFallbackBeep(effectiveVolume)
         return
       }
 
-      const audio = getAudio(option.path)
+      const audio = getAudio(path)
       if (isEventStillAudible(event, audio)) return
       audio.volume = effectiveVolume
       try { audio.currentTime = 0 } catch { /* Safari, before the file's metadata */ }
       audio.play().catch(() => {
         // File load error -> oscillator fallback (autoplay block -> silent, that's fine)
         if (audio.error) {
-          brokenPaths.add(option.path)
+          brokenPaths.add(path)
           playFallbackBeep(effectiveVolume)
         }
       })

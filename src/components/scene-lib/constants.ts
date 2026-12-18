@@ -558,6 +558,12 @@ const _BASE_ASSET_CATALOG: AssetDefinition[] = [
   { id: 'kf_side_table', name: 'Side Table', path: '/models/kenney-furniture/sideTable.glb', category: 'furniture', defaultScale: 2 },
   { id: 'kf_side_table_drawers', name: 'Side Table Drawers', path: '/models/kenney-furniture/sideTableDrawers.glb', category: 'furniture', defaultScale: 2 },
   { id: 'kf_speaker', name: 'Speaker', path: '/models/kenney-furniture/speaker.glb', category: 'furniture', defaultScale: 2 },
+  // The five loudspeakers a placed sound stands in, in turn (lib/forge/speaker-pool.ts); each its real size at scale 1
+  { id: 'speaker_side_b', name: 'Side B Loudspeaker', path: '/models/speakers/speaker-side-b.glb', category: 'furniture', defaultScale: 1 },
+  { id: 'speaker_obsidian_monolith', name: 'Obsidian Monolith Loudspeaker', path: '/models/speakers/speaker-obsidian-monolith.glb', category: 'furniture', defaultScale: 1 },
+  { id: 'speaker_eclipse', name: 'Eclipse Loudspeaker', path: '/models/speakers/speaker-eclipse.glb', category: 'furniture', defaultScale: 1 },
+  { id: 'speaker_sunbird', name: 'Sunbird Loudspeaker', path: '/models/speakers/speaker-sunbird.glb', category: 'furniture', defaultScale: 1 },
+  { id: 'speaker_brass_bloom', name: 'Brass Bloom Loudspeaker', path: '/models/speakers/speaker-brass-bloom.glb', category: 'furniture', defaultScale: 1 },
   { id: 'kf_speaker_small', name: 'Speaker Small', path: '/models/kenney-furniture/speakerSmall.glb', category: 'furniture', defaultScale: 2 },
   { id: 'kf_stairs', name: 'Stairs', path: '/models/kenney-furniture/stairs.glb', category: 'furniture', defaultScale: 2 },
   { id: 'kf_stairs_corner', name: 'Stairs Corner', path: '/models/kenney-furniture/stairsCorner.glb', category: 'furniture', defaultScale: 2 },
@@ -613,6 +619,9 @@ const _BASE_ASSET_CATALOG: AssetDefinition[] = [
   { id: 'qs_prop_light_floor', name: 'SciFi Floor Light', path: '/models/quaternius-scifi/Props/Prop_Light_Floor.gltf', category: 'scifi', defaultScale: 1.5 },
   { id: 'qs_prop_vent_big', name: 'SciFi Vent', path: '/models/quaternius-scifi/Props/Prop_Vent_Big.gltf', category: 'scifi', defaultScale: 1.5 },
   { id: 'qs_prop_access_point', name: 'Access Point', path: '/models/quaternius-scifi/Props/Prop_AccessPoint.gltf', category: 'scifi', defaultScale: 1.5 },
+
+  // Drawn by code (src/lib/procedural-objects.ts): the village's summoning circle, to place anywhere.
+  { id: 'summoning-circle', name: 'Summoning Circle', path: 'procedural:summoning-circle', category: 'fantasy', defaultScale: 1, shortLabel: 'Summoning Circle', description: 'A mystical circle of turning runes with a breathing green glow and motes of light rising from it.', tags: ['summoning', 'circle', 'magic', 'runes', 'glow', 'portal', 'ritual'] },
 
   // ─═══─ FANTASY PROPS (Quaternius Fantasy Props MegaKit) ─═══─
   { id: 'qf_anvil_log', name: 'Anvil on Log', path: '/models/fantasy-props/Anvil_Log.gltf', category: 'fantasy', defaultScale: 1.5 },

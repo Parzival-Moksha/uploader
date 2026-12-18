@@ -16,12 +16,12 @@ import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
 import { GAME_HUD_TEXT } from '@/components/forge/GameKeycap'
 import { useAudioManager } from '@/lib/audio-manager'
 import { questCopy } from '@/lib/first-quests/copy'
+import { QUEST_XP_STRIKE_SOUND_URL } from '@/lib/first-quests/audio'
 import type { QuestId } from '@/lib/first-quests/state'
 
 const GOLD = '#f5c96a'
 const CYAN = '#3ef3e0'
 const STRIKE_MS = 1400
-const SOUND = '/audio/spells-cc0/el-lightning-impact.ogg'
 
 interface Strike { key: number; xp: number; level: number; leveledUp: boolean; seed: number; title: string | null }
 
@@ -83,7 +83,7 @@ export function QuestXpStrike() {
       if (!xp && d.replay !== true) return
       counter.current += 1
       setStrike({ key: counter.current, xp, level: typeof d.level === 'number' ? d.level : 0, leveledUp: d.leveledUp === true, seed: 1 + Math.floor(Math.random() * 2147483000), title: questTitle(d.id) })
-      try { useAudioManager.getState().playUrl(SOUND, 0.8) } catch { /* a sound never breaks the moment */ }
+      try { useAudioManager.getState().playUrl(QUEST_XP_STRIKE_SOUND_URL, 0.8) } catch { /* a sound never breaks the moment */ }
       window.clearTimeout(timer)
       // It ends with its own animation (below); this is only the fallback if no animation runs.
       timer = window.setTimeout(() => setStrike(null), STRIKE_MS + 2500)

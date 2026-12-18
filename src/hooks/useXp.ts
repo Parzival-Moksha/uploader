@@ -142,6 +142,40 @@ export async function sendFirstStepXp(step: string, deadlineMs = FIRST_STEP_XP_D
   }
 }
 
+/** What the server said about a claim: paid now, booked before, or no usable answer (refused, down, offline, too slow). */
+export type StepClaim = { verdict: 'paid'; xp: number } | { verdict: 'already' } | { verdict: 'failed' }
+
+/**
+ * A once-ever step's XP (POST /api/xp/first-step) with the three answers told apart, for a page that must SAY what
+ * happened (Merge Kid, 15 Dec: a 401 or 403 was told to the visitor as "already paid"). Only a whole 200 with success true,
+ * claimed false and xp 0 is "already"; every other answer, and no answer, is "failed". Never throws.
+ */
+export async function claimStepXp(step: string, deadlineMs = FIRST_STEP_XP_DEADLINE_MS): Promise<StepClaim> {
+  const abort = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<null>(resolve => { timer = setTimeout(() => { abort.abort(); resolve(null) }, deadlineMs) })
+  const attempt = (async (): Promise<StepClaim | null> => {
+    const res = await fetch(`${API_BASE}/first-step`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ step }), signal: abort.signal })
+    if (res.status !== 200) return { verdict: 'failed' }
+    const result = await res.json() as Partial<XpResult> & { claimed?: unknown; success?: unknown }
+    // Only a whole answer counts: an explicit success, a boolean claimed, and XP that agrees with it (0 for "already",
+    // a finite positive number for "paid"). Anything missing or contradicting is no answer (Merge Kid, 15 Dec).
+    if (result.success !== true || typeof result.claimed !== 'boolean') return { verdict: 'failed' }
+    const xp = result.xp
+    if (!result.claimed) return xp === 0 ? { verdict: 'already' } : { verdict: 'failed' }
+    if (typeof xp !== 'number' || !Number.isFinite(xp) || xp <= 0) return { verdict: 'failed' }
+    showXpFloat(xp)
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:xp-awarded', { detail: result }))
+    return { verdict: 'paid', xp }
+  })().catch(() => null)
+  try {
+    return (await Promise.race([attempt, deadline])) ?? { verdict: 'failed' }
+  } finally {
+    clearTimeout(timer)
+    abort.abort()
+  }
+}
+
 /** React hook wrapper for awardXp */
 export function useXp() {
   const award = useCallback(async (action: XpAction, worldId?: string) => {

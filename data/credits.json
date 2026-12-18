@@ -1,9 +1,9 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-15T14:22:44+01:00",
+ "generatedAt": "2026-12-17T22:42:02+01:00",
  "summary": {
-  "totalEntries": 183,
-  "thirdPartyProjects": 157,
+  "totalEntries": 185,
+  "thirdPartyProjects": 158,
   "attributionStrictlyRequired": 5,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
  },
@@ -1219,7 +1219,7 @@
      "public/thumbs/av_esktix.jpg",
      "public/thumbs/av_eugenia.jpg"
     ],
-    "notes": "2085 files"
+    "notes": "2099 files"
    },
    {
     "id": "public-ui-keys-open",
@@ -1880,6 +1880,23 @@
      "public/models/scifi-megakit/columns/Column_Large_Straight.bin"
     ],
     "notes": "400 files"
+   },
+   {
+    "id": "public-models-speakers",
+    "title": "models/speakers",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: built from code (procedural meshes and procedurally drawn wood, linen and kevlar textures, no source images or scans), 16 Dec 2026; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/speakers/speaker-brass-bloom.glb",
+     "public/models/speakers/speaker-eclipse.glb",
+     "public/models/speakers/speaker-obsidian-monolith.glb",
+     "public/models/speakers/speaker-side-b.glb",
+     "public/models/speakers/speaker-sunbird.glb"
+    ]
    },
    {
     "id": "public-models-studio",
@@ -3117,7 +3134,7 @@
      "public/ui/cursors/glass/grab.png",
      "public/ui/cursors/glass/grab@2x.png"
     ],
-    "notes": "238 files"
+    "notes": "239 files"
    }
   ],
   "user-generated": [
@@ -3410,6 +3427,17 @@
     "id": "lib-three",
     "title": "three",
     "author": "mrdoob",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "MIT",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": []
+   },
+   {
+    "id": "lib-three-mesh-bvh",
+    "title": "three-mesh-bvh",
+    "author": "Garrett Johnson",
     "authorUrl": null,
     "sourceUrl": null,
     "license": "MIT",

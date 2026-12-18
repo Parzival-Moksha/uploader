@@ -42,6 +42,7 @@ export const DEFAULT_XP_AWARDS = {
 
   // Onboarding quests — 3x multiplier on first-time actions
   QUEST_STEP_COMPLETE: 25,   // per quest step completed (bonus on top of normal XP)
+  PROFILE_CHANGE: 50,        // the first new profile picture, and the first new body, once ever each (the owner, 15 Dec)
   QUEST_ALL_COMPLETE: 200,   // all 7 quests done — builder is onboarded
   // Quest Zero v1
   QUEST_ZERO_STARTED: 10,
@@ -57,6 +58,10 @@ export const DEFAULT_XP_AWARDS = {
 export const XP_AWARDS = DEFAULT_XP_AWARDS
 
 export type XpAction = keyof typeof DEFAULT_XP_AWARDS
+
+/** The two profile changes that pay once ever per visitor (POST /api/xp/first-step books them like a first-quest step). */
+export const PROFILE_CHANGE_STEPS = ['profile-picture', 'avatar-body'] as const
+export type ProfileChangeStep = (typeof PROFILE_CHANGE_STEPS)[number]
 
 // ═══════════════════════════════════════════════════════════════════════════
 // LOCAL XP CONFIG — af_oasis uses local defaults

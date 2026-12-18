@@ -92,25 +92,40 @@ export interface HtmlInSceneProps {
   /** drei Html's distanceFactor: the element is 400 / distanceFactor CSS px a metre, drawn or not (default 1). */
   distanceFactor?: number
   /**
-   * Drawn in the scene only: how many screen CSS px one of its CSS px covers where it is seen (the F view knows this
-   * from its layout). Its pixels are then laid out that much larger (CSS zoom) and the panel is nudged onto the
-   * render-pixel grid each frame, so its texture lands on the canvas one texel to one render pixel, at whatever
+   * How many screen CSS px one of its CSS px covers where it is seen (the F view knows this from its layout).
+   * The content is laid out at that zoom without changing its size in the view. A drawn panel also snaps to the
+   * render-pixel grid, so its texture lands on the canvas one texel to one render pixel, at whatever
    * resolution the renderer runs (FlopSaver's resolution steps lower it below the page's own DPR). Without it a
    * 1140 px screen stretched over 1400 px of screen was resampled 1.23x, and hinted glyph stems came out unevenly thick and thin (the owner, 12 Dec). Only for a panel that faces the camera square on.
    */
   screenScale?: number
+  /**
+   * Drawn in the scene only: this panel is what the person is looking AT (the village's F screen with its thread and text box),
+   * not something standing in the world, so nothing in the world may hide any part of it. Drawn after the scene without the
+   * depth test, and never withdrawn for something nearer. Without it, floor, a walkway or furniture between the camera and the
+   * panel hid its lower part: in a square window the F camera is 3.3 m up looking down at it, and the text box went 'below the
+   * surface' (the owner, 16 Dec, filming in the Observatory). Panels in the world (desk screens, stations) keep the depth rule.
+   */
+  onTop?: boolean
 }
 
-export function HtmlInScene({ children, style, inScene = true, zIndexRange, distanceFactor = 1, screenScale }: HtmlInSceneProps) {
+/** How the drawn panel meets the depth buffer: in the world (tested, written), or on top of it (neither, after everything). */
+export function panelDepthRule(onTop: boolean | undefined): { depthTest: boolean; depthWrite: boolean; renderOrder: number } {
+  return onTop ? { depthTest: false, depthWrite: false, renderOrder: 1000 } : { depthTest: true, depthWrite: true, renderOrder: 0 }
+}
+
+export function HtmlInScene({ children, style, inScene = true, zIndexRange, distanceFactor = 1, screenScale, onTop }: HtmlInSceneProps) {
   // Settings > Graphics > 'Panels inside the 3D world' (on unless turned off): off, every panel floats on top as before.
   const allowed = useContext(SettingsContext).settings.panelsInScene !== false
   const can = inScene && allowed && htmlInCanvasSupported()
-  const overlay = <Html transform distanceFactor={distanceFactor} zIndexRange={zIndexRange} style={style}>{children}</Html>
+  const zoom = screenScale && Number.isFinite(screenScale) && screenScale > 0 ? screenScale : 1
+  const content = zoom === 1 ? children : <div style={{ zoom }}>{children}</div>
+  const overlay = <Html transform distanceFactor={distanceFactor / zoom} zIndexRange={zIndexRange} style={style}>{content}</Html>
   if (!can) return overlay
   // Anything thrown while drawing it in the scene: the overlay instead, never a broken scene.
   // The panel's own markup renders in a root of its own (createRoot below), out of this boundary's reach: a boundary in
   // that root reports to this one (Merge Goat on 9542be8b).
-  return <InSceneOrOverlay overlay={overlay} render={fail => <DrawnHtml style={style} onFail={fail} pxPerM={HTML_IN_SCENE_PX_PER_M / distanceFactor} screenScale={screenScale}>{children}</DrawnHtml>} />
+  return <InSceneOrOverlay overlay={overlay} render={fail => <DrawnHtml style={style} onFail={fail} pxPerM={HTML_IN_SCENE_PX_PER_M * zoom / distanceFactor} snap={screenScale !== undefined} onTop={onTop}>{content}</DrawnHtml>} />
 }
 
 class InSceneOrOverlay extends Component<{ overlay: ReactNode; render: (fail: (error: unknown) => void) => ReactNode }, { failed: boolean }> {
@@ -132,14 +147,8 @@ class DrawnRootBoundary extends Component<{ onFail: (error: unknown) => void; ch
   render() { return this.state.failed ? null : this.props.children }
 }
 
-function DrawnHtml({ children, style, onFail, pxPerM: basePxPerM, screenScale }: { children: ReactNode; style?: CSSProperties; onFail: (error: unknown) => void; pxPerM: number; screenScale?: number }) {
+function DrawnHtml({ children, style, onFail, pxPerM, snap, onTop }: { children: ReactNode; style?: CSSProperties; onFail: (error: unknown) => void; pxPerM: number; snap: boolean; onTop?: boolean }) {
   const { gl, camera, scene, size } = useThree()
-  // Laid out screenScale times larger, it keeps its size in the world: that many more of its px to the metre.
-  // No DPR term: Chrome sizes the drawn image by the canvas's own backing scale (the renderer's DPR, FlopSaver's
-  // resolution steps included: 1140 CSS px drew 961 px at 75% of 1.125), so it already meets the canvas in render pixels.
-  const zoom = screenScale && Number.isFinite(screenScale) && screenScale > 0 ? screenScale : 1
-  const snap = screenScale !== undefined
-  const pxPerM = basePxPerM * zoom
   const canvas = gl.domElement as DrawableCanvas
   const el = useMemo(() => {
     const div = document.createElement('div')
@@ -170,7 +179,7 @@ function DrawnHtml({ children, style, onFail, pxPerM: basePxPerM, screenScale }:
   useLayoutEffect(() => {
     Object.assign(el.style, style || {})
     el.style.position = 'absolute'; el.style.left = '0'; el.style.top = '0'
-    root.current?.render(<DrawnRootBoundary onFail={onFail}>{zoom === 1 ? children : <div style={{ zoom }}>{children}</div>}</DrawnRootBoundary>)
+    root.current?.render(<DrawnRootBoundary onFail={onFail}>{children}</DrawnRootBoundary>)
   })
 
   // Its size in the scene follows its laid-out size (400 CSS px a metre, as the overlay was).
@@ -225,6 +234,12 @@ function DrawnHtml({ children, style, onFail, pxPerM: basePxPerM, screenScale }:
     }
   }, [gl, canvas, el, material])
   useEffect(() => () => material.dispose(), [material])
+  const depth = panelDepthRule(onTop)
+  useEffect(() => {
+    material.depthTest = depth.depthTest
+    material.depthWrite = depth.depthWrite
+    material.needsUpdate = true
+  }, [material, depth.depthTest, depth.depthWrite])
 
   // Where the mouse is (for the depth rule below).
   useEffect(() => {
@@ -250,7 +265,7 @@ function DrawnHtml({ children, style, onFail, pxPerM: basePxPerM, screenScale }:
       s.moved = false
       raycaster.setFromCamera(s.pointer, camera)
       const mine = raycaster.intersectObject(m, false)[0]
-      if (!mine) occluded.current = false
+      if (!mine || onTop) occluded.current = false
       else {
         const nearer = raycaster.intersectObjects(scene.children, true).find(hit => hit.distance < mine.distance - 0.01 && hit.object !== m && hitIsDrawn(hit))
         occluded.current = Boolean(nearer)
@@ -296,7 +311,7 @@ function DrawnHtml({ children, style, onFail, pxPerM: basePxPerM, screenScale }:
 
   if (!box) return null
   return (
-    <mesh ref={mesh} material={material} name="html-in-scene">
+    <mesh ref={mesh} material={material} name="html-in-scene" renderOrder={depth.renderOrder}>
       <planeGeometry args={[box.w / pxPerM, box.h / pxPerM]} />
     </mesh>
   )

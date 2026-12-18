@@ -14,11 +14,13 @@ import { SettingsContext } from '@/components/scene-lib'
 import { isFreeMouseMode } from '@/lib/camera-modes'
 import { GameKeycap } from '@/components/forge/GameKeycap'
 import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
-import { openCharacter } from '@/components/village/character-store'
+import { openCharacter, useCharacterState } from '@/components/village/character-store'
 import { freePlay, getThreeSpells, restartThreeSpells } from '@/lib/three-spells'
 import { controlCodes, keyShort } from '@/lib/controls/keybindings'
 import { useControlCodes } from '@/lib/controls/use-keybindings'
-import { useAudioManager } from '@/lib/audio-manager'
+import { preloadSound, preloadSoundUrl, useAudioManager } from '@/lib/audio-manager'
+import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
+import { QUEST_STEP_SOUND_URL, QUEST_XP_STRIKE_SOUND_URL } from '@/lib/first-quests/audio'
 import { useInputManager } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import { getAgentsListState, subscribeAgentsListState } from '@/lib/village/agents-list-state'
@@ -33,7 +35,7 @@ import {
   welcomeConnectionsApply,
   type QuestId,
 } from '@/lib/first-quests/state'
-import { WELCOME } from '@/lib/first-quests/welcome'
+import { WELCOME, welcomeChooserShows } from '@/lib/first-quests/welcome'
 import { basicStepLabel, basicStepsFor, spotlitStep, stepKeyName, type BasicStep, type StepContext } from '@/lib/first-quests/basics'
 import { connectionsHandedOff, subscribeConnections } from '@/lib/welcome/connections-store'
 
@@ -45,7 +47,6 @@ const DONE_MS = 1600
 /** The light-ray pop on a step or a quest done (the owner, 13 Dec: half a second). */
 const POP_MS = 500
 /** A small step done: a coin jingle (Kenney RPG, CC0). The quest's own sound stays objectiveAchieved. */
-const STEP_SOUND = '/audio/kenney-rpg/Audio/handleCoins.ogg'
 /** XP a small step pays (xp.ts QUEST_STEP_COMPLETE), shown on the step's bar. */
 const STEP_XP = 25
 
@@ -237,6 +238,14 @@ const ANNOUNCED = new Set<QuestId>()
 
 export function QuestTracker() {
   const state = useSyncExternalStore(subscribeFirstQuests, getFirstQuests, getFirstQuests)
+  const walkable = useWorldWalkable()
+  const objectiveSound = useAudioManager(s => s.selections.objectiveAchieved)
+  useEffect(() => {
+    if (!walkable || !state.active || state.finished) return
+    preloadSound('objectiveAchieved')
+    preloadSoundUrl(QUEST_XP_STRIKE_SOUND_URL)
+    preloadSoundUrl(QUEST_STEP_SOUND_URL)
+  }, [walkable, state.active, state.finished, objectiveSound])
   const codes = useControlCodes() as Record<string, string>
   // Quest 6 words what is on screen: the Agents list open (an empty village opens it by itself) or closed.
   const agentsList = useSyncExternalStore(subscribeAgentsListState, getAgentsListState, getAgentsListState)
@@ -275,7 +284,7 @@ export function QuestTracker() {
       const step = (event as CustomEvent<{ step?: BasicStep }>).detail?.step
       if (!step) return
       setPopped(step)
-      try { useAudioManager.getState().playUrl(STEP_SOUND, 0.7) } catch { /* a sound never breaks a quest */ }
+      try { useAudioManager.getState().playUrl(QUEST_STEP_SOUND_URL, 0.7) } catch { /* a sound never breaks a quest */ }
     }
     const onPaid = (event: Event) => {
       const step = (event as CustomEvent<{ step?: BasicStep }>).detail?.step
@@ -328,6 +337,7 @@ export function QuestTracker() {
   }, [state.current, body])
 
   const handedOff = useSyncExternalStore(subscribeConnections, connectionsHandedOff, () => true)
+  const characterOpen = useCharacterState().open
   const shown = justDone ?? state.current
 
   // Desktop: top right, left of the key hints column (Scene's DesktopKeyHints, ~140 px wide at the very edge; the
@@ -341,6 +351,9 @@ export function QuestTracker() {
 
   // The first arrival, before any quest: three answers. Buttons never keep focus, so W still walks.
   if (state.welcoming && welcomeConnectionsApply() && !handedOff) return null
+  // The chooser waits under an open Character menu (it covered the Keys cards on the demo): nothing is drawn, and the
+  // answer is still owed, so it comes back when the menu closes.
+  if (state.welcoming && !welcomeChooserShows(state.welcoming, characterOpen)) return null
 
   // The first arrival: three painted answers in the middle of the screen, above the intro, so they can be answered
   // while the world is still coming in (the owner, 13 Dec: "concise textured buttons, no verbose text", shown while the

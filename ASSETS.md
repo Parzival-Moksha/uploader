@@ -111,6 +111,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/models/quaternius-scifi/` | 377 | Quaternius, Sci-Fi Essentials Kit | CC0 1.0 |
 | `public/models/scifi-essentials/` | 106 | Quaternius, Sci-Fi Essentials Kit | CC0 1.0 |
 | `public/models/scifi-megakit/` | 400 | Quaternius, Modular Sci-Fi MegaKit | CC0 1.0 |
+| `public/models/speakers/` | 5 | the Oasis | Made by us: built from code (procedural meshes and procedurally drawn wood, linen and kevlar textures, no source images or scans), 16 Dec 2026; MIT with the code |
 | `public/models/studio/` | 12 | the Oasis | Made by us: generated with Tripo (image-to-3D, v3.1) on the owner's Tripo developer account, a paying account (top-up 1 Dec 2026), from concept pictures made on the owner's own image plans; cut for the Studio; MIT with the code |
 | `public/models/stylized-nature/` | 156 | Quaternius, Stylized Nature MegaKit | CC0 1.0 |
 | `public/models/trains/` | 30 | Quaternius, Train Pack | CC0 1.0 |
@@ -138,8 +139,8 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/thumbnails-demo/4_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/thumbnails-demo/5_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/vfx-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (the Daily Pill of 29 Nov 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
-| `public/thumbs/` | 2085 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
-| `public/ui/` | 238 | the Oasis | Made for the Oasis (generated art); MIT with the code |
+| `public/thumbs/` | 2099 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
+| `public/ui/` | 239 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/ui/keys-open/` | 32 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
 | `public/vendor/pdfjs/` | 4 | Mozilla pdf.js (pdfjs-dist 4.10.38, unmodified build files) | Apache-2.0 |
 | `public/voice/` | 1 | the Oasis | Made for the Oasis; MIT with the code |

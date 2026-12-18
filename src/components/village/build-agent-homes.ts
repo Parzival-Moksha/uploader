@@ -9,6 +9,7 @@ import type { EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { getVillageIdentity, isVillageIdentityReady, queueVillageIdentity } from '../../lib/village/village-identity-client'
 import { buildSpot, freeBuildSlot, isStudioBuild, studioSpot, type Spot } from '../../lib/village/build-agents'
+import { getVillageLeaving, leaveVillageThen } from './village-leave'
 import { clearVillageHome, getVillageHomesFile, setVillageHome } from './village-homes'
 import { STUDIO_IDS } from '../../lib/studio/studio-ids'
 
@@ -87,8 +88,11 @@ export async function placeBuildAgents(): Promise<void> {
 /** He dismisses a build agent that has ended: it leaves (its session goes to its show agent's past builds), its spot cleared. */
 export async function dismissBuildAgent(agent: Pick<EngineAgentState, 'id' | 'sessionId' | 'identity'>): Promise<void> {
   const key = keyOf(agent)
+  if (getVillageLeaving(agent.id)) return // already on its way out (a second press)
+  // It plays the same leaving effect as any dismissed agent before it goes (it used to just vanish).
+  await leaveVillageThen(agent.id, () => getAgentEngineClient().cmd('dismissBuild', { agentId: agent.id }))
+  // Where it stands NOW: the effect takes seconds, and its home may have been set or moved meanwhile.
   const home = homeOf(key)
-  await getAgentEngineClient().cmd('dismissBuild', { agentId: agent.id })
   if (home) await clearVillageHome(home.world, key).catch(() => {})
   placed.delete(key)
 }

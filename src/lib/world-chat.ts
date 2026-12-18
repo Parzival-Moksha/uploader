@@ -84,6 +84,12 @@ export function appendWorldChatMessage(message: WorldChatMessage): void {
   useWorldChat.getState().append(message)
 }
 
+export interface RecentChatBubble {
+  id: string
+  text: string
+  createdAt: number
+}
+
 /** The last thing each player said in the last few seconds, by room session: shown over their heads. */
 export const CHAT_BUBBLE_MS = 7000
 export function recentChatBySession(messages: WorldChatMessage[], now: number): Map<string, string> {
@@ -91,6 +97,16 @@ export function recentChatBySession(messages: WorldChatMessage[], now: number): 
   for (const message of messages) {
     if (now - message.createdAt > CHAT_BUBBLE_MS) continue
     out.set(message.sessionId, message.text)
+  }
+  return out
+}
+
+/** Same as `recentChatBySession`, preserving message `id` so repeated identical text still triggers a fresh speech animation. */
+export function recentChatBubbleBySession(messages: WorldChatMessage[], now: number): Map<string, RecentChatBubble> {
+  const out = new Map<string, RecentChatBubble>()
+  for (const message of messages) {
+    if (now - message.createdAt > CHAT_BUBBLE_MS) continue
+    out.set(message.sessionId, { id: message.id, text: message.text, createdAt: message.createdAt })
   }
   return out
 }

@@ -17,6 +17,7 @@ import { CommitDueBar, RunningMission, runningClock, TimeUpBar, type AlertPlace 
 import { useLiveWork } from './useLiveWork'
 import { MindcraftDailyPanel, statsPopupGeometry } from './MindcraftDailyPanel'
 import { MindcraftStatsPanel } from './MindcraftStatsPanel'
+import type { EndedSplit } from './MindcraftChart'
 import { nowChanged } from './NowMissions'
 import { getWorkVowState, setWorkFocus, startWorkVow, subscribeWorkVow } from './work-vow-client'
 
@@ -42,12 +43,21 @@ export function WorkVowDetail({
   snapshot,
   liveSeconds,
   liveAgents,
+  liveAgentsByHour,
+  liveAgentsRunning,
+  liveAgentsEnded,
   onClose,
   initialTab = 'stats',
 }: {
   snapshot: WorkSnapshot
   liveSeconds: number
   liveAgents: number
+  /** The agents' running time not booked yet, by clock hour, so the 24 h chart puts it in the hours it ran. */
+  liveAgentsByHour?: Record<string, number>
+  /** The part of liveAgents still running (not booked yet). */
+  liveAgentsRunning?: number
+  /** Runs that just ended, by clock hour, newest first: their time stays in its hours until the chart's book holds it. */
+  liveAgentsEnded?: EndedSplit[]
   onClose: () => void
   initialTab?: 'stats' | 'daily'
 }) {
@@ -136,7 +146,7 @@ export function WorkVowDetail({
         </div>
       </div>
       {panelTab === 'stats' ? (
-        <MindcraftStatsPanel snapshot={snapshot} today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents }} />
+        <MindcraftStatsPanel snapshot={snapshot} today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents, siliconByHour: liveAgentsByHour, siliconRunning: liveAgentsRunning, siliconEnded: liveAgentsEnded }} />
       ) : (
         <MindcraftDailyPanel snapshot={snapshot} liveSeconds={liveSeconds} />
       )}
@@ -376,7 +386,7 @@ export function WorkVowHud() {
       </button>
       <MindcraftCounter />
       </div>
-      {open && <WorkVowDetail snapshot={snapshot} liveSeconds={liveSeconds} liveAgents={live.agents} onClose={() => setOpen(false)} />}
+      {open && <WorkVowDetail snapshot={snapshot} liveSeconds={liveSeconds} liveAgents={live.agents} liveAgentsByHour={live.agentsByHour} liveAgentsRunning={live.agentsRunning} liveAgentsEnded={live.agentsEnded} onClose={() => setOpen(false)} />}
       <MindcraftWindow />
     </>
   )
