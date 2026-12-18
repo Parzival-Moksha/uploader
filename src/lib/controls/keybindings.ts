@@ -33,7 +33,7 @@ export const NEARBY_AGENT_CONTROLS = ['nearby-agent-1', 'nearby-agent-2', 'nearb
 export type ControlId =
   | 'walk-forward' | 'walk-back' | 'walk-left' | 'walk-right' | 'run' | 'jump' | 'walk-slow' | 'fly-up' | 'fly-down' | 'sit' | 'dance'
   | 'camera-mode'
-  | 'use' | 'focus' | 'read' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-play' | 'video-back' | 'video-forward' | 'talk' | 'delete'
+  | 'use' | 'carry' | 'focus' | 'read' | 'next-agent' | 'picture-prev' | 'picture-next' | 'video-play' | 'video-back' | 'video-forward' | 'talk' | 'delete'
   | (typeof NEARBY_AGENT_CONTROLS)[number]
   | 'handle-move' | 'handle-turn' | 'handle-scale'
   | 'menu' | 'map' | 'spellbook' | 'character' | 'quest-log' | 'rest'
@@ -69,6 +69,9 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   // (the owner, 3 Dec 2026: lib/camera-modes.ts).
   'camera-mode': { id: 'camera-mode', group: 'look', label: 'Camera: Shift cycles free mouse, mouse-look, noclip; Ctrl+Shift flies (noclip) and back', code: 'KeyC' },
   use: { id: 'use', group: 'select', label: "Use: the nearest agent's panel, a window, a reading table (again to close)", code: 'KeyE' },
+  // G picks up a small crafted thing and sets it down again, in this world or another (the owner, 18 Dec 2026;
+  // components/forge/CarryObject.tsx). A video or music in reach keeps G for its 15 s forward.
+  carry: { id: 'carry', group: 'select', label: 'Pick up the small thing next to you, carry it (even into another world), set it down', code: 'KeyG' },
   focus: { id: 'focus', group: 'select', label: "Full screen: an agent's view or a reading table (again to close); talk to Merlin", code: 'KeyF' },
   read: { id: 'read', group: 'select', label: 'Read the Pill Deck card next to you, full screen (again to close)', code: 'KeyR' },
   'next-agent': { id: 'next-agent', group: 'select', label: 'Next agent that needs you', code: 'KeyN' },
