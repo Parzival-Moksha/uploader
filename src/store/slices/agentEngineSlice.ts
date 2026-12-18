@@ -33,6 +33,7 @@ import type {
   KnownEngineEvent,
 } from '../../lib/agent-engine-types'
 import { ENGINE_RUNTIMES, isAcpRuntime } from '../../lib/agent-engine-types'
+import type { MazedResident } from '../../lib/village/mazed-residents'
 import { isOasisNoteOnly } from '../../lib/village/oasis-notes'
 import { withoutRawData } from '../../lib/village/raw-data'
 import { mergeRunningSubagents } from '../../lib/village/running-subagents'
@@ -348,6 +349,8 @@ export interface AgentEngineState {
   inflightDecisions: Record<string, number>
   /** A subagent whose work the open panel shows alone (its mini avatar was clicked); `key` is its key in `subagents`. */
   focusedSubagent: { agentId: string; key: string } | null
+  /** Mazed characters this page keeps (no engine process). Merged into `agents` after every engine snapshot. */
+  mazedResidents: MazedResident[]
 }
 
 export type AgentEngineAction =
@@ -389,6 +392,8 @@ export type AgentEngineAction =
   | { type: 'subagent/focus'; agentId: string | null; key?: string | null }
   /** Older history the owner scrolled back for (olderHistory): prepended to the agent's log. */
   | { type: 'history/older'; agentId: string; events: EngineEvent[]; from: number; done: boolean; anchor?: string | null }
+  /** Replace the page's Mazed residents and rebuild their rows in `agents`. */
+  | { type: 'mazed/sync'; residents: MazedResident[] }
   | { type: 'reset' }
 
 export function createInitialAgentEngineState(): AgentEngineState {
@@ -404,6 +409,7 @@ export function createInitialAgentEngineState(): AgentEngineState {
     sessions: { status: 'idle', items: [], error: null, loadedAt: null },
     inflightDecisions: {},
     focusedSubagent: null,
+    mazedResidents: [],
   }
 }
 
@@ -1408,6 +1414,86 @@ function applyEvent(state: AgentEngineState, event: EngineEvent, live: boolean):
   }
 }
 
+function sameResidents(a: MazedResident[] | undefined, b: MazedResident[]): boolean {
+  const left = a || []
+  if (left.length !== b.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const x = left[i]
+    const y = b[i]
+    if (x.id !== y.id || x.name !== y.name || x.voice !== y.voice || x.role !== y.role || x.avatarUrl !== y.avatarUrl || x.status !== y.status || x.createdAt !== y.createdAt) return false
+  }
+  return true
+}
+
+/**
+ * Put the page's Mazed residents back into the agent map. `hello` and `agents` replace the map with the engine's
+ * processes; a resident has no process, so without this a reconnect would dismiss them and close their panel.
+ */
+function mergeMazed(state: AgentEngineState): AgentEngineState {
+  const residents = state.mazedResidents || []
+  const keep = new Set<string>()
+  for (const resident of residents) if (resident?.id) keep.add(resident.id)
+
+  let agents = state.agents
+  let order = state.order
+  const drop: string[] = []
+  for (const id of Object.keys(agents)) {
+    const agent = agents[id]
+    if (agent?.runtime === 'mazed' && !keep.has(id)) drop.push(id)
+  }
+  if (drop.length) {
+    agents = { ...agents }
+    for (const id of drop) delete agents[id]
+    const gone = new Set(drop)
+    order = order.filter(id => !gone.has(id))
+  }
+
+  for (const resident of residents) {
+    if (!resident?.id) continue
+    const name = resident.name.trim() || 'Mazed'
+    const status: EngineAgentStatus = resident.status === 'working' ? 'working' : 'idle'
+    const prev = agents[resident.id]
+    const same = Boolean(
+      prev &&
+      prev.runtime === 'mazed' &&
+      prev.name === name &&
+      prev.status === status &&
+      prev.sessionId === resident.id &&
+      prev.identity === resident.id &&
+      prev.owned &&
+      prev.alive &&
+      prev.kind === 'owned' &&
+      !prev.readOnly
+    )
+    if (!same) {
+      if (agents === state.agents) agents = { ...agents }
+      const base = prev && prev.runtime === 'mazed' ? prev : createAgentState(resident.id, resident.createdAt || Date.now())
+      agents[resident.id] = {
+        ...base,
+        kind: 'owned',
+        owned: true,
+        readOnly: false,
+        bridged: false,
+        name,
+        cwd: null,
+        sessionId: resident.id,
+        identity: resident.id,
+        runtime: 'mazed',
+        status,
+        statusReason: status === 'working' ? 'on a call' : null,
+        alive: true,
+        hydrated: true,
+      }
+    }
+    if (!order.includes(resident.id)) order = [...order, resident.id]
+  }
+
+  const focusedAgentId = state.focusedAgentId && agents[state.focusedAgentId] ? state.focusedAgentId : null
+  const nearbyAgentId = state.nearbyAgentId && agents[state.nearbyAgentId] ? state.nearbyAgentId : null
+  if (agents === state.agents && order === state.order && focusedAgentId === state.focusedAgentId && nearbyAgentId === state.nearbyAgentId) return state
+  return { ...state, agents, order, focusedAgentId, nearbyAgentId }
+}
+
 export function agentEngineReducer(state: AgentEngineState, action: AgentEngineAction): AgentEngineState {
   switch (action.type) {
     case 'connection': {
@@ -1449,10 +1535,12 @@ export function agentEngineReducer(state: AgentEngineState, action: AgentEngineA
         // A build's hidden observer: kept for its foreman's Build tab, never a body or a menu row.
         if (!agents[snap.id].buildOf) order.push(snap.id)
       }
-      // Keep the previous slot order for agents that survived a reconnect.
-      const kept = state.order.filter(id => agents[id] && !agents[id].buildOf)
+      // Keep the previous slot order for agents that survived a reconnect. Mazed residents are not in this
+      // snapshot (they have no process); they keep their place and mergeMazed fills their rows back in.
+      const residentIds = new Set((state.mazedResidents || []).map(resident => resident.id))
+      const kept = state.order.filter(id => residentIds.has(id) || (agents[id] && !agents[id].buildOf))
       const fresh = order.filter(id => !kept.includes(id))
-      return {
+      return mergeMazed({
         ...state,
         connection: {
           ...state.connection,
@@ -1467,9 +1555,7 @@ export function agentEngineReducer(state: AgentEngineState, action: AgentEngineA
         order: [...kept, ...fresh],
         removed: {},
         inflightDecisions: {},
-        focusedAgentId: state.focusedAgentId && agents[state.focusedAgentId] ? state.focusedAgentId : null,
-        nearbyAgentId: state.nearbyAgentId && agents[state.nearbyAgentId] ? state.nearbyAgentId : null,
-      }
+      })
     }
 
     case 'accounts': {
@@ -1503,19 +1589,20 @@ export function agentEngineReducer(state: AgentEngineState, action: AgentEngineA
         const prev = state.agents[snap.id]
         agents[snap.id] = prev ? applySnapshot(prev, snap, action.at) : createAgentState(snap.id, action.at, snap)
       }
-      const shown = (id: string) => seen.has(id) && !agents[id]?.buildOf
+      const residentIds = new Set((state.mazedResidents || []).map(resident => resident.id))
+      const shown = (id: string) => residentIds.has(id) || (seen.has(id) && !agents[id]?.buildOf)
       const order = [...state.order.filter(shown), ...[...seen].filter(id => shown(id) && !state.order.includes(id))]
-      return {
+      return mergeMazed({
         ...state,
         agents,
         order,
         removed,
-        focusedAgentId: state.focusedAgentId && agents[state.focusedAgentId] ? state.focusedAgentId : null,
-        nearbyAgentId: state.nearbyAgentId && agents[state.nearbyAgentId] ? state.nearbyAgentId : null,
-      }
+      })
     }
 
     case 'event':
+      // A Mazed resident has no engine transcript. An event with its id must not turn the row into a Claude session.
+      if ((state.mazedResidents || []).some(resident => resident.id === action.event.agentId)) return state
       return applyEvent(state, action.event, true)
 
     case 'subagent/focus': {
@@ -1591,8 +1678,12 @@ export function agentEngineReducer(state: AgentEngineState, action: AgentEngineA
       return { ...state, inflightDecisions }
     }
 
+    case 'mazed/sync':
+      if (sameResidents(state.mazedResidents, action.residents)) return state
+      return mergeMazed({ ...state, mazedResidents: action.residents })
+
     case 'reset':
-      return { ...createInitialAgentEngineState(), connection: state.connection }
+      return mergeMazed({ ...createInitialAgentEngineState(), connection: state.connection, mazedResidents: state.mazedResidents || [] })
 
     default:
       return state

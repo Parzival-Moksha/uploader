@@ -1,6 +1,7 @@
 'use client'
 
 import { PartyTile } from './PartyTile'
+import { isCollabSite } from '@/lib/collab/collab-session'
 import { useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { KitButton, KitChip, KitToggle, useKitStyle } from '@/components/ui-kit'
 import { useMindcraftLook } from '@/components/village/mindcraft-look'
@@ -212,6 +213,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const [viewerUserId, setViewerUserId] = useState(() => getViewerUserIdClient())
   const oasisMode = useClientOasisMode()
   const multiplayer = variant ? variant === 'multiplayer' : oasisMode !== 'local'
+  const collabSite = isCollabSite()
   // Local: only the world list. Multiplayer: World info ('this') or Worlds ('public', its pills include Mine).
   const tab: 'this' | 'my' | 'public' = multiplayer ? (worldTab === 'my' ? 'public' : worldTab) : 'my'
   const capabilities = useOasisCapabilities()
@@ -262,7 +264,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const visitCount = meta?.visitCount || 0
   const likeCount = likeOverride?.worldId === worldId ? likeOverride.likeCount : (meta?.likeCount || 0)
   const likedByViewer = likeOverride?.worldId === worldId ? likeOverride.liked : Boolean(meta?.likedByViewer)
-  const canEditSettings = Boolean(meta?.canEditSettings && !isViewMode)
+  const canEditSettings = Boolean(meta?.canEditSettings && !isViewMode && !collabSite)
   const canUseCoreVisibility = capabilities.mode === 'local' || capabilities.admin
   const visibilityOptions = useMemo(
     () => canUseCoreVisibility ? [...BASE_VISIBILITY_OPTIONS, CORE_VISIBILITY_OPTION] : BASE_VISIBILITY_OPTIONS,
@@ -665,8 +667,8 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               Close ✕
             </KitButton>
           </div>
-          {/* Parties on this Wi-Fi: join one in a click, or host one (PartyTile.tsx). */}
-          <PartyTile />
+          {/* Parties on this Wi-Fi: join one in a click, or host one (PartyTile.tsx). Not on the collab site. */}
+          {!collabSite && <PartyTile />}
           <div className="flex items-start gap-3 border-b border-white/10 pb-3">
             <button
               type="button"
@@ -689,7 +691,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                       Edit
                     </button>
                   )}
-                  <div className={rp1Locked ? 'opacity-55' : undefined} title={rp1Locked ? undefined : settings.rp1Mode ? 'Play mode: switch to build' : 'Build mode: switch to play'}>
+                  {!collabSite && <div className={rp1Locked ? 'opacity-55' : undefined} title={rp1Locked ? undefined : settings.rp1Mode ? 'Play mode: switch to build' : 'Build mode: switch to play'}>
                     <KitToggle
                       checked={settings.rp1Mode}
                       onChange={next => updateSetting('rp1Mode', next)}
@@ -700,7 +702,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                       accent="#6ee7b7"
                       data-world-mode-toggle={settings.rp1Mode ? 'play' : 'build'}
                     />
-                  </div>
+                  </div>}
                 </div>
               </div>
               {multiplayer && <div className="mt-1 text-[10px] uppercase tracking-[0.14em] text-cyan-100/60">{visibilityLabel}</div>}
@@ -722,6 +724,9 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
 
           {/* Go Online under the world's name, on every view (a local Oasis has only the list, no World info tab). */}
           <GoOnlinePanel canHost={oasisMode === 'local'} />
+          {/* The collab site (a guest in a host's room): the world's name and the room box only. No New world, lists,
+              share links, copies or snapshots there (Vibehacker + Anorakdev P0, 18 Dec): the site hosts no worlds of its own. */}
+          {!collabSite && (<>
 
           {editOpen && canEditSettings && (
             <div className="mt-3 rounded-md border border-white/10 bg-white/5 p-2">
@@ -1208,6 +1213,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
           {!multiplayer && actionLogControl && (
             <div className="mt-1 rounded-md border border-amber-300/15 bg-amber-300/5 p-2">{actionLogControl}</div>
           )}
+          </>)}
         </div>
       )}
 

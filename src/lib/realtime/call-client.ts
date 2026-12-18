@@ -7,11 +7,13 @@
 // Every transport hands back the same things: normalized events, the agent's voice as a MediaStream (the
 // panel runs it through the 3D panner and lip-sync), and a video MediaStream when there is one.
 
+import { loadLivekitClient, type LkLocalTrack, type LkMediaTrack, type LkParticipant } from './livekit-loader'
 import { float32ToPcm16Base64, pcm16Base64ToFloat32, resampleFloat32 } from '@/lib/gemini-live-audio'
 
 import { parseGeminiLiveMessage, parseOpenAiRealtimeEvent, type RealtimeCallEvent } from './events'
 import type { RealtimeCallSettings, RealtimeProviderId } from './providers'
 import { runRealtimeTool, type RealtimeToolRun } from './tool-runner'
+import { collabRoomInView, useCollabSession } from '@/lib/collab/collab-session'
 
 export type RealtimeCallSource = RealtimeProviderId | 'test-pattern'
 
@@ -25,6 +27,9 @@ export interface RealtimeCallHandle {
   /** Apply a setting mid-call. False when this transport can't: hang up and call again. */
   hotSwitch(settings: RealtimeCallSettings): boolean
   setMicMuted(muted: boolean): void
+  /** LiveKit (Mazed) only: what the agent sees, switched mid-call. null shares nothing. Rejects if the
+   *  browser refused (the camera or screen prompt). */
+  setSight?(source: 'camera' | 'screen' | 'world' | null): Promise<void>
   stop(): void
 }
 
@@ -56,6 +61,7 @@ type SessionPayload =
   | { transport: 'openai-ws'; url: string; protocols: string[]; sessionUpdate: Record<string, unknown>; inputSampleRate: number; outputSampleRate: number }
   | { transport: 'gemini-ws'; url: string; setupMessage: Record<string, unknown>; inputSampleRate: number; outputSampleRate: number }
   | { transport: 'webrtc-sdp'; sdpUrl: string; authorization: string; iceServers: RTCIceServer[]; dataChannel: string; sessionUpdate: Record<string, unknown> | null }
+  | { transport: 'livekit'; url: string; token: string; room: string; playerIdentity: string; hostIdentity: string; toolNames: string[] }
 
 function audioContextClass(): typeof AudioContext {
   const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
@@ -645,6 +651,224 @@ async function startGeminiWs(options: StartRealtimeCallOptions, session: Extract
 // Test pattern: a drawn face + a synthetic voice, no provider, no key. Proves the in-world video surface,
 // captions and lip-sync end to end before the Mazed kit exists.
 
+// ---------------------------------------------------------------------------------------------------------
+// LiveKit room: Mazed Percept. Percept joins the same room from Mazed's cloud, listens to our mic track and
+// publishes its voice as an audio track and its captions as LiveKit transcription text streams. Its tool
+// calls reach us through the local bridge as RPC "oasis.tool"; we run them like every other realtime tool.
+
+/** What a seeing agent watches: the player's camera, a screen they pick, or the Oasis view itself (the 3D canvas). */
+async function openSight(source: string): Promise<MediaStream> {
+  if (source === 'camera') return navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, frameRate: 15 }, audio: false })
+  if (source === 'screen') return navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 10 }, audio: false })
+  // The biggest canvas on the page is the world.
+  const canvases = Array.from(document.querySelectorAll('canvas'))
+  const world = canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0]
+  if (!world) throw new Error('There is no Oasis view to share.')
+  // In a Collab Room the view holds the room's people and their agents: a voice agent never watches it (Hacker,
+  // 18 Dec). Refused while in a room, and a view already shared stops when this page goes into one.
+  // The room is in view from Join until its bodies have left the scene after Leave (Merge Kid, 18 Dec).
+  if (collabRoomInView()) throw new Error('Not while you are in a Collab Room: its people are in your view.')
+  const stream = world.captureStream(10)
+  const unsubscribe = useCollabSession.subscribe(state => {
+    if (state.role === null) return
+    stream.getTracks().forEach(track => track.stop())
+    unsubscribe()
+  })
+  return stream
+}
+
+async function startLiveKit(options: StartRealtimeCallOptions, session: Extract<SessionPayload, { transport: 'livekit' }>): Promise<RealtimeCallHandle> {
+  const emit = options.onEvent
+  const signal = options.signal
+  const { Room, RoomEvent, Track, LocalAudioTrack, LocalVideoTrack } = await raceAbort(loadLivekitClient(), signal)
+  const bag = new ReleaseBag()
+  let stopped = false
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    signal?.removeEventListener('abort', stop)
+    bag.release()
+  }
+  signal?.addEventListener('abort', stop, { once: true })
+  try {
+    const mic = await openMic(bag, signal)
+    const room = new Room({ adaptiveStream: false, dynacast: false })
+    bag.add(() => { void room.disconnect() })
+    let voice: MediaStream | null = null
+    let video: MediaStream | null = null
+    let sightPub: { track: LkLocalTrack; stream: MediaStream } | null = null
+    bag.add(() => { sightPub?.stream.getTracks().forEach(track => track.stop()); sightPub = null })
+    // Each setSight is one generation: a camera or screen grant that arrives after a newer choice, a hang-up or a
+    // failed publish is stopped at once, never published late (Kid's page read of the PR #11 port).
+    let sightGen = 0
+    const dropStream = (stream: MediaStream) => stream.getTracks().forEach(track => track.stop())
+    // A granted camera or screen still being published is owned at once: Stop sharing, another choice and Hang up stop
+    // it there and then, not when the publish settles (Kid's second page read).
+    let sightPending: MediaStream | null = null
+    const dropPending = () => { if (sightPending) dropStream(sightPending); sightPending = null }
+    bag.add(dropPending)
+    /** openSight; a grant that lands once it is no longer wanted is stopped (the browser prompt outlives an abort). */
+    const openSightOwned = (source: string, wanted: () => boolean): Promise<MediaStream> => {
+      const pending = openSight(source)
+      pending.then(stream => { if (!wanted()) dropStream(stream) }, () => {})
+      return pending
+    }
+    const isAgent = (identity: string) => identity !== session.playerIdentity && !identity.startsWith('oasis-host-')
+
+    room.on(RoomEvent.TrackSubscribed, ((track: LkMediaTrack, _publication: unknown, participant: LkParticipant) => {
+      if (stopped || !isAgent(participant.identity)) return
+      if (track.kind === Track.Kind.Audio) {
+        voice = new MediaStream([track.mediaStreamTrack])
+        bag.add(keepRemoteStreamFlowing(voice))
+        if (video) video = new MediaStream([...video.getVideoTracks(), track.mediaStreamTrack])
+      } else if (track.kind === Track.Kind.Video) {
+        video = new MediaStream([track.mediaStreamTrack, ...(voice?.getAudioTracks() || [])])
+      }
+      emit({ type: 'state', state: 'live' })
+      options.onStreams?.({ voice, video })
+    }) as never)
+    room.on(RoomEvent.ActiveSpeakersChanged, ((speakers: LkParticipant[]) => {
+      if (stopped) return
+      emit({ type: 'speaking', on: speakers.some(p => isAgent(p.identity)) })
+      emit({ type: 'listening', on: speakers.some(p => p.identity === session.playerIdentity) })
+    }) as never)
+    room.on(RoomEvent.ParticipantDisconnected, ((participant: LkParticipant) => {
+      if (!stopped && participant.identity.startsWith('percept')) emit({ type: 'error', message: 'Mazed left the call.', fatal: true })
+    }) as never)
+    room.on(RoomEvent.Disconnected, () => {
+      if (!stopped) emit({ type: 'error', message: 'The call dropped.', fatal: true })
+    })
+
+    // Captions: LiveKit transcription streams, one per segment, streamed in pieces.
+    room.registerTextStreamHandler('lk.transcription', async (reader, from) => {
+      const attrs = reader.info.attributes || {}
+      const key = attrs['lk.segment_id'] || reader.info.id
+      const role: 'user' | 'assistant' = from.identity === session.playerIdentity ? 'user' : 'assistant'
+      let text = ''
+      for await (const chunk of reader) {
+        if (stopped) return
+        text += chunk
+        emit({ type: 'caption', role, key, text, append: false, final: false })
+      }
+      if (!stopped) emit({ type: 'caption', role, key, text, append: false, final: attrs['lk.transcription_final'] !== 'false' })
+    })
+
+    // Tools Percept calls, forwarded by the bridge.
+    // Only our bridge may ask (Mazed's cloud participant can publish data too), and only for the tools this call
+    // declared: the server's list already leaves out the NPC-only tools and the ones that place a second body.
+    const allowed = new Set(session.toolNames)
+    room.registerRpcMethod('oasis.tool', async data => {
+      if (data.callerIdentity !== session.hostIdentity) return JSON.stringify({ ok: false, error: 'Only the Oasis bridge may run tools.' })
+      let name = ''
+      let argumentsJson = '{}'
+      try {
+        const parsed = JSON.parse(data.payload) as { name?: string; arguments?: unknown }
+        name = String(parsed.name || '')
+        argumentsJson = typeof parsed.arguments === 'string' ? parsed.arguments : JSON.stringify(parsed.arguments || {})
+      } catch {}
+      if (!allowed.has(name)) return JSON.stringify({ ok: false, error: `${name || 'That tool'} is not offered in this call.` })
+      const call: RealtimeToolCallInfo = { callId: `lk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name, argumentsJson }
+      options.onToolStart?.(call)
+      const worldId = options.getWorldId ? options.getWorldId() : options.worldId
+      const run: RealtimeToolRun = worldId === null
+        ? { ok: false, output: { ok: false, error: 'The call left its world; nothing was changed.' }, image: null, durationMs: 0 }
+        : await runRealtimeTool({ name, argumentsJson, worldId: worldId || options.worldId, agentType: options.agentType })
+      options.onToolDone?.(call, run)
+      return JSON.stringify(run.output)
+    })
+
+    await raceAbort(room.connect(session.url, session.token), signal)
+    throwIfAborted(signal)
+    const micTrack = mic.getAudioTracks()[0]
+    const localMic = micTrack ? new LocalAudioTrack(micTrack, undefined, true) : null
+    if (localMic) await raceAbort(room.localParticipant.publishTrack(localMic, { source: Track.Source.Microphone }), signal)
+    throwIfAborted(signal)
+
+    // Video mode: Percept sees what we share. The preview of it is the call's "video" (never shown above the avatar).
+    if (options.settings.mode === 'video') {
+      const sight = await raceAbort(openSightOwned(options.settings.avatar, () => !stopped), signal)
+      bag.add(() => dropStream(sight))
+      const sightTrack = sight.getVideoTracks()[0]
+      if (sightTrack) {
+        const source = options.settings.avatar === 'camera' ? Track.Source.Camera : Track.Source.ScreenShare
+        await raceAbort(room.localParticipant.publishTrack(new LocalVideoTrack(sightTrack, undefined, true), { source, simulcast: false }), signal)
+        video = new MediaStream([sightTrack])
+        options.onStreams?.({ voice, video })
+      }
+    }
+    signal?.removeEventListener('abort', stop)
+
+    return {
+      get voiceStream() { return voice },
+      get videoStream() { return video },
+      micStream: mic,
+      sendText(text) {
+        if (!stopped && text.trim()) void room.localParticipant.sendText(text, { topic: 'lk.chat' }).catch(() => {})
+      },
+      hotSwitch() { return false },   // Percept's voice is fixed for a session
+      async setSight(source) {
+        const gen = ++sightGen
+        const current = () => !stopped && gen === sightGen
+        dropPending()
+        if (stopped) return
+        if (sightPub) {
+          const old = sightPub
+          sightPub = null
+          video = null
+          old.stream.getTracks().forEach(track => track.stop())
+          try { await room.localParticipant.unpublishTrack(old.track, true) } catch { /* already gone */ }
+        }
+        if (!source || !current()) return
+        let stream: MediaStream
+        try {
+          stream = await openSightOwned(source, current)
+        } catch (error) {
+          if (current()) throw error
+          return
+        }
+        const track = stream.getVideoTracks()[0]
+        if (!track || !current()) { dropStream(stream); return }
+        sightPending = stream
+        const local = new LocalVideoTrack(track, undefined, true)
+        try {
+          await room.localParticipant.publishTrack(local, { source: source === 'camera' ? Track.Source.Camera : Track.Source.ScreenShare, simulcast: false })
+        } catch (error) {
+          dropStream(stream)
+          if (sightPending === stream) sightPending = null
+          if (current()) throw error
+          return
+        }
+        // Superseded (Stop sharing, another source, Hang up) while the publish was under way: the stream was stopped
+        // then; the late publication is taken back.
+        if (!current()) {
+          dropStream(stream)
+          void room.localParticipant.unpublishTrack(local, true).catch(() => {})
+          return
+        }
+        sightPending = null
+        sightPub = { track: local, stream }
+        // The owner stopped a screen share from the browser's own bar.
+        track.addEventListener('ended', () => {
+          if (sightPub?.track !== local) return
+          sightPub = null
+          video = null
+          void room.localParticipant.unpublishTrack(local, true).catch(() => {})
+          options.onEvent({ type: 'error', message: 'Sharing stopped.', fatal: false })
+        })
+        video = new MediaStream([track])
+      },
+      setMicMuted(muted) {
+        if (!localMic) return
+        void (muted ? localMic.mute() : localMic.unmute())
+      },
+      stop,
+    }
+  } catch (error) {
+    stop()
+    throw error
+  }
+}
+
 function startTestPattern(options: StartRealtimeCallOptions): RealtimeCallHandle {
   const emit = options.onEvent
   const AC = audioContextClass()
@@ -811,6 +1035,9 @@ export async function startRealtimeCall(options: StartRealtimeCallOptions): Prom
         fullIce: true,
         imagesAllowed: false,
       })
+      break
+    case 'livekit':
+      handle = await startLiveKit(options, session)
       break
     default:
       throw new Error('The server answered with a transport this page does not know.')

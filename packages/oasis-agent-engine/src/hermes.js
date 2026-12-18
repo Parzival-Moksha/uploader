@@ -245,6 +245,26 @@ export function harnessModels(available) {
   return [...rows.values()];
 }
 
+/** The values of an ACP select config option (flat, or grouped as { options: [...] }). */
+export function configValues(option) {
+  const flat = (list) => (Array.isArray(list) ? list : []).flatMap((o) => (Array.isArray(o?.options) ? flat(o.options) : [o]));
+  return flat(option?.options).map((o) => o?.value).filter((v) => typeof v === 'string');
+}
+
+/**
+ * One row per model from a 'model' config option (OpenCode lists 'provider/model' values there, with names): the same
+ * shape as harnessModels. The effort option's values (those of the current model) are offered on every row; one a
+ * model does not take is refused by the tool itself when it is set.
+ */
+export function configModelRows(option, efforts = []) {
+  const flat = (list) => (Array.isArray(list) ? list : []).flatMap((o) => (Array.isArray(o?.options) ? flat(o.options) : [o]));
+  // OpenCode lists 'default' among its efforts: that is the model's own, kept as the default (never 'none' by accident).
+  const defaultEffort = efforts.includes('default') ? 'default' : null;
+  return flat(option?.options).filter((o) => typeof o?.value === 'string' && o.value).map((o) => ({
+    value: o.value, displayName: String(o.name || o.value), efforts: [...efforts], defaultEffort, ids: [o.value],
+  }));
+}
+
 /** The effort a model runs with: the one asked for when it offers it, else its own default, else medium, else its first. */
 export function effortFor(row, wanted) {
   if (!row?.efforts?.length) return null;
@@ -319,6 +339,16 @@ export const ACP_RUNTIMES = {
     find: () => [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe'), path.join(os.homedir(), '.local', 'bin', 'agy'), '/usr/local/bin/agy'],
     args: ['acp', '--process-per-session'], fallback: 'agy',
   },
+  // OpenCode (sst/opencode, MIT): `opencode acp` is its own ACP server (checked 18 Dec on 2.5.1: initialize answers
+  // loadSession, http MCP, additionalDirectories; authMethods 'opencode-login'). It runs on the person's own providers
+  // (`opencode auth login`, or OpenCode's free models with no account); the Oasis holds no key. It lists its models and
+  // efforts as ACP configOptions (category 'model' / 'thought_level'), not as `models` (readSessionState reads both).
+  // Its installer (opencode.ai/install) puts it in ~/.opencode/bin; Homebrew and npm put it on the PATH.
+  opencode: {
+    label: 'OpenCode', bin: 'OASIS_OPENCODE_BIN',
+    find: () => [path.join(os.homedir(), '.opencode', 'bin', WIN ? 'opencode.exe' : 'opencode'), '/opt/homebrew/bin/opencode', '/usr/local/bin/opencode'],
+    args: ['acp'], fallback: 'opencode',
+  },
 };
 
 /** What he does once, by his own hand, before Gemini agents answer (antigravity.google/docs/install, tab CLI). */
@@ -355,9 +385,13 @@ export function runtimeModeFor(runtime, mode) {
     if (['default', 'acceptEdits', 'plan'].includes(mode)) return { ok: true, mode: 'read-only' };
     return { ok: false, why: say('Codex') };
   }
+  // Grok Build (1.0.112, probed 18 Dec) reports NO ACP modes: session/set_mode refuses every id ("Invalid params:
+  // unknown mode id"), auto and dont_ask included. Not asking is only its launch flag --always-approve (the owner's
+  // "Auto" / "Don't ask"). So the asking modes start plain, the others with the flag; a switch between them restarts
+  // it with the same session (HermesAgent.setPermissionMode).
   if (runtime === 'grok') {
-    if (mode === 'bypassPermissions') return { ok: true, args: ['--always-approve'] };
-    if (['default', 'acceptEdits'].includes(mode)) return { ok: true };
+    if (['default', 'acceptEdits', 'accept_edits'].includes(mode)) return { ok: true };
+    if (['auto', 'dontAsk', 'dont_ask', 'bypassPermissions'].includes(mode)) return { ok: true, args: ['--always-approve'] };
     return { ok: false, why: say('Grok') };
   }
   // Antigravity: ACP asks the Oasis before each tool; bypass is its own documented flag (docs/cli/reference).
@@ -367,6 +401,14 @@ export function runtimeModeFor(runtime, mode) {
     if (mode === 'acceptEdits') return { ok: true, mode: 'accept-edits' };
     if (mode === 'default') return { ok: true };
     return { ok: false, why: say('Gemini') };
+  }
+  // OpenCode: what asks first is its own permission setting (opencode.json / opencode.jsonc; by its docs edits and
+  // commands run without asking unless set to "ask"). A plain launch does not ask, so an "Ask first" here would be a
+  // lie (Hacker's audit of uploader PR #11, M3): only "Don't ask" is offered until the Oasis launches it with a
+  // permission config of its own. Bypass needs no flag.
+  if (runtime === 'opencode') {
+    if (['bypassPermissions', 'dontAsk', 'dont_ask'].includes(mode)) return { ok: true };
+    return { ok: false, why: say('OpenCode') };
   }
   if (runtime === 'hermes') return MODES[mode] ? { ok: true, mode: MODES[mode] } : { ok: false, why: say('Hermes') };
   return mode === 'default' ? { ok: true } : { ok: false, why: say(ACP_RUNTIMES[runtime]?.label || runtime) };
@@ -579,6 +621,7 @@ export class HermesAgent {
     if (this.model) { const saved = splitModelId(this.model); if (saved.effort) { this.model = saved.base; this.effort = this.effort || saved.effort; } }
     this.modelIds = null; // every id the tool listed, for the harness check (models.js)
     this.effortOption = null; // the tool's own effort option id (Grok: 'reasoning_effort'), when it has one
+    this.modelOption = null; // the tool's own model option id, when it lists models only that way (OpenCode: 'model')
     this.restartPending = false;
     // Antigravity's usage limits (agy-quota.js): the quotas it knows to be out, the model it stands in from, and
     // until when its messages wait. A refused message is never counted as answered.
@@ -973,6 +1016,10 @@ export class HermesAgent {
       this.geminiLaunchBypass = args.includes('--dangerously-skip-permissions');
       this.effectivePermissionMode = null;
     }
+    if (this.runtime === 'grok') {
+      this.grokAlwaysApprove = args.includes('--always-approve');
+      this.effectivePermissionMode = this.permissionMode || 'default';
+    }
     this.killing = false;
     this.isReady = false;
     this.sentSinceStart = false;
@@ -1212,8 +1259,22 @@ export class HermesAgent {
       if (this.runtime !== 'hermes' && this.models.length) seenModels.set(this.runtime, { current: this.resolvedModel, list: this.models.map((m) => ({ id: m.value, name: m.displayName, efforts: m.efforts, defaultEffort: m.defaultEffort })) });
     }
     // The tool's own effort option (Grok: configOptions, category thought_level), and its current value.
-    const option = (Array.isArray(r?.configOptions) ? r.configOptions : []).find((o) => o?.category === 'thought_level' && o?.type === 'select');
+    const options = Array.isArray(r?.configOptions) ? r.configOptions : [];
+    const option = options.find((o) => o?.category === 'thought_level' && o?.type === 'select');
     if (option?.id) { this.effortOption = option.id; if (typeof option.currentValue === 'string') this.resolvedEffort = option.currentValue; }
+    // Models listed only as a config option (OpenCode: configOptions, category 'model'), when `models` is absent.
+    const modelOption = !models?.availableModels ? options.find((o) => o?.category === 'model' && o?.type === 'select') : null;
+    if (modelOption?.id) {
+      this.modelOption = modelOption.id;
+      const efforts = configValues(option);
+      const rows = configModelRows(modelOption, efforts);
+      if (rows.length) {
+        this.modelIds = rows.map((row) => row.value);
+        this.models = rows.map((row) => ({ value: row.value, resolvedModel: row.value, displayName: row.displayName, efforts: row.efforts, defaultEffort: row.defaultEffort }));
+        if (typeof modelOption.currentValue === 'string') this.resolvedModel = modelOption.currentValue;
+        if (this.runtime !== 'hermes') seenModels.set(this.runtime, { current: this.resolvedModel, list: this.models.map((m) => ({ id: m.value, name: m.displayName, efforts: m.efforts, defaultEffort: m.defaultEffort })) });
+      }
+    }
     if (this.runtime === 'gemini' && this.geminiLaunchBypass) this.effectivePermissionMode = 'bypassPermissions';
     else if (r?.modes?.currentModeId) this.effectivePermissionMode = r.modes.currentModeId;
   }
@@ -1221,7 +1282,7 @@ export class HermesAgent {
   onExit(code, signal, why) {
     const wasKilling = this.killing;
     // A confirmed switch survives either our stop or the old child exiting by itself.
-    const pendingMode = this.runtime === 'gemini' && this.restartPending;
+    const pendingMode = (this.runtime === 'gemini' || this.runtime === 'grok') && this.restartPending;
     const modeRestart = pendingMode && !this.hub.stopping?.();
     if (pendingMode) this.restartPending = false;
     const keepQueued = modeRestart || this.geminiModeRestart;
@@ -2188,7 +2249,14 @@ export class HermesAgent {
       }
       return;
     }
-    if (base !== this.resolvedModel) { await this.call('session/set_model', { sessionId: this.sessionId, modelId: base }); this.resolvedModel = base; }
+    if (base !== this.resolvedModel) {
+      if (this.modelOption) {
+        // A model listed as a config option (OpenCode) is set through it; its answer carries the new model's efforts.
+        const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.modelOption, value: base });
+        if (Array.isArray(res?.configOptions)) this.readSessionState({ configOptions: res.configOptions });
+      } else await this.call('session/set_model', { sessionId: this.sessionId, modelId: base });
+      this.resolvedModel = base;
+    }
     if (this.effortOption && want && want !== this.resolvedEffort) {
       // Grok answers with its options as they now are: the effort it reports is the one it confirmed.
       const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.effortOption, value: want });
@@ -2226,6 +2294,35 @@ export class HermesAgent {
   }
 
   async setPermissionMode(mode, { restart = false } = {}) {
+    // Grok has no ACP modes: whether it asks is its launch flag. Same flag: only remembered. The other flag: a restart
+    // with the same session, confirmed by the owner (the page asks again with restart), at once or after the turn.
+    if (this.runtime === 'grok') {
+      const fit = runtimeModeFor('grok', mode);
+      if (!fit.ok) return { ok: false, error: fit.why };
+      const wants = (fit.args || []).includes('--always-approve');
+      const remember = (applied) => {
+        this.permissionMode = mode;
+        this.effectivePermissionMode = mode;
+        this.persist();
+        this.emit('mode', { permissionMode: mode, ...(applied ? { applied } : {}) });
+      };
+      if (!this.proc) { remember('on next start'); return { ok: true, data: { permissionMode: mode, applied: 'on next start' } }; }
+      if (wants === Boolean(this.grokAlwaysApprove)) { remember(); return { ok: true, data: { permissionMode: mode, applied: 'now' } }; }
+      if (this.allowedOnly) return { ok: false, error: `${this.name} runs only its allowed list: its permission mode can't be changed` };
+      if (this.remote || this.command) return { ok: false, error: "Grok's asking mode is a launch flag: only a Grok the Oasis starts here can change it" };
+      if (this.restartPending || this.geminiModeRestart) return { ok: false, error: 'Grok is restarting for a mode change right now: pick again in a few seconds' };
+      if (!this.isReady) return { ok: false, error: 'Grok is opening its session: wait before changing its mode' };
+      if (!this.sessionId || !this.canLoad) return { ok: false, error: 'Grok cannot restart this session safely: session/load is required' };
+      if (!restart) return { ok: false, needsRestart: true, error: 'Grok takes this mode only at its start: it restarts with the same session' };
+      this.permissionMode = mode;
+      this.mustLoad = true;
+      this.persist();
+      const applied = this.turnRunning ? 'after this turn' : 'now';
+      this.emit('notice', { subtype: 'mode', text: `Grok mode ${mode}: ${applied === 'after this turn' ? 'at its next pause' : 'now'}, with the same session and queued messages` });
+      this.restartPending = true;
+      if (!this.turnRunning) this.kill();
+      return { ok: true, data: { permissionMode: mode, applied, restarted: true } };
+    }
     // Gemini's bypass is a launch flag, never an ACP session/set_mode id. Removing it also needs a fresh process.
     if (this.runtime === 'gemini' && (mode === 'bypassPermissions' || this.geminiLaunchBypass || this.permissionMode === 'bypassPermissions')) {
       if (this.allowedOnly) return { ok: false, error: `${this.name} runs only its allowed list: its permission mode can't be changed` };

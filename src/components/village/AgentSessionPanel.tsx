@@ -9,7 +9,7 @@ import { settingsTextCss } from '@/components/forge/config/settings-text'
 import { useEffect, useMemo, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { storedChoicesKey } from '../../lib/village/village-identity-client'
 import { kitConfirm } from '../ui-kit'
-import { ACP_MODE_LABEL, HERMES_MODES, MODE_LABEL, MODE_MEANING, PERMISSION_MODES, acpModeChoice, acpModesFor, switchAgentMode } from './agent-mode'
+import { ACP_MODE_LABEL, GROK_MODES, HERMES_MODES, MODE_LABEL, MODE_MEANING, PERMISSION_MODES, acpModeChoice, acpModesFor, switchAgentMode } from './agent-mode'
 import { CUSTOM_MODEL_VALUE, cleanModelId, harnessModelOptions, type ModelOption } from '../../lib/village/village-models'
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
@@ -47,6 +47,7 @@ import { AgentPanelHeaderTabs, ThreadFontScale, ThreadFontSlider, useAgentPanelT
 import { AgentBuildView, hasBuildView } from './AgentBuildView'
 import { dismissBuildAgent } from './build-agent-homes'
 import { AgentMissionsPage } from './AgentMissionsPage'
+import { MazedSettings, MazedThread } from './MazedVillage'
 import { KitButton, KitSelectField, KitChip, KitTextField, kitPrompt } from '@/components/ui-kit'
 import { ENDPOINT_PICKS, endpointKeyName, endpointLine, endpointReach } from '../../lib/village/any-model'
 import { useMindcraftLook } from './mindcraft-look'
@@ -165,6 +166,7 @@ export function AgentSessionPanel() {
     ? { top: geometry.margin, right: geometry.margin, bottom: geometry.margin, width: geometry.width, zIndex }
     : { left: geometry.margin, right: geometry.margin, bottom: geometry.margin, height: geometry.height, zIndex }
 
+  const mazed = agent.runtime === 'mazed'
   const composer = <VillageComposer key={agent.id} agentId={agent.id} containerHeight={geometry.height} />
 
   // Asks in the village's dialog, plays its leaving effect, then stops it (village-leave.ts; Delete does the same).
@@ -230,14 +232,14 @@ export function AgentSessionPanel() {
           </div>
           {/* The repo it works in. Its session id is on the Settings page (with Copy); the engine's status word and the
               session's API-price total went (the owner, 2026-11-23: "it feels like bloat"; "$12 since when?"). */}
-          <div className="mt-0.5 truncate text-[10.5px] text-white/70" title={agent.cwd || ''}>
-            {cwdLabel(agent.cwd) || 'unknown folder'}
+          <div className="mt-0.5 truncate text-[10.5px] text-white/70" title={mazed ? 'Mazed · live voice' : (agent.cwd || '')}>
+            {mazed ? 'Mazed · live voice' : (cwdLabel(agent.cwd) || 'unknown folder')}
           </div>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {/* Its pages: Mindcraft (its missions for you) and Settings; the thread when neither is pressed. */}
           <AgentPanelHeaderTabs missions={agent.openMissions || 0} build={hasBuildView(agent) ? { state: agent.build?.state || (agent.builds.some(b => b.state === 'building') ? 'building' : 'done'), observerId: 'any' } : null} />
-          <KitChip tone="danger" disabled={busy} onClick={dismiss} title={agent.owned ? 'Stop this agent and remove it from the village' : 'Stop observing'}>
+          <KitChip tone="danger" disabled={busy} onClick={dismiss} title={mazed ? 'They leave the village and the call ends' : agent.owned ? 'Stop this agent and remove it from the village' : 'Stop observing'}>
             {agent.owned ? 'dismiss' : 'unobserve'}
           </KitChip>
           <KitChip onClick={() => pressVillageView('F')} title="Zoom into the agent's screen and talk there (F)">
@@ -251,11 +253,13 @@ export function AgentSessionPanel() {
 
       {/* Three pages (AgentPanelTabs.tsx, chosen in the header): the thread, its missions, its settings. */}
       {panelTab === 'settings' ? (
-        <AgentControls agent={agent} />
+        mazed ? <MazedSettings agent={agent} /> : <AgentControls agent={agent} />
       ) : showingBuild ? (
         <AgentBuildView agent={agent} />
       ) : panelTab === 'mindcraft' ? (
         <AgentMissionsPage agentId={agent.id} name={agent.name} />
+      ) : mazed ? (
+        <MazedThread agentId={agent.id} composer />
       ) : (
         <>
       {/* Where it is when that is not here: Call here / Go there / Send home (village-worlds.ts). */}
@@ -276,7 +280,7 @@ export function AgentSessionPanel() {
 
       {/* Keyed by agent: N to the next agent gets a fresh box, and T's "mic on" request finds it. The build's page has
           none: it is read-only, the foreman's own thread is one tab away. */}
-      {showingBuild ? null : agent.owned ? (
+      {showingBuild || mazed ? null : agent.owned ? (
         agent.alive || agent.status !== 'error' ? composer : (
           <div className="shrink-0 border-t border-white/10 pt-2 text-[11.5px] text-rose-100/90">
             The process stopped. Sending a message restarts it.
@@ -405,6 +409,7 @@ const PANEL_RUNTIMES: Array<[EngineRuntime, string]> = [
   ['gemini', 'Gemini'],
   ['hermes', 'Hermes'],
   ['pi', 'Pi'],
+  ['opencode', 'OpenCode'],
 ]
 
 /** The mode a move starts from: on Gemini by the standing pick, the one from before it (as the engine reads it). */
@@ -653,7 +658,8 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
               {!isAcpRuntime(agent.runtime) && <option value={CUSTOM_MODEL_VALUE}>Other model id…</option>}
           </KitSelectField>
           {isAcpRuntime(agent.runtime) && (() => {
-            const modes = acpModesFor(agent.runtime, agent.modes?.length ? agent.modes : agent.runtime === 'hermes' ? HERMES_MODES : [])
+            const reported = agent.modes?.length ? agent.modes : agent.runtime === 'hermes' ? HERMES_MODES : agent.runtime === 'grok' ? GROK_MODES : []
+            const modes = acpModesFor(agent.runtime, agent.runtime === 'grok' ? [...new Set([...GROK_MODES, ...reported])] : reported)
             const choice = acpModeChoice(modes, agent.permissionMode, agent.effectivePermissionMode)
             return (
             <div className="flex flex-col gap-1">
@@ -668,7 +674,7 @@ export function AgentControls({ agent }: { agent: EngineAgentState }) {
                 onKeyDown={event => event.stopPropagation()}
               >
                 <option value="">{choice.emptyLabel}</option>
-                {modes.map(mode => <option key={mode} value={mode}>{ACP_MODE_LABEL[mode] || mode}</option>)}
+                {modes.map(mode => <option key={mode} value={mode}>{agent.runtime === 'opencode' && mode === 'bypassPermissions' ? "Don't ask (asks nothing)" : ACP_MODE_LABEL[mode] || mode}</option>)}
             </KitSelectField>
             {agent.runtime === 'gemini' && <div className="kit-hint" data-gemini-mode-state>In effect: {agent.effectivePermissionMode ? ACP_MODE_LABEL[agent.effectivePermissionMode] || agent.effectivePermissionMode : 'not yet reported'}. Bypass is a launch mode; entering or leaving it restarts this agent with the same session.</div>}
             </div>

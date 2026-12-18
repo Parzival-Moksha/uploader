@@ -206,6 +206,9 @@ export function RealtimeCallPanel() {
     return config?.providers.find(provider => provider.id === source) || null
   }, [config])
   const current = providerFor(stored.source)
+  // Mazed Percept over LiveKit has no video face: in video mode it SEES (camera, screen or this Oasis view), and the
+  // stage previews what it sees. That preview never goes above the avatar in the world.
+  const sees = current?.transport === 'livekit'
   const settings = useMemo<RealtimeCallSettings | null>(() => {
     if (!current) return null
     return normalizeCallSettings(current, { ...stored.perSource[stored.source], mode: stored.mode })
@@ -224,15 +227,24 @@ export function RealtimeCallPanel() {
   // ── opening ────────────────────────────────────────────────────────────────────────────────────────
   useEffect(() => {
     if (hosted) return
-    const apply = (detail: RealtimeCallRequest) => {
+    const apply = (request: RealtimeCallRequest) => {
+      // A summoned character (the summon circle's Mazed tile) also hands over its voice and who it is.
+      const detail = request as RealtimeCallRequest & { voice?: unknown; instructions?: unknown }
       const source = detail.provider === 'test' || detail.provider === 'test-pattern' ? 'test-pattern' : isRealtimeProviderId(detail.provider) ? detail.provider : null
       const avatarId = typeof detail.avatarId === 'string' && detail.avatarId ? detail.avatarId : null
+      const voice = typeof detail.voice === 'string' ? detail.voice : null
+      const instructions = typeof detail.instructions === 'string' ? detail.instructions : null
       if (source || detail.mode === 'video' || detail.mode === 'voice' || avatarId) {
         updateStored(value => ({
           ...value,
           ...(source ? { source } : {}),
           ...(detail.mode === 'video' || detail.mode === 'voice' ? { mode: detail.mode } : {}),
           ...(avatarId ? { avatarId } : {}),
+          ...(source && (voice !== null || instructions !== null) ? { perSource: { ...value.perSource, [source]: {
+            ...(value.perSource[source] || {}),
+            ...(voice !== null ? { voice } : {}),
+            ...(instructions !== null ? { instructions } : {}),
+          } } } : {}),
         }))
       }
       setOpen(true)
@@ -417,13 +429,13 @@ export function RealtimeCallPanel() {
       label: currentLabel,
       accent: currentAccent,
       anchor: anchorRef.current,
-      inWorld: stored.videoInWorld,
+      inWorld: stored.videoInWorld && !sees,
     })
   }, [videoStream]) // eslint-disable-line react-hooks/exhaustive-deps -- the entry's details follow below without re-publishing
 
   useEffect(() => {
-    updateLiveVideo(VIDEO_ID, { avatarId: speakerAvatarId || null, inWorld: stored.videoInWorld, accent: currentAccent, label: currentLabel })
-  }, [currentAccent, currentLabel, speakerAvatarId, stored.videoInWorld])
+    updateLiveVideo(VIDEO_ID, { avatarId: speakerAvatarId || null, inWorld: stored.videoInWorld && !sees, accent: currentAccent, label: currentLabel })
+  }, [currentAccent, currentLabel, speakerAvatarId, stored.videoInWorld, sees])
 
   // A new speaking avatar mid-call: move the lip-sync to it.
   useEffect(() => {
@@ -707,8 +719,8 @@ export function RealtimeCallPanel() {
         <div className="flex flex-wrap gap-2 px-3 pt-2.5">
           <Select label="Model" value={settings.model} options={current.models} onChange={value => setSourceSetting('model', value)} />
           <Select label="Voice" value={settings.voice} options={current.voices} onChange={value => setSourceSetting('voice', value)} />
-          {videoMode && <Select label="Video avatar" value={settings.avatar} options={current.avatars} onChange={value => setSourceSetting('avatar', value)} />}
-          {videoMode && <Select label="Quality" value={settings.quality} options={current.qualities} onChange={value => setSourceSetting('quality', value)} />}
+          {videoMode && <Select label={sees ? `${currentLabel} sees` : 'Video avatar'} value={settings.avatar} options={current.avatars} onChange={value => setSourceSetting('avatar', value)} />}
+          {videoMode && !sees && <Select label="Quality" value={settings.quality} options={current.qualities} onChange={value => setSourceSetting('quality', value)} />}
           <Select
             label="Speaks through"
             value={speakerAvatarId || 'none'}
@@ -772,7 +784,7 @@ export function RealtimeCallPanel() {
             <video ref={videoElRef} muted playsInline autoPlay className="h-full w-full object-contain" />
             {!videoStream && (
               <div className="absolute inset-0 flex items-center justify-center text-[12px] text-white/40">
-                {inCall ? 'Waiting for video…' : 'Video shows here and above the avatar in the world'}
+                {sees ? (inCall ? 'Starting what it sees…' : `What ${currentLabel} sees shows here`) : inCall ? 'Waiting for video…' : 'Video shows here and above the avatar in the world'}
               </div>
             )}
           </div>
@@ -786,10 +798,10 @@ export function RealtimeCallPanel() {
                 </div>
               ))}
           </div>
-          <label className="mt-1.5 flex items-center gap-2 text-[11px] text-white/50">
+          {!sees && <label className="mt-1.5 flex items-center gap-2 text-[11px] text-white/50">
             <input type="checkbox" checked={stored.videoInWorld} onChange={event => updateStored(value => ({ ...value, videoInWorld: event.target.checked }))} />
             Also show the video in the world, above the avatar
-          </label>
+          </label>}
         </div>
       )}
 

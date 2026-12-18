@@ -8,10 +8,14 @@
  *   never in the invite link or the QR.
  * - The invite link carries only the room id, in the #fragment (`#join=<room>`), which never reaches a server. The page
  *   reads it at boot, keeps it for this tab and strips it from the address bar.
+ *
+ * Peer-Join (18 Dec): a local Oasis can join a room as a 'peer' (Join room in the World menu, an invite link or a room
+ * id pasted). It stays in its own world: it shows where it stands and its agents' bodies, sees the others and their
+ * agents, and nothing else of the room comes in (see collab-client). Nothing is kept: a reload leaves the room.
  */
 import { create } from 'zustand'
 
-export type CollabRole = 'host' | 'guest'
+export type CollabRole = 'host' | 'guest' | 'peer'
 export type CollabStatus = 'idle' | 'connecting' | 'live' | 'ended' | 'error'
 
 const HOST_KEY = 'oasis-collab-host'
@@ -39,6 +43,14 @@ export function parseCollabJoinFragment(hash: string): string | null {
     if (key === 'join' && isCollabRoomId(value)) return value
   }
   return null
+}
+
+/** What a person pastes into Join room: an invite link (`…#join=<room>`) or a bare room id -> the room id, or null. */
+export function parseCollabJoinInput(text: string): string | null {
+  const value = String(text || '').trim()
+  if (ROOM_ID.test(value)) return value
+  const at = value.indexOf('#')
+  return at >= 0 ? parseCollabJoinFragment(value.slice(at)) : null
 }
 
 /** The collab site itself (guests land there). It has no other room server: a page there never dials /rooms. Only
@@ -79,7 +91,9 @@ function latchCollabGuest(): void {
 }
 /** The host's world is in this guest's store: local loads and travel are fenced from now on. */
 export function markCollabGuestSnapshot(): void {
-  if (guestActive) guestSnapshotApplied = true
+  if (!guestActive) return
+  guestSnapshotApplied = true
+  if (!useCollabSession.getState().guestWorldIn) useCollabSession.setState({ guestWorldIn: true })
 }
 export function collabGuestHoldsWorld(): boolean {
   return guestActive && guestSnapshotApplied
@@ -140,9 +154,13 @@ interface CollabSessionState {
   people: number
   /** Bumped on every start, so the connect effect runs again. */
   epoch: number
+  /** Guest: the host's world is in this page (the joining screen leaves). */
+  guestWorldIn: boolean
   hostToken: () => string | null
   /** The owner pasted the secret and pressed Go Online in this world. */
   startHosting: (secret: string, worldId: string) => void
+  /** A local Oasis joins a room as a peer: it stays in its own world (nothing kept for the tab). */
+  startJoining: (room: string) => void
   /** The connect learned the room (and, for the host, its token). */
   welcomed: (room: string, hostToken?: string) => void
   setStatus: (status: CollabStatus, message?: string | null) => void
@@ -181,6 +199,7 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
   ...initialState(),
   people: 0,
   epoch: 0,
+  guestWorldIn: false,
   hostToken: () => {
     const stored = readStoredHost()
     return stored && stored.room === get().room ? stored.hostToken : null
@@ -190,6 +209,10 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
     pendingSecret = secret
     storage(HOST_KEY, null)
     set(state => ({ role: 'host', room: null, hostWorldId: worldId, status: 'connecting', message: null, people: 0, epoch: state.epoch + 1 }))
+  },
+  startJoining: room => {
+    if (isCollabSite() || !isCollabRoomId(room) || get().role) return
+    set(state => ({ role: 'peer', room, hostWorldId: null, status: 'connecting', message: null, people: 0, epoch: state.epoch + 1 }))
   },
   welcomed: (room, hostToken) => {
     const { role, hostWorldId } = get()
@@ -201,10 +224,22 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
   stop: (message = null) => {
     pendingSecret = null
     const role = get().role
-    storage(role === 'guest' ? GUEST_KEY : HOST_KEY, null)
+    if (role === 'guest') storage(GUEST_KEY, null)
+    else if (role === 'host') storage(HOST_KEY, null)
     set(state => ({ role: null, room: null, hostWorldId: null, status: message ? 'ended' : 'idle', message, people: 0, epoch: state.epoch + 1 }))
   },
 }))
+
+let roomBodiesInScene = 0
+/** The presence layer reports, after each commit, how many of the room's people and agents it has in the scene. */
+export function setCollabBodiesInScene(count: number): void {
+  roomBodiesInScene = Math.max(0, Math.floor(count) || 0)
+}
+/** True while this page is in a room (any role) or the room's bodies are still mounted (the commit after Leave):
+ *  then no picture of the scene goes to an agent here (Merge Kid's page hold, 18 Dec). */
+export function collabRoomInView(): boolean {
+  return useCollabSession.getState().role !== null || roomBodiesInScene > 0
+}
 
 /** The connect effect's key: changes whenever this page should (re)connect or leave. */
 export function collabSessionKey(state: Pick<CollabSessionState, 'role' | 'room' | 'epoch'>): string | null {

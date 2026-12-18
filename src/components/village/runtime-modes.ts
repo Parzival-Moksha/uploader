@@ -13,7 +13,7 @@ const NOTHING: MoveModeChoice = { mode: 'bypassPermissions', words: 'Asks nothin
 export const MOVE_MODE_CHOICES: Record<string, readonly MoveModeChoice[]> = {
   // Antigravity shows 'asks nothing' first: his answer of 10 Dec 00:08 ("give anti-gravity agents full liberty"); the pick stays his click.
   gemini: [NOTHING, ASKS],
-  grok: [ASKS, NOTHING],
+  grok: [ASKS, { mode: 'accept_edits', words: 'Writes freely, asks before commands' }, { mode: 'auto', words: "Auto: asks nothing (Grok starts with --always-approve, like Don't ask)" }, { mode: 'dont_ask', words: "Don't ask: asks nothing" }],
   codex: [
     { mode: 'read-only', words: 'Reads only, changes nothing' },
     { mode: 'agent', words: 'Asks only for what looks unsafe' },
@@ -25,6 +25,9 @@ export const MOVE_MODE_CHOICES: Record<string, readonly MoveModeChoice[]> = {
     { mode: 'dont_ask', words: 'Asks nothing' },
   ],
   pi: [ASKS],
+  // OpenCode launched plain does not ask (its own opencode.json decides, and by default edits and commands just run):
+  // only "asks nothing" is offered, so no menu promises an asking that does not happen.
+  opencode: [NOTHING],
 }
 
 /** The engine's own rule for "this mode carries over to that runtime", mirrored. An agent with no mode carries over. */
@@ -33,7 +36,9 @@ export function modeCarriesOver(runtime: string, mode: string | null | undefined
   const own = MOVE_MODE_CHOICES[runtime]?.some(c => c.mode === mode)
   if (own) return true
   if (runtime === 'codex') return ['default', 'acceptEdits', 'plan', 'bypassPermissions'].includes(mode)
-  if (runtime === 'grok' || runtime === 'gemini') return ['default', 'acceptEdits', 'bypassPermissions'].includes(mode)
+  if (runtime === 'grok') return ['default', 'acceptEdits', 'bypassPermissions', 'auto', 'dontAsk'].includes(mode)
+  if (runtime === 'gemini') return ['default', 'acceptEdits', 'bypassPermissions'].includes(mode)
+  if (runtime === 'opencode') return ['bypassPermissions', 'dontAsk', 'dont_ask'].includes(mode)
   if (runtime === 'hermes') return ['manual', 'acceptEdits', 'dontAsk'].includes(mode)
   return false
 }

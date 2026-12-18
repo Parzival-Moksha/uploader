@@ -13,15 +13,28 @@
  *   a snapshot cap (1.5 MB: under the socket's 2 MB send buffer, since a snapshot is written all at once), 12 h a room, rooms without their host closed after 15 min.
  * - Everything shared passes collab-sanitize.ts (kinds and fields allowlisted, no addresses but static asset paths).
  * - Guest chat is relayed to the people in the room only. Nothing here talks to any agent, engine or tool.
+ * - The host's Company Mindcraft numbers ('stats', off until the host turns them on): host token only, rebuilt by
+ *   sanitizeCollabStats, under 4 KB, one every 10 s a room; kept in memory for the room's life, never in the world
+ *   snapshot, never logged.
+ * - Peers (Peer-Join, 18 Dec): a local Oasis that joins a room with {peer:true} stays in its own world. It never gets
+ *   the host's world, its edits, the numbers or the room's chat, and sends no world, edits, numbers or chat. It sends
+ *   its pose and its agents' cards only: sanitizeCollabAgents, at most 4, one list every 2 s (the rest dropped), the
+ *   whole list under 2 KB, keyed by the server's own member id (a peer cannot touch another member's agents or the
+ *   host's), never in the snapshot, never logged, and gone for everybody when that peer leaves.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { CollabSocket, CollabSocketHandlers } from './collab-ws.js'
-import { sanitizeCollabMutation, sanitizeCollabWorld, sanitizePersona, type CollabPersona } from './collab-sanitize.js'
+import { sanitizeCollabAgents, sanitizeCollabMutation, sanitizeCollabStats, sanitizeCollabWorld, sanitizePersona, type CollabAgent, type CollabPersona } from './collab-sanitize.js'
 
 /** A guest with more than this still unsent gets the next world later (see sendSnapshot). */
 const SNAPSHOT_BACKLOG_BYTES = 256 * 1024
 /** A host starts at most one world this often. */
 const SNAPSHOT_MIN_GAP_MS = 1000
+/** A room takes the host's Mindcraft numbers at most this often. */
+const STATS_MIN_GAP_MS = 10_000
+/** The whole stats message, after cleaning. */
+const STATS_MAX_BYTES = 4096
+const STATS_OFF = JSON.stringify({ t: 'stats', s: null })
 
 export const COLLAB_DEFAULTS = {
   maxPayload: 64 * 1024,
@@ -44,6 +57,10 @@ export const COLLAB_DEFAULTS = {
   /** A hackathon venue is one public address for everyone on its Wi-Fi (Hacker, 18 Dec); nginx allows 300. */
   socketsPerIp: 200,
   maxAgents: 12,
+  /** A peer's own agents: at most this many, one list this often (the rest dropped), the list under this size. */
+  peerAgents: 4,
+  peerAgentsGapMs: 2000,
+  peerAgentsMaxBytes: 2048,
   chatChars: 280,
   playersHz: 10,
 }
@@ -53,6 +70,11 @@ interface Member {
   sid: string
   socket: CollabSocket
   host: boolean
+  /** A local Oasis in its own world: pose and agents' cards only (see the header). */
+  peer: boolean
+  /** A peer's agents, cleaned (empty for host and guests: the host's are the room's). */
+  agents: CollabAgent[]
+  agentsAt: number
   persona: CollabPersona
   pose: { p: [number, number, number]; yaw: number; anim: string } | null
   tokens: number
@@ -73,7 +95,10 @@ interface Room {
   members: Map<string, Member>
   snapshot: string | null
   snapshotVersion: number
-  agents: unknown[]
+  agents: CollabAgent[]
+  /** The last cleaned stats message, as sent (null: the host has not shared them, or turned them off). */
+  stats: string | null
+  statsAt: number
   playersDirty: boolean
 }
 
@@ -219,10 +244,18 @@ export class CollabHub {
     if (!room) return null
     if (hostGiven && !hostOk) return null
     if (room.members.size >= this.options.maxPeople) return null
-    const member = this.addMember(room, socket, hostOk, msg.me)
-    socket.send(JSON.stringify({ t: 'welcome', room: room.id, sid: member.sid, host: member.host }))
+    // A peer never holds the host token (a host is a host, not a peer).
+    const peer = !hostGiven && msg.peer === true
+    // A host coming back (a reload, a reconnect) starts with its numbers off, like the page's switch: it sends them again.
+    if (hostOk) this.clearStats(room)
+    const member = this.addMember(room, socket, hostOk, msg.me, peer)
+    socket.send(JSON.stringify({ t: 'welcome', room: room.id, sid: member.sid, host: member.host, ...(peer ? { peer: true } : {}) }))
+    const agents = this.agentsFor(room, member)
+    if (agents.length) socket.send(JSON.stringify({ t: 'agents', list: agents }))
+    if (peer) return { room, member }
     this.sendSnapshot(room, member)
-    if (room.agents.length) socket.send(JSON.stringify({ t: 'agents', list: room.agents }))
+    // Every guest hears the current state, off included: one that missed an Off while away drops its old board.
+    if (!member.host) socket.send(room.stats ?? STATS_OFF)
     if (!member.host) this.askHostForSnapshot(room, member)
     return { room, member }
   }
@@ -246,6 +279,8 @@ export class CollabHub {
       snapshot: null,
       snapshotVersion: 0,
       agents: [],
+      stats: null,
+      statsAt: 0,
       playersDirty: true,
     }
     this.rooms.set(room.key, room)
@@ -254,12 +289,15 @@ export class CollabHub {
     return { room, member }
   }
 
-  private addMember(room: Room, socket: CollabSocket, host: boolean, me: unknown): Member {
+  private addMember(room: Room, socket: CollabSocket, host: boolean, me: unknown, peer = false): Member {
     const sid = randomBytes(6).toString('base64url')
     const member: Member = {
       sid,
       socket,
       host,
+      peer,
+      agents: [],
+      agentsAt: 0,
       persona: sanitizePersona(me, host ? 'Host' : 'Guest'),
       pose: null,
       tokens: this.options.rateBurst,
@@ -268,7 +306,7 @@ export class CollabHub {
       snapParts: null,
       snapCount: 0,
       snapStartedAt: 0,
-      wantsSnapshot: !host,
+      wantsSnapshot: !host && !peer,
     }
     room.members.set(sid, member)
     if (host) room.hostLeftAt = null
@@ -279,8 +317,17 @@ export class CollabHub {
   private leave(room: Room, member: Member): void {
     room.members.delete(member.sid)
     room.playersDirty = true
-    if (member.host && ![...room.members.values()].some(m => m.host)) room.hostLeftAt = this.now()
+    if (member.host && ![...room.members.values()].some(m => m.host)) {
+      room.hostLeftAt = this.now()
+      // The host's numbers go with the host (a closed laptop, a crash): nobody keeps seeing a board it no longer sends.
+      this.clearStats(room)
+    }
     this.broadcast(room, { t: 'left', sid: member.sid })
+    // A peer's agents leave with it.
+    if (member.agents.length) {
+      member.agents = []
+      this.sendAgents(room)
+    }
   }
 
   private allowMessage(member: Member): boolean {
@@ -307,9 +354,11 @@ export class CollabHub {
         room.playersDirty = true
         return
       case 'chat': {
+        // A peer's page is a local Oasis with its agents: no chat goes either way (Hacker, 18 Dec).
+        if (member.peer) return
         const text = typeof msg.text === 'string' ? msg.text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, this.options.chatChars) : ''
         if (!text) return
-        this.broadcast(room, { t: 'chat', from: member.sid, name: member.persona.name, color: member.persona.color, text, at: this.now() })
+        this.broadcastInRoom(room, { t: 'chat', from: member.sid, name: member.persona.name, color: member.persona.color, text, at: this.now() })
         return
       }
       case 'mut': {
@@ -317,7 +366,7 @@ export class CollabHub {
         if (!member.host) return
         const m = sanitizeCollabMutation(msg.m)
         if (!m) return
-        this.broadcast(room, { t: 'mut', from: member.sid, m }, member)
+        this.broadcastInRoom(room, { t: 'mut', from: member.sid, m }, member)
         return
       }
       case 'snap':
@@ -325,14 +374,18 @@ export class CollabHub {
         return
       case 'agents':
         if (member.host) this.setAgents(room, msg.list)
+        else if (member.peer) this.setPeerAgents(room, member, msg.list)
         return
       case 'say': {
         if (!member.host) return
         const agent = sanitizePersona(msg.agent, 'Agent')
         const text = typeof msg.text === 'string' ? msg.text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, 1000) : ''
-        if (text) this.broadcast(room, { t: 'chat', from: 'agent', name: agent.name, color: agent.color, text, at: this.now() })
+        if (text) this.broadcastInRoom(room, { t: 'chat', from: 'agent', name: agent.name, color: agent.color, text, at: this.now() })
         return
       }
+      case 'stats':
+        if (member.host) this.setStats(room, msg.s)
+        return
       case 'end':
         if (member.host) this.endRoom(room, 'ended')
         return
@@ -373,12 +426,12 @@ export class CollabHub {
     room.snapshotVersion += 1
     // Every guest gets each new world (the host re-sends it after changes), not only the ones still waiting.
     for (const other of room.members.values()) {
-      if (!other.host) this.sendSnapshot(room, other)
+      if (!other.host && !other.peer) this.sendSnapshot(room, other)
     }
   }
 
   private sendSnapshot(room: Room, member: Member): void {
-    if (!room.snapshot || member.host) return
+    if (!room.snapshot || member.host || member.peer) return
     // A slow guest still taking an earlier world waits (the 10 Hz tick retries) and then gets only the newest one,
     // so two worlds never pile up past the socket's 2 MB send buffer.
     if (member.socket.buffered > SNAPSHOT_BACKLOG_BYTES) { member.wantsSnapshot = true; return }
@@ -396,26 +449,76 @@ export class CollabHub {
   }
 
   private setAgents(room: Room, raw: unknown): void {
-    if (!Array.isArray(raw)) return
-    const list = raw.slice(0, this.options.maxAgents).map((entry, index) => {
-      const r = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
-      const persona = sanitizePersona(r, `Agent ${index + 1}`)
-      const p = Array.isArray(r.p) ? r.p : []
-      return {
-        id: `a${index}`,
-        ...persona,
-        p: [finiteOr(p[0], 0, 5000), finiteOr(p[1], 0, 5000), finiteOr(p[2], 0, 5000)],
-        yaw: finiteOr(r.yaw, 0, 1000),
-      }
-    })
+    const list = sanitizeCollabAgents(raw, this.options.maxAgents, 'a')
+    if (!list) return
     room.agents = list
-    this.broadcast(room, { t: 'agents', list })
+    this.sendAgents(room)
+  }
+
+  /** A peer's own agents: at most 4, one list in 2 s, under 2 KB, keyed by the server's id for that peer. */
+  private setPeerAgents(room: Room, member: Member, raw: unknown): void {
+    const now = this.now()
+    if (member.agentsAt && now - member.agentsAt < this.options.peerAgentsGapMs) return
+    const list = sanitizeCollabAgents(raw, this.options.peerAgents, `p${member.sid}-`)
+    if (!list) return
+    while (list.length && JSON.stringify(list).length > this.options.peerAgentsMaxBytes) list.pop()
+    member.agentsAt = now
+    if (JSON.stringify(list) === JSON.stringify(member.agents)) return
+    member.agents = list
+    this.sendAgents(room)
+  }
+
+  /** The room's agents as this member sees them: the host's and every peer's, but never its own (it has them). */
+  private agentsFor(room: Room, member: Member): CollabAgent[] {
+    const list: CollabAgent[] = member.host ? [] : [...room.agents]
+    for (const other of room.members.values()) if (other !== member && other.agents.length) list.push(...other.agents)
+    return list
+  }
+
+  private sendAgents(room: Room): void {
+    for (const member of room.members.values()) member.socket.send(JSON.stringify({ t: 'agents', list: this.agentsFor(room, member) }))
+  }
+
+  /** The host's Company Mindcraft numbers: null turns them off for the guests at once; a new board waits its 10 s. */
+  private setStats(room: Room, raw: unknown): void {
+    if (raw === null) {
+      this.clearStats(room)
+      return
+    }
+    const now = this.now()
+    if (room.statsAt && now - room.statsAt < STATS_MIN_GAP_MS) return
+    const clean = sanitizeCollabStats(raw)
+    if (!clean) return
+    const text = JSON.stringify({ t: 'stats', s: clean })
+    if (text.length > STATS_MAX_BYTES) return
+    room.statsAt = now
+    room.stats = text
+    this.sendToGuests(room, text)
+  }
+
+  /** Turns the numbers off for every guest at once (the 10 s gap is kept: an Off never lets the next board in sooner). */
+  private clearStats(room: Room): void {
+    if (room.stats === null) return
+    room.stats = null
+    this.sendToGuests(room, STATS_OFF)
+  }
+
+  private sendToGuests(room: Room, text: string): void {
+    for (const member of room.members.values()) if (!member.host && !member.peer) member.socket.send(text)
   }
 
   private broadcast(room: Room, message: unknown, except?: Member): void {
     const text = JSON.stringify(message)
     for (const member of room.members.values()) {
       if (member !== except) member.socket.send(text)
+    }
+  }
+
+  /** The room's world edits and chat: to host and guests, never to a peer (it stays in its own world). */
+  private broadcastInRoom(room: Room, message: unknown, except?: Member): void {
+    const text = JSON.stringify(message)
+    for (const member of room.members.values()) {
+      if (member !== except && !member.peer) member.socket.send(text)
     }
   }
 

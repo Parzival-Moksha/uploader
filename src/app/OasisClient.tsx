@@ -25,6 +25,8 @@ import { IntroOverlay } from '@/components/forge/splash/IntroOverlay'
 import { firstMinuteEnabled } from '@/lib/first-minute'
 import { threeSpellsEnabled } from '@/lib/three-spells'
 import { noteFirstQuestsParam, noteQuestLink } from '@/lib/first-quests/state'
+import { isCollabGuest, isCollabSite } from '@/lib/collab/collab-session'
+import { CollabInviteCard } from '@/components/collab/CollabInviteCard'
 
 const Scene = dynamic(() => import('@/components/Scene'), {
   ssr: false,
@@ -40,6 +42,11 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   const enterViewMode = useOasisStore(s => s.enterViewMode)
   const [ready, setReady] = useState(false)
   const [webglRefused, setWebglRefused] = useState(false)
+  // The collab site without an invite (any path, /w/... too): only the plain invite card, never a world, spells,
+  // quests, New world, share links or chat (Anorakdev P0 + Hacker, 18 Dec). Read after mount, so the server-rendered
+  // page and the first client render agree.
+  const [collabBare, setCollabBare] = useState(false)
+  useEffect(() => { if (isCollabSite() && !isCollabGuest()) setCollabBare(true) }, [])
   const onWebglRefused = useCallback(() => { setWebglRefused(true); demoLoadFailed('webgl') }, [])
   const [mode, setMode] = useState<ClientOasisMode>('local')
   const [capabilities, setCapabilities] = useState<ClientOasisCapabilities>(DEFAULT_LOCAL_CAPABILITIES)
@@ -252,8 +259,12 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       <main className="w-full h-screen bg-black">
         {/* The world shows at once and loads in view. The intro overlay is a see-through title
             on top of it for about three seconds; it takes no input and then leaves the page. */}
-        {!webglRefused && <IntroOverlay />}
-        {ready && <WebglBoundary onRefused={onWebglRefused}><Scene /></WebglBoundary>}
+        {collabBare ? <CollabInviteCard /> : (
+          <>
+            {!webglRefused && <IntroOverlay />}
+            {ready && <WebglBoundary onRefused={onWebglRefused}><Scene /></WebglBoundary>}
+          </>
+        )}
       </main>
     </OasisModeProvider>
   )

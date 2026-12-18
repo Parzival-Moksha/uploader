@@ -1,5 +1,6 @@
 'use client'
 
+import { collabRoomInView } from '@/lib/collab/collab-session'
 import { useEffect, useRef, useCallback } from 'react'
 import { useThree } from '@react-three/fiber'
 import * as THREE from 'three'
@@ -457,6 +458,9 @@ export function ViewportScreenshotBridge() {
         const request = payload?.screenshotPending ? payload.screenshotRequest : null
         if (!request || !request.id || !Array.isArray(request.views) || request.views.length === 0) return
         activeRequest = request
+        // In a Collab Room (host or peer) the scene shows the room's people and their agents: an agent here gets no
+        // picture of it (Hacker, 18 Dec: nothing of the room reaches this village's agents). Refused, not captured.
+        if (collabRoomInView()) throw new Error('in a collab room')
 
         nextDelay = ACTIVE_POLL_MS
         busyRef.current = true
@@ -469,6 +473,8 @@ export function ViewportScreenshotBridge() {
         }
         await waitForAnimationFrame()
         await waitForAnimationFrame()
+        // Again at the capture itself: a Join during the wait, or room bodies still mounted after a Leave (Kid).
+        if (collabRoomInView()) throw new Error('in a collab room')
         const captures = request.views
           .map(view => captureView(request, view))
           .filter((capture): capture is { viewId: string; base64: string; format: ScreenshotFormat } => !!capture && !!capture.base64)

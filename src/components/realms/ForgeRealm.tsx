@@ -21,6 +21,7 @@ import { useThumbnailGenerator } from '../../hooks/useThumbnailGenerator'
 import { PlayerAvatar } from '../forge/PlayerAvatar'
 import { PortalGateLayer } from '../forge/PortalGateLayer'
 import { WorldTravelDirector } from '../forge/WorldTravelDirector'
+import { useCollabSession } from '@/lib/collab/collab-session'
 import { MultiplayerPresenceLayer } from '../forge/MultiplayerPresenceLayer'
 import { PartyCombatLayer } from '../forge/PartyCombatLayer'
 import { PaintCursor } from '../forge/PaintCursor'
@@ -113,6 +114,7 @@ export function ForgeRealm() {
   const terrainParams = useOasisStore(s => s.terrainParams)
   const { settings } = useContext(SettingsContext)
   const villageProfile = useClientOasisMode() !== 'hosted' && isVillageProfileClient()
+  const collabRole = useCollabSession(s => s.role)
 
   // ░▒▓ Background thumbnail gen — renders missing thumbnails offscreen ▓▒░
   useThumbnailGenerator()
@@ -147,8 +149,8 @@ export function ForgeRealm() {
       <Suspense fallback={null}><PortalGateLayer /></Suspense>
       {/* World menu trips: a portal a step ahead, the walk in, the travel view, the roll out (WorldTravelDirector). */}
       <WorldTravelDirector />
-      {/* The village profile is single-player for now: no room connection, no remote avatars. */}
-      {!villageProfile && <MultiplayerPresenceLayer />}
+      {/* The village profile has no world room; it shows a Collab Room it hosts or joined (Go Online / Join room). */}
+      {(!villageProfile || collabRole) && <MultiplayerPresenceLayer />}
       {/* Party combat: hits on players (gore, flinch, knock-down) broadcast by the room under party rules. */}
       {!villageProfile && <PartyCombatLayer />}
 

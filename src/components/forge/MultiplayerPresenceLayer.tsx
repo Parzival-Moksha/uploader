@@ -34,8 +34,10 @@ import { showNotice } from './GlobalNotice'
 import { hopFromFullCopy, isCopyFullError, useRoomChip } from '@/lib/room-chip'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useOasisStore } from '@/store/oasisStore'
-import { collabSessionKey, isCollabSite, useCollabSession } from '@/lib/collab/collab-session'
+import { collabSessionKey, isCollabSite, setCollabBodiesInScene, useCollabSession } from '@/lib/collab/collab-session'
 import { startCollabPresence } from '@/lib/collab/collab-presence'
+import { isVillageProfileClient } from '@/lib/oasis-profile'
+import { villageCollabCards } from '@/components/village/village-collab-cards'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 import { appendWorldChatMessage, recentChatBubbleBySession, setWorldChatSender, useWorldChat, type RecentChatBubble } from '@/lib/world-chat'
 import { getRemoteCast } from '../../lib/remote-cast'
@@ -464,6 +466,11 @@ export function MultiplayerPresenceLayer() {
   const lastSentAnimStateRef = useRef<string | null>(null)
   const lastSentAtRef = useRef<number>(0)
   const [players, setPlayers] = useState<MultiplayerRoomPlayer[]>([])
+  // After each commit: how many of a Collab Room's people and agents are in the scene (agent pictures wait for 0).
+  useEffect(() => {
+    setCollabBodiesInScene(players.filter(player => player.playerId.startsWith('collab:') || player.playerId.startsWith('collab-agent:')).length)
+  }, [players])
+  useEffect(() => () => setCollabBodiesInScene(0), [])
   const [reconnectTick, setReconnectTick] = useState(0)
   // A move to another room of this world (RoomChip): leave this room and rejoin the chosen one.
   const roomMoveTick = useRoomChip(s => s.moveTick)
@@ -673,6 +680,8 @@ export function MultiplayerPresenceLayer() {
       return
     }
     if (activeWorldIsGoogleForm) {
+      // A form world joins no room: a peer that walks into one leaves it (the Join box is not offered there).
+      if (useCollabSession.getState().role === 'peer') useCollabSession.getState().stop('You left the room: a form world does not join rooms.')
       setPlayers([])
       setWorldChatWorldId(null)
       setWorldChatSender(null)
@@ -697,6 +706,8 @@ export function MultiplayerPresenceLayer() {
         setPlayers,
         setConnection: next => { connectionRef.current = next; resetPose() },
         notice: text => showNotice(text, 'info'),
+        // A village page shows its village agents (name, body, place, a status word), not placed agent windows.
+        agentCards: isVillageProfileClient() ? villageCollabCards : undefined,
       })
       return () => {
         stopCollab()

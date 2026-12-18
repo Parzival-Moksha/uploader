@@ -7,7 +7,7 @@ import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import type { EngineHermesProfileState, EngineRuntimeReport, EngineRuntimeState } from '../../lib/agent-engine-types'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 
-export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok' | 'gemini' | 'pi'
+export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok' | 'gemini' | 'pi' | 'opencode' | 'mazed'
 
 /** A Codex villager's own look (CC0, its VRM says so), so it reads apart from a Claude one at a glance. */
 export const CODEX_BODY = '/avatars/gallery/CosmicBot.vrm'
@@ -42,6 +42,8 @@ const LINES: Record<SummonRuntime, string> = {
   grok: 'Codes in a folder, on your Grok plan',
   gemini: "Runs on Google's Antigravity, on your Google plan",
   pi: 'Your own model, on Pi: Ollama, LM Studio, OpenRouter or any address',
+  opencode: 'Codes in a folder, on the providers you set up in OpenCode',
+  mazed: 'A live voice character you talk with',
 }
 /**
  * An engine without `runtimes` is older than 155648f0: it also lacks the fixed world gate (e1b91dab) and Codex's
@@ -76,8 +78,8 @@ const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES
  * says "checking" (a new engine's first read takes a few seconds). Pure: tested.
  */
 export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused = true): Record<SummonRuntime, KindState> {
-  const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok'), gemini: checking('gemini'), pi: checking('pi') }
-  if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok || engine.gemini || engine.pi)) {
+  const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok'), gemini: checking('gemini'), pi: checking('pi'), opencode: checking('opencode'), mazed: checking('mazed') }
+  if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok || engine.gemini || engine.pi || engine.opencode)) {
     const c = engine.claude
     // The owner's first install (4 Dec): the Claude app only, and the circle's npm line failed for him. A newer engine
     // says it in its own sentence (installText) with the native installer line to copy, and says a missing sign-in
@@ -118,6 +120,13 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
     // before signing in answers with those same steps (hermes.js GEMINI_SIGN_IN), never a browser opened for him.
     const gm = engine.gemini
     if (gm) out.gemini = gm.found ? { ...out.gemini, ready: true, hint: gm.login ? `Signed in to Gemini yet? If not: ${gm.login}.` : '', models: modelOptions(gm.models) } : { ...out.gemini, ready: false, line: 'Not installed', missing: "Install Google's Antigravity CLI (agy): paste this line in PowerShell, then run agy once and sign in with Google.", copy: gm.install || undefined }
+    // OpenCode (sst/opencode) over ACP, `opencode acp`: live once found (it has free models with no sign-in); its own
+    // providers are signed in with `opencode auth login`, said as a hint. Older engines do not report it: not offered.
+    const oc = engine.opencode
+    if (!oc) out.opencode = { ...out.opencode, ready: false, line: OLD_ENGINE_CODEX.line, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon OpenCode').replace('Codex support', 'OpenCode support') }
+    else out.opencode = oc.found
+      ? { ...out.opencode, ready: true, hint: `Runs on the models OpenCode offers you. To add your own providers: \`${oc.login || 'opencode auth login'}\` in a terminal, once.`, models: modelOptions(oc.models) }
+      : { ...out.opencode, ready: false, line: 'Not installed', missing: 'Install OpenCode, then summon again. Its own installer line:', copy: npmForShell(oc.install || 'npm install -g opencode-ai') }
     // Any model (Pi, Hermes builder): the engine sets Pi up once at the first summon, so it is live wherever this Node runs
     // it; an engine that answers runtimes without pi is older than it (restart).
     const pi = engine.pi
@@ -140,6 +149,7 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
     out.hermes = page.hermes.ready ? { ...out.hermes, ready: true } : { ...out.hermes, ready: false, line: 'Not installed', missing: page.hermes.missing }
     if (engineRefused) out.grok = { ...out.grok, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Grok').replace('Codex support', 'Grok support') }
     if (engineRefused) out.pi = { ...out.pi, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Any model').replace('Codex support', 'Any model') }
+    if (engineRefused) out.opencode = { ...out.opencode, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon OpenCode').replace('Codex support', 'OpenCode support') }
     if (engineRefused) out.gemini = { ...out.gemini, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Gemini').replace('Codex support', 'Gemini support') }
   }
   return out

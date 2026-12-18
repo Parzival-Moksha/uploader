@@ -160,3 +160,89 @@ export function sanitizePersona(raw: unknown, fallbackName = 'Guest'): CollabPer
   const status = typeof r.status === 'string' ? r.status.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) : ''
   return { name: name || fallbackName, color, avatar, ...(status ? { status } : {}) }
 }
+
+/**
+ * The host's Company Mindcraft numbers for the room (Hacker's spec, 18 Dec): people, agents with their owners and the
+ * day's leaderboard, names and whole numbers only. Rebuilt from scratch: unknown keys never pass, the host's object is
+ * never relayed as it came. A row with a bad name or number is dropped, not mended. Null when nothing is left.
+ */
+export interface CollabStats {
+  users: { user: string; carbonMin: number; siliconNetMin: number }[]
+  agents: { name: string; owner: string; netSec: number }[]
+  leaderboard: { rank: number; user: string; score: number }[]
+}
+export const COLLAB_STATS_LIMITS = { users: 16, agents: 32, leaderboard: 16, maxBytes: 4096, number: 10_000_000, rank: 64 }
+const STATS_NAME = /^[A-Za-z0-9 ._-]{1,32}$/
+
+function statsName(value: unknown): string | null {
+  return typeof value === 'string' && STATS_NAME.test(value) ? value : null
+}
+function statsNumber(value: unknown, min = 0, max = COLLAB_STATS_LIMITS.number): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : null
+}
+function statsRows<T>(raw: unknown, cap: number, row: (r: Record<string, unknown>) => T | null): T[] {
+  if (!Array.isArray(raw)) return []
+  const out: T[] = []
+  for (const entry of raw) {
+    if (out.length >= cap) break
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const clean = row(entry as Record<string, unknown>)
+    if (clean) out.push(clean)
+  }
+  return out
+}
+
+export function sanitizeCollabStats(raw: unknown): CollabStats | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  const L = COLLAB_STATS_LIMITS
+  const users = statsRows(r.users, L.users, row => {
+    const user = statsName(row.user), carbonMin = statsNumber(row.carbonMin), siliconNetMin = statsNumber(row.siliconNetMin)
+    return user !== null && carbonMin !== null && siliconNetMin !== null ? { user, carbonMin, siliconNetMin } : null
+  })
+  const agents = statsRows(r.agents, L.agents, row => {
+    const name = statsName(row.name), owner = statsName(row.owner), netSec = statsNumber(row.netSec)
+    return name !== null && owner !== null && netSec !== null ? { name, owner, netSec } : null
+  })
+  const leaderboard = statsRows(r.leaderboard, L.leaderboard, row => {
+    const rank = statsNumber(row.rank, 1, L.rank), user = statsName(row.user), score = statsNumber(row.score)
+    return rank !== null && user !== null && score !== null ? { rank, user, score } : null
+  })
+  if (!users.length && !agents.length && !leaderboard.length) return null
+  const stats: CollabStats = { users, agents, leaderboard }
+  // The whole message stays under 4 KB: the last agents go first, then the last people.
+  while (JSON.stringify(stats).length > L.maxBytes - 64 && (stats.agents.length || stats.users.length)) {
+    if (stats.agents.length) stats.agents.pop()
+    else stats.users.pop()
+  }
+  return JSON.stringify(stats).length <= L.maxBytes - 64 ? stats : null
+}
+
+/** A shown agent: its public card and where it stands. */
+export interface CollabAgent extends CollabPersona { id: string; p: [number, number, number]; yaw: number }
+
+function clampFinite(value: unknown, limit: number): number {
+  const n = typeof value === 'number' && Number.isFinite(value) ? value : 0
+  return Math.max(-limit, Math.min(limit, n))
+}
+
+/**
+ * Agents' bodies as a room shows them, rebuilt from scratch: a name, a colour, a body that is a static path, a status
+ * of at most 80 characters, a place and a heading. Nothing else of what was sent passes. `idPrefix` is the server's
+ * own key for whoever sent them (never a value the sender chose), so nobody can replace another member's agents.
+ * Null when it is not a list.
+ */
+export function sanitizeCollabAgents(raw: unknown, max: number, idPrefix: string): CollabAgent[] | null {
+  if (!Array.isArray(raw)) return null
+  return raw.slice(0, Math.max(0, max)).map((entry, index) => {
+    const r = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry as Record<string, unknown> : {}
+    const persona = sanitizePersona(r, `Agent ${index + 1}`)
+    const p = Array.isArray(r.p) ? r.p : []
+    return {
+      id: `${idPrefix}${index}`,
+      ...persona,
+      p: [clampFinite(p[0], 5000), clampFinite(p[1], 5000), clampFinite(p[2], 5000)] as [number, number, number],
+      yaw: clampFinite(r.yaw, 1000),
+    }
+  })
+}

@@ -101,7 +101,7 @@ export function chunkCollabText(text: string, maxChars = COLLAB_SNAPSHOT_CHUNK_C
   return parts.length ? parts : ['']
 }
 
-export interface CollabAgentCard { name: string; avatar: string; p: Vec3; yaw: number }
+export interface CollabAgentCard { name: string; avatar: string; p: Vec3; yaw: number; status?: string }
 
 function shortName(value: string): string {
   const clean = value.replace(/[\u0000-\u001f\u007f]/g, '').trim()

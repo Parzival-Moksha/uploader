@@ -5,16 +5,44 @@
  * (held in memory only, never saved), presses Go Online, and gets an invite link plus a QR drawn here on the page
  * (never an outside QR service: the room id is the key to the room). Guests walk, wave and chat; nothing they do
  * changes this world. A guest sees the room's state and a Leave button.
+ * Join room (Peer-Join, 18 Dec): paste an invite link or a room id and this Oasis joins that room as a peer. It stays
+ * in its own world; the room sees this player and up to 4 of its agents' bodies, and nothing of the room reaches this
+ * village's agents (Hacker: the box says so).
  */
 
 import { useMemo, useState } from 'react'
-import { collabInviteLink, collabVisitId, isCollabGuest, useCollabSession } from '@/lib/collab/collab-session'
+import { collabInviteLink, collabVisitId, isCollabGuest, parseCollabJoinInput, useCollabSession } from '@/lib/collab/collab-session'
 import { endCollabRoom } from '@/lib/collab/collab-presence'
 import { encodeQr, qrSvgPath } from '@/lib/collab/qr'
+import { useCollabStats } from '@/lib/collab/collab-stats'
 import { isVillageProfileClient } from '@/lib/oasis-profile'
 import { useOasisStore } from '@/store/oasisStore'
+import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 
 const BUTTON = 'rounded-md border px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] transition disabled:cursor-not-allowed disabled:opacity-40'
+
+/**
+ * Off by default (Hacker's spec f, 18 Dec): the host turns it on here. While on, the room gets today's Company Mindcraft
+ * as names and numbers only (collab-stats.ts), at most once every 10 s, and the guests see it as plain text.
+ */
+function ShareStatsSwitch() {
+  const share = useCollabStats(s => s.share)
+  const setShare = useCollabStats(s => s.setShare)
+  return (
+    <label className="mt-2 flex cursor-pointer items-start gap-2 rounded-md border border-white/10 bg-black/20 p-2" data-collab-share-stats={share ? 'on' : 'off'}>
+      <input
+        type="checkbox"
+        checked={share}
+        onChange={event => setShare(event.target.checked)}
+        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-emerald-400"
+      />
+      <span className="min-w-0">
+        <span className="block text-[10px] font-black uppercase tracking-[0.12em] text-white/80">Share today&apos;s Mindcraft with the room</span>
+        <span className="block text-[9px] leading-3 text-white/45">Everyone in the room sees your teammates&apos; names and times, and each agent with its owner. Off when you reload.</span>
+      </span>
+    </label>
+  )
+}
 
 function InviteQr({ link, large }: { link: string; large?: boolean }) {
   const drawn = useMemo(() => {
@@ -38,6 +66,47 @@ function InviteQr({ link, large }: { link: string; large?: boolean }) {
   )
 }
 
+const PEER_NOTE = 'Agents in this village can’t see the room. You stay in your own world; the room sees you and up to 4 of your agents.'
+
+/** Join someone's room from this Oasis, staying in this world. */
+function JoinRoomBox() {
+  const [text, setText] = useState('')
+  const [bad, setBad] = useState(false)
+  // The people layer dials no room from a form world (or with no world): Join is not offered there.
+  const formWorld = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
+  const hasWorld = useOasisStore(s => Boolean(s.viewingWorldId || s.activeWorldId))
+  if (formWorld || !hasWorld) return null
+  const join = () => {
+    const room = parseCollabJoinInput(text)
+    if (!room) { setBad(true); return }
+    setBad(false)
+    setText('')
+    useCollabSession.getState().startJoining(room)
+  }
+  return (
+    <div className="mt-2 rounded-md border border-sky-300/20 bg-sky-300/5 p-2" data-collab-join>
+      <div className="text-[10px] font-black uppercase tracking-[0.14em] text-sky-100">Join room</div>
+      <form className="mt-1 flex gap-2" onSubmit={event => { event.preventDefault(); join() }}>
+        <input
+          type="text"
+          value={text}
+          onChange={event => { setText(event.target.value); setBad(false) }}
+          placeholder="Invite link or room id"
+          autoComplete="off"
+          spellCheck={false}
+          className="min-w-0 flex-1 rounded-md border border-white/10 bg-black/30 px-2 py-1 text-[11px] text-white outline-none focus:border-sky-300/40"
+          data-collab-join-input
+        />
+        <button type="submit" disabled={!text.trim()} className={`${BUTTON} border-sky-300/25 bg-sky-300/10 text-sky-100 hover:bg-sky-300/20`}>
+          Join
+        </button>
+      </form>
+      {bad && <div className="mt-1 text-[10px] text-amber-100/80">That is not an invite link or a room id.</div>}
+      <div className="mt-1 text-[9px] leading-3 text-sky-50/55" data-collab-peer-note>{PEER_NOTE}</div>
+    </div>
+  )
+}
+
 export function GoOnlinePanel({ canHost }: { canHost: boolean }) {
   const role = useCollabSession(s => s.role)
   const room = useCollabSession(s => s.room)
@@ -55,6 +124,22 @@ export function GoOnlinePanel({ canHost }: { canHost: boolean }) {
         <div className="mt-1 text-[10px] text-emerald-50/70">
           {status === 'live' ? 'You are in. Walk, wave and chat.' : message || 'Joining the room...'}
         </div>
+        <button type="button" onClick={() => endCollabRoom()} className={`${BUTTON} mt-2 w-full border-white/10 bg-white/5 text-white/75 hover:bg-white/10`}>
+          Leave
+        </button>
+      </div>
+    )
+  }
+
+  if (role === 'peer') {
+    return (
+      <div className="mt-3 rounded-md border border-sky-300/25 bg-sky-300/5 p-2" data-collab-panel="peer" data-collab-status={status}>
+        <div className="flex items-center justify-between">
+          <div className="text-[10px] font-black uppercase tracking-[0.14em] text-sky-100">{status === 'live' ? 'In a room' : 'Joining...'}</div>
+          <div className="text-[10px] text-sky-50/70">{status === 'live' ? (people === 1 ? '1 other' : `${people} others`) : ''}</div>
+        </div>
+        {message && <div className="mt-1 text-[10px] text-amber-100/80">{message}</div>}
+        <div className="mt-1 text-[9px] leading-3 text-sky-50/55" data-collab-peer-note>{PEER_NOTE}</div>
         <button type="button" onClick={() => endCollabRoom()} className={`${BUTTON} mt-2 w-full border-white/10 bg-white/5 text-white/75 hover:bg-white/10`}>
           Leave
         </button>
@@ -87,6 +172,8 @@ export function GoOnlinePanel({ canHost }: { canHost: boolean }) {
         >
           Open local-profile tab
         </button>
+        {message && <div className="mt-1 text-[10px] text-amber-100/80">{message}</div>}
+        <JoinRoomBox />
       </div>
     )
   }
@@ -140,6 +227,7 @@ export function GoOnlinePanel({ canHost }: { canHost: boolean }) {
           </div>
         )}
         {message && <div className="mt-1 text-[10px] text-amber-100/80">{message}</div>}
+        <ShareStatsSwitch />
         <div className="mt-2 flex gap-2">
           <button type="button" onClick={() => { void copy() }} disabled={!link} className={`${BUTTON} flex-1 border-emerald-300/25 bg-emerald-300/10 text-emerald-100 hover:bg-emerald-300/20`}>
             {copied ? 'Copied' : 'Copy invite'}
@@ -180,6 +268,8 @@ export function GoOnlinePanel({ canHost }: { canHost: boolean }) {
           Go online
         </button>
       </form>
+      <ShareStatsSwitch />
+      <JoinRoomBox />
     </div>
   )
 }

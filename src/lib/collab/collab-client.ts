@@ -7,6 +7,10 @@
  * One way, host to guests (v1): the host's page sends its world, its own edits and its agents' bodies and applies
  * nothing that comes in but people and chat. A guest's page applies the host's world and edits, cleaned again here
  * with the server's own allowlist, and sends only where it stands, its name and body, and chat.
+ *
+ * A peer (Peer-Join, 18 Dec) is a local Oasis that stays in its own world: it sends where it stands and its agents'
+ * cards, and takes in only people and agents. No world, no edits, no numbers and no chat either way: nothing of the
+ * room can reach its world, its world chat or its agents (the server holds the same line; this is the second).
  */
 import type {
   MultiplayerRoomChatInput,
@@ -16,7 +20,7 @@ import type {
   MultiplayerRoomProfile,
 } from '../multiplayer-room-client'
 import type { WorldEventEnvelope } from '../world-commands'
-import { isSafeStaticPath, sanitizeCollabMutation, sanitizeCollabWorld } from '../../../packages/oasis-room-server/src/collab-sanitize'
+import { isSafeStaticPath, sanitizeCollabMutation, sanitizeCollabStats, sanitizeCollabWorld, type CollabStats } from '../../../packages/oasis-room-server/src/collab-sanitize'
 import { chunkCollabText, type CollabAgentCard } from './collab-world'
 import type { CollabRole } from './collab-session'
 
@@ -42,6 +46,8 @@ export interface CollabHandlers {
   onMutation?: (mutation: { kind: string; payload: Record<string, unknown> }) => void
   /** Host: a guest is waiting for the world. */
   onNeedWorld?: () => void
+  /** Guests: the host's Company Mindcraft numbers, cleaned again (null: the host turned them off). */
+  onStats?: (stats: CollabStats | null) => void
   /** The room ended (the host stopped it, it expired, or the host was gone too long). */
   onEnded: (why: string) => void
   /** The socket dropped without the room ending. */
@@ -53,6 +59,8 @@ export interface CollabConnection extends MultiplayerRoomConnection {
   readonly hostToken?: string
   sendWorldText(text: string): void
   sendAgents(cards: CollabAgentCard[]): void
+  /** Host: the Company Mindcraft numbers for the room (null takes them down). */
+  sendStats(stats: CollabStats | null): void
   end(): void
 }
 
@@ -95,6 +103,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
     let ended = false
     let sid = ''
     let host = false
+    const peer = hello.role === 'peer'
     let people: Record<string, unknown>[] = []
     let agents: Record<string, unknown>[] = []
     let snap: { v: number; n: number; parts: string[]; got: number } | null = null
@@ -129,6 +138,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
     ws.onopen = () => {
       const me = { name: hello.me.name, color: hello.me.color, avatar: hello.me.avatar && isSafeStaticPath(hello.me.avatar) ? hello.me.avatar : '' }
       if (hello.role === 'host' && hello.secret) ws.send(JSON.stringify({ t: 'create', secret: hello.secret, me }))
+      else if (peer) ws.send(JSON.stringify({ t: 'join', room: hello.room || '', peer: true, me }))
       else ws.send(JSON.stringify({ t: 'join', room: hello.room || '', ...(hello.hostToken ? { host: hello.hostToken } : {}), me }))
     }
 
@@ -154,6 +164,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
               send({ t: 'pose', p: [finite(input.x), finite(input.y), finite(input.z)], yaw: finite(input.yaw), anim: input.animState || 'idle' }, true)
             },
             sendChat(input: MultiplayerRoomChatInput) {
+              if (peer) return
               const text = String(input.text || '').slice(0, 280)
               if (text) send({ t: 'chat', text })
             },
@@ -182,7 +193,13 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
               parts.forEach((d, i) => ws.send(JSON.stringify({ t: 'snap', i, n: parts.length, d })))
             },
             sendAgents(cards: CollabAgentCard[]) {
-              if (host) send({ t: 'agents', list: cards })
+              if (host || peer) send({ t: 'agents', list: cards })
+            },
+            sendStats(stats: CollabStats | null) {
+              if (!host) return
+              if (stats === null) { send({ t: 'stats', s: null }); return }
+              const clean = sanitizeCollabStats(stats)
+              if (clean) send({ t: 'stats', s: clean })
             },
             end() {
               if (host) send({ t: 'end' })
@@ -207,6 +224,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           publish()
           return
         case 'chat': {
+          if (peer) return
           const text = typeof msg.text === 'string' ? msg.text.slice(0, 280) : ''
           if (!text) return
           handlers.onChat({
@@ -218,11 +236,18 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           })
           return
         }
+        case 'stats': {
+          if (host || peer) return
+          if (msg.s === null) { handlers.onStats?.(null); return }
+          const clean = sanitizeCollabStats(msg.s)
+          if (clean) handlers.onStats?.(clean)
+          return
+        }
         case 'need-snap':
           if (host) handlers.onNeedWorld?.()
           return
         case 'snap': {
-          if (host) return
+          if (host || peer) return
           const v = finite(msg.v), i = finite(msg.i, -1), n = finite(msg.n)
           if (!Number.isInteger(n) || n < 1 || n > 80 || !Number.isInteger(i) || i < 0 || i >= n || typeof msg.d !== 'string') return
           if (!snap || snap.v !== v || snap.n !== n) snap = { v, n, parts: new Array(n).fill(''), got: 0 }
@@ -239,7 +264,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
         }
         case 'mut': {
           // The host applies nothing from the room; a guest applies the host's edits, cleaned again.
-          if (host) return
+          if (host || peer) return
           const clean = sanitizeCollabMutation(msg.m)
           if (clean) handlers.onMutation?.(clean)
           return

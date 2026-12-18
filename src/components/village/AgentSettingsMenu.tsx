@@ -169,7 +169,7 @@ function WalkingSection({ agentId, agentKey, name }: { agentId: string; agentKey
  * the full screen (F). Until 2026-11-20 they rolled down from a gear in the header; the owner: "this entire gear icon
  * that rolls down, all that needs to go to the settings menu".
  */
-export function AgentSettingsSections({ agent }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId' | 'identity' | 'owned' | 'speak' | 'voiceChoice' | 'title' | 'cwd' | 'kind' | 'schedule' | 'appointments' | 'nextWake' | 'wakesToday'> }) {
+export function AgentSettingsSections({ agent, local = false }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId' | 'identity' | 'owned' | 'speak' | 'voiceChoice' | 'title' | 'cwd' | 'kind' | 'schedule' | 'appointments' | 'nextWake' | 'wakesToday'>; local?: boolean }) {
   const [gallery, setGallery] = useState(false)
   const [thumbFailed, setThumbFailed] = useState(false)
   useSyncExternalStore(subscribePanelLook, getPanelLookVersion, () => 0)
@@ -182,13 +182,14 @@ export function AgentSettingsSections({ agent }: { agent: Pick<EngineAgentState,
   const name = agentDisplayName(agent as EngineAgentState)
   return (
     <div data-agent-settings-sections className="text-left text-[11px] font-normal normal-case tracking-normal" onKeyDown={event => event.stopPropagation()}>
-      {/* Its name (engine rename): only agents the Oasis runs; a session in another window keeps its own. */}
-      {agent.owned && <RenameSection agentId={agent.id} name={agent.name} />}
+      {/* Its name (engine rename): only agents the Oasis runs; a session in another window keeps its own.
+          A local villager (Mazed) has its own name field above this list. */}
+      {!local && agent.owned && <RenameSection agentId={agent.id} name={agent.name} />}
       {/* Who it is: role and who-you-are, kept by the engine as a card per agent (CharacterSection). */}
-      <CharacterSection agentId={agent.id} name={name} />
+      {!local && <CharacterSection agentId={agent.id} name={name} />}
       {/* When it wakes up on its own (engine schedule.js). Only agents the Oasis runs can be woken. */}
-      {agent.owned && <ScheduleSection agent={agent} name={name} />}
-      {agent.owned && <VoiceSection agent={agent} agentKey={agentKey} />}
+      {!local && agent.owned && <ScheduleSection agent={agent} name={name} />}
+      {!local && agent.owned && <VoiceSection agent={agent} agentKey={agentKey} />}
       <WalkingSection agentId={agent.id} agentKey={agentKey} name={agent.name} />
       <HomeSection agentKey={agentKey} name={name} />
       <AgentSelectionSection agentId={agent.id} agentKey={agentKey} name={agent.name} />

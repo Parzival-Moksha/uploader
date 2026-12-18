@@ -4,6 +4,11 @@ import 'server-only'
 // provider gets, which providers this server can sign in to, and the short-lived credentials the browser
 // uses to reach them. API keys never leave this file except where an env flag explicitly allows it.
 
+import { execFile, spawn } from 'node:child_process'
+import { createHmac, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+
 import { GoogleGenAI } from '@google/genai'
 
 import { getRealtimeApiKey, getRealtimeSessionTools, buildRealtimeInstructions, buildTurnDetection } from '@/lib/realtime-voice-server'
@@ -31,6 +36,10 @@ export interface SharedRealtimeTool {
 /** Tools only an NPC trial may call; a free realtime agent never gets them. */
 const NPC_ONLY_TOOLS = new Set(['npc_judgement'])
 
+/** The village places a Mazed body and opens its own panel. These two tools are how a call used to drop a
+ *  floating realtime window beside a second body. */
+const MAZED_HIDDEN_TOOLS = new Set(['place_agent_window', 'set_avatar'])
+
 /** The one tool list. Built from the OpenAI and Gemini lists that already exist (OpenAI's schema wins on a
  *  shared name: it is the stricter one), so a tool added to either reaches every provider. */
 export function getSharedRealtimeTools(): SharedRealtimeTool[] {
@@ -44,6 +53,11 @@ export function getSharedRealtimeTools(): SharedRealtimeTool[] {
     byName.set(tool.name, { name: tool.name, description: tool.description, parameters: tool.parameters })
   }
   return [...byName.values()]
+}
+
+/** Mazed's copy of the shared list, without the tools that place a second window or body. */
+function mazedTools(): SharedRealtimeTool[] {
+  return getSharedRealtimeTools().filter(tool => !MAZED_HIDDEN_TOOLS.has(tool.name))
 }
 
 /** The OpenAI Realtime tool shape (OpenAI, xAI, and OpenAI-protocol clones). */
@@ -104,7 +118,13 @@ export function getMazedApiKey(): string {
   return firstEnv(REALTIME_PROVIDERS.mazed.apiKeyEnv)
 }
 
+/** Mazed Percept runs in a LiveKit room: with a LiveKit server configured, calls go that way. */
+function mazedLiveKitConfigured(): boolean {
+  return Boolean(process.env.LIVEKIT_URL?.trim() && process.env.LIVEKIT_API_KEY?.trim() && process.env.LIVEKIT_API_SECRET?.trim())
+}
+
 function mazedTransport(): RealtimeTransport {
+  if (mazedLiveKitConfigured()) return 'livekit'
   const raw = process.env.MAZED_TRANSPORT?.trim()
   return raw === 'openai-ws' ? 'openai-ws' : 'webrtc-sdp'
 }
@@ -113,6 +133,7 @@ function mazedTransport(): RealtimeTransport {
  *  direct SDP / WebSocket URL with the browser-key opt-in. */
 function mazedBlocker(): string {
   if (!getMazedApiKey()) return 'Set MAZED_API_KEY (from the kit handed out Friday 10:00).'
+  if (mazedLiveKitConfigured()) return ''
   if (process.env.MAZED_SESSION_URL?.trim()) return ''
   const direct = mazedTransport() === 'openai-ws' ? process.env.MAZED_WS_URL?.trim() : process.env.MAZED_SDP_URL?.trim()
   if (!direct) return `Set MAZED_SESSION_URL (our server asks Mazed for a call), or ${mazedTransport() === 'openai-ws' ? 'MAZED_WS_URL' : 'MAZED_SDP_URL'} with MAZED_ALLOW_BROWSER_KEY=1.`
@@ -146,6 +167,16 @@ function describeProvider(id: RealtimeProviderId): RealtimeCallConfigPayload['pr
       if (voices.length) base.voices = voices
       if (avatars.length) base.avatars = avatars
       if (process.env.MAZED_VIDEO?.trim() === '0') base.modes = ['voice']
+      if (mazedLiveKitConfigured()) {
+        // Percept has no video face; it watches what the player shares. 'avatar' carries which source.
+        base.avatars = [
+          { id: 'world', label: 'Your view of the Oasis' },
+          { id: 'camera', label: 'Your camera' },
+          { id: 'screen', label: 'Your screen' },
+        ]
+        base.qualities = []
+        base.notes = 'Mazed Percept in a LiveKit room. Voice: talk to it. Video: it also sees, through your view of the Oasis, your camera or your screen.'
+      }
       break
     }
     case 'claude':
@@ -168,7 +199,10 @@ export function getProviderForSession(id: RealtimeProviderId) {
 }
 
 export function sanitizeCallSettings(id: RealtimeProviderId, wanted: Partial<RealtimeCallSettings>): RealtimeCallSettings {
-  return normalizeCallSettings(describeProvider(id), wanted)
+  const settings = normalizeCallSettings(describeProvider(id), wanted)
+  // Percept's voices are sophie and derek. The provider list used to be only "default", which stripped them.
+  if (id === 'mazed' && (wanted.voice === 'sophie' || wanted.voice === 'derek')) settings.voice = wanted.voice
+  return settings
 }
 
 /** What the browser needs to open a WebSocket in the OpenAI Realtime protocol. */
@@ -211,7 +245,21 @@ export interface GeminiWsSessionPayload {
   expiresAt: number | null
 }
 
-export type RealtimeCallSessionPayload = OpenAiWsSessionPayload | WebRtcSdpSessionPayload | OpenAiWebRtcSessionPayload | GeminiWsSessionPayload
+/** A LiveKit room: the browser joins with this token; the agent (Mazed Percept) is brought into the same room. */
+export interface LiveKitSessionPayload {
+  transport: 'livekit'
+  url: string
+  token: string
+  room: string
+  playerIdentity: string
+  /** The bridge's identity in the room: the only caller whose tool RPCs the page runs. */
+  hostIdentity: string
+  /** The tools this call declared to Percept; the page runs no other name. */
+  toolNames: string[]
+  expiresAt: number | null
+}
+
+export type RealtimeCallSessionPayload = OpenAiWsSessionPayload | WebRtcSdpSessionPayload | OpenAiWebRtcSessionPayload | GeminiWsSessionPayload | LiveKitSessionPayload
 
 const OPENAI_TRANSCRIPTION_MODEL = process.env.OPENAI_REALTIME_TRANSCRIPTION_MODEL?.trim() || 'gpt-4o-mini-transcribe'
 
@@ -411,6 +459,169 @@ function pickString(record: Record<string, unknown> | null | undefined, keys: st
   return ''
 }
 
+// ---------------------------------------------------------------------------------------------------------
+// Mazed Percept over LiveKit. The browser joins a fresh room with a token minted here; the local bridge
+// (packages/oasis-mazed-agent, Python, Mazed's LiveKit plugin) brings Percept into the room and forwards its
+// tool calls to the browser over LiveKit RPC. The Mazed key and the LiveKit secret never leave this machine.
+
+const b64url = (input: Buffer | string) => Buffer.from(input).toString('base64url')
+
+/** A LiveKit access token (HS256 JWT signed with the API secret). */
+function mintLiveKitToken(args: { identity: string; name: string; room: string; ttlSeconds: number }): string {
+  const key = process.env.LIVEKIT_API_KEY!.trim()
+  const secret = process.env.LIVEKIT_API_SECRET!.trim()
+  const now = Math.floor(Date.now() / 1000)
+  const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+  const claims = b64url(JSON.stringify({
+    iss: key, sub: args.identity, name: args.name, nbf: now - 5, exp: now + args.ttlSeconds,
+    video: { room: args.room, roomJoin: true, canPublish: true, canSubscribe: true, canPublishData: true },
+  }))
+  const signature = createHmac('sha256', secret).update(`${header}.${claims}`).digest('base64url')
+  return `${header}.${claims}.${signature}`
+}
+
+const MAZED_BRIDGE_DIR = path.join(process.cwd(), 'packages', 'oasis-mazed-agent')
+const MAZED_LOG_DIR = path.join(process.cwd(), 'logs')
+const BRIDGE_TOKEN_FILE = path.join(MAZED_LOG_DIR, 'mazed-bridge.token')
+const BRIDGE_PID_FILE = path.join(MAZED_LOG_DIR, 'mazed-bridge.pid')
+const mazedBridgeUrl = () => `http://127.0.0.1:${Number(process.env.MAZED_AGENT_PORT) || 7891}`
+let bridgeStarting: Promise<void> | null = null
+
+/** The bridge is a local HTTP service; any web page in the browser can reach 127.0.0.1, so every request carries
+ *  this secret (Hacker, 18 Dec). Kept in a file so a bridge outlives a restart of this server. */
+function bridgeToken(): string {
+  try {
+    const kept = readFileSync(BRIDGE_TOKEN_FILE, 'utf8').trim()
+    if (/^[0-9a-f]{48}$/.test(kept)) return kept
+  } catch { /* first start */ }
+  mkdirSync(MAZED_LOG_DIR, { recursive: true })
+  const made = randomBytes(24).toString('hex')
+  writeFileSync(BRIDGE_TOKEN_FILE, made, { mode: 0o600 })
+  return made
+}
+
+const bridgeHeaders = () => ({ 'Content-Type': 'application/json', 'X-Oasis-Bridge': bridgeToken() })
+
+/** ours: answers with our token. foreign: something on the port refuses it (a bridge with another token). */
+async function bridgeState(): Promise<'ours' | 'foreign' | 'none'> {
+  try {
+    const response = await fetch(`${mazedBridgeUrl()}/health`, { headers: bridgeHeaders(), cache: 'no-store', signal: AbortSignal.timeout(1500) })
+    return response.ok ? 'ours' : 'foreign'
+  } catch {
+    return 'none'
+  }
+}
+
+/** The venv's python: Scripts\python.exe on Windows, bin/python elsewhere. */
+function bridgePython(): string {
+  const candidates = process.platform === 'win32'
+    ? [path.join(MAZED_BRIDGE_DIR, '.venv', 'Scripts', 'python.exe')]
+    : [path.join(MAZED_BRIDGE_DIR, '.venv', 'bin', 'python')]
+  const found = candidates.find(candidate => existsSync(candidate))
+  if (!found) throw new Error(`The Mazed bridge is not installed. In ${MAZED_BRIDGE_DIR} run: uv sync --locked`)
+  return found
+}
+
+/** What the bridge may see of this server's environment: its own keys and what Python needs to run, nothing else. */
+function bridgeEnv(): NodeJS.ProcessEnv {
+  const env: Record<string, string> = { MAZED_BRIDGE_TOKEN: bridgeToken(), PYTHONUTF8: '1' }
+  const names = new Set(['MAZED_API_KEY', 'MAZED_AGENT_PORT', 'LIVEKIT_URL', 'LIVEKIT_API_KEY', 'LIVEKIT_API_SECRET', 'PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'SSL_CERT_FILE', 'SSL_CERT_DIR'])
+  // Each name under the casing this process really has (Windows says 'Path'), once: never PATH and Path both.
+  for (const [name, value] of Object.entries(process.env)) if (value !== undefined && names.has(name.toUpperCase())) env[name] = value
+  return env as NodeJS.ProcessEnv
+}
+
+/** A process's command line, or '' when it cannot be read (gone, or not ours to see). */
+function commandLineOf(pid: number): Promise<string> {
+  if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve('')
+  if (process.platform === 'linux') {
+    try { return Promise.resolve(readFileSync(`/proc/${pid}/cmdline`, 'utf8').split(String.fromCharCode(0)).join(' ')) } catch { return Promise.resolve('') }
+  }
+  const [file, args] = process.platform === 'win32'
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`]]
+    : ['ps', ['-o', 'command=', '-p', String(pid)]]
+  return new Promise(resolve => {
+    execFile(file, args, { windowsHide: true, timeout: 10_000 }, (error, stdout) => resolve(error ? '' : String(stdout).trim()))
+  })
+}
+
+/** True when the pid runs agent.py under this bridge folder's own .venv Python. */
+async function isOurBridgeProcess(pid: number): Promise<boolean> {
+  const norm = (value: string) => {
+    const slashed = value.split(path.sep).join('/').split(String.fromCharCode(92)).join('/')
+    return process.platform === 'win32' ? slashed.toLowerCase() : slashed
+  }
+  const line = norm(await commandLineOf(pid))
+  return line.includes(norm(path.join(MAZED_BRIDGE_DIR, '.venv'))) && line.includes('agent.py')
+}
+
+/** A bridge started with another token (its token file was removed): stop it by the pid we kept. */
+async function stopForeignBridge(): Promise<void> {
+  let pid = 0
+  try { pid = Number(readFileSync(BRIDGE_PID_FILE, 'utf8').trim()) } catch { /* none kept */ }
+  // The kept pid may be stale (a reboot, and port 7891 now someone else's): kill it only when that pid is still
+  // this bridge's own Python running agent.py (Hacker's read of the PR #11 port).
+  if (!pid || !(await isOurBridgeProcess(pid))) throw new Error(`Something else answers on ${mazedBridgeUrl()} and refuses this Oasis. Close it, or set MAZED_AGENT_PORT to a free port.`)
+  try { process.kill(pid) } catch { /* already gone */ }
+  for (let i = 0; i < 20; i++) {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    if (await bridgeState() === 'none') return
+  }
+  throw new Error(`The old Mazed bridge (pid ${pid}) did not stop.`)
+}
+
+/** The bridge is a long-lived local process; start it on the first Mazed call if it isn't running. */
+async function ensureMazedBridge(): Promise<void> {
+  if (await bridgeState() === 'ours') return
+  if (!bridgeStarting) {
+    bridgeStarting = (async () => {
+      const python = bridgePython()
+      if (await bridgeState() === 'foreign') await stopForeignBridge()
+      mkdirSync(MAZED_LOG_DIR, { recursive: true })
+      const out = openSync(path.join(MAZED_LOG_DIR, 'mazed-agent.log'), 'a')
+      // windowsHide: a detached console program opens a terminal window on Windows otherwise.
+      const child = spawn(python, ['agent.py'], { cwd: MAZED_BRIDGE_DIR, detached: true, windowsHide: true, stdio: ['ignore', out, out], env: bridgeEnv() })
+      child.unref()
+      if (child.pid) writeFileSync(BRIDGE_PID_FILE, String(child.pid))
+      for (let i = 0; i < 40; i++) {
+        await new Promise(resolve => setTimeout(resolve, 500))
+        if (await bridgeState() === 'ours') return
+      }
+      throw new Error('The Mazed bridge did not start; see logs/mazed-agent.log.')
+    })().finally(() => { bridgeStarting = null })
+  }
+  await bridgeStarting
+}
+
+async function mazedLiveKitSession(settings: RealtimeCallSettings, instructions: string): Promise<LiveKitSessionPayload> {
+  await ensureMazedBridge()
+  const room = `oasis-call-${randomBytes(6).toString('hex')}`
+  const playerIdentity = `oasis-player-${randomBytes(4).toString('hex')}`
+  const hostIdentity = `oasis-host-${randomBytes(4).toString('hex')}`
+  const ttlSeconds = 6 * 3600
+  const voice = settings.voice && settings.voice !== 'default' ? settings.voice : 'derek'
+  const tools = toOpenAiRealtimeTools(mazedTools())
+  const response = await fetch(`${mazedBridgeUrl()}/start`, {
+    method: 'POST',
+    headers: bridgeHeaders(),
+    body: JSON.stringify({ room, player_identity: playerIdentity, host_identity: hostIdentity, instructions, voice, tools, greet: true }),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(60_000),
+  })
+  const data = await response.json().catch(() => ({})) as { error?: string }
+  if (!response.ok) throw new Error(data.error || `The Mazed bridge refused the call (${response.status}).`)
+  return {
+    transport: 'livekit',
+    url: process.env.LIVEKIT_URL!.trim(),
+    token: mintLiveKitToken({ identity: playerIdentity, name: 'Player', room, ttlSeconds }),
+    room,
+    playerIdentity,
+    hostIdentity,
+    toolNames: tools.map(tool => tool.name),
+    expiresAt: Date.now() + ttlSeconds * 1000,
+  }
+}
+
 /** Mazed: unknown until the kit. Two ways in, both configured by env, so the slot is filled by setting
  *  variables rather than by writing code at 10:00:
  *   - MAZED_SESSION_URL: our server POSTs the call settings, tools and instructions there with the key and
@@ -420,8 +631,9 @@ async function mazedSession(settings: RealtimeCallSettings, instructions: string
   const apiKey = getMazedApiKey()
   const blocker = mazedBlocker()
   if (blocker) throw new Error(blocker)
+  if (mazedLiveKitConfigured()) return mazedLiveKitSession(settings, instructions)
   const transport = mazedTransport()
-  const tools = getSharedRealtimeTools()
+  const tools = mazedTools()
   const sampleRate = Number(process.env.MAZED_SAMPLE_RATE) || 24000
   const authScheme = process.env.MAZED_AUTH_SCHEME?.trim() || 'Bearer'
 

@@ -81,7 +81,9 @@ import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { canFocusAgentWindowForViewer } from '@/lib/agent-window-types'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
 import { openSpelltabSoon } from '@/lib/open-spelltab-soon'
-import { isCollabGuest } from '@/lib/collab/collab-session'
+import { isCollabGuest, isCollabSite } from '@/lib/collab/collab-session'
+import { CollabJoiningOverlay } from './collab/CollabJoiningOverlay'
+import { CollabMindcraftButtons } from './collab/CollabMindcraftButtons'
 import { EDIT_TOOL_SPELLS, editSpellRetry, editVisitKey, visitCanWrite, watchActiveSpell, watchEditSpellWait, type WaitingEditSpell } from '@/lib/spell-exclusive'
 import { FREE_MOUSE_ADOPTED_KEY, adoptFreeMouseDefault, baseCameraOf, cameraKeyAction, isFreeMouseMode, nextWalkingView, noclipToggle, type ControlMode } from '@/lib/camera-modes'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
@@ -107,6 +109,7 @@ import { VillageIdentityGate } from './village/VillageIdentityGate'
 import { VillageController } from './village/VillageController'
 import { VillageHud } from './village/VillageHud'
 import { AgentSessionPanel } from './village/AgentSessionPanel'
+import { MazedCallHost, MazedResidentsSync } from './village/MazedVillage'
 import { readLatestFps, trackFrame } from '../lib/fps-meter'
 import { ReloadResume } from './forge/ReloadResume'
 import { BrowserWindowFocus } from './forge/BrowserWindowFocus'
@@ -1631,6 +1634,9 @@ export default function Scene() {
   const activeWorldMeta = worldRegistry.find(world => world.id === activeWorldId)
   // A Collab Room guest page is read-only for its whole life (lib/collab/collab-session.ts): play mode, no build tools.
   const collabGuest = isCollabGuest()
+  // The collab site (guests only; without an invite OasisClient shows the invite card instead of this scene): no first
+  // minute, three spells, first quests or welcome links, a guest comes to see the host's world (Anorakdev P0, 18 Dec).
+  const collabPage = isCollabSite()
   const activeWorldCanWrite = !collabGuest && visitCanWrite({ isAdmin, homeMetaCanWrite: Boolean(activeWorldMeta?.canWrite), isViewMode, isViewModeEditable })
   const activeWorldWriteKnown = collabGuest || Boolean(activeWorldMeta) || isViewMode
   const readOnlyForcesRp1 = Boolean(activeWorldWriteKnown && !activeWorldCanWrite)
@@ -2569,16 +2575,16 @@ export default function Scene() {
         <MachineGunLayer enabled={effectiveRp1Mode} />
         <MeleeLayer enabled={effectiveRp1Mode} />
         {/* The first-minute prototype (off unless ?first-minute=1): a straw dummy and a bolt in hand on landing. */}
-        <FirstMinuteLayer />
+        {!collabPage && <FirstMinuteLayer />}
         {/* Three spells to choose from (off unless its switch: src/lib/three-spells.ts): when the world has loaded. */}
-        {!activeWorldIsGoogleForm && <ThreeSpellsLoadWatch />}
+        {!activeWorldIsGoogleForm && !collabPage && <ThreeSpellsLoadWatch />}
         {/* First quests on a fresh install (src/lib/first-quests/state.ts): decides once, ticks quests 1 to 3. */}
-        {!activeWorldIsGoogleForm && <FirstQuestsLayer hosted={hostedMode} />}
+        {!activeWorldIsGoogleForm && !collabPage && <FirstQuestsLayer hosted={hostedMode} />}
         {/* Its target, the straw dummy you see (Wizard's; renders nothing until the switch places it). */}
-        <TargetDummy />
+        {!collabPage && <TargetDummy />}
         {/* The first quests' world side: the lit ring, the dummy's place, the summon circle (Wizard's; nothing unless the chain is on). */}
-        {!activeWorldIsGoogleForm && <QuestWorldLayer />}
-        {!villageProfile && <QuestZeroNpcExclamation activeWorldId={activeWorldId} />}
+        {!activeWorldIsGoogleForm && !collabPage && <QuestWorldLayer />}
+        {!villageProfile && !collabPage && <QuestZeroNpcExclamation activeWorldId={activeWorldId} />}
 
         {/* ─═̷─═̷─📸─═̷─═̷─ PANORAMA CAPTURE (Ctrl+Shift+P) ─═̷─═̷─📸─═̷─═̷─ */}
         <PanoramaCapture />
@@ -2656,14 +2662,16 @@ export default function Scene() {
           <VillageScreenBackdrop />
           {/* XR uses the same focused agent. Mounting the desktop chat as well would
               push village-session onto the input stack and block casts after closing the XR panel. */}
+          <MazedResidentsSync />
+          <MazedCallHost />
           {!vrActive && <AgentSessionPanel />}
           <SessionPicker />
         </>
       )}
-      {!slideDeck && <FirstMinuteOverlay />}
+      {!slideDeck && !collabPage && <FirstMinuteOverlay />}
       <FormArrivalHint active={activeWorldIsGoogleForm} mobile={mobileOasis} />
       {activeWorldIsGoogleForm && <FormsFrontDoor mobile={mobileOasis} />}
-      {!activeWorldIsGoogleForm && !slideDeck && <ThreeSpellsOverlay />}
+      {!activeWorldIsGoogleForm && !slideDeck && !collabPage && <ThreeSpellsOverlay />}
       <PresentationLayer />
       <PlayerSpellbookPanel
         visible={!activeWorldIsGoogleForm && !slideDeck}
@@ -2769,7 +2777,7 @@ export default function Scene() {
         </>)}
         <RailPlateFit />
         {/* The Spells nudge: a newcomer who has never opened Spells sees it glow, with "Cast a spell" leaning on it (SpellsNudge.tsx). */}
-        {!activeWorldIsGoogleForm && !slideDeck && <SpellsNudge hosted={hostedMode} />}
+        {!activeWorldIsGoogleForm && !slideDeck && !collabPage && <SpellsNudge hosted={hostedMode} />}
         <PhonePlacementBar />
 
         {/* The deployed Oasis's credits, always in view under the rail, taking no taps (DemoCreditsChip; nothing elsewhere). */}
@@ -3000,10 +3008,13 @@ export default function Scene() {
       {/* One mode (Settings > Experiments, off by default): the bar naming what the keys act on, and its keys. */}
       <OneModeActionBar />
       {/* First quests (a fresh install, ?quests=1, Help > Replay): one quest at a time, top right. */}
-      <WelcomeConnections />
-      {!activeWorldIsGoogleForm && <QuestTracker />}
+      {!collabPage && <WelcomeConnections />}
+      {!activeWorldIsGoogleForm && !collabPage && <QuestTracker />}
+      {/* A guest on the collab site: "Joining..." until the host's world is in, then the room's two Mindcraft buttons. */}
+      {collabPage && collabGuest && <CollabJoiningOverlay />}
+      {collabPage && collabGuest && <CollabMindcraftButtons />}
       {/* The reward moment: a bolt, +XP and a level line when a quest's XP is booked. */}
-      {!activeWorldIsGoogleForm && <QuestXpStrike />}
+      {!activeWorldIsGoogleForm && !collabPage && <QuestXpStrike />}
       {/* The level-up banner: two seconds, once per level reached, from any XP source. */}
       <LevelUpBanner />
 

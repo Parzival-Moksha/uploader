@@ -12,6 +12,9 @@
  * Guest: applies the host's world and edits (cleaned again), never saves, and sends only its pose, card and chat.
  * The guest fence (collab-session isCollabGuest) stays up until the page reloads; Leave reloads it.
  * Chat goes to the world chat line on screen only (lib/world-chat.ts), which no agent reads.
+ * Peer (a local Oasis that joined with Join room): stays in its own world. It sends its pose and its agents' cards
+ * (at most 4, one list in a bit over 2 s) and shows the people and agents of the room; nothing else of the room
+ * reaches its store, its world chat, its agents or its saves. Leave just disconnects.
  */
 import { useOasisStore } from '@/store/oasisStore'
 import { worldMutationBus, type WorldMutation } from '@/lib/world-mutation-bus'
@@ -22,11 +25,19 @@ import { CollabDenied, connectToCollabRoom, type CollabConnection } from './coll
 import {
   collabGuestEndpoint, collabHostEndpoint, collabVisitId, markCollabGuestSnapshot, takeCollabSecret, useCollabSession,
 } from './collab-session'
-import { collabAgentCards, collabWorldText } from './collab-world'
+import { collabAgentCards, collabWorldText, type CollabAgentCard } from './collab-world'
+import { collabStatsFromBoard, useCollabStats, type CollabStats } from './collab-stats'
+import type { CompanyBoard } from '../village/company-mindcraft'
 
 const WORLD_DEBOUNCE_MS = 1500
 const AGENTS_EVERY_MS = 2000
+/** A peer's agents: the server takes one list in 2 s per peer and at most 4 agents. */
+const PEER_AGENTS_EVERY_MS = 2100
+const PEER_AGENTS_MAX = 4
 const PUSH_GAP_MS = 1100
+/** The room takes one Mindcraft board in 10 s; the host reads its own board this often while sharing. */
+const STATS_GAP_MS = 10_500
+const STATS_READ_MS = 30_000
 
 export interface CollabPresenceOptions {
   worldId: string
@@ -34,6 +45,8 @@ export interface CollabPresenceOptions {
   setPlayers: (players: MultiplayerRoomPlayer[]) => void
   setConnection: (connection: MultiplayerRoomConnection | null) => void
   notice: (text: string) => void
+  /** This page's agents as cards (a village page: its village agents), in place of the world's placed agents. */
+  agentCards?: (max: number) => CollabAgentCard[]
 }
 
 let current: CollabConnection | null = null
@@ -147,6 +160,12 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   let retryTimer: number | null = null
   let worldTimer: number | null = null
   let agentsTimer: number | null = null
+  let statsTimer: number | null = null
+  let statsReadTimer: number | null = null
+  let unsubscribeStats: (() => void) | null = null
+  let lastStatsText = ''
+  let lastStatsAt = 0
+  let pendingStats: CollabStats | null = null
   let attempt = 0
   let lastWorldText = ''
   let lastAgentsText = ''
@@ -160,6 +179,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   const halt = () => {
     stopped = true
     clearTimers()
+    if (role === 'guest') useCollabStats.getState().setGuestStats(null)
     unsubscribeVisit?.()
     unsubscribeVisit = null
   }
@@ -170,11 +190,17 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
     if (retryTimer !== null) window.clearTimeout(retryTimer)
     if (worldTimer !== null) window.clearTimeout(worldTimer)
     if (agentsTimer !== null) window.clearInterval(agentsTimer)
-    retryTimer = worldTimer = agentsTimer = null
+    if (statsTimer !== null) window.clearTimeout(statsTimer)
+    if (statsReadTimer !== null) window.clearInterval(statsReadTimer)
+    unsubscribeStats?.()
+    unsubscribeStats = null
+    retryTimer = worldTimer = agentsTimer = statsTimer = statsReadTimer = null
   }
 
   const detach = () => {
     clearTimers()
+    // A guest's board is only what the live room says: an end, a drop or this effect's cleanup takes it down.
+    if (role === 'guest') useCollabStats.getState().setGuestStats(null)
     if (connection) {
       worldMutationBus.setSender(null)
       setWorldChatSender(null)
@@ -211,12 +237,62 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   }
 
   const pushAgents = () => {
-    if (!connection?.host || !stillOurs()) return
-    const cards = collabAgentCards(useOasisStore.getState() as unknown as Parameters<typeof collabAgentCards>[0])
+    if (!connection || (!connection.host && role !== 'peer') || !stillOurs()) return
+    const cards = options.agentCards
+      ? options.agentCards(role === 'peer' ? PEER_AGENTS_MAX : 12)
+      : collabAgentCards(useOasisStore.getState() as unknown as Parameters<typeof collabAgentCards>[0]).slice(0, role === 'peer' ? PEER_AGENTS_MAX : 12)
     const text = JSON.stringify(cards)
     if (text === lastAgentsText) return
     lastAgentsText = text
     connection.sendAgents(cards)
+  }
+
+  // The host's Company Mindcraft numbers (collab-stats.ts): only while the switch is on, at most one board in 10 s,
+  // and taken down at once when it goes off.
+  const sendStatsNow = () => {
+    if (!connection?.host || !stillOurs() || !pendingStats) return
+    const wait = lastStatsAt + STATS_GAP_MS - Date.now()
+    if (wait > 0) {
+      if (statsTimer === null) statsTimer = window.setTimeout(() => { statsTimer = null; sendStatsNow() }, wait)
+      return
+    }
+    const text = JSON.stringify(pendingStats)
+    pendingStats = null
+    if (text === lastStatsText) return
+    lastStatsText = text
+    lastStatsAt = Date.now()
+    connection.sendStats(JSON.parse(text) as CollabStats)
+  }
+  const readStats = async () => {
+    if (!connection?.host || !stillOurs() || !useCollabStats.getState().share) return
+    try {
+      const response = await fetch('/api/village/company', { cache: 'no-store' })
+      if (!response.ok) return
+      const body = await response.json().catch(() => null) as { board?: CompanyBoard } | null
+      const stats = collabStatsFromBoard(body?.board)
+      if (!stats || !useCollabStats.getState().share || stopped) return
+      pendingStats = stats
+      sendStatsNow()
+    } catch { /* the next read tries again */ }
+  }
+  const startStats = () => {
+    lastStatsText = ''
+    pendingStats = null
+    const apply = (share: boolean) => {
+      if (statsReadTimer !== null) window.clearInterval(statsReadTimer)
+      if (statsTimer !== null) window.clearTimeout(statsTimer)
+      statsReadTimer = statsTimer = null
+      pendingStats = null
+      if (share) {
+        void readStats()
+        statsReadTimer = window.setInterval(() => { void readStats() }, STATS_READ_MS)
+      } else if (lastStatsText) {
+        lastStatsText = ''
+        if (connection?.host && stillOurs()) connection.sendStats(null)
+      }
+    }
+    apply(useCollabStats.getState().share)
+    unsubscribeStats = useCollabStats.subscribe((next, prev) => { if (next.share !== prev.share) apply(next.share) })
   }
 
   // At most one push per WORLD_DEBOUNCE_MS, and only after a world field changed (the store also changes for
@@ -268,7 +344,8 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
     const me = options.me()
     connectToCollabRoom({
       role,
-      endpoint: role === 'host' ? collabHostEndpoint() : collabGuestEndpoint(),
+      // A peer is a local Oasis like the host's: it dials the public collab site.
+      endpoint: role === 'guest' ? collabGuestEndpoint() : collabHostEndpoint(),
       secret,
       room: state.room,
       hostToken,
@@ -280,7 +357,8 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
         useCollabSession.getState().setPeople(players.filter(p => p.playerId.startsWith('collab:')).length)
       },
       onChat: chat => {
-        if (stopped) return
+        // A peer takes no chat in: nothing of the room reaches its world chat (and so no agent's turn).
+        if (stopped || role === 'peer') return
         appendWorldChatMessage({
           id: `collab-${chat.sid}-${chat.at}-${chat.text.length}`,
           worldId: options.worldId,
@@ -302,7 +380,8 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
         if (stopped || role !== 'guest') return
         worldMutationBus.applyIncoming(mutation as unknown as WorldMutation)
       },
-      onNeedWorld: () => { if (!stopped) pushWorld(true) },
+      onNeedWorld: () => { if (!stopped && role === 'host') pushWorld(true) },
+      onStats: stats => { if (!stopped && role === 'guest') useCollabStats.getState().setGuestStats(stats) },
       onEnded: why => {
         if (stopped) return
         detach()
@@ -330,6 +409,15 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
       current = next
       useCollabSession.getState().welcomed(next.roomId, next.hostToken)
       options.setConnection(next)
+      if (role === 'peer') {
+        // Pose (through the layer) and agents' cards only: no chat sender, no world edits out.
+        worldMutationBus.setSender(null)
+        setWorldChatSender(null)
+        lastAgentsText = ''
+        pushAgents()
+        agentsTimer = window.setInterval(pushAgents, PEER_AGENTS_EVERY_MS)
+        return
+      }
       setWorldChatLocalSessionId(next.sessionId)
       setWorldChatSender(input => { if (stillOurs()) next.sendChat(input) })
       if (next.host) {
@@ -340,6 +428,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
         pushWorld(true)
         pushAgents()
         agentsTimer = window.setInterval(pushAgents, AGENTS_EVERY_MS)
+        startStats()
       } else {
         worldMutationBus.setSender(null)
       }
@@ -348,7 +437,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
       if (error instanceof CollabDenied) {
         const text = role === 'host'
           ? (state.room ? 'That room is gone. Go online again to open a new one.' : 'The room secret was not accepted.')
-          : 'This invite link no longer works. Ask the host for a new one.'
+          : role === 'peer' ? 'That room is not open (closed, full, or a wrong link).' : 'This invite link no longer works. Ask the host for a new one.'
         useCollabSession.getState().stop(text)
         options.notice(text)
         return
