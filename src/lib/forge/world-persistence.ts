@@ -20,6 +20,7 @@ import type { SpatialWebObject } from '../spatial-web'
 import type { PaintStroke } from './paint-stroke'
 import type { Text3DObject } from './text-3d-object'
 import type { WorldSpawn } from '../world-spawn'
+import { isCollabGuest } from '../collab/collab-session'
 import { holdsDeepLinkUrl } from '../deep-link-url'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -279,6 +280,8 @@ export interface SaveWorldOptions {
 }
 
 export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, worldId?: string, options: SaveWorldOptions = {}): Promise<SaveWorldResponse | null> {
+  // A Collab Room guest holds the host's world in this page: nothing it shows is ever saved anywhere.
+  if (isCollabGuest()) return null
   const id = worldId || getActiveWorldId()
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }

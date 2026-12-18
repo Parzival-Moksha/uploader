@@ -69,6 +69,7 @@ import { OPENCLAW_CONNECTED_KEY } from './forge/openclaw-keys'
 // The big panels as their own chunks, off the first load (Innkeeper, 4 Dec; forge/lazy-panels.tsx).
 import { AnorakProPanel, GeminiLivePanel, HermesPanel, LipSyncLabPanel, MerlinPanel, OpenclawPanel, RealtimeCallPanel, RealtimePanel, SessionPicker, VillageWorld, WizardConsole } from './forge/lazy-panels'
 import { LiveVideoSurfaces } from './realtime/LiveVideoSurfaces'
+import { requestRealtimeCall } from '../lib/realtime/realtime-call-request'
 import { ParzivalPanel } from './forge/ParzivalPanel'
 import dynamic from 'next/dynamic'
 const DevcraftPanel = dynamic(() => import('./forge/DevcraftPanel'), { ssr: false })
@@ -80,6 +81,7 @@ import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { canFocusAgentWindowForViewer } from '@/lib/agent-window-types'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
 import { openSpelltabSoon } from '@/lib/open-spelltab-soon'
+import { isCollabGuest } from '@/lib/collab/collab-session'
 import { EDIT_TOOL_SPELLS, editSpellRetry, editVisitKey, visitCanWrite, watchActiveSpell, watchEditSpellWait, type WaitingEditSpell } from '@/lib/spell-exclusive'
 import { FREE_MOUSE_ADOPTED_KEY, adoptFreeMouseDefault, baseCameraOf, cameraKeyAction, isFreeMouseMode, nextWalkingView, noclipToggle, type ControlMode } from '@/lib/camera-modes'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
@@ -1627,8 +1629,10 @@ export default function Scene() {
   const presenting = usePresenting()
 
   const activeWorldMeta = worldRegistry.find(world => world.id === activeWorldId)
-  const activeWorldCanWrite = visitCanWrite({ isAdmin, homeMetaCanWrite: Boolean(activeWorldMeta?.canWrite), isViewMode, isViewModeEditable })
-  const activeWorldWriteKnown = Boolean(activeWorldMeta) || isViewMode
+  // A Collab Room guest page is read-only for its whole life (lib/collab/collab-session.ts): play mode, no build tools.
+  const collabGuest = isCollabGuest()
+  const activeWorldCanWrite = !collabGuest && visitCanWrite({ isAdmin, homeMetaCanWrite: Boolean(activeWorldMeta?.canWrite), isViewMode, isViewModeEditable })
+  const activeWorldWriteKnown = collabGuest || Boolean(activeWorldMeta) || isViewMode
   const readOnlyForcesRp1 = Boolean(activeWorldWriteKnown && !activeWorldCanWrite)
   const effectiveRp1Mode = settings.rp1Mode || readOnlyForcesRp1
   // Play mode hides the build tools: every way into building leaves play first (the spellbook does it per spell).
@@ -1988,7 +1992,7 @@ export default function Scene() {
     // Off the hosted door the one realtime call panel opens (any provider, voice or video); hosted keeps the OpenAI panel.
     else if (agentType === 'realtime') {
       if (hostedMode) void withRealtimeKey(() => setRealtimeOpen(true))
-      else window.dispatchEvent(new CustomEvent('oasis:open-realtime-call'))
+      else requestRealtimeCall()
     }
     setAgentLauncherOpen(false)
   }
@@ -2195,7 +2199,10 @@ export default function Scene() {
         placeQuickAgentWindow('browser')
         return
       case REALTIME_SPELL_ID:
-        void withRealtimeKey(() => placeQuickAgentWindow('realtime'))
+        // Off the hosted door the spell opens the one realtime call panel (any provider, voice or video; it asks
+        // for its own keys). Hosted keeps the placed OpenAI voice window, which the new panel never replaces there.
+        if (!hostedMode) requestRealtimeCall()
+        else void withRealtimeKey(() => placeQuickAgentWindow('realtime'))
         return
 
       default:
@@ -2786,9 +2793,10 @@ export default function Scene() {
             onMode={mode => setAgentLauncherMode(mode)}
             onOpen2d={openQuickAgentPanel}
             onPlace3d={type => {
+              // The launcher only shows off the hosted door: Real-time opens the one realtime call panel there too.
               if (type === 'realtime') {
                 setAgentLauncherOpen(false)
-                void withRealtimeKey(() => placeQuickAgentWindow(type))
+                requestRealtimeCall()
               } else placeQuickAgentWindow(type)
             }}
             canUseLocalAgents={!hostedMode && canUseAgentPanels && !hideEditTools}

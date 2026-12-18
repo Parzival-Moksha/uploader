@@ -22,11 +22,14 @@ import { layerZ, raiseLayer, useLayer } from '@/lib/ui-kit/layers'
 import { setWorkInMindcraft } from './work-vow-client'
 import { MindcraftVoiceCards } from './VillageVoiceWidget'
 import { MindcraftWindowScope } from './mindcraft-window-scope'
+import { CompanyMindcraft } from './CompanyMindcraft'
 import { formatClock, type MindcraftBook, type WorkSnapshot } from '../../lib/village/work-vow'
 
 export const MINDCRAFT_TABS = [
   { id: 'carbon' as const, label: 'Carbon' },
   { id: 'silicon' as const, label: 'Silicon' },
+  // The team's day across Oases (IMPLOA, 18 Dec): each person's time, every agent with its owner, the leaderboard.
+  { id: 'company' as const, label: 'Company' },
 ]
 
 export const MINDCRAFT_EVENT = 'oasis:open-mindcraft'
@@ -96,7 +99,7 @@ export function MindcraftView({ carbonFile, siliconFile }: { carbonFile?: string
   const [book, setBook] = useState<MindcraftBook | null>(null)
   const [snapshot, setSnapshot] = useState<WorkSnapshot | null>(null)
   // Carbon: what the Oasis needs from him. Silicon: what the agents did. (Today & Past live in Stats -> Daily.)
-  const [tab, setTab] = useState<'carbon' | 'silicon'>(siliconFile ? 'silicon' : 'carbon')
+  const [tab, setTab] = useState<'carbon' | 'silicon' | 'company'>(siliconFile ? 'silicon' : 'carbon')
   const live = useLiveWork()
   const [error, setError] = useState('')
 
@@ -175,6 +178,7 @@ export function MindcraftView({ carbonFile, siliconFile }: { carbonFile?: string
             <CarbonMissions key={carbonFile || ''} initialFile={carbonFile || null} />
           </div>
         )}
+        {tab === 'company' && <CompanyMindcraft />}
         {tab === 'silicon' && (
           <SiliconMissions initialFile={siliconFile || null}
             todayByAgent={<SiliconToday snapshot={snapshot} />}

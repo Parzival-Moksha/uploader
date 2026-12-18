@@ -34,6 +34,8 @@ import { showNotice } from './GlobalNotice'
 import { hopFromFullCopy, isCopyFullError, useRoomChip } from '@/lib/room-chip'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useOasisStore } from '@/store/oasisStore'
+import { collabSessionKey, isCollabSite, useCollabSession } from '@/lib/collab/collab-session'
+import { startCollabPresence } from '@/lib/collab/collab-presence'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 import { appendWorldChatMessage, recentChatBubbleBySession, setWorldChatSender, useWorldChat, type RecentChatBubble } from '@/lib/world-chat'
 import { getRemoteCast } from '../../lib/remote-cast'
@@ -467,6 +469,8 @@ export function MultiplayerPresenceLayer() {
   const roomMoveTick = useRoomChip(s => s.moveTick)
   const setWorldChatWorldId = useWorldChat(state => state.setWorldId)
   const setWorldChatLocalSessionId = useWorldChat(state => state.setLocalSessionId)
+  // Go Online (lib/collab): while this page hosts or joins a Collab Room, that room replaces the world room.
+  const collabKey = useCollabSession(collabSessionKey)
   const reconnectAttemptRef = useRef(0)
   // Tracks which world we last cleared live-strokes for, so transient WS
   // reconnects (which bump reconnectTick) don't wipe in-progress strokes.
@@ -679,6 +683,35 @@ export function MultiplayerPresenceLayer() {
     const playerId = playerIdRef.current
     if (!playerId) return
 
+    if (collabKey) {
+      const resetPose = () => {
+        lastSentPoseRef.current = null
+        previousPoseRef.current = null
+        lastSentAnimStateRef.current = null
+        lastSentAtRef.current = 0
+      }
+      const stopCollab = startCollabPresence({
+        // The store's own id (a collab guest on the public site may still stand in the placeholder world).
+        worldId: rawActiveWorldId,
+        me: () => ({ name: playerNameRef.current, color: playerColorRef.current, avatar: avatarUrlRef.current || undefined }),
+        setPlayers,
+        setConnection: next => { connectionRef.current = next; resetPose() },
+        notice: text => showNotice(text, 'info'),
+      })
+      return () => {
+        stopCollab()
+        connectionRef.current = null
+        resetPose()
+      }
+    }
+    // The collab site has no world room: without an invite this page is alone.
+    if (isCollabSite()) {
+      setPlayers([])
+      setWorldChatSender(null)
+      setWorldChatLocalSessionId(null)
+      return
+    }
+
     // ░▒▓ Skip entirely when there's no configured room server (typical local
     // dev). Without this guard the client spams reconnect attempts at
     // ws://localhost:4519 every few seconds. Hosted has a real endpoint via
@@ -865,7 +898,7 @@ export function MultiplayerPresenceLayer() {
         commandRejectRecoveryTimerRef.current = null
       }
     }
-  }, [activeWorldId, activeWorldIsGoogleForm, activeWorldPvpEnabled, reconnectTick, roomMoveTick, setWorldChatLocalSessionId, setWorldChatWorldId])
+  }, [activeWorldId, activeWorldIsGoogleForm, activeWorldPvpEnabled, reconnectTick, roomMoveTick, setWorldChatLocalSessionId, setWorldChatWorldId, collabKey, rawActiveWorldId])
 
   // Push avatar/profile changes as a small mutation instead of reconnecting
   // the whole room. This decouples cosmetic changes from session lifecycle.

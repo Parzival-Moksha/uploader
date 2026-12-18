@@ -18,6 +18,7 @@ import { WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { travelToWorld } from '@/lib/world-travel-exit'
 
 import { GameMenuButton } from './GameMenuButton'
+import { GoOnlinePanel } from './GoOnlinePanel'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { Roll } from '@/components/ui-kit/Roll'
 
@@ -718,6 +719,9 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               </div>}
             </div>
           </div>
+
+          {/* Go Online under the world's name, on every view (a local Oasis has only the list, no World info tab). */}
+          <GoOnlinePanel canHost={oasisMode === 'local'} />
 
           {editOpen && canEditSettings && (
             <div className="mt-3 rounded-md border border-white/10 bg-white/5 p-2">

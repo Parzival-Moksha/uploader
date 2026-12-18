@@ -5,8 +5,9 @@
 // avatar and quality. The agent speaks through an avatar in the world (3D positional sound + lip-sync); in
 // video mode its live video plays here and on a surface above that avatar, with captions under the video.
 //
-// Opens with: window event 'oasis:open-realtime-call' ({ detail: { provider?, mode? } }), the URL param
-// ?call=<provider|test>, or the 2D "Real-time" entry of the quick agent launcher.
+// Opens with: window event 'oasis:open-realtime-call' ({ detail: { provider?, mode?, avatarId? } }), the URL param
+// ?call=<provider|test>, the Real-time spell, the quick agent launcher, or focusing (F / E / click) a placed
+// Real-time agent window, which opens this panel with that agent's avatar as the voice instead of the old panel.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
@@ -33,6 +34,8 @@ import {
   type RealtimeProviderOption,
 } from '@/lib/realtime/providers'
 import { REALTIME_CALL_AGENT_TYPE } from '@/lib/realtime/tool-runner'
+import { realtimeWindowAvatar } from '@/lib/realtime/realtime-window-redirect'
+import { REALTIME_CALL_EVENT, requestRealtimeCall, takeRealtimeCallRequest, type RealtimeCallRequest } from '@/lib/realtime/realtime-call-request'
 import { watchCallVisit, type CallVisit } from '@/lib/realtime/call-visit'
 import { useOasisStore } from '@/store/oasisStore'
 
@@ -221,23 +224,49 @@ export function RealtimeCallPanel() {
   // ── opening ────────────────────────────────────────────────────────────────────────────────────────
   useEffect(() => {
     if (hosted) return
-    const onOpen = (event: Event) => {
-      const detail = (event as CustomEvent<{ provider?: string; mode?: string }>).detail || {}
+    const apply = (detail: RealtimeCallRequest) => {
       const source = detail.provider === 'test' || detail.provider === 'test-pattern' ? 'test-pattern' : isRealtimeProviderId(detail.provider) ? detail.provider : null
-      if (source || detail.mode === 'video' || detail.mode === 'voice') {
+      const avatarId = typeof detail.avatarId === 'string' && detail.avatarId ? detail.avatarId : null
+      if (source || detail.mode === 'video' || detail.mode === 'voice' || avatarId) {
         updateStored(value => ({
           ...value,
           ...(source ? { source } : {}),
           ...(detail.mode === 'video' || detail.mode === 'voice' ? { mode: detail.mode } : {}),
+          ...(avatarId ? { avatarId } : {}),
         }))
       }
       setOpen(true)
     }
-    window.addEventListener('oasis:open-realtime-call', onOpen)
+    // The event carries the request; take the kept copy too so it cannot open the panel a second time.
+    const onOpen = (event: Event) => {
+      takeRealtimeCallRequest()
+      apply((event as CustomEvent<RealtimeCallRequest>).detail || {})
+    }
+    window.addEventListener(REALTIME_CALL_EVENT, onOpen)
+    // A request made before this lazy panel loaded (the Real-time spell cast early) is kept: take it now.
+    const queued = takeRealtimeCallRequest()
+    if (queued) apply(queued)
     const param = new URLSearchParams(window.location.search).get('call')
-    if (param !== null) onOpen(new CustomEvent('oasis:open-realtime-call', { detail: { provider: param || undefined, mode: new URLSearchParams(window.location.search).get('callMode') || undefined } }))
-    return () => window.removeEventListener('oasis:open-realtime-call', onOpen)
+    if (param !== null) apply({ provider: param || undefined, mode: new URLSearchParams(window.location.search).get('callMode') || undefined })
+    return () => window.removeEventListener(REALTIME_CALL_EVENT, onOpen)
   }, [hosted, updateStored])
+
+  // A placed Real-time agent window (the old OpenAI voice window, still in saved worlds): focusing it (F, E, a
+  // click, the agents menu) opens this panel with that agent's avatar as the voice instead of the old panel.
+  // NPC windows (Quest Zero) and Gemini windows keep their own panels.
+  useEffect(() => {
+    if (hosted) return
+    const redirect = (focusedId: string | null) => {
+      const avatarId = realtimeWindowAvatar(useOasisStore.getState(), focusedId)
+      if (avatarId === null) return
+      useOasisStore.getState().focusAgentWindow(null)
+      requestRealtimeCall(avatarId ? { avatarId } : {})
+    }
+    redirect(useOasisStore.getState().focusedAgentWindowId)
+    return useOasisStore.subscribe((state, previous) => {
+      if (state.focusedAgentWindowId !== previous.focusedAgentWindowId) redirect(state.focusedAgentWindowId)
+    })
+  }, [hosted])
 
   useEffect(() => {
     if (!open || hosted || config) return

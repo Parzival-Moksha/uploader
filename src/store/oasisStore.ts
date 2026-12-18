@@ -4,6 +4,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { isSlideDeckWorld } from '../lib/presentation-mode'
+import { collabGuestHoldsWorld, isCollabGuest } from '../lib/collab/collab-session'
 import { spellSoundFor } from '../lib/spell-sounds'
 import { create } from 'zustand'
 import type { ConjuredAsset, CraftedScene, CatalogPlacement, RealmId, ObjectBehavior, ObjectInteractionAction, WorldLight, WorldLightType, GeneratedImage } from '../lib/conjure/types'
@@ -1161,6 +1162,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
   }
 
   const canWriteCurrentWorld = () => {
+    // A Collab Room guest only watches the host's world (and whatever world its page stood in before): no local edit.
+    if (isCollabGuest()) return false
     const state = get()
     if (state.isViewMode) return state.isViewModeEditable
     const meta = state.worldRegistry.find(world => world.id === state.activeWorldId)
@@ -3845,6 +3848,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
   loadWorldState: (options: { silent?: boolean; remote?: boolean } = {}) => {
     if (get().isViewMode) return // don't overwrite viewed world with user's own data
+    // A Collab Room guest is showing the host's world: no local load may replace it (lib/collab/collab-session.ts).
+    if (collabGuestHoldsWorld()) return
     const keepWorldReady = options.silent === true && get()._worldReady
     const markRemote = options.remote === true
 
@@ -3865,6 +3870,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     loadWorld(loadingWorldId).then(world => {
       if (get().isViewMode) return // check again after async — view mode may have been entered during fetch
       if (get().activeWorldId !== loadingWorldId) return
+      if (collabGuestHoldsWorld()) return // the host's world arrived while this load was out
       if (!world) {
         set({
           _worldReady: true,
@@ -3991,6 +3997,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
     // Don't save read-only viewed worlds, but do save open-build worlds.
     if (get().isViewMode && !get().isViewModeEditable) return
     if (!canWriteCurrentWorld()) return
+    // A guest in a Collab Room shows the host's world; it never writes it anywhere (lib/collab/collab-session.ts).
+    if (isCollabGuest()) return
     // Skip saves while applying a remote update — prevents echo loop
     if (get()._isReceivingRemoteUpdate) return
     // ░▒▓ CRITICAL GUARD: never save until world has loaded from server ▓▒░
@@ -4067,6 +4075,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
   // ─═̷─═̷─🌍 MULTI-WORLD ACTIONS ─═̷─═̷─🌍
   switchWorld: (worldId) => {
+    // A Collab Room guest stays in the host's world; Leave reloads the page back to its own.
+    if (collabGuestHoldsWorld()) return
     const previousActiveWorldId = get().activeWorldId
     const shouldSaveCurrentWorld = get()._worldReady && canWriteCurrentWorld()
     // Exit view mode if active — user clicked one of their own worlds
@@ -5038,5 +5048,34 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }))
   },
 })})  // }) closes return ({...}), }) closes arrow function + create()
+
+// A Collab Room guest page (lib/collab/collab-session.ts, latched before this store is made) only watches the host's
+// world: every local world edit is a no-op for the page's whole life, whatever menu, key or spell asks for it, and
+// whatever world the page stood in first. The host's world still arrives through applyRoomWorldSnapshot and the
+// applyRemote* paths, which stay as they are.
+export const COLLAB_GUEST_BLOCKED_ACTIONS = [
+  'addAgentWindow', 'addCraftedScene', 'addLocalPortalGate', 'addPaintStroke', 'addSpatialWebObject', 'addText3dObject',
+  'addWorldLight', 'assignAvatarToAgentWindow', 'clearAllGroundTiles', 'deleteWorldById', 'enterPaintMode',
+  'enterPlacementMode', 'eraseGroundTile', 'paintGroundArea', 'placeCatalogAsset', 'placeConjuredAssetInWorld',
+  'placeLibraryScene', 'placeLibrarySceneAt', 'placeLightAt', 'placeSpatialWebObjectAt', 'redo', 'undo',
+  'removeAgentAvatar', 'removeAgentWindow', 'removeCatalogAsset', 'removeConjuredAssetFromWorld', 'removeCraftedScene',
+  'removeLocalPortalGate', 'removePaintStroke', 'removePortalGate', 'removeSpatialWebObject', 'removeText3dObject',
+  'removeWorldLight', 'resetTerrainHeights', 'sculptTerrainAt', 'seedSpatialWebRsvpDemo', 'setAgentAvatarTransform',
+  'setGroundPreset', 'setObjectBehavior', 'setObjectTransform', 'setTerrainParams', 'setWorldAmbience',
+  'setWorldLightTransform', 'setWorldSkyBackground', 'updateAgentWindow', 'updateCatalogPlacement', 'updateCraftedScene',
+  'updatePaintStroke', 'updatePortalGate', 'updateSpatialWebObject', 'updateText3dObject', 'updateWorldLight',
+  'setSpatialWebObjectValue', 'setAgentAvatarAudio', 'setAudioPlaybackBehavior', 'placeImageAt', 'placeVideoAt',
+] as const satisfies ReadonlyArray<keyof OasisState>
+if (isCollabGuest()) {
+  const blocked: Record<string, unknown> = {}
+  for (const name of COLLAB_GUEST_BLOCKED_ACTIONS) blocked[name] = () => undefined
+  // These hand back a new id or a promise to their callers.
+  blocked.createNewWorld = () => ''
+  blocked.placeCatalogAssetAt = () => ''
+  blocked.placePortalGateAt = () => ''
+  blocked.importWorldFromJson = () => Promise.resolve(null)
+  blocked.interactSpatialWebObject = () => Promise.resolve()
+  useOasisStore.setState(blocked as Partial<OasisState>)
+}
 
 // ▓▓▓▓【0̸4̸5̸1̸5̸】▓▓▓▓ॐ▓▓▓▓【O̸A̸S̸I̸S̸】▓▓▓▓

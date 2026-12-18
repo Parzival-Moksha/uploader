@@ -5,12 +5,15 @@ import { startLiveStroke, appendLiveStrokePoint, endLiveStroke } from '@/lib/for
 import { PAINT_MAX_POINTS, distanceBetween, makeStrokeId, type PaintStroke } from '@/lib/forge/paint-stroke'
 import { worldMutationBus } from '@/lib/world-mutation-bus'
 import { brushStrokeStarted, brushStrokeMoved, brushStrokeEnded } from '@/lib/sound-moments'
+import { isCollabGuest } from '@/lib/collab/collab-session'
 
 type Point = [number, number, number]
 type State = ReturnType<typeof useOasisStore.getState>
 
 /** Check the loaded world, including editable borrowed worlds, before any VR edit. */
 export function vrEditWorld(s: State): string | null {
+  // A Collab Room guest only watches the host's world: no VR edit (wand, shelves, grab) whatever its registry says.
+  if (isCollabGuest()) return null
   if (!s._worldReady) return null
   if (s.isViewMode) return s.isViewModeEditable ? s.viewingWorldId : null
   return s.worldRegistry.some(w => w.id === s.activeWorldId && w.canWrite === true) ? s.activeWorldId : null
