@@ -33,16 +33,22 @@ export const MODE_MEANING: Record<string, string> = {
 
 /** A Hermes agent's modes (ACP session/set_mode): ask before edits, allow workspace edits, allow edits except sensitive paths. */
 export const HERMES_MODES = ['default', 'accept_edits', 'dont_ask']
+/** Grok Build's own modes (the owner, 18 Dec: Auto and Don't ask are both real, not one renamed). */
+export const GROK_MODES = ['default', 'accept_edits', 'auto', 'dont_ask']
 
 /** Codex's own modes (codex-acp, as passed to permissionMode; Hermes builder 28 Nov), in its words. */
 export const CODEX_MODES = ['read-only', 'workspace-write', 'agent', 'agent-full-access']
 /** Names for ACP modes in the menus; a mode not listed shows its own id. */
 export const ACP_MODE_LABEL: Record<string, string> = {
   bypassPermissions: 'Bypass (Gemini launch mode)',
+  default: 'Ask first',
+  accept_edits: 'Accept edits',
+  auto: 'Auto',
   'read-only': 'Read only',
   'workspace-write': 'Workspace: edits this folder, asks for the rest',
   agent: 'Auto review: asks only for what looks unsafe',
   'agent-full-access': 'Full access',
+  dont_ask: "Don't ask (asks nothing)",
 }
 
 /** A launch option is offered separately from the modes the ACP session reports. Only Gemini takes this flag. */

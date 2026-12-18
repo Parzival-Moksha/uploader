@@ -385,9 +385,13 @@ export function runtimeModeFor(runtime, mode) {
     if (['default', 'acceptEdits', 'plan'].includes(mode)) return { ok: true, mode: 'read-only' };
     return { ok: false, why: say('Codex') };
   }
+  // Grok Build (1.0.112, probed 18 Dec) reports NO ACP modes: session/set_mode refuses every id ("Invalid params:
+  // unknown mode id"), auto and dont_ask included. Not asking is only its launch flag --always-approve (the owner's
+  // "Auto" / "Don't ask"). So the asking modes start plain, the others with the flag; a switch between them restarts
+  // it with the same session (HermesAgent.setPermissionMode).
   if (runtime === 'grok') {
-    if (mode === 'bypassPermissions') return { ok: true, args: ['--always-approve'] };
-    if (['default', 'acceptEdits'].includes(mode)) return { ok: true };
+    if (['default', 'acceptEdits', 'accept_edits'].includes(mode)) return { ok: true };
+    if (['auto', 'dontAsk', 'dont_ask', 'bypassPermissions'].includes(mode)) return { ok: true, args: ['--always-approve'] };
     return { ok: false, why: say('Grok') };
   }
   // Antigravity: ACP asks the Oasis before each tool; bypass is its own documented flag (docs/cli/reference).
@@ -1011,6 +1015,10 @@ export class HermesAgent {
       this.geminiLaunchBypass = args.includes('--dangerously-skip-permissions');
       this.effectivePermissionMode = null;
     }
+    if (this.runtime === 'grok') {
+      this.grokAlwaysApprove = args.includes('--always-approve');
+      this.effectivePermissionMode = this.permissionMode || 'default';
+    }
     this.killing = false;
     this.isReady = false;
     this.sentSinceStart = false;
@@ -1273,7 +1281,7 @@ export class HermesAgent {
   onExit(code, signal, why) {
     const wasKilling = this.killing;
     // A confirmed switch survives either our stop or the old child exiting by itself.
-    const pendingMode = this.runtime === 'gemini' && this.restartPending;
+    const pendingMode = (this.runtime === 'gemini' || this.runtime === 'grok') && this.restartPending;
     const modeRestart = pendingMode && !this.hub.stopping?.();
     if (pendingMode) this.restartPending = false;
     const keepQueued = modeRestart || this.geminiModeRestart;
@@ -2285,6 +2293,35 @@ export class HermesAgent {
   }
 
   async setPermissionMode(mode, { restart = false } = {}) {
+    // Grok has no ACP modes: whether it asks is its launch flag. Same flag: only remembered. The other flag: a restart
+    // with the same session, confirmed by the owner (the page asks again with restart), at once or after the turn.
+    if (this.runtime === 'grok') {
+      const fit = runtimeModeFor('grok', mode);
+      if (!fit.ok) return { ok: false, error: fit.why };
+      const wants = (fit.args || []).includes('--always-approve');
+      const remember = (applied) => {
+        this.permissionMode = mode;
+        this.effectivePermissionMode = mode;
+        this.persist();
+        this.emit('mode', { permissionMode: mode, ...(applied ? { applied } : {}) });
+      };
+      if (!this.proc) { remember('on next start'); return { ok: true, data: { permissionMode: mode, applied: 'on next start' } }; }
+      if (wants === Boolean(this.grokAlwaysApprove)) { remember(); return { ok: true, data: { permissionMode: mode, applied: 'now' } }; }
+      if (this.allowedOnly) return { ok: false, error: `${this.name} runs only its allowed list: its permission mode can't be changed` };
+      if (this.remote || this.command) return { ok: false, error: "Grok's asking mode is a launch flag: only a Grok the Oasis starts here can change it" };
+      if (this.restartPending || this.geminiModeRestart) return { ok: false, error: 'Grok is restarting for a mode change right now: pick again in a few seconds' };
+      if (!this.isReady) return { ok: false, error: 'Grok is opening its session: wait before changing its mode' };
+      if (!this.sessionId || !this.canLoad) return { ok: false, error: 'Grok cannot restart this session safely: session/load is required' };
+      if (!restart) return { ok: false, needsRestart: true, error: 'Grok takes this mode only at its start: it restarts with the same session' };
+      this.permissionMode = mode;
+      this.mustLoad = true;
+      this.persist();
+      const applied = this.turnRunning ? 'after this turn' : 'now';
+      this.emit('notice', { subtype: 'mode', text: `Grok mode ${mode}: ${applied === 'after this turn' ? 'at its next pause' : 'now'}, with the same session and queued messages` });
+      this.restartPending = true;
+      if (!this.turnRunning) this.kill();
+      return { ok: true, data: { permissionMode: mode, applied, restarted: true } };
+    }
     // Gemini's bypass is a launch flag, never an ACP session/set_mode id. Removing it also needs a fresh process.
     if (this.runtime === 'gemini' && (mode === 'bypassPermissions' || this.geminiLaunchBypass || this.permissionMode === 'bypassPermissions')) {
       if (this.allowedOnly) return { ok: false, error: `${this.name} runs only its allowed list: its permission mode can't be changed` };

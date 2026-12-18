@@ -265,7 +265,15 @@ async function grok() {
   // 4.6, 4.5: Summoner's handshake). Once a Grok villager has started in this engine, that list is the one shown.
   const seen = seenModels.get('grok');
   const models = seen?.list?.length ? seen.list.map((m) => ({ id: m.id, name: m.name, default: m.id === seen.current })) : g.models;
-  return { ...rest, loggedIn: g.loggedIn, login: 'grok login', models, latest, outdated, ...(outdated ? { update: GROK_INSTALL } : {}) };
+  return {
+    ...rest, loggedIn: g.loggedIn, login: 'grok login', models, latest, outdated, ...(outdated ? { update: GROK_INSTALL } : {}),
+    modes: [
+      { id: 'default', name: 'Ask first' },
+      { id: 'accept_edits', name: 'Accept edits' },
+      { id: 'auto', name: 'Auto' },
+      { id: 'dont_ask', name: "Don't ask" },
+    ],
+  };
 }
 
 /**
