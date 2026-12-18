@@ -67,15 +67,15 @@ export interface EnginePermissionRequest {
 /** Agent snapshot as broadcast in `hello` and `agents` messages (Agent / Observer / HookObserver.snapshot()). */
 /**
  * What runs an owned agent: a Claude Code session (agent.js), or an agent the engine drives over ACP (hermes.js
- * ACP_RUNTIMES): Hermes, Codex (through the codex-acp adapter), Grok, Gemini.
+ * ACP_RUNTIMES): Hermes, Codex (through the codex-acp adapter), Grok, Gemini, Pi, OpenCode.
  */
-export type EngineRuntime = 'claude' | 'hermes' | 'codex' | 'grok' | 'gemini' | 'pi'
-export const ENGINE_RUNTIMES: readonly EngineRuntime[] = ['claude', 'hermes', 'codex', 'grok', 'gemini', 'pi']
+export type EngineRuntime = 'claude' | 'hermes' | 'codex' | 'grok' | 'gemini' | 'pi' | 'opencode'
+export const ENGINE_RUNTIMES: readonly EngineRuntime[] = ['claude', 'hermes', 'codex', 'grok', 'gemini', 'pi', 'opencode']
 /** Driven over ACP, not a Claude Code session: no effort, no Chrome, no Claude account, its own modes. */
 export function isAcpRuntime(runtime: EngineRuntime | null | undefined): boolean {
   return Boolean(runtime) && runtime !== 'claude'
 }
-export const RUNTIME_LABEL: Record<EngineRuntime, string> = { claude: 'Claude Code', hermes: 'Hermes', codex: 'Codex', grok: 'Grok', gemini: 'Gemini', pi: 'Pi' }
+export const RUNTIME_LABEL: Record<EngineRuntime, string> = { claude: 'Claude Code', hermes: 'Hermes', codex: 'Codex', grok: 'Grok', gemini: 'Gemini', pi: 'Pi', opencode: 'OpenCode' }
 
 /** The short word for an agent's runtime wherever the page shows one (the owner, 9 Dec: "Pi", the harness, not "any model"). Unknown ids pass through. */
 export function runtimeWord(runtime: string | null | undefined): string {

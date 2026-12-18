@@ -405,6 +405,7 @@ const PANEL_RUNTIMES: Array<[EngineRuntime, string]> = [
   ['gemini', 'Gemini'],
   ['hermes', 'Hermes'],
   ['pi', 'Pi'],
+  ['opencode', 'OpenCode'],
 ]
 
 /** The mode a move starts from: on Gemini by the standing pick, the one from before it (as the engine reads it). */

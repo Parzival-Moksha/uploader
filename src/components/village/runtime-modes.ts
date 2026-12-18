@@ -25,6 +25,8 @@ export const MOVE_MODE_CHOICES: Record<string, readonly MoveModeChoice[]> = {
     { mode: 'dont_ask', words: 'Asks nothing' },
   ],
   pi: [ASKS],
+  // OpenCode asks what its own permission settings (opencode.json / .jsonc) say to ask about; by default it asks little.
+  opencode: [{ mode: 'default', words: 'Asks what its own settings ask' }, NOTHING],
 }
 
 /** The engine's own rule for "this mode carries over to that runtime", mirrored. An agent with no mode carries over. */
@@ -33,7 +35,7 @@ export function modeCarriesOver(runtime: string, mode: string | null | undefined
   const own = MOVE_MODE_CHOICES[runtime]?.some(c => c.mode === mode)
   if (own) return true
   if (runtime === 'codex') return ['default', 'acceptEdits', 'plan', 'bypassPermissions'].includes(mode)
-  if (runtime === 'grok' || runtime === 'gemini') return ['default', 'acceptEdits', 'bypassPermissions'].includes(mode)
+  if (runtime === 'grok' || runtime === 'gemini' || runtime === 'opencode') return ['default', 'acceptEdits', 'bypassPermissions'].includes(mode)
   if (runtime === 'hermes') return ['manual', 'acceptEdits', 'dontAsk'].includes(mode)
   return false
 }

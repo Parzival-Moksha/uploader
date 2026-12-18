@@ -232,7 +232,7 @@ const TOOL_SERVERS = /mcp|native-messaging|chrome-native-host/i;
 // Hermes runs with its own python is work, and an idle restart must not cut it).
 // Gemini too (Gina 8 Dec: 'agy.exe acp --worker' was named as a helper holding his idle restart): agy acp starts one
 // 'agy acp --worker' per session (--process-per-session); both are its ACP entry point. What a worker starts still counts.
-const RUNTIME_PARTS = /[\\/]\.oasis[\\/]runtimes[\\/]|(^|\s)app-server(\s|$)|node_repl|\bhermes(\.exe)?"?\s+acp(\s|"|$)|\bgrok(\.exe)?"?\s+agent\s+stdio(\s|"|$)|\bagy(\.exe)?"?\s+acp(\s|"|$)/i;
+const RUNTIME_PARTS = /[\\/]\.oasis[\\/]runtimes[\\/]|(^|\s)app-server(\s|$)|node_repl|\bhermes(\.exe)?"?\s+acp(\s|"|$)|\bgrok(\.exe)?"?\s+agent\s+stdio(\s|"|$)|\bagy(\.exe)?"?\s+acp(\s|"|$)|\bopencode(\.exe)?"?\s+acp(\s|"|$)/i;
 const isTool = (p) => TOOL_SERVERS.test(p.cmd) || RUNTIME_PARTS.test(p.cmd) || RUNTIME_PARTS.test(p.path) || /^node_repl(\.exe)?$/i.test(p.name);
 export function workHelpers(list, rootPid) {
   return descendantsOf(list, rootPid).filter((p) => !GIT_HELPER.test(p.path) && !WRAPPERS.test(p.name) && !isTool(p));

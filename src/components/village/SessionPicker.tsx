@@ -202,7 +202,7 @@ function SummonFrame({ onClose, tall, children }: { onClose: () => void; tall: b
 
 function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<SummonRuntime, KindState>; onPick: (kind: SummonKind) => void }) {
   return (
-    <div className="grid shrink-0 grid-cols-6 gap-2 max-[900px]:grid-cols-3 max-[700px]:grid-cols-2" role="tablist" aria-label="Kind of agent">
+    <div className="grid shrink-0 grid-cols-7 gap-2 max-[1100px]:grid-cols-4 max-[900px]:grid-cols-3 max-[700px]:grid-cols-2" role="tablist" aria-label="Kind of agent">
       {SUMMON_HARNESSES.map(item => {
         const on = item.kind === kind
         const state = states[item.kind]
@@ -521,11 +521,13 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states,
   )
 }
 
+const RUNTIME_WORD: Record<'codex' | 'grok' | 'gemini' | 'opencode', string> = { codex: 'Codex', grok: 'Grok', gemini: 'Gemini', opencode: 'OpenCode' }
+
 const CODEX_MODE_CHOICES: Array<[string, string]> = CODEX_MODES.map(mode => [mode, ACP_MODE_LABEL[mode] || mode])
 
 /** A new Codex or Grok agent (both driven over ACP): name, model, its own modes, the avatar and who it is, the folder. */
 function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode, model, onMode, onModel, onDone, onError, extras }: {
-  runtime?: 'codex' | 'grok' | 'gemini'
+  runtime?: 'codex' | 'grok' | 'gemini' | 'opencode'
   extras?: ReactNode
   folder: { path: string; create: boolean }
   folderNote: string
@@ -544,7 +546,7 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
   const submit = (createCwd = folder.create) => {
     if (!ready) return
     const cwd = folder.path.trim()
-    const label = runtime === 'grok' ? 'Grok' : runtime === 'gemini' ? 'Gemini' : 'Codex'
+    const label = RUNTIME_WORD[runtime]
     const permissionMode = mode || state.defaultMode || (runtime === 'codex' ? 'agent' : '')
     const args: SpawnAgentArgs = { runtime, name: name.trim() || label, cwd, ...(permissionMode ? { permissionMode } : {}) }
     if (model) args.model = model
@@ -567,15 +569,15 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
     <form className="flex flex-col gap-4" data-summon-new={runtime} onSubmit={event => { event.preventDefault(); submit() }}>
       <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
       <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
-        <KitSelectField size="large" label="Model" value={model} onChange={event => onModel(event.target.value)} onKeyDown={stopKeys} title={`${runtime === 'grok' ? 'Grok' : runtime === 'gemini' ? 'Gemini' : 'Codex'}'s own models, as it named them.`}>
-          <option value="">{runtime === 'grok' ? "Grok's default" : runtime === 'gemini' ? "Gemini's default" : "Codex's default"}</option>
+        <KitSelectField size="large" label="Model" value={model} onChange={event => onModel(event.target.value)} onKeyDown={stopKeys} title={`${RUNTIME_WORD[runtime]}'s own models, as it named them.`}>
+          <option value="">{`${RUNTIME_WORD[runtime]}'s default`}</option>
           {state.models.map(option => <option key={option.value} value={option.value}>{option.displayName || option.value}</option>)}
         </KitSelectField>
         {(runtime === 'codex' || state.modes.length > 0) && <ModeSelect value={mode || state.defaultMode || (runtime === 'codex' ? 'agent' : '')} modes={state.modes.length ? state.modes : CODEX_MODE_CHOICES} onChange={onMode} />}
       </div>
       {extras}
       <div className="text-[12px] opacity-55">
-        {runtime === 'grok' ? 'Grok runs here on your own Grok sign-in (xAI).' : runtime === 'gemini' ? "Gemini runs here through Google's own Antigravity program, on your own Google sign-in." : 'Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key).'} It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.
+        {runtime === 'opencode' ? 'OpenCode runs here on the models and providers you set up in OpenCode (its free models need no sign-in). What it asks you first is what its own settings say to ask.' : runtime === 'grok' ? 'Grok runs here on your own Grok sign-in (xAI).' : runtime === 'gemini' ? "Gemini runs here through Google's own Antigravity program, on your own Google sign-in." : 'Codex runs here on your own Codex sign-in (your ChatGPT plan or an API key).'} It has every Oasis world tool; it asks you first before anything that spends money or makes, clears or switches a world.
       </div>
       {state.hint && <div className={`rounded-lg px-3 py-2 text-[12.5px] ${/^(Getting Codex ready|Setting Codex up failed)/.test(state.hint) ? 'border border-amber-300/40 bg-amber-400/10 text-amber-100' : 'opacity-60'}`} data-summon-codex-setup>{state.hint}</div>}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -955,6 +957,7 @@ export function SessionPicker() {
   const [grokModel, setGrokModel] = useState('')
   const [grokMode, setGrokMode] = useState('')
   const [geminiModel, setGeminiModel] = useState('')
+  const [opencodeModel, setOpencodeModel] = useState('')
   const [lastCwd, setLastCwd] = useState('')
   const [pickedCwd, setPickedCwd] = useState('')
   const [browsing, setBrowsing] = useState(false)
@@ -977,7 +980,7 @@ export function SessionPicker() {
     setCodexMode(saved.codexMode || 'agent')
     setCodexModel(saved.codexModel || '')
     const request = takeSummonRequest()
-    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' || saved.kind === 'gemini' || saved.kind === 'pi' ? saved.kind : 'claude')
+    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' || saved.kind === 'gemini' || saved.kind === 'pi' || saved.kind === 'opencode' ? saved.kind : 'claude')
     setKind(startKind)
     setHere(Boolean(request?.here))
     setAvatar(startKind === 'codex' ? CODEX_BODY : startKind === 'grok' ? GROK_BODY : randomSummonAvatar())
@@ -1092,6 +1095,26 @@ export function SessionPicker() {
               <ErrorBox error={error} onClear={() => setError(null)} />
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
                 <NewAnyModel folder={folder} folderNote={folderNote} onBrowse={() => setBrowsing(true)} state={states.pi} onDone={onDone} onError={setError} extras={extras} />
+              </div>
+            </>
+          ) : kind === 'opencode' ? (
+            <>
+              <ErrorBox error={error} onClear={() => setError(null)} />
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
+                <NewCodex
+                  runtime="opencode"
+                  folder={folder}
+                  folderNote={folderNote}
+                  onBrowse={() => setBrowsing(true)}
+                  state={states.opencode}
+                  mode=""
+                  model={opencodeModel}
+                  onMode={() => {}}
+                  onModel={setOpencodeModel}
+                  onDone={onDone}
+                  onError={setError}
+                  extras={extras}
+                />
               </div>
             </>
           ) : kind === 'gemini' ? (

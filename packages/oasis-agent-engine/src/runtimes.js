@@ -1,5 +1,5 @@
 // Which agents this machine can run, for the Summon circle (Summoner's contract, 28 Nov): Claude Code, Codex, Hermes,
-// Grok, Gemini: found or not, the version, signed in or not (true / false / null when it cannot be told), and the one
+// Grok, Gemini, OpenCode: found or not, the version, signed in or not (true / false / null when it cannot be told), and the one
 // line to tell the person when something is missing. Read without opening any login file: a login is "there" when its
 // file exists or the CLI itself says so (`codex login status`); no key or token is read or passed on.
 //
@@ -268,6 +268,19 @@ async function grok() {
   return { ...rest, loggedIn: g.loggedIn, login: 'grok login', models, latest, outdated, ...(outdated ? { update: GROK_INSTALL } : {}) };
 }
 
+/**
+ * OpenCode (sst/opencode): `opencode acp` (hermes.js ACP_RUNTIMES.opencode). Its own install line (opencode.ai). It runs
+ * on the providers signed in with `opencode auth login`, and has free models with no sign-in at all, so a found OpenCode
+ * is ready; its models come from its first session (seenModels), as OpenCode lists them then.
+ */
+const OPENCODE_INSTALL = WIN ? 'npm install -g opencode-ai' : 'curl -fsSL https://opencode.ai/install | bash';
+async function opencode() {
+  const { bin, ...r } = await preset('opencode', [path.join(HOME, '.opencode', 'bin', WIN ? 'opencode.exe' : 'opencode'), '/opt/homebrew/bin/opencode'], OPENCODE_INSTALL);
+  const seen = seenModels.get('opencode');
+  const models = seen?.list?.length ? seen.list.map((m) => ({ id: m.id, name: m.name, default: m.id === seen.current })) : [];
+  return { ...r, loggedIn: Boolean(r.found), login: 'opencode auth login', models };
+}
+
 let cache = null;
 let cachedAt = 0;
 let pending = null;
@@ -322,9 +335,9 @@ function read() {
   pending = Promise.all([
     guard(claude(), unknown), guard(codex(), unknown), guard(hermes(), unknown),
     guard(grok(), unknown), guard(Promise.resolve().then(pi), unknown),
-    guard(gemini(), unknown),
-  ]).then(([c, x, h, g, p, gm]) => {
-    cache = { claude: c, codex: x, hermes: h, grok: g, pi: p, gemini: gm, at: new Date().toISOString() };
+    guard(gemini(), unknown), guard(opencode(), unknown),
+  ]).then(([c, x, h, g, p, gm, oc]) => {
+    cache = { claude: c, codex: x, hermes: h, grok: g, pi: p, gemini: gm, opencode: oc, at: new Date().toISOString() };
     cachedAt = Date.now();
     return cache;
   }).finally(() => { pending = null; });

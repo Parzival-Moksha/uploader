@@ -245,6 +245,26 @@ export function harnessModels(available) {
   return [...rows.values()];
 }
 
+/** The values of an ACP select config option (flat, or grouped as { options: [...] }). */
+export function configValues(option) {
+  const flat = (list) => (Array.isArray(list) ? list : []).flatMap((o) => (Array.isArray(o?.options) ? flat(o.options) : [o]));
+  return flat(option?.options).map((o) => o?.value).filter((v) => typeof v === 'string');
+}
+
+/**
+ * One row per model from a 'model' config option (OpenCode lists 'provider/model' values there, with names): the same
+ * shape as harnessModels. The effort option's values (those of the current model) are offered on every row; one a
+ * model does not take is refused by the tool itself when it is set.
+ */
+export function configModelRows(option, efforts = []) {
+  const flat = (list) => (Array.isArray(list) ? list : []).flatMap((o) => (Array.isArray(o?.options) ? flat(o.options) : [o]));
+  // OpenCode lists 'default' among its efforts: that is the model's own, kept as the default (never 'none' by accident).
+  const defaultEffort = efforts.includes('default') ? 'default' : null;
+  return flat(option?.options).filter((o) => typeof o?.value === 'string' && o.value).map((o) => ({
+    value: o.value, displayName: String(o.name || o.value), efforts: [...efforts], defaultEffort, ids: [o.value],
+  }));
+}
+
 /** The effort a model runs with: the one asked for when it offers it, else its own default, else medium, else its first. */
 export function effortFor(row, wanted) {
   if (!row?.efforts?.length) return null;
@@ -319,6 +339,16 @@ export const ACP_RUNTIMES = {
     find: () => [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe'), path.join(os.homedir(), '.local', 'bin', 'agy'), '/usr/local/bin/agy'],
     args: ['acp', '--process-per-session'], fallback: 'agy',
   },
+  // OpenCode (sst/opencode, MIT): `opencode acp` is its own ACP server (checked 18 Dec on 2.5.1: initialize answers
+  // loadSession, http MCP, additionalDirectories; authMethods 'opencode-login'). It runs on the person's own providers
+  // (`opencode auth login`, or OpenCode's free models with no account); the Oasis holds no key. It lists its models and
+  // efforts as ACP configOptions (category 'model' / 'thought_level'), not as `models` (readSessionState reads both).
+  // Its installer (opencode.ai/install) puts it in ~/.opencode/bin; Homebrew and npm put it on the PATH.
+  opencode: {
+    label: 'OpenCode', bin: 'OASIS_OPENCODE_BIN',
+    find: () => [path.join(os.homedir(), '.opencode', 'bin', WIN ? 'opencode.exe' : 'opencode'), '/opt/homebrew/bin/opencode', '/usr/local/bin/opencode'],
+    args: ['acp'], fallback: 'opencode',
+  },
 };
 
 /** What he does once, by his own hand, before Gemini agents answer (antigravity.google/docs/install, tab CLI). */
@@ -367,6 +397,13 @@ export function runtimeModeFor(runtime, mode) {
     if (mode === 'acceptEdits') return { ok: true, mode: 'accept-edits' };
     if (mode === 'default') return { ok: true };
     return { ok: false, why: say('Gemini') };
+  }
+  // OpenCode: what asks first is its own permission setting (opencode.json / opencode.jsonc; by its docs edits and
+  // commands run without asking unless set to "ask"), and an "ask" reaches the Oasis as session/request_permission. Bypass needs no
+  // flag. Its plan agent ('mode' config option) is not a Claude permission mode, so plan is refused, not guessed.
+  if (runtime === 'opencode') {
+    if (['default', 'acceptEdits', 'bypassPermissions'].includes(mode)) return { ok: true };
+    return { ok: false, why: say('OpenCode') };
   }
   if (runtime === 'hermes') return MODES[mode] ? { ok: true, mode: MODES[mode] } : { ok: false, why: say('Hermes') };
   return mode === 'default' ? { ok: true } : { ok: false, why: say(ACP_RUNTIMES[runtime]?.label || runtime) };
@@ -579,6 +616,7 @@ export class HermesAgent {
     if (this.model) { const saved = splitModelId(this.model); if (saved.effort) { this.model = saved.base; this.effort = this.effort || saved.effort; } }
     this.modelIds = null; // every id the tool listed, for the harness check (models.js)
     this.effortOption = null; // the tool's own effort option id (Grok: 'reasoning_effort'), when it has one
+    this.modelOption = null; // the tool's own model option id, when it lists models only that way (OpenCode: 'model')
     this.restartPending = false;
     // Antigravity's usage limits (agy-quota.js): the quotas it knows to be out, the model it stands in from, and
     // until when its messages wait. A refused message is never counted as answered.
@@ -1212,8 +1250,22 @@ export class HermesAgent {
       if (this.runtime !== 'hermes' && this.models.length) seenModels.set(this.runtime, { current: this.resolvedModel, list: this.models.map((m) => ({ id: m.value, name: m.displayName, efforts: m.efforts, defaultEffort: m.defaultEffort })) });
     }
     // The tool's own effort option (Grok: configOptions, category thought_level), and its current value.
-    const option = (Array.isArray(r?.configOptions) ? r.configOptions : []).find((o) => o?.category === 'thought_level' && o?.type === 'select');
+    const options = Array.isArray(r?.configOptions) ? r.configOptions : [];
+    const option = options.find((o) => o?.category === 'thought_level' && o?.type === 'select');
     if (option?.id) { this.effortOption = option.id; if (typeof option.currentValue === 'string') this.resolvedEffort = option.currentValue; }
+    // Models listed only as a config option (OpenCode: configOptions, category 'model'), when `models` is absent.
+    const modelOption = !models?.availableModels ? options.find((o) => o?.category === 'model' && o?.type === 'select') : null;
+    if (modelOption?.id) {
+      this.modelOption = modelOption.id;
+      const efforts = configValues(option);
+      const rows = configModelRows(modelOption, efforts);
+      if (rows.length) {
+        this.modelIds = rows.map((row) => row.value);
+        this.models = rows.map((row) => ({ value: row.value, resolvedModel: row.value, displayName: row.displayName, efforts: row.efforts, defaultEffort: row.defaultEffort }));
+        if (typeof modelOption.currentValue === 'string') this.resolvedModel = modelOption.currentValue;
+        if (this.runtime !== 'hermes') seenModels.set(this.runtime, { current: this.resolvedModel, list: this.models.map((m) => ({ id: m.value, name: m.displayName, efforts: m.efforts, defaultEffort: m.defaultEffort })) });
+      }
+    }
     if (this.runtime === 'gemini' && this.geminiLaunchBypass) this.effectivePermissionMode = 'bypassPermissions';
     else if (r?.modes?.currentModeId) this.effectivePermissionMode = r.modes.currentModeId;
   }
@@ -2188,7 +2240,14 @@ export class HermesAgent {
       }
       return;
     }
-    if (base !== this.resolvedModel) { await this.call('session/set_model', { sessionId: this.sessionId, modelId: base }); this.resolvedModel = base; }
+    if (base !== this.resolvedModel) {
+      if (this.modelOption) {
+        // A model listed as a config option (OpenCode) is set through it; its answer carries the new model's efforts.
+        const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.modelOption, value: base });
+        if (Array.isArray(res?.configOptions)) this.readSessionState({ configOptions: res.configOptions });
+      } else await this.call('session/set_model', { sessionId: this.sessionId, modelId: base });
+      this.resolvedModel = base;
+    }
     if (this.effortOption && want && want !== this.resolvedEffort) {
       // Grok answers with its options as they now are: the effort it reports is the one it confirmed.
       const res = await this.call('session/set_config_option', { sessionId: this.sessionId, configId: this.effortOption, value: want });
