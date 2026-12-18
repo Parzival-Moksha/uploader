@@ -14,6 +14,7 @@ export type RealtimeTransport =
   | 'openai-ws'            // the OpenAI Realtime event protocol on a WebSocket, PCM16 base64 audio
   | 'gemini-ws'            // Gemini Live BidiGenerateContent on a WebSocket
   | 'webrtc-sdp'           // plain WHIP-style SDP exchange: mic out, audio (+ video) tracks in
+  | 'livekit'              // a LiveKit room: the browser joins, the agent (Mazed Percept) joins the same room
   | 'test-pattern'         // local stand-in stream that proves the video surface + lip-sync pipe
   | 'none'                 // nothing to connect to (yet)
 

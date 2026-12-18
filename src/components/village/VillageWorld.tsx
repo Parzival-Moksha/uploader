@@ -86,6 +86,7 @@ import { ThreadFontScale, useAgentPanelTab } from './AgentPanelTabs'
 import { AgentMissionsPage } from './AgentMissionsPage'
 import { isComeToMeOn, subscribeComeToMe } from './come-to-me'
 import { AgentControls } from './AgentSessionPanel'
+import { MazedSettings, MazedThread } from './MazedVillage'
 import { AgentBuildView, hasBuildView } from './AgentBuildView'
 import { isWatchFollowing } from '../../lib/village/watch-video'
 import { useVillageLeaving } from './village-leave'
@@ -444,7 +445,12 @@ function DeskWindow({ agentId, nearby, mode, size: sizeFor }: { agentId: string;
         {screen && panelTab !== 'thread' && (panelTab !== 'build' || hasBuildView(agent)) ? (
           <>
             <SessionWindowHeader agent={agent} nearby={nearby} screen={screen} />
-            {panelTab === 'settings' ? <AgentControls agent={agent} /> : panelTab === 'build' ? <AgentBuildView agent={agent} /> : <AgentMissionsPage agentId={agent.id} name={agent.name} />}
+            {panelTab === 'settings' ? (agent.runtime === 'mazed' ? <MazedSettings agent={agent} /> : <AgentControls agent={agent} />) : panelTab === 'build' ? <AgentBuildView agent={agent} /> : <AgentMissionsPage agentId={agent.id} name={agent.name} />}
+          </>
+        ) : agent.runtime === 'mazed' ? (
+          <>
+            <SessionWindowHeader agent={agent} nearby={nearby} screen={screen} />
+            <MazedThread agentId={agentId} composer={screen} />
           </>
         ) : (
           <ThreadFontScale>
@@ -456,7 +462,7 @@ function DeskWindow({ agentId, nearby, mode, size: sizeFor }: { agentId: string;
           </ThreadFontScale>
         )}
       </div>
-      {screen && !(panelTab === 'build' && hasBuildView(agent)) && (agent.owned || agent.bridged
+      {screen && agent.runtime !== 'mazed' && !(panelTab === 'build' && hasBuildView(agent)) && (agent.owned || agent.bridged
         ? <VillageComposer key={agentId} agentId={agentId} large />
         : <div className="shrink-0 border-t border-white/10 pt-2 text-[12px] text-cyan-100/90">One of your Claude Code sessions, as it was last. Press F to go back, then &ldquo;Talk to it here&rdquo; to carry it on.</div>)}
     </div>

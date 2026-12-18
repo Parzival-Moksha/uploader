@@ -105,6 +105,7 @@ import { VillageIdentityGate } from './village/VillageIdentityGate'
 import { VillageController } from './village/VillageController'
 import { VillageHud } from './village/VillageHud'
 import { AgentSessionPanel } from './village/AgentSessionPanel'
+import { MazedCallHost, MazedResidentsSync } from './village/MazedVillage'
 import { readLatestFps, trackFrame } from '../lib/fps-meter'
 import { ReloadResume } from './forge/ReloadResume'
 import { BrowserWindowFocus } from './forge/BrowserWindowFocus'
@@ -2649,6 +2650,8 @@ export default function Scene() {
           <VillageScreenBackdrop />
           {/* XR uses the same focused agent. Mounting the desktop chat as well would
               push village-session onto the input stack and block casts after closing the XR panel. */}
+          <MazedResidentsSync />
+          <MazedCallHost />
           {!vrActive && <AgentSessionPanel />}
           <SessionPicker />
         </>

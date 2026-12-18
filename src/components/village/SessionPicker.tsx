@@ -4,7 +4,7 @@
 // The owner (2026-11-19): "Summon an agent should be like one of the main things in the Oasis", "more like a game",
 // "left and right: new session or continue session", "three big input fields", the working folder "not a text
 // input field", "a default … you can change if you're advanced". One menu for every kind of agent:
-// Harnesses get readiness from the engine's runtimes report. Real-time places its own voice window.
+// Harnesses get readiness from the engine's runtimes report. Mazed stands in the village like the others.
 // Drawn with the Oasis UI kit (components/ui-kit, Hipster's): Settings switches every menu between Glass, Forged, Parchment, Rune.
 // The engine lists session metadata only (title, cwd, size, live badge); transcripts are replayed only on spawn.
 
@@ -29,6 +29,7 @@ import type { RuntimeReport } from '../../lib/village/runtime-check'
 import { cwdLabel, formatAgo, formatBytes } from './village-status'
 import { FolderBrowser } from './FolderBrowser'
 import { REALTIME_SPELL_ID, SUMMON_HARNESSES, spellTileSrc } from '../../lib/spellbook'
+import { addMazedResident, getMazedResidents, MAZED_VOICES } from '../../lib/village/mazed-residents'
 import { useFeatureKey } from '../../lib/feature-keys-client'
 import { showNotice } from '../forge/GlobalNotice'
 import { KitButton, KitPanel, KitSelectField, KitTabs, KitTextField, KitTileButton, kitConfirm, kitPrompt } from '@/components/ui-kit'
@@ -203,7 +204,7 @@ function SummonFrame({ onClose, tall, children }: { onClose: () => void; tall: b
 function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<SummonRuntime, KindState>; onPick: (kind: SummonKind) => void }) {
   return (
     <div className="grid shrink-0 grid-cols-7 gap-2 max-[1100px]:grid-cols-4 max-[900px]:grid-cols-3 max-[700px]:grid-cols-2" role="tablist" aria-label="Kind of agent">
-      {SUMMON_HARNESSES.map(item => {
+      {SUMMON_HARNESSES.filter(item => item.kind !== 'mazed').map(item => {
         const on = item.kind === kind
         const state = states[item.kind]
         const usable = state.ready !== false
@@ -521,6 +522,27 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states,
   )
 }
 
+/** Whether this Oasis can run Mazed calls: the realtime config says (a Mazed key and a LiveKit project in .env). */
+function useMazedState(open: boolean, recheck: number): KindState {
+  const [state, setState] = useState<KindState>({ ready: null, line: 'A live voice character you talk with', missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] })
+  useEffect(() => {
+    if (!open) return
+    let live = true
+    fetch('/api/realtime-call/config', { cache: 'no-store' })
+      .then(response => response.json())
+      .then((config: { providers?: Array<{ id: string; configured?: boolean; blocker?: string }> }) => {
+        if (!live) return
+        const mazed = config.providers?.find(provider => provider.id === 'mazed')
+        setState(current => mazed?.configured
+          ? { ...current, ready: true, line: 'A live voice character you talk with', missing: '' }
+          : { ...current, ready: false, line: 'Set up first', missing: mazed?.blocker || 'Put MAZED_API_KEY and a LiveKit project (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET) in the Oasis .env.' })
+      })
+      .catch(() => { if (live) setState(current => ({ ...current, ready: false, line: 'Set up first', missing: 'Could not ask this Oasis whether Mazed is set up.' })) })
+    return () => { live = false }
+  }, [open, recheck])
+  return state
+}
+
 const RUNTIME_WORD: Record<'codex' | 'grok' | 'gemini' | 'opencode', string> = { codex: 'Codex', grok: 'Grok', gemini: 'Gemini', opencode: 'OpenCode' }
 
 const CODEX_MODE_CHOICES: Array<[string, string]> = CODEX_MODES.map(mode => [mode, ACP_MODE_LABEL[mode] || mode])
@@ -583,6 +605,58 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
       <div className="flex flex-wrap items-center justify-between gap-3">
         <FolderLine folder={folder.path} note={folderNote} onChange={onBrowse} />
         <KitButton type="submit" variant="primary" disabled={busy || !ready} className="min-w-[160px] !py-3 !text-[14px]">{busy ? 'Summoning…' : 'Summon'}</KitButton>
+      </div>
+    </form>
+  )
+}
+
+/**
+ * A Mazed character (the owner, 18 Dec: "just somebody we can talk to"): a live voice in the village, with the same
+ * panel as the other agents. Summoning registers them here and stands them in front of him. The call starts when
+ * he opens that panel.
+ */
+function NewMazed({ state, avatar, role, onDone, onError, extras }: {
+  state: KindState
+  avatar: string
+  role: string
+  onDone: () => void
+  onError: ErrorSink
+  extras?: ReactNode
+}) {
+  const [name, setName] = useState('')
+  const [voice, setVoice] = useState<typeof MAZED_VOICES[number]['id']>('sophie')
+  const [busy, setBusy] = useState(false)
+  const submit = () => {
+    const label = name.trim() || 'Mazed'
+    setBusy(true)
+    onError(null)
+    try {
+      const resident = addMazedResident({ name: label, voice, role: role.trim(), avatarUrl: avatar })
+      useOasisStore.getState().agentEngineDispatch({ type: 'mazed/sync', residents: getMazedResidents() })
+      afterSummon(resident.id, { avatar, role: role.trim(), here: true })
+      focusVillageAgent(resident.id)
+      onDone()
+    } catch (error) {
+      onError({ message: `Summoning failed: ${error instanceof Error ? error.message : String(error)}` })
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form className="flex flex-col gap-4" data-summon-new="mazed" onSubmit={event => { event.preventDefault(); submit() }}>
+      <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
+        <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Mira" />
+        <KitSelectField size="large" label="Voice" value={voice} onChange={event => setVoice(event.target.value === 'derek' ? 'derek' : 'sophie')} onKeyDown={stopKeys} title="Mazed Percept's voices. The voice stays the same for a whole call.">
+          {MAZED_VOICES.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+        </KitSelectField>
+      </div>
+      {extras}
+      <div className="text-[12px] opacity-55">
+        A live voice character on Mazed Percept. They appear in front of you with the same panel as the other agents. The microphone is on while that panel is open. They hear you, answer through their body, and can use the Oasis world tools. It runs on your Mazed key and your LiveKit project.
+      </div>
+      {state.hint && <div className="text-[12.5px] opacity-60">{state.hint}</div>}
+      <div className="flex justify-end">
+        <KitButton type="submit" variant="primary" disabled={busy} className="min-w-[160px] !py-3 !text-[14px]">{busy ? 'Summoning…' : 'Summon'}</KitButton>
       </div>
     </form>
   )
@@ -942,8 +1016,10 @@ export function SessionPicker() {
   const [recheck, setRecheck] = useState(0)
   const summonDefaults = useSummonDefaults(open, recheck)
   const engineRuntimes = useEngineRuntimes(open, connected, recheck)
-  const states = useMemo(() => kindStates(engineRuntimes.report, summonDefaults?.runtimes, engineRuntimes.refused), [engineRuntimes, summonDefaults])
+  const mazedState = useMazedState(open, recheck)
+  const states = useMemo(() => ({ ...kindStates(engineRuntimes.report, summonDefaults?.runtimes, engineRuntimes.refused), mazed: mazedState }), [engineRuntimes, summonDefaults, mazedState])
   const [kind, setKind] = useState<SummonKind>('claude')
+  const [realtimeChoice, setRealtimeChoice] = useState(false)
   const realtimeKey = useFeatureKey(REALTIME_SPELL_ID, open)
   // Cast as a spell: the new agent comes to stand in front of the caster (summon-arrival.ts).
   const [here, setHere] = useState(false)
@@ -980,7 +1056,7 @@ export function SessionPicker() {
     setCodexMode(saved.codexMode || 'agent')
     setCodexModel(saved.codexModel || '')
     const request = takeSummonRequest()
-    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' || saved.kind === 'gemini' || saved.kind === 'pi' || saved.kind === 'opencode' ? saved.kind : 'claude')
+    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' || saved.kind === 'gemini' || saved.kind === 'pi' || saved.kind === 'opencode' || saved.kind === 'mazed' ? saved.kind : 'claude')
     setKind(startKind)
     setHere(Boolean(request?.here))
     setAvatar(startKind === 'codex' ? CODEX_BODY : startKind === 'grok' ? GROK_BODY : randomSummonAvatar())
@@ -1057,17 +1133,56 @@ export function SessionPicker() {
 
   return (
     <SummonFrame onClose={close} tall={half === 'continue' && (kind === 'claude' || kind === 'codex')}>
-      <KitButton className={realtimeKey?.ready === false ? 'self-end opacity-60' : 'self-end'} title={realtimeKey?.line || 'Place a live voice agent'} onClick={() => {
-        close()
-        window.dispatchEvent(new CustomEvent('oasis:cast-spell', { detail: { spellId: REALTIME_SPELL_ID } }))
-      }}>Real-time</KitButton>
+      {/* Real-time (the owner, 18 Dec): a card row of its own, like the agent kinds. Mazed is a card there and becomes a
+          villager like every other agent (E, F, voice, typing); the other providers keep the placed real-time window. */}
+      <KitButton className="self-end" variant={realtimeChoice ? 'primary' : undefined} data-summon-realtime title={realtimeChoice ? 'Back to the coding agents' : 'Live voice agents: Mazed and the others'} onClick={() => {
+        const next = !realtimeChoice
+        setRealtimeChoice(next)
+        if (next) pickKind('mazed')
+        else if (kind === 'mazed') pickKind('claude')
+      }}>{realtimeChoice ? '← Agents' : 'Real-time'}</KitButton>
       {!connected ? (
         <div className="rounded-xl border border-amber-300/30 bg-amber-400/10 px-4 py-3 text-[13px] text-amber-100">
           {ENGINE_OFFLINE}
         </div>
       ) : (
         <>
-          <KindTabs kind={kind} states={states} onPick={pickKind} />
+          {realtimeChoice ? (
+            <div className="grid shrink-0 grid-cols-7 gap-2 max-[1100px]:grid-cols-4 max-[900px]:grid-cols-3 max-[700px]:grid-cols-2" role="tablist" aria-label="Real-time agent" data-summon-realtime-cards>
+              <KitTileButton
+                role="tab"
+                aria-selected={kind === 'mazed'}
+                data-summon-kind="mazed"
+                data-summon-ready={states.mazed.ready === null ? 'checking' : String(states.mazed.ready)}
+                onClick={() => pickKind('mazed')}
+                picture={spellTileSrc('summon-mazed')}
+                icon="◉"
+                label="Mazed"
+                sub={states.mazed.ready === null ? 'checking…' : states.mazed.ready ? 'A villager · sees and hears' : states.mazed.line}
+                selected={kind === 'mazed'}
+                badge={states.mazed.ready === false ? missingBadge(states.mazed) : undefined}
+                accent={ACCENT}
+                title={states.mazed.ready === false ? `Mazed: ${states.mazed.missing}` : 'A Mazed Percept character: the same panel, F screen and voice as the other agents'}
+                className="!min-h-[104px]"
+              />
+              <KitTileButton
+                data-summon-realtime-window
+                onClick={() => {
+                  close()
+                  window.dispatchEvent(new CustomEvent('oasis:cast-spell', { detail: { spellId: REALTIME_SPELL_ID } }))
+                }}
+                picture={spellTileSrc(REALTIME_SPELL_ID)}
+                label="OpenAI & others"
+                sub={realtimeKey?.ready === false ? 'Needs an OpenAI API key' : 'A live voice window'}
+                accent={ACCENT}
+                title={realtimeKey?.line || 'Place a live voice window (OpenAI and the other providers)'}
+                className="!min-h-[104px]"
+                style={realtimeKey?.ready === false ? { opacity: 0.6 } : undefined}
+              />
+            </div>
+          ) : (
+            <KindTabs kind={kind} states={states} onPick={pickKind} />
+          )}
           {states[kind].ready === false ? (
             <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><Missing name={SUMMON_HARNESSES.find(item => item.kind === kind)?.name || kind} state={states[kind]} onRecheck={() => setRecheck(n => n + 1)} /></div>
           ) : kind === 'grok' ? (
@@ -1088,6 +1203,13 @@ export function SessionPicker() {
                   onError={setError}
                   extras={extras}
                 />
+              </div>
+            </>
+          ) : kind === 'mazed' ? (
+            <>
+              <ErrorBox error={error} onClear={() => setError(null)} />
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
+                <NewMazed state={states.mazed} avatar={avatar} role={role} onDone={close} onError={setError} extras={extras} />
               </div>
             </>
           ) : kind === 'pi' ? (

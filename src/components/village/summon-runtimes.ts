@@ -7,7 +7,7 @@ import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import type { EngineHermesProfileState, EngineRuntimeReport, EngineRuntimeState } from '../../lib/agent-engine-types'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
 
-export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok' | 'gemini' | 'pi' | 'opencode'
+export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok' | 'gemini' | 'pi' | 'opencode' | 'mazed'
 
 /** A Codex villager's own look (CC0, its VRM says so), so it reads apart from a Claude one at a glance. */
 export const CODEX_BODY = '/avatars/gallery/CosmicBot.vrm'
@@ -43,6 +43,7 @@ const LINES: Record<SummonRuntime, string> = {
   gemini: "Runs on Google's Antigravity, on your Google plan",
   pi: 'Your own model, on Pi: Ollama, LM Studio, OpenRouter or any address',
   opencode: 'Codes in a folder, on the providers you set up in OpenCode',
+  mazed: 'A live voice character you talk with',
 }
 /**
  * An engine without `runtimes` is older than 155648f0: it also lacks the fixed world gate (e1b91dab) and Codex's
@@ -77,7 +78,7 @@ const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES
  * says "checking" (a new engine's first read takes a few seconds). Pure: tested.
  */
 export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused = true): Record<SummonRuntime, KindState> {
-  const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok'), gemini: checking('gemini'), pi: checking('pi'), opencode: checking('opencode') }
+  const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok'), gemini: checking('gemini'), pi: checking('pi'), opencode: checking('opencode'), mazed: checking('mazed') }
   if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok || engine.gemini || engine.pi || engine.opencode)) {
     const c = engine.claude
     // The owner's first install (4 Dec): the Claude app only, and the circle's npm line failed for him. A newer engine

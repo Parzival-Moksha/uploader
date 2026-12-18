@@ -1078,7 +1078,7 @@ export function SessionWindowHeader({ agent, nearby, screen = false }: { agent: 
       <div className="flex items-center justify-between gap-2 text-[10px] text-white/70">
         {/* On the full screen: the repo, as in the side panel (the model, mode, thinking and context are on the line
             under the header). At the desk: the model and the context, small. */}
-        <span className="truncate">{agent.readOnly ? `${agent.kind} · read-only` : screen ? cwdLabel(agent.cwd) || 'unknown folder' : modelLabel(agent)}</span>
+        <span className="truncate">{agent.runtime === 'mazed' ? 'Mazed · live voice' : agent.readOnly ? `${agent.kind} · read-only` : screen ? cwdLabel(agent.cwd) || 'unknown folder' : modelLabel(agent)}</span>
         {nearby ? <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.5 font-mono font-bold text-white">{talkKey} talk</span> : screen ? null : <ContextMeter agent={agent} compact />}
       </div>
     </div>

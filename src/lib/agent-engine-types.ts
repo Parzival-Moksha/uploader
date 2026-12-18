@@ -68,14 +68,17 @@ export interface EnginePermissionRequest {
 /**
  * What runs an owned agent: a Claude Code session (agent.js), or an agent the engine drives over ACP (hermes.js
  * ACP_RUNTIMES): Hermes, Codex (through the codex-acp adapter), Grok, Gemini, Pi, OpenCode.
+ * `mazed` is not a process. The page keeps those residents itself and merges them into the same village list,
+ * so they get the same panel, desk and menu. The engine never spawns one.
  */
-export type EngineRuntime = 'claude' | 'hermes' | 'codex' | 'grok' | 'gemini' | 'pi' | 'opencode'
-export const ENGINE_RUNTIMES: readonly EngineRuntime[] = ['claude', 'hermes', 'codex', 'grok', 'gemini', 'pi', 'opencode']
-/** Driven over ACP, not a Claude Code session: no effort, no Chrome, no Claude account, its own modes. */
+export type EngineRuntime = 'claude' | 'hermes' | 'codex' | 'grok' | 'gemini' | 'pi' | 'opencode' | 'mazed'
+export const ENGINE_RUNTIMES: readonly EngineRuntime[] = ['claude', 'hermes', 'codex', 'grok', 'gemini', 'pi', 'opencode', 'mazed']
+/** Not a Claude Code session: no effort, no Chrome, no Claude account. Mazed is in this set so its name tag says
+ *  "Mazed"; its settings page is its own, and never the ACP controls. */
 export function isAcpRuntime(runtime: EngineRuntime | null | undefined): boolean {
   return Boolean(runtime) && runtime !== 'claude'
 }
-export const RUNTIME_LABEL: Record<EngineRuntime, string> = { claude: 'Claude Code', hermes: 'Hermes', codex: 'Codex', grok: 'Grok', gemini: 'Gemini', pi: 'Pi', opencode: 'OpenCode' }
+export const RUNTIME_LABEL: Record<EngineRuntime, string> = { claude: 'Claude Code', hermes: 'Hermes', codex: 'Codex', grok: 'Grok', gemini: 'Gemini', pi: 'Pi', opencode: 'OpenCode', mazed: 'Mazed' }
 
 /** The short word for an agent's runtime wherever the page shows one (the owner, 9 Dec: "Pi", the harness, not "any model"). Unknown ids pass through. */
 export function runtimeWord(runtime: string | null | undefined): string {

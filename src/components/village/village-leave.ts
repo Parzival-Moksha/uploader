@@ -12,6 +12,7 @@ import { getAudioListener } from '../CameraController'
 import { showNotice } from '../forge/GlobalNotice'
 import { confirmVillage } from './VillageConfirm'
 import { agentDisplayName } from './village-status'
+import { removeMazedResident } from '../../lib/village/mazed-residents'
 
 export interface Leaving {
   effect: LeaveEffect
@@ -76,6 +77,18 @@ export async function dismissVillageAgent(agentId: string, onGone?: () => void):
   const agent = useOasisStore.getState().agentEngine.agents[agentId]
   if (!agent || leaving.has(agentId)) return false
   const label = agentDisplayName(agent)
+  if (agent.runtime === 'mazed') {
+    const ok = await confirmVillage({ title: `Dismiss ${label}?`, body: 'The call ends and they leave the village. You can summon them again.', confirm: 'Dismiss', danger: true })
+    if (!ok) return false
+    try {
+      await leaveVillageThen(agentId, async () => { removeMazedResident(agentId) })
+      onGone?.()
+      return true
+    } catch (error) {
+      showNotice(`Dismiss failed: ${describeError(error)}`, 'error')
+      return false
+    }
+  }
   const ok = await confirmVillage(agent.owned
     ? { title: `Dismiss ${label}?`, body: 'Its Claude Code process stops and it leaves the village. The session stays on disk: summon it again from the picker to resume.', confirm: 'Dismiss', danger: true }
     : { title: `Stop watching ${label}?`, body: 'It runs elsewhere; it only leaves this village.', confirm: 'Stop watching', danger: true })

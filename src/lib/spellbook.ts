@@ -9,6 +9,7 @@ export const SUMMON_HARNESSES = [
   { kind: 'grok', spellId: 'summon-grok', name: 'Grok', icon: '𝕏', legacyWindow: null, summary: 'Run an agent on your Grok Build sign-in.' },
   { kind: 'opencode', spellId: 'summon-opencode', name: 'OpenCode', icon: '⌬', legacyWindow: null, summary: 'Run an agent on OpenCode, with the models and providers you set up there.' },
   { kind: 'pi', spellId: 'summon-any-model', name: 'Pi', icon: '◎', legacyWindow: null, summary: 'Run an agent on any model through Pi, using a local or remote endpoint.' },
+  { kind: 'mazed', spellId: 'summon-mazed', name: 'Mazed', icon: '◉', legacyWindow: null, summary: 'A live voice character you walk up to and talk with, on Mazed Percept.' },
 ] as const
 
 type SummonHarness = typeof SUMMON_HARNESSES[number]
@@ -61,6 +62,7 @@ export const LEGACY_LOCAL_NOT_IN_BUILD: Partial<Record<SpellId, string>> = {
   'summon-grok': 'Grok agents are available in the Village profile.',
   'summon-any-model': 'Pi agents are available in the Village profile.',
   'summon-opencode': 'OpenCode agents are available in the Village profile.',
+  'summon-mazed': 'Mazed characters are available in the Village profile.',
 }
 
 /**
@@ -78,6 +80,7 @@ export const HOSTED_NOT_IN_BUILD: Partial<Record<SpellId, string>> = {
   'summon-grok': NO_AGENTS_HERE,
   'summon-any-model': NO_AGENTS_HERE,
   'summon-opencode': NO_AGENTS_HERE,
+  'summon-mazed': NO_AGENTS_HERE,
   [REALTIME_SPELL_ID]: NO_AGENTS_HERE,
   'browser': 'Not on the public Oasis yet: browser windows are in your own Oasis.',
   'own-audio-upload': 'Not on the public Oasis: uploads are in your own Oasis.',
@@ -181,7 +184,7 @@ export interface SpellDefinition {
 
 export function spellTileSrc(id: SpellId): string {
   const tile = id === 'browser' ? 'browser-media'
-    : id === 'summon-gemini' || id === 'summon-grok' || id === 'summon-opencode' ? REALTIME_SPELL_ID : id
+    : id === 'summon-gemini' || id === 'summon-grok' || id === 'summon-opencode' || id === 'summon-mazed' ? REALTIME_SPELL_ID : id
   return `/ui/spellbook/tiles/${tile}.gpt2.webp`
 }
 
