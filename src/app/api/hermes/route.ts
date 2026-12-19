@@ -11,6 +11,7 @@ import {
   publishWorldPlayerContext,
   type RuntimePlayerContext as PromptPlayerContext,
 } from '@/lib/world-runtime-context'
+import { guardLocalCopyAgentRoute } from '@/lib/local-request-guard'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -689,6 +690,8 @@ async function requestHermesStatus(urlString: string, headers: Record<string, st
 }
 
 export async function GET(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (!isAllowedOrigin(request)) {
     return NextResponse.json({ error: 'Forbidden origin' }, { status: 403 })
   }
@@ -762,6 +765,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (!isAllowedOrigin(request)) {
     return NextResponse.json({ error: 'Forbidden origin' }, { status: 403 })
   }

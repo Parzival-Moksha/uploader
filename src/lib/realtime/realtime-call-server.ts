@@ -132,7 +132,7 @@ function mazedTransport(): RealtimeTransport {
 /** Mazed is configured when it has a key AND a place to reach: a session URL (our server mints there) or a
  *  direct SDP / WebSocket URL with the browser-key opt-in. */
 function mazedBlocker(): string {
-  if (!getMazedApiKey()) return 'Set MAZED_API_KEY (from the kit handed out Friday 10:00).'
+  if (!getMazedApiKey()) return 'Add MAZED_API_KEY (from mazed.ai) and a LiveKit project (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET from cloud.livekit.io) to .env.local, then restart the Oasis.'
   if (mazedLiveKitConfigured()) return ''
   if (process.env.MAZED_SESSION_URL?.trim()) return ''
   const direct = mazedTransport() === 'openai-ws' ? process.env.MAZED_WS_URL?.trim() : process.env.MAZED_SDP_URL?.trim()

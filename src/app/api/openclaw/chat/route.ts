@@ -6,6 +6,7 @@ import {
   hostedVisitorOpenclawBlockedResponse,
   shouldBlockHostedVisitorOpenclawGateway,
 } from '@/lib/openclaw-hosted-boundary'
+import { guardLocalCopyAgentRoute } from '@/lib/local-request-guard'
 
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 // POST /api/openclaw/chat  {sessionKey, message, idempotencyKey?}
@@ -37,6 +38,8 @@ function jsonError(message: string, status: number, extra: Record<string, unknow
 }
 
 export async function POST(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (shouldBlockHostedVisitorOpenclawGateway(request)) {
     return hostedVisitorOpenclawBlockedResponse('OpenClaw Gateway chat')
   }
@@ -178,6 +181,8 @@ export async function POST(request: NextRequest) {
 // GET returns the current gateway client status — useful for panel UI
 // to decide whether to show "pair me" CTA vs "ready".
 export async function GET(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (shouldBlockHostedVisitorOpenclawGateway(request)) {
     return hostedVisitorOpenclawBlockedResponse('OpenClaw Gateway chat')
   }

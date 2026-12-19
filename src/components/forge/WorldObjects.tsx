@@ -28,6 +28,7 @@ function UploadGate({ urls, children }: { urls: Array<string | null | undefined>
 import { REVIEW_VIDEO_FRAME } from '../../lib/video-keys'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { useOasisStore, type ConjureVfxType, CONJURE_VFX_LIST } from '../../store/oasisStore'
+import { CarryObject } from './CarryObject'
 import { geometryVersion, groundHeightAt } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
 import type { AgentWindow, AgentWindowType } from '../../lib/agent-window-types'
@@ -3760,6 +3761,9 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
 
       {/* ░▒▓ Crafting VFX — LLM is weaving geometry from tokens ▓▒░ */}
       <CraftingInProgressVFX />
+
+      {/* ░▒▓ The thing he carries (G), from this world or another ▓▒░ */}
+      <CarryObject />
 
       {/* ░▒▓ Crafted scenes — LLM-procedural geometry ▓▒░ */}
       {craftedScenes.map(scene => {

@@ -5,6 +5,7 @@ import {
   hostedVisitorOpenclawBlockedResponse,
   shouldBlockHostedVisitorOpenclawGateway,
 } from '@/lib/openclaw-hosted-boundary'
+import { guardLocalCopyAgentRoute } from '@/lib/local-request-guard'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -14,6 +15,8 @@ function sanitizeString(value: unknown): string {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (shouldBlockHostedVisitorOpenclawGateway(request)) {
     return hostedVisitorOpenclawBlockedResponse('OpenClaw Gateway voice')
   }

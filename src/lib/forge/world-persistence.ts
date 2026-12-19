@@ -380,7 +380,12 @@ export function watchPortalWorldAvailability(
   }
 }
 
-export async function loadWorld(worldId?: string): Promise<WorldState | null> {
+/**
+ * Null when the world does not exist (404). `failures: 'throw'`: a failed request (the network, a 5xx, a broken answer)
+ * throws instead of reading as a missing world (Merge Kid and Merge Goat, 19 Dec: the store took a blip for an empty
+ * world and made it ready to save with no version).
+ */
+export async function loadWorld(worldId?: string, options?: { failures?: 'throw' }): Promise<WorldState | null> {
   const id = worldId || getActiveWorldId()
   try {
     const res = await fetch(`${API_BASE}/${id}`, { cache: 'no-store' })
@@ -390,6 +395,7 @@ export async function loadWorld(worldId?: string): Promise<WorldState | null> {
     return await res.json() as WorldState
   } catch (err) {
     console.error('[WorldPersistence] Failed to load:', err)
+    if (options?.failures === 'throw') throw err
     return null
   }
 }
@@ -401,6 +407,28 @@ export async function loadWorld(worldId?: string): Promise<WorldState | null> {
 export interface PublicWorldResult {
   state: WorldState
   meta: WorldMeta & { creator_name?: string; creator_avatar?: string }
+}
+
+/**
+ * Whether a world as the server keeps it holds a crafted scene: the carry's check of a set-down or pick-up whose answer
+ * never came (components/forge/CarryObject.tsx). His own world, else a public one. True or false only on a clear answer
+ * (a world that is gone holds nothing), null when there is none. It reads without noting a loaded revision: no load of
+ * that world is under way.
+ */
+export async function savedWorldHasCraftedScene(worldId: string, sceneId: string): Promise<boolean | null> {
+  const holds = (state: { craftedScenes?: Array<{ id?: string } | null> } | null | undefined) =>
+    Boolean(state?.craftedScenes?.some(scene => scene?.id === sceneId))
+  const gone = (status: number) => status === 404 || status === 410
+  try {
+    const own = await fetch(`${API_BASE}/${encodeURIComponent(worldId)}`, { cache: 'no-store' })
+    if (own.ok) return holds(await own.json() as WorldState)
+    const shared = await fetch(`${API_BASE}/${encodeURIComponent(worldId)}/public`, { cache: 'no-store' })
+    if (shared.ok) return holds((await shared.json() as PublicWorldResult | null)?.state)
+    if (gone(own.status) && gone(shared.status)) return false
+  } catch {
+    // No answer is no evidence either way.
+  }
+  return null
 }
 
 export async function loadPublicWorld(worldId: string): Promise<PublicWorldResult | null> {
@@ -480,6 +508,8 @@ type DebouncedSaveOptions = SaveWorldOptions & {
   onResult?: (result: SaveWorldResponse | null) => void
   /** The loaded time, read when the save is sent (after the save before it has answered), not when the change was made. */
   getClientLoadedAt?: () => string | null | undefined
+  /** The load (visit or world load) whose content this save holds: its answer lends its time only to saves of the same one. */
+  line?: number
 }
 let pendingSaveState: Omit<WorldState, 'version' | 'savedAt'> | null = null
 let pendingSaveOptions: DebouncedSaveOptions | null = null
@@ -505,14 +535,59 @@ function sendInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: st
     const result = await saveWorld(state, worldId, clientLoadedAt ? { clientLoadedAt } : {})
     if (result?.conflict) lastSaveRefused = true
     else if (result?.saved) lastSaveRefused = false
+    if (worldId) noteWorldAcknowledged(worldId, result, options?.line)
     options?.onResult?.(result)
     return result
   }
-  // Nothing on its way: out now (the same tick, as before). Else behind it, whatever it answered.
-  const run = saveInFlight ? saveInFlight.then(send) : send()
+  // Nothing on its way: out now (the same tick, as before). Else behind it, whatever it answered; and behind that
+  // world's own save on its way (a visit's, or the save of the world he left), if one is.
+  const worldBefore = worldId ? worldSaveChains.get(worldId) : undefined
+  const before = saveInFlight && worldBefore ? Promise.all([saveInFlight, worldBefore]) : (saveInFlight || worldBefore)
+  const run = before ? before.then(send) : send()
   const tracked: Promise<void> = run.then(() => undefined, () => undefined)
   saveInFlight = tracked
   void tracked.then(() => { if (saveInFlight === tracked) saveInFlight = null })
+  if (worldId) trackWorldSave(worldId, tracked)
+  return run
+}
+
+// ░▒▓ One save at a time for each world, whoever sends it ▓▒░ (Merge Kid and Merge Goat on 840a3d4e, 19 Dec). A visit's
+// saves go straight to the visited world, and the save of a world he leaves goes after the switch: both used to leave at
+// once with the loaded time of when the change was made. With a save of that world still answering, the server had
+// already moved on and refused the newer one (two G presses inside one round trip in an open-build visit: the second
+// refused, the world reloaded, the thing just set down gone). Now each waits for that world's save on its way and is
+// sent with the time that save's answer gave, unless it already knew a newer one. cancelPendingSave never drops these:
+// each names its world.
+const worldSaveChains = new Map<string, Promise<void>>()
+// Lent only within one load (Merge Kid's hold on 1acc5352, Merge Goat's rule, 19 Dec): a save carries the time of an
+// answered save only if both hold the same load's content, the later one taken after the earlier (so it holds that
+// save). A save of an earlier visit of the same world answering while the next visit's save waits is not in that
+// snapshot: lent its time, the next visit's stale copy passed the server's version guard and wrote over the first.
+// Otherwise a save goes with its own load's time, and a refusal stays a refusal.
+const worldAcknowledged = new Map<string, { seq: number; savedAt: string; line: number | undefined }>()
+let acknowledgedSeq = 0
+function noteWorldAcknowledged(worldId: string, result: SaveWorldResponse | null, line: number | undefined) {
+  // A save that forked a template answered for the fork: the template's own time did not move.
+  if (result?.saved && result.savedAt && !result.forkedFromWorldId) worldAcknowledged.set(worldId, { seq: ++acknowledgedSeq, savedAt: result.savedAt, line })
+}
+function trackWorldSave(worldId: string, tracked: Promise<void>) {
+  worldSaveChains.set(worldId, tracked)
+  void tracked.then(() => { if (worldSaveChains.get(worldId) === tracked) worldSaveChains.delete(worldId) })
+}
+/** Saves to the world it names, after that world's save on its way, with the time that save's answer gave when that
+ * save holds the same load's content (line), else the loaded time given. */
+export function saveWorldInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string, clientLoadedAt: string | null | undefined, line?: number): Promise<SaveWorldResponse | null> {
+  const known = worldAcknowledged.get(worldId)?.seq ?? 0
+  const send = async (): Promise<SaveWorldResponse | null> => {
+    const answered = worldAcknowledged.get(worldId)
+    const loadedAt = answered && answered.seq > known && answered.line === line ? answered.savedAt : clientLoadedAt
+    const result = await saveWorld(state, worldId, loadedAt ? { clientLoadedAt: loadedAt } : {})
+    noteWorldAcknowledged(worldId, result, line)
+    return result
+  }
+  const before = worldSaveChains.get(worldId)
+  const run = before ? before.then(send) : send()
+  trackWorldSave(worldId, run.then(() => undefined, () => undefined))
   return run
 }
 

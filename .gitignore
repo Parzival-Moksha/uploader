@@ -9,7 +9,12 @@ data/*.local.jsonl
 data/characters/
 data/questions/
 prisma/data/
-public/conjured/
+# what you conjure stays yours; only the four benchmark worlds' models are part of the package
+public/conjured/*
+!public/conjured/anorak-solstice-observatory.glb
+!public/conjured/debugger-amethyst-choir-2.glb
+!public/conjured/demo-sea-above.glb
+!public/conjured/demo-mosslight.glb
 public/generated-images/
 public/generated-videos/
 public/generated-voices/

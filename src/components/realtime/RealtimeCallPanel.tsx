@@ -1,22 +1,46 @@
 'use client'
 
-// The one realtime agent panel: OpenAI Realtime, Gemini Live, Grok Voice, the Mazed slot, a Claude stub and a
-// local test pattern, behind one screen panel. A big Voice / Video switch on top, then provider, model, voice,
-// avatar and quality. The agent speaks through an avatar in the world (3D positional sound + lip-sync); in
-// video mode its live video plays here and on a surface above that avatar, with captions under the video.
+// The Real-time agent: OpenAI Realtime, Gemini Live, Grok Voice, the Mazed slot, a Claude stub and a local test
+// pattern, with a body in the world and the village agent's two views (the owner, 18 Dec 13:50: "I want a full F
+// key agent. Every real time agent shall henceforth spawn with the F key menu."): E opens its side panel, F its
+// full screen, Esc closes (the village's table, lib/realtime/realtime-agent-view.ts). Both views have a Call page
+// (Voice / Video, Start / Hang up, the mic, video with captions, the transcript, typing) and a Settings page
+// (provider, model, voice, video avatar, quality, the body it speaks through, video in the world). The agent speaks
+// through its body (3D positional sound + lip-sync); in video mode its live video plays in the view and on a surface
+// above that body. Closing a view keeps the call going; Hang up ends it.
 //
-// Opens with: window event 'oasis:open-realtime-call' ({ detail: { provider?, mode?, avatarId? } }), the URL param
-// ?call=<provider|test>, the Real-time spell, the quick agent launcher, or focusing (F / E / click) a placed
-// Real-time agent window, which opens this panel with that agent's avatar as the voice instead of the old panel.
+// Spawns (a body, then the F screen) with: window event 'oasis:open-realtime-call' ({ detail: { provider?, mode?,
+// avatarId? } }), the URL param ?call=<provider|test>, the Real-time spell, the quick agent launcher, or focusing a
+// placed Real-time agent window (old saved worlds). Walking up to the body and pressing E or F opens it again.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 
 import { getCameraSnapshot } from '@/lib/camera-bridge'
 import { createLipSyncController, registerLipSync, resumeLipSyncContext, unregisterLipSync, type LipSyncController } from '@/lib/lip-sync'
-import { useUILayer } from '@/lib/input-manager'
+import { hasActiveUILayer, useInputManager, useUILayer } from '@/lib/input-manager'
+import { useLayer } from '@/lib/ui-kit/layers'
+import { KitChip, KitTabs, useKitStyle } from '@/components/ui-kit'
+import {
+  addVillageKeyYield,
+  addVillageProximityRival,
+  getSessionPanelGeometry,
+  getVillageActorPosition,
+  isFocusInputState,
+  isTypingTarget,
+  isVillageFocusBlocked,
+  leaveVillageFocus,
+} from '@/components/village/village-actions'
+import {
+  REALTIME_AGENT_AVATAR_TYPE,
+  REALTIME_AGENT_AVATAR_URL,
+  realtimeBodyInReach,
+  realtimeBodyFor,
+  realtimeKeyAction,
+  realtimeWinsProximity,
+  type RealtimeViewKind,
+} from '@/lib/realtime/realtime-agent-view'
 import { getLiveObjectTransform } from '@/lib/live-object-transforms'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
-import { isVillageProfileClient } from '@/lib/oasis-profile'
 import { PLAYER_AVATAR_LIPSYNC_ID, getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { createWLipSyncLegacyController } from '@/lib/wlipsync-driver'
 import { startRealtimeCall, type RealtimeCallHandle, type RealtimeCallSource } from '@/lib/realtime/call-client'
@@ -36,13 +60,15 @@ import {
 import { REALTIME_CALL_AGENT_TYPE } from '@/lib/realtime/tool-runner'
 import { realtimeWindowAvatar } from '@/lib/realtime/realtime-window-redirect'
 import { REALTIME_CALL_EVENT, requestRealtimeCall, takeRealtimeCallRequest, type RealtimeCallRequest } from '@/lib/realtime/realtime-call-request'
-import { watchCallVisit, type CallVisit } from '@/lib/realtime/call-visit'
+import { shownWorldOf, watchCallVisit, type CallVisit } from '@/lib/realtime/call-visit'
 import { useOasisStore } from '@/store/oasisStore'
 
 type ProviderEntry = RealtimeCallConfigPayload['providers'][number]
 
 const SETTINGS_KEY = 'oasis-realtime-call-v1'
 const VIDEO_ID = 'realtime-call'
+/** UI layer while a view is open: world keys stay off it, and a click on the world that drops every layer closes it. */
+const VIEW_LAYER = 'realtime-agent'
 const MIC_LIPSYNC_TUNING = { minVolume: -1.4, maxVolume: -0.45, smoothness: 0.12 }
 const SPATIAL_RANGE = 28
 const AVATAR_MOUTH_HEIGHT = 1.45
@@ -145,8 +171,12 @@ function Select({ label, value, options, onChange, disabled }: {
 
 export function RealtimeCallPanel() {
   const hosted = useIsHostedOasis()
-  const [open, setOpen] = useState(false)
-  const [expanded, setExpanded] = useState(false)
+  /** Which view is open: nothing, the side panel (E) or the full screen (F). */
+  const [view, setView] = useState<RealtimeViewKind>('none')
+  const [tab, setTab] = useState<'call' | 'settings'>('call')
+  /** The Real-time body within reach (the E / F hint), null when none is. */
+  const [near, setNear] = useState<{ id: string; distance: number } | null>(null)
+  const [viewport, setViewport] = useState(() => ({ width: typeof window === 'undefined' ? 1280 : window.innerWidth, height: typeof window === 'undefined' ? 720 : window.innerHeight }))
   const [config, setConfig] = useState<RealtimeCallConfigPayload | null>(null)
   const [configError, setConfigError] = useState('')
   const [stored, setStored] = useState<StoredSettings>(() => readStored())
@@ -181,7 +211,16 @@ export function RealtimeCallPanel() {
   const micMutedRef = useRef(micMuted)
   micMutedRef.current = micMuted
 
-  useUILayer('realtime-call', open && typing)
+  useUILayer('realtime-call', view !== 'none' && typing)
+  const viewRef = useRef<RealtimeViewKind>('none')
+  const nearRef = useRef<{ id: string; distance: number } | null>(null)
+  /** The village agent within reach as the village last saw it (its distance, null when none). */
+  const villageAgentRef = useRef<{ distance: number | null; holds: boolean; at: number } | null>(null)
+  /** The raw microphone of the call being placed, so a mute pressed while it connects silences it at once. */
+  const micRef = useRef<MediaStream | null>(null)
+  const kitStyle = useKitStyle()
+  const zIndex = useLayer(VIEW_LAYER, 'panel', view !== 'none', () => setViewTo('none'))
+  const villageFocused = useOasisStore(state => Boolean(state.agentEngine?.focusedAgentId))
 
   const shownWorldId = useOasisStore(state => state.viewingWorldId || state.activeWorldId || '')
   const avatars = useOasisStore(state => state.placedAgentAvatars)
@@ -215,6 +254,8 @@ export function RealtimeCallPanel() {
   }, [current, stored])
   const videoCapable = Boolean(current?.modes.includes('video'))
   const inCall = callState === 'connecting' || callState === 'live'
+  const inCallRef = useRef(inCall)
+  inCallRef.current = inCall
 
   const updateStored = useCallback((updater: (value: StoredSettings) => StoredSettings) => {
     setStored(previous => {
@@ -223,6 +264,195 @@ export function RealtimeCallPanel() {
       return next
     })
   }, [])
+
+  // ── the views: E side panel, F full screen ───────────────────────────────────────────────────────────
+  /** Open, switch or close a view. Opening takes agent focus (a free mouse, the world's keys off) from whoever had
+   *  it; closing gives the camera and the look back unless a village agent or a world window took over. */
+  const setViewTo = useCallback((next: RealtimeViewKind) => {
+    const previous = viewRef.current
+    if (previous === next) return
+    if (next !== 'none' && previous === 'none') {
+      // Whoever had the focus lets go first, while this view still reads as closed: their way out (an image's
+      // focusImage(null) runs returnToPrevious at once) must not look like someone closing this view.
+      const store = useOasisStore.getState()
+      if (store.agentEngine?.focusedAgentId) leaveVillageFocus()
+      if (store.focusedAgentWindowId) store.focusAgentWindow(null)
+      if (store.focusedImageId) store.focusImage(null)
+    }
+    viewRef.current = next
+    setView(next)
+    if (next !== 'none' && previous === 'none') {
+      // Placing or painting owns the camera's way back: the view opens over it without taking focus.
+      if (isVillageFocusBlocked()) return
+      const input = useInputManager.getState()
+      input.pushUILayer(VIEW_LAYER)
+      if (useInputManager.getState().inputState !== 'agent-focus') useInputManager.getState().enterAgentFocus()
+      return
+    }
+    if (next === 'none') {
+      useInputManager.getState().popUILayer(VIEW_LAYER)
+      const store = useOasisStore.getState()
+      if (store.agentEngine?.focusedAgentId || store.focusedAgentWindowId || store.focusedImageId) return
+      const after = useInputManager.getState()
+      if (isFocusInputState(after.inputState) && after._uiLayerStack.length === 0) after.returnToPrevious()
+    }
+  }, [])
+
+  /** A body the next view speaks through: asked for by a request, placed once the world has loaded; its full screen
+   *  opens then too (opened earlier, the world's load takes the focus back and closes it). */
+  const wantBodyRef = useRef<{ requested: string | null; world: string } | null>(null)
+  /** A world has loaded since the page opened: from then on a spawn is fenced to the world it was asked in. */
+  const worldLoadedRef = useRef(false)
+  const placeWantedBody = useCallback(() => {
+    const want = wantBodyRef.current
+    if (!want) return
+    const store = useOasisStore.getState()
+    // The spawn belongs to the world it was asked in: gone to another before that world loaded, it is dropped.
+    // Asked while the page was still booting (no world loaded yet: ?call=), it takes the first world that loads.
+    if (want.world && shownWorldOf(store) !== want.world) { wantBodyRef.current = null; return }
+    if (!store._worldReady) return
+    worldLoadedRef.current = true
+    wantBodyRef.current = null
+    const id = realtimeBodyFor(store.placedAgentAvatars, want.requested)
+      || store.assignSharedAgentAvatar(REALTIME_AGENT_AVATAR_TYPE, REALTIME_AGENT_AVATAR_URL)
+    if (id) updateStored(value => (value.avatarId === id ? value : { ...value, avatarId: id }))
+    setViewTo('screen')
+  }, [setViewTo, updateStored])
+
+  // The spawn is dropped the moment the screen leaves its world, so A to B and back to A between polls drops it too.
+  useEffect(() => useOasisStore.subscribe(state => {
+    const want = wantBodyRef.current
+    if (want?.world && shownWorldOf(state) !== want.world) wantBodyRef.current = null
+  }), [])
+
+  /** Every way in (the spell, the launcher, ?call=, an old Real-time window): a body, then its full screen. */
+  const spawnAgent = useCallback((avatarId: string | null) => {
+    const store = useOasisStore.getState()
+    if (store._worldReady) worldLoadedRef.current = true
+    wantBodyRef.current = { requested: avatarId, world: worldLoadedRef.current ? shownWorldOf(store) : '' }
+    placeWantedBody()
+  }, [placeWantedBody])
+
+  /** Which body E / F and the hint go to now. Run inside the village's proximity call, so the keys and the village
+   *  hint are one answer from the same tick; the panel's own tick runs it only while the village does not. */
+  const updateReach = useCallback(() => {
+    const store = useOasisStore.getState()
+    const village = villageAgentRef.current
+    const fresh = Boolean(village && performance.now() - village.at < 1000)
+    const found = realtimeBodyInReach({
+      actor: getVillageActorPosition(),
+      avatars: store.placedAgentAvatars,
+      speakerId: speakerAvatarIdRef.current || null,
+      inCall: inCallRef.current,
+      villageAgentDistance: fresh && village ? village.distance : null,
+      villageAgentHolds: fresh && village ? village.holds : false,
+      positionOf: avatar => getLiveObjectTransform(avatar.id)?.position || avatar.position,
+    })
+    nearRef.current = found
+    setNear(previous => ((previous?.id ?? null) === (found?.id ?? null) ? previous : found))
+  }, [])
+
+  /** E / F from the world speak through the body you walked up to. */
+  const openAt = useCallback((next: RealtimeViewKind) => {
+    const body = nearRef.current
+    if (next !== 'none' && viewRef.current === 'none' && body) updateStored(value => (value.avatarId === body.id ? value : { ...value, avatarId: body.id }))
+    setViewTo(next)
+  }, [setViewTo, updateStored])
+
+  /** What E, F or Esc does to this agent (null: not its key). The village asks the same before it acts. */
+  const keyAction = useCallback((event: KeyboardEvent): RealtimeViewKind | null => {
+    const store = useOasisStore.getState()
+    return realtimeKeyAction({
+      code: event.code,
+      ctrl: event.ctrlKey,
+      meta: event.metaKey,
+      alt: event.altKey,
+      repeat: event.repeat,
+      typing: isTypingTarget(event.target),
+      view: viewRef.current,
+      nearAvatarId: nearRef.current?.id ?? null,
+      villageFocused: Boolean(store.agentEngine?.focusedAgentId),
+      blocked: hasActiveUILayer() || isVillageFocusBlocked() || Boolean(store.focusedAgentWindowId || store.focusedImageId),
+    })
+  }, [])
+
+  useEffect(() => {
+    if (hosted) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      const next = keyAction(event)
+      if (next === null) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      openAt(next)
+    }
+    window.addEventListener('keydown', onKeyDown, { capture: true })
+    // The village's own E / F stay off while these keys are this agent's (its handler runs first).
+    const removeYield = addVillageKeyYield(event => keyAction(event) !== null)
+    // Standing nearer to this body than to a village agent (or with a view open): the village agent's hint goes quiet.
+    const removeRival = addVillageProximityRival((actor, agentDistance) => {
+      // No actor with an agent in reach: the village keeps quiet for an agent that holds the keys (called or following
+      // and close, or open), so this body takes neither its keys nor its hint.
+      villageAgentRef.current = { distance: agentDistance, holds: actor === null && agentDistance !== null, at: performance.now() }
+      updateReach()
+      return actor
+        ? realtimeWinsProximity(viewRef.current !== 'none', nearRef.current?.distance ?? null, agentDistance)
+        : viewRef.current !== 'none'
+    })
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, { capture: true })
+      removeYield()
+      removeRival()
+    }
+  }, [hosted, keyAction, openAt, updateReach])
+
+  // Which body is within reach (the hint and E / F), and a wanted body once the world has loaded.
+  useEffect(() => {
+    if (hosted) return
+    const tick = () => {
+      placeWantedBody()
+      const store = useOasisStore.getState()
+      if (store._worldReady) worldLoadedRef.current = true
+      // While the village ticks, its proximity call decides (with its hint); otherwise this tick does.
+      const village = villageAgentRef.current
+      if (!village || performance.now() - village.at >= 300) updateReach()
+    }
+    tick()
+    const timer = window.setInterval(tick, 150)
+    return () => window.clearInterval(timer)
+  }, [hosted, placeWantedBody, updateReach])
+
+  // Whoever else ends the focus (Esc in the world, a click on it, a village agent or a world window opening) closes
+  // the view; a pointer lock landing while it is open is undone (the view needs a free mouse).
+  useEffect(() => {
+    if (hosted) return
+    const offInput = useInputManager.subscribe((state, previous) => {
+      if (viewRef.current === 'none') return
+      const layerDropped = previous._uiLayerStack.includes(VIEW_LAYER) && !state._uiLayerStack.includes(VIEW_LAYER)
+      if ((isFocusInputState(previous.inputState) && !isFocusInputState(state.inputState)) || layerDropped) {
+        setViewTo('none')
+        return
+      }
+      if (state.pointerLocked && !previous.pointerLocked && isFocusInputState(state.inputState)) state.releasePointerLock()
+    })
+    const offStore = useOasisStore.subscribe((state, previous) => {
+      if (viewRef.current === 'none') return
+      const villageOpened = Boolean(state.agentEngine?.focusedAgentId) && !previous.agentEngine?.focusedAgentId
+      const windowOpened = Boolean(state.focusedAgentWindowId) && state.focusedAgentWindowId !== previous.focusedAgentWindowId
+        && realtimeWindowAvatar(state, state.focusedAgentWindowId) === null
+      const imageOpened = Boolean(state.focusedImageId) && !previous.focusedImageId
+      if (villageOpened || windowOpened || imageOpened) setViewTo('none')
+    })
+    return () => { offInput(); offStore() }
+  }, [hosted, setViewTo])
+
+  useEffect(() => {
+    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  // Unmount (a world switch keeps it; leaving the Oasis does not): let go of the layer.
+  useEffect(() => () => { useInputManager.getState().popUILayer(VIEW_LAYER) }, [])
 
   // ── opening ────────────────────────────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -247,7 +477,7 @@ export function RealtimeCallPanel() {
           } } } : {}),
         }))
       }
-      setOpen(true)
+      spawnAgent(avatarId)
     }
     // The event carries the request; take the kept copy too so it cannot open the panel a second time.
     const onOpen = (event: Event) => {
@@ -255,13 +485,12 @@ export function RealtimeCallPanel() {
       apply((event as CustomEvent<RealtimeCallRequest>).detail || {})
     }
     window.addEventListener(REALTIME_CALL_EVENT, onOpen)
-    // A request made before this lazy panel loaded (the Real-time spell cast early) is kept: take it now.
+    // A request made before this lazy panel loaded (the Real-time spell cast early, or ?call= in the address, which
+    // OasisClient turns into a request before it cleans the address) is kept: take it now.
     const queued = takeRealtimeCallRequest()
     if (queued) apply(queued)
-    const param = new URLSearchParams(window.location.search).get('call')
-    if (param !== null) apply({ provider: param || undefined, mode: new URLSearchParams(window.location.search).get('callMode') || undefined })
     return () => window.removeEventListener(REALTIME_CALL_EVENT, onOpen)
-  }, [hosted, updateStored])
+  }, [hosted, spawnAgent, updateStored])
 
   // A placed Real-time agent window (the old OpenAI voice window, still in saved worlds): focusing it (F, E, a
   // click, the agents menu) opens this panel with that agent's avatar as the voice instead of the old panel.
@@ -281,7 +510,7 @@ export function RealtimeCallPanel() {
   }, [hosted])
 
   useEffect(() => {
-    if (!open || hosted || config) return
+    if (view === 'none' || hosted || config) return
     let cancelled = false
     fetch('/api/realtime-call/config', { cache: 'no-store' })
       .then(async response => {
@@ -298,7 +527,7 @@ export function RealtimeCallPanel() {
       })
       .catch(error => { if (!cancelled) setConfigError(error instanceof Error ? error.message : 'The realtime config did not load.') })
     return () => { cancelled = true }
-  }, [config, hosted, open])
+  }, [config, hosted, view])
 
   // ── audio out: the voice through a 3D panner at the speaking avatar, and into its lip-sync ─────────
   /** Bumped by every detach: a voice attach still waiting on the audio context checks it and gives up, so a
@@ -406,6 +635,17 @@ export function RealtimeCallPanel() {
   // ── video: the panel's own screen and the surface in the world ────────────────────────────────────
   const currentAccent = current?.accent || '#C084FC'
   const currentLabel = current?.label || 'Realtime'
+  const videoStreamRef = useRef<MediaStream | null>(null)
+  videoStreamRef.current = videoStream
+  /** The view's video element (the panel's or the screen's: a view change mounts a new one) gets the stream at once. */
+  const setVideoEl = useCallback((el: HTMLVideoElement | null) => {
+    videoElRef.current = el
+    const stream = videoStreamRef.current
+    if (el && stream) {
+      el.srcObject = new MediaStream(stream.getVideoTracks())
+      void el.play().catch(() => {})
+    }
+  }, [])
   useEffect(() => {
     const el = videoElRef.current
     if (el && el.srcObject !== videoStream) {
@@ -456,6 +696,7 @@ export function RealtimeCallPanel() {
     abortRef.current = null
     handleRef.current?.stop()
     handleRef.current = null
+    micRef.current = null
     detachVoice()
     attachMicLipSync(null)
     setVideoStream(null)
@@ -527,6 +768,11 @@ export function RealtimeCallPanel() {
         playerContext: pose ? { avatar: { position: pose.position } } : undefined,
         signal: abort.signal,
         onEvent: event => onEvent(seq, event),
+        onMic: mic => {
+          if (callSeqRef.current !== seq) return
+          micRef.current = mic
+          mic.getAudioTracks().forEach(track => { track.enabled = !micMutedRef.current })
+        },
         onStreams: streams => {
           if (callSeqRef.current !== seq) return
           void attachVoice(streams.voice)
@@ -590,6 +836,7 @@ export function RealtimeCallPanel() {
     abortRef.current = null
     handleRef.current?.stop()
     handleRef.current = null
+    micRef.current = null
     detachVoice()
     attachMicLipSync(null)
     removeLiveVideo(VIDEO_ID)
@@ -600,7 +847,7 @@ export function RealtimeCallPanel() {
   useEffect(() => {
     const el = transcriptRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [lines])
+  }, [lines, tab, view])
 
   const setSourceSetting = useCallback((key: keyof RealtimeCallSettings, value: string) => {
     updateStored(previous => ({
@@ -629,124 +876,95 @@ export function RealtimeCallPanel() {
   }
 
   if (hosted) return null
-  if (!open) {
-    // The village has no quick agent launcher: a small pill opens the call there.
-    if (!isVillageProfileClient()) return null
-    return (
-      <button
-        type="button"
-        data-oasis-panel="realtime-call-pill"
-        onClick={() => setOpen(true)}
-        className="fixed bottom-4 right-4 z-[9997] rounded-full border border-white/15 bg-[#07090f]/85 px-3 py-1.5 text-[12px] font-semibold text-white/80 shadow-lg backdrop-blur hover:text-white"
-      >
-        📡 Realtime call
-      </button>
-    )
-  }
 
   const mode = settings?.mode || stored.mode
   const videoMode = mode === 'video'
   const captionLines = lines.filter(line => line.role === 'user' || line.role === 'assistant').slice(-3)
-  const panelStyle = expanded
-    ? { left: '6vw', right: '6vw', top: '6vh', bottom: '6vh' }
-    : { right: 16, top: 72, bottom: 24, width: videoMode ? 460 : 400 }
+  const textured = kitStyle !== 'glass'
+  const body = avatars.find(avatar => avatar.id === speakerAvatarId) || null
+  const agentName = body?.label || 'Real-time agent'
+  const stateColor = callState === 'live' ? '#4ade80' : callState === 'connecting' ? '#facc15' : callState === 'error' ? '#f87171' : '#64748b'
 
-  return (
-    <div
-      data-oasis-panel="realtime-call"
-      className="fixed z-[9998] flex flex-col overflow-hidden rounded-2xl border bg-[#07090f]/92 text-white shadow-2xl backdrop-blur-md"
-      style={{ ...panelStyle, borderColor: `${currentAccent}55`, boxShadow: `0 0 36px ${currentAccent}22, 0 12px 40px rgba(0,0,0,0.55)` }}
-      onPointerDown={event => event.stopPropagation()}
-      onWheel={event => event.stopPropagation()}
-    >
-      {/* Voice / Video: the big switch on top */}
-      <div className="flex items-center gap-2 border-b border-white/10 px-3 py-2.5">
-        <div className="flex flex-1 rounded-xl bg-white/[0.06] p-1">
-          {(['voice', 'video'] as const).map(option => {
-            const active = mode === option
-            const disabled = option === 'video' && !videoCapable
-            return (
-              <button
-                key={option}
-                type="button"
-                disabled={disabled}
-                title={disabled ? `${currentLabel} has no video` : undefined}
-                onClick={() => updateStored(value => ({ ...value, mode: option }))}
-                className="flex-1 rounded-lg px-3 py-2 text-[14px] font-bold tracking-wide transition disabled:cursor-not-allowed disabled:opacity-30"
-                style={active ? { background: currentAccent, color: '#07090f' } : { color: 'rgba(255,255,255,0.75)' }}
-              >
-                {option === 'voice' ? '🎙 Voice' : '🎥 Video'}
-              </button>
-            )
-          })}
-        </div>
-        <button type="button" onClick={() => setExpanded(value => !value)} className="rounded-md px-2 py-1 text-[13px] text-white/60 hover:bg-white/10 hover:text-white" title={expanded ? 'Dock to the side' : 'Full screen'}>
-          {expanded ? '⤡' : '⤢'}
-        </button>
-        <button type="button" onClick={() => { hangUp(); setOpen(false) }} className="rounded-md px-2 py-1 text-[15px] text-white/60 hover:bg-white/10 hover:text-white" title="Hang up and close">
-          ✕
-        </button>
-      </div>
-
-      {/* Provider chips */}
-      <div className="flex flex-wrap gap-1.5 px-3 pt-2.5">
-        {!config && !configError && <span className="text-[12px] text-white/50">Loading providers…</span>}
-        {configError && <span className="text-[12px] text-rose-300">{configError}</span>}
-        {config && providers.map(provider => {
-          const source: RealtimeCallSource = provider.transport === 'test-pattern' ? 'test-pattern' : provider.id
-          const active = stored.source === source
-          return (
-            <button
-              key={source}
-              type="button"
-              onClick={() => updateStored(value => ({ ...value, source, mode: provider.modes.includes(value.mode) ? value.mode : 'voice' }))}
-              title={provider.configured ? provider.notes : provider.blocker}
-              className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold transition"
-              style={active
-                ? { borderColor: provider.accent, background: `${provider.accent}26`, color: '#fff' }
-                : { borderColor: 'rgba(255,255,255,0.14)', color: provider.configured ? 'rgba(255,255,255,0.78)' : 'rgba(255,255,255,0.38)' }}
-            >
-              <span className="h-1.5 w-1.5 rounded-full" style={{ background: provider.configured ? '#4ade80' : '#f87171' }} />
-              {provider.label}
-              {provider.modes.includes('video') && <span className="text-[10px] opacity-70">🎥</span>}
-            </button>
-          )
-        })}
-      </div>
-
-      {/* Selectors */}
-      {settings && current && (
-        <div className="flex flex-wrap gap-2 px-3 pt-2.5">
-          <Select label="Model" value={settings.model} options={current.models} onChange={value => setSourceSetting('model', value)} />
-          <Select label="Voice" value={settings.voice} options={current.voices} onChange={value => setSourceSetting('voice', value)} />
-          {videoMode && <Select label={sees ? `${currentLabel} sees` : 'Video avatar'} value={settings.avatar} options={current.avatars} onChange={value => setSourceSetting('avatar', value)} />}
-          {videoMode && !sees && <Select label="Quality" value={settings.quality} options={current.qualities} onChange={value => setSourceSetting('quality', value)} />}
-          <Select
-            label="Speaks through"
-            value={speakerAvatarId || 'none'}
-            options={[...voiceAvatarOptions, { id: 'none', label: 'No avatar (plain sound)' }]}
-            onChange={value => updateStored(previous => ({ ...previous, avatarId: value }))}
-          />
-        </div>
-      )}
-      {current && !current.configured && (
-        <div className="mx-3 mt-2.5 rounded-lg border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[12px] leading-snug text-amber-100">
-          {current.blocker}
-        </div>
-      )}
-      {current && current.configured && current.notes && !inCall && (
-        <div className="mx-3 mt-2 text-[11px] leading-snug text-white/40">{current.notes}</div>
-      )}
-
-      {/* Call controls */}
-      <div className="flex items-center gap-2 px-3 pt-3">
+  if (view === 'none') {
+    const hint = near && !villageFocused
+    // No floating launcher (the owner, 19 Dec): a Real-time agent is summoned from the Summon spell like any other.
+    if (!hint && !inCall) return null
+    return (
+      <>
+        {hint && (
+          <div
+            data-oasis-panel="realtime-agent-hint"
+            className="pointer-events-none fixed bottom-24 left-1/2 z-[9997] -translate-x-1/2 rounded-full border border-white/15 bg-[#07090f]/80 px-3.5 py-1.5 text-[12px] font-semibold text-white/85 shadow-lg backdrop-blur"
+          >
+            <span style={{ color: currentAccent }}>{avatars.find(avatar => avatar.id === near.id)?.label || 'Real-time agent'}</span>
+            <span className="text-white/55"> · E side panel · F full screen</span>
+          </div>
+        )}
         {inCall ? (
-          <button type="button" onClick={() => hangUp()} className="flex-1 rounded-xl bg-rose-500 px-3 py-2.5 text-[14px] font-bold text-white hover:bg-rose-400">
+          <div
+            data-oasis-panel="realtime-agent-chip"
+            className="fixed bottom-4 right-4 z-[9997] flex items-center gap-2 rounded-full border border-white/15 bg-[#07090f]/85 py-1 pl-3 pr-1 text-[12px] text-white/85 shadow-lg backdrop-blur"
+            onPointerDown={event => event.stopPropagation()}
+          >
+            <span className="h-2 w-2 rounded-full" style={{ background: stateColor }} />
+            <span className="font-semibold">{agentName}</span>
+            <span className="text-white/50">{speaking ? 'speaking' : listening ? 'hearing you' : STATE_LABEL[callState]}</span>
+            <button type="button" onClick={() => setViewTo('panel')} className="rounded-full px-2.5 py-1 font-semibold text-white/80 hover:bg-white/10 hover:text-white">Open</button>
+            <button type="button" onClick={() => hangUp()} className="rounded-full bg-rose-500/90 px-2.5 py-1 font-semibold text-white hover:bg-rose-400">Hang up</button>
+          </div>
+        ) : null}
+      </>
+    )
+  }
+
+  const screen = view === 'screen'
+  const geometry = getSessionPanelGeometry(viewport.width, viewport.height)
+  const frameStyle: CSSProperties = screen
+    ? { left: 24, right: 24, top: 24, bottom: 24 }
+    : geometry.side === 'right'
+      ? { right: geometry.margin, top: geometry.margin, width: geometry.width, height: geometry.height }
+      : { left: geometry.margin, bottom: geometry.margin, width: geometry.width, height: geometry.height }
+  const glassStyle: CSSProperties = {
+    background: screen ? 'linear-gradient(160deg, rgba(8,12,24,0.94) 0%, rgba(4,6,14,0.96) 100%)' : 'linear-gradient(160deg, rgba(10,16,30,0.86) 0%, rgba(4,8,18,0.92) 100%)',
+    border: `1px solid ${currentAccent}66`,
+    boxShadow: `inset 0 3px 0 ${currentAccent}, 0 0 46px ${currentAccent}2a, 0 12px 40px rgba(0,0,0,0.55)`,
+    backdropFilter: 'blur(10px)',
+  }
+
+  const modeSwitch = (
+    <div className="flex w-full shrink-0 rounded-xl bg-white/[0.06] p-1">
+      {(['voice', 'video'] as const).map(option => {
+        const active = mode === option
+        const disabled = option === 'video' && !videoCapable
+        return (
+          <button
+            key={option}
+            type="button"
+            data-realtime-mode={option}
+            disabled={disabled}
+            title={disabled ? `${currentLabel} has no video` : undefined}
+            onClick={() => updateStored(value => ({ ...value, mode: option }))}
+            className="flex-1 rounded-lg px-3 py-2 text-[14px] font-bold tracking-wide transition disabled:cursor-not-allowed disabled:opacity-30"
+            style={active ? { background: currentAccent, color: '#07090f' } : { color: 'rgba(255,255,255,0.75)' }}
+          >
+            {option === 'voice' ? '🎙 Voice' : '🎥 Video'}
+          </button>
+        )
+      })}
+    </div>
+  )
+
+  const callControls = (
+    <>
+      <div className="flex items-center gap-2">
+        {inCall ? (
+          <button type="button" data-realtime-action="hang-up" onClick={() => hangUp()} className="flex-1 rounded-xl bg-rose-500 px-3 py-2.5 text-[14px] font-bold text-white hover:bg-rose-400">
             Hang up
           </button>
         ) : (
           <button
             type="button"
+            data-realtime-action="start"
             disabled={!current?.configured || !settings}
             onClick={() => void startCall()}
             className="flex-1 rounded-xl px-3 py-2.5 text-[14px] font-bold text-[#07090f] transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-35"
@@ -757,10 +975,14 @@ export function RealtimeCallPanel() {
         )}
         <button
           type="button"
+          data-realtime-action="mic"
           disabled={!inCall}
           onClick={() => {
             const next = !micMuted
             setMicMuted(next)
+            micMutedRef.current = next
+            // Still connecting: the handle is not here yet, so the open microphone is silenced directly.
+            micRef.current?.getAudioTracks().forEach(track => { track.enabled = !next })
             handleRef.current?.setMicMuted(next)
           }}
           className="rounded-xl border border-white/15 px-3 py-2.5 text-[13px] font-semibold disabled:opacity-30"
@@ -769,82 +991,201 @@ export function RealtimeCallPanel() {
           {micMuted ? '🔇' : '🎙'}
         </button>
       </div>
-      <div className="flex items-center gap-2 px-3 pt-1.5 text-[11px] text-white/55">
-        <span className="h-2 w-2 rounded-full" style={{ background: callState === 'live' ? '#4ade80' : callState === 'connecting' ? '#facc15' : callState === 'error' ? '#f87171' : '#64748b' }} />
+      <div className="flex items-center gap-2 pt-1.5 text-[11px] text-white/55" data-realtime-state={callState}>
+        <span className="h-2 w-2 rounded-full" style={{ background: stateColor }} />
         <span>{STATE_LABEL[callState]}</span>
+        <span className="text-white/40">· {currentLabel}{settings ? ` · ${settings.voice}` : ''}</span>
         {callState === 'live' && listening && <span className="text-sky-300">· hearing you</span>}
         {callState === 'live' && speaking && <span style={{ color: currentAccent }}>· speaking</span>}
         {callDetail && <span className="truncate text-rose-300" title={callDetail}>· {callDetail}</span>}
       </div>
-
-      {/* Video stage with captions under it */}
-      {videoMode && (
-        <div className="px-3 pt-2.5">
-          <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-white/10 bg-black">
-            <video ref={videoElRef} muted playsInline autoPlay className="h-full w-full object-contain" />
-            {!videoStream && (
-              <div className="absolute inset-0 flex items-center justify-center text-[12px] text-white/40">
-                {sees ? (inCall ? 'Starting what it sees…' : `What ${currentLabel} sees shows here`) : inCall ? 'Waiting for video…' : 'Video shows here and above the avatar in the world'}
-              </div>
-            )}
-          </div>
-          <div className="mt-1.5 min-h-[44px] rounded-lg bg-black/60 px-2.5 py-1.5 text-[13px] leading-snug">
-            {captionLines.length === 0
-              ? <span className="text-white/30">Captions</span>
-              : captionLines.map(line => (
-                <div key={line.id} className={line.role === 'user' ? 'text-sky-200/80' : 'text-white'}>
-                  <span className="mr-1 text-[10px] uppercase tracking-wider opacity-50">{line.role === 'user' ? 'You' : currentLabel}</span>
-                  {line.text}
-                </div>
-              ))}
-          </div>
-          {!sees && <label className="mt-1.5 flex items-center gap-2 text-[11px] text-white/50">
-            <input type="checkbox" checked={stored.videoInWorld} onChange={event => updateStored(value => ({ ...value, videoInWorld: event.target.checked }))} />
-            Also show the video in the world, above the avatar
-          </label>}
+      {current && !current.configured && (
+        <div className="mt-2 rounded-lg border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[12px] leading-snug text-amber-100">
+          {current.blocker} <button type="button" className="underline" onClick={() => setTab('settings')}>Pick another in Settings</button>
         </div>
       )}
+    </>
+  )
 
-      {/* Transcript */}
-      <div ref={transcriptRef} className="mt-2.5 min-h-0 flex-1 space-y-1.5 overflow-y-auto border-t border-white/10 px-3 py-2.5">
-        {lines.length === 0 && <div className="text-[12px] text-white/30">The transcript of the call shows here.</div>}
-        {lines.map(line => (
-          <div key={line.id} className="text-[12.5px] leading-snug">
-            {line.role === 'tool' ? (
-              <span className={line.toolState === 'failed' ? 'text-rose-300' : line.toolState === 'running' ? 'text-amber-200' : 'text-emerald-300/80'}>
-                {line.toolState === 'running' ? '⟳' : line.toolState === 'failed' ? '✕' : '✓'} {line.text}
-              </span>
-            ) : line.role === 'system' ? (
-              <span className="text-white/40">{line.text}</span>
-            ) : (
-              <>
-                <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wider" style={{ color: line.role === 'user' ? '#7dd3fc' : currentAccent }}>
-                  {line.role === 'user' ? 'You' : currentLabel}
-                </span>
-                <span className={line.final ? 'text-white/90' : 'text-white/70'}>{line.text}</span>
-              </>
-            )}
+  const stage = (
+    <div className={`flex min-h-0 flex-col ${screen ? 'flex-1' : ''}`}>
+      <div className={`relative w-full overflow-hidden rounded-xl border border-white/10 bg-black ${screen ? 'min-h-0 flex-1' : 'aspect-video'}`}>
+        <video ref={setVideoEl} data-realtime-video muted playsInline autoPlay className="absolute inset-0 h-full w-full object-contain" />
+        {!videoStream && (
+          <div className="absolute inset-0 flex items-center justify-center text-[12px] text-white/40">
+            {sees ? (inCall ? 'Starting what it sees…' : `What ${currentLabel} sees shows here`) : inCall ? 'Waiting for video…' : 'Video shows here and above the body in the world'}
           </div>
-        ))}
+        )}
       </div>
+      <div className={`mt-1.5 min-h-[44px] rounded-lg bg-black/60 px-2.5 py-1.5 leading-snug ${screen ? 'text-[16px]' : 'text-[13px]'}`}>
+        {captionLines.length === 0
+          ? <span className="text-white/30">Captions</span>
+          : captionLines.map(line => (
+            <div key={line.id} className={line.role === 'user' ? 'text-sky-200/80' : 'text-white'}>
+              <span className="mr-1 text-[10px] uppercase tracking-wider opacity-50">{line.role === 'user' ? 'You' : agentName}</span>
+              {line.text}
+            </div>
+          ))}
+      </div>
+    </div>
+  )
 
-      {/* Type to it */}
-      <div className="flex gap-2 border-t border-white/10 px-3 py-2.5">
-        <input
-          value={text}
-          disabled={!inCall}
-          onChange={event => setText(event.target.value)}
-          onKeyDown={onKeyDown}
-          onKeyUp={event => event.stopPropagation()}
-          onFocus={() => setTyping(true)}
-          onBlur={() => setTyping(false)}
-          placeholder={inCall ? 'Type to it (Enter sends)' : 'Start a call to talk or type'}
-          className="min-w-0 flex-1 rounded-lg border border-white/15 bg-black/50 px-2.5 py-1.5 text-[13px] text-white outline-none placeholder:text-white/30 focus:border-white/40 disabled:opacity-40"
-        />
-        <button type="button" disabled={!inCall || !text.trim()} onClick={sendText} className="rounded-lg border border-white/15 px-3 text-[13px] font-semibold disabled:opacity-30">
-          Send
+  const transcript = (
+    <div ref={transcriptRef} data-realtime-transcript className="min-h-0 flex-1 space-y-1.5 overflow-y-auto border-t border-white/10 py-2.5">
+      {lines.length === 0 && <div className="text-[12px] text-white/30">The transcript of the call shows here.</div>}
+      {lines.map(line => (
+        <div key={line.id} className={screen ? 'text-[14px] leading-snug' : 'text-[12.5px] leading-snug'} data-line-role={line.role}>
+          {line.role === 'tool' ? (
+            <span className={line.toolState === 'failed' ? 'text-rose-300' : line.toolState === 'running' ? 'text-amber-200' : 'text-emerald-300/80'}>
+              {line.toolState === 'running' ? '⟳' : line.toolState === 'failed' ? '✕' : '✓'} {line.text}
+            </span>
+          ) : line.role === 'system' ? (
+            <span className="text-white/40">{line.text}</span>
+          ) : (
+            <>
+              <span className="mr-1.5 text-[10px] font-semibold uppercase tracking-wider" style={{ color: line.role === 'user' ? '#7dd3fc' : currentAccent }}>
+                {line.role === 'user' ? 'You' : agentName}
+              </span>
+              <span className={line.final ? 'text-white/90' : 'text-white/70'}>{line.text}</span>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+
+  const composer = (
+    <div className="flex gap-2 border-t border-white/10 pt-2.5">
+      <input
+        data-realtime-input
+        value={text}
+        disabled={!inCall}
+        onChange={event => setText(event.target.value)}
+        onKeyDown={onKeyDown}
+        onKeyUp={event => event.stopPropagation()}
+        onFocus={() => setTyping(true)}
+        onBlur={() => setTyping(false)}
+        placeholder={inCall ? 'Type to it (Enter sends)' : 'Start a call to talk or type'}
+        className={`min-w-0 flex-1 rounded-lg border border-white/15 bg-black/50 px-2.5 text-white outline-none placeholder:text-white/30 focus:border-white/40 disabled:opacity-40 ${screen ? 'py-2.5 text-[15px]' : 'py-1.5 text-[13px]'}`}
+      />
+      <button type="button" disabled={!inCall || !text.trim()} onClick={sendText} className="rounded-lg border border-white/15 px-3 text-[13px] font-semibold disabled:opacity-30">
+        Send
+      </button>
+    </div>
+  )
+
+  const settingsPage = (
+    <div data-realtime-settings className="min-h-0 flex-1 space-y-3 overflow-y-auto pr-1">
+      <div>
+        <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-white/45">Provider</div>
+        <div className="flex flex-wrap gap-1.5">
+          {!config && !configError && <span className="text-[12px] text-white/50">Loading providers…</span>}
+          {configError && <span className="text-[12px] text-rose-300">{configError}</span>}
+          {config && providers.map(provider => {
+            const source: RealtimeCallSource = provider.transport === 'test-pattern' ? 'test-pattern' : provider.id
+            const active = stored.source === source
+            return (
+              <button
+                key={source}
+                type="button"
+                data-realtime-provider={source}
+                onClick={() => updateStored(value => ({ ...value, source, mode: provider.modes.includes(value.mode) ? value.mode : 'voice' }))}
+                title={provider.configured ? provider.notes : provider.blocker}
+                className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-semibold transition"
+                style={active
+                  ? { borderColor: provider.accent, background: `${provider.accent}26`, color: '#fff' }
+                  : { borderColor: 'rgba(255,255,255,0.14)', color: provider.configured ? 'rgba(255,255,255,0.78)' : 'rgba(255,255,255,0.38)' }}
+              >
+                <span className="h-1.5 w-1.5 rounded-full" style={{ background: provider.configured ? '#4ade80' : '#f87171' }} />
+                {provider.label}
+                {provider.modes.includes('video') && <span className="text-[10px] opacity-70">🎥</span>}
+              </button>
+            )
+          })}
+        </div>
+        {current && !current.configured && (
+          <div className="mt-2 rounded-lg border border-amber-300/30 bg-amber-300/10 px-3 py-2 text-[12px] leading-snug text-amber-100">{current.blocker}</div>
+        )}
+        {current && current.configured && current.notes && (
+          <div className="mt-2 text-[11px] leading-snug text-white/40">{current.notes}</div>
+        )}
+      </div>
+      {settings && current && (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <Select label="Model" value={settings.model} options={current.models} onChange={value => setSourceSetting('model', value)} />
+          <Select label="Voice" value={settings.voice} options={current.voices} onChange={value => setSourceSetting('voice', value)} />
+          {videoMode && <Select label={sees ? `${currentLabel} sees` : 'Video avatar'} value={settings.avatar} options={current.avatars} onChange={value => setSourceSetting('avatar', value)} />}
+          {videoMode && !sees && <Select label="Quality" value={settings.quality} options={current.qualities} onChange={value => setSourceSetting('quality', value)} />}
+          <Select
+            label="Speaks through (body)"
+            value={speakerAvatarId || 'none'}
+            options={[...voiceAvatarOptions, { id: 'none', label: 'No body (plain sound)' }]}
+            onChange={value => updateStored(previous => ({ ...previous, avatarId: value }))}
+          />
+        </div>
+      )}
+      {!sees && <label className="flex items-center gap-2 text-[12px] text-white/60">
+        <input type="checkbox" checked={stored.videoInWorld} onChange={event => updateStored(value => ({ ...value, videoInWorld: event.target.checked }))} />
+        In video calls, also show the video in the world, above the body
+      </label>}
+      <div className="text-[11px] leading-snug text-white/35">Settings change a live call at once when the provider can; otherwise it calls again with them.</div>
+    </div>
+  )
+
+  return (
+    <div
+      data-oasis-panel="realtime-agent"
+      data-realtime-view={view}
+      data-kit-style={textured ? kitStyle : undefined}
+      className={`${textured ? 'kit-panel' : 'rounded-2xl'} fixed flex flex-col overflow-hidden text-white`}
+      style={{ ...frameStyle, zIndex, padding: screen ? 18 : 14, ...(textured ? {} : glassStyle) }}
+      onPointerDown={event => event.stopPropagation()}
+      onPointerUp={event => event.stopPropagation()}
+      onWheel={event => event.stopPropagation()}
+      onDoubleClick={event => event.stopPropagation()}
+    >
+      {/* Header: who, the call's light, the two pages, the other view, close */}
+      <div className="flex shrink-0 items-center gap-2 pb-2.5">
+        <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: stateColor, boxShadow: `0 0 10px ${stateColor}` }} />
+        <div className="min-w-0 flex-1">
+          <div className={`truncate font-bold ${screen ? 'text-[18px]' : 'text-[15px]'}`}>{agentName}</div>
+          <div className="truncate text-[11px] text-white/45">Real-time agent · {currentLabel}</div>
+        </div>
+        <KitTabs<'call' | 'settings'> tabs={[{ id: 'call', label: 'Call' }, { id: 'settings', label: 'Settings' }]} active={tab} onChange={setTab} />
+        <KitChip onClick={() => setViewTo(screen ? 'panel' : 'screen')} title={screen ? 'Side panel (E)' : 'Full screen (F)'}>{screen ? 'E panel' : 'F screen'}</KitChip>
+        <button type="button" data-realtime-action="close" onClick={() => setViewTo('none')} className="rounded-md px-2 py-1 text-[15px] text-white/60 hover:bg-white/10 hover:text-white" title={inCall ? 'Close (the call goes on; Esc)' : 'Close (Esc)'}>
+          ✕
         </button>
       </div>
+
+      {screen && videoMode ? (
+        <div className="flex min-h-0 flex-1 gap-4">
+          <div className="flex min-h-0 min-w-0 flex-[3] flex-col">{stage}</div>
+          <div className="flex min-h-0 min-w-[320px] flex-[2] flex-col gap-2.5">
+            {modeSwitch}
+            {tab === 'call' ? (
+              <>
+                {callControls}
+                {transcript}
+                {composer}
+              </>
+            ) : settingsPage}
+          </div>
+        </div>
+      ) : tab === 'call' ? (
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+          {modeSwitch}
+          {callControls}
+          {videoMode && stage}
+          {transcript}
+          {composer}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+          {modeSwitch}
+          {settingsPage}
+        </div>
+      )}
     </div>
   )
 }

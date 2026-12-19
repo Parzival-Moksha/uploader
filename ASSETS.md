@@ -76,6 +76,10 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/audio/kenney` | 474 | Kenney (kenney.nl) | CC0 1.0 |
 | `public/audio/moksha-2-drew.mp3` | 1 | the Oasis: the line "Moksha, please help us find each other." (voice Drew) | The owner's own (made on his paid ElevenLabs plan; his ruling, 24 Nov), shipped with the Oasis |
 | `public/audio/spells-cc0/` | 1 | the Oasis: the list of shipped sounds (manifest.json); each sound has its own row | MIT with the code |
+| `public/conjured/anorak-solstice-observatory.glb` | 1 | the Oasis | The owner's own (built in the Oasis by Gemini 4 Neon writing the code, for his 3D world benchmark); MIT with the code |
+| `public/conjured/debugger-amethyst-choir-2.glb` | 1 | the Oasis | The owner's own (built in the Oasis by Claude Opus 5.5 writing the code, for his 3D world benchmark); MIT with the code |
+| `public/conjured/demo-mosslight.glb` | 1 | the Oasis | The owner's own (built in the Oasis by GPT-6.3 Astra writing the code, for his 3D world benchmark; the light build); MIT with the code |
+| `public/conjured/demo-sea-above.glb` | 1 | the Oasis | The owner's own (built in the Oasis by GPT-6.3 Astra writing the code, for his 3D world benchmark; the light build); MIT with the code |
 | `public/crafted-starter/` | 29 | the Oasis | Made by us: the owner's own Text to 3D crafts (primitive shapes written by language models on his own keys and plans), their pictures rendered by the Oasis itself; MIT with the code |
 | `public/crafted-thumbs/` | 6 | the Oasis | Made for the Oasis (pictures it took of the owner's own crafted scenes, named by the worlds that ship them); MIT with the code |
 | `public/favicon.svg` | 1 | the Oasis | Made for the Oasis; MIT with the code |
@@ -142,6 +146,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/thumbs/` | 2099 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
 | `public/ui/` | 239 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/ui/keys-open/` | 32 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
+| `public/vendor/livekit-client-` | 2 | LiveKit client SDK for the browser (livekit-client 2.26.3, unmodified UMD build; its licence beside it) | Apache-2.0 |
 | `public/vendor/pdfjs/` | 4 | Mozilla pdf.js (pdfjs-dist 4.10.38, unmodified build files) | Apache-2.0 |
 | `public/voice/` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/audio/spells-cc0/brush-appear-shimmer.wav` | 1 | Synthesised in code by Battlemage for the Oasis, 2026-12-14 (no samples): a bright swish with a rising run of glints | CC0: made in code for the Oasis, no samples, no generation |

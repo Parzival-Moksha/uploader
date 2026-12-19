@@ -42,6 +42,30 @@
       "file": "studio.world.json",
       "name": "Studio",
       "visibility": "private"
+    },
+    {
+      "slug": "solstice-observatory",
+      "id": "world-demo-solstice-observatory",
+      "file": "solstice-observatory.world.json",
+      "name": "Solstice Observatory"
+    },
+    {
+      "slug": "amethyst-choir",
+      "id": "world-demo-amethyst-choir",
+      "file": "amethyst-choir.world.json",
+      "name": "The Amethyst Choir"
+    },
+    {
+      "slug": "sea-above",
+      "id": "world-demo-sea-above",
+      "file": "sea-above.world.json",
+      "name": "The Sea Above"
+    },
+    {
+      "slug": "mosslight",
+      "id": "world-demo-mosslight",
+      "file": "mosslight.world.json",
+      "name": "Mosslight"
     }
   ]
 }

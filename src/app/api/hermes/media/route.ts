@@ -4,6 +4,7 @@ import { extname } from 'path'
 import { NextRequest, NextResponse } from 'next/server'
 
 import { buildHermesRemoteExec } from '@/lib/hermes-remote'
+import { guardLocalCopyAgentRoute } from '@/lib/local-request-guard'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -157,6 +158,8 @@ sys.stdout.buffer.write(path.read_bytes())
 }
 
 export async function GET(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (!isAllowedOrigin(request)) {
     return NextResponse.json({ error: 'Forbidden origin' }, { status: 403 })
   }

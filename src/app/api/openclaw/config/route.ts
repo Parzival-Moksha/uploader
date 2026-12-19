@@ -10,11 +10,14 @@ import {
   hostedVisitorOpenclawBlockedResponse,
   shouldBlockHostedVisitorOpenclawGateway,
 } from '@/lib/openclaw-hosted-boundary'
+import { guardLocalCopyAgentRoute } from '@/lib/local-request-guard'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function GET(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (shouldBlockHostedVisitorOpenclawGateway(request)) {
     return hostedVisitorOpenclawBlockedResponse('OpenClaw local config')
   }
@@ -24,6 +27,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (shouldBlockHostedVisitorOpenclawGateway(request)) {
     return hostedVisitorOpenclawBlockedResponse('OpenClaw local config')
   }
@@ -47,6 +52,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const denied = guardLocalCopyAgentRoute(request)
+  if (denied) return denied
   if (shouldBlockHostedVisitorOpenclawGateway(request)) {
     return hostedVisitorOpenclawBlockedResponse('OpenClaw local config')
   }

@@ -135,7 +135,7 @@ export const REALTIME_PROVIDERS: Record<RealtimeProviderId, RealtimeProviderDesc
     avatars: [{ id: 'default', label: 'Mazed default' }],
     qualities: QUALITY_OPTIONS,
     hotSwitch: ['voice', 'avatar', 'quality'],
-    notes: 'Kit handed out Friday 10:00. The slot speaks WebRTC SDP (audio + video tracks in) or the OpenAI Realtime WebSocket protocol, chosen by MAZED_TRANSPORT; lists come from MAZED_MODELS / MAZED_VOICES / MAZED_AVATARS.',
+    notes: 'Needs MAZED_API_KEY from mazed.ai in .env.local. With a LiveKit project (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET from cloud.livekit.io) calls run in a LiveKit room; otherwise the slot speaks WebRTC SDP (audio + video tracks in) or the OpenAI Realtime WebSocket protocol, chosen by MAZED_TRANSPORT; lists come from MAZED_MODELS / MAZED_VOICES / MAZED_AVATARS.',
   },
   claude: {
     id: 'claude',

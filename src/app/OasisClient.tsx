@@ -15,6 +15,7 @@ import { visitorRid } from '@/lib/visitor-rid'
 import { demoLoadFailed, startDemoHits } from '@/lib/demo-hits'
 import { WebglBoundary } from './WebglBoundary'
 import { rememberClientProfileOverride } from '@/lib/oasis-profile'
+import { requestRealtimeCall } from '@/lib/realtime/realtime-call-request'
 import {
   DEFAULT_LOCAL_CAPABILITIES,
   OasisModeProvider,
@@ -103,6 +104,10 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       threeSpellsEnabled(window.location.search)
       // ?quests=1 plays the first quests again, ?quests=0 turns them off (src/lib/first-quests/state.ts).
       noteFirstQuestsParam(window.location.search)
+      // ?call=<provider|test>[&callMode=video] spawns the Real-time agent: kept as a request the lazy panel takes when it
+      // mounts, since the address is cleaned before it loads.
+      const callParam = params.get('call')
+      if (callParam !== null) requestRealtimeCall({ provider: callParam || undefined, mode: params.get('callMode') || undefined })
       const mobileOverride = params.get('mobile')
       if (mobileOverride === '1' || mobileOverride === '0') {
         window.localStorage.setItem('oasis-mobile-override', mobileOverride)

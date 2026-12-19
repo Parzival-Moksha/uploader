@@ -7,6 +7,7 @@ import {
   upsertAgentSessionCaches,
   type UpsertAgentSessionCacheInput,
 } from '@/lib/agent-session-cache'
+import { guardAgentRoute } from '@/lib/local-request-guard'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -35,6 +36,8 @@ function readSessionInput(agentType: string, value: unknown): UpsertAgentSession
 }
 
 export async function GET(request: NextRequest) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
   try {
     const agentType = clean(request.nextUrl.searchParams.get('agentType')).toLowerCase()
     const sessionId = clean(request.nextUrl.searchParams.get('sessionId') || request.nextUrl.searchParams.get('id'))
@@ -59,6 +62,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
   try {
     const body = await request.json().catch(() => ({})) as Record<string, unknown>
     const agentType = clean(body.agentType).toLowerCase()

@@ -51,6 +51,9 @@ export interface StartRealtimeCallOptions {
   onEvent(event: RealtimeCallEvent): void
   /** Streams arrive after start() returns for WebRTC (ontrack); this fires each time one changes. */
   onStreams?(streams: { voice: MediaStream | null; video: MediaStream | null }): void
+  /** The microphone as soon as it is open, before anything is sent: a mute pressed while the call still connects
+   *  (a camera or screen still being granted) disables its tracks at once; the handle comes only once the call is up. */
+  onMic?(mic: MediaStream): void
   onToolStart?(call: RealtimeToolCallInfo): void
   onToolDone?(call: RealtimeToolCallInfo, run: RealtimeToolRun): void
   signal?: AbortSignal
@@ -381,6 +384,7 @@ async function startWebRtc(options: StartRealtimeCallOptions, args: {
   signal?.addEventListener('abort', stop, { once: true })
   try {
     const mic = await openMic(bag, signal)
+    options.onMic?.(mic)
     const pc = new RTCPeerConnection(args.iceServers.length ? { iceServers: args.iceServers } : undefined)
     bag.add(() => {
       pc.getSenders().forEach(sender => sender.track?.stop())
@@ -485,6 +489,7 @@ async function startOpenAiWs(options: StartRealtimeCallOptions, session: Extract
   signal?.addEventListener('abort', stop, { once: true })
   try {
     const mic = await openMic(bag, signal)
+    options.onMic?.(mic)
     const player = new PcmStreamPlayer(() => { if (!stopped) emit({ type: 'speaking', on: false }) })
     bag.add(() => player.close())
     await raceAbort(player.resume(), signal)
@@ -565,6 +570,7 @@ async function startGeminiWs(options: StartRealtimeCallOptions, session: Extract
   signal?.addEventListener('abort', stop, { once: true })
   try {
     const mic = await openMic(bag, signal)
+    options.onMic?.(mic)
     const player = new PcmStreamPlayer(() => { if (!stopped) emit({ type: 'speaking', on: false }) })
     bag.add(() => player.close())
     await raceAbort(player.resume(), signal)
@@ -692,6 +698,7 @@ async function startLiveKit(options: StartRealtimeCallOptions, session: Extract<
   signal?.addEventListener('abort', stop, { once: true })
   try {
     const mic = await openMic(bag, signal)
+    options.onMic?.(mic)
     const room = new Room({ adaptiveStream: false, dynacast: false })
     bag.add(() => { void room.disconnect() })
     let voice: MediaStream | null = null
@@ -782,6 +789,8 @@ async function startLiveKit(options: StartRealtimeCallOptions, session: Extract<
     const micTrack = mic.getAudioTracks()[0]
     const localMic = micTrack ? new LocalAudioTrack(micTrack, undefined, true) : null
     if (localMic) await raceAbort(room.localParticipant.publishTrack(localMic, { source: Track.Source.Microphone }), signal)
+    // Muted while connecting (onMic): the room hears it as muted too, not only as silence.
+    if (localMic && micTrack && !micTrack.enabled) void localMic.mute()
     throwIfAborted(signal)
 
     // Video mode: Percept sees what we share. The preview of it is the call's "video" (never shown above the avatar).
@@ -791,9 +800,30 @@ async function startLiveKit(options: StartRealtimeCallOptions, session: Extract<
       const sightTrack = sight.getVideoTracks()[0]
       if (sightTrack) {
         const source = options.settings.avatar === 'camera' ? Track.Source.Camera : Track.Source.ScreenShare
-        await raceAbort(room.localParticipant.publishTrack(new LocalVideoTrack(sightTrack, undefined, true), { source, simulcast: false }), signal)
-        video = new MediaStream([sightTrack])
-        options.onStreams?.({ voice, video })
+        const local = new LocalVideoTrack(sightTrack, undefined, true)
+        // Stopped from the browser's own bar (Merge Kid, 18 Dec): taken back, and the preview goes with it. The
+        // listener goes on before the publish, so a Stop sharing pressed while it is under way is not missed.
+        let ended = false
+        sightTrack.addEventListener('ended', () => {
+          ended = true
+          if (sightPub?.track !== local) return
+          sightPub = null
+          video = null
+          void room.localParticipant.unpublishTrack(local, true).catch(() => {})
+          options.onStreams?.({ voice, video })
+          options.onEvent({ type: 'error', message: 'Sharing stopped.', fatal: false })
+        })
+        await raceAbort(room.localParticipant.publishTrack(local, { source, simulcast: false }), signal)
+        if (ended) {
+          // Stopped while the publish was under way: the late publication is taken back, and no preview shows.
+          void room.localParticipant.unpublishTrack(local, true).catch(() => {})
+          options.onEvent({ type: 'error', message: 'Sharing stopped.', fatal: false })
+        } else {
+          // The call's first sight is a publication like any later one: a later setSight replaces it, and Hang up ends it.
+          sightPub = { track: local, stream: sight }
+          video = new MediaStream([sightTrack])
+          options.onStreams?.({ voice, video })
+        }
       }
     }
     signal?.removeEventListener('abort', stop)
@@ -830,6 +860,17 @@ async function startLiveKit(options: StartRealtimeCallOptions, session: Extract<
         if (!track || !current()) { dropStream(stream); return }
         sightPending = stream
         const local = new LocalVideoTrack(track, undefined, true)
+        // The owner stopped a screen share from the browser's own bar. The listener goes on before the publish, so a
+        // Stop sharing pressed while it is under way is not missed (Merge Kid, 18 Dec).
+        let ended = false
+        track.addEventListener('ended', () => {
+          ended = true
+          if (sightPub?.track !== local) return
+          sightPub = null
+          video = null
+          void room.localParticipant.unpublishTrack(local, true).catch(() => {})
+          options.onEvent({ type: 'error', message: 'Sharing stopped.', fatal: false })
+        })
         try {
           await room.localParticipant.publishTrack(local, { source: source === 'camera' ? Track.Source.Camera : Track.Source.ScreenShare, simulcast: false })
         } catch (error) {
@@ -846,15 +887,14 @@ async function startLiveKit(options: StartRealtimeCallOptions, session: Extract<
           return
         }
         sightPending = null
-        sightPub = { track: local, stream }
-        // The owner stopped a screen share from the browser's own bar.
-        track.addEventListener('ended', () => {
-          if (sightPub?.track !== local) return
-          sightPub = null
-          video = null
+        if (ended) {
+          // Stopped from the browser's bar while the publish was under way: taken back, and no preview shows.
+          dropStream(stream)
           void room.localParticipant.unpublishTrack(local, true).catch(() => {})
           options.onEvent({ type: 'error', message: 'Sharing stopped.', fatal: false })
-        })
+          return
+        }
+        sightPub = { track: local, stream }
         video = new MediaStream([track])
       },
       setMicMuted(muted) {

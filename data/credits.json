@@ -1,9 +1,9 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-18T16:19:03+01:00",
+ "generatedAt": "2026-12-19T13:41:58+01:00",
  "summary": {
-  "totalEntries": 185,
-  "thirdPartyProjects": 158,
+  "totalEntries": 187,
+  "thirdPartyProjects": 159,
   "attributionStrictlyRequired": 5,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
  },
@@ -1265,6 +1265,21 @@
     "notes": "32 files"
    },
    {
+    "id": "public-vendor",
+    "title": "vendor",
+    "author": "LiveKit client SDK for the browser",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/vendor/livekit-client-2.26.3.LICENSE.txt",
+     "public/vendor/livekit-client-2.26.3.umd.js"
+    ],
+    "notes": "LiveKit client SDK for the browser (livekit-client 2.26.3, unmodified UMD build; its licence beside it)"
+   },
+   {
     "id": "public-vendor-pdfjs",
     "title": "vendor/pdfjs",
     "author": "Mozilla pdf.js (pdfjs-dist 4.10.38, unmodified build files)",
@@ -1371,6 +1386,22 @@
    }
   ],
   "models": [
+   {
+    "id": "public-conjured",
+    "title": "conjured",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "The owner's own (built in the Oasis by Gemini 4 Neon writing the code, for his 3D world benchmark); MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/conjured/anorak-solstice-observatory.glb",
+     "public/conjured/debugger-amethyst-choir-2.glb",
+     "public/conjured/demo-mosslight.glb",
+     "public/conjured/demo-sea-above.glb"
+    ]
+   },
    {
     "id": "public-models-cyberpunk",
     "title": "models/cyberpunk",

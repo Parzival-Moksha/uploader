@@ -748,6 +748,22 @@ export function addVillageProximityRival(rival: ProximityRival): () => void {
 }
 
 /**
+ * Something else that takes a key before the village does (a Real-time agent standing nearer, or its open panel):
+ * true leaves the key alone here, so the village opens nothing, shows no hint and lets the key through to it.
+ * On globalThis, like the places, so a hot reload keeps one set.
+ */
+type KeyYield = (event: KeyboardEvent) => boolean
+const keyYields: Set<KeyYield> = (() => {
+  const holder = globalThis as unknown as { __oasisVillageKeyYields?: Set<KeyYield> }
+  return (holder.__oasisVillageKeyYields ??= new Set())
+})()
+
+export function addVillageKeyYield(yieldTo: KeyYield): () => void {
+  keyYields.add(yieldTo)
+  return () => { keyYields.delete(yieldTo) }
+}
+
+/**
  * A follower with a video to watch walks behind him and never takes his keys (no focus, no F prompt) unless he turns
  * to face it (Anorak, 2 Dec 08:44). The anchors without the followers he does not face.
  */
@@ -829,6 +845,7 @@ function worldNameNow(): string | null {
 export function handleVillageKeyDown(event: KeyboardEvent): boolean {
   // The image viewer has the keyboard (Esc, arrows) while it is open.
   if (shared.viewer) return false
+  for (const yieldTo of keyYields) if (yieldTo(event)) return false
   const village = useOasisStore.getState().agentEngine
   const input = useInputManager.getState()
   // Same gate as the world's own N key, plus the village session view itself (ui-focused while its panel is open).

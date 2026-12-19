@@ -84,3 +84,20 @@ export function guardAgentRoute(request: RequestLike): Response | null {
   const denial = checkAgentRequest(request)
   return denial ? Response.json({ error: denial.error }, { status: denial.status }) : null
 }
+
+/**
+ * The same check for the older Hermes and OpenClaw routes, on a copy on someone's own machine. The hosted Oasis keeps
+ * those routes' own boundary there (an admin may use OpenClaw's gateway; a visitor is sent to the relay), so this
+ * returns null when hosted instead of the 404 guardAgentRoute gives. On a local copy those routes had no host check
+ * in development and let a same-host Origin through, so a website open in the same browser, or a DNS-rebinding name,
+ * could drive them.
+ */
+export function checkLocalCopyAgentRequest(request: RequestLike, env: EnvLike = process.env): AgentRouteDenial | null {
+  if (isHostedOasis(env)) return null
+  return checkAgentRequest(request, env)
+}
+
+export function guardLocalCopyAgentRoute(request: RequestLike): Response | null {
+  const denial = checkLocalCopyAgentRequest(request)
+  return denial ? Response.json({ error: denial.error }, { status: denial.status }) : null
+}

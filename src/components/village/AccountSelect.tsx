@@ -7,13 +7,16 @@
 import { useOasisStore } from '../../store/oasisStore'
 import type { EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
+import { isAcpRuntime } from '../../lib/agent-engine-types'
 import { accountChoices, shownAccounts } from '../../lib/village/village-accounts'
 import { showNotice } from '../forge/GlobalNotice'
 import { KitSelectField } from '@/components/ui-kit'
 
-export function AccountSelect({ agent }: { agent: Pick<EngineAgentState, 'id' | 'owned' | 'account' | 'accountPin' | 'parked'> }) {
+export function AccountSelect({ agent }: { agent: Pick<EngineAgentState, 'id' | 'owned' | 'account' | 'accountPin' | 'parked' | 'runtime'> }) {
   const view = useOasisStore(s => s.agentEngine.connection.server?.accounts || null)
-  if (!agent.owned || !view || shownAccounts(view).length < 2) return null
+  // Claude accounts are for a Claude Code agent only: a Gemini, Codex, Grok, Hermes, Pi, OpenCode or Mazed agent
+  // never runs on one, so the picker is not shown there (the owner, 19 Dec).
+  if (!agent.owned || isAcpRuntime(agent.runtime) || !view || shownAccounts(view).length < 2) return null
   const choices = accountChoices(view)
   const running = agent.account?.label || 'none yet'
   const title = agent.parked

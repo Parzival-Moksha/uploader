@@ -4,11 +4,14 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { NextRequest, NextResponse } from 'next/server'
+import { guardAgentRoute } from '@/lib/local-request-guard'
 
 const PARZIVAL_URL = process.env.PARZIVAL_URL || 'http://localhost:4517'
 
 // ─── POST /api/parzival — Chat with Parzival (SSE proxy) ─────────────
 export async function POST(request: NextRequest) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
   try {
     const body = await request.json()
     const { message, mode } = body as { message?: string; mode?: string }
@@ -51,7 +54,9 @@ export async function POST(request: NextRequest) {
 }
 
 // ─── GET /api/parzival — Brain state ─────────────────────────────────
-export async function GET() {
+export async function GET(request: NextRequest) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
   try {
     const response = await fetch(`${PARZIVAL_URL}/api/brain`)
 

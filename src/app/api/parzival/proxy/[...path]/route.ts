@@ -4,6 +4,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { NextRequest, NextResponse } from 'next/server'
+import { guardAgentRoute } from '@/lib/local-request-guard'
 
 const PARZIVAL_URL = process.env.PARZIVAL_URL || 'http://localhost:4517'
 
@@ -52,6 +53,8 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
   return proxyRequest(request, 'GET', await params)
 }
 
@@ -59,6 +62,8 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
   return proxyRequest(request, 'POST', await params)
 }
 
@@ -66,6 +71,8 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
   return proxyRequest(request, 'PATCH', await params)
 }
 
@@ -73,5 +80,7 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
 ) {
+  const denied = guardAgentRoute(request)
+  if (denied) return denied
   return proxyRequest(request, 'DELETE', await params)
 }
