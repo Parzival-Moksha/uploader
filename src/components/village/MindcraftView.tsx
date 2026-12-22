@@ -9,7 +9,10 @@
 // row; click it and it opens into its units of work: one per mission, one for time with agents, one
 // for just being in the Oasis. Never a row per turn.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useOnlineUI } from '../online/online-ui'
+import { MissionScopes } from '../online/OnlineMissions'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useMindcraftLook } from './mindcraft-look'
 import { CarbonMissions } from './CarbonMissions'
 import { useLiveWork } from './useLiveWork'
@@ -89,13 +92,23 @@ function SiliconToday({ snapshot }: { snapshot: WorkSnapshot }) {
   return <WorkRowList rows={siliconRows(agents, live.working, now, shipped)} tone="silicon" empty="No agent has worked yet today." />
 }
 
-export function MindcraftView({ carbonFile, siliconFile }: { carbonFile?: string | null; siliconFile?: string | null } = {}) {
+type MindcraftTarget = { carbonFile?: string | null; siliconFile?: string | null }
+
+export function MindcraftView({ carbonFile, siliconFile, voiceCards }: MindcraftTarget & { voiceCards?: ReactNode } = {}) {
   useMindcraftLook() // the look (textures, typefaces) lives in mindcraft-look.tsx; this file carries its class names
+  const ui = useOnlineUI()
+  const hosted = useIsHostedOasis()
   // Time in Mindcraft is work at valor 1 (the owner, 2026-11-20), wherever this view is shown.
   useEffect(() => {
     setWorkInMindcraft(true)
     return () => setWorkInMindcraft(false)
   }, [])
+  const local = <><LocalMindcraft carbonFile={carbonFile} siliconFile={siliconFile} />{voiceCards}</>
+  if (!ui || hosted) return local
+  return <MissionScopes ui={ui}>{local}</MissionScopes>
+}
+
+function LocalMindcraft({ carbonFile, siliconFile }: MindcraftTarget) {
   const [book, setBook] = useState<MindcraftBook | null>(null)
   const [snapshot, setSnapshot] = useState<WorkSnapshot | null>(null)
   // Carbon: what the Oasis needs from him. Silicon: what the agents did. (Today & Past live in Stats -> Daily.)
@@ -297,8 +310,7 @@ export function MindcraftWindow() {
       >
         <button type="button" onClick={() => setOpen(false)} title="Close (Esc)" className="mc-scope absolute right-1 top-1 z-10"><span className="mc-close flex items-center justify-center">✕</span></button>
         <MindcraftWindowScope.Provider value={true}>
-          <MindcraftView key={target.n} carbonFile={target.carbon} siliconFile={target.silicon} />
-          <MindcraftVoiceCards />
+          <MindcraftView key={target.n} carbonFile={target.carbon} siliconFile={target.silicon} voiceCards={<MindcraftVoiceCards />} />
         </MindcraftWindowScope.Provider>
       </div>
     </>

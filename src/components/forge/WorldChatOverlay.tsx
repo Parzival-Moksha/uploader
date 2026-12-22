@@ -3,11 +3,12 @@
 import { matchesControl } from '@/lib/controls/keybindings'
 import { useControlKey } from '@/lib/controls/use-keybindings'
 
-import { FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type ClipboardEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useAudioManager } from '@/lib/audio-manager'
 import { useUILayer } from '@/lib/input-manager'
-import { sendWorldChatMessage, useWorldChat } from '@/lib/world-chat'
+import { removeWorldChatImagesOf, sendWorldChatImage, sendWorldChatMessage, useWorldChat } from '@/lib/world-chat'
+import { useCollabSession } from '@/lib/collab/collab-session'
 import { resolveVisitorDisplayName } from '@/lib/multiplayer-identity'
 import { useWizardDockVersion, wizardDockInset } from '@/lib/forge/wizard-dock'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
@@ -45,9 +46,16 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   const useKey = useControlKey('use')
   const messages = useWorldChat(state => state.messages)
   const connected = useWorldChat(state => state.connected)
+  const canSendImages = useWorldChat(state => state.canSendImages)
+  const imageEpoch = useWorldChat(state => state.imageEpoch)
+  // A pasted picture's progress or refusal (8B), shown under the box for a few seconds.
+  const [imageNote, setImageNote] = useState<string | null>(null)
+  const imageNoteTimer = useRef<number | null>(null)
   const open = useWorldChat(state => state.open)
   const setOpen = useWorldChat(state => state.setOpen)
   const localSessionId = useWorldChat(state => state.localSessionId)
+  const canRemoveImages = useWorldChat(state => state.canRemoveImages)
+  const roomSeats = useCollabSession(state => state.seats)
   const talkTarget = useWorldChat(state => state.talkTarget)
   // The docked Wizard console covers the right edge: the chat sits left of it while it is open.
   useWizardDockVersion()
@@ -134,6 +142,30 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
     return recent.slice(-10)
   }, [messages, now, open])
 
+  useEffect(() => () => { if (imageNoteTimer.current !== null) window.clearTimeout(imageNoteTimer.current) }, [])
+  const showImageNote = (text: string | null, forMs = 0) => {
+    if (imageNoteTimer.current !== null) window.clearTimeout(imageNoteTimer.current)
+    imageNoteTimer.current = null
+    setImageNote(text)
+    if (text && forMs > 0) imageNoteTimer.current = window.setTimeout(() => { imageNoteTimer.current = null; setImageNote(null) }, forMs)
+  }
+  // A new room or world: an older paste's note is not this room's (its answer is dropped as stale too).
+  useEffect(() => { showImageNote(null) }, [imageEpoch]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** 8B: a picture pasted into the box goes to the room re-encoded (collab-image-client.ts); text pastes as before. */
+  const onPaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    if (!useWorldChat.getState().canSendImages) return
+    const file = Array.from(event.clipboardData?.files || []).find(item => item.type.startsWith('image/'))
+    if (!file) return
+    event.preventDefault()
+    showImageNote('Sending the picture...')
+    void sendWorldChatImage(file).then(result => {
+      if (result.state === 'stale') return
+      const refusal = result.state === 'refused' ? result.line : null
+      useAudioManager.getState().play(refusal ? 'error' : 'buttonClick')
+      showImageNote(refusal, refusal ? 5000 : 0)
+    })
+  }
+
   const submit = (event: FormEvent) => {
     event.preventDefault()
     const sent = sendWorldChatMessage(draft)
@@ -152,6 +184,8 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
       <div className="pointer-events-none fixed right-4 top-20 z-[calc(var(--z-hud)_+_15)] flex w-[min(360px,calc(100vw-2rem))] flex-col items-end gap-1 font-mono max-[700px]:left-[112px] max-[700px]:right-2 max-[700px]:top-[226px] max-[700px]:w-auto" style={rightOfDock}>
         {visibleMessages.map(message => {
           const own = message.sessionId === localSessionId
+          // The host may take away the pictures of someone who has left (one still here is removed with Kick).
+          const departed = canRemoveImages && !own && !!message.image && !!message.sessionId && !roomSeats.some(seat => seat.sid === message.sessionId)
           return (
             <div
               key={message.id}
@@ -161,6 +195,27 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
                 {own ? 'You' : resolveVisitorDisplayName(message.playerId || message.sessionId, { profileName: message.displayName })}
               </span>
               <span className="ml-2 whitespace-pre-wrap break-words">{message.text}</span>
+              {message.image && message.image.url.startsWith('blob:') ? (
+                // Only a blob: URL this page made from the checked bytes (lib/world-chat.ts takes no other); not a link.
+                <img
+                  src={message.image.url}
+                  width={message.image.w}
+                  height={message.image.h}
+                  alt=""
+                  draggable={false}
+                  className="mt-1 block h-auto max-h-[180px] w-auto max-w-full rounded"
+                />
+              ) : null}
+              {departed ? (
+                <button
+                  type="button"
+                  className="pointer-events-auto mt-1 rounded border border-white/20 bg-black/60 px-2 py-0.5 text-[10px] text-white/80 hover:bg-white/10"
+                  onClick={() => removeWorldChatImagesOf(message.sessionId)}
+                  data-world-chat-remove-images
+                >
+                  Remove their pictures
+                </button>
+              ) : null}
             </div>
           )
         })}
@@ -190,12 +245,16 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
             value={draft}
             maxLength={280}
             onChange={event => setDraft(event.target.value)}
-            placeholder={connected ? 'Message this world' : 'Connecting chat...'}
+            onPaste={onPaste}
+            placeholder={connected ? (canSendImages ? 'Message this room (paste a picture)' : 'Message this world') : 'Connecting chat...'}
             disabled={!connected}
             enterKeyHint="send"
             className="disabled:opacity-45"
           />
           <KitButton type="submit" variant="primary" disabled={!connected || !draft.trim()} className="shrink-0">Send</KitButton>
+          {imageNote ? (
+            <div className="absolute -top-7 left-2 right-2 truncate rounded bg-black/80 px-2 py-1 text-[11px] text-amber-50" data-world-chat-image-note role="status">{imageNote}</div>
+          ) : null}
         </form>
       ) : null}
     </>

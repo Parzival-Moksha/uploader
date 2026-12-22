@@ -4,7 +4,7 @@
 // The owner, 2026-11-19: "it's not a profile, man, it's not a social scroller. This is the most badass
 // metaverse... a cool looking player menu." Like Diablo's character screen and skill tree, in one menu:
 //   · Character: who you are here (name, avatar, level and XP, where the XP comes from), your vitals, your
-//     accounts (the logins the keychain found, what Claude Code has used), your agents in training.
+//     accounts, plan limits and token use.
 //   · Skills: the skill map (academy-map-engine.ts on its own canvas), drag and zoom.
 //   · Keys: the keychain. "Needs a key" anywhere opens it here, at that key.
 // Opened from the main menu's Character tile, K (Skills), the HUD's Skills button, any "needs a key".
@@ -53,7 +53,6 @@ import { claimProfileChangeXp } from '@/lib/profile-change-xp'
 import { ProfileChangeToast } from './ProfileChangeToast'
 import { CharacterAvatarGrid } from './CharacterAvatarGrid'
 import { ClaudeTokenScore } from '../forge/ClaudeTokenScore'
-import { paceText, shownAccounts, windowText } from '../../lib/village/village-accounts'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '../../lib/profile-defaults'
 import {
   avatarPortraitUrlForAvatar,
@@ -311,9 +310,7 @@ function useNarrowScreen(): boolean {
 // ─── the Character tab ──────────────────────────────────────────────────────
 
 function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: { profile: Profile | null; onPickAvatar: () => void; onWearBody: (avatarUrl: string) => void; focusSection: CharacterSection | null }) {
-  const subscriptions = shownAccounts(useOasisStore(st => st.agentEngine.connection.server?.accounts || null))
   const keys = useSyncExternalStore(subscribeKeychain, () => getKeychainState().keys, () => getKeychainState().keys)
-  const trainees = useSyncExternalStore(subscribeAcademy, () => getAcademyState().trainees, () => getAcademyState().trainees)
   const { academy, hosted } = useAcademyHere()
   const worn = useOasisStore(s => s.avatar3dUrl)
   useEffect(() => { if (!hosted) void refreshKeychainIfOlder() }, [hosted])
@@ -324,7 +321,6 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
   const level = levelProgressNumbers(profile.xp, profile.levelProgress, profile.xpToNext)
   const logins = keys.filter(key => key.kind === 'subscription' && key.state === 'have')
   const held = keys.filter(key => key.state === 'have').length
-  const training = trainees.filter(trainee => trainee.training)
   const sources = profile.xpSources
   const body = worn || profile.avatar_3d_url || DEFAULT_PROFILE_AVATAR_3D_URL
 
@@ -351,7 +347,7 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
         <CreditsCard focusSection={focusSection} />
       </div>
 
-      {/* Level, accounts, agents */}
+      {/* Level, accounts and plan limits */}
       <div className="flex min-h-0 min-w-0 flex-col gap-3">
         {/* Level, compact (the owner, 26 Nov: "level stays, smaller"), so the body can turn under it. */}
         <KitCard data-character-xp>
@@ -371,7 +367,7 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
           </div>
         </KitCard>
         {/* The body you wear, turning; drag to turn it (the owner: "like in a cool game... a showcase window").
-            A tall portrait beside the accounts and agents, not a widescreen strip (the owner, 13 Dec: cramped): the camera
+            A tall portrait beside the accounts and limits, not a widescreen strip (the owner, 13 Dec: cramped): the camera
             fits the body's height, so the taller the window the bigger the body. */}
         <div className="flex min-w-0 flex-col gap-3 xl:min-h-0 xl:max-h-[max(500px,calc(100vh-290px))] xl:flex-1 xl:flex-row xl:items-stretch">
         {!narrow && (
@@ -398,41 +394,8 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
               </div>
             ))
             : <div className={TEXT.note}>{keys.length ? 'No subscription login found on this machine.' : 'Looking…'}</div>}
-          {/* Every Claude subscription the agents run on (the engine's accounts), each with its own week: the owner,
-              26 Nov: "in accounts I'm seeing one account". */}
-          {subscriptions.length > 0 && (
-            <div className="mt-2 border-t border-white/10 pt-1.5" data-character-subscriptions>
-              <div className={TEXT.note}>Claude subscriptions the agents run on</div>
-              {subscriptions.map(account => {
-                const out = Boolean(account.exhaustedUntil && account.exhaustedUntil > Date.now())
-                return (
-                  <div key={account.id} className="flex items-baseline justify-between gap-3 py-0.5" title={account.email || undefined}>
-                    <span className={TEXT.strong}>{account.cli ? 'Command line login' : account.label}{account.plan ? ` · ${account.plan}` : ''}</span>
-                    <span className={`${TEXT.note} text-right`}>{out ? `out until ${new Date(account.exhaustedUntil!).toTimeString().slice(0, 5)}` : `${windowText(account, 'five_hour')} · ${windowText(account, 'seven_day')}${paceText(account) ? ` · ${paceText(account)}` : ''}`}</span>
-                  </div>
-                )
-              })}
-            </div>
-          )}
           <div className="mt-2 pt-1"><ClaudeTokenScore /></div>
         </KitCard>}
-
-        {academy && (
-          <KitCard>
-            <div className="mb-2 flex items-baseline justify-between gap-2">
-              <div className={TEXT.label}>Your agents in training</div>
-              <button type="button" className={TEXT.link} onClick={() => setCharacterTab('skills')}>skill map →</button>
-            </div>
-            {training.length
-              ? training.map(trainee => (
-                <div key={trainee.key} className="flex items-baseline justify-between gap-3 py-0.5">
-                  <span className={TEXT.strong}>{trainee.name}{trainee.stone ? ' (stone)' : ''}</span>
-                  <span className={TEXT.note}>{trainee.level.name} · {number(trainee.xp.score)} XP</span>
-                </div>
-              ))
-              : <div className={TEXT.note}>Nobody yet. On the Skills tab, pick one of your agents under Trainee.</div>}
-          </KitCard>
-        )}
         </div>
         </div>
       </div>

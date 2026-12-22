@@ -25,7 +25,7 @@ import { joinOrSplit, joinTakes } from '../../lib/voice/join-takes'
 import { useOasisStore } from '../../store/oasisStore'
 import { getSavedVoiceMessageEngine, voiceMessagePicksReady } from '../../lib/voice/voice-message-engine'
 import { getSavedLocalModel } from '../../lib/voice/local-voice-models'
-import { getMicChoice, openMicrophone } from '../../lib/voice/mic-device'
+import { AGENT_MIC_FENCED_LINE, AgentMicFencedError, getMicChoice, openMicrophone } from '../../lib/voice/mic-device'
 import { MESSAGE_AUDIO_BITS, messageMicConstraints, micLine, micUsed, sizeStep, type MicUsed } from '../../lib/voice/message-audio'
 import { showNotice } from '../forge/GlobalNotice'
 import { missionLaneOf, MISSION_KEEP_AS, missionFileOf, missionTargetOf } from '../../lib/village/mission-voice'
@@ -305,12 +305,13 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     r.stream = await openMicrophone(messageMicConstraints(getMicChoice() !== null))
     r.mic = micUsed(r.stream.getAudioTracks()[0])
     console.info(`[voice-message] recording on ${micLine(r.mic)}`)
-  } catch {
+  } catch (error) {
     if (voiceStore.recordings.get(slot) === r) giveBack()
     markStopped()
     changed()
     tel(take, 'starting', 'gone', 'no-mic')
-    showNotice('No microphone, or the browser is not allowed to use it.', 'error')
+    // The agent mic fence (mic-device.ts): no voice message to an agent while a Collab Room is in view.
+    showNotice(error instanceof AgentMicFencedError ? AGENT_MIC_FENCED_LINE : 'No microphone, or the browser is not allowed to use it.', 'error')
     return { ok: false, reason: 'no-mic' }
   }
   // Stopped or aborted while the microphone was being asked for: no late capture, nobody left listening.

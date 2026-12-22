@@ -146,7 +146,7 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
   /** Skipped: his controls are back already; he lands at the spawn once the world is in, without the show. */
   const landAfterSkip = async (issuedAt: number) => {
     const outcome = await waitForOutcome(issuedAt, false)
-    if (outcome === 'arrived') requestPlayerAvatarTeleport(arrivalPose())
+    if (outcome === 'arrived') requestPlayerAvatarTeleport(arrivalPose(useOasisStore.getState().worldSpawn))
     else if (outcome === 'failed') showNotice(`${worldName || 'That world'} did not open. You are still here.`, 'warn')
     else if (outcome === 'elsewhere') showNotice(`${worldNameOf(useOasisStore.getState().activeWorldId)} opened instead of ${worldName || 'the world you chose'}: an agent changed the world while you travelled.`, 'info')
   }
@@ -209,8 +209,8 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
       return
     }
     if (outcome === 'arrived') {
-      // 5. Out at the new world's middle: the travel view ends, a portal at his back, the roll, it closes.
-      const arrival = arrivalPose()
+      // 5. Out at the new world's spawn (its middle without one; world-travel.ts arrivalPose): the travel view ends, a portal at his back, the roll, it closes.
+      const arrival = arrivalPose(useOasisStore.getState().worldSpawn)
       requestPlayerAvatarTeleport(arrival)
       settlePortalArrivalCamera(camera, arrival)
       window.dispatchEvent(new CustomEvent(PORTAL_TRANSITION_READY_EVENT))
@@ -245,7 +245,7 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
     if (outcome === 'elsewhere') {
       // An agent switched the world (load_world) while he travelled: he comes out at the middle of that one.
       const there = useOasisStore.getState().activeWorldId
-      const arrival = arrivalPose()
+      const arrival = arrivalPose(useOasisStore.getState().worldSpawn)
       requestPlayerAvatarTeleport(arrival)
       settlePortalArrivalCamera(camera, arrival)
       if (uiFocused && useInputManager.getState().inputState === 'ui-focused') useInputManager.getState().returnToPrevious()
@@ -270,7 +270,7 @@ async function runTrip(camera: THREE.Camera, request: WorldTravelRequest): Promi
       for (;;) {
         const state = useOasisStore.getState()
         if (state._worldReady && state.activeWorldId === worldId) {
-          const arrival = arrivalPose()
+          const arrival = arrivalPose(useOasisStore.getState().worldSpawn)
           requestPlayerAvatarTeleport(arrival)
           if (settings.rollReveal) openTravelExit(arrival, worldId, { targetWorldName: worldName })
           note('arrived late: out at the middle')

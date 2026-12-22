@@ -16,7 +16,7 @@
 // Pure: no I/O.
 
 import { nameSkeleton } from './origin.js';
-import { cleanAllowRules, rulesText } from './allow-rules.js';
+import { cleanAllowRules } from './allow-rules.js';
 
 const RULE = /^[A-Za-z][\w-]*(\(.{1,380}\))?$/;
 const MODEL = /^[a-z0-9][a-z0-9.\[\]-]{1,60}$/i;
@@ -106,8 +106,21 @@ export function cleanBuildEnv(e) {
   return out;
 }
 
+/**
+ * Characters nobody sees but that change what is read: text turned around (U+202E and its like), zero-width ones, blanks
+ * that are no plain space (U+00A0, U+3164, U+2800), line separators, and (hasUnseen alone) line breaks and other controls, which could put a line of the asker's own among the
+ * engine's. A request with one is refused (index.js setBuildProfile); a profile that has a hidden one all the same is no
+ * profile, for a dropped bar would loosen it (Hacker, 22 Dec).
+ */
+const HIDDEN = /(?! )[\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
+const HIDDEN_OR_BREAK = /(?! )[\p{Cc}\p{Cf}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/u;
+export function hasUnseen(p, re = HIDDEN_OR_BREAK) {
+  if (typeof p === 'string') return re.test(p);
+  return !!p && typeof p === 'object' && Object.entries(p).some(([k, v]) => re.test(k) || hasUnseen(v, re));
+}
+
 export function cleanBuildProfile(p) {
-  if (!p || typeof p !== 'object') return null;
+  if (!p || typeof p !== 'object' || hasUnseen(p, HIDDEN)) return null;
   const allow = cleanRules(p.allow);
   // deny: rules passed as --disallowedTools, which win over the list (ASI Piller 7 Dec: "Read" alone would reach .env files,
   // ~/.ssh, ~/.claude, AppData). env: fixed variables for the build ({JOB} and {DATE} filled in, profileForJob); envIfToday:
@@ -173,61 +186,197 @@ const BAR_KINDS = [
   ['starting later runs of itself', /^(RemoteTrigger|CronCreate|ScheduleWakeup)$/, ['RemoteTrigger', 'CronCreate', 'ScheduleWakeup']],
   ['clearing a world', /^mcp__oasis__clear_world$/, ['mcp__oasis__clear_world']],
 ];
-/** Deny rules in words: 'messages to other agents, your own Chrome, ...'; a rule of no known kind as it is written. */
-export function barWords(deny = []) {
+/**
+ * Bars in words and rule by rule: words, the kinds; rules, each one those words do not say exactly (a kind of which only
+ * a part is there, one that merely looks like its kind, one of no kind), whole.
+ */
+export function barParts(deny = []) {
   const left = [...deny];
-  const said = [];
-  for (const [words, kind, whole] of BAR_KINDS) {
+  const words = [];
+  const rules = [];
+  for (const [name, kind, whole] of BAR_KINDS) {
     const hit = left.filter((r) => kind.test(r));
     if (!hit.length) continue;
-    said.push(whole.every((w) => [w].flat().some((r) => hit.includes(r))) ? words : `${words} (only some ways)`);
+    const all = whole.every((w) => [w].flat().some((r) => hit.includes(r)));
+    words.push(all ? name : `${name} (only some ways)`);
+    rules.push(...(all ? minus(hit, whole.flat()) : hit));
     for (const r of hit) left.splice(left.indexOf(r), 1);
   }
-  const more = left.length > 8 ? `, and ${left.length - 8} more` : '';
-  return `${[...said, ...left.slice(0, 8).map((r) => short(r, 80))].join(', ')}${more}`;
+  return { words, rules: [...rules, ...left] };
+}
+const modelWords = (m) => { const x = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(m || ''); return x ? `Claude ${x[1][0].toUpperCase()}${x[1].slice(1)} ${x[2]}${x[3] ? `.${x[3]}` : ''}` : m; };
+// The switch only bars the paid service or not; where pictures come from first changes (Anorakdev, 22 Dec).
+const PAID_PICTURES = 'Pictures may come from the paid service.';
+const NO_PAID_PICTURES = 'Pictures never come from the paid service.';
+const GIVES_WAY = 'It gives way to what you run on this PC.';
+/** One of a build's fixed variables as a sentence, or null for plain UTF-8 text, which is nothing he would care about. */
+function settingWords(name, value) {
+  const on = value !== undefined;
+  if (/^PYTHON/.test(name)) return on && /^(utf-?8|1)$/i.test(value) ? null : `How its scripts write text: ${name} is ${on ? value : 'not set any more'}.`;
+  if (name === 'ASIPILL_IMAGE_FALLBACK') return value === '0' ? NO_PAID_PICTURES : PAID_PICTURES;
+  if (name === 'HEAVY_JOB_PRIORITY') return on ? 'It goes ahead of other heavy work on this PC.' : 'It no longer goes ahead of other heavy work on this PC.';
+  return on ? `A setting for its scripts: ${name} is ${value}.` : `A setting its scripts no longer get: ${name}.`;
 }
 
-/** In one line; a longer one ends with a mark. */
-function short(v, n) { const s = clip(v, n + 1); return s.length > n ? `${s.slice(0, n)}…` : s; }
+const LIMITS = 'That stops the usual ways. A script a builder writes itself could get around it.';
+const minus = (a = [], b = []) => a.filter((x) => !b.includes(x));
+const modelName = (m) => (m ? modelWords(m) : "the agent's own model");
+const folderName = (c) => (c ? `the folder ${c}` : "the agent's own folder");
+const lower = (s) => `${s[0].toLowerCase()}${s.slice(1)}`;
+const upper = (s) => `${s[0].toUpperCase()}${s.slice(1)}`;
+const things = (n) => `${n} thing${n === 1 ? '' : 's'}`;
+/** The same text for the same content, whatever the order it was written in. */
+const canon = (x) => (Array.isArray(x) ? `[${x.map(canon).sort().join(',')}]` : x && typeof x === 'object' ? `{${Object.keys(x).sort().map((k) => `${k}:${canon(x[k])}`).join(',')}}` : JSON.stringify(x ?? null));
+/**
+ * A list he is asked to say Yes to, always whole: in the sentence when it is short, else the sentence says how many and
+ * the list stands below, one a line. Never 'the first three' or a cut rule: the asker writes the order and the length
+ * (Hacker's HOLD on cc5aec1b). -> { line, list }
+ */
+function wholeList(head, items) {
+  const text = items.join(', ');
+  if (items.length <= 3 && text.length <= 120) return { line: `${head}: ${text}.`, list: [] };
+  return { line: `${head}: ${things(items.length)}, listed below.`, list: [`${head} (${items.length}):`, ...items] };
+}
+/** Bars, in words where words say it exactly, and rule by rule where they do not. -> { line, list } */
+function wholeBars(head, deny) {
+  const { words, rules } = barParts(deny);
+  if (!words.length) return wholeList(head, rules);
+  const w = rules.length ? wholeList(`${head}, rule by rule`, rules) : null;
+  return { line: `${head}: ${words.join(', ')}.${w && !w.list.length ? ` ${w.line}` : ''}`, list: w?.list || [] };
+}
+/** An agent's own rules (allow-rules.js) -> [{ key, text }]: compared by kind and value, never by the words (Hacker). */
+const ruleEntries = (r) => [
+  ['commands', (x) => `run ${x}`], ['writeUnder', (x) => `write under ${x}`], ['write', (x) => `write the files ${x}`],
+  ['readUnder', (x) => `read under ${x}`], ['read', (x) => `read the files ${x}`],
+  ['tools', (t) => (typeof t === 'string' ? `the world tool ${t}` : `the world tool ${t.tool}, only on ids ${t.ids}`)],
+].flatMap(([kind, say]) => (r?.[kind] || []).map((x) => ({ key: `${kind} ${canon(x)}`, text: say(x) })));
+const textsNotIn = (a, b) => a.filter((x) => !b.some((y) => y.key === x.key)).map((x) => x.text);
+const PROFILE_FIELDS = ['model', 'cwd', 'allow', 'deny', 'env', 'envIfToday', 'lowPriority', 'full', 'rules', 'atMostAlive'];
 
-const modelWords = (m) => { const x = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(m || ''); return x ? `Claude ${x[1][0].toUpperCase()}${x[1].slice(1)} ${x[2]}${x[3] ? `.${x[3]}` : ''}` : m; };
-/** One of a build's fixed variables as a sentence, or null for one that changes nothing he would care about (text encoding). */
-function settingWords(name, value) {
-  if (/^PYTHON/.test(name)) return null;
-  const on = value !== undefined;
-  if (name === 'ASIPILL_IMAGE_FALLBACK') return value === '0' ? 'Pictures only from the ChatGPT plan, never the paid service.' : 'When the ChatGPT plan fails, a picture may come from the paid service.';
-  if (name === 'HEAVY_JOB_PRIORITY') return on ? 'It goes ahead of other heavy work on this PC.' : 'It no longer goes ahead of other heavy work on this PC.';
-  return on ? `A setting for its scripts: ${name} is ${short(value, 300)}.` : `A setting its scripts no longer get: ${name}.`;
+/**
+ * What differs between the list he approved (`now`, the engine's own copy) and the one asked for, field by field, never
+ * from the asker's words (Anorakdev, 22 Dec: a move from Opus 5.5 to 5.6 read like a brand-new permission to do
+ * anything) -> [{ field, more, line, list }]. more: they may do more without asking. list: the rules themselves, whole,
+ * when the line has no room for them. The dearest news first. A field this code does not know is named, so "only the
+ * model changes" is said only when it is so.
+ */
+export function buildChanges(next, now) {
+  const out = [];
+  const add = (field, said, more = false) => out.push({ field, more, ...(typeof said === 'string' ? { line: said, list: [] } : said) });
+  if (next.full && !now.full) add('full', 'They may do anything without asking, not only what is on their list.', true);
+  if (!next.full && now.full) add('full', 'They may no longer do anything they like, only what is on their list.');
+  const gone = minus(now.deny, next.deny);
+  const barred = minus(next.deny, now.deny);
+  if (gone.length) {
+    const w = wholeBars('No longer barred', gone);
+    add('deny', next.full && !next.deny?.length ? { ...w, line: `${w.line} Nothing is barred.` } : w, true);
+  }
+  const added = minus(next.allow, now.allow);
+  const dropped = minus(now.allow, next.allow);
+  if (next.full && (added.length || dropped.length)) add('allow', 'Their list changes too. It means nothing while they may do anything.');
+  if (added.length) add('allow', wholeList(next.full ? 'New on that list' : 'New without asking', added), !next.full);
+  if (dropped.length) add('allow', wholeList(next.full ? 'Off that list' : 'Off the list of what they do without asking', dropped));
+  if (canon(next.rules) !== canon(now.rules)) {
+    const has = ruleEntries(next.rules); const had = ruleEntries(now.rules);
+    const wider = textsNotIn(has, had); const less = textsNotIn(had, has);
+    if (wider.length) add('rules', wholeList('New in their own rules', wider), true);
+    if (less.length) add('rules', wholeList('Off their own rules', less));
+  }
+  if (barred.length) add('deny', wholeBars('Barred from now on', barred));
+  if ((next.model || null) !== (now.model || null)) add('model', `The model: from ${modelName(now.model)} to ${modelName(next.model)}.`);
+  if ((next.cwd || null) !== (now.cwd || null)) add('cwd', `Where they work: from ${folderName(now.cwd)} to ${folderName(next.cwd)}.`);
+  if ((next.atMostAlive || 4) !== (now.atMostAlive || 4)) add('atMostAlive', `At most ${next.atMostAlive || 4} at a time, until now ${now.atMostAlive || 4}.`);
+  for (const k of ['env', 'envIfToday']) {
+    const a = next[k] || {}; const b = now[k] || {};
+    for (const n of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      if (a[n] === b[n]) continue;
+      const said = settingWords(n, a[n]) || `How its scripts write text: ${n} is ${a[n]}.`;
+      add(`${k}.${n}`, k === 'env' ? said : `Only for today's one: ${lower(said)}`);
+    }
+  }
+  if (Boolean(next.lowPriority) !== Boolean(now.lowPriority)) add('lowPriority', next.lowPriority ? GIVES_WAY : 'It no longer gives way to what you run on this PC.');
+  for (const k of new Set([...Object.keys(next), ...Object.keys(now)])) {
+    if (!PROFILE_FIELDS.includes(k) && canon(next[k]) !== canon(now[k])) add(k, `Something this Oasis has no words for changes too: ${k} is ${JSON.stringify(next[k] ?? null)}.`, true);
+  }
+  return out;
+}
+
+/** How they run and with what, in lines; `skip`: the fields said elsewhere already. */
+function runLines(p, skip = new Set()) {
+  const runs = [
+    skip.has('model') ? null : `on ${modelName(p.model)}`,
+    skip.has('cwd') ? null : `in ${folderName(p.cwd)}`,
+    skip.has('atMostAlive') ? null : `at most ${p.atMostAlive || 4} at a time`,
+  ].filter(Boolean);
+  const out = runs.length ? [`Each runs ${runs.join(', ')}.`] : [];
+  for (const k of ['env', 'envIfToday']) {
+    for (const [n, v] of Object.entries(p[k] || {})) {
+      const w = skip.has(`${k}.${n}`) ? null : settingWords(n, v);
+      if (w) out.push(k === 'env' ? w : `Only for today's one: ${lower(w)}`);
+    }
+  }
+  if (p.lowPriority && !skip.has('lowPriority')) out.push(GIVES_WAY);
+  return out;
 }
 
 /**
- * What the owner is asked when someone wants a wider build list for `name` (index.js setBuildProfile), on his page and on
- * Telegram alike -> { what, lines }. The grant comes first and whole (the owner, 10 Dec: '45 rules against it' read to him
- * as rules he was signing). Then what is not barred any more and the warning about its own scripts, then the rest in short
- * lines; a long list of what is added comes last, so nothing that matters is below it, out of sight (Merge Kid, 10 Dec).
- * A full build is said whole every time, whatever it had before. by: 'by Tyler (an agent of this village)'.
+ * What the owner is asked when someone wants a wider build list for `name` (index.js setBuildProfile) ->
+ * { what, lines, first }. On his page the first `first` lines stand under `what`, the rest behind a click; Telegram and
+ * the dialog, where nothing can be clicked open, show them all (the owner, 22 Dec: far too long).
+ * The rule (Merge Goat's and Hacker's HOLDs on cc5aec1b, Anorakdev, 22 Dec): everything new stands before the click, whole,
+ * however long; only what he approved before goes behind it. So a first request has no click. Nothing is sorted by
+ * danger or shortened: the asker writes the order. The rules themselves stand last, what gives
+ * more before what holds back.
+ * With a list he approved before (now): what differs opens it, the rest is said to stay as he approved it. A full build
+ * whose bars fall is still said whole (Merge Goat). by: 'by Tyler (an agent of this village)'.
  */
 export function buildAskWords({ name, next, now = null, by = '' }) {
-  const oldEnv = { ...(now?.env || {}) }; const env = { ...(next.env || {}) };
-  const today = { ...(next.envIfToday || {}) }; const oldToday = { ...(now?.envIfToday || {}) };
-  const settings = (a, b, every) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((n) => every ? n in a || n in b : a[n] !== b[n]).map((n) => settingWords(n, a[n])).filter(Boolean);
-  const gone = (now?.deny || []).filter((r) => !(next.deny || []).includes(r));
-  const added = next.full ? [] : next.allow.filter((t) => !(now?.allow || []).includes(t));
-  const rules = !next.full && next.rules && !buildRulesWithin({ rules: next.rules }, now);
-  const lines = [];
-  if (gone.length) lines.push(`No longer barred: ${barWords(gone)}.`);
-  if (!next.full && scriptsWarning(next.allow)) lines.push(scriptsWarning(next.allow));
-  if (next.deny?.length) lines.push(`Still barred: ${barWords(next.deny)}.`, 'That stops the usual ways. A script a builder writes itself could get around it.');
-  else if (next.full) lines.push('Nothing is barred.');
-  const cwd = next.cwd ? `in the folder ${next.cwd}` : "in the agent's own folder";
-  lines.push(`Each runs on ${next.model ? modelWords(next.model) : "the agent's own model"}, ${cwd}, at most ${next.atMostAlive || 4} at a time.`);
-  lines.push(...settings(env, oldEnv, next.full));
-  for (const s of settings(today, oldToday, next.full)) lines.push(`Only for today's one: ${s[0].toLowerCase()}${s.slice(1)}`);
-  if (now?.lowPriority && !next.lowPriority) lines.push('It no longer gives way to what you run on this PC.');
-  if (by) lines.push(`Asked ${by}.`);
-  if (rules) lines.push(`Its own rules: ${rulesText(next.rules)}`);
-  if (added.length) lines.push(`New on the list of what they run without asking (${added.length}):`, ...added);
-  return { what: next.full ? `${name} builders may do anything without asking.` : added.length || rules ? `${name} builders may do more without asking.` : `${name} builders run in a new way.`, lines };
+  const asked = by ? [`Asked ${by}.`] : [];
+  const words = (what, first, stays = []) => ({ what, lines: [...first, ...stays], first: first.length });
+  const warning = next.full ? '' : scriptsWarning(next.allow);
+  if (!now) {
+    const list = next.allow.length ? wholeList(next.full ? 'Their list, which means nothing while they may do anything' : 'Without asking', next.allow) : null;
+    const own = !next.full && next.rules ? wholeList('Their own rules let them', ruleEntries(next.rules).map((x) => x.text)) : null;
+    const bars = next.deny?.length ? wholeBars('Barred', next.deny) : null;
+    const more = !next.full && (list || own);
+    return words(next.full ? `${name} builders may do anything without asking.` : more ? `${name} builders may do more without asking.` : `${name} builders run in a new way.`, [
+      ...(more ? [own?.line, list?.line, warning].filter(Boolean) : []),
+      ...(bars ? [bars.line, LIMITS] : next.full ? ['Nothing is barred.'] : []),
+      ...runLines(next), ...(next.full && list ? [list.line] : []), ...asked,
+      ...(own?.list || []), ...(list?.list || []), ...(bars?.list || []),
+    ]);
+  }
+  const changes = buildChanges(next, now);
+  const changed = new Set(changes.map((c) => c.field));
+  const more = changes.some((c) => c.more);
+  const [one] = changes;
+  // One short change is said in the heading, which does not scroll; a longer one stands under it (Merge Kid).
+  const onlyOne = changes.length === 1 && !more && !one.list.length && (one.field === 'model' || one.line.length <= 120);
+  // This line also stands alone (Mindcraft's log, the small window at a desk), so it never says less than there is.
+  const what = next.full && more ? `${name} builders may do anything without asking.`
+    : more ? `${name} builders may do more without asking.`
+      : onlyOne && one.field === 'model' ? `${name} builders: only the model changes, from ${modelName(now.model)} to ${modelName(next.model)}.`
+        : onlyOne ? `${name} builders, one change: ${lower(one.line)}` : `${name} builders: ${things(changes.length)} change${changes.length === 1 ? 's' : ''}.`;
+  const first = onlyOne ? [] : changes.map((c) => c.line);
+  const warned = warning && !now.full && scriptsWarning(now.allow) === warning;
+  if (warning && !warned) first.push(warning);
+  const kept = (next.deny || []).filter((r) => (now.deny || []).includes(r));
+  if (next.deny?.length && !kept.length) first.push(LIMITS);
+  first.push(next.full && now.full && !more ? 'The rest stays as you approved it: they may do anything without asking.' : 'The rest stays as you approved it.');
+
+  const stays = [];
+  const bars = kept.length ? wholeBars('Barred', kept) : null;
+  if (bars) stays.push(bars.line, LIMITS, ...bars.list);
+  else if (next.full && now.full && !next.deny?.length && !changed.has('deny')) stays.push('Nothing is barred.');
+  stays.push(...runLines(next, changed));
+  if (warned) stays.push(warning);
+  const had = ruleEntries(now.rules);
+  const own = ruleEntries(next.rules).filter((x) => had.some((y) => y.key === x.key)).map((x) => x.text);
+  if (own.length) stays.push(`Their own rules (${own.length}):`, ...own.map(upper));
+  const allow = next.full ? [] : next.allow.filter((r) => now.allow.includes(r));
+  if (allow.length) stays.push(`What they do without asking (${allow.length}):`, ...allow);
+  const lists = changes.flatMap((c) => c.list);
+  return words(what, [...first, ...asked, ...lists], stays.length ? ['Already approved by you:', ...stays] : []);
 }
 
 /** The failing line of a stopped build (index.js buildStop): his words in one line of 200 at most, or the time-out line. */
@@ -332,11 +481,11 @@ export function buildRefusedLine(title, what) {
 
 /**
  * Rules that let a build run code it chooses (Tyler, Merge Goat 5 Dec: with them its list is a tripwire, not a wall):
- * bare Bash; or an interpreter whose script is open: nothing named after its flags (any arguments, -c, -e), or a name
+ * bare Bash or PowerShell; or an interpreter whose script is open: nothing named after its flags (any arguments, -c, -e), or a name
  * with a wildcard (a module or a script in a folder the build writes). A fixed script (python viz/render.py:*) is not
  * counted. -> the matching rules.
  */
-const INTERPRETER = /^(node|python3?|py|pwsh|powershell|cmd|bash|sh|deno|bun|npx|uv|\S*python(\.exe)?|\S*node(\.exe)?)$/i;
+const INTERPRETER = /^((node|python3?|py|pwsh|powershell|cmd|bash|sh|deno|bun|npx|uv|\S*python|\S*node)(\.exe)?|iex|invoke-expression|start-process|saps|start)$/i;
 // Tools that run commands of their own when their arguments are open (Merge Goat 5 Dec: git -c core.pager or aliases,
 // npm/pnpm/yarn run with scripts the build can edit, make with its Makefile).
 const RUNNERS = /^(git|npm|pnpm|yarn|make|nmake|cargo|go|gradle|mvn)$/i;
@@ -345,11 +494,14 @@ export function runsOwnScripts(allow = []) {
   // With a file-writing rule on the list, even a fixed script can be rewritten and then run.
   const canWrite = allow.some((r) => EDITS.test(r));
   return allow.filter((r) => {
-    if (r === 'Bash') return true;
-    const m = /^Bash\((.*)\)$/.exec(r);
+    if (r === 'Bash' || r === 'PowerShell') return true;
+    const m = /^(?:Bash|PowerShell)\((.*)\)$/.exec(r);
     if (!m) return false;
     const open = /:\*$|\s\*$/.test(m[1].trim());
-    const tokens = m[1].replace(/:\*$/, '').trim().split(/\s+/);
+    // PowerShell's call sign before a program ('& node x') is not the program.
+    const tokens = m[1].replace(/:\*$/, '').trim().replace(/^&\s*/, '').split(/\s+/);
+    // No program named, or any program whose name fits: it chooses.
+    if (!tokens[0] || tokens[0].startsWith('*')) return true;
     // A runner counts with open arguments, or at all once the list can write files (package.json, a Makefile).
     if (RUNNERS.test(tokens[0])) return canWrite || open || tokens.some((t) => t.includes('*'));
     if (!INTERPRETER.test(tokens[0])) return false;

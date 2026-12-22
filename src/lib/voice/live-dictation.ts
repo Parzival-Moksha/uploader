@@ -6,7 +6,7 @@
 // Ported from Tyler (C:/7f_Tyler/Tyler/public/js/ears.js).
 
 import { withLocalToken } from '../local-token'
-import { openMicrophone } from './mic-device'
+import { AgentMicFencedError, openMicrophone } from './mic-device'
 import { resolveAgentEngineUrl } from '../agent-engine-client'
 import { getVoiceTypingEngine, type VoiceTypingEngine } from './voice-typing-engine'
 import { getLocalModel } from './local-voice-models'
@@ -135,9 +135,11 @@ export async function startLiveDictation(handlers: LiveDictationHandlers): Promi
   const idle: LiveDictation = { stop() {}, cancel() {} }
   try {
     // The input chosen in Settings > Sound > Microphone (mic-device.ts), else the system default.
-    stream = await openMicrophone({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true })
-  } catch {
+    // Through the agent mic fence: refused in a Collab Room; a room coming into view ends the dictation.
+    stream = await openMicrophone({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, { onFenced: () => finish() })
+  } catch (error) {
     finish()
+    if (error instanceof AgentMicFencedError) throw error
     throw new Error("No microphone here, or the browser isn't allowed to use it (click the icon left of the address)")
   }
   if (done) {

@@ -28,6 +28,7 @@ import {
   resolveVisitorDisplayName,
   visitorAvatarForSeed,
 } from '@/lib/multiplayer-identity'
+import { isShippedGalleryAvatar } from '@/lib/collab/collab-avatar-client'
 import { withProfileAvatarBust } from '@/lib/profile-avatar-url'
 import { readProfile } from '@/lib/profile-client'
 import { showNotice } from './GlobalNotice'
@@ -252,7 +253,11 @@ function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomP
   const smoothedSpeedRef = useRef<number>(0)
   const [speed, setSpeed] = useState(0)
   const color = player.color || '#38bdf8'
-  const avatarUrl = resolveRemotePlayerAvatarUrl(player)
+  // 4B: a seat with its own GLB shows a gallery body until that file is in (and if it never is).
+  const listedAvatarUrl = resolveRemotePlayerAvatarUrl(player)
+  const avatarUrl = player.collabGlb && !isShippedGalleryAvatar(listedAvatarUrl)
+    ? visitorAvatarForSeed(player.playerId || player.sessionId || 'remote-visitor')
+    : listedAvatarUrl
   const displayName = resolveVisitorDisplayName(player.playerId || player.sessionId, {
     profileName: player.displayName,
   })
@@ -415,6 +420,8 @@ function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomP
     <RemoteVRMAvatar
       ref={groupRef}
       avatarUrl={avatarUrl}
+      // A shipped gallery body is never swapped for an uploaded file (Merge Kid's 4254): no file is even fetched.
+      collabGlb={isShippedGalleryAvatar(listedAvatarUrl) ? undefined : player.collabGlb}
       profileAvatarUrl={player.profileAvatarUrl}
       cacheKey={player.sessionId}
       combatId={`pvp:${player.sessionId}`}

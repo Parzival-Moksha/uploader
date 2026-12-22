@@ -7,6 +7,7 @@
 // Same interface as live-dictation.ts, so village-dictation.ts and every box that shows it (the composer, the T
 // window) work unchanged: partial lines while he talks, a final line once he pauses, stop() settles and ends.
 
+import { AGENT_MIC_FENCED_LINE, AgentMicFencedError, agentGetUserMedia } from './mic-device'
 import { dictationStartStopped, type DictationLine, type LiveDictation, type LiveDictationHandlers } from './live-dictation'
 
 /** The bits of SpeechRecognition used here (lib.dom has no types for it in this TypeScript). */
@@ -82,8 +83,10 @@ export async function startBrowserDictation(handlers: LiveDictationHandlers): Pr
   // meter should show what it hears.
   let stream: MediaStream | null = null
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
-  } catch {
+    // The agent mic fence: refused in a Collab Room (the recogniser never starts); a room coming into view ends it.
+    stream = await agentGetUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }, { onFenced: () => fenced() })
+  } catch (error) {
+    if (error instanceof AgentMicFencedError) throw error
     throw new Error("No microphone here, or the browser isn't allowed to use it (click the icon left of the address)")
   }
   // Stopped while the browser asked for the mic: the recogniser never starts, and the mic goes off (Merge Kid on 4f7e1510).
@@ -128,6 +131,15 @@ export async function startBrowserDictation(handlers: LiveDictationHandlers): Pr
     stream?.getTracks().forEach(track => track.stop())
     ctx?.close().catch(() => {})
     onDone?.({ firstWordsS, settleS: stopAt === null ? null : (performance.now() - stopAt) / 1000, audioS: (performance.now() - startedAt) / 1000 })
+  }
+
+  // A Collab Room came into view: the fence already stopped the tracks; the recogniser goes too, at once.
+  const fenced = () => {
+    if (done) return
+    stopping = true
+    try { recognition?.abort() } catch { /* gone */ }
+    onError?.(AGENT_MIC_FENCED_LINE)
+    finish()
   }
 
   const run = () => {

@@ -1,5 +1,5 @@
 // ░▒▓ CRAFT MODELS — who writes the primitives for text-to-3D (Craft) ▓▒░
-// Claude Code first: Opus 5.5 and Fable 5.2 through the owner's own Claude Code login (craft-claude-code.ts,
+// Claude Code first: Opus 5.6, Sonnet 5.6, Fable 5.2 and Opus 5.5 through the owner's own Claude Code login (craft-claude-code.ts,
 // local only). Then OpenRouter (the owner, 27 Nov: "we are November 2026... Gemini 4 Neon, GPT 6.2 Sol, GPT 6.2 Astra,
 // DeepSeek V4.1 1017... gemini 3.1, 3.5, Jesus, this is so old, those go"): OpenRouter's newest, each checked on
 // 27 Nov 2026 to answer a craft-shaped request with clean JSON. Which ones a machine can use: craftModelAvailability.
@@ -17,8 +17,13 @@ export interface CraftModelOption {
 }
 
 export const CRAFT_MODEL_OPTIONS: readonly CraftModelOption[] = [
-  { id: 'cc-opus-5-5', label: 'Claude Code · Opus 5.5', provider: 'claude-code', cliModel: 'claude-opus-5-5' },
+  // 21 Dec 2026: Opus 5.6 and Sonnet 5.6 came out (the owner: full support). The 5.5 ids stay, so a saved choice of one
+  // still crafts with it.
+  { id: 'cc-opus-5-6', label: 'Claude Code · Opus 5.6', provider: 'claude-code', cliModel: 'claude-opus-5-6' },
+  { id: 'cc-sonnet-5-6', label: 'Claude Code · Sonnet 5.6', provider: 'claude-code', cliModel: 'claude-sonnet-5-6' },
   { id: 'cc-fable-5-2', label: 'Claude Code · Fable 5.2', provider: 'claude-code', cliModel: 'claude-fable-5-2' },
+  { id: 'cc-opus-5-5', label: 'Claude Code · Opus 5.5', provider: 'claude-code', cliModel: 'claude-opus-5-5' },
+  { id: 'anthropic/claude-opus-5.6', label: 'Claude Opus 5.6', provider: 'openrouter' },
   { id: 'anthropic/claude-opus-5.5', label: 'Claude Opus 5.5', provider: 'openrouter' },
   { id: 'anthropic/claude-fable-5.2', label: 'Claude Fable 5.2', provider: 'openrouter' },
   { id: 'openai/gpt-6.3-astra', label: 'GPT-6.3 Astra', provider: 'openrouter' },
@@ -26,6 +31,7 @@ export const CRAFT_MODEL_OPTIONS: readonly CraftModelOption[] = [
   { id: 'openai/gpt-6.2-sol', label: 'GPT-6.2 Sol', provider: 'openrouter' },
   { id: 'google/gemini-4-neon', label: 'Gemini 4 Neon', provider: 'openrouter' },
   { id: 'google/gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', provider: 'openrouter' },
+  { id: 'anthropic/claude-sonnet-5.6', label: 'Claude Sonnet 5.6', provider: 'openrouter' },
   { id: 'anthropic/claude-sonnet-5.5', label: 'Claude Sonnet 5.5', provider: 'openrouter' },
   { id: 'qwen/qwen4-max', label: 'Qwen4 Max', provider: 'openrouter' },
   { id: 'moonshotai/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', provider: 'openrouter' },
@@ -36,8 +42,8 @@ export const CRAFT_MODEL_OPTIONS: readonly CraftModelOption[] = [
 
 export type CraftModelId = string
 
-/** What the craft picker starts on: Claude Code with Opus 5.5. */
-export const DEFAULT_CRAFT_CHOICE = 'cc-opus-5-5'
+/** What the craft picker starts on: Claude Code with Opus 5.6. */
+export const DEFAULT_CRAFT_CHOICE = 'cc-opus-5-6'
 /** The OpenRouter routes' default (and what a hosted visitor's Claude Code choice crafts with). */
 export const DEFAULT_CRAFT_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
 
@@ -80,7 +86,7 @@ export function normalizeCraftModelId(value: unknown): string {
   return ALLOWED_CRAFT_MODELS.includes(requested) ? requested : DEFAULT_CRAFT_MODEL
 }
 
-/** For the picker: any listed model (Claude Code included), earlier Claude Code ids as Opus 5.5, else the default. */
+/** For the picker: any listed model (Claude Code included), earlier Claude Code ids as the default (Opus 5.6), else the default. */
 export function normalizeCraftChoice(value: unknown): string {
   const requested = clean(value)
   if (LEGACY_CLAUDE_CODE.has(requested)) return DEFAULT_CRAFT_CHOICE
@@ -90,7 +96,7 @@ export function normalizeCraftChoice(value: unknown): string {
 /** The CLI model when this choice crafts through Claude Code, else null. */
 export function claudeCodeCraftModel(value: unknown): string | null {
   const requested = clean(value)
-  if (LEGACY_CLAUDE_CODE.has(requested)) return 'claude-opus-5-5'
+  if (LEGACY_CLAUDE_CODE.has(requested)) return 'claude-opus-5-6'
   return CRAFT_MODEL_OPTIONS.find(option => option.id === requested && option.provider === 'claude-code')?.cliModel || null
 }
 

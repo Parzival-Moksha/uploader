@@ -16,6 +16,7 @@ import { getLiveObjectTransform } from '@/lib/live-object-transforms'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { useUILayer } from '@/lib/input-manager'
 import { useAudioManager } from '@/lib/audio-manager'
+import { agentGetUserMedia } from '@/lib/voice/mic-device'
 import {
   base64ToBytes,
   extractPcmSampleRate,
@@ -47,6 +48,8 @@ import {
 } from '@/lib/gemini-live'
 import { useOasisStore } from '@/store/oasisStore'
 import { useVoiceWindowLine } from '@/lib/village/voice-window-menu'
+import { createMicStartGuard, openGeminiMicCapture } from '@/lib/voice/gemini-mic-capture'
+import { isGeminiPromptOwner, registerGeminiPromptPanel, type GeminiPromptPanel } from '@/lib/gemini-prompt-owner'
 import { AvatarGallery } from './AvatarGallery'
 import { Roll } from '@/components/ui-kit/Roll'
 
@@ -56,6 +59,8 @@ interface GeminiLivePanelProps {
   embedded?: boolean
   hideCloseButton?: boolean
   windowId?: string
+  /** The closed panel asks to be shown when the test altar's prompt starts it, so no session ever runs unseen (Hacker). */
+  onRequestOpen?: () => void
 }
 
 interface GeminiTranscriptMessage {
@@ -342,6 +347,7 @@ export function GeminiLivePanel({
   embedded = false,
   hideCloseButton = false,
   windowId,
+  onRequestOpen,
 }: GeminiLivePanelProps) {
   useUILayer('gemini-live', isOpen && !embedded)
   const playHover = () => useAudioManager.getState().play('buttonHover')
@@ -394,6 +400,13 @@ export function GeminiLivePanel({
   const goAwayReconnectTimeoutRef = useRef<number | null>(null)
   const goAwayWarningShownRef = useRef(false)
   const startSessionRef = useRef<((options?: { force?: boolean; reason?: string }) => Promise<void>) | null>(null)
+  // The mic opens only after his own press: Start conversation or Mic on. A session the test altar's prompt started
+  // stays text-only until then (Hacker, 19 Dec: world-data labels must never open a mic). A rolling reconnect keeps it.
+  const micArmedRef = useRef(false)
+  // One mic start at a time; Stop and Close cancel a pending one (Merge Kid's page hold 4222).
+  const micStartGuardRef = useRef(createMicStartGuard())
+  // The agent mic fence ends the conversation when a Collab Room comes into view (mic-device.ts).
+  const stopConversationRef = useRef<(() => void) | null>(null)
   const userMessageIdRef = useRef('')
   const assistantMessageIdRef = useRef('')
   const toolMessageByCallIdRef = useRef<Map<string, string>>(new Map())
@@ -667,6 +680,7 @@ export function GeminiLivePanel({
   }, [attachOutputStreamToLipSync, ensureOutputAudioContext])
 
   const stopMicrophone = useCallback(() => {
+    micStartGuardRef.current.cancel()
     const ws = websocketRef.current
     if (ws?.readyState === WebSocket.OPEN) {
       try {
@@ -750,61 +764,72 @@ export function GeminiLivePanel({
       appendMessage({ role: 'system', content: 'Gemini Live conversation stopped.', status: 'done' })
     }
   }, [appendMessage, finishAgentWork, stopMicrophone, stopOutputAudio])
+  stopConversationRef.current = () => {
+    micArmedRef.current = false
+    disconnect()
+  }
 
   const startMicrophone = useCallback(async (ws: WebSocket, attempt: number) => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       throw new Error('Browser microphone capture is unavailable.')
     }
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
+    // A second Mic on press while one start is pending, or with a mic already open, does nothing.
+    const ticket = micStartGuardRef.current.begin(micStreamRef.current !== null)
+    if (!ticket) return
+    const capture = await openGeminiMicCapture(ticket, {
+      // The agent mic fence: refused in a Collab Room; a room coming into view ends the conversation.
+      openStream: constraints => agentGetUserMedia(constraints, { onFenced: () => stopConversationRef.current?.() }),
+      createAudioContext: () => {
+        const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        return AC ? new AC() : null
       },
-    })
-    if (connectAttemptRef.current !== attempt || websocketRef.current !== ws) {
-      stream.getTracks().forEach(track => track.stop())
-      return
-    }
+      // Built while the start still owns the mic: a throw here stops the tracks and closes the context (Kid's 4227).
+      buildGraph: (stream, ctx) => {
+        const source = ctx.createMediaStreamSource(stream)
+        const processor = ctx.createScriptProcessor(4096, 1, 1)
+        const silentGain = ctx.createGain()
+        silentGain.gain.value = 0
 
-    const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!AC) {
-      stream.getTracks().forEach(track => track.stop())
-      throw new Error('Web Audio is unavailable in this browser.')
-    }
+        processor.onaudioprocess = event => {
+          if (connectAttemptRef.current !== attempt || ws.readyState !== WebSocket.OPEN) return
+          const input = event.inputBuffer.getChannelData(0)
+          const resampled = resampleFloat32(input, ctx.sampleRate, GEMINI_LIVE_INPUT_SAMPLE_RATE)
+          if (resampled.length === 0) return
+          ws.send(JSON.stringify({
+            realtimeInput: {
+              audio: {
+                mimeType: `audio/pcm;rate=${GEMINI_LIVE_INPUT_SAMPLE_RATE}`,
+                data: float32ToPcm16Base64(resampled),
+              },
+            },
+          }))
+        }
 
-    const ctx = new AC()
-    await ctx.resume().catch(() => {})
-    const source = ctx.createMediaStreamSource(stream)
-    const processor = ctx.createScriptProcessor(4096, 1, 1)
-    const silentGain = ctx.createGain()
-    silentGain.gain.value = 0
-
-    processor.onaudioprocess = event => {
-      if (connectAttemptRef.current !== attempt || ws.readyState !== WebSocket.OPEN) return
-      const input = event.inputBuffer.getChannelData(0)
-      const resampled = resampleFloat32(input, ctx.sampleRate, GEMINI_LIVE_INPUT_SAMPLE_RATE)
-      if (resampled.length === 0) return
-      ws.send(JSON.stringify({
-        realtimeInput: {
-          audio: {
-            mimeType: `audio/pcm;rate=${GEMINI_LIVE_INPUT_SAMPLE_RATE}`,
-            data: float32ToPcm16Base64(resampled),
-          },
-        },
-      }))
-    }
-
-    source.connect(processor)
-    processor.connect(silentGain)
-    silentGain.connect(ctx.destination)
-
-    micStreamRef.current = stream
-    inputAudioContextRef.current = ctx
-    inputSourceRef.current = source
-    inputProcessorRef.current = processor
-    inputSilentGainRef.current = silentGain
-    setListening(true)
+        source.connect(processor)
+        processor.connect(silentGain)
+        silentGain.connect(ctx.destination)
+        return { source, processor, silentGain }
+      },
+      // Handed over in the same step the start lets go, so stopMicrophone owns it from the next instant on.
+      adopt: ({ stream, ctx, graph: { source, processor, silentGain } }) => {
+        try {
+          micStreamRef.current = stream
+          inputAudioContextRef.current = ctx
+          inputSourceRef.current = source
+          inputProcessorRef.current = processor
+          inputSilentGainRef.current = silentGain
+        } catch (error) {
+          // The capture releases this stream and context on the throw: no ref keeps them (Hacker's nit, 19 Dec).
+          if (micStreamRef.current === stream) micStreamRef.current = null
+          if (inputAudioContextRef.current === ctx) inputAudioContextRef.current = null
+          if (inputSourceRef.current === source) inputSourceRef.current = null
+          if (inputProcessorRef.current === processor) inputProcessorRef.current = null
+          if (inputSilentGainRef.current === silentGain) inputSilentGainRef.current = null
+          throw error
+        }
+      },
+    }, () => connectAttemptRef.current === attempt && websocketRef.current === ws)
+    if (capture) setListening(true)
   }, [])
 
   const executeGeminiToolCalls = useCallback(async (calls: GeminiFunctionCall[], ws: WebSocket, attempt: number) => {
@@ -927,7 +952,13 @@ export function GeminiLivePanel({
     if (payload.setupComplete !== undefined) {
       setConnectionState('connected')
       setConnectionDetail('Gemini Live is connected. Speak now.')
-      appendMessage({ role: 'system', content: 'Gemini Live setup complete. Microphone is streaming.', status: 'done' })
+      const micArmed = micArmedRef.current
+      appendMessage({
+        role: 'system',
+        content: micArmed ? 'Gemini Live setup complete. Microphone is streaming.' : 'Gemini Live setup complete. The microphone is off: press Mic on to talk.',
+        status: 'done',
+      })
+      if (!micArmed) setConnectionDetail('Gemini Live is connected. The microphone is off.')
       attachOutputStreamToLipSync(outputDestinationRef.current?.stream || null)
       const pendingPrompt = pendingExternalPromptRef.current.trim()
       if (pendingPrompt && ws.readyState === WebSocket.OPEN) {
@@ -941,6 +972,7 @@ export function GeminiLivePanel({
         appendMessage({ role: 'user', content: pendingPrompt, status: 'done' })
         setConnectionDetail('Sent test result prompt to Gemini Live.')
       }
+      if (!micArmed) return
       try {
         await startMicrophone(ws, attempt)
       } catch (error) {
@@ -1118,6 +1150,8 @@ export function GeminiLivePanel({
         }),
       })
       const payload = await response.json().catch(() => null)
+      // Stopped or closed while the token was minting: open nothing.
+      if (connectAttemptRef.current !== attempt) return
       if (!response.ok) {
         throw new Error(payload?.error || `Session request failed (${response.status})`)
       }
@@ -1230,6 +1264,7 @@ export function GeminiLivePanel({
   const sendExternalPrompt = useCallback((prompt: string) => {
     const text = prompt.trim()
     if (!text) return
+    onRequestOpen?.()
     const ws = websocketRef.current
     if (ws?.readyState === WebSocket.OPEN && connectionState === 'connected') {
       ws.send(JSON.stringify({
@@ -1245,12 +1280,38 @@ export function GeminiLivePanel({
 
     pendingExternalPromptRef.current = text
     appendMessage({ role: 'system', content: 'Queued test result prompt for Gemini Live.', status: 'done' })
+    // A start from the altar is never his press: text only until he presses Mic on.
+    if (connectionState !== 'starting') micArmedRef.current = false
     void startSessionRef.current?.({ force: connectionState === 'error' || connectionState === 'stopped' || connectionState === 'idle', reason: 'Starting Gemini test review.' })
-  }, [appendMessage, connectionState])
+  }, [appendMessage, connectionState, onRequestOpen])
+
+  const startMicFromPress = useCallback(() => {
+    const ws = websocketRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN || connectionState !== 'connected') return
+    micArmedRef.current = true
+    const attempt = connectAttemptRef.current
+    setConnectionDetail('Gemini Live is connected. Speak now.')
+    void startMicrophone(ws, attempt).catch(error => {
+      const message = error instanceof Error ? error.message : 'Microphone start failed.'
+      setConnectionDetail(message)
+      appendMessage({ role: 'system', content: message, status: 'done' })
+    })
+  }, [appendMessage, connectionState, startMicrophone])
+
+  // One tutor prompt owner: the closed panel, which opens itself; with none mounted, a saved window's (gemini-prompt-owner).
+  const promptPanelRef = useRef<GeminiPromptPanel | null>(null)
+  if (!promptPanelRef.current) promptPanelRef.current = { windowId: windowId ?? null }
+  useEffect(() => {
+    const panel = promptPanelRef.current
+    if (!panel) return
+    return registerGeminiPromptPanel(panel)
+  }, [])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
     const handler = (event: Event) => {
+      const panel = promptPanelRef.current
+      if (!panel || !isGeminiPromptOwner(panel)) return
       const detail = (event as CustomEvent<{ prompt?: unknown }>).detail
       if (typeof detail?.prompt === 'string') sendExternalPrompt(detail.prompt)
     }
@@ -1381,6 +1442,21 @@ export function GeminiLivePanel({
   useEffect(() => {
     return () => disconnect({ silent: true })
   }, [disconnect])
+
+  // However the floating panel closes (X, Escape, another panel), a closed panel holds no session and no mic:
+  // it renders nothing, so nothing would show the mic or offer Stop (Merge Kid's page hold 4222, Hacker 19 Dec).
+  const disconnectRef = useRef(disconnect)
+  disconnectRef.current = disconnect
+  const liveStateRef = useRef(connectionState)
+  liveStateRef.current = connectionState
+  const wasOpenRef = useRef(isOpen)
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current
+    wasOpenRef.current = isOpen
+    if (embedded || isOpen || !wasOpen) return
+    const active = liveStateRef.current === 'starting' || liveStateRef.current === 'connected'
+    if (active || websocketRef.current || micStreamRef.current || micStartGuardRef.current.pending) disconnectRef.current()
+  }, [embedded, isOpen])
 
   const configured = Boolean(config?.configured)
   const canStart = configured && connectionState !== 'starting' && connectionState !== 'connected'
@@ -1513,6 +1589,20 @@ export function GeminiLivePanel({
             send
           </button>
         </div>
+        {connectionState === 'connected' && !listening && (
+          <button
+            type="button"
+            onMouseEnter={playHover}
+            onClick={() => {
+              playClick()
+              startMicFromPress()
+            }}
+            className="w-full rounded-xl border px-4 py-2 text-xs font-bold uppercase tracking-[0.16em] transition"
+            style={{ borderColor: 'rgba(34,211,238,0.32)', background: 'rgba(14,116,144,0.22)', color: '#cffafe' }}
+          >
+            Mic on
+          </button>
+        )}
         <button
           onMouseEnter={playHover}
           onClick={connectionState === 'connected' || connectionState === 'starting'
@@ -1522,6 +1612,7 @@ export function GeminiLivePanel({
               }
             : () => {
                 playClick()
+                micArmedRef.current = true
                 void startSession()
               }}
           disabled={connectionState === 'connected' || connectionState === 'starting' ? false : !canStart}
@@ -1723,6 +1814,7 @@ export function GeminiLivePanel({
               onMouseEnter={playHover}
               onClick={() => {
                 playClick()
+                if (connectionState === 'connected' || connectionState === 'starting') disconnect()
                 onClose()
               }}
               className="rounded-lg border px-2 py-1 text-xs text-cyan-100/70 transition hover:text-white"

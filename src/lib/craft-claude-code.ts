@@ -1,5 +1,5 @@
 // ░▒▓ CRAFT WITH CLAUDE CODE — text-to-3D through the owner's own Claude Code login ▓▒░
-// The craft picker's "Claude Code · Opus 5.5 / Fable 5.2" run the claude CLI once, like the village's agents
+// The craft picker's "Claude Code · Opus 5.6 / Sonnet 5.6 / Fable 5.2 / Opus 5.5" run the claude CLI once, like the village's agents
 // (the subscription, no API key): no tools, no MCP servers, no settings or hooks, no saved session, in an empty
 // folder, with the craft prompt as the whole system prompt. Its text streams out exactly like the OpenRouter
 // stream (/api/craft/stream), so every craft UI reads it the same way. Local only (the routes guard it).

@@ -20,7 +20,7 @@ import type { SpatialWebObject } from '../spatial-web'
 import type { PaintStroke } from './paint-stroke'
 import type { Text3DObject } from './text-3d-object'
 import type { WorldSpawn } from '../world-spawn'
-import { isCollabGuest } from '../collab/collab-session'
+import { isCollabWorldFenced } from '../collab/collab-session'
 import { holdsDeepLinkUrl } from '../deep-link-url'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -80,6 +80,8 @@ export interface WorldState {
 
 export interface WorldMeta {
   id: string
+  /** Existing static cover, relative to the Oasis base path. A visit capture never leaves the browser. */
+  thumbnailUrl?: string | null
   shortCode?: string | null
   userId?: string
   name: string
@@ -205,13 +207,17 @@ export async function getServerActiveWorld(): Promise<ActiveWorldServerState | n
 // REGISTRY — fetch from server
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export async function getWorldRegistry(): Promise<WorldMeta[]> {
+export async function getWorldRegistry(options?: { failures?: 'throw' }): Promise<WorldMeta[]> {
   try {
     const res = await fetch(API_BASE, { cache: 'no-store' })
+    if (res.status === 401 || res.status === 403) return []
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
-    return await res.json() as WorldMeta[]
+    const registry = await res.json()
+    if (!Array.isArray(registry)) throw new Error('Invalid world registry')
+    return registry as WorldMeta[]
   } catch (err) {
     console.error('[WorldPersistence] Failed to fetch registry:', err)
+    if (options?.failures === 'throw') throw err
     return []
   }
 }
@@ -255,10 +261,17 @@ export async function createWorld(
   return meta
 }
 
-export async function deleteWorld(id: string): Promise<void> {
-  if (id === DEFAULT_WORLD_ID) return
-  const res = await fetch(`${API_BASE}/${id}`, { method: 'DELETE' })
-  if (!res.ok) console.error(`[WorldPersistence] Delete failed: HTTP ${res.status}`)
+export async function deleteWorld(id: string): Promise<boolean> {
+  if (!id || id === DEFAULT_WORLD_ID) return false
+  try {
+    const res = await fetch(`${API_BASE}/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    if (!res.ok) return false
+    const reply = await res.json()
+    return reply?.ok === true && reply.deleted === id
+  } catch (err) {
+    console.error('[WorldPersistence] Delete failed:', err)
+    return false
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -280,8 +293,8 @@ export interface SaveWorldOptions {
 }
 
 export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, worldId?: string, options: SaveWorldOptions = {}): Promise<SaveWorldResponse | null> {
-  // A Collab Room guest holds the host's world in this page: nothing it shows is ever saved anywhere.
-  if (isCollabGuest()) return null
+  // A Collab Room guest or Online World visit holds remote state in this page: never save it to local oasis.db.
+  if (isCollabWorldFenced()) return null
   const id = worldId || getActiveWorldId()
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }

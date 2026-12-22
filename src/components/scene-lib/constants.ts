@@ -44,6 +44,7 @@ export const defaultSettings: OasisSettings = {
   // FPS COUNTER
   fpsCounterEnabled: false,
   showKeyHints: false,
+  oldOnboarding: false,
   fpsCounterFontSize: 14,
   loadingDebugger: false,
   // CAMERA MODES: third person with a free mouse for everyone (Anorak 3 Dec, (b); Shift+C goes to mouse-look and back)

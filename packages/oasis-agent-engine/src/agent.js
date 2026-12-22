@@ -24,7 +24,7 @@ import { Normalizer, STATUS, clipDeep, summarizeTool } from './normalize.js';
 import { meAllowRules, memoryAllowRules, memoryDirFor, projectKey } from './memory.js';
 /** me.mjs, as the who-you-are note names it (index.js ME_SCRIPT): forward slashes. */
 const ME_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'me.mjs').split(path.sep).join('/');
-import { modelFitsHarness } from './models.js';
+import { modelFitsHarness, withNewerClaude } from './models.js';
 import { allowedByRules, askByRules, cleanAllowRules, idAsk, objectIdsOf, rulesText, sendFilesAllowed } from './allow-rules.js';
 import { fromWords, newSecret, readOriginLine, stampText } from './origin.js';
 import { sayWaiting, WAIT_WHY } from './waiting.js';
@@ -479,13 +479,15 @@ export class Agent {
     this.request('initialize', {}).then(async (r) => {
       if (r?.ok) {
         const d = r.data || {};
-        // Which account the CLI login is (free): one quota with a token account of the same email.
-        if (this.accountId === CLI && d.account) this.hub.noteAccount?.(this.accountId, d.account);
+        // Which account its login is (free): one quota with any other signed in to the same email (a folder signed in
+        // to the wrong account included; Anorakdev, 21 Dec).
+        if (this.accountId && d.account) this.hub.noteAccount?.(this.accountId, d.account);
         this.meta = {
-          models: (d.models || []).map((m) => ({
+          // Plus the Claude models out after this CLI's list (models.js), so the pickers offer them before an upgrade.
+          models: withNewerClaude((d.models || []).map((m) => ({
             value: m.value, resolvedModel: m.resolvedModel, displayName: m.displayName,
             ...(m.supportsEffort ? { supportsEffort: true, supportedEffortLevels: m.supportedEffortLevels || [] } : {}),
-          })),
+          }))),
           subscription: d.account?.subscriptionType || null,
           version: d.claude_code_version,
           permissionMode: d.current_permission_mode,
@@ -575,6 +577,7 @@ export class Agent {
   onLine(line) {
     let msg;
     try { msg = JSON.parse(line); } catch { this.hub.log(`[${this.name}] non-JSON stdout: ${line.slice(0, 200)}`); return; }
+    this.hub.turnActivity?.(this.id); // the stuck-turn watchdog: anything on the stream is a sign of life
     switch (msg.type) {
       case 'control_response': return this.onControlResponse(msg.response || {});
       case 'control_request': return this.onControlRequest(msg);

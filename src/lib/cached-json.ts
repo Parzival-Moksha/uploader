@@ -10,6 +10,8 @@ import { useEffect, useSyncExternalStore } from 'react'
 
 interface Entry {
   data: unknown
+  /** Optional per-URL policy for partial results returned with HTTP 200. Never runs for a refusal. */
+  merge?: (previous: unknown, next: unknown) => unknown
   at: number
   status: number
   /** When the last read ended, whatever it got (0: never read). */
@@ -64,12 +66,13 @@ function entry(url: string): Entry {
  * The stored answer is shown until the first read of this page comes back; it counts as old, so it is read
  * again at once.
  */
-export function persistCachedJson(url: string): void {
+export function persistCachedJson<T>(url: string, merge?: (previous: T | undefined, next: T) => T): void {
   if (typeof window === 'undefined') return
   if (!canPersistCachedJson()) {
     forgetStored(url)
     return
   }
+  if (merge) entry(url).merge = (previous, next) => merge(previous as T | undefined, next as T)
   if (persisted.has(url)) return
   persisted.add(url)
   const item = entry(url)
@@ -106,7 +109,8 @@ export function loadCachedJson(url: string): Promise<void> {
       const response = await fetch(url, { cache: 'no-store' })
       item.status = response.status
       if (response.ok) {
-        const data = await response.json()
+        const answer = await response.json()
+        const data = item.merge ? item.merge(item.data, answer) : answer
         item.data = data
         item.at = Date.now()
         if (persisted.has(url)) {

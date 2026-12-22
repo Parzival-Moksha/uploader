@@ -25,6 +25,7 @@ import {
   MIN_LEDGER_END_MS,
   mindcraftDayOfLine,
   parseLedgerJsonl,
+  siliconNet,
   type LedgerDayStats,
   type LedgerLine,
   type LedgerRefreshInfo,
@@ -200,6 +201,18 @@ async function readCachedFile(filePath: string, offsetMinutes?: number): Promise
   }
   cache.set(cacheKey, { mtimeMs: stat.mtimeMs, size: stat.size, byMindcraftDay })
   return byMindcraftDay
+}
+
+/** Only two calendar files can contribute to the current 04:20 day. Reuse Stats' parsed day buckets. */
+export async function readSiliconNet(now = Date.now(), ledgerDir = workLedgerDir(), offsetMinutes?: number) {
+  const date = mindcraftDayOfLine(now, offsetMinutes)
+  const lines: LedgerLine[] = []
+  for (const day of [date, addDays(date, 1)]) {
+    const groups = await readCachedFile(path.join(ledgerDir, day + '.jsonl'), offsetMinutes)
+    const bucket = groups?.get(date)
+    if (bucket) lines.push(...bucket)
+  }
+  return siliconNet(date, lines)
 }
 
 export interface ReadLedgerOptions {

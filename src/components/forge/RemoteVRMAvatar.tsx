@@ -24,7 +24,7 @@ import React, { forwardRef, Suspense, useEffect, useMemo, useRef, useState } fro
 import { Billboard, Html } from '@react-three/drei'
 import { useFrame, useLoader } from '@react-three/fiber'
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
 import {
@@ -55,6 +55,7 @@ import { VillageCorpseDrop, useVillageCombatPose } from '../village/VillageComba
 import { REMOTE_CAST_GESTURE_MS, getRemoteCast, isEventDrivenAnim } from '../../lib/remote-cast'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
 import { capMaterialTextures, PHONE_OTHER_BODY_TEXTURE_MAX } from '../../lib/forge/texture-cap'
+import { useCollabGlb } from '../../lib/collab/collab-avatar-client'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // PROPS
@@ -63,6 +64,8 @@ import { capMaterialTextures, PHONE_OTHER_BODY_TEXTURE_MAX } from '../../lib/for
 export interface RemoteVRMAvatarProps {
   /** VRM URL. Empty string -> pill fallback. */
   avatarUrl: string
+  /** Collab 4B: the seat's own GLB id on this page's room server; avatarUrl (a gallery body) shows until it is in and on any failure. */
+  collabGlb?: string
   /** 2D profile picture shown beside the nameplate. */
   profileAvatarUrl?: string
   /** Stable identifier used to keep the per-player VRM cache entry unique. */
@@ -269,7 +272,9 @@ function NameTag({
 // a pill fallback.
 // ═══════════════════════════════════════════════════════════════════════════
 
-function VRMBody({
+function VRMBodyFrom({
+  gltf,
+  onNoBody,
   avatarUrl,
   cacheKey,
   displayName,
@@ -282,6 +287,9 @@ function VRMBody({
   bubble,
   bubbleId,
 }: {
+  gltf: GLTF
+  /** Called when the file holds no VRM and no humanoid skeleton (a room seat's own GLB then shows a gallery body). */
+  onNoBody?: () => void
   avatarUrl: string
   cacheKey: string
   displayName: string
@@ -319,18 +327,6 @@ function VRMBody({
   const appliedEnvRef = useRef<THREE.Texture | null>(null)
   const [vrm, setVrm] = useState<VRM | null>(null)
 
-  // Per-player cache fragment — appended as a URL hash, never sent to server.
-  // Forces drei's useLoader to give each remote a fresh parsed GLTF (own
-  // skeleton + expressionManager). NOTE: we previously appended a per-mount
-  // useId() suffix to defeat the same-sessionId-rejoin race, but that turned
-  // drei's URL-keyed cache into an unbounded leak — every remount created a
-  // new cache entry the loader never evicts. The cache-stomp race is narrow;
-  // the memory leak was the real bug. Stable cacheKey wins.
-  const vrmUrl = avatarUrl + '#vrm-remote-' + cacheKey
-  const gltf = useLoader(GLTFLoader, vrmUrl, (loader) => {
-    loader.register((parser) => new VRMLoaderPlugin(parser))
-  })
-
   useEffect(() => {
     const nativeVrm = gltf.userData.vrm as VRM | undefined
     const createdGlbVrm = nativeVrm ? null : createHumanoidVRM(gltf, avatarUrl.split('/').pop())
@@ -338,6 +334,7 @@ function VRMBody({
     if (!loaded) {
       setVrm(null)
       console.warn('[RemoteVRMAvatar] No VRM or humanoid skeleton in', avatarUrl)
+      onNoBody?.()
       return
     }
 
@@ -625,15 +622,37 @@ class VRMErrorBoundary extends React.Component<VRMBoundaryProps, { hasError: boo
   }
 }
 
+type VRMBodyProps = Omit<React.ComponentProps<typeof VRMBodyFrom>, 'gltf'>
+
+/** A gallery (or this Oasis's own) body: loaded by URL, suspending on first load. */
+function VRMBody(props: VRMBodyProps) {
+  // Per-player cache fragment — appended as a URL hash, never sent to server.
+  // Forces drei's useLoader to give each remote a fresh parsed GLTF (own
+  // skeleton + expressionManager). NOTE: we previously appended a per-mount
+  // useId() suffix to defeat the same-sessionId-rejoin race, but that turned
+  // drei's URL-keyed cache into an unbounded leak — every remount created a
+  // new cache entry the loader never evicts. The cache-stomp race is narrow;
+  // the memory leak was the real bug. Stable cacheKey wins.
+  const vrmUrl = props.avatarUrl + '#vrm-remote-' + props.cacheKey
+  const gltf = useLoader(GLTFLoader, vrmUrl, (loader) => {
+    loader.register((parser) => new VRMLoaderPlugin(parser))
+  })
+  return <VRMBodyFrom {...props} gltf={gltf} />
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // PUBLIC COMPONENT — forwardRef so the parent's interpolation can lerp the
 // group's position/rotation directly into our ref.
 // ═══════════════════════════════════════════════════════════════════════════
 
 export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(function RemoteVRMAvatar(
-  { avatarUrl, profileAvatarUrl, cacheKey, displayName, color, speed, animState, chatBubble, chatBubbleId, combatId },
+  { avatarUrl, collabGlb, profileAvatarUrl, cacheKey, displayName, color, speed, animState, chatBubble, chatBubbleId, combatId },
   ref,
 ) {
+  // 4B: a room seat's own body, fetched and checked from this page's room server; null until then and on any failure.
+  const loadedGlb = useCollabGlb(collabGlb)
+  const [noBodyGlb, setNoBodyGlb] = useState<string | null>(null)
+  const custom = loadedGlb && noBodyGlb !== collabGlb ? loadedGlb : null
   // Party combat: a hit on this player (decided by the room) flinches or knocks the body down.
   const combatPose = useVillageCombatPose(combatId || '')
   const animOnceRef = useRef(false)
@@ -650,7 +669,7 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
   animStateRef.current = combatPose ? `custom:${combatPose.animationId}` : (animState && !isEventDrivenAnim(animState) ? animState : 'idle')
 
   // Empty URL -> straight to pill. No Suspense, no error boundary needed.
-  if (!avatarUrl) {
+  if (!avatarUrl && !custom) {
     return (
       <group ref={ref}>
         <PillBody color={color} displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} bubble={chatBubble} />
@@ -660,27 +679,38 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
 
   const pillFallback = <PillBody color={color} displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} bubble={chatBubble} />
 
+  const bodyProps: VRMBodyProps = {
+    avatarUrl,
+    cacheKey,
+    displayName,
+    profileAvatarUrl,
+    color,
+    speedRef,
+    animStateRef,
+    animOnceRef,
+    combatMoodRef,
+    bubble: chatBubble,
+    bubbleId: chatBubbleId,
+  }
+  const galleryBody = avatarUrl ? (
+    <VRMErrorBoundary fallback={pillFallback} avatarUrl={avatarUrl}>
+      <Suspense fallback={pillFallback}>
+        <VillageCorpseDrop agentId={combatId || ''}>
+          <VRMBody {...bodyProps} />
+        </VillageCorpseDrop>
+      </Suspense>
+    </VRMErrorBoundary>
+  ) : pillFallback
+
   return (
     <group ref={ref}>
-      <VRMErrorBoundary fallback={pillFallback} avatarUrl={avatarUrl}>
-        <Suspense fallback={pillFallback}>
+      {custom ? (
+        <VRMErrorBoundary key={collabGlb} fallback={galleryBody} avatarUrl="collab-glb">
           <VillageCorpseDrop agentId={combatId || ''}>
-            <VRMBody
-              avatarUrl={avatarUrl}
-              cacheKey={cacheKey}
-              displayName={displayName}
-              profileAvatarUrl={profileAvatarUrl}
-              color={color}
-              speedRef={speedRef}
-              animStateRef={animStateRef}
-              animOnceRef={animOnceRef}
-              combatMoodRef={combatMoodRef}
-              bubble={chatBubble}
-              bubbleId={chatBubbleId}
-            />
+            <VRMBodyFrom {...bodyProps} gltf={custom} onNoBody={() => setNoBodyGlb(collabGlb ?? null)} />
           </VillageCorpseDrop>
-        </Suspense>
-      </VRMErrorBoundary>
+        </VRMErrorBoundary>
+      ) : galleryBody}
     </group>
   )
 })

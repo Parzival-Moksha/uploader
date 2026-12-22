@@ -3,6 +3,7 @@ import { MIC_TAKE_MAX_SECONDS, MIC_TAKE_NO_MIC_LINE, MIC_TAKE_DENIED_LINE, MIC_T
   MIC_TAKE_UPLOAD_LINE, micTakeMimeType, micTakeFileName, micTakeClock } from '@/lib/media/mic-take'
 import { uploadsHere, uploadMediaFile } from '@/lib/media/visitor-upload'
 import { placeVrSound } from './vr-spell-library'
+import { AGENT_MIC_FENCED_LINE, agentGetUserMedia } from '@/lib/voice/mic-device'
 import type { Page } from './vr-spell-shelf'
 
 type Phase = 'idle' | 'asking' | 'recording' | 'stopping' | 'ready' | 'saving' | 'saved'
@@ -63,8 +64,9 @@ export function vrMic(hosted: boolean, busy: () => boolean, redraw: (changed: bo
     if (busy()) return fail('Microphone in use.')
     let stream: MediaStream
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-    } catch { if (token === epoch) fail(MIC_TAKE_DENIED_LINE); return }
+      // The agent mic fence: refused in a Collab Room; a room coming into view drops the take.
+      stream = await agentGetUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }, { onFenced: () => fail(AGENT_MIC_FENCED_LINE) })
+    } catch (error) { if (token === epoch) fail(error instanceof Error && error.name === 'AgentMicFencedError' ? AGENT_MIC_FENCED_LINE : MIC_TAKE_DENIED_LINE); return }
     if (token !== epoch || busy()) {
       stream.getTracks().forEach(track => track.stop())
       if (token === epoch) fail('Microphone in use.')

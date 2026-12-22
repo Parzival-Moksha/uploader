@@ -1,7 +1,7 @@
 'use client'
 
 import { PartyTile } from './PartyTile'
-import { isCollabSite } from '@/lib/collab/collab-session'
+import { isCollabSite, useCollabSession } from '@/lib/collab/collab-session'
 import { useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { KitButton, KitChip, KitToggle, useKitStyle } from '@/components/ui-kit'
 import { useMindcraftLook } from '@/components/village/mindcraft-look'
@@ -20,6 +20,9 @@ import { travelToWorld } from '@/lib/world-travel-exit'
 
 import { GameMenuButton } from './GameMenuButton'
 import { GoOnlinePanel } from './GoOnlinePanel'
+import { ONLINE_WORLDS_EVENT, useOnlineUI } from '../online/online-ui'
+import { WorldMenuContents } from '../online/OnlineWorlds'
+import { WorldGrid, WorldThumbnail, WORLD_MENU_CSS } from './WorldCard'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { Roll } from '@/components/ui-kit/Roll'
 
@@ -192,7 +195,8 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const [snapshotsOpen, setSnapshotsOpen] = useState(false)
   const [snapshots, setSnapshots] = useState<SnapshotMeta[]>([])
   const [snapshotsLoading, setSnapshotsLoading] = useState(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [newWorldOpen, setNewWorldOpen] = useState(false)
   const [newWorldName, setNewWorldName] = useState('')
   const [newWorldIcon, setNewWorldIcon] = useState(DEFAULT_WORLD_ICON)
@@ -214,6 +218,20 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const oasisMode = useClientOasisMode()
   const multiplayer = variant ? variant === 'multiplayer' : oasisMode !== 'local'
   const collabSite = isCollabSite()
+  const roomRole = useCollabSession(s => s.role)
+  const adapter = useOnlineUI()
+  const onlineUI = !multiplayer && !collabSite && oasisMode === 'local' ? adapter : null
+  const [online, chooseOnline] = useState(false)
+  const canOpenOnline = Boolean(onlineUI)
+  useEffect(() => {
+    if (!canOpenOnline) return
+    const open = () => { chooseOnline(true); setIsOpen(true) }
+    window.addEventListener(ONLINE_WORLDS_EVENT, open)
+    return () => window.removeEventListener(ONLINE_WORLDS_EVENT, open)
+  }, [canOpenOnline])
+  useEffect(() => {
+    if (!isOpen || !canOpenOnline) chooseOnline(false)
+  }, [isOpen, canOpenOnline])
   // Local: only the world list. Multiplayer: World info ('this') or Worlds ('public', its pills include Mine).
   const tab: 'this' | 'my' | 'public' = multiplayer ? (worldTab === 'my' ? 'public' : worldTab) : 'my'
   const capabilities = useOasisCapabilities()
@@ -301,8 +319,13 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   }, [isOpen])
 
   useEffect(() => {
-    if (!isOpen) setQrExpanded(false)
-  }, [isOpen])
+    if (isOpen) {
+      void refreshWorldRegistry()
+    } else {
+      setQrExpanded(false)
+      setDeleteTarget(null)
+    }
+  }, [isOpen, refreshWorldRegistry])
 
   useEffect(() => {
     if (!isOpen || tab !== 'this' || !worldId || !shortLinkEligible || shortCode) return
@@ -556,18 +579,22 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
     }
   }
 
-  const handleDeleteWorld = () => {
-    if (!worldId || !canEditSettings) return
-    deleteWorldById(worldId)
-    setDeleteOpen(false)
-    setIsOpen(false)
+  const handleDeleteWorld = async () => {
+    if (deleting || !worldId || worldId !== deleteTarget || !canEditSettings) return
+    setDeleting(true)
+    setMenuMessage(null)
+    const deleted = await deleteWorldById(worldId)
+    setDeleting(false)
+    setDeleteTarget(null)
+    if (deleted) setIsOpen(false)
+    else setMenuMessage('Could not delete the world. Please try again.')
   }
 
   const handleSwitchWorld = (nextWorldId: string) => {
-    if (!nextWorldId || nextWorldId === activeWorldId) return
+    if (!nextWorldId || nextWorldId === worldId) return
     playClick()
-    // Through a portal he walks into (WorldTravelDirector), or the plain switch when that is off or can't run.
-    travelToWorld(nextWorldId, worldRegistry.find(world => world.id === nextWorldId)?.name)
+    if (isViewMode && nextWorldId === activeWorldId) useOasisStore.getState().exitViewMode()
+    else travelToWorld(nextWorldId, worldRegistry.find(world => world.id === nextWorldId)?.name)
     setIsOpen(false)
   }
 
@@ -645,51 +672,47 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
 
       {isOpen && (
         <div
-          data-ui-panel
-          // A kit panel: it wears the one menu style (Settings' top right), like every menu (ui-kit).
+          data-ui-panel="world-menu"
           data-kit-style={menuStyle}
-          style={{ display: 'block' }}
-          className="kit-panel fixed left-[166px] top-4 z-[var(--z-place)] max-h-[calc(100vh-32px)] w-[410px] overflow-y-auto px-1 pb-1 pt-0 font-mono text-white max-[700px]:fixed max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:ml-0 max-[700px]:max-h-[calc(100vh-70px)] max-[700px]:w-auto max-[700px]:p-2"
+          className="kit-panel world-menu z-[var(--z-place)]"
           onMouseDown={event => event.stopPropagation()}
         >
           <style>{`
+            ${WORLD_MENU_CSS}
             @keyframes oasisLikedButtonPulse {
               0%, 100% { box-shadow: 0 0 10px rgba(244,114,182,0.20), inset 0 0 0 rgba(244,114,182,0); }
               50% { box-shadow: 0 0 24px rgba(244,114,182,0.72), inset 0 0 10px rgba(244,114,182,0.20); }
             }
           `}</style>
-          {/* A way out on a phone (P0, 28 Nov, people handed phones at the event were stuck): there this panel covers the
-              screen from just under the Menu button and every rail button below it, a phone has no Esc, and "click
-              outside" leaves only the Menu button. Checked on the deployed Oasis as an iPhone: no close control in view.
-              Sticky, so scrolling the panel never hides it; 44 px for a finger. Desktop keeps Esc and click-outside. */}
-          <div className="sticky top-0 z-10 -mx-2 -mt-2 mb-2 hidden justify-end px-2 py-1.5 max-[700px]:flex" style={{ background: 'linear-gradient(180deg, rgba(8,8,12,0.92) 70%, rgba(8,8,12,0))' }}>
+          {/* Keep the mobile exit outside the one scrolling surface. */}
+          <div className="hidden shrink-0 items-center justify-between gap-2 px-2 py-1 max-[700px]:flex">
+            <div className="kit-panel-title">World</div>
             <KitButton onClick={() => setIsOpen(false)} aria-label="Close the world menu" className="!min-h-[44px] !px-5">
               Close ✕
             </KitButton>
           </div>
+          <div className="world-scroll" data-world-scroll="">
+          <WorldMenuContents ui={onlineUI} online={online} choose={chooseOnline} choices={worldRegistry}>
           {/* Parties on this Wi-Fi: join one in a click, or host one (PartyTile.tsx). Not on the collab site. */}
           {!collabSite && <PartyTile />}
-          <div className="flex items-start gap-3 border-b border-white/10 pb-3">
-            <button
-              type="button"
-              disabled={!canEditSettings}
-              onClick={() => setEditOpen(open => !open)}
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-cyan-300/25 bg-cyan-300/10 text-2xl transition hover:bg-cyan-300/15 disabled:cursor-default"
-              title={canEditSettings ? 'Edit world name' : undefined}
-            >
-              {worldIcon}
+          <div className="flex flex-wrap items-center gap-3 border-b pb-3" style={{ borderColor: 'color-mix(in srgb, currentColor 20%, transparent)' }}>
+            <button type="button" disabled={!canEditSettings} onClick={() => setEditOpen(open => !open)}
+              aria-label={canEditSettings ? 'Edit world name' : worldName}
+              className="w-[100px] shrink-0 rounded transition hover:brightness-110 disabled:cursor-default max-[700px]:hidden [&_.world-picture]:w-full"
+              title={canEditSettings ? 'Edit world name' : undefined}>
+              <WorldThumbnail id={worldId} icon={worldIcon} thumbnailUrl={meta?.thumbnailUrl} viewer={viewerUserId} hosted={oasisMode === 'hosted'} />
             </button>
             <div className="min-w-0 flex-1">
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1 whitespace-normal break-words text-sm font-black uppercase leading-5 tracking-[0.12em]" title={worldName}>{displayWorldName}</div>
-                <div className="flex shrink-0 flex-col items-end gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-0 flex-[1_1_144px]">
+                  <div className="kit-label">Current world</div>
+                  <div className="kit-panel-title whitespace-normal [overflow-wrap:anywhere]" title={worldName}>{displayWorldName}</div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   {canEditSettings && (
-                    <button
-                      onClick={() => setEditOpen(open => !open)}
-                      className="rounded border border-white/10 bg-white/5 px-2 py-1 text-[9px] font-black uppercase tracking-[0.12em] text-white/60 transition hover:bg-white/10 hover:text-white"
-                    >
+                    <KitChip pressed={editOpen} onClick={() => setEditOpen(open => !open)}>
                       Edit
-                    </button>
+                    </KitChip>
                   )}
                   {!collabSite && <div className={rp1Locked ? 'opacity-55' : undefined} title={rp1Locked ? undefined : settings.rp1Mode ? 'Play mode: switch to build' : 'Build mode: switch to play'}>
                     <KitToggle
@@ -722,8 +745,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
             </div>
           </div>
 
-          {/* Go Online under the world's name, on every view (a local Oasis has only the list, no World info tab). */}
-          <GoOnlinePanel canHost={oasisMode === 'local'} />
+          {(collabSite || roomRole) && <GoOnlinePanel />}
           {/* The collab site (a guest in a host's room): the world's name and the room box only. No New world, lists,
               share links, copies or snapshots there (Vibehacker + Anorakdev P0, 18 Dec): the site hosts no worlds of its own. */}
           {!collabSite && (<>
@@ -829,7 +851,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                   {wizardsLoading ? 'Loading roster...' : 'No other wizards visible yet.'}
                 </div>
               ) : (
-                <div className="max-h-40 space-y-1 overflow-y-auto pr-1">
+                <div className="space-y-1">
                   {worldWizards.map(wizard => {
                     const expanded = expandedWizardSessionId === wizard.sessionId
                     const avatar = wizard.profileAvatarUrl || wizard.avatarUrl
@@ -896,23 +918,23 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                   </div>
                 )}
                 <input ref={importInputRef} type="file" accept=".json,application/json" className="hidden" onChange={handleImportWorldFile} />
-                {!isViewMode && (
-                  <KitButton variant="primary" className="w-full !py-3 !text-[15px]" data-world-new onClick={() => setNewWorldOpen(open => !open)}>
-                    ✦ New World
-                  </KitButton>
-                )}
-                <div className="mt-2 flex flex-wrap items-center gap-1.5" data-world-small-actions>
+                <div className="flex flex-wrap items-center gap-1.5" data-world-small-actions>
+                  {!isViewMode && (
+                    <KitButton variant="primary" className="mr-1 min-w-[164px] !py-2.5 !text-[14px] max-[700px]:mr-0 max-[700px]:w-full" data-world-new onClick={() => setNewWorldOpen(open => !open)}>
+                      ✦ New World
+                    </KitButton>
+                  )}
                   <KitChip onClick={() => importInputRef.current?.click()} title="Bring in a world from a .json file">Import</KitChip>
                   {ownedMeta && !isViewMode && <KitChip onClick={() => handleExportWorld(ownedMeta)} title={`Save ${worldName} as a .json file`}>Export this world</KitChip>}
                   {!multiplayer && canEditSettings && (
                     <KitChip pressed={snapshotsOpen} onClick={() => { const next = !snapshotsOpen; setSnapshotsOpen(next); if (next) void fetchSnapshots() }} title="Saved states of this world">Snapshots</KitChip>
                   )}
-                  {!multiplayer && canEditSettings && <KitChip tone="danger" onClick={() => setDeleteOpen(true)} title={`Delete ${worldName}`}>Delete</KitChip>}
+                  {!multiplayer && canEditSettings && <KitChip tone="danger" onClick={() => setDeleteTarget(worldId)} title={`Delete ${worldName}`}>Delete</KitChip>}
                   {busyLabel && <span className="kit-hint !mt-0">{busyLabel}…</span>}
                 </div>
                 {menuMessage && <div className="kit-hint mt-1">{menuMessage}</div>}
                 {!multiplayer && snapshotsOpen && (
-                  <div className="mt-2 max-h-36 space-y-1 overflow-y-auto pr-1">
+                  <div className="mt-2 space-y-1">
                     <div className="flex justify-end"><KitChip onClick={handleCreateSnapshot} disabled={Boolean(busyLabel)}>Save a snapshot now</KitChip></div>
                     {snapshotsLoading ? <div className="kit-hint">Loading snapshots…</div>
                       : snapshots.length === 0 ? <div className="kit-hint">No snapshots yet.</div>
@@ -945,33 +967,14 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                   </div>
                 )}
                 <div className="kit-label mb-1 mt-3">{multiplayer ? 'Mine' : 'My worlds'} · {myWorlds.length}</div>
-                <div className="max-h-[44vh] space-y-1 overflow-y-auto pr-1">
-                  {myWorlds.length === 0 ? (
-                    <div className="py-4 text-center text-[11px] text-white/50">No worlds yet. Press New World to start one.</div>
-                  ) : myWorlds.map(world => {
-                    const active = world.id === activeWorldId
-                    return (
-                      <div key={world.id} className="flex items-stretch gap-1">
-                        <button
-                          onClick={() => handleSwitchWorld(world.id)}
-                          disabled={active}
-                          className="flex min-w-0 flex-1 items-center gap-2 rounded-md border px-2 py-1.5 text-left transition hover:bg-white/10 disabled:cursor-default"
-                          style={{
-                            borderColor: active ? 'rgba(103,232,249,0.46)' : 'rgba(255,255,255,0.08)',
-                            background: active ? 'rgba(34,211,238,0.12)' : 'rgba(0,0,0,0.22)',
-                          }}
-                        >
-                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-white/10 bg-white/10 text-sm">{world.icon || DEFAULT_WORLD_ICON}</span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[12px] font-black uppercase tracking-[0.1em] text-white/85">{world.name}</span>
-                            {multiplayer && <span className="mt-0.5 block text-[9px] uppercase tracking-[0.1em] text-white/35">{formatVisibility(world.visibility)}</span>}
-                          </span>
-                          {active && <span className="text-[9px] font-black uppercase tracking-[0.12em] text-cyan-100/70">here</span>}
-                        </button>
-                      </div>
-                    )
-                  })}
-                </div>
+                {myWorlds.length === 0 ? (
+                  <div className="kit-hint py-4 text-center">No worlds yet. Press New World to start one.</div>
+                ) : (
+                  <WorldGrid worlds={myWorlds} current={worldId} viewer={viewerUserId} hosted={oasisMode === 'hosted'}
+                    look={menuStyle} onVisit={handleSwitchWorld}
+                    details={world => multiplayer || world.objectCount == null ? formatVisibility(world.visibility)
+                        : world.objectCount + (world.objectCount === 1 ? ' object' : ' objects')} />
+                )}
               </div>
             )
           })()}
@@ -995,34 +998,14 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                   {PILL.map(p => <KitChip key={p.key} pressed={publicFilter === p.key} title={p.tip} onClick={() => setPublicFilter(p.key)}>{p.label}</KitChip>)}
                   <div className="ml-auto text-[9px] uppercase tracking-[0.12em] text-white/40">{publicWorlds.length}</div>
                 </div>
-                <div className="max-h-[44vh] space-y-1 overflow-y-auto pr-1">
-                  {publicWorlds.length === 0 ? (
-                    <div className="py-4 text-center text-[11px] text-white/50">No {(WORLD_PILLS.find(p => p.key === publicFilter)?.label || publicFilter).toLowerCase()} worlds to show.</div>
-                  ) : publicWorlds.map(world => {
-                    const active = world.id === activeWorldId
-                    return (
-                      <button
-                        key={world.id}
-                        onClick={() => handleSwitchWorld(world.id)}
-                        disabled={active}
-                        className="flex w-full items-center gap-2 rounded-md border px-2 py-1.5 text-left transition hover:bg-white/10 disabled:cursor-default"
-                        style={{
-                          borderColor: active ? 'rgba(103,232,249,0.46)' : 'rgba(255,255,255,0.08)',
-                          background: active ? 'rgba(34,211,238,0.12)' : 'rgba(0,0,0,0.22)',
-                        }}
-                      >
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-white/10 bg-white/10 text-sm">{world.icon || DEFAULT_WORLD_ICON}</span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[11px] font-black uppercase tracking-[0.1em] text-white/80">{world.name}</span>
-                          <span className="mt-0.5 block text-[9px] uppercase tracking-[0.1em] text-white/35">
-                            {world.id === WELCOME_HUB_WORLD_ID ? 'Public' : formatVisibility(world.visibility)}{world.ownerName ? ` · ${world.ownerName}` : ''}
-                          </span>
-                        </span>
-                        {active && <span className="text-[9px] font-black uppercase tracking-[0.12em] text-cyan-100/70">here</span>}
-                      </button>
-                    )
-                  })}
-                </div>
+                {publicWorlds.length === 0 ? (
+                  <div className="kit-hint py-4 text-center">No {(WORLD_PILLS.find(p => p.key === publicFilter)?.label || publicFilter).toLowerCase()} worlds to show.</div>
+                ) : (
+                  <WorldGrid worlds={publicWorlds} current={worldId} viewer={viewerUserId} hosted={oasisMode === 'hosted'}
+                    look={menuStyle} onVisit={handleSwitchWorld}
+                    details={world => (world.id === WELCOME_HUB_WORLD_ID ? 'Public' : formatVisibility(world.visibility))
+                      + (world.ownerName ? ' · ' + world.ownerName : '')} />
+                )}
               </div>
             )
           })()}
@@ -1157,7 +1140,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               </button>
             </div>
             {snapshotsOpen && (
-              <div className="mt-2 max-h-36 space-y-1 overflow-y-auto pr-1">
+              <div className="mt-2 space-y-1">
                 {snapshotsLoading ? (
                   <div className="text-[10px] text-white/45">Loading snapshots...</div>
                 ) : snapshots.length === 0 ? (
@@ -1193,7 +1176,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
 
           <div className="mt-3 flex items-center gap-2">
             <button
-              onClick={() => setDeleteOpen(true)}
+              onClick={() => setDeleteTarget(worldId)}
               disabled={!canEditSettings}
               className="rounded border border-red-400/25 bg-red-500/10 px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] text-red-200 transition hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40"
             >
@@ -1214,6 +1197,8 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
             <div className="mt-1 rounded-md border border-amber-300/15 bg-amber-300/5 p-2">{actionLogControl}</div>
           )}
           </>)}
+          </WorldMenuContents>
+          </div>
         </div>
       )}
 
@@ -1264,7 +1249,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
         </div>
       )}
 
-      {deleteOpen && (
+      {deleteTarget && deleteTarget === worldId && (
         <div className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/70 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-lg border border-red-400/30 bg-gray-950 p-5 font-mono text-white shadow-2xl">
             <div className="text-sm font-black uppercase tracking-[0.12em] text-red-100">Delete {worldName}?</div>
@@ -1273,16 +1258,18 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
             </p>
             <div className="mt-4 flex gap-2">
               <button
-                onClick={() => setDeleteOpen(false)}
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
                 className="flex-1 rounded border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/70 transition hover:bg-white/10"
               >
                 Cancel
               </button>
               <button
+                disabled={deleting}
                 onClick={handleDeleteWorld}
                 className="flex-1 rounded border border-red-400/35 bg-red-500/20 px-3 py-2 text-xs font-bold text-red-100 transition hover:bg-red-500/30"
               >
-                Delete
+                {deleting ? 'Deleting…' : 'Delete'}
               </button>
             </div>
           </div>

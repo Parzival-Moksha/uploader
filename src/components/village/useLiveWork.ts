@@ -6,7 +6,9 @@
 // his seconds not yet reported, and the running time of every agent turn going on now. Ticks once a second.
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { hourKey, localDay, localMidnight, localOffsetMinutes } from '../../lib/village/work-vow'
+import { formatClock, hourKey, localDay, localMidnight, localOffsetMinutes } from '../../lib/village/work-vow'
+import { formatLedgerInference, LEDGER_REFRESH, type SiliconNet } from '../../lib/village/ledger-stats'
+import { onLedgerPush } from '../../lib/village/ledger-push'
 import { useOasisStore } from '../../store/oasisStore'
 import { bookKey, type BookKind, type EndedSplit, type RunMark } from './MindcraftChart'
 import { SUBAGENT_STALE_MS } from '../../store/slices/agentEngineSlice'
@@ -120,6 +122,78 @@ export function runningHelperStarts(subagents: Array<{ status: string; startedAt
   return (subagents || []).filter(s => s.status === 'running' && s.startedAt > 0 && now - s.startedAt <= SUBAGENT_STALE_MS).map(s => s.startedAt)
 }
 
+interface NetReading { date: string; sample: SiliconNet | null; stale: boolean }
+
+/** Match Stats' rounding and sample provenance. Keep the compact H:MM:SS plate. */
+export function siliconClock(today: string, reading: NetReading | null) {
+  const current = reading?.date === today ? reading : null
+  const sample = current?.sample
+  const title = "Silicon shows your agents' net work today. Model time updates after each turn."
+  if (!sample) return { text: '—', title: title + (current?.stale ? ' Ledger unavailable.' : ' Reading the ledger…') }
+  const missing = formatLedgerInference(sample).tag === 'missing'
+  return {
+    text: missing ? '—' : formatClock(Math.round(sample.inferMs / 1000)),
+    title: title + (sample.inferEstimatedLines ? ' Includes estimated time.' : '')
+      + (sample.inferMissingLines ? ' Missing samples are excluded.' : '')
+      + (current.stale ? ' Showing the last reading.' : ''),
+  }
+}
+
+/** HUD only. A working turn can be blocked on a tool for hours. Its inference arrives on
+ * ledger credit, so never add running seconds here. The HUD's live tick also catches 04:20. */
+export function useSiliconNet(enabled: boolean) {
+  const date = localDay(Date.now())
+  const [reading, setReading] = useState<NetReading | null>(null)
+  useEffect(() => {
+    if (!enabled) return
+    const hiddenPlate = window.matchMedia('(max-width: 700px), (pointer: coarse)')
+    let disposed = false
+    let request: AbortController | null = null
+    let queued = false
+    const refresh = async () => {
+      if (disposed || hiddenPlate.matches || document.visibilityState !== 'visible') return
+      // Combine pushes arriving during a slow read into one follow-up, never racing replies.
+      if (request) { queued = true; return }
+      const controller = new AbortController()
+      request = controller
+      const timeout = window.setTimeout(() => controller.abort(), 10_000)
+      try {
+        const response = await fetch('/api/village/ledger?view=silicon-net', { cache: 'no-store', signal: controller.signal })
+        if ([401, 403, 404].includes(response.status)) {
+          if (!disposed) setReading({ date, sample: null, stale: true })
+          return
+        }
+        if (!response.ok) throw new Error('Ledger unavailable')
+        const sample: SiliconNet = await response.json()
+        if (sample.date !== date || ![sample.inferMs, sample.inferMeasuredLines, sample.inferMissingLines, sample.inferEstimatedLines]
+          .every(n => Number.isFinite(n) && n >= 0)) throw new Error('No current reading')
+        if (!disposed) setReading({ date, sample, stale: false })
+      } catch {
+        if (!disposed) setReading(prev => ({ date, sample: prev?.date === date ? prev.sample : null, stale: true }))
+      } finally {
+        window.clearTimeout(timeout)
+        request = null
+        if (queued) { queued = false; void refresh() }
+      }
+    }
+    void refresh()
+    const unsubscribe = onLedgerPush(refresh)
+    const poll = window.setInterval(refresh, LEDGER_REFRESH.pagePollSeconds * 1000)
+    document.addEventListener('visibilitychange', refresh)
+    hiddenPlate.addEventListener('change', refresh)
+    return () => {
+      disposed = true
+      request?.abort()
+      unsubscribe()
+      window.clearInterval(poll)
+      document.removeEventListener('visibilitychange', refresh)
+      hiddenPlate.removeEventListener('change', refresh)
+    }
+  }, [date, enabled])
+  return siliconClock(date, reading)
+}
+
+/** Gross book time and running spans stay available for Daily, Stats and the hour chart. */
 export function useLiveWork(): { mine: number; agents: number; agentsRunning: number; agentsByHour: Record<string, number>; agentsEnded: EndedSplit[]; date: string | null; working: WorkingAgent[] } {
   const state = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
   // When each working agent's running turn began (not its status: a queued message waits as "working" too); for an agent between turns

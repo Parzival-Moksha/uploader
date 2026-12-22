@@ -438,6 +438,17 @@ function isModelSpan(line: LedgerLine): boolean {
   return line.who !== 'owner' && (line.kind === 'turn' || line.kind === 'helper')
 }
 
+export type SiliconNet = { date: string } & Pick<CreditTotals,
+  'inferMs' | 'inferEstimatedLines' | 'inferMissingLines' | 'inferMeasuredLines'>
+
+/** Same inference samples as the Silicon rows in Stats, without building any hour, token or mission tables. */
+export function siliconNet(date: string, lines: readonly LedgerLine[]): SiliconNet {
+  const totals = emptyCreditTotals()
+  for (const line of lines) if (isModelSpan(line)) addLineToTotals(totals, line)
+  const { inferMs, inferEstimatedLines, inferMissingLines, inferMeasuredLines } = totals
+  return { date, inferMs, inferEstimatedLines, inferMissingLines, inferMeasuredLines }
+}
+
 function addLineToTotals(target: CreditTotals, line: LedgerLine): void {
   target.xp = roundXp(target.xp + line.xp)
   target.ms += line.ms

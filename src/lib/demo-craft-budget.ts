@@ -5,6 +5,8 @@ import { craftReasoningFields } from './craft-reasoning'
 
 const PREMIUM_RATES = {
   'openai/gpt-6.3-astra': { provider: 'openai', input: 8, cacheWrite: 10, output: 40 },
+  // Opus 5.6 (21 Dec) costs what 5.5 does.
+  'anthropic/claude-opus-5.6': { provider: 'anthropic', input: 4, cacheWrite: 8, output: 20 },
   'anthropic/claude-opus-5.5': { provider: 'anthropic', input: 4, cacheWrite: 8, output: 20 },
 } as const
 
@@ -50,7 +52,7 @@ export function reserveDemoCraftBudget(file: string, cost: number, now = new Dat
 export function premiumCraftBudgetResponse(): Response {
   return Response.json({
     code: CRAFT_PREMIUM_CAP_CODE,
-    error: 'The daily budget for GPT-6.3 Astra and Claude Opus 5.5 is used up. Try DeepSeek, or come back after midnight UTC.',
+    error: 'The daily budget for GPT-6.3 Astra and Claude Opus is used up. Try DeepSeek, or come back after midnight UTC.',
   }, { status: 429 })
 }
 

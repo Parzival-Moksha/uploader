@@ -9,14 +9,39 @@ import {
   missionAskedShort,
   missionSpentText,
   missionStatusText,
+  missionRowRunState,
   type MissionLane,
   type MissionListItem,
+  type MissionRowRunState,
 } from '../../lib/village/mission-list'
 import { formatSiliconSpent, formatSiliconTokens } from '../../lib/village/silicon-accounting'
 import { getWorkVowState, missionSpentSeconds, subscribeWorkVow } from './work-vow-client'
 
 const STATUS_COLOUR = { Doing: '#6ee7b7', Next: '#fcd34d', Open: '#bae6fd', Waiting: '#fda4af', Done: '#9ca3af' } as const
 const grid = { display: 'grid', gridTemplateColumns: MISSION_ROW_COLUMNS, columnGap: 6, alignItems: 'center' } as const
+
+function useMissionRowRunState(file: string, lane: MissionLane): MissionRowRunState {
+  // A primitive selector: clock ticks notify the store, but redraw only rows whose run status actually changed.
+  return useSyncExternalStore(subscribeWorkVow, () => {
+    const state = getWorkVowState()
+    return missionRowRunState(state.snapshot?.active, file, lane, state.paused)
+  }, () => null)
+}
+
+function runRowStyle(state: MissionRowRunState) {
+  return {
+    // Static inset edge: no animation, layout change, extra timer, or per-frame work.
+    boxShadow: state ? `inset 3px 0 0 ${state === 'paused' ? '#fbbf24' : '#6ee7b7'}` : undefined,
+    background: state ? (state === 'paused' ? 'rgba(251,191,36,.08)' : 'rgba(110,231,183,.08)') : undefined,
+  }
+}
+
+function MissionRowTitle({ title, state }: { title: string; state: MissionRowRunState }) {
+  return <span className="flex min-w-0 items-center gap-2">
+    <span className="block min-w-0 flex-1 truncate whitespace-nowrap text-white" data-mindcraft="mission-row-title">{title}</span>
+    {state && <span data-mindcraft="mission-row-run-state" className={`shrink-0 text-[11px] font-semibold ${state === 'paused' ? 'text-amber-200' : 'text-emerald-200'}`}>{state === 'paused' ? 'Paused' : 'Running'}</span>}
+  </span>
+}
 
 /**
  * Container-query responsive Silicon mission list columns (keyed on actual list pane width, matching mindcraft-look's 560px fold):
@@ -78,14 +103,15 @@ function siliconTokenClass(tag: ReturnType<typeof formatSiliconTokens>['tag']): 
 }
 
 function CarbonCompactMissionRow({ item, selected, onOpen }: { item: MissionListItem; selected?: boolean; onOpen: () => void }) {
+  const runState = useMissionRowRunState(item.file, 'carbon')
   // A string, so a row redraws only when its own number moves, not on every counted second.
   const spent = useSyncExternalStore(subscribeWorkVow, () => missionSpentText(missionSpentSeconds(getWorkVowState(), item.file, 'carbon')), () => '—')
-  return <button type="button" data-mindcraft="mission-row" data-mission-file={item.file} data-lane="carbon" aria-current={selected ? 'true' : undefined} onClick={onOpen}
-    className="w-full min-w-0 border-b border-white/10 px-2 py-2 text-left text-[16px] hover:bg-white/10 focus-visible:outline focus-visible:outline-amber-200"
-    style={{ ...grid, opacity: item.muted ? 0.55 : 1, background: selected ? 'rgba(230,190,100,.16)' : undefined }}
-    aria-label={`${item.title}, priority ${item.priority ?? 'not scored'}, ${item.minutes === null ? 'not estimated' : `${item.minutes} minutes`}${spent === '—' ? '' : `, ${spent} spent`}${item.status ? `, ${missionStatusText(item.status)}` : ''}`} title={item.title}>
+  return <button type="button" data-mindcraft="mission-row" data-mission-file={item.file} data-lane="carbon" data-running={runState ? 'true' : undefined} data-paused={runState === 'paused' ? 'true' : undefined} aria-current={selected ? 'true' : undefined} onClick={onOpen}
+    className={`w-full min-w-0 border-b border-white/10 px-2 py-2 text-left text-[16px] hover:bg-white/10 focus-visible:outline focus-visible:outline-amber-200${runState ? ' mc-mission-running' : ''}`}
+    style={{ ...grid, ...runRowStyle(runState), opacity: item.muted && !runState ? 0.55 : 1, ...(selected ? { background: 'rgba(230,190,100,.16)' } : {}) }}
+    aria-label={`${item.title}, priority ${item.priority ?? 'not scored'}, ${item.minutes === null ? 'not estimated' : `${item.minutes} minutes`}${spent === '—' ? '' : `, ${spent} spent`}${item.status ? `, ${missionStatusText(item.status)}` : ''}${runState ? `, ${runState} mission` : ''}`} title={item.title}>
     <span className="min-w-0">
-      <span className="block truncate whitespace-nowrap text-white" data-mindcraft="mission-row-title">{item.title}</span>
+      <MissionRowTitle title={item.title} state={runState} />
       {item.status && <span data-mindcraft="mission-row-status" data-status={item.status.word} className="block truncate whitespace-nowrap text-[12px] leading-tight" style={{ color: STATUS_COLOUR[item.status.word] }}>{missionStatusText(item.status)}</span>}
     </span>
     <span className="text-right tabular-nums text-amber-100">{item.priority === null ? '—' : item.priority.toFixed(2)}</span>
@@ -97,6 +123,7 @@ function CarbonCompactMissionRow({ item, selected, onOpen }: { item: MissionList
 }
 
 function SiliconCompactMissionRow({ item, selected, onOpen }: { item: MissionListItem; selected?: boolean; onOpen: () => void }) {
+  const runState = useMissionRowRunState(item.file, 'silicon')
   const ownerLabel = item.owners || item.who || 'Unassigned'
   const isUnassigned = ownerLabel === 'Unassigned'
   const spent = formatSiliconSpent(item.accounting)
@@ -112,6 +139,7 @@ function SiliconCompactMissionRow({ item, selected, onOpen }: { item: MissionLis
     `tokens ${tokens.text}`,
     ...(askedFull ? [`asked ${askedFull}`] : []),
     ...(item.status ? [missionStatusText(item.status)] : []),
+    ...(runState ? [`${runState} mission`] : []),
   ]
   return (
     <button
@@ -119,15 +147,17 @@ function SiliconCompactMissionRow({ item, selected, onOpen }: { item: MissionLis
       data-mindcraft="mission-row"
       data-mission-file={item.file}
       data-lane="silicon"
+      data-running={runState ? 'true' : undefined}
+      data-paused={runState === 'paused' ? 'true' : undefined}
       aria-current={selected ? 'true' : undefined}
       onClick={onOpen}
-      className="mc-sil-grid w-full min-w-0 border-b border-white/10 px-2 py-2 text-left text-[16px] hover:bg-white/10 focus-visible:outline focus-visible:outline-amber-200"
-      style={{ opacity: item.muted ? 0.55 : 1, background: selected ? 'rgba(230,190,100,.16)' : undefined }}
+      className={`mc-sil-grid w-full min-w-0 border-b border-white/10 px-2 py-2 text-left text-[16px] hover:bg-white/10 focus-visible:outline focus-visible:outline-amber-200${runState ? ' mc-mission-running' : ''}`}
+      style={{ ...runRowStyle(runState), opacity: item.muted && !runState ? 0.55 : 1, ...(selected ? { background: 'rgba(230,190,100,.16)' } : {}) }}
       aria-label={ariaParts.join(', ')}
       title={item.title}
     >
       <span className="min-w-0">
-        <span className="block truncate whitespace-nowrap text-white" data-mindcraft="mission-row-title">{item.title}</span>
+        <MissionRowTitle title={item.title} state={runState} />
         <span className="flex min-w-0 items-baseline justify-between gap-2 text-[12px] leading-tight">
           <span
             data-mindcraft="mission-row-owner"

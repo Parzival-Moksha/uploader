@@ -2,14 +2,14 @@ export { QUEST_ZERO_WORLD_ID } from './portal-gates'
 
 /** The harnesses in the Summoning Circle and the Agents spell chapter, in display order. */
 export const SUMMON_HARNESSES = [
-  { kind: 'claude', spellId: 'summon-claude-code', name: 'Claude Code', icon: '✦', legacyWindow: 'anorak', summary: 'Start or continue an agent on your Claude Code plan.' },
-  { kind: 'codex', spellId: 'summon-codex', name: 'Codex', icon: '◈', legacyWindow: 'codex', summary: 'Start or continue an agent on your Codex sign-in.' },
-  { kind: 'hermes', spellId: 'summon-hermes', name: 'Hermes', icon: '☿', legacyWindow: 'hermes', summary: 'An agent with its own model, soul and memory.' },
-  { kind: 'gemini', spellId: 'summon-gemini', name: 'Gemini', icon: '✧', legacyWindow: 'gemini', summary: 'Run a Gemini agent through Antigravity CLI.' },
-  { kind: 'grok', spellId: 'summon-grok', name: 'Grok', icon: '𝕏', legacyWindow: null, summary: 'Run an agent on your Grok Build sign-in.' },
-  { kind: 'opencode', spellId: 'summon-opencode', name: 'OpenCode', icon: '⌬', legacyWindow: null, summary: 'Run an agent on OpenCode, with the models and providers you set up there.' },
-  { kind: 'pi', spellId: 'summon-any-model', name: 'Pi', icon: '◎', legacyWindow: null, summary: 'Run an agent on any model through Pi, using a local or remote endpoint.' },
-  { kind: 'mazed', spellId: 'summon-mazed', name: 'Mazed', icon: '◉', legacyWindow: null, summary: 'A live voice character you walk up to and talk with, on Mazed Percept.' },
+  { kind: 'claude', spellId: 'summon-claude-code', name: 'Claude Code', icon: '✦', summary: 'Start or continue an agent on your Claude Code plan.' },
+  { kind: 'codex', spellId: 'summon-codex', name: 'Codex', icon: '◈', summary: 'Start or continue an agent on your Codex sign-in.' },
+  { kind: 'hermes', spellId: 'summon-hermes', name: 'Hermes', icon: '☿', summary: 'An agent with its own model, soul and memory.' },
+  { kind: 'gemini', spellId: 'summon-gemini', name: 'Gemini', icon: '✧', summary: 'Run a Gemini agent through Antigravity CLI.' },
+  { kind: 'grok', spellId: 'summon-grok', name: 'Grok', icon: '𝕏', summary: 'Run an agent on your Grok Build sign-in.' },
+  { kind: 'opencode', spellId: 'summon-opencode', name: 'OpenCode', icon: '⌬', summary: 'Run an agent on OpenCode, with the models and providers you set up there.' },
+  { kind: 'pi', spellId: 'summon-any-model', name: 'Pi', icon: '◎', summary: 'Run an agent on any model through Pi, using a local or remote endpoint.' },
+  { kind: 'mazed', spellId: 'summon-mazed', name: 'Mazed', icon: '◉', summary: 'A live voice character you walk up to and talk with, on Mazed Percept.' },
 ] as const
 
 type SummonHarness = typeof SUMMON_HARNESSES[number]
@@ -56,14 +56,6 @@ export const HOSTED_USER_LOCKED_SPELL_IDS = [
   'summon-codex',
   'summon-any-model',
 ] as const satisfies readonly SpellId[]
-
-/** The older local profile can still place its existing standalone windows. */
-export const LEGACY_LOCAL_NOT_IN_BUILD: Partial<Record<SpellId, string>> = {
-  'summon-grok': 'Grok agents are available in the Village profile.',
-  'summon-any-model': 'Pi agents are available in the Village profile.',
-  'summon-opencode': 'OpenCode agents are available in the Village profile.',
-  'summon-mazed': 'Mazed characters are available in the Village profile.',
-}
 
 /**
  * Spells the deployed (hosted) Oasis does not offer, each with the one line its page shows instead (greyed; a click

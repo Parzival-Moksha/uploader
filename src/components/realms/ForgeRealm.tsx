@@ -149,10 +149,10 @@ export function ForgeRealm() {
       <Suspense fallback={null}><PortalGateLayer /></Suspense>
       {/* World menu trips: a portal a step ahead, the walk in, the travel view, the roll out (WorldTravelDirector). */}
       <WorldTravelDirector />
-      {/* The village profile has no world room; it shows a Collab Room it hosts or joined (Go Online / Join room). */}
+      {/* A local Oasis has no world room; it shows a Collab Room it hosts or joined (Go Online / Join room). */}
       {(!villageProfile || collabRole) && <MultiplayerPresenceLayer />}
       {/* Party combat: hits on players (gore, flinch, knock-down) broadcast by the room under party rules. */}
-      {!villageProfile && <PartyCombatLayer />}
+      {(!villageProfile || collabRole) && <PartyCombatLayer />}
 
       {/* ░▒▓ PAINT CURSOR — wand-tip raycaster + sparkler when paint mode active ▓▒░ */}
       <ForgePaintCursor />

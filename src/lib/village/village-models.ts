@@ -19,6 +19,33 @@ export const FALLBACK_MODEL_OPTIONS: ModelOption[] = [
 ]
 
 /**
+ * Claude models newer than an older CLI's own list (the owner, 21 Dec 2026: Opus 5.6 and Sonnet 5.6). The engine adds
+ * them to each agent's list (models.js withNewerClaude), but the summon menu before any Claude agent has started, and
+ * agents started by an older engine, have no list carrying them (Merge Kid's hold on f99e12f4). Same ids as the engine.
+ */
+export const NEWER_CLAUDE_OPTIONS: ModelOption[] = [
+  { value: 'claude-opus-5-6', displayName: 'Opus 5.6' },
+  { value: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6' },
+]
+
+const CLAUDE_ALIAS_VALUES = ['default', 'opus', 'sonnet', 'haiku', 'fable', 'opusplan', 'best']
+
+/**
+ * A Claude model menu: every list merged (the basic aliases when nobody has one), with each newer Claude model none of
+ * them listed right after the aliases. Pure: tested.
+ */
+export function claudeModelOptions(lists: Array<ModelOption[] | null | undefined>): ModelOption[] {
+  const merged = mergeModelLists(lists)
+  const known = new Set(merged.map(model => model.value.toLowerCase().replace(/\[[a-z0-9]+\]$/, '')))
+  const add = NEWER_CLAUDE_OPTIONS.filter(model => !known.has(model.value)).map(model => ({ ...model }))
+  if (!add.length) return merged
+  let at = 0
+  while (at < merged.length && CLAUDE_ALIAS_VALUES.includes(merged[at].value.toLowerCase())) at++
+  merged.splice(at, 0, ...add)
+  return merged
+}
+
+/**
  * Every list merged, without duplicates: the longest list sets the order (it is usually the newest),
  * models only the others know come after it. A display name wins over a bare id.
  */
@@ -55,7 +82,7 @@ type ModelHolder = { runtime?: string | null; models?: ModelOption[] | null }
 export function harnessModelOptions(agent: ModelHolder, agents: ModelHolder[]): ModelOption[] {
   const harness = harnessOf(agent.runtime)
   const same = agents.filter(other => harnessOf(other.runtime) === harness).map(other => other.models)
-  if (harness === 'claude') return mergeModelLists([agent.models, ...same])
+  if (harness === 'claude') return claudeModelOptions([agent.models, ...same])
   const own = agent.models?.length ? agent.models : harness === 'hermes' ? [] : (same.find(list => list?.length) || [])
   return own.map(model => ({ value: model.value, ...(model.displayName ? { displayName: model.displayName } : {}) }))
 }

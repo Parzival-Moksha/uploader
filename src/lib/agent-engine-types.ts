@@ -168,7 +168,8 @@ export interface EngineBuildingInfo { title?: string | null; startedAt?: number 
 export interface EnginePastBuild { name: string; sessionId: string; endedAt?: number | null; state?: string | null }
 
 /** A request only the owner answers, on his own page: e.g. what an agent's builders may do (engine build.js buildAskWords). */
-export interface EngineOwnerAsk { id: string; what: string; lines: string[]; at: number }
+/** first: how many of the lines stand before his click, when there are more (none given: all of them). */
+export interface EngineOwnerAsk { id: string; what: string; lines: string[]; first?: number; at: number }
 
 export interface EngineAgentSnapshot {
   id: string
@@ -611,8 +612,12 @@ export interface EngineAccount {
   priority: number
   /** The CLI's own login (no token). */
   cli: boolean
-  /** The CLI login is the same account as this token account (one quota). */
+  /** Another account here that this one is the same login as (one quota, offered once as that one). */
   sameAs: string | null
+  /** What the accounts file names it as (email is who it is really signed in to, when that was seen). */
+  declaredEmail?: string | null
+  /** Signed in to another account already here instead of its own (a folder logged in to the wrong account): that id. */
+  duplicateOf?: string | null
   /** Out of usage until then (ms), with why ("five_hour limit"). */
   exhaustedUntil: number | null
   why: string | null

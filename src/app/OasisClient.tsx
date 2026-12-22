@@ -14,7 +14,6 @@ import { browserFamily, deviceClass, inAppBrowser } from '@/lib/device-class'
 import { visitorRid } from '@/lib/visitor-rid'
 import { demoLoadFailed, startDemoHits } from '@/lib/demo-hits'
 import { WebglBoundary } from './WebglBoundary'
-import { rememberClientProfileOverride } from '@/lib/oasis-profile'
 import { requestRealtimeCall } from '@/lib/realtime/realtime-call-request'
 import {
   DEFAULT_LOCAL_CAPABILITIES,
@@ -28,6 +27,7 @@ import { threeSpellsEnabled } from '@/lib/three-spells'
 import { noteFirstQuestsParam, noteQuestLink } from '@/lib/first-quests/state'
 import { isCollabGuest, isCollabSite } from '@/lib/collab/collab-session'
 import { CollabInviteCard } from '@/components/collab/CollabInviteCard'
+import { LocalOnlineUIProvider } from '@/components/online/LocalOnlineUIProvider'
 
 const Scene = dynamic(() => import('@/components/Scene'), {
   ssr: false,
@@ -47,7 +47,11 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   // quests, New world, share links or chat (Anorakdev P0 + Hacker, 18 Dec). Read after mount, so the server-rendered
   // page and the first client render agree.
   const [collabBare, setCollabBare] = useState(false)
-  useEffect(() => { if (isCollabSite() && !isCollabGuest()) setCollabBare(true) }, [])
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => {
+    setMounted(true)
+    if (isCollabSite() && !isCollabGuest()) setCollabBare(true)
+  }, [])
   const onWebglRefused = useCallback(() => { setWebglRefused(true); demoLoadFailed('webgl') }, [])
   const [mode, setMode] = useState<ClientOasisMode>('local')
   const [capabilities, setCapabilities] = useState<ClientOasisCapabilities>(DEFAULT_LOCAL_CAPABILITIES)
@@ -112,10 +116,8 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       if (mobileOverride === '1' || mobileOverride === '0') {
         window.localStorage.setItem('oasis-mobile-override', mobileOverride)
       }
-      // ?profile=village|local is a per-tab switch: remember it and keep it visible in the URL.
-      const profileOverride = rememberClientProfileOverride(window.location.search)
+      // ?profile= is gone (One Oasis, 19 Dec): every local page is the same Oasis, so an old link's flag is just dropped.
       const keptParams = new URLSearchParams()
-      if (profileOverride) keptParams.set('profile', profileOverride)
       // The VR entry diagnostics mount after session init; keep this explicit request until then.
       if (params.get('vr') === '1') keptParams.set('vr', '1')
       const keptSearch = keptParams.toString() ? `?${keptParams}` : ''
@@ -259,18 +261,22 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
     })
   }, [activeWorldId, capabilities.role, mode, ready])
 
+  const localOnlineEnabled = mounted && ready && mode === 'local' && process.env.NEXT_PUBLIC_OASIS_MODE !== 'hosted' && !isCollabSite()
+
   return (
     <OasisModeProvider mode={mode} capabilities={capabilities}>
-      <main className="w-full h-screen bg-black">
-        {/* The world shows at once and loads in view. The intro overlay is a see-through title
-            on top of it for about three seconds; it takes no input and then leaves the page. */}
-        {collabBare ? <CollabInviteCard /> : (
-          <>
-            {!webglRefused && <IntroOverlay />}
-            {ready && <WebglBoundary onRefused={onWebglRefused}><Scene /></WebglBoundary>}
-          </>
-        )}
-      </main>
+      <LocalOnlineUIProvider enabled={localOnlineEnabled}>
+        <main className="w-full h-screen bg-black">
+          {/* The world shows at once and loads in view. The intro overlay is a see-through title
+              on top of it for about three seconds; it takes no input and then leaves the page. */}
+          {collabBare ? <CollabInviteCard /> : (
+            <>
+              {!webglRefused && <IntroOverlay />}
+              {ready && <WebglBoundary onRefused={onWebglRefused}><Scene /></WebglBoundary>}
+            </>
+          )}
+        </main>
+      </LocalOnlineUIProvider>
     </OasisModeProvider>
   )
 }

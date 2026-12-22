@@ -14,6 +14,7 @@ import { parseGeminiLiveMessage, parseOpenAiRealtimeEvent, type RealtimeCallEven
 import type { RealtimeCallSettings, RealtimeProviderId } from './providers'
 import { runRealtimeTool, type RealtimeToolRun } from './tool-runner'
 import { collabRoomInView, useCollabSession } from '@/lib/collab/collab-session'
+import { AGENT_MIC_FENCED_LINE, agentGetUserMedia } from '@/lib/voice/mic-device'
 
 export type RealtimeCallSource = RealtimeProviderId | 'test-pattern'
 
@@ -116,12 +117,13 @@ class ReleaseBag {
 }
 
 /** Open the mic into the bag; a cancel that lands while the browser was asking still lets go of it. */
-async function openMic(bag: ReleaseBag, signal?: AbortSignal): Promise<MediaStream> {
+async function openMic(bag: ReleaseBag, signal: AbortSignal | undefined, onFenced: () => void): Promise<MediaStream> {
   throwIfAborted(signal)
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser gives no microphone (it needs https or localhost).')
-  const pending = navigator.mediaDevices.getUserMedia({
+  // The agent mic fence (mic-device.ts): refused in a Collab Room, and a room coming into view ends the call.
+  const pending = agentGetUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  })
+  }, { onFenced })
   // Whenever the grant lands, the bag owns it: a bag already released (a cancel while the browser asked)
   // stops the tracks the moment they arrive.
   void pending.then(mic => bag.add(() => mic.getTracks().forEach(track => track.stop())), () => {})
@@ -383,7 +385,7 @@ async function startWebRtc(options: StartRealtimeCallOptions, args: {
   }
   signal?.addEventListener('abort', stop, { once: true })
   try {
-    const mic = await openMic(bag, signal)
+    const mic = await openMic(bag, signal, () => { emit({ type: 'error', message: AGENT_MIC_FENCED_LINE, fatal: true }); stop() })
     options.onMic?.(mic)
     const pc = new RTCPeerConnection(args.iceServers.length ? { iceServers: args.iceServers } : undefined)
     bag.add(() => {
@@ -488,7 +490,7 @@ async function startOpenAiWs(options: StartRealtimeCallOptions, session: Extract
   }
   signal?.addEventListener('abort', stop, { once: true })
   try {
-    const mic = await openMic(bag, signal)
+    const mic = await openMic(bag, signal, () => { emit({ type: 'error', message: AGENT_MIC_FENCED_LINE, fatal: true }); stop() })
     options.onMic?.(mic)
     const player = new PcmStreamPlayer(() => { if (!stopped) emit({ type: 'speaking', on: false }) })
     bag.add(() => player.close())
@@ -569,7 +571,7 @@ async function startGeminiWs(options: StartRealtimeCallOptions, session: Extract
   }
   signal?.addEventListener('abort', stop, { once: true })
   try {
-    const mic = await openMic(bag, signal)
+    const mic = await openMic(bag, signal, () => { emit({ type: 'error', message: AGENT_MIC_FENCED_LINE, fatal: true }); stop() })
     options.onMic?.(mic)
     const player = new PcmStreamPlayer(() => { if (!stopped) emit({ type: 'speaking', on: false }) })
     bag.add(() => player.close())
@@ -664,7 +666,7 @@ async function startGeminiWs(options: StartRealtimeCallOptions, session: Extract
 
 /** What a seeing agent watches: the player's camera, a screen they pick, or the Oasis view itself (the 3D canvas). */
 async function openSight(source: string): Promise<MediaStream> {
-  if (source === 'camera') return navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, frameRate: 15 }, audio: false })
+  if (source === 'camera') return agentGetUserMedia({ video: { width: 1280, height: 720, frameRate: 15 }, audio: false })
   if (source === 'screen') return navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 10 }, audio: false })
   // The biggest canvas on the page is the world.
   const canvases = Array.from(document.querySelectorAll('canvas'))
@@ -697,7 +699,7 @@ async function startLiveKit(options: StartRealtimeCallOptions, session: Extract<
   }
   signal?.addEventListener('abort', stop, { once: true })
   try {
-    const mic = await openMic(bag, signal)
+    const mic = await openMic(bag, signal, () => { emit({ type: 'error', message: AGENT_MIC_FENCED_LINE, fatal: true }); stop() })
     options.onMic?.(mic)
     const room = new Room({ adaptiveStream: false, dynacast: false })
     bag.add(() => { void room.disconnect() })

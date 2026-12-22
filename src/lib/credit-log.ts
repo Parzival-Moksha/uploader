@@ -59,6 +59,7 @@ const PICTURE_LABELS: Record<string, string> = {
 }
 
 const CRAFT_LABELS: Record<string, string> = {
+  'anthropic/claude-opus-5.6': 'Claude Opus 5.6',
   'anthropic/claude-opus-5.5': 'Claude Opus 5.5',
   'openai/gpt-6.3-astra': 'GPT-6.3 Astra',
 }

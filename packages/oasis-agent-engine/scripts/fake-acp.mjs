@@ -9,6 +9,7 @@
 // depends on its text: SLOW streams 20 ticks over 6 s (stops early on session/cancel); PERMIT asks permission for
 // `rm -rf x` and says which option came back; TOOL makes one tool call; WORLD uses the session's HTTP MCP server for
 // real (lists its tools, calls get_world_info, tries clear_world); AGY_LIMIT answers as agy does over its usage limit;
+// HANG starts a command it never ends, says its reply, and holds the turn open until session/cancel (Pirate, 21 Dec);
 // anything else is echoed.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -75,6 +76,11 @@ async function prompt(id, { sessionId, prompt: blocks }) {
   }
   if (/AGY_LIMIT/.test(text)) {
     say('\n⚠ 5-hour usage limit reached. Wait for your limit to reset. Resets in 51m32s.\n');
+  } else if (/HANG/.test(first)) {
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'task-121', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'Invoke-WebRequest http://127.0.0.1:9/' } });
+    say('Done, here it is.');
+    while (!cancelled.has(sessionId)) await sleep(100);
+    return send({ id, result: { stopReason: 'cancelled' } });
   } else if (/SLOW/.test(text)) {
     for (let i = 1; i <= 20; i++) {
       if (cancelled.has(sessionId)) return send({ id, result: { stopReason: 'cancelled' } }); // nothing saved, like Hermes

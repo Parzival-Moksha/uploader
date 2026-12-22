@@ -28,12 +28,7 @@ import { useAutoresizeTextarea } from '@/hooks/useAutoresizeTextarea'
 import { AgentVoiceInputButton } from './AgentVoiceInputButton'
 import { AvatarGallery } from './AvatarGallery'
 import { readTokenUsagePayload } from '@/lib/token-usage'
-import {
-  listClientAgentSessionCaches,
-  saveClientAgentSessionCaches,
-  type ClientAgentSessionCacheRecord,
-} from '@/lib/agent-session-cache-client'
-import { readBrowserStorage, removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage'
+import { readBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage'
 import { KitButton, KitPanel, KitTabs, kitConfirm, useKitStyle } from '@/components/ui-kit'
 import { Roll } from '@/components/ui-kit/Roll'
 
@@ -324,7 +319,6 @@ interface StreamEntry {
 
 const SESSIONS_KEY = 'oasis-anorak-pro-sessions'
 const ACTIVE_SESSION_KEY = 'oasis-anorak-pro-active-session'
-const ANORAK_PRO_AGENT_CACHE_TYPE = 'anorak-pro'
 
 interface TokenStats {
   inputTokens: number
@@ -408,80 +402,12 @@ function loadSessions(): AnorakProSession[] {
   try { return sanitizeAnorakProSessions(JSON.parse(localStorage.getItem(SESSIONS_KEY) || '[]')) } catch { return [] }
 }
 
-function toAnorakProCacheInput(session: AnorakProSession) {
-  return {
-    sessionId: session.id,
-    title: session.name,
-    payload: session,
-    messageCount: session.entries.length,
-    source: 'oasis-panel',
-    createdAt: session.createdAt,
-    lastActiveAt: getAnorakProSessionLastActiveAt(session),
-  }
-}
-
-function fromAnorakProCacheRecord(record: ClientAgentSessionCacheRecord<AnorakProSession>): AnorakProSession | null {
-  const session = sanitizeAnorakProSession(record.payload)
-  if (!session) return null
-  return {
-    ...session,
-    id: record.sessionId || session.id,
-    name: record.title || session.name,
-  }
-}
-
-function mergeAnorakProSessions(primary: AnorakProSession[], secondary: AnorakProSession[]): AnorakProSession[] {
-  const byId = new Map<string, AnorakProSession>()
-  for (const session of secondary) byId.set(session.id, session)
-  for (const session of primary) byId.set(session.id, session)
-  return sanitizeAnorakProSessions([...byId.values()])
-}
-
-let anorakProLegacyMigrationPromise: Promise<void> | null = null
-
-async function migrateLegacyAnorakProSessions(): Promise<AnorakProSession[]> {
-  if (typeof window === 'undefined') return []
-  if (anorakProLegacyMigrationPromise) {
-    await anorakProLegacyMigrationPromise
-    return []
-  }
-
-  const legacy = loadSessions()
-  if (legacy.length === 0) return []
-
-  anorakProLegacyMigrationPromise = (async () => {
-    const ok = await saveClientAgentSessionCaches(
-      ANORAK_PRO_AGENT_CACHE_TYPE,
-      legacy.map(session => ({ ...toAnorakProCacheInput(session), source: 'legacy-localStorage' })),
-    )
-    if (ok) removeBrowserStorage(SESSIONS_KEY)
-  })()
-
-  try {
-    await anorakProLegacyMigrationPromise
-  } finally {
-    anorakProLegacyMigrationPromise = null
-  }
-
-  return legacy
-}
-
-async function loadPersistedAnorakProSessions(): Promise<AnorakProSession[]> {
-  const records = await listClientAgentSessionCaches<AnorakProSession>(ANORAK_PRO_AGENT_CACHE_TYPE, 100)
-  return sanitizeAnorakProSessions(records.map(fromAnorakProCacheRecord))
-}
-
+// Sessions live in this browser's localStorage again: the server-side agent session cache (/api/agent-sessions) is gone
+// (One Oasis, 19 Dec), and this panel only drew in Anorak Pro windows, which are retired.
 function saveSessions(sessions: AnorakProSession[]) {
   const sanitized = sanitizeAnorakProSessions(sessions)
   if (sanitized.length === 0) return
-  void saveClientAgentSessionCaches(
-    ANORAK_PRO_AGENT_CACHE_TYPE,
-    sanitized.map(toAnorakProCacheInput),
-  ).then(ok => {
-    if (ok) removeBrowserStorage(SESSIONS_KEY)
-  }).catch(() => {
-    // Ignore persistence errors; live React state remains authoritative.
-  })
+  writeBrowserStorage(SESSIONS_KEY, JSON.stringify(sanitized))
 }
 
 function createSession(): AnorakProSession {
@@ -2812,9 +2738,7 @@ export function AnorakProPanel({
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const legacy = await migrateLegacyAnorakProSessions()
-      const persisted = await loadPersistedAnorakProSessions()
-      const next = mergeAnorakProSessions(persisted, legacy)
+      const next = loadSessions()
       if (cancelled) return
       if (next.length > 0) {
         setSessions(next)

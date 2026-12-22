@@ -1,9 +1,8 @@
 'use client'
 
-// Wiring for the village profile: engine connection, keys, proximity, focus hand-off, and the picture viewer.
+// Wiring for the village (every local Oasis): keys, proximity, focus hand-off, and the picture viewer.
 
 import { useEffect } from 'react'
-import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { useInputManager } from '../../lib/input-manager'
 import { useOasisStore } from '../../store/oasisStore'
 import { adoptSessionChoices, getVillageIdentityVersion, isVillageIdentityReady, subscribeVillageIdentity } from '../../lib/village/village-identity-client'
@@ -40,13 +39,6 @@ import {
 } from './village-actions'
 
 export function VillageController() {
-  // One WebSocket for the whole page; offline is a normal state, not an error.
-  useEffect(() => {
-    const client = getAgentEngineClient()
-    client.start()
-    return () => client.stop()
-  }, [])
-
   // One agent per video (build-agent-homes.ts): a new build agent gets a spot beside its show agent and its body.
   useEffect(() => {
     let last = ''

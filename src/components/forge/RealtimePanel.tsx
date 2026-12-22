@@ -17,6 +17,7 @@ import { PLAYER_AVATAR_LIPSYNC_ID, getPlayerAvatarPose } from '@/lib/player-avat
 import { fetchOasisToolFromBrowser, readOasisToolJson } from '@/lib/browser-oasis-tool-client'
 import { useOasisStore } from '@/store/oasisStore'
 import { useVoiceWindowLine } from '@/lib/village/voice-window-menu'
+import { agentGetUserMedia } from '@/lib/voice/mic-device'
 import {
   REALTIME_AGENT_TYPE,
   REALTIME_MODELS,
@@ -1253,7 +1254,8 @@ export function RealtimePanel({
         }
       }
 
-      const mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      // The agent mic fence: refused in a Collab Room; a room coming into view ends the call.
+      const mediaStream = await agentGetUserMedia({ audio: true }, { onFenced: () => disconnect({ preserveState: true }) })
       ensureActiveAttempt()
       localStreamRef.current = mediaStream
       attachLocalMicLipSync(mediaStream)

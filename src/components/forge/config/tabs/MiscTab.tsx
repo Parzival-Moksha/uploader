@@ -13,9 +13,11 @@ import { KitToggle } from '@/components/ui-kit'
 import { ServicesSettings } from './ServicesSettings'
 import { OnlyWhatShipsSection } from '../OnlyWhatShipsSection'
 import { OasisUpdateSection } from '../OasisUpdateSection'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 
 export function MiscTab({ consoleControl }: SharedTabProps) {
   const { settings, effectiveRp1Mode, rp1Locked, updateSetting } = useContext(SettingsContext)
+  const hosted = useIsHostedOasis()
   const docsHref = useMemo(() => {
     if (typeof window === 'undefined') return '/docs/getting-started/first-minutes'
     const host = window.location.host
@@ -66,6 +68,15 @@ export function MiscTab({ consoleControl }: SharedTabProps) {
           hint="While a world loads: what is loading, megabytes done of the total, and the slowest files."
           data-setting="loading-debugger"
         />
+        {!hosted && (
+          <KitToggle
+            checked={settings.oldOnboarding === true}
+            onChange={() => updateSetting('oldOnboarding', settings.oldOnboarding !== true)}
+            label="Old onboarding"
+            hint="The first-visit chain from the deployed Oasis: the quest tracker, Rookie Merlin, Quest Zero and the Portal Zero button."
+            data-setting="old-onboarding"
+          />
+        )}
       </section>
 
       <OnlyWhatShipsSection />

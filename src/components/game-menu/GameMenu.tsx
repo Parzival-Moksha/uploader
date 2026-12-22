@@ -47,6 +47,8 @@ import { ServicesLights } from '@/components/village/ServicesLights'
 import { requestConfigTab } from '@/components/forge/config/config-tab-request'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { KitButton, KitPanel, KitTextField } from '@/components/ui-kit'
+import { openOnlineWorlds, useOnlineUI } from '../online/online-ui'
+import { isSlideDeckWorld, worldSettled } from '@/lib/presentation-mode'
 import { INVITE_AGENT_LINE, INVITE_LINK } from '@/lib/game-menu/invite-text'
 import { sheetFrame } from '@/lib/game-menu/sheet-frame'
 import { useKeyboardInset } from '@/lib/keyboard-inset'
@@ -289,6 +291,9 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
   // The deployed Oasis: Feedback first, no Mindcraft, no Continue (HOSTED_MENU_TILES); local keeps its six.
   const hosted = useIsHostedOasis()
   const tiles = hosted ? HOSTED_MENU_TILES : MENU_TILES
+  const online = useOnlineUI()
+  // Scene omits the World Menu entirely on a slide deck.
+  const slideDeck = useOasisStore(s => worldSettled(s) && isSlideDeckWorld(s.placedCatalogAssets))
   const layout = useMemo(() => menuLayout(size.w, size.h, tiles.length), [size.w, size.h, tiles.length])
   const [view, setView] = useState<'tiles' | 'invite' | 'feedback'>('tiles')
   // Which line of the invite was copied last ('agent' or 'link'), for the one-tap Copy buttons.
@@ -506,6 +511,15 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
           style={{ position: 'absolute', left: 16, top: 16, zIndex: 5, pointerEvents: 'auto' }}
           onOpen={() => { useGameMenu.getState().closeMenu(); requestConfigTab('misc'); window.dispatchEvent(new CustomEvent(OPEN_CONFIG_EVENT)) }}
         />
+        {view === 'tiles' && !hosted && !slideDeck && online && (
+          <KitButton className="pointer-events-auto absolute right-4 top-4 z-[5] max-[700px]:right-2 max-[700px]:top-2"
+            data-menu-action="multiplayer" disabled={closing} title="Open Online Worlds"
+            onClick={() => {
+              if (clickTimer.current) window.clearTimeout(clickTimer.current)
+              close()
+              openOnlineWorlds()
+            }}>Multiplayer</KitButton>
+        )}
         {view === 'tiles' && tiles.map((tile, i) => {
           const r = layout.tiles[i]
           return (

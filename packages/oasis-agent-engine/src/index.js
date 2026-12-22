@@ -68,6 +68,7 @@ import { VIDEO_EXT, cleanDay, cleanTitle, closeVideo, comesByRole, pruneRecords,
 import { startClipWatchdog, stopClipWatchdog, clipWatchdogState } from './clip-watchdog.js';
 import { startTelegram } from './telegram.js';
 import { AgentHours } from './agent-hours.js';
+import { StuckTurnWatch } from './stuck-turn.js';
 import { tokenHeaders } from './token.js';
 import { isVoiceKey, listVoices } from './voice.js';
 import { createStage, resolveStageAgent } from './stage.js';
@@ -84,7 +85,7 @@ import { bookedLine, bookingDecision, bookingDue, cleanBooking, failedLine, take
 import { MOVE_MS, clockOf, moveTargets } from './agy-quota.js';
 import { condenseBrief, moveNote, namedRefs, olderAsks, openMissions, readHandover, recentWork } from './runtime-note.js';
 import { appendShipped, cleanShipped, readShipped } from './shipped.js';
-import { BUILD_JOB, buildAgentNameProblem, buildAskWords, buildCapProblem, buildExtrasAdded, buildStopLine, buildRulesWithin, cleanBuildProfile, profileForJob, restsAfterBuild } from './build.js';
+import { BUILD_JOB, buildAgentNameProblem, buildAskWords, buildCapProblem, buildChanges, buildExtrasAdded, buildStopLine, buildRulesWithin, cleanBuildProfile, hasUnseen, profileForJob, restsAfterBuild } from './build.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import { stripPackageManagerEnv } from './pnpm-env.js';
@@ -247,6 +248,24 @@ const ledger = process.env.OASIS_FAKE_CLAUDE === '1' ? null : new Ledger({ dir: 
 // instead of at their next poll. Only who, mission, kind, time and XP: no tokens, no paths (Morrow, 8 Dec).
 const ledgerPush = ledger ? { credit: (line) => { const out = ledger.credit(line); if (out) broadcast({ type: 'ledger', line: { end: out.end, who: out.who, name: out.name, kind: out.kind, mission: out.mission, ms: out.ms, xp: out.xp } }); return out; } } : null;
 const agentHours = new AgentHours({ ledger: ledgerPush, missions: missionState, headers: tokenHeaders, spoolFile: process.env.OASIS_AGENT_HOURS_SPOOL || path.join(ROOT, 'data', `agent-hours.unbooked.${PORT}.local.json`), enabled: process.env.OASIS_AGENT_HOURS !== '0' && process.env.OASIS_FAKE_CLAUDE !== '1', log: (...a) => hub.log(...a) });
+// A turn left open with nothing happening (stuck-turn.js; the owner 21 Dec via Anorak): told once to Anorak, never interrupted.
+const STUCK_TURN_TO = process.env.OASIS_STUCK_TURN_TO || 'Anorakdev';
+const STUCK_TURN_ORIGIN = Object.freeze({ kind: 'sender', name: 'Turn watchdog' });
+const msEnv = (name) => (Number(process.env[name]) > 0 ? Number(process.env[name]) : undefined);
+const stuckTurns = new StuckTurnWatch({
+  agents: () => agents.values(),
+  // The limits and the pass can be set for a test (scripts/stuck-turn-smoke.mjs); the defaults are the owner's.
+  everyMs: msEnv('OASIS_STUCK_TURN_EVERY_MS') ?? 60_000,
+  limits: { silentMs: msEnv('OASIS_STUCK_TURN_SILENT_MS'), afterReplyMs: msEnv('OASIS_STUCK_TURN_AFTER_REPLY_MS'), ownerWaitMs: msEnv('OASIS_STUCK_TURN_OWNER_WAIT_MS') },
+  log: (m) => hub.log(m),
+  notify: (stuck, text) => {
+    const to = findAgent(STUCK_TURN_TO);
+    // Its own stuck turn would only queue behind itself: the engine log has it then.
+    if (!to || to.kind !== 'owned' || to.id === stuck.id) { hub.log(`stuck-turn: ${STUCK_TURN_TO} is not here to tell (${text.split('\n')[0]})`); return; }
+    const sent = to instanceof HermesAgent ? to.send(stampText(text, STUCK_TURN_ORIGIN)) : to.send(text, { origin: STUCK_TURN_ORIGIN });
+    void Promise.resolve(sent).catch((e) => hub.log(`stuck-turn: could not tell ${to.name} (${e.message})`));
+  },
+});
 const backlog = new Map(); // id -> events[]
 const clients = new Set();
 let pendingShow = null; // { agentId, at }: the agent /oasis asked to show, for the page that is about to connect
@@ -306,12 +325,24 @@ function saveAsks() {
   } catch (e) { hub.log(`asks: could not save: ${e.message}`); }
 }
 /** Ask the owner for a wider build list (build.js buildAskWords): on his page, and by Telegram or the dialog unless quiet. */
-function askBuildProfile(a, next, by, { at = null, quiet = false } = {}) {
+const ASK_ANSWER_ORIGIN = Object.freeze({ kind: 'sender', name: 'Build requests' });
+/** The agent that asked hears his Yes or No once (Anorakdev, 22 Dec: it has files to bring up to date after it). */
+function tellAsker(asker, a, what, { yes, failed }) {
+  const to = asker ? agents.get(asker) : null;
+  if (!to || to.kind !== 'owned') { if (asker) hub.log(`[${a.name}] his answer: the agent that asked (${asker}) is not here to tell`); return; }
+  const text = failed ? `The owner said Yes, but it could not be set (${failed}). The request was: ${what} Nothing changed.`
+    : yes ? `The owner said Yes. It is set now: ${what}` : `The owner said No. Nothing changed. The request was: ${what}`;
+  const sent = to instanceof HermesAgent ? to.send(stampText(text, ASK_ANSWER_ORIGIN)) : to.send(text, { origin: ASK_ANSWER_ORIGIN });
+  void Promise.resolve(sent).catch((e) => hub.log(`[${a.name}] his answer: could not tell ${to.name} (${e.message})`));
+}
+/** asker: the id of the agent that asked, or null (a script, or nobody to tell). */
+function askBuildProfile(a, next, by, { at = null, quiet = false, asker = null } = {}) {
   const words = buildAskWords({ name: a.name, next, now: a.buildProfile, by });
   const was = JSON.stringify(a.buildProfile);
   const asked = confirmations.request({
     key: `${a.id}:build-profile`, ...words,
-    page: { agentId: a.id, by, at, quiet, data: { profile: next } },
+    page: { agentId: a.id, by, at, quiet, data: { profile: next, ...(asker ? { asker } : {}) } },
+    told: (answer) => tellAsker(asker, a, words.what, answer),
     apply: () => {
       if (findAgent(a.id) !== a) throw new Error(`${a.name} is not here any more`);
       // His words were made against the list he had then: a bar added since would go without a line saying so.
@@ -329,10 +360,10 @@ function restoreAsks() {
   try { kept = JSON.parse(fs.readFileSync(ASKS_FILE, 'utf8')).asks || []; } catch { /* none kept */ }
   for (const k of Array.isArray(kept) ? kept : []) {
     const a = agents.get(k?.agentId);
-    const next = cleanBuildProfile(k?.profile);
+    const next = hasUnseen(k?.profile) ? null : cleanBuildProfile(k?.profile);
     if (!a || typeof a.setBuildProfile !== 'function' || !next || !(k.at + ASK_TTL_MS > Date.now())) continue;
-    if (JSON.stringify(next) === JSON.stringify(a.buildProfile)) continue;
-    try { askBuildProfile(a, next, typeof k.by === 'string' ? k.by.slice(0, 120) : '', { at: k.at, quiet: true }); } catch (e) { hub.log(`[${a.name}] its request did not come back: ${e.message}`); }
+    if (a.buildProfile && !buildChanges(next, a.buildProfile).length) continue;
+    try { askBuildProfile(a, next, typeof k.by === 'string' ? k.by.slice(0, 120) : '', { at: k.at, quiet: true, asker: typeof k.asker === 'string' ? k.asker : null }); } catch (e) { hub.log(`[${a.name}] its request did not come back: ${e.message}`); }
   }
   asksRestored = true;
   saveAsks();
@@ -360,6 +391,7 @@ const hub = {
     if (kind === 'removed') {
       // The agent is gone: drop its backlog and announce it once.
       backlog.delete(agentId);
+      stuckTurns.onEvent(full);
       broadcast({ type: 'event', event: event0 });
       telegram?.onEvent(event0);
       return;
@@ -402,6 +434,7 @@ const hub = {
     broadcast({ type: 'event', event });
     if (!payload.threadOnly) telegram?.onEvent(event);
     agentHours.onEvent(full, agents.get(agentId));
+    stuckTurns.onEvent(full);
     // His log (owner-log.js): what of this concerns him, in one plain line, if anything.
     if (kind === 'turn.end' || kind === 'permission.request') {
       try { const e = entryFromEvent(agentId, agents.get(agentId)?.name, kind, payload); if (e) noteOwner({ ...e, agentId, agentName: agents.get(agentId)?.name }); } catch { /* the log never breaks an event */ }
@@ -409,6 +442,8 @@ const hub = {
     if (/^(status|init|meta|model|mode|effort|eyes|speak|voice|chrome|schedule|account|context|exit|thread|permission\.)/.test(kind)) scheduleSnapshot();
   },
   eyes: (agentId) => captureEyes(agentId),
+  /** A line from an agent's runtime (its stream, an ACP update): the stuck-turn watchdog's sign of life. */
+  turnActivity: (agentId) => stuckTurns.touch(agentId),
   journal,
   stopping: () => shuttingDown,
   // What runs under an agent's process, and stopping it after that process ended (agent.js endBuild stop).
@@ -681,7 +716,7 @@ function accountAsk(agent) {
     const last = other.lastTurnAt || other.lastOutcome?.at || 0;
     const active = other.turnOpenAt || (last && t - last < CACHE_COLD_MS);
     if (!active) continue;
-    const id = other.accountId === CLI && accounts.aliasOf(CLI) ? accounts.aliasOf(CLI) : other.accountId;
+    const id = accounts.aliasOf(other.accountId) || other.accountId;
     loads[id] = (loads[id] || 0) + 1;
   }
   const busy = Boolean(agent.turnOpenAt);
@@ -987,9 +1022,10 @@ async function moveOffAntigravity(a) {
   // A send still being handed over (or a decision open): ask again in a moment, not "could not move".
   if (!a.isIdle()) { setTimeout(() => { moveOffAntigravity(a).catch((e) => hub.log(`[${a.name}] move off Antigravity failed: ${e.message}`)); }, 2000).unref?.(); return; }
   const own = a.agyOwn();
-  // Antigravity's 'claude-opus-5-5-medium' is Claude Code's claude-opus-5-5 at medium effort.
+  // Antigravity's 'claude-opus-5-5-medium' is Claude Code's claude-opus-5-5 at medium effort (5.6 alike). With no
+  // Claude model of its own: Sonnet 5.6 (21 Dec; was Sonnet 5.5).
   const same = /^(claude-[a-z]+(?:-\d+)+)-(low|medium|high|xhigh|max)$/i.exec(own);
-  const claude = { runtime: 'claude', ...(same ? { model: same[1], effort: same[2] } : a.keptClaude?.model ? {} : { model: 'claude-sonnet-5-5' }) };
+  const claude = { runtime: 'claude', ...(same ? { model: same[1], effort: same[2] } : a.keptClaude?.model ? {} : { model: 'claude-sonnet-5-6' }) };
   // Only to what can run here (a newcomer may have Antigravity alone). Codex's `ready`: signed in AND its adapter is
   // already downloaded, so no 540 MB download starts unasked. A stand-in claude (OASIS_CLAUDE_BIN) decides its own sign-in.
   const claudeProblem = process.env.OASIS_CLAUDE_BIN ? null : claudeSignInProblem({ installed: !/not found/.test(resolveClaude().how), loggedIn: claudeLoggedInNow(), accounts: accounts.tokens.length });
@@ -2040,6 +2076,7 @@ ${you.note}` : text);
   setBuildProfile({ agentId, agent, profile }, ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned' || typeof a.setBuildProfile !== 'function') throw new Error(a ? `${a.name}: a build profile is for Claude agents the Oasis runs` : `unknown agent ${agentId ?? agent ?? ''}`);
+    if (hasUnseen(profile)) throw new Error('the profile holds characters nobody can see (text turned around, zero-width, a blank that is no plain space, a line break): write it without them');
     const next = profile == null ? null : cleanBuildProfile(profile);
     if (profile != null && !next) throw new Error('a build profile is { model, allow: [Claude Code rules] }');
     if (next?.model) { const fit = modelFitsHarness('claude', next.model); if (!fit.ok) throw new Error(fit.why); }
@@ -2051,7 +2088,7 @@ ${you.note}` : text);
     if (!narrows && o.kind !== 'owner') {
       // Asked by an agent or a script (Tyler's list for the Moonshots agent): applied only after his YES, as any widening
       // of what an agent may run: on his page (answerAsk), on Telegram, or in the engine's own dialog.
-      const asked = askBuildProfile(a, next, confirmAsker(o));
+      const asked = askBuildProfile(a, next, confirmAsker(o), { asker: o.kind === 'agent' ? o.id : null });
       hub.log(`[${a.name}] build profile: waiting for the owner's YES (${asked.via}, and his page) (asked by ${originWords(o)}): ${asked.what} ${asked.lines.join(' | ')}`);
       noteOwner({ kind: 'needs', agentId: a.id, agentName: a.name, text: `Needs your Yes or No: ${asked.what}`, ref: `${a.id}:build-profile` });
       return { ok: true, data: { pending: true, via: asked.via, page: true, ...(asked.expiresAt ? { expiresAt: asked.expiresAt } : {}) } };
@@ -3516,6 +3553,7 @@ portProbe.close(() => server.listen(PORT, HOST, () => {
   journal.beat();
   // Telegram first (it only starts polling on the next tick): a resumed agent that owes a reply there is known to it.
   agentHours.start();
+  if (process.env.OASIS_STUCK_TURN_WATCH !== '0' && (PORT === 4530 || process.env.OASIS_STUCK_TURN_WATCH === '1')) stuckTurns.start();
   telegram = startTelegram({ port: PORT, root: ROOT, log: hub.log, journal, listAgents: snapshots, send: (agentId, text, opts) => commands.send({ agentId, text, ...(opts?.source ? { source: opts.source } : {}) }), interrupt: (agentId) => commands.interrupt({ agentId }),
     respond: (agentId, requestId, opts) => commands.respond({ agentId, requestId, ...opts }), confirm: (text) => confirmations.answer(text), pages: () => [...clients].filter((ws) => ws.readyState === 1 && ws.canSee).length });
   // An older Codex install gets the newer Codex (GPT-6.3 Astra) here, before any agent comes back: swapped in at once when no Codex agent has a process, else staged and retried.

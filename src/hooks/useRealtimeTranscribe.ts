@@ -21,6 +21,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import type { AgentVoiceInputController } from './useAgentVoiceInput'
+import { agentGetUserMedia } from '@/lib/voice/mic-device'
 
 export interface UseRealtimeTranscribeOptions {
   enabled?: boolean
@@ -96,6 +97,8 @@ export function useRealtimeTranscribe({
   const audioCtxRef = useRef<AudioContext | null>(null)
   const processorRef = useRef<ScriptProcessorNode | null>(null)
   const inFlightDeltaRef = useRef<string>('')
+  // The agent mic fence ends the take when a Collab Room comes into view (mic-device.ts).
+  const stopRef = useRef<(() => void) | null>(null)
   const onTranscriptRef = useRef(onTranscript)
   onTranscriptRef.current = onTranscript
 
@@ -131,6 +134,7 @@ export function useRealtimeTranscribe({
     setListening(false)
     setWarming(false)
   }, [cleanup])
+  stopRef.current = stop
 
   // Clean up when component unmounts or enabled flips off.
   useEffect(() => {
@@ -204,7 +208,8 @@ export function useRealtimeTranscribe({
       }
 
       // 3. Capture mic
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      // The agent mic fence: refused in a Collab Room; a room coming into view stops the transcription.
+      const stream = await agentGetUserMedia({ audio: true }, { onFenced: () => stopRef.current?.() })
       streamRef.current = stream
       const AudioContextCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       const audioCtx = new AudioContextCtor()

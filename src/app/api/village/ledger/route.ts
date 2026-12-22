@@ -3,12 +3,13 @@
 //   GET ?days=7             limit to the newest N Mindcraft days (1..365)
 //   GET ?day=YYYY-MM-DD     single Mindcraft day fold (04:20 local boundary)
 //   GET ?hour=YYYY-MM-DDTHH single local clock hour fold
+//   GET ?view=silicon-net   today's booked model time and sample counts only
 // Local requests only (guardAgentRoute). Read-only.
 
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
-import { readLedgerStats } from '@/lib/village/ledger-stats-server'
+import { readLedgerStats, readSiliconNet } from '@/lib/village/ledger-stats-server'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -42,6 +43,9 @@ export async function GET(request: NextRequest) {
     const limitDays = rawDays ? Number(rawDays) : undefined
     if (rawDays && (!Number.isFinite(limitDays) || (limitDays as number) <= 0)) {
       return NextResponse.json({ error: 'days must be a positive number' }, { status: 400 })
+    }
+    if (params.get('view') === 'silicon-net') {
+      return NextResponse.json(await readSiliconNet(), { headers: { 'cache-control': 'no-store' } })
     }
     const stats = await readLedgerStats({
       ...(day ? { day } : {}),

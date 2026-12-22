@@ -32,11 +32,10 @@ import { HermesHostedRelayPanel } from './HermesHostedRelayPanel'
 import {
   getClientAgentSessionCache,
   listClientAgentSessionCaches,
-  saveClientAgentSessionCache,
-  saveClientAgentSessionCaches,
   type ClientAgentSessionCacheRecord,
 } from '@/lib/agent-session-cache-client'
 import { removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage'
+import { hermesMessagesWhenNativeFails } from '@/lib/hermes-session-fallback'
 
 interface PanelSettings {
   bgColor: string
@@ -238,10 +237,6 @@ function sanitizeCachedMessages(raw: unknown): ChatMessage[] {
     .slice(-80)
 }
 
-function getHermesMessagesLastActiveAt(messages: ChatMessage[]): number {
-  return messages.reduce((latest, message) => Math.max(latest, message.timestamp || 0), 0) || Date.now()
-}
-
 function readLegacyNativeSessionCache(sessionId: string): ChatMessage[] {
   if (typeof window === 'undefined' || !sessionId) return []
 
@@ -278,51 +273,14 @@ function readLegacyNativeSessionCaches(): Map<string, ChatMessage[]> {
   return sessions
 }
 
-let hermesNativeLegacyMigrationPromise: Promise<void> | null = null
-const hermesNativeSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
-
-async function migrateLegacyHermesNativeSessionCache(): Promise<void> {
-  if (typeof window === 'undefined') return
-  if (hermesNativeLegacyMigrationPromise) return hermesNativeLegacyMigrationPromise
-
-  hermesNativeLegacyMigrationPromise = (async () => {
-    const legacy = readLegacyNativeSessionCaches()
-    if (legacy.size === 0) return
-
-    const ok = await saveClientAgentSessionCaches(
-      HERMES_NATIVE_AGENT_CACHE_TYPE,
-      [...legacy.entries()].map(([sessionId, messages]) => {
-        const summary = buildSyntheticHermesSessionSummary(sessionId, messages)
-        return {
-          sessionId,
-          title: summary?.title || `Hermes ${sessionId.slice(-8)}`,
-          model: summary?.model || undefined,
-          payload: messages,
-          messageCount: messages.length,
-          source: 'legacy-localStorage',
-          lastActiveAt: summary?.lastActiveAt || getHermesMessagesLastActiveAt(messages),
-        }
-      }),
-    )
-
-    if (ok) removeBrowserStorage(NATIVE_SESSION_CACHE_KEY)
-  })()
-
-  try {
-    await hermesNativeLegacyMigrationPromise
-  } finally {
-    hermesNativeLegacyMigrationPromise = null
-  }
-}
-
+// The server-side agent session cache (/api/agent-sessions) is read-only since One Oasis (19 Dec): nothing writes it
+// and nothing migrates into it, but a chat whose only copy is there stays readable. An older browser's localStorage
+// copy is the fallback.
 async function readPersistedNativeSessionCache(sessionId: string): Promise<ChatMessage[]> {
   if (!sessionId) return []
-  await migrateLegacyHermesNativeSessionCache()
-
   const record = await getClientAgentSessionCache<ChatMessage[]>(HERMES_NATIVE_AGENT_CACHE_TYPE, sessionId)
   const persisted = sanitizeCachedMessages(record?.payload)
   if (persisted.length > 0) return persisted
-
   return readLegacyNativeSessionCache(sessionId)
 }
 
@@ -342,43 +300,14 @@ function buildCachedHermesSessionSummary(
 }
 
 async function readCachedNativeSessionSummaries(): Promise<HermesNativeSessionSummary[]> {
-  await migrateLegacyHermesNativeSessionCache()
-
   const records = await listClientAgentSessionCaches<ChatMessage[]>(HERMES_NATIVE_AGENT_CACHE_TYPE, 100)
   const persistedSummaries = records
     .map(buildCachedHermesSessionSummary)
     .filter((entry): entry is HermesNativeSessionSummary => Boolean(entry))
-
   const legacySummaries = [...readLegacyNativeSessionCaches().entries()]
     .map(([sessionId, entry]) => buildSyntheticHermesSessionSummary(sessionId, entry))
     .filter((entry): entry is HermesNativeSessionSummary => Boolean(entry))
-
   return mergeHermesSessionSummaries(persistedSummaries, legacySummaries)
-}
-
-function writeNativeSessionCache(sessionId: string, messages: ChatMessage[]) {
-  if (typeof window === 'undefined' || !sessionId || messages.length === 0) return
-  const sanitized = sanitizeCachedMessages(messages)
-  if (sanitized.length === 0) return
-
-  const previous = hermesNativeSaveTimers.get(sessionId)
-  if (previous) clearTimeout(previous)
-
-  hermesNativeSaveTimers.set(sessionId, setTimeout(() => {
-    hermesNativeSaveTimers.delete(sessionId)
-    const summary = buildSyntheticHermesSessionSummary(sessionId, sanitized)
-    void saveClientAgentSessionCache(HERMES_NATIVE_AGENT_CACHE_TYPE, {
-      sessionId,
-      title: summary?.title || `Hermes ${sessionId.slice(-8)}`,
-      model: summary?.model || undefined,
-      payload: sanitized,
-      messageCount: sanitized.length,
-      source: 'oasis-panel',
-      lastActiveAt: summary?.lastActiveAt || getHermesMessagesLastActiveAt(sanitized),
-    }).catch(() => {
-      // Ignore persistence errors; live React state remains authoritative.
-    })
-  }, 500))
 }
 
 function formatToolName(name: string): string {
@@ -1731,16 +1660,18 @@ function HermesLocalPanel({
 
       setMessages(nextMessages)
       setAutoScroll(true)
-      writeNativeSessionCache(sessionId, nextMessages)
       return nextMessages
     } catch (error) {
       if (!isCurrentHydration()) return []
-      setSessionsError(error instanceof Error ? error.message : 'Unable to load the selected Hermes session.')
-      const fallbackMessages = options?.mergeMessages || []
+      // The native detail failed: a chat saved only in the session cache still opens from its saved copy.
+      const fallbackMessages = await hermesMessagesWhenNativeFails(sessionId, options?.mergeMessages, readPersistedNativeSessionCache)
+      if (!isCurrentHydration()) return []
       if (fallbackMessages.length > 0) {
         setMessages(fallbackMessages)
+        setAutoScroll(true)
         return fallbackMessages
       }
+      setSessionsError(error instanceof Error ? error.message : 'Unable to load the selected Hermes session.')
       setMessages([])
       return []
     } finally {
@@ -1796,7 +1727,6 @@ function HermesLocalPanel({
             : message
         ))
         setMessages(nextMessages)
-        writeNativeSessionCache(sessionId, nextMessages)
         setSessions(previous => upsertHermesSessionSummary(
           previous,
           buildSyntheticHermesSessionSummary(sessionId, nextMessages),
@@ -1941,7 +1871,6 @@ function HermesLocalPanel({
           )
           setMessages(nextMessages)
           if (options.sessionId) {
-            writeNativeSessionCache(options.sessionId, nextMessages)
             setSessions(previous => upsertHermesSessionSummary(
               previous,
               buildSyntheticHermesSessionSummary(options.sessionId || '', nextMessages),
@@ -1967,7 +1896,6 @@ function HermesLocalPanel({
           )
           setMessages(nextMessages)
           if (options.sessionId) {
-            writeNativeSessionCache(options.sessionId, nextMessages)
             setSessions(previous => upsertHermesSessionSummary(
               previous,
               buildSyntheticHermesSessionSummary(options.sessionId || '', nextMessages),
@@ -1998,7 +1926,6 @@ function HermesLocalPanel({
         )
         setMessages(nextMessages)
         if (options.sessionId) {
-          writeNativeSessionCache(options.sessionId, nextMessages)
           setSessions(previous => upsertHermesSessionSummary(
             previous,
             buildSyntheticHermesSessionSummary(options.sessionId || '', nextMessages),
@@ -2273,10 +2200,6 @@ function HermesLocalPanel({
   }, [isOpen])
 
   useEffect(() => {
-    void migrateLegacyHermesNativeSessionCache()
-  }, [])
-
-  useEffect(() => {
     // ░▒▓ VANISH-ON-SCROLL ROOT CAUSE (oasisspec3): scrollIntoView() walks the
     // ancestor chain and scrolls every scrollable parent, which inside drei's
     // <Html transform> includes the CSS3DObject's internal wrapper → matrix3d
@@ -2294,17 +2217,6 @@ function HermesLocalPanel({
     if (nativeSessionsAvailable) return
     writeBrowserStorage(CHAT_KEY, JSON.stringify(messages.slice(-60)))
   }, [messages, nativeSessionsAvailable])
-
-  useEffect(() => {
-    if (!nativeSessionsAvailable) return
-    const cacheSessionId = selectedSessionId && selectedSessionId !== NEW_SESSION_VALUE
-      ? selectedSessionId
-      : activeNativeSessionIdRef.current
-    if (!cacheSessionId) return
-    if (sessionHydrating) return
-    if (!isStreaming && lastHydratedSessionIdRef.current !== cacheSessionId) return
-    writeNativeSessionCache(cacheSessionId, messages)
-  }, [isStreaming, messages, nativeSessionsAvailable, selectedSessionId, sessionHydrating])
 
   useEffect(() => {
     const el = scrollContainerRef.current
@@ -2756,7 +2668,6 @@ function HermesLocalPanel({
           userMessage,
           settledAssistantMessage,
         ])
-        writeNativeSessionCache(resolvedSessionId, mergedMessages)
         setSessions(previous => upsertHermesSessionSummary(
           previous,
           buildSyntheticHermesSessionSummary(resolvedSessionId, mergedMessages),

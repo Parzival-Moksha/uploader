@@ -1438,6 +1438,8 @@ export class HermesAgent {
     // OASIS_HERMES_TRACE=1: one log line per update (kind, message id, a little text), to see what a Hermes version sends.
     if (process.env.OASIS_HERMES_TRACE === '1') this.hub.log(`[${this.name}] update ${u.sessionUpdate}${u.messageId ? ` msg=${String(u.messageId).slice(0, 8)}` : ''} ${JSON.stringify(u.content?.text ?? u.title ?? u.status ?? '').slice(0, 80)}`);
     const history = this.replaying ? { history: true } : {};
+    // The stuck-turn watchdog: every live update is a sign of life (thoughts and terminal output too, which show nowhere).
+    if (!this.replaying) this.hub.turnActivity?.(this.id);
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': {
         const text = u.content?.type === 'text' ? u.content.text : '';

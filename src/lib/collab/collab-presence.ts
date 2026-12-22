@@ -11,21 +11,27 @@
  * ends it whatever the connection is doing (before the welcome, while reconnecting).
  * Guest: applies the host's world and edits (cleaned again), never saves, and sends only its pose, card and chat.
  * The guest fence (collab-session isCollabGuest) stays up until the page reloads; Leave reloads it.
- * Chat goes to the world chat line on screen only (lib/world-chat.ts), which no agent reads.
+ * Chat goes to the world chat line on screen only (lib/world-chat.ts), which no agent reads; so do pasted pictures
+ * (8B, collab-image-client.ts), fetched by id from the room's own server and shown through this page's blob: URLs.
  * Peer (a local Oasis that joined with Join room): stays in its own world. It sends its pose and its agents' cards
  * (at most 4, one list in a bit over 2 s) and shows the people and agents of the room; nothing else of the room
  * reaches its store, its world chat, its agents or its saves. Leave just disconnects.
  */
 import { useOasisStore } from '@/store/oasisStore'
 import { worldMutationBus, type WorldMutation } from '@/lib/world-mutation-bus'
-import { appendWorldChatMessage, setWorldChatSender, useWorldChat } from '@/lib/world-chat'
+import { appendWorldChatImage, appendWorldChatMessage, setWorldChatImageRemover, setWorldChatImageSender, setWorldChatSender, useWorldChat } from '@/lib/world-chat'
 import type { MultiplayerRoomConnection, MultiplayerRoomPlayer } from '@/lib/multiplayer-room-client'
 import type { WorldState } from '@/lib/forge/world-persistence'
-import { CollabDenied, connectToCollabRoom, type CollabConnection } from './collab-client'
+import { CollabBusy, CollabDenied, connectToCollabRoom, type CollabConnection } from './collab-client'
+import { onlineApi } from './collab-online-api'
+import { setCollabAvatarNotice } from './collab-avatar-client'
 import {
-  collabGuestEndpoint, collabHostEndpoint, collabVisitId, markCollabGuestSnapshot, takeCollabSecret, useCollabSession,
+  COLLAB_VOICE_STOPPED_LINE, collabGuestEndpoint, collabHostEndpoint, collabResumeFor, collabVisitId, keepCollabResume, markCollabGuestSnapshot,
+  takeCollabSecret, takeOnlineEnterPayload, useCollabSession, type OnlineEnterPayload,
 } from './collab-session'
 import { collabAgentCards, collabWorldText, type CollabAgentCard } from './collab-world'
+import { loadCollabImage, sendCollabImage } from './collab-image-client'
+import { createCollabVoiceCall, type CollabVoiceCall } from './collab-voice'
 import { collabStatsFromBoard, useCollabStats, type CollabStats } from './collab-stats'
 import type { CompanyBoard } from '../village/company-mindcraft'
 
@@ -50,6 +56,8 @@ export interface CollabPresenceOptions {
 }
 
 let current: CollabConnection | null = null
+/** 8B: this page's voice in the live room (host or guest only), for the panel's Voice button. */
+let currentVoice: CollabVoiceCall | null = null
 /** The running host attempt's Stop hook: a welcome that arrives after Stop ends the room instead of joining it. */
 let hostAttempt: { requestEnd: () => void } | null = null
 
@@ -130,8 +138,67 @@ if (typeof window !== 'undefined') {
     else settleClose(pending.room)
   }
 }
+const missionsListeners = new Set<(rev: number) => void>()
+
+/** Subscribe to server `{t:'missions-changed', rev}` notifications (debounced at most once per second). */
+export function onCollabMissionsChanged(listener: (rev: number) => void): () => void {
+  missionsListeners.add(listener)
+  return () => { missionsListeners.delete(listener) }
+}
+
+/** Controlled local-world restoration after leaving an Online World: keeps the save fence UP until local load finishes.
+ *  Merge Kid PAGE HOLD 4304: always clears view mode cleanly and loads the owned local activeWorldId (never a read-only viewingWorldId). */
+export function restoreLocalWorldAfterOnline(): void {
+  const session = useCollabSession.getState()
+  const store = useOasisStore.getState()
+  // Never replace activeWorldId with a read-only viewingWorldId if one was somehow stashed; fall back to store.activeWorldId.
+  const stashed = session.returnLocalWorldId
+  const returnId = stashed && !(store.isViewMode && stashed === store.viewingWorldId && store.activeWorldId && store.activeWorldId !== stashed)
+    ? stashed
+    : store.activeWorldId
+  if (!returnId) {
+    if (session.restoringLocal) session.finishRestoreLocal()
+    return
+  }
+  if (store.activeWorldId !== returnId || store.isViewMode || store.viewingWorldId) {
+    useOasisStore.setState({
+      activeWorldId: returnId,
+      isViewMode: false,
+      isViewModeEditable: false,
+      viewingWorldId: null,
+      viewingWorldMeta: null,
+      _worldReady: false,
+    })
+  }
+  useOasisStore.getState().loadWorldState({ restoreFromOnline: true })
+}
 let lastMe: CollabPresenceOptions['me'] | null = null
 const setWorldChatLocalSessionId = (sid: string | null) => useWorldChat.getState().setLocalSessionId(sid)
+let chatRoomId: string | null = null
+/** A welcome from a room other than the one this page's chat holds lines of: the box closes and those lines go
+ *  (Merge Kid, 19 Dec: room A's text reopened in room B). A reconnect to the same room keeps them. */
+export function takeRoomChat(roomId: string): void {
+  if (chatRoomId === roomId) return
+  chatRoomId = roomId
+  const chat = useWorldChat.getState()
+  chat.clear()
+  chat.setOpen(false)
+}
+
+/** Leaving a room (Leave, End, the room closing) takes its chat with it at once, not at the next room's welcome
+ *  (Merge Kid's page hold 4222: room A's lines and open composer stayed up while room B's welcome was held).
+ *  A drop and reconnect to the same room is not a leave: the session keeps its role and the lines stay. */
+export function releaseRoomChat(): void {
+  if (chatRoomId === null) return
+  chatRoomId = null
+  const chat = useWorldChat.getState()
+  chat.clear()
+  chat.setOpen(false)
+}
+useCollabSession.subscribe((next, prev) => {
+  // A new session (Leave, End, or a new room started straight from this one) bumps the epoch; a reconnect does not.
+  if (prev.role !== null && (next.role === null || next.epoch !== prev.epoch)) releaseRoomChat()
+})
 
 /** The store fields the shared world is built from: a push is due only when one of them changed. */
 const WORLD_FIELDS = [
@@ -163,6 +230,9 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   let statsTimer: number | null = null
   let statsReadTimer: number | null = null
   let unsubscribeStats: (() => void) | null = null
+  let unsubscribeSwitches: (() => void) | null = null
+  /** 8B voice of this attempt's live connection (never for a peer). */
+  let voiceCall: CollabVoiceCall | null = null
   let lastStatsText = ''
   let lastStatsAt = 0
   let pendingStats: CollabStats | null = null
@@ -171,6 +241,14 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   let lastAgentsText = ''
   let endRequested = false
   let unsubscribeVisit: (() => void) | null = null
+  /** Online Oasis v1: one-shot enter payload held for this connection attempt (cleared after welcome or stop). */
+  let pendingEnter: OnlineEnterPayload | null = role === 'online' ? takeOnlineEnterPayload() : null
+  let lastMissionsNotifyAt = 0
+  let missionsTimer: number | null = null
+  let pendingMissionsRev: number | null = null
+  /** 8B: picture fetches in flight (a detach aborts them) and ids the room already took back. */
+  let imageFetches = new AbortController()
+  const goneImages = new Set<string>()
   /** This attempt may still act: not stopped, the session is still this role, and the page is still in the visit. */
   const stillOurs = () => !stopped
     && useCollabSession.getState().role === role
@@ -192,18 +270,35 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
     if (agentsTimer !== null) window.clearInterval(agentsTimer)
     if (statsTimer !== null) window.clearTimeout(statsTimer)
     if (statsReadTimer !== null) window.clearInterval(statsReadTimer)
+    if (missionsTimer !== null) window.clearTimeout(missionsTimer)
     unsubscribeStats?.()
     unsubscribeStats = null
-    retryTimer = worldTimer = agentsTimer = statsTimer = statsReadTimer = null
+    unsubscribeSwitches?.()
+    unsubscribeSwitches = null
+    retryTimer = worldTimer = agentsTimer = statsTimer = statsReadTimer = missionsTimer = null
   }
 
   const detach = () => {
     clearTimers()
+    if (voiceCall) {
+      voiceCall.dispose()
+      if (currentVoice === voiceCall) currentVoice = null
+      voiceCall = null
+      const session = useCollabSession.getState()
+      if (session.voiceOffered || session.voice !== 'off') {
+        useCollabSession.setState({ voiceOffered: false, voice: 'off', voiceLine: session.voice === 'off' ? session.voiceLine : COLLAB_VOICE_STOPPED_LINE })
+      }
+    }
     // A guest's board is only what the live room says: an end, a drop or this effect's cleanup takes it down.
     if (role === 'guest') useCollabStats.getState().setGuestStats(null)
+    imageFetches.abort()
+    imageFetches = new AbortController()
     if (connection) {
       worldMutationBus.setSender(null)
       setWorldChatSender(null)
+      setWorldChatImageSender(null)
+      setWorldChatImageRemover(null)
+      setCollabAvatarNotice(null)
       setWorldChatLocalSessionId(null)
       options.setConnection(null)
       void connection.dispose()
@@ -237,10 +332,11 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   }
 
   const pushAgents = () => {
-    if (!connection || (!connection.host && role !== 'peer') || !stillOurs()) return
+    if (!connection || (!connection.host && role !== 'peer' && role !== 'online') || !stillOurs()) return
+    const max = role === 'peer' || role === 'online' ? PEER_AGENTS_MAX : 12
     const cards = options.agentCards
-      ? options.agentCards(role === 'peer' ? PEER_AGENTS_MAX : 12)
-      : collabAgentCards(useOasisStore.getState() as unknown as Parameters<typeof collabAgentCards>[0]).slice(0, role === 'peer' ? PEER_AGENTS_MAX : 12)
+      ? options.agentCards(max)
+      : collabAgentCards(useOasisStore.getState() as unknown as Parameters<typeof collabAgentCards>[0]).slice(0, max)
     const text = JSON.stringify(cards)
     if (text === lastAgentsText) return
     lastAgentsText = text
@@ -335,21 +431,34 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
     const state = useCollabSession.getState()
     const secret = role === 'host' && !state.room ? takeCollabSecret() : null
     const hostToken = role === 'host' ? state.hostToken() : null
+    const onlineEnter = role === 'online' ? pendingEnter : null
     // A create's welcome after this attempt stopped would leave a room nobody holds the token for: it is ended.
     const creating = role === 'host' && !state.room
     if (role === 'host' && !secret && !hostToken) {
       state.stop('Paste the room secret to go online again.')
       return
     }
+    if (role === 'online' && !onlineEnter) {
+      state.beginRestoreLocal('Connection closed. Re-enter the Online World to reconnect.')
+      restoreLocalWorldAfterOnline()
+      return
+    }
     const me = options.me()
+    const helloSwitches = state.switches
+    // Whose name travels with a shared body (a credit licence) is said before its first upload.
+    setCollabAvatarNotice(text => { if (!stopped) options.notice(text) })
     connectToCollabRoom({
       role,
-      // A peer is a local Oasis like the host's: it dials the public collab site.
+      // A peer or Online World visit is a local Oasis like the host's: it dials the public collab site.
       endpoint: role === 'guest' ? collabGuestEndpoint() : collabHostEndpoint(),
       secret,
       room: state.room,
       hostToken,
+      onlineEnter,
+      // A guest, peer, or non-host Online seat comes back to its own seat on its rejoin token.
+      resume: role === 'host' ? null : collabResumeFor(state.room || state.onlineWorld?.id || null),
       me,
+      sw: helloSwitches,
     }, {
       onPlayers: players => {
         if (stopped) return
@@ -369,16 +478,78 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
           createdAt: Date.now(),
         })
       },
+      onImage: image => {
+        // A peer takes no picture in (the client drops the line too); the rest fetch it from the room's own server.
+        if (stopped || role === 'peer' || goneImages.has(image.id)) return
+        const room = chatRoomId
+        const signal = imageFetches.signal
+        void loadCollabImage(image.id, signal).then(url => {
+          if (!url) return
+          // Stopped, left, another room, or the room took it back while it loaded: the URL goes at once.
+          if (stopped || signal.aborted || chatRoomId !== room || goneImages.has(image.id)) { URL.revokeObjectURL(url); return }
+          appendWorldChatImage({
+            id: `collab-image-${image.id}`,
+            worldId: options.worldId,
+            sessionId: image.sid,
+            displayName: image.name,
+            color: image.color,
+            text: 'sent a picture',
+            createdAt: Date.now(),
+          }, { id: image.id, url, w: image.w, h: image.h })
+        })
+      },
+      onImagesGone: ids => {
+        if (stopped || role === 'peer') return
+        for (const id of ids) goneImages.add(id)
+        useWorldChat.getState().dropImages(ids)
+      },
       onWorld: world => {
-        if (stopped || role !== 'guest') return
+        if (stopped || (role !== 'guest' && role !== 'online')) return
         const store = useOasisStore.getState()
         if (collabVisitId(store) !== options.worldId) return
         store.applyRoomWorldSnapshot(options.worldId, world as unknown as WorldState, { revision: 0, reason: 'refresh' })
-        markCollabGuestSnapshot()
+        if (role === 'guest') markCollabGuestSnapshot()
       },
       onMutation: mutation => {
-        if (stopped || role !== 'guest') return
+        if (stopped || (role !== 'guest' && role !== 'online')) return
         worldMutationBus.applyIncoming(mutation as unknown as WorldMutation)
+      },
+      onWorldMeta: (worldMeta, canEdit) => {
+        if (stopped || role !== 'online' || !stillOurs()) return
+        useCollabSession.getState().setOnlineWorldMeta(worldMeta, canEdit)
+        if (connection) {
+          worldMutationBus.setSender(canEdit ? (mutation => { if (stillOurs()) connection?.sendMutation(mutation) }) : null)
+        }
+      },
+      onMutRefused: why => {
+        if (stopped || role !== 'online') return
+        options.notice(why === 'too big' ? 'Edit refused: Online World reached the 1.5 MB limit.' : 'This Online World is read-only right now.')
+      },
+      onMissionsChanged: rev => {
+        if (stopped || role !== 'online') return
+        const notify = (r: number) => {
+          lastMissionsNotifyAt = Date.now()
+          for (const listener of missionsListeners) {
+            try { listener(r) } catch { /* listener error isolated */ }
+          }
+        }
+        const wait = lastMissionsNotifyAt + 1000 - Date.now()
+        if (wait <= 0) {
+          pendingMissionsRev = null
+          notify(rev)
+        } else {
+          pendingMissionsRev = rev
+          if (missionsTimer === null) {
+            missionsTimer = window.setTimeout(() => {
+              missionsTimer = null
+              if (!stopped && pendingMissionsRev !== null) {
+                const nextRev = pendingMissionsRev
+                pendingMissionsRev = null
+                notify(nextRev)
+              }
+            }, wait)
+          }
+        }
       },
       onNeedWorld: () => { if (!stopped && role === 'host') pushWorld(true) },
       onStats: stats => { if (!stopped && role === 'guest') useCollabStats.getState().setGuestStats(stats) },
@@ -387,14 +558,50 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
         detach()
         const text = role === 'host'
           ? 'Your room is closed.'
+          : why === 'deleted' ? 'This Online World was deleted by its owner.'
+          : why === 'kicked' ? 'The host removed you from this room.'
+          : why === 'elsewhere' ? 'You are in this room in another tab now.'
           : why === 'expired' ? 'This room has closed.' : 'The host closed this room.'
-        useCollabSession.getState().stop(text)
+        if (role === 'online') {
+          useCollabSession.getState().beginRestoreLocal(text)
+          restoreLocalWorldAfterOnline()
+        } else {
+          useCollabSession.getState().stop(text)
+        }
         options.notice(text)
       },
       onDropped: () => {
         if (stopped) return
         detach()
+        if (role === 'online' && !pendingEnter) {
+          // Online World reconnect needs a fresh session/enter payload; restore cleanly if no retry payload remains.
+          useCollabSession.getState().beginRestoreLocal('Connection lost. Re-enter the Online World to reconnect.')
+          restoreLocalWorldAfterOnline()
+          return
+        }
         retry()
+      },
+      onRoster: (seats, hidden) => {
+        if (stopped) return
+        useCollabSession.getState().setSeats(seats, hidden)
+        // Hacker Option (a) MUST #2: publishers MUST re-apply setTrackSubscriptionPermissions on EVERY players message.
+        voiceCall?.refresh()
+      },
+      onVoice: token => { if (stillOurs()) voiceCall?.token(token) },
+      onVoiceAllow: sids => { if (stillOurs()) voiceCall?.allow(sids) },
+      onVoiceOff: why => { if (stillOurs()) voiceCall?.off(why) },
+      onSwitches: sw => {
+        // The room server's echo of what it enforces: the panel shows that (the client sends nothing back for it).
+        if (!stillOurs()) return
+        const now = useCollabSession.getState().switches
+        if (now.ghost !== sw.ghost || now.talk !== sw.talk || now.cards !== sw.cards) useCollabSession.getState().setSwitches(sw)
+      },
+      onInvite: room => {
+        if (!stillOurs()) return
+        const before = useCollabSession.getState().room
+        useCollabSession.getState().rotated(room)
+        // Still the same room under its new id: a reconnect's welcome keeps its chat.
+        if (before && chatRoomId === before) chatRoomId = room
       },
     }).then(next => {
       if (!stillOurs()) {
@@ -407,12 +614,50 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
       attempt = 0
       connection = next
       current = next
-      useCollabSession.getState().welcomed(next.roomId, next.hostToken)
+      if (role === 'online') {
+        // Forget one-shot password immediately after welcome; keep world id + session only if needed for reconnect.
+        pendingEnter = null
+        if (next.world) {
+          useCollabSession.getState().onlineWelcomed(next.world, next.canWrite, next.host, next.roomId)
+        } else {
+          useCollabSession.getState().welcomed(next.roomId, next.hostToken)
+        }
+        keepCollabResume(next.world?.id || next.roomId, next.resume, role)
+      } else {
+        useCollabSession.getState().welcomed(next.roomId, next.hostToken)
+        keepCollabResume(next.roomId, next.resume, role)
+      }
       options.setConnection(next)
+      // Each room starts with an empty chat: nothing of an earlier room in this world shows here.
+      takeRoomChat(next.roomId)
+      // The switches (6A) follow the panel; one changed while the welcome was out goes now.
+      if (useCollabSession.getState().switches !== helloSwitches) next.sendSwitches(useCollabSession.getState().switches)
+      unsubscribeSwitches?.()
+      unsubscribeSwitches = useCollabSession.subscribe((now, before) => {
+        if (now.switches !== before.switches && stillOurs()) next.sendSwitches(now.switches)
+        // 8B: who this page hears follows the latest seats and its own talk switch at once; a ghost leaves voice.
+        if (!voiceCall) return
+        if (now.switches.ghost && !before.switches.ghost) voiceCall.off('ghost')
+        else if (now.seats !== before.seats || now.switches.talk !== before.switches.talk) voiceCall.refresh()
+      })
+      if (role !== 'peer' && next.voice) {
+        voiceCall = createCollabVoiceCall({
+          seats: () => useCollabSession.getState().seats,
+          talk: () => useCollabSession.getState().switches.talk,
+          ask: on => { if (stillOurs()) next.sendVoice(on) },
+          onState: (voice, line) => { if (stillOurs()) useCollabSession.getState().setVoice(voice, line) },
+        })
+        currentVoice = voiceCall
+        useCollabSession.setState({ voiceOffered: true, voice: 'off', voiceLine: null })
+      } else if (useCollabSession.getState().voiceLine !== null) {
+        // A room without voice (or a peer seat) after one that had it: the old room's stopped line goes.
+        useCollabSession.setState({ voiceLine: null })
+      }
       if (role === 'peer') {
         // Pose (through the layer) and agents' cards only: no chat sender, no world edits out.
         worldMutationBus.setSender(null)
         setWorldChatSender(null)
+        setWorldChatImageSender(null)
         lastAgentsText = ''
         pushAgents()
         agentsTimer = window.setInterval(pushAgents, PEER_AGENTS_EVERY_MS)
@@ -420,7 +665,16 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
       }
       setWorldChatLocalSessionId(next.sessionId)
       setWorldChatSender(input => { if (stillOurs()) next.sendChat(input) })
-      if (next.host) {
+      setWorldChatImageSender(file => (stillOurs() ? sendCollabImage(file, stillOurs) : Promise.resolve('Pictures go to a room only.')))
+      setWorldChatImageRemover(next.host ? sid => { if (stillOurs()) next.dropImagesOf(sid) } : null)
+      if (role === 'online') {
+        // Online Oasis v1: server holds the snapshot; page NEVER sends snap, only live muts when canEdit is true,
+        // plus up to 4 sanitized local agent cards.
+        worldMutationBus.setSender(next.canWrite ? (mutation => { if (stillOurs()) next.sendMutation(mutation) }) : null)
+        lastAgentsText = ''
+        pushAgents()
+        agentsTimer = window.setInterval(pushAgents, PEER_AGENTS_EVERY_MS)
+      } else if (next.host) {
         // The owner's own edits go out at once; everything (his agents' too) follows in the next world push.
         worldMutationBus.setSender(mutation => { if (stillOurs()) next.sendMutation(mutation) })
         lastWorldText = ''
@@ -434,12 +688,43 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
       }
     }).catch(error => {
       if (stopped) return
+      if (error instanceof CollabBusy) {
+        pendingEnter = null
+        const text = 'Online Oasis is busy checking passwords — try again in a few seconds.'
+        if (role === 'online') {
+          useCollabSession.getState().beginRestoreLocal(text)
+          restoreLocalWorldAfterOnline()
+        } else {
+          useCollabSession.getState().stop(text)
+        }
+        options.notice(text)
+        return
+      }
       if (error instanceof CollabDenied) {
+        pendingEnter = null
+        if (role === 'online' && error.why === 'session') onlineApi.clearSession()
         const text = role === 'host'
           ? (state.room ? 'That room is gone. Go online again to open a new one.' : 'The room secret was not accepted.')
+          : role === 'online'
+            ? (error.why === 'session'
+                ? 'Your online session expired — click Go Online again to reconnect.'
+                : error.why === 'full'
+                  ? 'That Online World is full right now.'
+                  : 'Could not enter that Online World (check the code, link, or password).')
           : role === 'peer' ? 'That room is not open (closed, full, or a wrong link).' : 'This invite link no longer works. Ask the host for a new one.'
-        useCollabSession.getState().stop(text)
+        if (role === 'online') {
+          useCollabSession.getState().beginRestoreLocal(text)
+          restoreLocalWorldAfterOnline()
+        } else {
+          useCollabSession.getState().stop(text)
+        }
         options.notice(text)
+        return
+      }
+      if (role === 'online') {
+        pendingEnter = null
+        useCollabSession.getState().beginRestoreLocal('Could not connect to Online Oasis right now.')
+        restoreLocalWorldAfterOnline()
         return
       }
       retry()
@@ -463,6 +748,24 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   }
 }
 
+/** 8B: the panel's Voice button (host or guest in a live room that offers voice). */
+export function setCollabVoice(on: boolean): void {
+  const session = useCollabSession.getState()
+  if (!currentVoice || !session.voiceOffered || session.role === 'peer') return
+  if (on && session.switches.ghost) { session.setVoice('off', 'Voice is off while you are a ghost.'); return }
+  currentVoice.want(on)
+}
+
+/** Host: a new invite link; the old one stops working for anyone not already in (the room server enforces it). */
+export function rotateCollabInvite(): void {
+  if (current?.host) current.rotateInvite()
+}
+
+/** Host: removes one seat from the room; the room server closes it and gives the others a new invite. */
+export function kickCollabSeat(sid: string): void {
+  if (current?.host) current.kick(sid)
+}
+
 /**
  * Host: ends the room for everyone, whatever the connection is doing (live, waiting for its welcome, reconnecting).
  * Guest: leaves, and the page reloads into the lobby so nothing of the host's world stays in it.
@@ -472,6 +775,12 @@ export function endCollabRoom(): void {
   if (state.role === 'guest') {
     state.stop()
     if (typeof window !== 'undefined') window.location.replace(window.location.pathname || '/')
+    return
+  }
+  if (state.role === 'online') {
+    if (current) void current.dispose()
+    state.beginRestoreLocal()
+    restoreLocalWorldAfterOnline()
     return
   }
   if (state.role === 'host') {

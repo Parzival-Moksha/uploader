@@ -42,6 +42,7 @@ import {
 // ═══════════════════════════════════════════════════════════════════════════
 
 import type { WorldMeta, WorldState } from './world-persistence'
+import { safeWorldThumbnail } from './world-thumbnail'
 import type { WorldEventEnvelope } from '../world-commands/types'
 export type { WorldState, WorldMeta }
 
@@ -219,6 +220,7 @@ function assertNotPortalOnlyOverwrite(worldId: string, currentData: string | nul
 function toWorldMeta(
   row: {
     id: string
+    thumbnailUrl?: string | null
     shortCode?: string | null
     userId?: string
     name: string
@@ -246,6 +248,7 @@ function toWorldMeta(
   return {
     id: row.id,
     shortCode: row.shortCode || null,
+    thumbnailUrl: safeWorldThumbnail(row.thumbnailUrl),
     userId: row.userId,
     name: row.name,
     icon: row.icon || '🌍',
@@ -293,6 +296,7 @@ export async function getRegistry(userId?: string): Promise<WorldMeta[]> {
   const worlds = await prisma.world.findMany({
     select: {
       id: true,
+      thumbnailUrl: true,
       userId: true,
       name: true,
       icon: true,

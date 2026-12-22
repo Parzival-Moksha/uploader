@@ -8,7 +8,6 @@ import { BrowserWindowContent } from './BrowserWindowContent'
 import { CodexWindowContent } from './CodexWindowContent'
 // The panels as their own chunks (Innkeeper, 4 Dec: off the deployed Oasis's first load; forge/lazy-panels.tsx).
 import { AnorakProPanel, GeminiLivePanel, HermesPanel, MerlinPanel, OpenclawPanel, RealtimePanel } from './lazy-panels'
-import { ParzivalWindowContent } from './ParzivalWindowContent'
 import { useIsHostedOasis } from '../../lib/oasis-mode-client'
 import { useOasisStore } from '../../store/oasisStore'
 import { realtimeWindowAvatar } from '../../lib/realtime/realtime-window-redirect'
@@ -35,9 +34,6 @@ export const AgentWindowSurface = memo(function AgentWindowSurface({ win }: { wi
       break
     case 'anorak-pro':
       content = <AnorakProPanel isOpen embedded hideCloseButton onClose={() => {}} />
-      break
-    case 'parzival':
-      content = <ParzivalWindowContent windowBlur={win.windowBlur ?? 0} />
       break
     case 'browser':
       content = <BrowserWindowContent win={win} />

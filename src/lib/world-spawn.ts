@@ -2,7 +2,7 @@
 // Zero placed a newcomer, so anyone opening the Studio directly landed at (0, 0, 3) among the stations, not at the
 // arrival the room was composed for. Now a world may carry `spawn` ({ position, yaw }; yaw 0 faces +z, as a teleport's).
 // It places him when the world is ready and nothing else has placed him: a portal's arrival, a World-menu travel and a
-// reload's resume all come later and win; a reload whose resume is still to come skips it (no flash at the spawn first).
+// reload's resume all come later and win (a World-menu travel lands at this same spawn since 19 Dec, world-travel.ts); a reload whose resume is still to come skips it (no flash at the spawn first).
 // The camera lands behind his facing at the landing height (lib/landing-camera.ts). A world without it: as before. ▓▒░
 
 export interface WorldSpawn { position: [number, number, number]; yaw: number }

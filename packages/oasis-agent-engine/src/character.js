@@ -105,6 +105,9 @@ export const DECISION_LINE = 'If you need a decision from the owner, write a mis
 export const ASK_LATER = askLaterLine({ questionsDir: QUESTIONS_DIR, grillFile: GRILL_FILE });
 // Claude Code's own delete checks ask the owner even in bypass and cannot be remembered; one sat 3 h 20 min on 26 Nov.
 export const DELETE_LINE = 'Delete by named path: no rm with wildcards, on a path built by a command, or on your working folder (those ask the owner even in bypass)';
+// Pirate, 21 Dec: a PowerShell 5.1 Invoke-WebRequest without -UseBasicParsing hung as a background task and held his turn
+// open 9 h 47 min, past two of the owner's messages (stuck-turn.js tells Anorak of such a turn now).
+export const SHELL_LINE = 'PowerShell 5.1: Invoke-WebRequest only with -UseBasicParsing -TimeoutSec 15; end each turn with no background task of yours still running (one keeps your turn open)';
 export const ROLE_MAX = 240;
 export const WHO_MAX = 1200;
 
@@ -163,7 +166,7 @@ export function characterNote(card, { file = '', tools = '', showFiles = true, m
   if (showFiles === 'shell' && tools) parts.push(`To attach a Markdown document, picture, audio file or video to your Oasis thread, run node "${tools}" send "<file path>" in your shell. Use a file in your working folder or your own Oasis scratch folder. It opens or plays in the thread.`);
   // Its folder's memory, shared with every runtime working there (memory.js; the owner, 2 Dec: the exocortex).
   if (memory) parts.push(memory);
-  if (!allows || allows.command('rm x')) parts.push(DELETE_LINE);
+  if (!allows || allows.command('rm x')) parts.push(DELETE_LINE, SHELL_LINE);
   if (askLater) parts.push(ASK_LATER);
   // The village tells "needs you" from "finished" by this (2026-11-21): a mission file walks the agent up to the owner,
   // a reply ending with a question no longer does.

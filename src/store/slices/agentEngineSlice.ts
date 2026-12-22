@@ -534,7 +534,7 @@ export function createAgentState(
 function cleanAsks(raw: unknown): EngineOwnerAsk[] {
   if (!Array.isArray(raw)) return []
   return raw.filter(a => a && typeof a.id === 'string' && typeof a.what === 'string')
-    .map(a => ({ id: a.id, what: a.what, lines: Array.isArray(a.lines) ? a.lines.filter((l: unknown): l is string => typeof l === 'string') : [], at: Number(a.at) || 0 }))
+    .map(a => ({ id: a.id, what: a.what, lines: Array.isArray(a.lines) ? a.lines.filter((l: unknown): l is string => typeof l === 'string') : [], ...(Number.isInteger(a.first) && a.first >= 0 ? { first: a.first } : {}), at: Number(a.at) || 0 }))
 }
 
 /** Merge engine snapshot metadata into an agent. The snapshot is authoritative for status and decisions. */

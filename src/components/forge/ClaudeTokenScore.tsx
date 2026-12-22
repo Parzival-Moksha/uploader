@@ -12,7 +12,8 @@
 import { useEffect, useState } from 'react'
 import { loadCachedJson, persistCachedJson, useCachedJson } from '@/lib/cached-json'
 
-import { ClaudePlanLimits, Meter } from './ClaudePlanLimits'
+import { ClaudePlanLimits, USAGE_URL } from './ClaudePlanLimits'
+import type { PlanLimits as RuntimeLimits } from '@/lib/agent-usage'
 import { FAMILY_COLOR, FAMILY_LABEL, FAMILY_ORDER, TokenDailyChart, type ChartDay } from './TokenDailyChart'
 
 interface Counts { input: number; cacheWrite: number; cacheRead: number; output: number }
@@ -35,24 +36,6 @@ function withRuntimes(days: ChartDay[], runtimes: Runtime[]): ChartDay[] {
     }
     return out
   })
-}
-/** A runtime's plan limit as its own files tell it, or that it tells nothing and why (percents and reset times only). */
-type RuntimeLimits = { told: true; windows: Array<{ label: string; percent: number; resetsAt: number | null }>; asOf: number | null } | { told: false; why: string }
-
-/** Its plan limit under its tokens: each window's percent and reset, or 'not told' with the reason (never a made-up zero). */
-function RuntimeLimitMeters({ r }: { r: Runtime }) {
-  const [now] = useState(() => Date.now())
-  const l = r.limits
-  if (!l) return null
-  if (!l.told) return <div className="mt-1 text-[11px] text-amber-200/70" data-plan-told="false">{l.why}</div>
-  return (
-    <div className="mt-1.5 space-y-1.5" data-plan-told="true">
-      {l.windows.map(w => (
-        <Meter key={w.label} now={now} window={{ key: w.label, label: `${r.label} · ${w.label}`, percent: w.percent, resetsAt: w.resetsAt, timeZone: null, resetsText: w.resetsAt ? new Date(w.resetsAt).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' }) : null }} />
-      ))}
-      {l.asOf && <div className="text-[10px] text-white/35">as of {new Date(l.asOf).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} · from its own session files</div>}
-    </div>
-  )
 }
 
 interface Summary {
@@ -118,8 +101,7 @@ function RuntimeRow({ r }: { r: Runtime }) {
         <span>read from cache <b className="font-mono text-white/85">{part(r.allTime.cacheRead)}</b></span>
         <span>cache written <b className="font-mono text-white/85">{part(r.allTime.cacheWrite)}</b></span>
       </div>
-      {r.note && <div className="text-[11px] text-white/40">{r.note}</div>}
-      <RuntimeLimitMeters r={r} />
+      {r.runtime !== 'codex' && r.limits?.told === false && <div className="mt-1 text-[12px] text-amber-200/80" data-plan-told="false">{r.limits.why}</div>}
     </div>
   )
 }
@@ -148,7 +130,6 @@ function Breakdown({ c }: { c: Counts }) {
   )
 }
 
-const USAGE_URL = '/api/claude-usage'
 persistCachedJson(USAGE_URL)
 
 export function ClaudeTokenScore() {
@@ -166,10 +147,10 @@ export function ClaudeTokenScore() {
   // A day picked in either chart opens below them (Hipster's shape: the same day again closes it).
   const [pickedDay, setPickedDay] = useState<string | null>(null)
 
-  // The plan limits show even before (or without) the counted tokens.
-  if (!summary || (!anything(summary.allTime) && !summary.indexing)) return <ClaudePlanLimits />
-  // Every agent on this machine (Claude Code, Codex, Grok, Hermes): the main number and the three rows sum them all.
-  const runtimes = summary.runtimes || []
+  // Show plan readings even with no Claude transcript history.
+  const runtimes = summary?.runtimes || []
+  const plans = <ClaudePlanLimits runtimes={runtimes} />
+  if (!summary || (!anything(summary.allTime) && !summary.indexing && !runtimes.some(r => partsAll(r.allTime)))) return plans
   const everyAgent = runtimes.length > 1
   const totals = everyAgent
     ? { today: sumParts(runtimes.map(r => r.today)), week: sumParts(runtimes.map(r => r.week)), allTime: sumParts(runtimes.map(r => r.allTime)) }
@@ -179,7 +160,7 @@ export function ClaudeTokenScore() {
 
   return (
     <>
-    <ClaudePlanLimits />
+    {plans}
     <div className="border-b border-white/10 px-4 py-3">
       <div className="flex items-baseline justify-between">
         <p className="text-[11px] font-bold uppercase tracking-wider text-amber-300">{everyAgent ? 'Tokens · every agent' : 'Tokens · Claude Code'}</p>
@@ -233,12 +214,6 @@ export function ClaudeTokenScore() {
         const d = found ? withRuntimes([found], runtimes)[0] : null
         return d ? <DayPanel d={d} onClose={() => setPickedDay(null)} /> : null
       })()}
-      <p className="mt-3 text-[11px] leading-snug text-white/50">
-        All tokens, every part once: written (what the models wrote, thinking included), read fresh (new input), read
-        from cache (the conversation read again each turn, nearly all of it) and cache written (input stored for reuse).
-        Both Claude accounts; Codex, Grok and Hermes from their own records (a dash: that agent does not record the part).
-        The bars are Claude Code by model. A day ends at 04:20.
-      </p>
     </div>
     </>
   )

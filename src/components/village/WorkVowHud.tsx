@@ -14,7 +14,7 @@ import { useOasisStore } from '../../store/oasisStore'
 import { getMissionState, subscribeMissions } from './village-mission-store'
 import { MindcraftWindow, clearBand, openMindcraft, overlayObstacles } from './MindcraftView'
 import { CommitDueBar, RunningMission, runningClock, TimeUpBar, type AlertPlace } from './OwnMissionPanel'
-import { useLiveWork } from './useLiveWork'
+import { useLiveWork, useSiliconNet } from './useLiveWork'
 import { MindcraftDailyPanel, statsPopupGeometry } from './MindcraftDailyPanel'
 import { MindcraftStatsPanel } from './MindcraftStatsPanel'
 import type { EndedSplit } from './MindcraftChart'
@@ -233,6 +233,7 @@ export function WorkVowHud() {
   useMindcraftLook() // textures and typefaces: mindcraft-look.tsx (the look is Hipster's, the content is ours)
   useEffect(() => startWorkVow(), [])
   const live = useLiveWork()
+  const net = useSiliconNet(!!state.snapshot)
   // No "next mission" starter under the two numbers (the owner, 7 Dec: his next missions sit in the Mindcraft list).
   const endedAt = state.snapshot?.lastRun?.endedAt || 0
   useEffect(() => { if (endedAt) nowChanged() }, [endedAt])
@@ -332,9 +333,9 @@ export function WorkVowHud() {
         type="button"
         data-ui-panel="village-work-vow"
         onClick={() => setOpen(value => !value)}
-        title="Your time and your agents' today: click for the detail"
+        title="Your time and your agents’ net work today. Click for Stats and Daily."
         data-done={done ? '1' : '0'}
-        className="mc-hud fixed bottom-3 left-3 z-[calc(var(--z-hud)_+_10)] flex w-[236px] items-center gap-2 rounded-xl border bg-slate-950/80 px-2 py-1.5 text-left text-white shadow-[0_10px_30px_rgba(0,0,0,0.45)] backdrop-blur-md transition hover:bg-slate-900/90 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[64px]"
+        className="mc-hud fixed bottom-3 left-3 z-[calc(var(--z-hud)_+_10)] flex w-max min-w-[236px] items-center gap-2 rounded-xl border bg-slate-950/80 px-2 py-1.5 text-left text-white shadow-[0_10px_30px_rgba(0,0,0,0.45)] backdrop-blur-md transition hover:bg-slate-900/90 max-[700px]:bottom-auto max-[700px]:left-2 max-[700px]:top-[64px]"
         style={{ borderColor: run?.over && !run.paused ? GREEN : `${color}66`, boxShadow: run?.over && !run.paused ? `0 0 26px ${GREEN}aa` : done ? `0 0 22px ${GREEN}44` : undefined }}
       >
         {/* A ring and its icon only while a countdown runs (the owner, 2026-11-25: "no play button unless a countdown"). */}
@@ -344,25 +345,26 @@ export function WorkVowHud() {
             <span className="absolute text-[11px] font-black" style={{ color }}>{run.paused ? '❙❙' : run.over ? '✓' : '▶'}</span>
           </span>
         )}
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        {/* Only the clocks set the plate width. Long mission names and warnings truncate inside it. */}
+        <span className="flex flex-auto flex-col gap-0.5">
           {run && (
-            <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="flex w-0 min-w-full items-baseline gap-1.5">
               <span className="mc-clock text-[15px] font-bold leading-none tabular-nums" data-work-clock="mission" style={{ color }}>{formatClock(run.seconds)}</span>
               <span className="min-w-0 truncate text-[12px] font-bold text-white" title={run.title}>{run.title}</span>
             </span>
           )}
           {/* Two numbers, the same size: his (carbon) and the agents' (silicon), running. "Just the numbers." */}
           {/* A carbon half and a silicon half, each centered (the owner, 2026-11-25: "huge gaps"). */}
-          <span className="grid grid-cols-[auto_1px_auto] items-center justify-center gap-1.5">
+          <span className="grid grid-cols-[max-content_1px_max-content] items-center justify-center gap-1.5">
             <span className="flex min-w-0 flex-col items-center leading-none" title="Carbon: your time today">
               <span className="text-[9px] uppercase tracking-[0.16em] text-amber-200/60">carbon</span>
-              <span className="mc-clock text-[17px] font-bold tabular-nums" data-work-clock={run ? 'day' : 'day'} style={{ color: done ? GREEN : '#f1dca8' }}>{formatClock(liveSeconds)}</span>
+              <span className="mc-clock text-[17px] font-bold tabular-nums" data-work-clock="day" style={{ color: done ? GREEN : '#f1dca8' }}>{formatClock(liveSeconds)}</span>
             </span>
             <span className="h-7 w-px bg-white/15" />
-            <span className="flex min-w-0 flex-col items-center leading-none" title={`Silicon: your agents' time today${live.working.length ? `; ${live.working.length} working right now` : ''}`}>
+            <span className="flex min-w-0 flex-col items-center leading-none" title={net.title}>
               <span className="text-[9px] uppercase tracking-[0.16em] text-violet-200/60">silicon</span>
               <span className="flex items-baseline gap-1.5">
-                <span className="mc-clock text-[17px] font-bold tabular-nums" style={{ color: '#d8b4fe' }}>{formatClock(live.agents)}</span>
+                <span data-work-clock="silicon-net" className="mc-clock text-[17px] font-bold tabular-nums" style={{ color: '#d8b4fe' }}>{net.text}</span>
                 {/* How many work right now, as big as the time: a count, not a multiplier (the owner, 2026-11-25). */}
                 {live.working.length > 0 && (
                   <span data-work-clock="working" className="mc-clock inline-flex items-center gap-0.5 whitespace-nowrap text-[17px] font-bold tabular-nums text-violet-100" title={`${live.working.length} ${live.working.length === 1 ? 'agent' : 'agents'} working right now`}>
@@ -381,7 +383,7 @@ export function WorkVowHud() {
             <span className="text-[10px] font-bold" style={{ color: done ? GREEN : '#fde68a' }} title={`The goal is ${formatClock(target)} a day`}>{timeToGo(liveSeconds, target)}</span>
           )}
           {/* Only when something is wrong (not saved, another tab, a test browser): no "counting" line otherwise. */}
-          {problem && <span className="mc-status truncate text-[9.5px]" style={{ ...GAME_HUD_TEXT, color: state.unsaved ? RED : 'rgba(255,255,255,0.6)' }} title={problem}>{problem}</span>}
+          {problem && <span className="mc-status w-0 min-w-full truncate text-[9.5px]" style={{ ...GAME_HUD_TEXT, color: state.unsaved ? RED : 'rgba(255,255,255,0.6)' }} title={problem}>{problem}</span>}
         </span>
       </button>
       <MindcraftCounter />

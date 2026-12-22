@@ -1,48 +1,15 @@
 'use client'
 
-/**
- * Go Online: the World Menu's switch that shares this local world to a Collab Room. The owner pastes the room secret
- * (held in memory only, never saved), presses Go Online, and gets an invite link plus a QR drawn here on the page
- * (never an outside QR service: the room id is the key to the room). Guests walk, wave and chat; nothing they do
- * changes this world. A guest sees the room's state and a Leave button.
- * Join room (Peer-Join, 18 Dec): paste an invite link or a room id and this Oasis joins that room as a peer. It stays
- * in its own world; the room sees this player and up to 4 of its agents' bodies, and nothing of the room reaches this
- * village's agents (Hacker: the box says so).
- */
-
+// Live controls only. Room entry and returning from an online visit belong to WorldScopes.
 import { useMemo, useState } from 'react'
-import { collabInviteLink, collabVisitId, isCollabGuest, parseCollabJoinInput, useCollabSession } from '@/lib/collab/collab-session'
-import { endCollabRoom } from '@/lib/collab/collab-presence'
+import { KitButton, KitCard, KitChip, KitToggle } from '@/components/ui-kit'
+import { Roll } from '@/components/ui-kit/Roll'
+import { COLLAB_PUBLIC_ORIGIN, collabInviteLink, isCollabGuest, useCollabSession, COLLAB_VOICE_STOPPED_LINE } from '@/lib/collab/collab-session'
+import { endCollabRoom, kickCollabSeat, rotateCollabInvite, setCollabVoice } from '@/lib/collab/collab-presence'
 import { encodeQr, qrSvgPath } from '@/lib/collab/qr'
-import { useCollabStats } from '@/lib/collab/collab-stats'
-import { isVillageProfileClient } from '@/lib/oasis-profile'
-import { useOasisStore } from '@/store/oasisStore'
-import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
-
-const BUTTON = 'rounded-md border px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] transition disabled:cursor-not-allowed disabled:opacity-40'
-
-/**
- * Off by default (Hacker's spec f, 18 Dec): the host turns it on here. While on, the room gets today's Company Mindcraft
- * as names and numbers only (collab-stats.ts), at most once every 10 s, and the guests see it as plain text.
- */
-function ShareStatsSwitch() {
-  const share = useCollabStats(s => s.share)
-  const setShare = useCollabStats(s => s.setShare)
-  return (
-    <label className="mt-2 flex cursor-pointer items-start gap-2 rounded-md border border-white/10 bg-black/20 p-2" data-collab-share-stats={share ? 'on' : 'off'}>
-      <input
-        type="checkbox"
-        checked={share}
-        onChange={event => setShare(event.target.checked)}
-        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-emerald-400"
-      />
-      <span className="min-w-0">
-        <span className="block text-[10px] font-black uppercase tracking-[0.12em] text-white/80">Share today&apos;s Mindcraft with the room</span>
-        <span className="block text-[9px] leading-3 text-white/45">Everyone in the room sees your teammates&apos; names and times, and each agent with its owner. Off when you reload.</span>
-      </span>
-    </label>
-  )
-}
+import { cleanText, normalInvite } from '../online/online-forms'
+import type { OnlineUI } from '../online/online-ui'
+import { ONLINE_CSS } from '../online/OnlineScope'
 
 function InviteQr({ link, large }: { link: string; large?: boolean }) {
   const drawn = useMemo(() => {
@@ -55,7 +22,7 @@ function InviteQr({ link, large }: { link: string; large?: boolean }) {
   return (
     <svg
       viewBox={`0 0 ${drawn.box} ${drawn.box}`}
-      className={large ? 'h-[min(80vw,80vh)] w-[min(80vw,80vh)]' : 'h-full w-full'}
+      className={large ? 'mx-auto w-full max-w-[360px]' : 'h-full w-full'}
       shapeRendering="crispEdges"
       role="img"
       aria-label="Invite QR code"
@@ -66,210 +33,149 @@ function InviteQr({ link, large }: { link: string; large?: boolean }) {
   )
 }
 
-const PEER_NOTE = 'Agents in this village can’t see the room. You stay in your own world; the room sees you and up to 4 of your agents.'
-
-/** Join someone's room from this Oasis, staying in this world. */
-function JoinRoomBox() {
-  const [text, setText] = useState('')
-  const [bad, setBad] = useState(false)
-  // The people layer dials no room from a form world (or with no world): Join is not offered there.
-  const formWorld = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
-  const hasWorld = useOasisStore(s => Boolean(s.viewingWorldId || s.activeWorldId))
-  if (formWorld || !hasWorld) return null
-  const join = () => {
-    const room = parseCollabJoinInput(text)
-    if (!room) { setBad(true); return }
-    setBad(false)
-    setText('')
-    useCollabSession.getState().startJoining(room)
-  }
+function RoomVoice() {
+  const offered = useCollabSession(s => s.voiceOffered)
+  const voice = useCollabSession(s => s.voice)
+  const line = useCollabSession(s => s.voiceLine)
+  if (!offered && !line) return null
   return (
-    <div className="mt-2 rounded-md border border-sky-300/20 bg-sky-300/5 p-2" data-collab-join>
-      <div className="text-[10px] font-black uppercase tracking-[0.14em] text-sky-100">Join room</div>
-      <form className="mt-1 flex gap-2" onSubmit={event => { event.preventDefault(); join() }}>
-        <input
-          type="text"
-          value={text}
-          onChange={event => { setText(event.target.value); setBad(false) }}
-          placeholder="Invite link or room id"
-          autoComplete="off"
-          spellCheck={false}
-          className="min-w-0 flex-1 rounded-md border border-white/10 bg-black/30 px-2 py-1 text-[11px] text-white outline-none focus:border-sky-300/40"
-          data-collab-join-input
-        />
-        <button type="submit" disabled={!text.trim()} className={`${BUTTON} border-sky-300/25 bg-sky-300/10 text-sky-100 hover:bg-sky-300/20`}>
-          Join
-        </button>
-      </form>
-      {bad && <div className="mt-1 text-[10px] text-amber-100/80">That is not an invite link or a room id.</div>}
-      <div className="mt-1 text-[9px] leading-3 text-sky-50/55" data-collab-peer-note>{PEER_NOTE}</div>
+    <div data-collab-voice={voice}>
+      {offered && <KitToggle name="Room voice" label={voice === 'joining' ? 'Joining voice…' : voice === 'on' ? 'Voice on · Mic live' : 'Voice off'}
+        checked={voice === 'on' || voice === 'joining'} onChange={setCollabVoice} />}
+      {line && <div role="status" className="kit-hint">{line}</div>}
     </div>
   )
 }
 
-export function GoOnlinePanel({ canHost }: { canHost: boolean }) {
+export function CardVisibility() {
+  const hidden = useCollabSession(s => s.switches.cards === 'hidden')
+  const change = useCollabSession(s => s.setSwitches)
+  return (
+    <KitToggle data-collab-cards={hidden ? 'hidden' : 'shown'} checked={hidden}
+      onChange={hide => change({ cards: hide ? 'hidden' : 'shown' })}
+      name="Hide my agents" label="Hide my agents"
+      hint={hidden ? 'Your agent cards stay private.' : 'People in the room can see up to four of your agent cards.'} />
+  )
+}
+
+function RoomSwitches({ host }: { host: boolean }) {
+  const sw = useCollabSession(s => s.switches)
+  const change = useCollabSession(s => s.setSwitches)
+  return (
+    <div data-collab-switches="">
+      <div className="online-pair">
+        <RoomVoice />
+        <KitToggle data-collab-ghost={sw.ghost ? 'on' : 'off'} checked={sw.ghost} onChange={ghost => change({ ghost })}
+          name="Ghost" label="Ghost" hint={host ? 'Hide from guests.' : 'Only the host can see you.'} />
+        <CardVisibility />
+      </div>
+      <div className="online-actions mt-2" role="group" aria-label="Who can talk to me" data-collab-talk={sw.talk}>
+        <span className="kit-label">Who can talk to me</span>
+        <KitChip pressed={sw.talk === 'all'} onClick={() => change({ talk: 'all' })}>Everyone</KitChip>
+        {!host && <KitChip pressed={sw.talk === 'host'} onClick={() => change({ talk: 'host' })}>Host only</KitChip>}
+        <KitChip pressed={sw.talk === 'none'} onClick={() => change({ talk: 'none' })}>Nobody</KitChip>
+      </div>
+    </div>
+  )
+}
+
+function RoomSeats() {
+  const seats = useCollabSession(s => s.seats)
+  const guests = seats.filter(seat => !seat.host)
+  if (!guests.length) return null
+  return (
+    <KitCard title="Guests" className="space-y-2" data-collab-seats="">
+      {guests.map(seat => (
+        <div key={seat.sid} className="flex items-center gap-2" data-collab-seat={seat.sid} data-collab-seat-ghost={seat.ghost ? 'on' : 'off'}>
+          <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: seat.color }} />
+          <span className="min-w-0 flex-1 truncate" title={cleanText(seat.name, 32)}>{cleanText(seat.name, 32)}</span>
+          {seat.ghost && <span className="kit-hint">Ghost</span>}
+          <KitChip tone="danger" data-collab-kick="" aria-label={'Remove ' + cleanText(seat.name, 32)}
+            title="Remove from the room and replace the old invite for everyone else."
+            onClick={() => kickCollabSeat(seat.sid)}>Remove</KitChip>
+        </div>
+      ))}
+    </KitCard>
+  )
+}
+
+/** Render the QR locally. Only the host sees a link explicitly supplied for this room. */
+function Invite({ link, code }: { link: string | null; code: string | null }) {
+  const [big, expand] = useState(false)
+  const [copied, mark] = useState('')
+  async function copy(value: string) {
+    try { await navigator.clipboard.writeText(value); mark('Copied') }
+    catch { mark('Select the text above to copy it.') }
+  }
+  return (
+    <KitCard data-room-invite="">
+      <div className="flex items-center gap-3">
+        {link && <div className="w-20 shrink-0"><InviteQr link={link} /></div>}
+        <div className="min-w-0 flex-1">
+          <div className="kit-label">Invite guests</div>
+          {code && <strong className="select-text text-xl tracking-widest">{code}</strong>}
+          {link && <div className="online-description select-text break-all" data-collab-invite="">{link}</div>}
+        </div>
+      </div>
+      <div className="online-actions mt-2">
+        {code && <KitChip onClick={() => void copy(code)}>Copy code</KitChip>}
+        {link && <KitChip onClick={() => void copy(link)}>Copy invite</KitChip>}
+        {link && <KitChip aria-expanded={big} onClick={() => expand(!big)}>{big ? 'Hide QR' : 'Show QR'}</KitChip>}
+        <KitChip data-collab-rotate="" onClick={() => rotateCollabInvite()} title="Replace the invite. Everyone already in the room stays.">New link</KitChip>
+        <span role="status" className="kit-hint">{copied}</span>
+      </div>
+      <Roll open={big}>{() => link && <div className="pt-3"><InviteQr link={link} large /></div>}</Roll>
+    </KitCard>
+  )
+}
+
+export function GoOnlinePanel({ onlineRoom }: { onlineRoom?: OnlineUI['room'] }) {
   const role = useCollabSession(s => s.role)
+  // v1 gives host and visitor the same online role. Only the server's seat flag allows host controls.
+  const onlineHost = useCollabSession(s => 'onlineIsHost' in s && s.onlineIsHost === true)
   const room = useCollabSession(s => s.room)
   const status = useCollabSession(s => s.status)
   const message = useCollabSession(s => s.message)
+  const voiceLine = useCollabSession(s => s.voiceLine)
   const people = useCollabSession(s => s.people)
-  const [secret, setSecret] = useState('')
-  const [copied, setCopied] = useState(false)
-  const [qrBig, setQrBig] = useState(false)
-
-  if (role === 'guest') {
+  const hidden = useCollabSession(s => s.hiddenSeats)
+  if (!role) {
+    if (!isCollabGuest()) return null
     return (
-      <div className="mt-3 rounded-md border border-emerald-300/20 bg-emerald-300/5 p-2" data-collab-panel="guest">
-        <div className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100">Visiting a shared world</div>
-        <div className="mt-1 text-[10px] text-emerald-50/70">
-          {status === 'live' ? 'You are in. Walk, wave and chat.' : message || 'Joining the room...'}
-        </div>
-        <button type="button" onClick={() => endCollabRoom()} className={`${BUTTON} mt-2 w-full border-white/10 bg-white/5 text-white/75 hover:bg-white/10`}>
-          Leave
-        </button>
-      </div>
+      <KitCard className="mt-3 space-y-2" data-collab-panel="ended">
+        <div>{message || 'The shared world has closed.'}</div>
+        {voiceLine === COLLAB_VOICE_STOPPED_LINE && <div className="kit-hint" data-collab-voice-line="">{voiceLine}</div>}
+        <KitButton onClick={() => window.location.replace(window.location.pathname || '/')}>Back</KitButton>
+      </KitCard>
     )
   }
-
-  if (role === 'peer') {
-    return (
-      <div className="mt-3 rounded-md border border-sky-300/25 bg-sky-300/5 p-2" data-collab-panel="peer" data-collab-status={status}>
-        <div className="flex items-center justify-between">
-          <div className="text-[10px] font-black uppercase tracking-[0.14em] text-sky-100">{status === 'live' ? 'In a room' : 'Joining...'}</div>
-          <div className="text-[10px] text-sky-50/70">{status === 'live' ? (people === 1 ? '1 other' : `${people} others`) : ''}</div>
-        </div>
-        {message && <div className="mt-1 text-[10px] text-amber-100/80">{message}</div>}
-        <div className="mt-1 text-[9px] leading-3 text-sky-50/55" data-collab-peer-note>{PEER_NOTE}</div>
-        <button type="button" onClick={() => endCollabRoom()} className={`${BUTTON} mt-2 w-full border-white/10 bg-white/5 text-white/75 hover:bg-white/10`}>
-          Leave
-        </button>
-      </div>
-    )
-  }
-
-  // A guest whose room ended still shows the host's world until the page goes back to its own.
-  if (!role && isCollabGuest()) {
-    return (
-      <div className="mt-3 rounded-md border border-white/10 bg-white/5 p-2" data-collab-panel="ended">
-        <div className="text-[10px] text-white/65">{message || 'The shared world has closed.'}</div>
-        <button type="button" onClick={() => window.location.replace(window.location.pathname || '/')} className={`${BUTTON} mt-2 w-full border-white/10 bg-white/5 text-white/75 hover:bg-white/10`}>
-          Back
-        </button>
-      </div>
-    )
-  }
-
-  // The village profile does not mount the people layer that carries a room: it points to a local-profile tab instead.
-  if (canHost && isVillageProfileClient()) {
-    return (
-      <div className="mt-3 rounded-md border border-emerald-300/20 bg-emerald-300/5 p-2" data-collab-panel="village">
-        <div className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100">Go Online</div>
-        <div className="mt-1 text-[10px] text-emerald-50/70">Sharing a world runs in a local-profile tab. Open one, load the world there, then Go Online.</div>
-        <button
-          type="button"
-          onClick={() => window.open(`${window.location.origin}${window.location.pathname || '/'}?profile=local`, '_blank', 'noopener')}
-          className={`${BUTTON} mt-2 w-full border-emerald-300/25 bg-emerald-300/10 text-emerald-100 hover:bg-emerald-300/20`}
-        >
-          Open local-profile tab
-        </button>
-        {message && <div className="mt-1 text-[10px] text-amber-100/80">{message}</div>}
-        <JoinRoomBox />
-      </div>
-    )
-  }
-  if (!canHost) {
-    return message ? <div className="mt-3 rounded-md border border-white/10 bg-white/5 p-2 text-[10px] text-white/65">{message}</div> : null
-  }
-
-  const link = room ? collabInviteLink(room) : null
-  const copy = async () => {
-    if (!link) return
-    try {
-      await navigator.clipboard.writeText(link)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1600)
-    } catch { /* clipboard refused: the link is on screen to select */ }
-  }
-  const goOnline = () => {
-    const value = secret.trim()
-    if (!value) return
-    setSecret('')
-    const worldId = collabVisitId(useOasisStore.getState())
-    if (!worldId) return
-    useCollabSession.getState().startHosting(value, worldId)
-  }
-
-  if (role === 'host') {
-    return (
-      <div className="mt-3 rounded-md border border-emerald-300/25 bg-emerald-300/5 p-2" data-collab-panel="host" data-collab-status={status}>
-        <div className="flex items-center justify-between">
-          <div className="text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100">
-            {status === 'live' ? 'Online' : 'Going online...'}
-          </div>
-          <div className="text-[10px] text-emerald-50/70">
-            {status === 'live' ? (people === 1 ? '1 guest' : `${people} guests`) : ''}
-          </div>
-        </div>
-        {link && (
-          <div className="mt-2 flex gap-2">
-            <button
-              type="button"
-              onClick={() => setQrBig(true)}
-              className="h-20 w-20 shrink-0 rounded-md border border-white/10 bg-white p-1 transition hover:scale-[1.02]"
-              title="Fullscreen QR"
-            >
-              <InviteQr link={link} />
-            </button>
-            <div className="min-w-0 flex-1">
-              <div className="break-all text-[10px] text-emerald-50/75" data-collab-invite>{link}</div>
-              <div className="mt-1 text-[9px] leading-3 text-emerald-100/45">Anyone with this link can walk in this world, wave and chat. They cannot change it.</div>
-            </div>
-          </div>
-        )}
-        {message && <div className="mt-1 text-[10px] text-amber-100/80">{message}</div>}
-        <ShareStatsSwitch />
-        <div className="mt-2 flex gap-2">
-          <button type="button" onClick={() => { void copy() }} disabled={!link} className={`${BUTTON} flex-1 border-emerald-300/25 bg-emerald-300/10 text-emerald-100 hover:bg-emerald-300/20`}>
-            {copied ? 'Copied' : 'Copy invite'}
-          </button>
-          <button type="button" onClick={() => endCollabRoom()} className={`${BUTTON} border-red-300/25 bg-red-300/10 text-red-100 hover:bg-red-300/20`}>
-            Stop
-          </button>
-        </div>
-        {qrBig && link && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/80" onClick={() => setQrBig(false)}>
-            <div className="rounded-lg bg-white p-4"><InviteQr link={link} large /></div>
-          </div>
-        )}
-      </div>
-    )
-  }
-
+  const host = role === 'host' || (!!onlineRoom && onlineHost)
+  const live = status === 'live'
+  const managed = onlineRoom !== undefined
+  const link = host && live ? (managed ? onlineRoom?.inviteLink : room && collabInviteLink(room)) : null
+  const code = host && live && onlineRoom?.code ? normalInvite(onlineRoom.code, COLLAB_PUBLIC_ORIGIN) : null
   return (
-    <div className="mt-3 rounded-md border border-white/10 bg-white/5 p-2" data-collab-panel="idle">
-      <div className="text-[10px] font-black uppercase tracking-[0.14em] text-white/80">Go online</div>
-      <div className="mt-1 text-[9px] leading-3 text-white/45">Share this world in a Collab Room. Guests walk, wave and chat; they cannot change anything.</div>
-      {message && <div className="mt-1 text-[10px] text-amber-100/80">{message}</div>}
-      <form
-        className="mt-2 flex gap-2"
-        onSubmit={event => { event.preventDefault(); goOnline() }}
-      >
-        <input
-          type="password"
-          value={secret}
-          onChange={event => setSecret(event.target.value)}
-          placeholder="Room secret"
-          autoComplete="off"
-          spellCheck={false}
-          className="min-w-0 flex-1 rounded-md border border-white/10 bg-black/30 px-2 py-1 text-[11px] text-white outline-none focus:border-emerald-300/40"
-          data-collab-secret
-        />
-        <button type="submit" disabled={!secret.trim()} className={`${BUTTON} border-emerald-300/25 bg-emerald-300/10 text-emerald-100 hover:bg-emerald-300/20`}>
-          Go online
-        </button>
-      </form>
-      <ShareStatsSwitch />
-      <JoinRoomBox />
+    <div className="online-area mt-3 space-y-2" data-collab-panel={role} data-collab-status={status}>
+      {!managed && <style>{ONLINE_CSS}</style>}
+      <KitCard>
+        <div className="online-row">
+          <div>
+            <strong className="online-heading">{host ? 'Hosting' : role === 'guest' ? 'Visiting a shared world' : 'In a room'}</strong>
+            <div className="kit-hint" role="status">{live
+              ? people + (people === 1 ? ' other person' : ' other people') + (hidden ? ' · ' + hidden + ' hidden' : '')
+              : status === 'connecting' ? 'Connecting…' : 'Disconnected'}</div>
+          </div>
+          {!managed && <KitButton onClick={() => endCollabRoom()}>{host ? 'Stop' : 'Leave'}</KitButton>}
+        </div>
+        {message && <div className="kit-hint">{message}</div>}
+        {!managed && role === 'peer' && <div className="kit-hint" data-collab-peer-note="">You stay in your world.</div>}
+        <RoomSwitches host={host} />
+      </KitCard>
+      {host && live && <>
+        <Invite key={link || code} link={link && link.length > 6 && normalInvite(link, COLLAB_PUBLIC_ORIGIN) || null}
+          code={code?.length === 6 ? code : null} />
+        <RoomSeats />
+      </>}
     </div>
   )
 }

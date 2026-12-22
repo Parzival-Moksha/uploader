@@ -89,7 +89,7 @@ export function standInModel(modelIds) {
   return neon || plain[0] || null;
 }
 
-/** The same family with the effort the Claude/GPT model had ('claude-opus-5-5-medium' -> 'gemini-4-neon-medium'). */
+/** The same family with the effort the Claude/GPT model had ('claude-opus-5-6-medium' -> 'gemini-4-neon-medium'; any Claude version). */
 export function standInFor(own, modelIds) {
   const first = standInModel(modelIds);
   if (!first) return null;

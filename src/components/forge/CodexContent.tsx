@@ -6,10 +6,6 @@ import { useAgentVoiceInput } from '@/hooks/useAgentVoiceInput'
 import { useAutoresizeTextarea } from '@/hooks/useAutoresizeTextarea'
 import { useOasisStore } from '@/store/oasisStore'
 import {
-  getClientAgentSessionCache,
-  saveClientAgentSessionCache,
-} from '@/lib/agent-session-cache-client'
-import {
   getFreshInputTokens,
   type CodexStreamBlock,
   type CodexToolResultEvent,
@@ -53,12 +49,6 @@ function emptyUsage(): CodexUsage {
   }
 }
 
-function titleFromPrompt(prompt: string): string {
-  const normalized = prompt.replace(/\s+/g, ' ').trim()
-  if (!normalized) return 'Codex session'
-  return normalized.length > 72 ? `${normalized.slice(0, 69).trim()}...` : normalized
-}
-
 function cacheableBlock(block: CodexStreamBlock): CodexStreamBlock {
   const content = block.content.length > MAX_CACHED_BLOCK_CHARS
     ? `${block.content.slice(0, MAX_CACHED_BLOCK_CHARS - 20)}\n... [truncated]`
@@ -66,21 +56,9 @@ function cacheableBlock(block: CodexStreamBlock): CodexStreamBlock {
   return { ...block, content }
 }
 
-function cacheableTurns(turns: CodexTurn[]): CodexTurn[] {
-  return turns.slice(-MAX_CACHED_TURNS).map(turn => ({
-    ...turn,
-    isStreaming: false,
-    blocks: turn.blocks.map(cacheableBlock),
-  }))
-}
-
 function readCachedTurns(payload: CodexSessionCachePayload | unknown): CodexTurn[] {
   const record = payload && typeof payload === 'object' ? payload as CodexSessionCachePayload : null
   return Array.isArray(record?.turns) ? record.turns.filter(turn => turn && typeof turn.id === 'string') : []
-}
-
-function hydrationScore(turns: CodexTurn[]): number {
-  return turns.length * 1000 + turns.reduce((sum, turn) => sum + turn.blocks.length, 0)
 }
 
 async function loadCodexSessionFilePayload(sessionId: string): Promise<CodexSessionCachePayload | null> {
@@ -224,21 +202,15 @@ export function CodexContent({
     let cancelled = false
 
     const hydrateSession = async () => {
-      const [record, filePayload] = await Promise.all([
-        getClientAgentSessionCache<CodexSessionCachePayload>('codex', sessionId),
-        loadCodexSessionFilePayload(sessionId),
-      ])
+      // Codex's own session file is the record; the server-side agent session cache is gone (One Oasis, 19 Dec).
+      const filePayload = await loadCodexSessionFilePayload(sessionId)
       if (cancelled) return
 
-      const cachedTurns = readCachedTurns(record?.payload)
       const fileTurns = readCachedTurns(filePayload)
-      const useFileTurns = fileTurns.length > 0 && hydrationScore(fileTurns) > hydrationScore(cachedTurns)
-      const hydratedTurns = useFileTurns ? fileTurns : cachedTurns
-      const hydratedUsage = useFileTurns ? filePayload?.latestUsage : record?.payload?.latestUsage
-      if (hydratedTurns.length === 0) return
+      if (fileTurns.length === 0) return
 
-      setTurns(current => current.length > 0 ? current : hydratedTurns)
-      onLatestUsageChange?.(hydratedUsage || lastTurnUsage(hydratedTurns))
+      setTurns(current => current.length > 0 ? current : fileTurns)
+      onLatestUsageChange?.(filePayload?.latestUsage || lastTurnUsage(fileTurns))
     }
 
     void hydrateSession()
@@ -251,7 +223,6 @@ export function CodexContent({
     if (!input.trim() || isStreaming) return
 
     const userPrompt = input.trim()
-    const previousTurns = turns
     setInput('')
 
     const turnId = `codex-turn-${Date.now()}`
@@ -453,7 +424,6 @@ export function CodexContent({
         isStreaming: false,
         ...turnUsage,
       }
-      const nextTurns = [...previousTurns, completedTurn]
       setTurns(prev => prev.map(turn =>
         turn.id === turnId
           ? {
@@ -465,20 +435,6 @@ export function CodexContent({
       setIsStreaming(false)
       abortRef.current = null
 
-      if (activeSessionId) {
-        void saveClientAgentSessionCache<CodexSessionCachePayload>('codex', {
-          sessionId: activeSessionId,
-          title: titleFromPrompt(nextTurns[0]?.userPrompt || userPrompt),
-          model: model || undefined,
-          payload: {
-            turns: cacheableTurns(nextTurns),
-            latestUsage: turnUsage,
-          },
-          messageCount: nextTurns.length,
-          source: windowId ? 'oasis-codex-window' : 'oasis-codex-panel',
-          lastActiveAt: Date.now(),
-        }).catch(() => {})
-      }
     }
   }, [activeWorldId, activeWorldName, audioTargetAvatarId, input, isStreaming, model, onLatestUsageChange, onSessionChange, sessionId, turns, windowId])
 

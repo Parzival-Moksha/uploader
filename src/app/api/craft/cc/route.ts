@@ -1,7 +1,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 // /api/craft/cc — craft through the owner's Claude Code login (lib/craft-claude-code.ts)
 // /api/craft/stream does the same when the picker is on a Claude Code model; this route stays for callers that
-// ask for Claude Code explicitly. Local only. Body: { prompt, model: 'cc-opus-5-5' | 'cc-fable-5-2' }.
+// ask for Claude Code explicitly. Local only. Body: { prompt, model: 'cc-opus-5-6' | 'cc-sonnet-5-6' | 'cc-fable-5-2' | 'cc-opus-5-5' }.
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { NextRequest } from 'next/server'

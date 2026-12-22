@@ -9,7 +9,7 @@
 // said here, and the voice falls back to the system default with a notice (mic-device.ts openMicrophone).
 
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
-import { getMicChoice, openMicrophone, setMicChoice, subscribeMicChoice } from '@/lib/voice/mic-device'
+import { agentGetUserMedia, getMicChoice, openMicrophone, setMicChoice, subscribeMicChoice } from '@/lib/voice/mic-device'
 
 interface Input { deviceId: string; label: string }
 
@@ -79,9 +79,9 @@ export function MicrophoneSetting() {
 
   const allow = async () => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await agentGetUserMedia({ audio: true })
       stream.getTracks().forEach(track => track.stop())
-    } catch { /* refused: the list keeps its plain names */ }
+    } catch { /* refused (or in a Collab Room): the list keeps its plain names */ }
     void refresh()
   }
 

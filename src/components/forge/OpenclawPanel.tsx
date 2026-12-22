@@ -29,6 +29,7 @@ import type { SessionSyncResponse } from '@/lib/relay/protocol'
 import { AvatarGallery } from './AvatarGallery'
 import { MediaBubble } from './MediaBubble'
 import { readProfile } from '@/lib/profile-client'
+import { AGENT_MIC_FENCED_LINE, agentGetUserMedia } from '@/lib/voice/mic-device'
 
 interface PanelSettings {
   bgColor: string
@@ -1607,12 +1608,19 @@ export function OpenclawPanel({
   }, [voiceSessionId])
 
   const startVoiceCapture = useCallback(async () => {
-    const stream = await navigator.mediaDevices.getUserMedia({
+    // The agent mic fence (mic-device.ts): refused in a Collab Room; entering one stops these tracks.
+    const stream = await agentGetUserMedia({
       audio: {
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
+      },
+    }, {
+      onFenced: () => {
+        stopVoiceCapture()
+        setVoiceState('idle')
+        setVoiceDetail(AGENT_MIC_FENCED_LINE)
       },
     })
 

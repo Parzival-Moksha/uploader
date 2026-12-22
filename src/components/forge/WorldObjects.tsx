@@ -31,7 +31,7 @@ import { useOasisStore, type ConjureVfxType, CONJURE_VFX_LIST } from '../../stor
 import { CarryObject } from './CarryObject'
 import { geometryVersion, groundHeightAt } from '../../lib/forge/ground-guard'
 import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
-import type { AgentWindow, AgentWindowType } from '../../lib/agent-window-types'
+import { isRetiredAgentWindow, type AgentWindow, type AgentWindowType } from '../../lib/agent-window-types'
 import { ConjuredObjectSafe } from './ConjuredObject'
 import { CraftedSceneRenderer, PrimitiveGeometry } from './CraftedSceneRenderer'
 import { ConjureVFX } from './ConjureVFX'
@@ -4129,7 +4129,7 @@ function AgentWindowsSection({ selectedObjectId, selectObject, transformMode, on
 
   return (
     <>
-      {placedAgentWindows.filter(win => behaviors[win.id]?.visible !== false && canRenderAgentWindowForViewer(win, viewerUserId)).map(win => {
+      {placedAgentWindows.filter(win => behaviors[win.id]?.visible !== false && !isRetiredAgentWindow(win) && canRenderAgentWindowForViewer(win, viewerUserId)).map(win => {
         const t = transforms[win.id]
         const linkedAvatar = win.linkedAvatarId
           ? avatarMap.get(win.linkedAvatarId)

@@ -63,9 +63,10 @@ import { VideoBody } from './spelltabs/bodies/VideoBody'
 import { functionalThumbnail, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
 import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
 import { CRAFT_MODEL_OPTIONS } from '../../lib/craft-models'
-import { LEGACY_LOCAL_NOT_IN_BUILD, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, spellTileSrc, type SpellId } from '../../lib/spellbook'
+import { REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, spellTileSrc, type SpellId } from '../../lib/spellbook'
 import { useFeatureKey } from '../../lib/feature-keys-client'
 import { isVillageProfileClient } from '../../lib/oasis-profile'
+import { isRetiredAgentWindow } from '../../lib/agent-window-types'
 import { Roll } from '@/components/ui-kit/Roll'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -3165,7 +3166,8 @@ const AGENT_TYPES = [
   { type: 'parzival' as const, label: 'Parzival', icon: '🧿', color: '#c084fc', desc: 'Autonomous brain — modes, missions, thought stream' },
 ] as const
 
-const OTHER_WINDOWS = AGENT_TYPES.filter(agent => ['openclaw', 'anorak-pro', 'npc', 'parzival'].includes(agent.type))
+// Retired kinds (Anorak Pro, Parzival: One Oasis, 19 Dec) are drawn by no page, so they are not offered.
+const OTHER_WINDOWS = AGENT_TYPES.filter(agent => ['openclaw', 'npc'].includes(agent.type) && !isRetiredAgentWindow({ agentType: agent.type }))
 
 function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setInspectedObject, setCameraLookAt, selectedObjectId, transforms }: {
   enterPlacementMode: (pending: PlacementPending) => void
@@ -3202,8 +3204,8 @@ function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setIn
           {SUMMON_HARNESSES.map(harness => (
             <KitTileButton key={harness.kind} label={harness.name} picture={spellTileSrc(harness.spellId)}
               sub={harness.kind === 'pi' ? 'Any model · through Pi' : undefined}
-              title={village ? harness.summary : LEGACY_LOCAL_NOT_IN_BUILD[harness.spellId] || harness.summary}
-              className={!village && !harness.legacyWindow ? 'opacity-55' : undefined}
+              title={harness.summary}
+              className={village ? undefined : 'opacity-55'}
               onClick={() => onCastSpell(harness.spellId)} />
           ))}
           <KitTileButton label="Real-time" picture={spellTileSrc(REALTIME_SPELL_ID)}

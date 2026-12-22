@@ -8,6 +8,8 @@
 //   Yes from his page's socket                          -> the list is set, once
 //   a No from his page                                  -> nothing is set
 //   the list changed while a request stood              -> his Yes to it is refused
+//   the agent that asked                                -> hears each answer once, also over a restart
+//   only the model changes                              -> the request says just that, the rest behind the click
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -65,6 +67,7 @@ async function socket(headers) {
 const http = async (body, headers = {}) => { const r = await fetch(`http://127.0.0.1:${PORT}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }); return { ok: r.ok, text: await r.text() }; };
 const moon = async () => (await (await fetch(`http://127.0.0.1:${PORT}/api/agents`)).json()).find((a) => a.name === 'Moonshots');
 const turns = () => (fs.existsSync(FAKE_LOG) ? fs.readFileSync(FAKE_LOG, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.turn) : []);
+const told = (re) => turns().filter((x) => re.test(JSON.stringify(x)));
 const FULL = { model: 'claude-opus-5-5', cwd: tmp, full: true, allow: [], atMostAlive: 2, deny: ['mcp__claude-in-chrome', 'Bash(*say.mjs*)'], env: { ASIPILL_IMAGE_FALLBACK: '0' } };
 
 try {
@@ -79,9 +82,11 @@ try {
   let m = await moon();
   let [ask] = m.asks || [];
   check('an agent asks: nothing is set, the request stands on Moonshots', r.ok && !m.buildProfile && m.asks?.length === 1, r.text.slice(0, 120));
-  check('in plain words', ask?.what === 'Moonshots builders may do anything without asking.' && ask.lines[0] === 'Still barred: messages to other agents (only some ways), your own Chrome.' && ask.lines.at(-1) === 'Asked by Tyler (an agent of this village).', JSON.stringify(ask?.lines));
+  check('in plain words', ask?.what === 'Moonshots builders may do anything without asking.' && ask.lines[0].startsWith('Barred: messages to other agents (only some ways), your own Chrome.') && ask.lines.at(-1) === 'Asked by Tyler (an agent of this village).' && ask.first === undefined, JSON.stringify(ask?.lines));
 
   const yes = (id) => ({ cmd: 'answerAsk', askId: id, yes: true });
+  r = await http({ cmd: 'setBuildProfile', agent: 'Daily Pill', profile: { ...FULL, deny: [`Odd(a${String.fromCodePoint(0x202e)}b)`] } }, asTyler);
+  check('a rule with characters nobody sees is refused, and says why', !r.ok && /nobody can see/.test(r.text), r.text.slice(0, 120));
   const tries = [await http(yes(ask.id)), await http(yes(ask.id), asTyler), await http(yes(ask.id), { origin: 'http://127.0.0.1:4516' })];
   check('a Yes over HTTP: refused (plain, as an agent, with a page Origin)', tries.every((x) => !x.ok && /only the owner/.test(x.text)), tries.map((x) => x.text.slice(0, 60)).join(' | '));
   const bare = await socket({}); const dressed = await socket({ origin: 'http://127.0.0.1:4516', ...asTyler });
@@ -94,7 +99,7 @@ try {
   await stopEngine(); await startEngine();
   m = await moon();
   const again = m.asks?.[0];
-  check('after an engine restart it is back in the same words, under a new id', again?.what === ask.what && JSON.stringify(again.lines) === JSON.stringify(ask.lines) && again.id !== ask.id && again.at === ask.at, JSON.stringify(m.asks));
+  check('after an engine restart it is back in the same words, under a new id', again?.what === ask.what && JSON.stringify(again.lines) === JSON.stringify(ask.lines) && again.first === ask.first && again.id !== ask.id && again.at === ask.at, JSON.stringify(m.asks));
 
   const page = await socket({ origin: 'http://127.0.0.1:4516' });
   const old = await page.cmd(yes(ask.id));
@@ -103,14 +108,19 @@ try {
   m = await moon();
   check('his Yes on his page sets the list, and the request is gone', m.buildProfile?.full === true && m.buildProfile.deny?.length === 2 && m.asks?.length === 0, JSON.stringify(m.buildProfile).slice(0, 100));
   check('a second Yes is refused', /not open any more/.test(JSON.stringify(await page.cmd(yes(again.id)))));
+  const heard = async (re, n = 1) => { for (let i = 0; i < 80; i++) { if (told(re).length >= n) break; await sleep(100); } await sleep(300); return told(re).length === n; };
+  check('Tyler, who asked before the restart, hears his Yes once', await heard(/The owner said Yes[.] It is set now: Moonshots builders may do anything/));
+  // Secrets change with an engine restart: Tyler's new one, from the turn that told it.
+  asTyler['x-oasis-agent-secret'] = told(/The owner said Yes/).at(-1)?.agentSecret || 'none';
   check('the log says it was him, in the Oasis', logs.join('').includes('the owner said YES, in the Oasis'));
 
   await http({ cmd: 'setBuildProfile', agent: 'Moonshots', profile: { ...FULL, deny: [] } }, asTyler);
   const loose = (await moon()).asks?.[0];
-  check('taking the bars off asks again, and says so', /^No longer barred: /.test(loose?.lines?.[0]) && loose.lines[1] === 'Nothing is barred.', JSON.stringify(loose?.lines));
+  check('taking the bars off asks again, and says so', /^No longer barred: /.test(loose?.lines?.[0]) && loose.lines[0].endsWith('Nothing is barred.'), JSON.stringify(loose?.lines));
   await page.cmd({ cmd: 'answerAsk', askId: loose?.id, yes: false });
   m = await moon();
   check('his No leaves it as it was', m.buildProfile?.deny?.length === 2 && m.asks?.length === 0);
+  check('and Tyler hears his No once', await heard(/The owner said No[.] Nothing changed[.]/));
   r = await http({ cmd: 'setBuildProfile', agent: 'Moonshots', profile: { ...FULL, deny: [] } }, asTyler);
   check('and the same ask cannot come straight back', !r.ok && /just said no/.test(r.text), r.text.slice(0, 120));
   // A request he has not answered, while the list under it changes: his Yes was to other words.
@@ -123,6 +133,11 @@ try {
   await page.cmd({ cmd: 'setBuildProfile', agent: 'Daily Pill', profile: { ...want, deny: [...want.deny, 'Bash(format*)'] } });
   const stale = JSON.stringify(await page.cmd(yes(first?.id)));
   check('a full list that changed since the request: his Yes is refused and the new bar stays', /changed since you were asked/.test(stale) && (await pill()).buildProfile?.deny?.includes('Bash(format*)'), stale.slice(0, 140));
+  // Only the model of a list he gave: said as that, and the rest as approved.
+  await page.cmd({ cmd: 'setBuildProfile', agent: 'Tyler', profile: FULL });
+  await http({ cmd: 'setBuildProfile', agent: 'Tyler', profile: { ...FULL, model: 'claude-opus-5-6' } }, asTyler);
+  const small = (await (await fetch(`http://127.0.0.1:${PORT}/api/agents`)).json()).find((a) => a.name === 'Tyler').asks?.[0];
+  check('only the model changes: it says so in two short lines, the rest behind the click', small?.what === 'Tyler builders: only the model changes, from Claude Opus 5.5 to Claude Opus 5.6.' && small.first === 2 && small.lines[0] === 'The rest stays as you approved it: they may do anything without asking.' && small.lines[2] === 'Already approved by you:', JSON.stringify(small));
   page.close();
 } catch (e) {
   check('the smoke ran', false, e.stack);

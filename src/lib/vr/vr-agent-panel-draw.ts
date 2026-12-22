@@ -68,7 +68,7 @@ export interface VrAgentPanelState {
     /** The village's word and colour (village-status.ts statusLabel / statusColor). */
     status: string
     statusColor: string
-    /** A line under the name: the model, the folder, whatever fits ("Opus 5.5 · af_oasis"). */
+    /** A line under the name: the model, the folder, whatever fits ("Opus 5.6 · af_oasis"). */
     detail?: string
     /** A face picture (same origin), drawn round; the initial stands in without one. */
     face?: string

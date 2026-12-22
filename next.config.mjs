@@ -5,6 +5,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 
 const villageWebpackCache = process.env.OASIS_VILLAGE_WEBPACK_CACHE
 const disableHmr = process.env.DISABLE_HMR === '1'
@@ -12,6 +13,9 @@ const checkVillageTypesAfterCompile = villageWebpackCache && process.env.OASIS_V
 const publicBuildInputs = Object.entries(process.env)
   .filter(([key]) => key.startsWith('NEXT_PUBLIC_') || key === 'OASIS_MODE')
   .sort()
+// The room server's sources import each other as './x.js' (its own build is Node16 ESM); the page imports a few of them
+// (collab-jpeg, collab-glb, collab-sanitize), so webpack maps '.js' to '.ts' there, and only there.
+const roomServerSrc = fileURLToPath(new URL('./packages/oasis-room-server/src/', import.meta.url))
 const publicBuildVersion = createHash('sha256').update(JSON.stringify(publicBuildInputs)).digest('hex')
 
 /** @type {import('next').NextConfig} */
@@ -52,21 +56,20 @@ const nextConfig = {
     NEXT_PUBLIC_OASIS_MODE: process.env.OASIS_MODE || '',
   },
 
-  // Pinned village builds can keep their webpack cache outside the slot they replace.
-  ...((villageWebpackCache || disableHmr) && {
-    webpack: (config, { dev }) => {
-      if (dev && disableHmr) {
-        config.watchOptions = { ignored: /.*/ }
-      }
-      if (!dev && villageWebpackCache && config.cache?.type === 'filesystem') {
-        config.cache.cacheDirectory = villageWebpackCache
-        config.cache.version += `|village:${process.env.OASIS_VILLAGE_WEBPACK_CACHE_VERSION || ''}:${publicBuildVersion}`
-        // Expire old pinned-commit entries on subsequent stores in this shared directory.
-        config.cache.maxAge = 24 * 60 * 60 * 1000
-      }
-      return config
-    },
-  }),
+  webpack: (config, { dev }) => {
+    config.module.rules.push({ test: /\.ts$/, include: roomServerSrc, resolve: { extensionAlias: { '.js': ['.ts', '.js'] } } })
+    if (dev && disableHmr) {
+      config.watchOptions = { ignored: /.*/ }
+    }
+    // Pinned village builds can keep their webpack cache outside the slot they replace.
+    if (!dev && villageWebpackCache && config.cache?.type === 'filesystem') {
+      config.cache.cacheDirectory = villageWebpackCache
+      config.cache.version += `|village:${process.env.OASIS_VILLAGE_WEBPACK_CACHE_VERSION || ''}:${publicBuildVersion}`
+      // Expire old pinned-commit entries on subsequent stores in this shared directory.
+      config.cache.maxAge = 24 * 60 * 60 * 1000
+    }
+    return config
+  },
 
   // Serve /presentation as static HTML (reveal.js slides)
   async rewrites() {

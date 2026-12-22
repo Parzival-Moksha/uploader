@@ -31,6 +31,7 @@
 // (src/lib/__tests__/agent-engine-accounts.test.ts).
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { resolveClaude } from './claude.js';
 import { browserLine } from './browsers.js';
 import os from 'node:os';
@@ -43,6 +44,8 @@ export const LIMIT_KINDS = new Set(['usage_limit_reached', 'model_requires_usage
 export const UNKNOWN_RESET_MS = 60 * 60_000;
 /** Reset times a few seconds early in the clock of the API: wait a little past them. */
 const RESET_GRACE_MS = 30_000;
+/** How often a Claude folder's own login (its .claude.json) is read again. */
+const FOLDER_READ_MS = 60_000;
 export const WEEK_MS = 7 * 86_400_000;
 /** The prompt cache lives an hour at most: an agent idle this long loses nothing by moving to another account. */
 export const CACHE_COLD_MS = 60 * 60_000;
@@ -131,6 +134,9 @@ export class Accounts {
     this.mtime = null;
     this.tokens = [];
     this.cliInfo = { email: null, plan: null };
+    /** id -> { email, plan }: who each account's login really is (its folder's .claude.json, its agents' initialize). */
+    this.logins = {};
+    this.foldersReadAt = null;
     const state = (this.stateFile && readJson(this.stateFile)) || {};
     /** id -> { windows: {type: {utilization, resetsAt, status, at}}, exhaustedUntil, why } */
     this.state = state.accounts && typeof state.accounts === 'object' ? state.accounts : {};
@@ -153,6 +159,7 @@ export class Accounts {
     this.mtime = mtime;
     const before = this.tokens.map((a) => a.id).join(',');
     this.tokens = mtime === null ? [] : parseAccounts(readJson(this.file));
+    this.foldersReadAt = null;
     const after = this.tokens.map((a) => a.id).join(',');
     if (before !== after) this.log(`accounts: ${this.tokens.length ? this.tokens.map((a) => a.label).join(', ') : 'none in the file'} + the CLI login`);
     return true;
@@ -163,34 +170,125 @@ export class Accounts {
     try { writeJson(this.stateFile, { villageDefault: this.villageDefault, cli: this.cliInfo, accounts: this.state, updatedAt: new Date(this.now()).toISOString() }); } catch (e) { this.log(`accounts: saving state failed (${e.message})`); }
   }
 
-  /** Every account, CLI login last, as the engine uses them: [{id, label, token|null, priority, email, plan}]. */
+  /**
+   * Who each Claude folder is really signed in to: <configDir>/.claude.json oauthAccount.emailAddress (that field only),
+   * read at most once a minute (Anorakdev, 21 Dec: the Yahoo folder had been signed in to the main Gmail account, and
+   * Plan limits showed two bars for one quota while the engine spread turns over "two" accounts).
+   */
+  readFolderLogins(now = this.now()) {
+    if (this.foldersReadAt !== null && now - this.foldersReadAt < FOLDER_READ_MS) return;
+    this.foldersReadAt = now;
+    for (const a of this.tokens) {
+      if (!a.configDir) continue;
+      const email = readJson(path.join(a.configDir, '.claude.json'))?.oauthAccount?.emailAddress;
+      if (typeof email !== 'string' || !email.includes('@')) continue;
+      const was = this.logins[a.id];
+      if (was?.email === email) continue;
+      this.logins[a.id] = { email, plan: was?.plan || null };
+      if (a.email && a.email.toLowerCase() !== email.toLowerCase()) this.log(`accounts: ${a.label}'s folder is signed in to another account than the one the accounts file names`);
+    }
+  }
+
+  /**
+   * Every account, CLI login last, as the engine uses them: [{id, label, token|null, priority, email, plan, declaredEmail}].
+   * email: who it is really signed in to when that is known, else what the accounts file says (declaredEmail).
+   */
   all() {
     this.reload();
-    const cli = { id: CLI, label: 'CLI login', token: null, priority: 1000, email: this.cliInfo.email, plan: this.cliInfo.plan };
-    return [...this.tokens, cli];
+    this.readFolderLogins();
+    const cli = { id: CLI, label: 'CLI login', token: null, priority: 1000, email: this.cliInfo.email, plan: this.cliInfo.plan, declaredEmail: null };
+    const own = this.tokens.map((a) => {
+      const seen = this.logins[a.id];
+      return { ...a, email: seen?.email || a.email, plan: (seen?.email && seen.plan) || a.plan, declaredEmail: a.email };
+    });
+    const list = [...own, cli];
+    this.bindStates(list);
+    return list;
   }
 
-  /** The CLI login is the same account as a token one (same email): one quota, offered once (as the token one). */
+  /**
+   * An account's figures, history and out marker belong to the login they were taken under (Merge Kid's hold 4292,
+   * 21 Dec: the Yahoo folder, signed in to Gmail, kept Gmail's 63% / 91% and its out marker after it was signed in to
+   * Yahoo again, and was left out of the choice). A state taken under another login than the one seen now starts
+   * fresh; so does one saved before a restart when the folder was signed in again while the engine was off. A state
+   * saved before this rule (no tag) is taken as the login seen first.
+   */
+  bindStates(list) {
+    let changed = false;
+    for (const a of list) {
+      const s = this.state[a.id];
+      const tag = loginTag(a.email);
+      if (!s || !tag || s.login === tag) continue;
+      if (s.login) {
+        this.state[a.id] = { windows: {}, exhaustedUntil: null, why: null, login: tag };
+        this.log(`accounts: ${a.label} is signed in to another account than before: its figures and out marker start fresh`);
+      } else s.login = tag;
+      changed = true;
+    }
+    if (changed) this.saveState();
+  }
+
+  /** The email an account's login is known by now (no file or folder read), or null. */
+  knownEmail(id) {
+    if (id === CLI) return this.cliInfo.email || null;
+    return this.logins[id]?.email || this.tokens.find((a) => a.id === id)?.email || null;
+  }
+
+  /**
+   * Accounts signed in to the same email are one quota, offered once. The one offered: an account signed in to the
+   * account it was added for, first in the file; else the CLI login; else the first of those signed in to another
+   * account than theirs (wrongLogin). -> the id offered instead of `id`, or null (`id` is offered itself, or alone).
+   */
   aliasOf(id) {
-    if (id !== CLI || !this.cliInfo.email) return null;
-    return this.tokens.find((a) => a.email && a.email.toLowerCase() === this.cliInfo.email.toLowerCase())?.id || null;
+    const list = this.all();
+    const email = list.find((a) => a.id === id)?.email?.toLowerCase();
+    if (!email) return null;
+    const rank = (a) => (a.id === CLI ? 1 : this.wrongLogin(a) ? 2 : 0);
+    const group = list.map((a, i) => ({ a, i })).filter(({ a }) => a.email && a.email.toLowerCase() === email);
+    group.sort((x, y) => rank(x.a) - rank(y.a) || x.i - y.i);
+    return group[0].a.id === id ? null : group[0].a.id;
   }
 
-  /** Ids that share one quota with `id` (itself, and the CLI login or the token account it is). */
+  /** Ids that share one quota with `id`: itself and every account signed in to the same email. */
   sameQuota(id) {
-    const ids = new Set([id]);
-    const alias = this.aliasOf(CLI);
-    if (alias && (id === CLI || id === alias)) { ids.add(CLI); ids.add(alias); }
-    return [...ids];
+    const list = this.all();
+    const email = list.find((a) => a.id === id)?.email?.toLowerCase();
+    if (!email) return [id];
+    return [id, ...list.filter((a) => a.id !== id && a.email && a.email.toLowerCase() === email).map((a) => a.id)];
+  }
+
+  /**
+   * Its login was seen and is not the one the accounts file names for it (or the file names none): a folder signed in
+   * to whatever account the browser had open. A token added on purpose for the CLI's own email names that email.
+   */
+  wrongLogin(a) {
+    if (!a || a.id === CLI) return false;
+    const seen = this.logins[a.id]?.email;
+    return Boolean(seen) && !(a.declaredEmail && a.declaredEmail.toLowerCase() === seen.toLowerCase());
+  }
+
+  /** A wrong login that is the same account as another one here: the id of that one (the CLI login included), or null. */
+  duplicateOf(id) {
+    const a = this.all().find((x) => x.id === id);
+    return this.wrongLogin(a) ? this.aliasOf(id) : null;
   }
 
   get(id) {
     return this.all().find((a) => a.id === id) || null;
   }
 
-  /** What the CLI login is, learnt from an agent's free initialize (account.email, subscriptionType). */
+  /** Who a login is, learnt from an agent's free initialize (account.email, subscriptionType): the CLI's or any other. */
   noteAccount(id, account) {
-    if (id !== CLI || !account?.email) return;
+    if (!id || !account?.email) return;
+    if (id !== CLI) {
+      if (!this.tokens.some((a) => a.id === id)) return;
+      const plan = account.subscriptionType || null;
+      const was = this.logins[id];
+      if (was?.email === account.email && was?.plan === plan) return;
+      this.logins[id] = { email: account.email, plan };
+      if (was?.email !== account.email) this.onChange();
+      return;
+    }
     // The plan as `claude auth status` says it, once per login per engine run (planWordFromAuth); initialize's own
     // word only until that answers, or when it cannot.
     const authPlan = this.authPlan?.email === account.email ? this.authPlan.plan : null;
@@ -216,7 +314,7 @@ export class Accounts {
   }
 
   stateOf(id) {
-    return this.state[id] || (this.state[id] = { windows: {}, exhaustedUntil: null, why: null });
+    return this.state[id] || (this.state[id] = { windows: {}, exhaustedUntil: null, why: null, login: loginTag(this.knownEmail(id)) });
   }
 
 /**
@@ -373,9 +471,8 @@ export class Accounts {
 
   /** Accounts marked out that a check turn could bring back: [{id, token}] (an alias once; a model line waits its time). */
   outToCheck(now = this.now()) {
-    const aliased = this.aliasOf(CLI);
     return this.all()
-      .filter((a) => !(a.id === CLI && aliased) && this.isExhausted(a.id, now))
+      .filter((a) => !this.aliasOf(a.id) && this.isExhausted(a.id, now))
       .filter((a) => this.sameQuota(a.id).every((x) => this.state[x]?.kind !== 'model_requires_usage_credits'))
       .map((a) => ({ id: a.id, token: a.token, env: this.envFor(a.id) }));
   }
@@ -405,8 +502,7 @@ export class Accounts {
 
   /** The accounts that may take a turn now (an alias offered once). */
   available(now = this.now()) {
-    const aliased = this.aliasOf(CLI);
-    return this.all().filter((a) => !(a.id === CLI && aliased) && !this.isExhausted(a.id, now) && !this.isSignedOut(a.id, now));
+    return this.all().filter((a) => !this.aliasOf(a.id) && !this.isExhausted(a.id, now) && !this.isSignedOut(a.id, now));
   }
 
   allExhausted(now = this.now()) {
@@ -467,10 +563,10 @@ export class Accounts {
   chooseAmong({ pin = null, current = null, chrome = false } = {}, now = this.now()) {
     const ok = this.available(now);
     if (!ok.length) return null;
-    const resolve = (id) => (id && id !== 'auto' ? ok.find((a) => a.id === id || (id === CLI && a.id === this.aliasOf(CLI))) : null);
+    const resolve = (id) => (id && id !== 'auto' ? ok.find((a) => a.id === id || a.id === this.aliasOf(id)) : null);
     const pinned = resolve(pin);
     if (pinned) return { id: pinned.id, label: pinned.label };
-    const canon = (id) => (id === CLI && this.aliasOf(CLI) ? this.aliasOf(CLI) : id);
+    const canon = (id) => this.aliasOf(id) || id;
     // Chrome: full logins only while there is one. The CLI login itself, never its token, even when one quota with one.
     let pool = ok;
     if (chrome) {
@@ -555,20 +651,21 @@ export class Accounts {
 
   /** For snapshots, the HUD and the settings: never a token. */
   view(now = this.now()) {
-    const aliased = this.aliasOf(CLI);
     return {
       villageDefault: this.villageDefault,
       firstReset: this.firstReset(now),
       allExhausted: this.allExhausted(now),
       strategy: this.strategyLine(now),
       accounts: this.all().map((a) => ({
-        id: a.id, label: a.label, email: a.email, plan: a.plan, priority: a.priority, cli: a.id === CLI, sameAs: a.id === CLI ? aliased : null,
+        id: a.id, label: a.label, email: a.email, plan: a.plan, priority: a.priority, cli: a.id === CLI, sameAs: this.aliasOf(a.id),
+        // Signed in to another account already here, not the one it was added for: re-login that folder (Plan limits).
+        declaredEmail: a.declaredEmail || null, duplicateOf: this.duplicateOf(a.id),
         exhaustedUntil: (this.state[a.id]?.exhaustedUntil || 0) > now ? this.state[a.id].exhaustedUntil : null,
         why: (this.state[a.id]?.exhaustedUntil || 0) > now ? this.state[a.id].why : null,
         // Its sign-in expired (markSignedOut), with the one thing to do: the fuel watcher's Telegram line uses it.
         signedOut: this.state[a.id]?.signedOut ? { at: this.state[a.id].signedOut.at, text: this.state[a.id].signedOut.text, fix: signInFix(a) } : null,
         windows: this.state[a.id]?.windows || {},
-        pace: a.id === CLI && aliased ? null : this.pace(a.id, now),
+        pace: this.aliasOf(a.id) ? null : this.pace(a.id, now),
         readAt: this.readAt(a.id),
         fullLogin: this.isFullLogin(a.id),
         // A Chrome to drive (browsers.js): only a full login can have one.
@@ -580,6 +677,12 @@ export class Accounts {
     };
   }
 }
+
+/**
+ * Which login an account's readings were taken under: a short hash of its email, lower case (no email in the state
+ * file beyond the CLI's own, which it always held).
+ */
+export const loginTag = (email) => (email ? createHash('sha256').update(String(email).toLowerCase()).digest('hex').slice(0, 16) : null);
 
 const day = (ms) => new Date(ms).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }).replace(',', '');
 

@@ -9,6 +9,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useOasisStore } from '@/store/oasisStore'
+import { agentGetUserMedia } from '@/lib/voice/mic-device'
 import { buildAudioPlacementPending } from '@/lib/forge/placement-builders'
 import { uploadMediaFile, uploadsHere } from './visitor-upload'
 import {
@@ -86,7 +87,8 @@ export function useMicTake() {
     let media: MediaStream
     try {
       // The browser's own permission prompt, on this press only.
-      media = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+      // Through the agent mic fence: refused in a Collab Room; entering one stops the take's tracks.
+      media = await agentGetUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
     } catch {
       setState('error')
       setLine(MIC_TAKE_DENIED_LINE)

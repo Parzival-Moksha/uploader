@@ -21,6 +21,7 @@ import { useSkyLeap } from './useSkyLeap'
 import { followCameraY } from '../../lib/forge/camera-follow-y'
 import { followBodyVisualY } from '../../lib/forge/avatar-visual-y'
 import { floorAt, moveWithSolids, solidsOn } from '../../lib/forge/solids'
+import { avatarFrameFor } from '../../lib/forge/panel-height-hold'
 import { phoneShoulderWeight } from '../../lib/forge/phone-camera'
 import { worldSolidIndex } from '../../lib/forge/world-solids'
 import { bodySolids, withBodySolids } from '../../lib/forge/body-solids'
@@ -306,8 +307,11 @@ export function PlayerAvatar({
   // ─═̷─ Third-person camera logic also runs during transient placement / paint
   // when the base camera was third-person — otherwise CameraController would
   // hijack and the player feels like they got teleported to noclip mid-spell.
-  const isThirdPersonActive = inputState === 'third-person'
-    || ((inputState === 'placement' || inputState === 'paint') && previousCameraState === 'third-person')
+  // One snapshot decides the frame: walking, held up by a panel, or set on the terrain (lib/forge/panel-height-hold.ts).
+  // The hold once read the live store while this check read the render: on a menu's close the two disagreed for a
+  // frame and he dropped to the terrain (Merge Kid, 19 Dec).
+  const avatarFrame = avatarFrameFor({ inputState, _previousCameraState: previousCameraState })
+  const isThirdPersonActive = avatarFrame === 'walk'
   const groupRef = useRef<THREE.Group>(null)
   const vrmRef = useRef<VRM | null>(null)
   // Feet on the ground (feet-on-ground.ts): how high its foot bones sit above its soles, and the shift it has now.
@@ -1512,11 +1516,15 @@ export function PlayerAvatar({
       visualOffsetYRef.current = 0
       jumpKeyDownRef.current = false
       lastXZRef.current = null
-      positionRef.current.y = sampleTerrainHeightAt(
-        terrainHeightsRef.current,
-        positionRef.current.x,
-        positionRef.current.z,
-      )
+      // A menu or a panel over the third-person view is a pause: the body keeps its height (on a roof, a stair, a
+      // crafted floor) instead of dropping to the terrain under it (avatarFrame 'hold'; Tyler, 19 Dec).
+      if (avatarFrame === 'terrain') {
+        positionRef.current.y = sampleTerrainHeightAt(
+          terrainHeightsRef.current,
+          positionRef.current.x,
+          positionRef.current.z,
+        )
+      }
     }
 
     // ── Sync group transform to position ref ─────────────────────

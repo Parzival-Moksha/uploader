@@ -28,6 +28,8 @@ export interface MultiplayerRoomPlayer {
   displayName: string
   avatarUrl?: string
   profileAvatarUrl?: string
+  /** Collab 4B: the id of this seat's own GLB on the room server (fetched from this page's own room server only). */
+  collabGlb?: string
   color: string
   position: [number, number, number]
   yaw: number

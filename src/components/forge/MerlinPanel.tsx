@@ -31,13 +31,6 @@ import { AgentVoiceInputButton } from './AgentVoiceInputButton'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { getCameraSnapshot } from '@/lib/camera-bridge'
 import { type TokenUsagePayload } from '@/lib/token-usage'
-import {
-  getClientAgentSessionCache,
-  listClientAgentSessionCaches,
-  saveClientAgentSessionCache,
-  saveClientAgentSessionCaches,
-  type ClientAgentSessionCacheRecord,
-} from '@/lib/agent-session-cache-client'
 import { removeBrowserStorage, writeBrowserStorage } from '@/lib/browser-storage'
 import { Roll } from '@/components/ui-kit/Roll'
 
@@ -87,8 +80,6 @@ interface MerlinSessionSummary {
 const MERLIN_SESSION_KEY = 'oasis-merlin-session'
 const MERLIN_MODEL_KEY = 'oasis-merlin-model'
 const MERLIN_SESSION_CACHE_KEY = 'oasis-merlin-session-cache'
-const MERLIN_LEGACY_SESSIONS_KEY = 'oasis-merlin-sessions'
-const MERLIN_AGENT_CACHE_TYPE = 'merlin'
 const NEW_SESSION_VALUE = '__new__'
 const DEFAULT_MERLIN_MODEL = 'opus'
 // See HermesPanel.tsx — translateZ/backfaceVisibility nuke inner content when
@@ -137,16 +128,6 @@ function sanitizeCachedMerlinMessages(raw: unknown): MerlinMessage[] {
     .slice(-120)
 }
 
-function getMerlinMessagesLastActiveAt(messages: MerlinMessage[]): number {
-  return messages.reduce((latest, message) => Math.max(latest, message.timestamp || 0), 0) || Date.now()
-}
-
-function getMerlinSessionTitle(sessionId: string, messages: MerlinMessage[]): string {
-  const firstUserMessage = messages.find(message => message.role === 'user' && message.content.trim())
-  if (firstUserMessage) return firstUserMessage.content.trim().replace(/\s+/g, ' ').slice(0, 80)
-  return `Merlin ${sessionId.slice(-8)}`
-}
-
 function readMerlinSessionCache(sessionId: string): MerlinMessage[] {
   if (typeof window === 'undefined' || !sessionId) return []
   try {
@@ -160,136 +141,10 @@ function readMerlinSessionCache(sessionId: string): MerlinMessage[] {
   }
 }
 
-function readLegacyMerlinSessionCaches(): Map<string, {
-  messages: MerlinMessage[]
-  title?: string
-  model?: string
-  createdAt?: string | number
-  lastActiveAt?: string | number
-}> {
-  const sessions = new Map<string, {
-    messages: MerlinMessage[]
-    title?: string
-    model?: string
-    createdAt?: string | number
-    lastActiveAt?: string | number
-  }>()
-  if (typeof window === 'undefined') return sessions
-
-  try {
-    const raw = localStorage.getItem(MERLIN_SESSION_CACHE_KEY)
-    const parsed = raw ? JSON.parse(raw) as unknown : null
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      for (const [sessionId, value] of Object.entries(parsed as Record<string, unknown>)) {
-        const messages = sanitizeCachedMerlinMessages(value)
-        if (sessionId && messages.length > 0) {
-          sessions.set(sessionId, { messages, lastActiveAt: getMerlinMessagesLastActiveAt(messages) })
-        }
-      }
-    }
-  } catch {
-    // Ignore malformed legacy cache.
-  }
-
-  try {
-    const raw = localStorage.getItem(MERLIN_LEGACY_SESSIONS_KEY)
-    const parsed = raw ? JSON.parse(raw) as unknown : null
-    if (Array.isArray(parsed)) {
-      for (const entry of parsed) {
-        if (!entry || typeof entry !== 'object') continue
-        const record = entry as Record<string, unknown>
-        const sessionId = typeof record.id === 'string' ? record.id : ''
-        if (!sessionId) continue
-        const messages = sanitizeCachedMerlinMessages(record.messages)
-        if (messages.length === 0) continue
-        const existing = sessions.get(sessionId)
-        const next = chooseRicherMerlinMessages(existing?.messages || [], messages)
-        sessions.set(sessionId, {
-          messages: next,
-          title: typeof record.label === 'string' ? record.label : typeof record.name === 'string' ? record.name : existing?.title,
-          model: typeof record.model === 'string' ? record.model : existing?.model,
-          createdAt: typeof record.createdAt === 'string' || typeof record.createdAt === 'number' ? record.createdAt : existing?.createdAt,
-          lastActiveAt: typeof record.updatedAt === 'string' || typeof record.updatedAt === 'number'
-            ? record.updatedAt
-            : existing?.lastActiveAt || getMerlinMessagesLastActiveAt(next),
-        })
-      }
-    }
-  } catch {
-    // Ignore malformed legacy sessions.
-  }
-
-  return sessions
-}
-
-let merlinLegacyMigrationPromise: Promise<void> | null = null
-const merlinSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
-
-async function migrateLegacyMerlinStorage(): Promise<void> {
-  if (typeof window === 'undefined') return
-  if (merlinLegacyMigrationPromise) return merlinLegacyMigrationPromise
-
-  merlinLegacyMigrationPromise = (async () => {
-    const legacy = readLegacyMerlinSessionCaches()
-    if (legacy.size === 0) return
-
-    const ok = await saveClientAgentSessionCaches(MERLIN_AGENT_CACHE_TYPE, [...legacy.entries()].map(([sessionId, value]) => ({
-      sessionId,
-      title: value.title || getMerlinSessionTitle(sessionId, value.messages),
-      model: value.model,
-      payload: value.messages,
-      messageCount: value.messages.length,
-      source: 'legacy-localStorage',
-      createdAt: value.createdAt,
-      lastActiveAt: value.lastActiveAt || getMerlinMessagesLastActiveAt(value.messages),
-    })))
-
-    if (ok) {
-      removeBrowserStorage(MERLIN_SESSION_CACHE_KEY)
-      removeBrowserStorage(MERLIN_LEGACY_SESSIONS_KEY)
-    }
-  })()
-
-  try {
-    await merlinLegacyMigrationPromise
-  } finally {
-    merlinLegacyMigrationPromise = null
-  }
-}
-
+// The server-side agent session cache (/api/agent-sessions) is gone (One Oasis, 19 Dec): Merlin's own session files
+// (/api/merlin/sessions) are the record, with this browser's older localStorage copy as the fallback.
 async function readPersistedMerlinSessionCache(sessionId: string): Promise<MerlinMessage[]> {
-  if (!sessionId) return []
-  await migrateLegacyMerlinStorage()
-
-  const record = await getClientAgentSessionCache<MerlinMessage[]>(MERLIN_AGENT_CACHE_TYPE, sessionId)
-  const persisted = sanitizeCachedMerlinMessages(record?.payload)
-  if (persisted.length > 0) return persisted
-
-  return readMerlinSessionCache(sessionId)
-}
-
-function writeMerlinSessionCache(sessionId: string, messages: MerlinMessage[], model?: string) {
-  if (typeof window === 'undefined' || !sessionId || messages.length === 0) return
-  const sanitized = sanitizeCachedMerlinMessages(messages)
-  if (sanitized.length === 0) return
-
-  const previous = merlinSaveTimers.get(sessionId)
-  if (previous) clearTimeout(previous)
-
-  merlinSaveTimers.set(sessionId, setTimeout(() => {
-    merlinSaveTimers.delete(sessionId)
-    void saveClientAgentSessionCache(MERLIN_AGENT_CACHE_TYPE, {
-      sessionId,
-      title: getMerlinSessionTitle(sessionId, sanitized),
-      model,
-      payload: sanitized,
-      messageCount: sanitized.length,
-      source: 'oasis-panel',
-      lastActiveAt: getMerlinMessagesLastActiveAt(sanitized),
-    }).catch(() => {
-      // Ignore persistence errors.
-    })
-  }, 500))
+  return sessionId ? readMerlinSessionCache(sessionId) : []
 }
 
 function chooseRicherMerlinMessages(primary: MerlinMessage[], secondary: MerlinMessage[]): MerlinMessage[] {
@@ -329,22 +184,6 @@ function sanitizeMerlinSessionSummary(value: unknown): MerlinSessionSummary | nu
 
 function formatMerlinSessionLabel(session: MerlinSessionSummary): string {
   return session.label
-}
-
-function buildCachedMerlinSessionSummary(
-  record: ClientAgentSessionCacheRecord<MerlinMessage[]>,
-): MerlinSessionSummary | null {
-  const messages = sanitizeCachedMerlinMessages(record.payload)
-  if (messages.length === 0) return null
-  const timestamp = record.lastActiveAt || new Date(getMerlinMessagesLastActiveAt(messages)).toISOString()
-  return {
-    id: record.sessionId,
-    label: record.title || getMerlinSessionTitle(record.sessionId, messages),
-    timestamp,
-    turnCount: messages.filter(message => message.role === 'user').length,
-    fileSize: JSON.stringify(messages).length,
-    model: record.model,
-  }
 }
 
 function mergeMerlinSessionSummaries(
@@ -1062,21 +901,9 @@ export function MerlinPanel({
     writeBrowserStorage(MERLIN_MODEL_KEY, model)
   }, [model])
 
-  useEffect(() => {
-    if (!selectedSessionId || messages.length === 0) return
-    writeMerlinSessionCache(selectedSessionId, messages, model)
-  }, [messages, model, selectedSessionId])
-
-  useEffect(() => {
-    void migrateLegacyMerlinStorage()
-  }, [])
-
   const fetchSessions = useCallback(async (preferredSessionId?: string) => {
     try {
-      const [response, cachedRecords] = await Promise.all([
-        fetch('/api/merlin/sessions', { cache: 'no-store' }),
-        listClientAgentSessionCaches<MerlinMessage[]>(MERLIN_AGENT_CACHE_TYPE, 100),
-      ])
+      const response = await fetch('/api/merlin/sessions', { cache: 'no-store' })
       const data = await response.json().catch(() => null) as {
         available?: boolean
         sessions?: unknown[]
@@ -1086,10 +913,7 @@ export function MerlinPanel({
           .map(sanitizeMerlinSessionSummary)
           .filter((session): session is MerlinSessionSummary => !!session)
         : []
-      const cachedSessions = cachedRecords
-        .map(buildCachedMerlinSessionSummary)
-        .filter((session): session is MerlinSessionSummary => !!session)
-      const sessions = mergeMerlinSessionSummaries(remoteSessions, cachedSessions)
+      const sessions = mergeMerlinSessionSummaries(remoteSessions, [])
       setSessionHistory(sessions)
       setSelectedSessionId(current => {
         let next = current
@@ -1154,7 +978,6 @@ export function MerlinPanel({
       setMessages(nextMessages)
       setToolCount(countToolEvents(nextMessages))
       setModel(typeof data.model === 'string' ? data.model : DEFAULT_MERLIN_MODEL)
-      writeMerlinSessionCache(sessionId, nextMessages, typeof data.model === 'string' ? data.model : DEFAULT_MERLIN_MODEL)
       hydratedSessionIdRef.current = sessionId
     } catch (error) {
       console.error('[Merlin] Failed to load session:', error)

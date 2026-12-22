@@ -12,7 +12,7 @@
 //   - Magenta strobe light during active curation
 //   - Orange spiral particles from curator → target mission
 //   - Curation start/done sounds via audio manager
-//   - MissionWindow bridged to DOM via Zustand
+//   - a click selects a mission in the store (no window shows it since the old MissionWindow went, 19 Dec)
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import React, { Suspense, useState, useEffect, useCallback, useRef, useMemo } from 'react'
@@ -435,7 +435,7 @@ class MissionImageErrorBoundary extends React.Component<
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// CLICKABLE MISSION — click → Zustand → MissionWindow in DOM
+// CLICKABLE MISSION — click selects the mission in the store
 // ═══════════════════════════════════════════════════════════════════════════
 
 function ClickableMission({ mission, position, rotation }: {

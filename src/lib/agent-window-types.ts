@@ -18,6 +18,17 @@ export type AgentWindowType =
   | 'browser'
   | 'mission'
 
+/**
+ * Window kinds whose standalone agents are gone (One Oasis, 19 Dec): Claude Code, Codex and Anorak Pro per-turn windows,
+ * Merlin, DevCraft and Parzival. Engine agents at their desks replaced them. A saved world keeps such a window (nothing
+ * is deleted from anyone's world); no page draws it any more.
+ */
+export const RETIRED_AGENT_WINDOW_TYPES: readonly AgentWindowType[] = ['anorak', 'codex', 'anorak-pro', 'merlin', 'devcraft', 'parzival']
+
+export function isRetiredAgentWindow(win: { agentType: string }): boolean {
+  return (RETIRED_AGENT_WINDOW_TYPES as readonly string[]).includes(win.agentType)
+}
+
 export interface AgentWindow {
   id: string
   agentType: AgentWindowType
@@ -86,6 +97,8 @@ export function isPrivateAgentWindowType(agentType: AgentWindowType): boolean {
 }
 
 export function canFocusAgentWindowForViewer(window: AgentWindow, viewerUserId: string): boolean {
+  // A retired window stays in its saved world but no page draws it: never a focus target (next window, mobile Focus).
+  if (isRetiredAgentWindow(window)) return false
   if (window.ownerId && window.ownerId !== viewerUserId && isPrivateAgentWindowType(window.agentType)) return false
   return true
 }

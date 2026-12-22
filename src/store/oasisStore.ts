@@ -4,7 +4,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import { isSlideDeckWorld } from '../lib/presentation-mode'
-import { collabGuestHoldsWorld, isCollabGuest } from '../lib/collab/collab-session'
+import { collabGuestHoldsWorld, collabOnlineWorldCanEdit, isCollabGuest, isCollabOnlineWorld, isCollabWorldFenced, useCollabSession } from '../lib/collab/collab-session'
 import { spellSoundFor } from '../lib/spell-sounds'
 import { create } from 'zustand'
 import type { ConjuredAsset, CraftedScene, CatalogPlacement, RealmId, ObjectBehavior, ObjectInteractionAction, WorldLight, WorldLightType, GeneratedImage } from '../lib/conjure/types'
@@ -29,6 +29,7 @@ import {
   type WorldMeta,
   type WorldState,
 } from '../lib/forge/world-persistence'
+import { OASIS_DUSK_WORLD_ID, previousVisit, rememberWorldVisit, returnWorlds } from '../lib/forge/world-return'
 import { worldMutationBus } from '../lib/world-mutation-bus'
 import { applyStoreWorldCommand } from '../lib/world-commands/store-adapter'
 import type { WorldCommandKind, WorldCommandPayloadByKind } from '../lib/world-commands/types'
@@ -36,6 +37,7 @@ import type { SpellId } from '../lib/spellbook'
 import { normalizeCraftChoice } from '../lib/craft-models'
 import {
   canFocusAgentWindowForViewer,
+  isRetiredAgentWindow,
   defaultAgentAvatarLabel,
   PRIVATE_AGENT_WINDOW_TYPES,
   type AgentAvatar,
@@ -286,7 +288,8 @@ const MAX_ACTIVE_MARCH_ORDER_VFX = 8
 const isBrowser = typeof window !== 'undefined'
 const stored  = (key: string): string | null => isBrowser ? localStorage.getItem(key) : null
 function storedCraftModel(): string {
-  // v2 (2026-11-16): the picker starts on Claude Code · Opus 5.5 once, whatever the old list had saved.
+  // v2 (2026-11-16): the picker starts on Claude Code · Opus 5.5 once, whatever the old list had saved. Since 21 Dec the
+  // default is Opus 5.6; a saved 5.5 choice stays what it was.
   return normalizeCraftChoice(stored('oasis-craft-model.v2'))
 }
 function playSpatialWebSound(event: SoundEvent): void {
@@ -1081,14 +1084,14 @@ interface OasisState {
   updateWorldLight: (id: string, updates: Partial<WorldLight>) => void
   setWorldLightTransform: (id: string, position: [number, number, number]) => void
 
-  loadWorldState: (options?: { silent?: boolean; remote?: boolean }) => void
+  loadWorldState: (options?: { silent?: boolean; remote?: boolean; restoreFromOnline?: boolean }) => void
   saveWorldState: () => void
   /** saveWorldState sent at once: answers with the server's answer for the world on screen (null: refused here, or no answer). */
   saveWorldNow: () => Promise<SaveWorldResponse | null>
   switchWorld: (worldId: string) => void
   createNewWorld: (name: string, icon?: string) => string   // returns new world id
-  deleteWorldById: (worldId: string) => void
-  refreshWorldRegistry: () => void
+  deleteWorldById: (worldId: string) => Promise<boolean>
+  refreshWorldRegistry: () => Promise<void>
   exportCurrentWorld: () => Promise<string | null>
   importWorldFromJson: (json: string) => Promise<string | null>  // returns new world id or null
   initWorlds: () => Promise<void>                                // hydrate registry + scene library on mount
@@ -1168,6 +1171,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
   const canWriteCurrentWorld = () => {
     // A Collab Room guest only watches the host's world (and whatever world its page stood in before): no local edit.
     if (isCollabGuest()) return false
+    // Online Oasis v1: editing inside an Online World follows the server's canEdit flag (local oasis.db saves stay fenced).
+    if (isCollabOnlineWorld()) return collabOnlineWorldCanEdit()
     const state = get()
     if (state.isViewMode) return state.isViewModeEditable
     const meta = state.worldRegistry.find(world => world.id === state.activeWorldId)
@@ -1360,8 +1365,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
     // Don't save read-only viewed worlds, but do save open-build worlds.
     if (get().isViewMode && !get().isViewModeEditable) return Promise.resolve(null)
     if (!canWriteCurrentWorld()) return Promise.resolve(null)
-    // A guest in a Collab Room shows the host's world; it never writes it anywhere (lib/collab/collab-session.ts).
-    if (isCollabGuest()) return Promise.resolve(null)
+    // A guest or Online World visit shows remote state; it never writes it to local oasis.db (lib/collab/collab-session.ts).
+    if (isCollabWorldFenced()) return Promise.resolve(null)
     // Skip saves while applying a remote update — prevents echo loop
     if (get()._isReceivingRemoteUpdate) return Promise.resolve(null)
     // ░▒▓ CRITICAL GUARD: never save until world has loaded from server ▓▒░
@@ -1712,6 +1717,203 @@ export const useOasisStore = create<OasisState>((set, get) => {
     return avatarId
   }
 
+  let registryRead = 0
+  // A trip publishes its destination before the load finishes. Its departure may
+  // be deleted in the meantime, even when it is no longer the active id (Kid 4338).
+  const deletedWorlds = new Set<string>()
+  const warnWorld = (message: string) => {
+    if (isBrowser) window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message, tone: 'warn' } }))
+  }
+
+  // A deleted world cannot be saved on departure or reloaded if a switch fails.
+  // In that case the caller has already checked and loaded the destination.
+  const switchToWorld = (worldId: string, loaded?: WorldState) => {
+    // A Collab Room guest or active Online World visit stays fenced until Go Local restores the local world.
+    if (isCollabWorldFenced() || deletedWorlds.has(worldId)) return
+    const previousActiveWorldId = get().activeWorldId
+    // Whether and where the world he leaves is saved, decided together while it is still on screen (leavingWorldSave).
+    const saveLeavingWorld = loaded ? null : leavingWorldSave()
+    // Exit view mode if active — user clicked one of their own worlds
+    if (get().isViewMode) {
+      set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldReady: false })
+    }
+    // ░▒▓ RACE CONDITION FIX — kill any pending debounced saves from the OLD world ▓▒░
+    // Without this, a stale save timer can fire AFTER the new world loads,
+    // overwriting the new world's lights/sky with the old world's stale state.
+    cancelPendingSave()
+    // Relief stamps still waiting belong to the old world's visit: never sent into the next one.
+    terrainBroadcaster.reset()
+    // Tear down Realtime subscription for the old world
+    get()._realtimeChannel?.unsubscribe()
+    set({ _realtimeChannel: null })
+    // Save the world he leaves (immediate, not debounced) — but ONLY if it was loaded, and only where it belongs
+    saveLeavingWorld?.()
+
+    // ░▒▓ Block saves during transition — prevents empty state nuke ▓▒░
+    // Also clear the armed spell — it belonged to the previous world's context.
+    set({ _worldReady: false, activeWorldId: worldId, selectedSpellId: null, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
+
+    // Switch to new world
+    setActiveWorldId(worldId, { publish: true })
+    // Merge Kid and Merge Goat (19 Dec): when the switch fails, what is still on screen has no loaded time of its own (the
+    // switch started a new line), and from a visit it is not even his world. Made ready again, its next save went with no
+    // version guard (over a newer copy of his world) or under his world's id. The world he left is loaded again instead,
+    // as a failed visit does; saves wait for it. A failed request is handled as a missing world is.
+    const backToWorldLeft = (why: string) => {
+      if (get().activeWorldId !== worldId || deletedWorlds.has(worldId) || get().isViewMode || isCollabWorldFenced()) return
+      const back = previousActiveWorldId || worldId
+      if (deletedWorlds.has(back)) {
+        // Keep the blocked departure as the recovery key. Back from a preview
+        // during an outage must never load the failed target as a blank world.
+        set({ activeWorldId: back, _worldReady: false, _worldLoadedAt: newLine(null) })
+        void returnAfterDelete(back)
+        return
+      }
+      console.error(`[World] Switch aborted: "${worldId}" ${why}. Loading "${back}" again.`)
+      if (back !== worldId) setActiveWorldId(back, { publish: true })
+      set({ _worldReady: false, activeWorldId: back, selectedSpellId: null })
+      get().loadWorldState()
+    }
+    const loading = loaded ? Promise.resolve(loaded) : loadWorld(worldId, { failures: 'throw' })
+    loading.then(world => {
+      if (get().activeWorldId !== worldId || deletedWorlds.has(worldId) || get().isViewMode || isCollabWorldFenced()) return
+      if (!world) {
+        backToWorldLeft('does not exist')
+        return
+      }
+      // Seed defaults for old worlds that never had lights (lights field undefined)
+      const defaultLights: WorldLight[] = DEFAULT_WORLD_LIGHTS.map((l, i) => ({ ...l, id: `light-${l.type}-default-${i}`, visible: true } as WorldLight))
+      const lights = world?.lights !== undefined ? (world?.lights || []) : defaultLights
+      const portalGates = resolveDefaultPortalGates(worldId, world?.portalGates, world?.transforms)
+      const spatialWebObjects = resolveDefaultSpatialWebObjects(worldId, world?.spatialWebObjects)
+      const switchObjCount = (world?.conjuredAssetIds?.length || 0) + (world?.catalogPlacements?.length || 0) + (world?.craftedScenes?.length || 0) + portalGates.length + spatialWebObjects.length + (world?.paintStrokes?.length || 0) + (world?.text3dObjects?.length || 0)
+      const sanitizedAgentAvatars = sanitizeAgentAvatarList(world?.agentAvatars || [])
+      const normalizedAgentWorldState = normalizeSharedAgentAvatarWorldState({
+        windows: world?.agentWindows || [],
+        avatars: sanitizedAgentAvatars.entries,
+        transforms: world?.transforms || {},
+      })
+
+      set({
+        _worldReady: true,
+        _loadedObjectCount: switchObjCount,
+        _worldLoadedAt: newLine(world.savedAt || null),
+        activeWorldId: worldId,
+        terrainParams: world?.terrain || null,
+        terrainHeights: normalizeTerrainHeights(world?.terrainHeights),
+        groundPresetId: world?.groundPresetId || 'none',
+        groundTiles: world?.groundTiles || {},
+        craftedScenes: world?.craftedScenes || [],
+        worldConjuredAssetIds: world?.conjuredAssetIds || [],
+        placedCatalogAssets: world?.catalogPlacements || [],
+        portalGates,
+        spatialWebObjects,
+        paintStrokes: world?.paintStrokes || [],
+        text3dObjects: world?.text3dObjects || [],
+        paintStrokePlayback: {},
+        transforms: normalizedAgentWorldState.transforms,
+        behaviors: world?.behaviors || {},
+        worldLights: lights,
+        worldSkyBackground: world?.skyBackgroundId || 'night007',
+        // Every field the leaving save sends, from this world's own data (Merge Kid on 0e0f14d4: a switch kept the
+        // world before's ambience, and leaving wrote its rain into this world).
+        worldAmbience: world?.ambience || '',
+        worldSpawn: readWorldSpawn(world?.spawn),
+        customGroundPresets: withGroundPresetsOf(world),
+        placedAgentWindows: normalizedAgentWorldState.windows,
+        placedAgentAvatars: normalizedAgentWorldState.avatars,
+        liveAgentAvatarAudio: {},
+        audioPlaybackScopes: {},
+        localAudioBehaviors: {},
+        selectedObjectId: null,
+        inspectedObjectId: null,
+        paintMode: false,
+        paintBrushPresetId: null,
+        activeRealm: 'forge' as RealmId,
+        // Clear undo/redo — snapshots are world-scoped, can't leak across worlds
+        undoStack: [],
+        redoStack: [],
+        _undoBatch: null,
+      })
+      rememberWorldVisit({ id: worldId })
+      persist('oasis-realm', 'forge')
+      console.log(`[World] Switched to: ${worldId}`, world ? `(terrain: ${!!world.terrain}, scenes: ${world.craftedScenes?.length || 0}, assets: ${world.conjuredAssetIds?.length || 0}, catalog: ${world.catalogPlacements?.length || 0}, sky: ${world.skyBackgroundId || 'night007'})` : '(empty)')
+
+      if (world && (sanitizedAgentAvatars.changed || normalizedAgentWorldState.changed) && canWriteCurrentWorld()) {
+        void saveWorld({
+          terrain: world.terrain || null,
+          terrainHeights: normalizeTerrainHeights(world.terrainHeights),
+          groundPresetId: world.groundPresetId || 'none',
+          groundTiles: world.groundTiles || {},
+          craftedScenes: world.craftedScenes || [],
+          conjuredAssetIds: world.conjuredAssetIds || [],
+          catalogPlacements: world.catalogPlacements || [],
+          portalGates,
+          spatialWebObjects,
+          paintStrokes: world.paintStrokes || [],
+          text3dObjects: world.text3dObjects || [],
+          transforms: normalizedAgentWorldState.transforms,
+          behaviors: world.behaviors || {},
+          lights,
+          skyBackgroundId: world.skyBackgroundId || 'night007',
+          // Every field a save sends, from the world's own data: a repair never drops its ambience or its spawn.
+          ambience: world.ambience || undefined,
+          spawn: readWorldSpawn(world.spawn) ?? undefined,
+          ...(Array.isArray(world.customGroundPresets) && world.customGroundPresets.length > 0 ? { customGroundPresets: world.customGroundPresets } : {}),
+          agentWindows: normalizedAgentWorldState.windows,
+          agentAvatars: normalizedAgentWorldState.avatars,
+        }, worldId, world.savedAt ? { clientLoadedAt: world.savedAt } : {})
+          .then(resultOfLine(contentLine))
+      }
+
+      // Shared SSE world-events fanout handles remote tool updates.
+      if (isBrowser) {
+        set({ _realtimeChannel: null })
+      }
+    }, () => backToWorldLeft('did not load'))
+  }
+
+  const returnAfterDelete = async (removed: string, retryMs = 5000) => {
+    const stillHere = () => get().activeWorldId === removed
+    const previous = previousVisit(removed)
+    const hosted = isBrowser && window.__oasisModeFallback === 'hosted'
+    const fallback = isBrowser ? window.__oasisFallbackWorldId : undefined
+    // A hosted deployment can set its own landing. Locally the shipped village
+    // takes priority, independent of how many older worlds the owner still has.
+    const hasDusk = !hosted && get().worldRegistry.some(w => w.id === OASIS_DUSK_WORLD_ID)
+    const landing = hasDusk ? null : await getServerActiveWorld()
+    if (!stillHere()) return
+    const registry = get().worldRegistry.filter(w => !deletedWorlds.has(w.id))
+    const candidates = returnWorlds(registry, removed, previous, hosted, landing?.source === 'stored' ? undefined : landing?.worldId, fallback)
+    for (const id of candidates) {
+      const world = await loadWorld(id)
+      if (!stillHere()) return
+      if (!world || deletedWorlds.has(id)) continue
+      const visiting = get().isViewMode || isCollabWorldFenced()
+      const preview = previous?.preview && registry.some(w => w.id === previous.id)
+      if (visiting || preview) {
+        // A new visit keeps its contents. A previous public preview reopens under
+        // its own permissions. Both need a real world behind Back.
+        setActiveWorldId(id, { publish: true })
+        // Changing the return address never makes the departing contents savable
+        // as home. Only an ongoing visit retains its own version and permission.
+        set({ activeWorldId: id, ...(visiting ? {} : { _worldReady: false, _worldLoadedAt: newLine(null) }) })
+        if (!visiting && previous) get().enterViewMode(previous.id, previous.editable)
+        if (useCollabSession.getState().restoringLocal) get().loadWorldState({ restoreFromOnline: true })
+      } else {
+        switchToWorld(id, world)
+      }
+      return
+    }
+    // Nothing loaded. Keep saves off and retry, never initialise the deleted id as blank.
+    if (retryMs === 5000) warnWorld('World deleted. Could not load another world yet. Retrying…')
+    setTimeout(async () => {
+      if (!stillHere()) return
+      await get().refreshWorldRegistry()
+      if (stillHere()) void returnAfterDelete(removed, Math.min(60_000, retryMs * 2))
+    }, retryMs)
+  }
+
   return ({
   // ─═̷─═̷─⚙️ VISUAL SETTINGS ─═̷─═̷─⚙️
   fpsCounterEnabled: true,
@@ -1865,7 +2067,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   applyRoomWorldSnapshot: (worldId, world, options = {}) => {
     const state = get()
     const currentWorldId = state.viewingWorldId || state.activeWorldId
-    if (!worldId || currentWorldId !== worldId) return
+    if (!worldId || currentWorldId !== worldId || deletedWorlds.has(worldId)) return
     const incomingRevision = Number.isFinite(options.revision) ? Math.max(0, Math.floor(options.revision as number)) : 0
     if (incomingRevision > 0 && incomingRevision < state._lastRoomSnapshotRevision) {
       console.warn('[World] Ignored stale room snapshot:', worldId, 'rev=', incomingRevision, 'current=', state._lastRoomSnapshotRevision)
@@ -4043,10 +4245,18 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }))
   },
 
-  loadWorldState: (options: { silent?: boolean; remote?: boolean } = {}) => {
-    if (get().isViewMode) return // don't overwrite viewed world with user's own data
-    // A Collab Room guest is showing the host's world: no local load may replace it (lib/collab/collab-session.ts).
-    if (collabGuestHoldsWorld()) return
+  loadWorldState: (options: { silent?: boolean; remote?: boolean; restoreFromOnline?: boolean } = {}) => {
+    if (deletedWorlds.has(get().activeWorldId)) return
+    const restoreFromOnline = options.restoreFromOnline === true
+    const releaseRestoreIfAborted = () => {
+      if (restoreFromOnline && useCollabSession.getState().role !== 'online') {
+        useCollabSession.getState().finishRestoreLocal()
+      }
+    }
+    if (get().isViewMode) { releaseRestoreIfAborted(); return } // don't overwrite viewed world with user's own data
+    // A Collab Room guest or active Online World is showing remote state: block local loads unless explicitly restoring on exit.
+    if (collabGuestHoldsWorld()) { releaseRestoreIfAborted(); return }
+    if (isCollabWorldFenced() && !restoreFromOnline) return
     const keepWorldReady = options.silent === true && get()._worldReady
     const markRemote = options.remote === true
 
@@ -4065,9 +4275,10 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
     const loadingWorldId = get().activeWorldId
     loadWorld(loadingWorldId, { failures: 'throw' }).then(world => {
-      if (get().isViewMode) return // check again after async — view mode may have been entered during fetch
-      if (get().activeWorldId !== loadingWorldId) return
-      if (collabGuestHoldsWorld()) return // the host's world arrived while this load was out
+      if (get().isViewMode) { releaseRestoreIfAborted(); return } // check again after async — view mode may have been entered during fetch
+      if (get().activeWorldId !== loadingWorldId || deletedWorlds.has(loadingWorldId)) { releaseRestoreIfAborted(); return }
+      if (collabGuestHoldsWorld()) { releaseRestoreIfAborted(); return } // the host's world arrived while this load was out
+      if (isCollabWorldFenced() && !restoreFromOnline) return
       worldLoadRetryMs = 5000
       if (!world) {
         set({
@@ -4099,6 +4310,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
           audioPlaybackScopes: {},
           localAudioBehaviors: {},
         })
+        if (restoreFromOnline) useCollabSession.getState().finishRestoreLocal()
         console.log('[World] No data — initialized empty world')
         return
       }
@@ -4149,6 +4361,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
         audioPlaybackScopes: {},
         localAudioBehaviors: {},
       })
+      rememberWorldVisit({ id: loadingWorldId })
+      if (restoreFromOnline) useCollabSession.getState().finishRestoreLocal()
       if ((sanitizedAgentAvatars.changed || normalizedAgentWorldState.changed) && !get().isViewMode && canWriteCurrentWorld()) {
         console.warn('[World] Repaired invalid agent avatar URLs while loading the active world.')
         void saveWorld({
@@ -4178,7 +4392,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       }
       console.log('[World] Loaded:', world.savedAt, '| objects:', loadedObjCount, '| preset:', world.groundPresetId || 'none', '| tiles:', Object.keys(world.groundTiles || {}).length, '| catalog:', world.catalogPlacements?.length || 0, '| lights:', lights.length, '| sky:', world.skyBackgroundId || 'night007', '| agents:', (world.agentWindows || []).length, '| avatars:', sanitizedAgentAvatars.entries.length)
     }).catch(error => {
-      if (get().isViewMode || get().activeWorldId !== loadingWorldId) return
+      if (get().isViewMode || get().activeWorldId !== loadingWorldId) { releaseRestoreIfAborted(); return }
       console.error('[World] Load failed:', error)
       // Merge Kid and Merge Goat (19 Dec): a failed request is not a missing world. Read as one, it put an empty world on
       // screen, ready to save with no version (a blip, then any change, and his world was wiped); made ready as it was,
@@ -4186,14 +4400,17 @@ export const useOasisStore = create<OasisState>((set, get) => {
       // in a few seconds (then less often, up to once a minute). A silent refresh keeps its world as it was: still that
       // world's own, with its own time.
       set({ _isReceivingRemoteUpdate: false })
-      if (keepWorldReady || !isBrowser) return
+      if (keepWorldReady || !isBrowser) { releaseRestoreIfAborted(); return }
       const line = contentLine
       const wait = worldLoadRetryMs
       worldLoadRetryMs = Math.min(60_000, worldLoadRetryMs * 2)
       setTimeout(() => {
         const now = get()
-        if (line !== contentLine || now._worldReady || now.isViewMode || now.activeWorldId !== loadingWorldId) return
-        now.loadWorldState()
+        if (line !== contentLine || now._worldReady || now.isViewMode || now.activeWorldId !== loadingWorldId) {
+          releaseRestoreIfAborted()
+          return
+        }
+        now.loadWorldState(restoreFromOnline ? { restoreFromOnline: true } : {})
       }, wait)
     })
 
@@ -4209,142 +4426,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   saveWorldNow: () => saveCurrentWorld(true),
 
   // ─═̷─═̷─🌍 MULTI-WORLD ACTIONS ─═̷─═̷─🌍
-  switchWorld: (worldId) => {
-    // A Collab Room guest stays in the host's world; Leave reloads the page back to its own.
-    if (collabGuestHoldsWorld()) return
-    const previousActiveWorldId = get().activeWorldId
-    // Whether and where the world he leaves is saved, decided together while it is still on screen (leavingWorldSave).
-    const saveLeavingWorld = leavingWorldSave()
-    // Exit view mode if active — user clicked one of their own worlds
-    if (get().isViewMode) {
-      set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null })
-    }
-    // ░▒▓ RACE CONDITION FIX — kill any pending debounced saves from the OLD world ▓▒░
-    // Without this, a stale save timer can fire AFTER the new world loads,
-    // overwriting the new world's lights/sky with the old world's stale state.
-    cancelPendingSave()
-    // Relief stamps still waiting belong to the old world's visit: never sent into the next one.
-    terrainBroadcaster.reset()
-    // Tear down Realtime subscription for the old world
-    get()._realtimeChannel?.unsubscribe()
-    set({ _realtimeChannel: null })
-    // Save the world he leaves (immediate, not debounced) — but ONLY if it was loaded, and only where it belongs
-    saveLeavingWorld?.()
-
-    // ░▒▓ Block saves during transition — prevents empty state nuke ▓▒░
-    // Also clear the armed spell — it belonged to the previous world's context.
-    set({ _worldReady: false, activeWorldId: worldId, selectedSpellId: null, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
-
-    // Switch to new world
-    setActiveWorldId(worldId, { publish: true })
-    // Merge Kid and Merge Goat (19 Dec): when the switch fails, what is still on screen has no loaded time of its own (the
-    // switch started a new line), and from a visit it is not even his world. Made ready again, its next save went with no
-    // version guard (over a newer copy of his world) or under his world's id. The world he left is loaded again instead,
-    // as a failed visit does; saves wait for it. A failed request is handled as a missing world is.
-    const backToWorldLeft = (why: string) => {
-      if (get().activeWorldId !== worldId) return
-      const back = previousActiveWorldId || worldId
-      console.error(`[World] Switch aborted: "${worldId}" ${why}. Loading "${back}" again.`)
-      if (back !== worldId) setActiveWorldId(back, { publish: true })
-      set({ _worldReady: false, activeWorldId: back, selectedSpellId: null })
-      get().loadWorldState()
-    }
-    loadWorld(worldId, { failures: 'throw' }).then(world => {
-      if (get().activeWorldId !== worldId) return
-      if (!world) {
-        backToWorldLeft('does not exist')
-        return
-      }
-      // Seed defaults for old worlds that never had lights (lights field undefined)
-      const defaultLights: WorldLight[] = DEFAULT_WORLD_LIGHTS.map((l, i) => ({ ...l, id: `light-${l.type}-default-${i}`, visible: true } as WorldLight))
-      const lights = world?.lights !== undefined ? (world?.lights || []) : defaultLights
-      const portalGates = resolveDefaultPortalGates(worldId, world?.portalGates, world?.transforms)
-      const spatialWebObjects = resolveDefaultSpatialWebObjects(worldId, world?.spatialWebObjects)
-      const switchObjCount = (world?.conjuredAssetIds?.length || 0) + (world?.catalogPlacements?.length || 0) + (world?.craftedScenes?.length || 0) + portalGates.length + spatialWebObjects.length + (world?.paintStrokes?.length || 0) + (world?.text3dObjects?.length || 0)
-      const sanitizedAgentAvatars = sanitizeAgentAvatarList(world?.agentAvatars || [])
-      const normalizedAgentWorldState = normalizeSharedAgentAvatarWorldState({
-        windows: world?.agentWindows || [],
-        avatars: sanitizedAgentAvatars.entries,
-        transforms: world?.transforms || {},
-      })
-
-      set({
-        _worldReady: true,
-        _loadedObjectCount: switchObjCount,
-        _worldLoadedAt: newLine(world.savedAt || null),
-        activeWorldId: worldId,
-        terrainParams: world?.terrain || null,
-        terrainHeights: normalizeTerrainHeights(world?.terrainHeights),
-        groundPresetId: world?.groundPresetId || 'none',
-        groundTiles: world?.groundTiles || {},
-        craftedScenes: world?.craftedScenes || [],
-        worldConjuredAssetIds: world?.conjuredAssetIds || [],
-        placedCatalogAssets: world?.catalogPlacements || [],
-        portalGates,
-        spatialWebObjects,
-        paintStrokes: world?.paintStrokes || [],
-        text3dObjects: world?.text3dObjects || [],
-        paintStrokePlayback: {},
-        transforms: normalizedAgentWorldState.transforms,
-        behaviors: world?.behaviors || {},
-        worldLights: lights,
-        worldSkyBackground: world?.skyBackgroundId || 'night007',
-        // Every field the leaving save sends, from this world's own data (Merge Kid on 0e0f14d4: a switch kept the
-        // world before's ambience, and leaving wrote its rain into this world).
-        worldAmbience: world?.ambience || '',
-        worldSpawn: readWorldSpawn(world?.spawn),
-        customGroundPresets: withGroundPresetsOf(world),
-        placedAgentWindows: normalizedAgentWorldState.windows,
-        placedAgentAvatars: normalizedAgentWorldState.avatars,
-        liveAgentAvatarAudio: {},
-        audioPlaybackScopes: {},
-        localAudioBehaviors: {},
-        selectedObjectId: null,
-        inspectedObjectId: null,
-        paintMode: false,
-        paintBrushPresetId: null,
-        activeRealm: 'forge' as RealmId,
-        // Clear undo/redo — snapshots are world-scoped, can't leak across worlds
-        undoStack: [],
-        redoStack: [],
-        _undoBatch: null,
-      })
-      persist('oasis-realm', 'forge')
-      console.log(`[World] Switched to: ${worldId}`, world ? `(terrain: ${!!world.terrain}, scenes: ${world.craftedScenes?.length || 0}, assets: ${world.conjuredAssetIds?.length || 0}, catalog: ${world.catalogPlacements?.length || 0}, sky: ${world.skyBackgroundId || 'night007'})` : '(empty)')
-
-      if (world && (sanitizedAgentAvatars.changed || normalizedAgentWorldState.changed) && canWriteCurrentWorld()) {
-        void saveWorld({
-          terrain: world.terrain || null,
-          terrainHeights: normalizeTerrainHeights(world.terrainHeights),
-          groundPresetId: world.groundPresetId || 'none',
-          groundTiles: world.groundTiles || {},
-          craftedScenes: world.craftedScenes || [],
-          conjuredAssetIds: world.conjuredAssetIds || [],
-          catalogPlacements: world.catalogPlacements || [],
-          portalGates,
-          spatialWebObjects,
-          paintStrokes: world.paintStrokes || [],
-          text3dObjects: world.text3dObjects || [],
-          transforms: normalizedAgentWorldState.transforms,
-          behaviors: world.behaviors || {},
-          lights,
-          skyBackgroundId: world.skyBackgroundId || 'night007',
-          // Every field a save sends, from the world's own data: a repair never drops its ambience or its spawn.
-          ambience: world.ambience || undefined,
-          spawn: readWorldSpawn(world.spawn) ?? undefined,
-          ...(Array.isArray(world.customGroundPresets) && world.customGroundPresets.length > 0 ? { customGroundPresets: world.customGroundPresets } : {}),
-          agentWindows: normalizedAgentWorldState.windows,
-          agentAvatars: normalizedAgentWorldState.avatars,
-        }, worldId, world.savedAt ? { clientLoadedAt: world.savedAt } : {})
-          .then(resultOfLine(contentLine))
-      }
-
-      // Shared SSE world-events fanout handles remote tool updates.
-      if (isBrowser) {
-        set({ _realtimeChannel: null })
-      }
-    }, () => backToWorldLeft('did not load'))
-  },
+  switchWorld: worldId => switchToWorld(worldId),
 
   createNewWorld: (name, icon = '🌍') => {
     // Save current world first — only if world was loaded (prevent empty-state nuke), and only to itself: made from a
@@ -4425,6 +4507,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
           redoStack: [],
           _undoBatch: null,
         })
+        rememberWorldVisit({ id: meta.id })
         persist('oasis-realm', 'forge')
         console.log(`[World] Created new world: "${name}" (${meta.id})`)
       })
@@ -4432,20 +4515,30 @@ export const useOasisStore = create<OasisState>((set, get) => {
     return '' // id available async via worldRegistry
   },
 
-  deleteWorldById: (worldId) => {
-    const { activeWorldId } = get()
-    deleteWorld(worldId).then(() =>
-      getWorldRegistry().then(registry => {
-        set({ worldRegistry: registry })
-        if (worldId === activeWorldId && registry.length > 0) {
-          get().switchWorld(registry[0].id)
-        }
-      })
-    )
+  deleteWorldById: async (worldId) => {
+    if (isCollabWorldFenced() || !(await deleteWorld(worldId))) {
+      warnWorld('Could not delete the world. Please try again.')
+      return false
+    }
+    deletedWorlds.add(worldId)
+    const here = get().activeWorldId === worldId
+    if (here && !get().isViewMode && !isCollabWorldFenced()) {
+      cancelPendingSave()
+      terrainBroadcaster.reset()
+      set({ _worldReady: false, _isReceivingRemoteUpdate: false, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, selectedSpellId: null })
+    }
+    set(state => ({ worldRegistry: state.worldRegistry.filter(w => w.id !== worldId) }))
+    await get().refreshWorldRegistry()
+    if (here && get().activeWorldId === worldId) await returnAfterDelete(worldId)
+    return true
   },
 
-  refreshWorldRegistry: () => {
-    getWorldRegistry().then(registry => set({ worldRegistry: registry }))
+  refreshWorldRegistry: async () => {
+    const read = ++registryRead
+    const registry = await getWorldRegistry({ failures: 'throw' }).catch(() => null)
+    if (registry && read === registryRead) {
+      set({ worldRegistry: registry.filter(w => !deletedWorlds.has(w.id)) })
+    }
   },
 
   exportCurrentWorld: async () => {
@@ -4518,6 +4611,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
   ...createAgentEngineSlice({ set, get }),
 
   addAgentWindow: (window) => {
+    // A retired kind (One Oasis, 19 Dec) is drawn by no page: placing one would make an invisible window.
+    if (isRetiredAgentWindow(window)) return
     // ░▒▓ Agent ownership stamp — the viewer who placed this window claims it. ▓▒░
     // Legacy snapshots may have no ownerId (treated as "open"). Future-placed
     // windows always carry the placer's cookie id so non-owners can see the
@@ -4906,6 +5001,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
     })
   },
   focusAgentWindow: (id) => {
+    // A saved retired window (drawn nowhere) is never focused: the camera would lock onto nothing.
+    if (id && get().placedAgentWindows.some(entry => entry.id === id && isRetiredAgentWindow(entry))) return
     if (id) {
       try { require('../lib/input-manager').useInputManager.getState().enterAgentFocus() } catch {}
       set({ focusedAgentWindowId: id, focusedImageId: null })
@@ -5105,6 +5202,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         paintMode: false,
         paintBrushPresetId: null,
       })
+      rememberWorldVisit({ id: worldId, preview: true, editable: isEditable })
       if (isEditable) noteVisitAcknowledged()
       console.log(`[ViewMode] Entered: "${meta.name}" by ${meta.creator_name || 'unknown'}`)
     })
@@ -5116,7 +5214,9 @@ export const useOasisStore = create<OasisState>((set, get) => {
     // to the visited world before it is left; the load below would drop it.
     leavingWorldSave()?.()
     terrainBroadcaster.reset()
-    set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
+    // Close the write window in the same update as the visit. The home load may
+    // wait for deletion recovery, and leavingWorldSave must never send this visit there.
+    set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldReady: false, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
     // Reload user's own active world
     get().loadWorldState()
     console.log('[ViewMode] Exited — back to own world')
@@ -5209,6 +5309,7 @@ if (isCollabGuest()) {
   for (const name of COLLAB_GUEST_BLOCKED_ACTIONS) blocked[name] = () => undefined
   // These hand back a new id or a promise to their callers.
   blocked.createNewWorld = () => ''
+  blocked.deleteWorldById = () => Promise.resolve(false)
   blocked.placeCatalogAssetAt = () => ''
   blocked.placePortalGateAt = () => ''
   blocked.importWorldFromJson = () => Promise.resolve(null)

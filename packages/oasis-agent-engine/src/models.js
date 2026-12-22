@@ -10,6 +10,35 @@ export const CLAUDE_ALIASES = ['default', 'opus', 'sonnet', 'haiku', 'fable', 'o
 const norm = (s) => String(s || '').trim().toLowerCase();
 
 /**
+ * Claude models newer than the installed CLI's own list (the owner, 21 Dec 2026: Opus 5.6 and Sonnet 5.6 came out;
+ * Claude Code 2.1.335 runs both by id but lists neither, and its opus/sonnet still mean 5.5). `like`: the alias of the
+ * same family, whose effort levels it takes.
+ */
+export const NEWER_CLAUDE_MODELS = [
+  { value: 'claude-opus-5-6', displayName: 'Opus 5.6', like: 'opus' },
+  { value: 'claude-sonnet-5-6', displayName: 'Sonnet 5.6', like: 'sonnet' },
+];
+
+/**
+ * The CLI's models ([{ value, resolvedModel, displayName, supportsEffort?, supportedEffortLevels? }]) with each newer
+ * model it did not list (by value or by what an alias resolves to), right after its aliases. A newer CLI that lists
+ * them gets nothing added.
+ */
+export function withNewerClaude(models) {
+  const list = Array.isArray(models) ? models.slice() : [];
+  const known = new Set(list.flatMap((m) => [m?.value, m?.resolvedModel]).filter(Boolean).map((v) => norm(v).replace(/\[[a-z0-9]+\]$/, '')));
+  const add = NEWER_CLAUDE_MODELS.filter((n) => !known.has(n.value)).map(({ value, displayName, like }) => {
+    const family = list.find((m) => norm(m?.value) === like);
+    return { value, resolvedModel: value, displayName, ...(family?.supportsEffort ? { supportsEffort: true, supportedEffortLevels: [...(family.supportedEffortLevels || [])] } : {}) };
+  });
+  if (!add.length) return list;
+  let at = 0;
+  while (at < list.length && CLAUDE_ALIASES.includes(norm(list[at]?.value))) at++;
+  list.splice(at, 0, ...add);
+  return list;
+}
+
+/**
  * Does `model` belong to this harness? runtime: 'claude' (or empty) or an ACP runtime (codex, grok, hermes, …).
  * known: the models that harness itself listed (Claude: the CLI's models [{ value, resolvedModel }]; others: the
  * runtime's list from Summoner's side, strings or { value | id | model }). An empty or null model is always fine (the

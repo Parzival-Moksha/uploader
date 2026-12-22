@@ -4,12 +4,20 @@ import { isNamedIn } from './mission-dispatch'
 import { headOf } from './mission-status'
 import { doneText, missionDoneAt } from './mission-done'
 import { formatAssignedAgents, type SiliconMissionAccounting } from './silicon-accounting'
+import { activeLane, type WorkActive } from './work-vow'
 
 export type MissionStatusKindWord = 'Doing' | 'Next' | 'Open' | 'Waiting' | 'Done'
 /** The one status a Silicon row shows, read from the mission's own state line; `why` is the reason of a Waiting. */
 export interface MissionStatusWord { word: MissionStatusKindWord; why?: string; /** A Done one: "13:06 Dec 10". */ when?: string }
 
 export type MissionLane = 'carbon' | 'silicon'
+export type MissionRowRunState = 'running' | 'paused' | null
+/** The persistent work target, independent of the detail being read or whether this tab is counting this second. */
+export function missionRowRunState(active: WorkActive | null | undefined, file: string, lane: MissionLane, paused = false): MissionRowRunState {
+  if (!active || active.file !== file || activeLane(active) !== lane) return null
+  return paused || active.run?.pausedAt != null ? 'paused' : 'running'
+}
+
 export interface MissionListItem {
   file: string; title: string; priority: number | null; minutes: number | null; asked: string
   urgency: number | null; impact: number | null; ease: number | null; who?: string; owners?: string; accounting?: SiliconMissionAccounting; muted?: boolean; activity?: 'in hand' | 'waiting' | 'time unknown'; status?: MissionStatusWord

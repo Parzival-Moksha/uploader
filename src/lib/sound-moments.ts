@@ -84,6 +84,9 @@ let dashOffAt = 0
 const dashers = new Set<string>()
 /** After the release the loop fades this long, then is muted and paused whatever a volume does (iPhone Safari ignores it). */
 const DASH_FADE_MS = 450
+/** The dash wind's level under the master volume: it was 0.8, too loud while holding Shift; Tyler (19 Dec) asked 8 dB
+ *  less, so 0.8 x 10^(-8/20), about 0.32. Every pick (Settings or the shipped wind) plays at this level. */
+export const DASH_LEVEL = 0.8 * 10 ** (-8 / 20)
 
 function dashTick(): void {
   const loop = dashLoop
@@ -92,7 +95,7 @@ function dashTick(): void {
   let sound = null as ReturnType<typeof spellSoundFor>
   try { sound = spellSoundFor('dash-loop') } catch { /* silent */ }
   const audio = useAudioManager.getState()
-  const full = sound && !audio.muted ? Math.max(0, Math.min(1, audio.volume * sound.volume * 0.8)) : 0
+  const full = sound && !audio.muted ? Math.max(0, Math.min(1, audio.volume * sound.volume * DASH_LEVEL)) : 0
   const stopped = !dashing && Date.now() - dashOffAt > DASH_FADE_MS
   // Live settings: a global mute or zero volume silences a running dash at once.
   if (stopped || full <= 0) {

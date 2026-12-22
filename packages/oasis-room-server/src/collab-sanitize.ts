@@ -246,3 +246,72 @@ export function sanitizeCollabAgents(raw: unknown, max: number, idPrefix: string
     }
   })
 }
+
+/** A seat's three switches (Hacker's 6A, 19 Dec): who sees me, who can talk to me, my agent cards. */
+export type CollabTalk = 'all' | 'host' | 'none'
+export interface CollabSwitches { ghost: boolean; talk: CollabTalk; cards: 'shown' | 'hidden' }
+export const COLLAB_SWITCHES_DEFAULT: Readonly<CollabSwitches> = Object.freeze({ ghost: false, talk: 'all', cards: 'shown' })
+const TALK: ReadonlySet<string> = new Set(['all', 'host', 'none'])
+
+/** Only the three known fields with their known values; anything else is dropped. Null when nothing valid is left. */
+export function sanitizeCollabSwitches(raw: unknown): Partial<CollabSwitches> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  // Own fields only: nothing inherited (a __proto__ in the message) is read as a switch.
+  const own = (key: string) => Object.prototype.hasOwnProperty.call(raw, key) ? (raw as Record<string, unknown>)[key] : undefined
+  const r = { ghost: own('ghost'), talk: own('talk'), cards: own('cards') }
+  const out: Partial<CollabSwitches> = {}
+  if (typeof r.ghost === 'boolean') out.ghost = r.ghost
+  if (typeof r.talk === 'string' && TALK.has(r.talk)) out.talk = r.talk as CollabTalk
+  if (r.cards === 'shown' || r.cards === 'hidden') out.cards = r.cards
+  return Object.keys(out).length ? out : null
+}
+
+/** 8B voice: the room server's LiveKit token for this seat, as the page takes it (every field checked again). */
+export interface CollabVoiceToken { url: string; room: string; token: string; exp: number }
+export type CollabVoiceOffWhy = 'ghost' | 'unavailable' | 'off'
+const VOICE_ROOM_ID = /^collab-[A-Za-z0-9_-]{22}$/
+const VOICE_JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
+const VOICE_SEAT = /^[A-Za-z0-9_-]{8}$/
+const VOICE_TOKEN_MAX = 2048
+/** A room has at most 16 people, so a seat's voice-allow names at most 15 others. */
+const VOICE_ALLOW_MAX = 16
+
+/** A LiveKit address: wss:// with no user, password, query or fragment (ws:// only on this machine). */
+export function collabVoiceUrlOk(url: string): boolean {
+  let u: URL
+  try { u = new URL(url) } catch { return false }
+  if (u.username || u.password || u.search || u.hash) return false
+  if (u.protocol === 'wss:') return true
+  return u.protocol === 'ws:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
+}
+
+/** {t:'voice'} from the room server -> the token, or null when any field is off. */
+export function sanitizeCollabVoice(raw: unknown): CollabVoiceToken | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const own = (key: string) => Object.prototype.hasOwnProperty.call(raw, key) ? (raw as Record<string, unknown>)[key] : undefined
+  const url = own('url'), room = own('room'), token = own('token'), exp = own('exp')
+  if (typeof url !== 'string' || url.length > 256 || !collabVoiceUrlOk(url)) return null
+  if (typeof room !== 'string' || !VOICE_ROOM_ID.test(room)) return null
+  if (typeof token !== 'string' || token.length > VOICE_TOKEN_MAX || !VOICE_JWT.test(token)) return null
+  if (typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp <= 0) return null
+  return { url, room, token, exp }
+}
+
+/** {t:'voice-allow'} -> the seat ids that may hear this seat's mic (seat-shaped, each once, at most 16). */
+export function sanitizeCollabVoiceAllow(raw: unknown): string[] | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const sids = Object.prototype.hasOwnProperty.call(raw, 'sids') ? (raw as Record<string, unknown>).sids : undefined
+  if (!Array.isArray(sids) || sids.length > VOICE_ALLOW_MAX) return null
+  const out: string[] = []
+  for (const sid of sids) {
+    if (typeof sid !== 'string' || !VOICE_SEAT.test(sid)) return null
+    if (!out.includes(sid)) out.push(sid)
+  }
+  return out
+}
+
+/** {t:'voice-off'} -> why (only the two the room server sends; anything else is a plain off). */
+export function sanitizeCollabVoiceOff(raw: unknown): CollabVoiceOffWhy {
+  const why = raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'why') ? (raw as Record<string, unknown>).why : undefined
+  return why === 'ghost' || why === 'unavailable' ? why : 'off'
+}

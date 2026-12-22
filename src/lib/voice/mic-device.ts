@@ -7,6 +7,96 @@
 // default is used and a notice says so: never a silent switch. The browser's own speech recognition (the fallback
 // when the engine has no ears) always hears the system default: a page cannot choose its microphone.
 
+import { collabRoomInView, useCollabSession } from '../collab/collab-session'
+
+// ░▒▓ THE AGENT MIC FENCE (Hacker's 8B spec, 19 Dec) ▓▒░
+// In a Collab Room other people's voices are in the room: no agent path hears them. Every agent-path capture (voice
+// typing, voice messages, realtime calls, dictation, the VR mic, mic takes, the Gemini/OpenClaw/Realtime panels, the
+// Settings mic test) opens through agentGetUserMedia, which refuses while a room is in view. Entering a room stops
+// every capture it opened and tells its owner (onFenced), and fires 'oasis:agent-mic-fenced' so calls and dictation
+// end; leaving does NOT restart them. Only the collab voice module opens a mic in a room, with its own getUserMedia
+// (agent-mic-fence.test.ts fails on any other caller).
+
+export const AGENT_MIC_FENCED_LINE = 'Not while you are in a Collab Room: its people can be heard, so no agent listens.'
+export const AGENT_MIC_FENCED_EVENT = 'oasis:agent-mic-fenced'
+
+export class AgentMicFencedError extends Error {
+  constructor() {
+    super(AGENT_MIC_FENCED_LINE)
+    this.name = 'AgentMicFencedError'
+  }
+}
+
+/** May an agent path open the microphone (or camera) now? Never while a Collab Room is in view. */
+export function agentMicAllowed(): boolean {
+  return !collabRoomInView()
+}
+
+const liveCaptures = new Map<MediaStream, (() => void) | undefined>()
+
+function stopStream(stream: MediaStream): void {
+  for (const track of stream.getTracks()) {
+    try { track.stop() } catch { /* already gone */ }
+  }
+}
+
+/** How many agent captures are open (tests and the probe). */
+export function agentCaptureCount(): number {
+  for (const stream of [...liveCaptures.keys()]) {
+    if (stream.getTracks().every(track => track.readyState === 'ended')) liveCaptures.delete(stream)
+  }
+  return liveCaptures.size
+}
+
+export interface AgentCaptureOptions {
+  devices?: Pick<MediaDevices, 'getUserMedia'>
+  /** Called once if a room comes into view while this capture is open (its tracks are already stopped). */
+  onFenced?: () => void
+}
+
+/**
+ * The one way an agent path opens a mic or camera. Refused (AgentMicFencedError) while a room is in view, checked
+ * before the browser asks and again when the grant lands (a room may have opened while the prompt was up).
+ */
+export async function agentGetUserMedia(constraints: MediaStreamConstraints, options: AgentCaptureOptions = {}): Promise<MediaStream> {
+  if (!agentMicAllowed()) throw new AgentMicFencedError()
+  const devices = options.devices ?? navigator.mediaDevices
+  const stream = await devices.getUserMedia(constraints)
+  if (!agentMicAllowed()) {
+    stopStream(stream)
+    throw new AgentMicFencedError()
+  }
+  liveCaptures.set(stream, options.onFenced)
+  watchRoomEntry()
+  return stream
+}
+
+/** Stops every open agent capture and tells its owner. Returns how many were stopped. */
+export function fenceAgentCaptures(): number {
+  const open = [...liveCaptures.entries()]
+  liveCaptures.clear()
+  for (const [stream, onFenced] of open) {
+    stopStream(stream)
+    try { onFenced?.() } catch { /* the owner's cleanup failing must not keep another mic open */ }
+  }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    try { window.dispatchEvent(new CustomEvent(AGENT_MIC_FENCED_EVENT, { detail: { stopped: open.length } })) } catch { /* a page without events still has its captures stopped */ }
+  }
+  return open.length
+}
+
+let watchingRoom = false
+/** Once per page: a room or Online Missions coming into view fences every agent capture. Leaving restarts nothing. */
+function watchRoomEntry(): void {
+  if (watchingRoom) return
+  watchingRoom = true
+  useCollabSession.subscribe((state, prev) => {
+    const fencedNow = state.role !== null || state.missionsVisible
+    const fencedBefore = prev.role !== null || prev.missionsVisible
+    if (fencedNow && !fencedBefore) fenceAgentCaptures()
+  })
+}
+
 export interface MicChoice {
   deviceId: string
   /** Its name when chosen ("Steinberg UR22C"), to say which one is missing and to find it again under a new id. */
@@ -75,6 +165,7 @@ export interface OpenMicOptions {
   devices?: Pick<MediaDevices, 'getUserMedia' | 'enumerateDevices'>
   choice?: MicChoice | null
   notice?: (text: string) => void
+  onFenced?: () => void
 }
 
 /**
@@ -83,10 +174,11 @@ export interface OpenMicOptions {
  */
 export async function openMicrophone(audio: MediaTrackConstraints, options: OpenMicOptions = {}): Promise<MediaStream> {
   const devices = options.devices ?? navigator.mediaDevices
+  const open = (constraints: MediaTrackConstraints) => agentGetUserMedia({ audio: constraints }, { devices, onFenced: options.onFenced })
   const choice = options.choice !== undefined ? options.choice : getMicChoice()
-  if (!choice) return devices.getUserMedia({ audio })
+  if (!choice) return open(audio)
   try {
-    return await devices.getUserMedia({ audio: withMic(audio, choice.deviceId) })
+    return await open(withMic(audio, choice.deviceId))
   } catch (error) {
     if (!isMissing(error)) throw error
   }
@@ -95,7 +187,7 @@ export async function openMicrophone(audio: MediaTrackConstraints, options: Open
     const same = list.find(device => device.kind === 'audioinput' && device.label === choice.label && device.deviceId !== choice.deviceId)
     if (same) {
       try {
-        const stream = await devices.getUserMedia({ audio: withMic(audio, same.deviceId) })
+        const stream = await open(withMic(audio, same.deviceId))
         if (options.choice === undefined) setMicChoice({ deviceId: same.deviceId, label: choice.label })
         return stream
       } catch (error) {
@@ -103,7 +195,7 @@ export async function openMicrophone(audio: MediaTrackConstraints, options: Open
       }
     }
   }
-  const stream = await devices.getUserMedia({ audio })
+  const stream = await open(audio)
   ;(options.notice ?? noticeOnPage)(`${choice.label || 'The chosen microphone'} is not connected: listening with the system default (Settings > Sound > Microphone).`)
   return stream
 }

@@ -18,24 +18,24 @@ function cloneState(state: unknown): AnyRecord {
   return JSON.parse(JSON.stringify(state)) as AnyRecord
 }
 
-function upsertById(items: unknown, item: AnyRecord): AnyRecord[] {
+export function upsertById(items: unknown, item: AnyRecord): AnyRecord[] {
   const source = Array.isArray(items) ? items as AnyRecord[] : []
   const index = source.findIndex(candidate => candidate?.id === item.id)
   if (index < 0) return [...source, item]
   return source.map(candidate => candidate.id === item.id ? item : candidate)
 }
 
-function patchById(items: unknown, id: string, updates: AnyRecord): AnyRecord[] {
+export function patchById(items: unknown, id: string, updates: AnyRecord): AnyRecord[] {
   const source = Array.isArray(items) ? items as AnyRecord[] : []
   return source.map(item => item?.id === id ? { ...item, ...updates } : item)
 }
 
-function removeById(items: unknown, id: string): AnyRecord[] {
+export function removeById(items: unknown, id: string): AnyRecord[] {
   const source = Array.isArray(items) ? items as AnyRecord[] : []
   return source.filter(item => item?.id !== id)
 }
 
-function deleteRecordKey(record: unknown, id: string): AnyRecord {
+export function deleteRecordKey(record: unknown, id: string): AnyRecord {
   const next = { ...((record && typeof record === 'object') ? record as AnyRecord : {}) }
   delete next[id]
   return next
@@ -48,7 +48,7 @@ function patchRecord(record: unknown, id: string, value: AnyRecord): AnyRecord {
   }
 }
 
-function patchTransform(transforms: unknown, id: string, payload: AnyRecord): AnyRecord {
+export function patchTransform(transforms: unknown, id: string, payload: AnyRecord): AnyRecord {
   const current = (transforms && typeof transforms === 'object') ? transforms as AnyRecord : {}
   const existing = current[id] && typeof current[id] === 'object' ? current[id] : {}
   return {
@@ -116,7 +116,7 @@ function removeGroundTilesOverlapping(groundTiles: AnyRecord, x: number, z: numb
   }
 }
 
-function paintGroundTiles(groundTiles: unknown, cx: number, cz: number, presetId: string, size = 1, stretch = 1): AnyRecord {
+export function paintGroundTiles(groundTiles: unknown, cx: number, cz: number, presetId: string, size = 1, stretch = 1): AnyRecord {
   const normalizedStretch = Math.max(1, Math.floor(stretch || 1))
   const half = Math.floor(Math.max(1, Math.min(5, Math.floor(size || 1))) / 2)
   const nextTiles = { ...((groundTiles && typeof groundTiles === 'object') ? groundTiles as AnyRecord : {}) }
@@ -135,7 +135,7 @@ function paintGroundTiles(groundTiles: unknown, cx: number, cz: number, presetId
   return nextTiles
 }
 
-function removeGroundTileContaining(groundTiles: unknown, x: number, z: number): AnyRecord {
+export function removeGroundTileContaining(groundTiles: unknown, x: number, z: number): AnyRecord {
   const cellX = Math.floor(x)
   const cellZ = Math.floor(z)
   const next = { ...((groundTiles && typeof groundTiles === 'object') ? groundTiles as AnyRecord : {}) }
@@ -160,7 +160,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
 
-function createFlatTerrainHeights(): number[] {
+export function createFlatTerrainHeights(): number[] {
   return Array.from({ length: TERRAIN_HEIGHT_COUNT }, () => 0)
 }
 
@@ -185,7 +185,7 @@ function terrainBrushFalloff(distance: number, radius: number): number {
   return 0.5 + 0.5 * Math.cos(Math.PI * t)
 }
 
-function applyTerrainBrush(heights: unknown, centerX: number, centerZ: number, payload: AnyRecord): number[] {
+export function applyTerrainBrush(heights: unknown, centerX: number, centerZ: number, payload: AnyRecord): number[] {
   const radius = clamp(Number(payload.radius) || 1, 1, 10)
   const intensity = clamp(Number(payload.intensity) || 0, 0, 20)
   const deltaSeconds = clamp(Number(payload.deltaSeconds) || 0, 0, 0.25)

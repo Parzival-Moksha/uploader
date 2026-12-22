@@ -24,7 +24,7 @@ const NO = `${BUTTON} border-rose-300/40 bg-rose-400/10 text-rose-100 hover:bg-r
 export const isOwnPress = (event: { isTrusted: boolean; detail: number }) => event.isTrusted && event.detail === 1
 
 /**
- * One request in full, with its two buttons always in sight: a long one scrolls in its own lines (alone, it shrinks to
+ * One request, what matters first and the full list behind a click, with its two buttons always in sight: a long one scrolls in its own lines (alone, it shrinks to
  * the place there is). No key answers it: the
  * panel's Enter and Esc belong to permission cards, and its buttons take no focus (he may be typing to the agent).
  */
@@ -33,6 +33,10 @@ function OwnerAskCard({ ask, agentName, settled, alone }: { ask: EngineOwnerAsk;
   // Text below the fold is said beside the buttons: he should not say Yes to what he did not see.
   const lines = useRef<HTMLDivElement>(null)
   const [more, setMore] = useState(false)
+  // The first lines name every change; the full list is behind his click (the owner, 22 Dec: far too long).
+  const [open, setOpen] = useState(false)
+  const folds = ask.first !== undefined && ask.first < ask.lines.length
+  const shown = folds && !open ? ask.lines.slice(0, ask.first) : ask.lines
   const measure = useCallback(() => { const el = lines.current; if (el) setMore(el.scrollHeight - el.clientHeight - el.scrollTop > 4) }, [])
   useEffect(() => {
     measure()
@@ -40,7 +44,7 @@ function OwnerAskCard({ ask, agentName, settled, alone }: { ask: EngineOwnerAsk;
     const watch = new ResizeObserver(measure)
     watch.observe(lines.current)
     return () => watch.disconnect()
-  }, [measure, ask.id])
+  }, [measure, ask.id, open])
   const answer = (yes: boolean) => (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
     if (busy || !settled || !isOwnPress(event.nativeEvent)) return
@@ -53,13 +57,14 @@ function OwnerAskCard({ ask, agentName, settled, alone }: { ask: EngineOwnerAsk;
   return (
     <div data-owner-ask={ask.id} className={`flex flex-col rounded-lg border border-amber-300/50 bg-amber-500/10 px-3 py-2.5 text-white ${alone ? 'min-h-0' : 'shrink-0'}`}>
       <div className="mb-1 shrink-0 text-[12px] font-bold text-amber-200">{agentName ? `${agentName} needs your Yes or No` : 'Needs your Yes or No'}</div>
-      <div data-owner-ask-what className="shrink-0 text-[16px] font-semibold leading-snug">{ask.what}</div>
+      <div data-owner-ask-what className="shrink-0 break-words text-[16px] font-semibold leading-snug">{ask.what}</div>
       <div ref={lines} onScroll={measure} data-owner-ask-lines className={`mt-1.5 flex flex-col gap-1 overflow-y-auto overscroll-contain text-[14px] leading-snug text-white/85 ${alone ? 'min-h-0' : 'max-h-[26vh]'}`}>
-        {ask.lines.map((line, index) => <div key={index} className="shrink-0 break-words">{line}</div>)}
+        {shown.map((line, index) => <div key={index} className="shrink-0 break-words">{line}</div>)}
       </div>
       <div className="mt-2.5 flex shrink-0 items-center gap-2">
         <button type="button" tabIndex={-1} onMouseDown={event => event.preventDefault()} data-owner-ask-yes className={YES} disabled={busy || !settled} onClick={answer(true)}>Yes</button>
         <button type="button" tabIndex={-1} onMouseDown={event => event.preventDefault()} data-owner-ask-no className={NO} disabled={busy || !settled} onClick={answer(false)}>No</button>
+        {folds && <button type="button" tabIndex={-1} onMouseDown={event => event.preventDefault()} data-owner-ask-full className="rounded-md px-2 py-1 text-[13px] font-semibold text-sky-200 underline underline-offset-2 hover:text-sky-100" onClick={event => { event.stopPropagation(); setOpen(!open) }}>{open ? 'Show less' : 'Show the full list'}</button>}
         {more && <span data-owner-ask-more className="text-[13px] font-semibold text-amber-200">The text goes on: scroll it to read the rest.</span>}
       </div>
     </div>
@@ -70,7 +75,7 @@ function OwnerAskCard({ ask, agentName, settled, alone }: { ask: EngineOwnerAsk;
 export function OwnerAskShort({ agentId, ask }: { agentId: string; ask: EngineOwnerAsk }) {
   return (
     <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-300/50 bg-amber-500/10 px-2.5 py-2">
-      <span className="line-clamp-2 text-[12px] font-semibold text-white">{ask.what}</span>
+      <span className="line-clamp-2 min-w-0 break-words text-[12px] font-semibold text-white">{ask.what}</span>
       <button type="button" className="rounded-md border border-sky-300/35 bg-sky-400/10 px-2.5 py-1 text-[11px] font-bold text-sky-100 hover:bg-sky-400/25" onClick={event => { event.stopPropagation(); focusVillageAgent(agentId) }}>review</button>
     </div>
   )

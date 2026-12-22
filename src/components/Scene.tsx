@@ -28,7 +28,6 @@ import * as THREE from 'three'
 // THREE.DefaultLoadingManager intercepts ALL asset fetches before they fire.
 // ═══════════════════════════════════════════════════════════════════════════════
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
-const OPENCLAW_PANEL_OPEN_KEY = 'oasis-openclaw-panel-open'
 if (OASIS_BASE) {
   THREE.DefaultLoadingManager.setURLModifier((url: string) => {
     if (url.startsWith('/') && !url.startsWith(OASIS_BASE)) {
@@ -60,19 +59,13 @@ import { WizardDockViewOffset } from './forge/WizardDockViewOffset'
 // AssetExplorerWindow deleted — functionality lives in WizardConsole
 import { ObjectInspector } from './forge/ObjectInspector'
 import { ObjectHtmlOverlay } from './forge/ObjectHtmlOverlay'
-import { MindcraftMissionWindowBridge } from './forge/MindcraftMissionWindowBridge'
 import { ActionLogPanel } from './forge/ActionLog'
 import { ProfileButton } from './forge/ProfileButton'
-import { AnorakPanel } from './forge/AnorakPanel'
-import { CodexPanel } from './forge/CodexPanel'
 import { OPENCLAW_CONNECTED_KEY } from './forge/openclaw-keys'
 // The big panels as their own chunks, off the first load (Innkeeper, 4 Dec; forge/lazy-panels.tsx).
-import { AnorakProPanel, GeminiLivePanel, HermesPanel, LipSyncLabPanel, MerlinPanel, OpenclawPanel, RealtimeCallPanel, RealtimePanel, SessionPicker, VillageWorld, WizardConsole } from './forge/lazy-panels'
+import { GeminiLivePanel, RealtimeCallPanel, SessionPicker, VillageWorld, WizardConsole } from './forge/lazy-panels'
 import { LiveVideoSurfaces } from './realtime/LiveVideoSurfaces'
 import { requestRealtimeCall } from '../lib/realtime/realtime-call-request'
-import { ParzivalPanel } from './forge/ParzivalPanel'
-import dynamic from 'next/dynamic'
-const DevcraftPanel = dynamic(() => import('./forge/DevcraftPanel'), { ssr: false })
 import { HelpPanel } from './forge/HelpPanel'
 import { ConsolePanel } from './forge/ConsolePanel'
 import { useWorldLoader } from './forge/WorldObjects'
@@ -81,7 +74,7 @@ import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { canFocusAgentWindowForViewer } from '@/lib/agent-window-types'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
 import { openSpelltabSoon } from '@/lib/open-spelltab-soon'
-import { isCollabGuest, isCollabSite } from '@/lib/collab/collab-session'
+import { isCollabGuest, isCollabSite, useCollabSession } from '@/lib/collab/collab-session'
 import { CollabJoiningOverlay } from './collab/CollabJoiningOverlay'
 import { CollabMindcraftButtons } from './collab/CollabMindcraftButtons'
 import { EDIT_TOOL_SPELLS, editSpellRetry, editVisitKey, visitCanWrite, watchActiveSpell, watchEditSpellWait, type WaitingEditSpell } from '@/lib/spell-exclusive'
@@ -98,7 +91,6 @@ import { preloadSpellSoundManifest, spellSoundFor, spellSoundUrlsFor } from '@/l
 import { syncOnlyWhatShips } from '@/lib/only-what-ships'
 import { UpgradeRailButton } from '@/components/forge/UpgradeRailButton'
 import { writeBrowserStorage } from '@/lib/browser-storage'
-import { runLocalStorageAgentCacheMigration } from '@/lib/localstorage-agent-cache-migration'
 import { isProbablyMobileDevice, useMobileControls } from '@/lib/mobile-controls'
 import { installHeldKeysRelease } from '@/lib/held-keys'
 import { useIsHostedOasis, useOasisCapabilities } from '@/lib/oasis-mode-client'
@@ -107,6 +99,7 @@ import { BackgroundMusic } from './BackgroundMusic'
 import { BackgroundAmbience } from './BackgroundAmbience'
 import { VillageIdentityGate } from './village/VillageIdentityGate'
 import { VillageController } from './village/VillageController'
+import { AgentEngineMount } from './village/AgentEngineMount'
 import { VillageHud } from './village/VillageHud'
 import { AgentSessionPanel } from './village/AgentSessionPanel'
 import { MazedCallHost, MazedResidentsSync } from './village/MazedVillage'
@@ -125,7 +118,7 @@ import { REALTIME_KEYCHAIN_ID } from '@/lib/feature-keys'
 import { getFeatureKeyStates } from '@/lib/feature-keys-client'
 import { useAcademyEnabled } from './village/academy-store'
 import { installTestHarness } from '@/lib/test-harness'
-import { HOSTED_USER_LOCKED_SPELL_IDS, LEGACY_LOCAL_NOT_IN_BUILD, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, hostedNotInBuild, isHostedUserLockedSpell, isSpellId, type SpellId } from '@/lib/spellbook'
+import { HOSTED_USER_LOCKED_SPELL_IDS, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, hostedNotInBuild, isHostedUserLockedSpell, isSpellId, type SpellId } from '@/lib/spellbook'
 import { armCombatSpellSelection, createDeferredSpellSelection, playSpellSelectSoundSafe } from '@/lib/spell-select'
 import { mediaUploadsOnNow, useMediaUploadsOn } from '@/lib/media-uploads-client'
 import { useWorldEvents } from '@/hooks/useWorldEvents'
@@ -148,6 +141,7 @@ import { MediaSpellTab } from './forge/spelltabs/MediaSpellTab'
 import { ConjureSpellTab } from './forge/spelltabs/ConjureSpellTab'
 import { RoomChip } from './forge/RoomChip'
 import { WorldMenu } from './forge/WorldMenu'
+import { WorldPreviewCapture } from './forge/WorldPreviewCapture'
 import { PlaceMenu } from './forge/PlaceMenu'
 import { GameMenuButton } from './forge/GameMenuButton'
 import { GAME_HUD_TEXT, GameKeycap } from './forge/GameKeycap'
@@ -217,8 +211,6 @@ import { ConfigMenu } from './forge/config/ConfigMenu'
 import { WORLD_Z_RANGE, isLayerOpen, layerZ, subscribeLayers, useLayer } from '@/lib/ui-kit/layers'
 import { CANVAS_START_CAMERA_POSITION } from '@/lib/landing-camera'
 
-const SHOW_LEGACY_DEVCRAFT_PANEL = false
-const SHOW_LEGACY_PARZIVAL_PANEL = false
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─═̷─═̷─🎮─═̷─═̷─{ QUAKE FPS CONTROLS - WASD + Q/E }─═̷─═̷─🎮─═̷─═̷─
@@ -970,311 +962,15 @@ function useQuestTracker(enabled = true) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// DEVCRAFT MINI BAR — shows when DevCraft is minimized but a mission is running
-// ═══════════════════════════════════════════════════════════════════════════════
-
-function DevcraftMiniBar({ onExpand }: { onExpand: () => void }) {
-  const [mission, setMission] = useState<{ name: string; startedAt: string; isPaused: boolean; pausedAt: string | null; totalPausedMs: number; actualSeconds: number; targetSeconds: number | null; horizon: string | null } | null>(null)
-  const [elapsed, setElapsed] = useState(0)
-  const [pos, setPos] = useState({ x: 0, y: 0 }) // 0,0 = centered (default)
-  const [dragging, setDragging] = useState(false)
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null)
-
-  useEffect(() => {
-    if (!dragging) return
-    const onMove = (e: MouseEvent) => {
-      if (!dragRef.current) return
-      setPos({
-        x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-        y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-      })
-    }
-    const onUp = () => { setDragging(false); dragRef.current = null }
-    window.addEventListener('mousemove', onMove)
-    window.addEventListener('mouseup', onUp)
-    return () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp) }
-  }, [dragging])
-
-  useEffect(() => {
-    let cancelled = false
-    let timeoutId: ReturnType<typeof setTimeout> | null = null
-
-    const scheduleNext = () => {
-      if (cancelled) return
-      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
-      const delay = hidden ? 60000 : mission ? 30000 : 15000
-      timeoutId = setTimeout(() => { void poll() }, delay)
-    }
-
-    const poll = async () => {
-      try {
-        const res = await fetch('/api/missions?status=wip&limit=1')
-        if (!res.ok) return
-        const data = await res.json()
-        const wip = Array.isArray(data) ? data[0] : null
-        setMission(wip)
-      } catch {}
-      finally {
-        scheduleNext()
-      }
-    }
-    void poll()
-    return () => {
-      cancelled = true
-      if (timeoutId) clearTimeout(timeoutId)
-    }
-  }, [mission])
-
-  useEffect(() => {
-    if (!mission?.startedAt) return
-    const tick = () => {
-      const accumulated = mission.actualSeconds || 0
-      if (mission.isPaused) {
-        // When paused, show accumulated + time before pause
-        const preP = mission.pausedAt
-          ? Math.floor((new Date(mission.pausedAt).getTime() - new Date(mission.startedAt).getTime() - (mission.totalPausedMs || 0)) / 1000)
-          : 0
-        setElapsed(accumulated + Math.max(0, preP))
-      } else {
-        const currentMs = Date.now() - new Date(mission.startedAt).getTime() - (mission.totalPausedMs || 0)
-        setElapsed(accumulated + Math.max(0, Math.floor(currentMs / 1000)))
-      }
-    }
-    tick()
-    if (mission.isPaused) return // Don't tick when paused, but DO set the elapsed
-    const interval = setInterval(tick, 1000)
-    return () => clearInterval(interval)
-  }, [mission?.startedAt, mission?.isPaused, mission?.pausedAt, mission?.totalPausedMs, mission?.actualSeconds])
-
-  if (!mission) return null
-
-  const h = Math.floor(elapsed / 3600)
-  const m = Math.floor((elapsed % 3600) / 60)
-  const s = elapsed % 60
-  const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-  const progress = mission.targetSeconds ? Math.min(100, (elapsed / mission.targetSeconds) * 100) : null
-
-  return (
-    <div
-      style={{
-        position: 'fixed',
-        bottom: pos.y === 0 ? 8 : undefined,
-        top: pos.y !== 0 ? pos.y : undefined,
-        left: pos.x === 0 ? '50%' : pos.x,
-        transform: pos.x === 0 && pos.y === 0 ? 'translateX(-50%)' : undefined,
-        zIndex: 'calc(var(--z-hud) + 20)',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 12,
-        padding: '6px 16px',
-        background: 'rgba(0,0,0,0.9)',
-        border: '1px solid rgba(0,255,65,0.3)',
-        borderRadius: 10,
-        cursor: dragging ? 'grabbing' : 'grab',
-        fontFamily: 'monospace',
-        fontSize: 13,
-        boxShadow: '0 0 15px rgba(0,255,65,0.1)',
-        userSelect: 'none',
-      }}
-      onMouseDown={e => {
-        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-        dragRef.current = { startX: e.clientX, startY: e.clientY, origX: rect.left, origY: rect.top }
-        setPos({ x: rect.left, y: rect.top })
-        setDragging(true)
-      }}
-      onMouseUp={e => {
-        if (dragRef.current) {
-          const dx = Math.abs(e.clientX - dragRef.current.startX)
-          const dy = Math.abs(e.clientY - dragRef.current.startY)
-          if (dx < 5 && dy < 5) onExpand() // Click (no drag) → expand
-        }
-      }}
-    >
-      <span style={{ color: '#00ff41', fontWeight: 700, textShadow: '0 0 8px #00ff41' }}>{timeStr}</span>
-      {progress !== null && (
-        <div style={{ width: 120, height: 6, background: '#111', borderRadius: 3, overflow: 'hidden', flexShrink: 0 }}>
-          <div style={{ width: `${Math.min(100, Math.max(0, progress))}%`, height: '100%', background: progress > 90 ? '#ff4040' : '#00ff41', transition: 'width 1s' }} />
-        </div>
-      )}
-      <span style={{ color: '#888', maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-        {mission.name}
-      </span>
-      {mission.isPaused && <span style={{ color: '#ff9900', fontSize: 11 }}>⏸</span>}
-    </div>
-  )
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
 // MAIN SCENE
 // ═══════════════════════════════════════════════════════════════════════════════
 
-type AgentLauncherMode = '2d' | '3d'
 type QuickAgentType = 'hermes' | 'openclaw' | 'gemini' | 'anorak' | 'codex' | 'anorak-pro' | 'realtime'
 type PlaceAgentType = QuickAgentType | 'browser'
 
-function GeminiAgentIcon() {
-  return (
-    <svg viewBox="0 0 65 65" aria-hidden="true" className="h-5 w-5">
-      <defs>
-        <linearGradient id="oasis-quick-gemini-gradient" x1="8" y1="54" x2="58" y2="10" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#4285f4" />
-          <stop offset="0.25" stopColor="#34a853" />
-          <stop offset="0.52" stopColor="#fbbc04" />
-          <stop offset="0.76" stopColor="#ea4335" />
-          <stop offset="1" stopColor="#a142f4" />
-        </linearGradient>
-      </defs>
-      <path
-        fill="url(#oasis-quick-gemini-gradient)"
-        d="M32.447 0c.68 0 1.273.465 1.439 1.125a38.904 38.904 0 0 0 1.999 5.905c2.152 5 5.105 9.376 8.854 13.125 3.751 3.75 8.126 6.703 13.125 8.855a38.98 38.98 0 0 0 5.906 1.999c.66.166 1.124.758 1.124 1.438 0 .68-.464 1.273-1.125 1.439a38.902 38.902 0 0 0-5.905 1.999c-5 2.152-9.375 5.105-13.125 8.854-3.749 3.751-6.702 8.126-8.854 13.125a38.973 38.973 0 0 0-2 5.906 1.485 1.485 0 0 1-1.438 1.124c-.68 0-1.272-.464-1.438-1.125a38.913 38.913 0 0 0-2-5.905c-2.151-5-5.103-9.375-8.854-13.125-3.75-3.749-8.125-6.702-13.125-8.854a38.973 38.973 0 0 0-5.905-2A1.485 1.485 0 0 1 0 32.448c0-.68.465-1.272 1.125-1.438a38.903 38.903 0 0 0 5.905-2c5-2.151 9.376-5.104 13.125-8.854 3.75-3.749 6.703-8.125 8.855-13.125a38.972 38.972 0 0 0 1.999-5.905A1.485 1.485 0 0 1 32.447 0z"
-      />
-    </svg>
-  )
-}
-
-function CodexAgentIcon() {
-  return (
-    <svg viewBox="0 0 32 32" aria-hidden="true" className="h-5 w-5">
-      <rect x="4" y="5" width="24" height="22" rx="5" fill="none" stroke="currentColor" strokeWidth="2.2" />
-      <path d="M11 12l-4 4 4 4M21 12l4 4-4 4M18.5 10.5l-5 11" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M9 26h14" stroke="currentColor" strokeWidth="2" strokeLinecap="round" opacity="0.55" />
-    </svg>
-  )
-}
-
-const QUICK_AGENT_ITEMS: Array<{
-  type: QuickAgentType
-  label: string
-  icon: React.ReactNode
-  accent: string
-  shadow: string
-  localOnly?: boolean
-}> = [
-  { type: 'hermes', label: 'Hermes', icon: '🧿', accent: '#FACC15', shadow: 'rgba(250,204,21,0.45)' },
-  { type: 'openclaw', label: 'OpenClaw', icon: '🦾', accent: '#22D3EE', shadow: 'rgba(34,211,238,0.42)' },
-  { type: 'gemini', label: 'Gemini', icon: <GeminiAgentIcon />, accent: '#67E8F9', shadow: 'rgba(103,232,249,0.36)' },
-  { type: 'anorak', label: 'Claude Code', icon: '💻', accent: '#38BDF8', shadow: 'rgba(56,189,248,0.34)', localOnly: true },
-  { type: 'codex', label: 'Codex', icon: <CodexAgentIcon />, accent: '#34D399', shadow: 'rgba(52,211,153,0.34)', localOnly: true },
-  { type: 'anorak-pro', label: 'Anorak Pro', icon: '🔮', accent: '#14B8A6', shadow: 'rgba(20,184,166,0.34)', localOnly: true },
-  { type: 'realtime', label: 'Real-time', icon: '📡', accent: '#C084FC', shadow: 'rgba(192,132,252,0.34)' },
-]
-
-function AgentQuickLauncher({
-  isOpen,
-  mode,
-  onToggle,
-  onClose,
-  onMode,
-  onOpen2d,
-  onPlace3d,
-  canUseLocalAgents,
-  hideRailButton = false,
-}: {
-  isOpen: boolean
-  mode: AgentLauncherMode
-  onToggle: () => void
-  onClose: () => void
-  onMode: (mode: AgentLauncherMode) => void
-  onOpen2d: (agentType: QuickAgentType) => void
-  onPlace3d: (agentType: QuickAgentType) => void
-  canUseLocalAgents: boolean
-  /** Hide the standalone rail button. Spellbook covers agent summoning now. */
-  hideRailButton?: boolean
-}) {
-  const menuRef = useRef<HTMLDivElement>(null)
-  useUILayer('agents-menu', isOpen)
-  const playHover = () => useAudioManager.getState().play('buttonHover')
-  const playClick = () => useAudioManager.getState().play('buttonClick')
-  const handleMode = (nextMode: AgentLauncherMode) => {
-    playClick()
-    onMode(nextMode)
-  }
-  useRailMenuExclusion('agents', isOpen, onClose)
-
-  useEffect(() => {
-    if (!isOpen) return
-    const handleClickOutside = (event: MouseEvent) => {
-      if (menuRef.current?.contains(event.target as Node)) return
-      const target = event.target as HTMLElement | null
-      if (target && target.closest('[data-rail-menu="agents"]')) return
-      onClose()
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [isOpen, onClose])
-
-  if (hideRailButton && !isOpen) return null
-
-  return (
-    <div ref={menuRef} className="relative select-none">
-      {!hideRailButton && (
-        <GameMenuButton
-          onClick={() => { playClick(); onToggle() }}
-          label="Agents"
-          marker="AI"
-          accent="#F472B6"
-          active={isOpen}
-          aria-label="Agents menu"
-        />
-      )}
-
-      {isOpen && (
-        <div
-          data-rail-menu="agents"
-          className="fixed left-[10.25rem] top-4 z-[var(--z-place)] max-h-[calc(100vh-2rem)] w-[260px] overflow-y-auto rounded-lg border border-white/10 bg-black/[0.92] p-3 shadow-[0_0_54px_rgba(0,0,0,0.65),0_0_38px_rgba(244,114,182,0.18)] backdrop-blur-md max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto max-[700px]:max-h-[calc(100vh-70px)] max-[700px]:p-2"
-        >
-          <div className="grid grid-cols-2 gap-2">
-            {(['2d', '3d'] as const).map(option => (
-              <button
-                key={option}
-                onClick={() => handleMode(option)}
-                onMouseEnter={playHover}
-                className="rounded-md border px-3 py-2 text-center text-[11px] font-black uppercase tracking-[0.18em] transition hover:scale-[1.03]"
-                style={{
-                  borderColor: mode === option ? 'rgba(255,255,255,0.72)' : 'rgba(255,255,255,0.14)',
-                  background: mode === option ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.05)',
-                  color: mode === option ? '#fff' : 'rgba(255,255,255,0.66)',
-                  boxShadow: mode === option ? '0 0 22px rgba(255,255,255,0.14)' : 'none',
-                }}
-              >
-                {option.toUpperCase()}
-              </button>
-            ))}
-          </div>
-
-          <div className="mt-3 space-y-2">
-            {QUICK_AGENT_ITEMS
-              .filter(agent => !agent.localOnly || canUseLocalAgents)
-              .map(agent => (
-              <button
-                key={agent.type}
-                onClick={() => {
-                  playClick()
-                  if (mode === '2d') onOpen2d(agent.type)
-                  else onPlace3d(agent.type)
-                }}
-                onMouseEnter={playHover}
-                className="group relative flex min-h-[48px] w-full items-center gap-3 overflow-hidden rounded-lg border px-3 text-left transition hover:-translate-y-0.5 hover:scale-[1.015]"
-                style={{
-                  borderColor: `${agent.accent}66`,
-                  background: `linear-gradient(105deg, ${agent.accent}22, rgba(255,255,255,0.05), rgba(236,72,153,0.12))`,
-                  boxShadow: `0 0 24px ${agent.shadow}`,
-                }}
-              >
-                <span className="absolute inset-0 opacity-0 transition group-hover:opacity-100" style={{ background: `radial-gradient(circle at 18% 40%, ${agent.accent}88, transparent 36%)` }} />
-                <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md border bg-black/30 text-lg" style={{ borderColor: `${agent.accent}55`, color: agent.accent }}>
-                  {agent.icon}
-                </span>
-                <span className="relative block min-w-0 flex-1 truncate text-[13px] font-black uppercase tracking-[0.18em] text-white">
-                  {agent.label}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  )
+// The label a placed agent window starts with (the quick launcher that also listed these is gone, One Oasis 19 Dec).
+const QUICK_AGENT_LABELS: Record<QuickAgentType, string> = {
+  hermes: 'Hermes', openclaw: 'OpenClaw', gemini: 'Gemini', anorak: 'Claude Code', codex: 'Codex', 'anorak-pro': 'Anorak Pro', realtime: 'Real-time',
 }
 
 const ROOKIE_MERLIN_POSITION: [number, number, number] = [0, 0, 10.2]
@@ -1530,21 +1226,22 @@ export default function Scene() {
   // The public Oasis's upload spells follow the doorman's live switch (lib/media-uploads-client.ts).
   const mediaUploadsOn = useMediaUploadsOn(hostedMode)
   const hostedRefusals = useMemo(() => hostedNotInBuild(mediaUploadsOn), [mediaUploadsOn])
-  // ─═̷─ Village profile (?profile=village or NEXT_PUBLIC_OASIS_PROFILE=village): engine agents at
-  // desks; hosted / combat / quest / realtime-NPC / forms / multiplayer layers stay unmounted. ─═̷─
+  // ─═̷─ The village: every local page is the One Oasis (19 Dec, lib/oasis-profile.ts), engine agents at desks; a
+  // hosted page never is. ─═̷─
   const villageProfile = !hostedMode && isVillageProfileClient()
+  // Room play (PvP, world chat): always on the deployed Oasis; on a local one while a Collab Room is joined (grill 1A).
+  const collabRole = useCollabSession(s => s.role)
+  const roomPlay = !villageProfile || Boolean(collabRole)
+  // Chat in a local Oasis only for the roles whose room carries it: a host and its guests. A peer stays in its own
+  // world and the hub sends it no chat, so it gets no chat box (Merge Kid, 19 Dec: it sat on "Connecting chat").
+  const roomChat = !villageProfile || collabRole === 'host' || collabRole === 'guest'
   const capabilities = useOasisCapabilities()
   const mobileOasis = useIsMobileOasis()
   const isAdmin = capabilities.admin
-  const canUseAgentPanels = capabilities.canUseAgentPanels
   const canUseLocalPanels = capabilities.canUseLocalPanels
-  const canUseHermesPanel = canUseLocalPanels || hostedMode
   const canUseFullWizard = capabilities.canUseFullWizard
   const [isDragging, setIsDragging] = useState(false)
   useWorldEvents()
-
-  // ─═̷─═̷─⚔️─═̷─═̷─{ QUEST TRACKER — auto-detect onboarding actions }─═̷─═̷─⚔️─═̷─═̷─
-  useQuestTracker(!villageProfile)
 
   // ─═̷─═̷─💾─═̷─═̷─{ SETTINGS PERSISTENCE }─═̷─═̷─💾─═̷─═̷─
   const [settings, setSettings] = useState<OasisSettings>(() => {
@@ -1587,6 +1284,10 @@ export default function Scene() {
     }
     return deviceDefaults
   })
+  // ─═̷─ The old onboarding chain: always on the deployed Oasis; on a local one only with Settings > Misc > Old onboarding. ─═̷─
+  const oldOnboarding = !villageProfile || settings.oldOnboarding === true
+  // ─═̷─═̷─⚔️─═̷─═̷─{ QUEST TRACKER — auto-detect onboarding actions }─═̷─═̷─⚔️─═̷─═̷─
+  useQuestTracker(oldOnboarding)
   const controlModeRef = useRef(settings.controlMode)
   const autoBuildWorldRef = useRef<string | null>(null)
   /** Writable worlds he set to play this session. Coming back does not force build. */
@@ -1594,7 +1295,6 @@ export default function Scene() {
   const ownerModeWorldRef = useRef<string | null>(null)
 
   useEffect(() => {
-    void runLocalStorageAgentCacheMigration()
     void syncOnlyWhatShips()
   }, [])
 
@@ -1710,7 +1410,6 @@ export default function Scene() {
   const [pendingWizardTab, setPendingWizardTab] = useState<WizardMode | undefined>(undefined)
   // Asset Explorer removed — merged into WizardConsole
   const [actionLogOpen, setActionLogOpen] = useState(false)
-  const [merlinOpen, setMerlinOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   // The rail is one stacking context with the menus it holds (Settings, World, Profile): on the HUD, so Mindcraft
   // covers its buttons (the owner, 2026-11-23); on the place layer while one of its menus is open, so that menu is
@@ -1734,15 +1433,7 @@ export default function Scene() {
     window.addEventListener('keydown', onKey, { capture: true })
     return () => window.removeEventListener('keydown', onKey, { capture: true })
   }, [helpOpen])
-  const [claudeCodeOpen, setClaudeCodeOpen] = useState(false)
-  const [codexOpen, setCodexOpen] = useState(false)
-  const [anorakProOpen, setAnorakProOpen] = useState(false)
-  const [devcraftOpen, setDevcraftOpen] = useState(false)
-  const [hermesOpen, setHermesOpen] = useState(false)
-  const [openclawOpen, setOpenclawOpen] = useState(false)
   const [geminiOpen, setGeminiOpen] = useState(false)
-  const [agentLauncherOpen, setAgentLauncherOpen] = useState(false)
-  const [agentLauncherMode, setAgentLauncherMode] = useState<AgentLauncherMode>('3d')
   const [spellbookOpen, setSpellbookOpen] = useState(false)
   const [deferredSpell] = useState(createDeferredSpellSelection)
   useEffect(() => () => deferredSpell.cancel(), [activeWorldId, deferredSpell])
@@ -1765,19 +1456,15 @@ export default function Scene() {
     setSpellbookOpen(false)
     setWizardOpen(false)
   }), [])
-  const [realtimeOpen, setRealtimeOpen] = useState(false)
   // On the deployed Oasis these panels mount 2 s after the world is walkable (or when they open, if sooner), so their
   // chunks stay off a stranger's first load (Innkeeper, 4 Dec; forge/lazy-panels.tsx) and they are listening before
-  // anything can call them (Merge Goat on 3b0aca2d: Realtime hears 'oasis:realtime-start-talking', Gemini Live
-  // 'oasis:gemini-live-prompt', the Wizard console 'oasis:open-wizard-assets-tab' without being opened first). A local
-  // Oasis mounts them at once, as before.
+  // anything can call them (Merge Goat on 3b0aca2d: Gemini Live hears 'oasis:gemini-live-prompt' from the test altar,
+  // the Wizard console 'oasis:open-wizard-assets-tab', without being opened first). A local Oasis mounts them at once.
   const afterWalkable = useAfterWorldPlayable(2000)
   const wizardMounted = useOnceTrue(wizardOpen || afterWalkable)
-  const openclawMounted = useOnceTrue(openclawOpen || afterWalkable)
   const geminiMounted = useOnceTrue(geminiOpen || afterWalkable)
-  const realtimeMounted = useOnceTrue(realtimeOpen || afterWalkable)
-  const [lipSyncLabOpen, setLipSyncLabOpen] = useState(false)
-  const [parzivalOpen, setParzivalOpen] = useState(false)
+  // The altar's tutor prompt shows the panel before its session starts: never an unseen session (Hacker, 19 Dec).
+  const openGeminiPanel = useCallback(() => setGeminiOpen(true), [])
   const [consoleOpen, setConsoleOpen] = useState(false)
   const [settingsMenuOpacity, setSettingsMenuOpacity] = useState(() => readSettingsMenuOpacity())
   // Standalone scene-panel state. WorldMenu fires CustomEvents to open these
@@ -1930,16 +1617,6 @@ export default function Scene() {
     return () => window.removeEventListener('oasis:open-place-menu', onPlace)
   }, [])
 
-  useEffect(() => {
-    if (!hostedMode) return
-    if (typeof window === 'undefined') return
-    try {
-      setOpenclawOpen(window.localStorage.getItem(OPENCLAW_PANEL_OPEN_KEY) === '1')
-    } catch {
-      setOpenclawOpen(false)
-    }
-  }, [hostedMode])
-
   // Panel toggle with sound
   const togglePanel = (setter: React.Dispatch<React.SetStateAction<boolean>>) => {
     setter(prev => {
@@ -1952,30 +1629,6 @@ export default function Scene() {
     setSettingsMenuOpacity(next)
     writeSettingsMenuOpacity(next)
   }
-  const toggleOpenclawPanel = () => {
-    setOpenclawOpen(prev => {
-      const next = !prev
-      useAudioManager.getState().play(prev ? 'panelClose' : 'panelOpen')
-      if (hostedMode && typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem(OPENCLAW_PANEL_OPEN_KEY, next ? '1' : '0')
-        } catch {
-          // Ignore storage failures; the button still works for this tab.
-        }
-      }
-      return next
-    })
-  }
-  const closeOpenclawPanel = () => {
-    setOpenclawOpen(false)
-    if (hostedMode && typeof window !== 'undefined') {
-      try {
-        window.localStorage.setItem(OPENCLAW_PANEL_OPEN_KEY, '0')
-      } catch {
-        // Ignore storage failures.
-      }
-    }
-  }
   const withRealtimeKey = (onReady: () => void) => {
     const { activeWorldId: worldId, placementPending } = useOasisStore.getState()
     return deferredSpell.run(getFeatureKeyStates(), keys => {
@@ -1987,25 +1640,10 @@ export default function Scene() {
       else showNotice('Could not check the OpenAI API key. Try again.', 'warn', { hint: true })
     })
   }
-  const openQuickAgentPanel = (agentType: QuickAgentType) => {
-    deferredSpell.cancel()
-    if (agentType === 'hermes') setHermesOpen(true)
-    else if (agentType === 'gemini') setGeminiOpen(true)
-    else if (agentType === 'openclaw') setOpenclawOpen(true)
-    else if (agentType === 'anorak') setClaudeCodeOpen(true)
-    else if (agentType === 'codex') setCodexOpen(true)
-    else if (agentType === 'anorak-pro') setAnorakProOpen(true)
-    // Off the hosted door the one realtime call panel opens (any provider, voice or video); hosted keeps the OpenAI panel.
-    else if (agentType === 'realtime') {
-      if (hostedMode) void withRealtimeKey(() => setRealtimeOpen(true))
-      else requestRealtimeCall()
-    }
-    setAgentLauncherOpen(false)
-  }
   const placeQuickAgentWindow = (agentType: PlaceAgentType) => {
     deferredSpell.cancel()
     useAudioManager.getState().play('place')
-    const label = agentType === 'browser' ? 'Browser' : QUICK_AGENT_ITEMS.find(agent => agent.type === agentType)?.label || agentType
+    const label = agentType === 'browser' ? 'Browser' : QUICK_AGENT_LABELS[agentType]
     useOasisStore.getState().enterPlacementMode({
       type: 'agent',
       name: label,
@@ -2013,7 +1651,6 @@ export default function Scene() {
       agentRenderMode: 'live-html',
       ...(agentType === 'browser' ? { agentBrowserSurfaceMode: 'live-browser' as const, agentFrameStyle: 'baroque', agentFrameThickness: 7 } : {}),
     })
-    setAgentLauncherOpen(false)
   }
 
   const playSpellbookSoundRaw = (spellId: SpellId) => {
@@ -2055,8 +1692,7 @@ export default function Scene() {
     const isCombat = SPELL_DEFS[spellId]?.category === 'combat'
     const hostedUserLocked = !canUseFullWizard && isHostedUserLockedSpell(spellId)
     // The public Oasis offers no agent, browser window or upload (greyed in the book; this holds for any other way in).
-    const refused = hostedMode ? hostedNotInBuild(mediaUploadsOnNow())[spellId]
-      : villageProfile ? undefined : LEGACY_LOCAL_NOT_IN_BUILD[spellId]
+    const refused = hostedMode ? hostedNotInBuild(mediaUploadsOnNow())[spellId] : undefined
     if (refused) {
       playSpellbookSound(spellId)
       store.setSelectedSpellId(spellId)
@@ -2143,8 +1779,8 @@ export default function Scene() {
 
     const harness = SUMMON_HARNESSES.find(item => item.spellId === spellId)
     if (harness) {
-      if (villageProfile) openSummonMenu(harness.kind, { here: true })
-      else if (harness.legacyWindow) placeQuickAgentWindow(harness.legacyWindow)
+      // Every local page summons through the Summoning Circle (the deployed Oasis refused the spell above).
+      openSummonMenu(harness.kind, { here: true })
       return
     }
 
@@ -2534,8 +2170,9 @@ export default function Scene() {
         {vrActive && <VRMediaControls />}
         <PointerLockRaycaster />
         <ScenePlayableSignal worldReady={playableWorldReady} worldId={playableWorldId} />
+        {skyAfterWalkable && !vrActive && !slideDeck && <WorldPreviewCapture hosted={hostedMode} />}
         <CameraSettledSignal />
-        {!villageProfile && <OnboardingSpawnPrimer controlMode={settings.controlMode} />}
+        {oldOnboarding && <OnboardingSpawnPrimer controlMode={settings.controlMode} />}
         {settings.controlMode === 'noclip' && <SprintParticles />}
 
         {settings.showGrid && !effectiveRp1Mode && (
@@ -2557,7 +2194,7 @@ export default function Scene() {
         {/* ─═̷─═̷─🌍─═̷─═̷─ THE FORGE ─═̷─═̷─🌍─═̷─═̷─ */}
         <Suspense fallback={null}>
           <ForgeRealm />
-          {!villageProfile && <RookieMerlinWorldPrompt />}
+          {oldOnboarding && <RookieMerlinWorldPrompt />}
         </Suspense>
         {/* ─═̷─═̷─🏘 VILLAGE — engine agents at desks around the spawn point ─═̷─═̷─🏘 */}
         {villageProfile && <VillageIdentityGate><VillageWorld /></VillageIdentityGate>}
@@ -2584,12 +2221,12 @@ export default function Scene() {
         {!collabPage && <TargetDummy />}
         {/* The first quests' world side: the lit ring, the dummy's place, the summon circle (Wizard's; nothing unless the chain is on). */}
         {!activeWorldIsGoogleForm && !collabPage && <QuestWorldLayer />}
-        {!villageProfile && !collabPage && <QuestZeroNpcExclamation activeWorldId={activeWorldId} />}
+        {oldOnboarding && !collabPage && <QuestZeroNpcExclamation activeWorldId={activeWorldId} />}
 
         {/* ─═̷─═̷─📸─═̷─═̷─ PANORAMA CAPTURE (Ctrl+Shift+P) ─═̷─═̷─📸─═̷─═̷─ */}
         <PanoramaCapture />
         <ViewportScreenshotBridge />
-        {!hostedMode && !villageProfile && <PortalZeroCanonicalButton />}
+        {!hostedMode && oldOnboarding && <PortalZeroCanonicalButton />}
 
         <PostProcessing />
         <FPSTracker />
@@ -2648,11 +2285,14 @@ export default function Scene() {
         onDisarmSpell={() => { deferredSpell.cancel(); useOasisStore.getState().setSelectedSpellId(null) }}
         readOnly={readOnlyForcesRp1}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
-        notInBuild={hostedMode ? hostedRefusals : villageProfile ? undefined : LEGACY_LOCAL_NOT_IN_BUILD}
+        notInBuild={hostedMode ? hostedRefusals : undefined}
       />
       {!mobileOasis && !activeWorldIsGoogleForm && !slideDeck && <EmoteDanceButton variant="desktop" />}
-      {!villageProfile && <PvPOverlay visible={effectiveRp1Mode && !isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck} />}
-      {!villageProfile && <WorldChatOverlay visible={Boolean(activeWorldId) && !activeWorldIsGoogleForm && !slideDeck} />}
+      {roomPlay && <PvPOverlay visible={effectiveRp1Mode && !isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck} />}
+      {roomChat && <WorldChatOverlay visible={Boolean(activeWorldId) && !activeWorldIsGoogleForm && !slideDeck} />}
+      {/* The agent engine's socket: on every local page, whatever else mounts (One Oasis, 19 Dec). */}
+      {/* Hardening (Hacker, 19 Dec): the village profile check carries the 04515.xyz hostname check too. */}
+      {villageProfile && <AgentEngineMount />}
       {villageProfile && (
         <>
           <VillageController />
@@ -2680,7 +2320,7 @@ export default function Scene() {
         onCastSpell={handleSpellbookCast}
         readOnly={readOnlyForcesRp1}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
-        notInBuild={hostedMode ? hostedRefusals : villageProfile ? undefined : LEGACY_LOCAL_NOT_IN_BUILD}
+        notInBuild={hostedMode ? hostedRefusals : undefined}
         canOpenWizard={canShowWizardConsole}
       />
       {!hideEditTools && <PlaceMenu />}
@@ -2688,7 +2328,7 @@ export default function Scene() {
       {/* Red, at the top, while the Oasis server, the agent engine or the relay is offline. */}
       <ConnectionWarning local={!hostedMode} />
       <ForkWelcomeModal />
-      {!villageProfile && !activeWorldIsGoogleForm && !slideDeck && <QuestProgressTracker activeWorldId={activeWorldId} />}
+      {oldOnboarding && !activeWorldIsGoogleForm && !slideDeck && <QuestProgressTracker activeWorldId={activeWorldId} />}
 
       {/* ─═̷─═̷─⚡ FPS DISPLAY ─═̷─═̷─⚡ */}
       <FPSDisplay enabled={settings.fpsCounterEnabled} fontSize={settings.fpsCounterFontSize} />
@@ -2718,7 +2358,7 @@ export default function Scene() {
       <PortalTransitionOverlay />
       {/* The loading panel is a debugger: off unless Settings > Misc > Loading debugger (the owner, 28 Nov: 'by default, definitely off') */}
       {settings.loadingDebugger && <WorldLoadingBar />}
-      {!villageProfile && !slideDeck && (
+      {oldOnboarding && !slideDeck && (
         <RookieMerlinInteractionOverlay
           activeWorldId={activeWorldId}
           onTalk={startRookieTalk}
@@ -2773,7 +2413,7 @@ export default function Scene() {
 
         {/* The Character menu's own button, always on screen like a game's char button (K); on the demo too (the owner, 28 Nov). */}
         <CharacterRailButton />
-        {!villageProfile && Boolean(activeWorldId) && !activeWorldIsGoogleForm && <ChatRailButton />}
+        {roomChat && Boolean(activeWorldId) && !activeWorldIsGoogleForm && <ChatRailButton />}
         </>)}
         <RailPlateFit />
         {/* The Spells nudge: a newcomer who has never opened Spells sees it glow, with "Cast a spell" leaning on it (SpellsNudge.tsx). */}
@@ -2785,32 +2425,6 @@ export default function Scene() {
 
         {/* A built, proven new version waits: one flashing button, press to switch and reload (src/lib/oasis-update-client.ts). */}
         {!hostedMode && <UpgradeRailButton />}
-
-        {/* ─═̷─ AgentQuickLauncher rail button retired 2026-05-20.
-            All agent summoning lives in the Spellbook now (B key,
-            "Agents" page). Component kept mounted (open=false) so it
-            can still be opened via legacy event listeners / deep links;
-            its onToggle is wired to the spellbook handler instead. ─═̷─ */}
-        {/* No quick agent launcher on the public Oasis: no agent runs there (the owner, 28 Nov). */}
-        {!villageProfile && !hostedMode && !slideDeck && (
-          <AgentQuickLauncher
-            isOpen={agentLauncherOpen}
-            mode={agentLauncherMode}
-            onToggle={() => setAgentLauncherOpen(open => !open)}
-            onClose={() => setAgentLauncherOpen(false)}
-            onMode={mode => setAgentLauncherMode(mode)}
-            onOpen2d={openQuickAgentPanel}
-            onPlace3d={type => {
-              // The launcher only shows off the hosted door: Real-time opens the one realtime call panel there too.
-              if (type === 'realtime') {
-                setAgentLauncherOpen(false)
-                requestRealtimeCall()
-              } else placeQuickAgentWindow(type)
-            }}
-            canUseLocalAgents={!hostedMode && canUseAgentPanels && !hideEditTools}
-            hideRailButton
-          />
-        )}
 
         <SettingsMenu opacity={settingsMenuOpacity}>
           <ConfigMenu
@@ -2881,9 +2495,6 @@ export default function Scene() {
       {/* A slide deck is a presentation: the room chip would sit behind its Present button, and its rooms mean nothing there (the owner, 15 Dec). */}
       {!slideDeck && <RoomChip />}
 
-      {/* 📋 Mindcraft 3D — Mission Window (outside Canvas, bridged via Zustand) */}
-      {canUseLocalPanels && !villageProfile && <MindcraftMissionWindowBridge />}
-
       {/* ⏪ Action Log */}
       {canUseLocalPanels && (
         <ActionLogPanel
@@ -2893,97 +2504,17 @@ export default function Scene() {
       )}
 
 
-      {/* 🧙 Merlin — AI World Builder — hidden in view mode */}
-      {/* ─═̷─ The village replaces the per-turn Claude Code panels (Merlin / Anorak / Codex /
-          Anorak Pro) and the realtime-NPC / bridge panels with engine agents. Not deleted yet. ─═̷─ */}
-      {canUseAgentPanels && !hideEditTools && !villageProfile && (
-        <MerlinPanel
-          isOpen={merlinOpen}
-          onClose={() => setMerlinOpen(false)}
-        />
-      )}
-
-      {/* 💻 Anorak — Claude Code Agent — admin only */}
-      {canUseAgentPanels && !villageProfile && (
-        <AnorakPanel
-          isOpen={claudeCodeOpen}
-          onClose={() => setClaudeCodeOpen(false)}
-        />
-      )}
-      {/* 🔮 Anorak Pro — Autonomous dev pipeline — admin only */}
-      {canUseAgentPanels && !villageProfile && (
-        <CodexPanel
-          isOpen={codexOpen}
-          onClose={() => setCodexOpen(false)}
-        />
-      )}
-      {canUseAgentPanels && !villageProfile && (
-        <AnorakProPanel
-          isOpen={anorakProOpen}
-          onClose={() => setAnorakProOpen(false)}
-        />
-      )}
-
-      {/* 🧿 Parzival — Autonomous Brain */}
-      {canUseHermesPanel && !villageProfile && (
-        <HermesPanel
-          isOpen={hermesOpen}
-          onClose={() => setHermesOpen(false)}
-        />
-      )}
-      {!villageProfile && (!hostedMode || openclawMounted) && (
-        <OpenclawPanel
-          isOpen={openclawOpen}
-          onClose={closeOpenclawPanel}
-        />
-      )}
-      {!villageProfile && (!hostedMode || geminiMounted) && (
+      {/* Gemini Live, closed: the test altar's tutor review starts it through 'oasis:gemini-live-prompt' (store/oasisStore).
+          The old 2D Hermes, OpenClaw and Realtime panels are gone (One Oasis, 19 Dec): nothing opened them any more. */}
+      {(!hostedMode || geminiMounted) && (
         <GeminiLivePanel
           isOpen={geminiOpen}
           onClose={() => setGeminiOpen(false)}
+          onRequestOpen={openGeminiPanel}
         />
       )}
       {/* The one realtime call panel: opens on 'oasis:open-realtime-call' or ?call=<provider>; never on the hosted door */}
       {!hostedMode && <RealtimeCallPanel />}
-      {!villageProfile && (!hostedMode || realtimeMounted) && (
-        <RealtimePanel
-          isOpen={realtimeOpen}
-          onClose={() => setRealtimeOpen(false)}
-        />
-      )}
-      {canUseLocalPanels && !villageProfile && (
-        <LipSyncLabPanel
-          isOpen={lipSyncLabOpen}
-          onClose={() => setLipSyncLabOpen(false)}
-        />
-      )}
-      {SHOW_LEGACY_PARZIVAL_PANEL && canUseLocalPanels && (
-        <ParzivalPanel
-          isOpen={parzivalOpen}
-          onClose={() => setParzivalOpen(false)}
-        />
-      )}
-
-      {/* ⚡ DevCraft — Productivity Terminal */}
-      {SHOW_LEGACY_DEVCRAFT_PANEL && canUseLocalPanels && (devcraftOpen ? (
-        <div
-          style={{
-            position: 'fixed',
-            top: 40, left: 40, bottom: 40, right: 40,
-            zIndex: 'var(--z-panel)',
-            borderRadius: 16,
-            overflow: 'hidden',
-            boxShadow: '0 0 40px rgba(0,255,65,0.15), 0 8px 32px rgba(0,0,0,0.5)',
-            border: '1px solid rgba(0,255,65,0.2)',
-            backdropFilter: 'blur(2px)',
-          }}
-        >
-          <DevcraftPanel onClose={() => setDevcraftOpen(false)} />
-        </div>
-      ) : (
-        <DevcraftMiniBar onExpand={() => setDevcraftOpen(true)} />
-      ))}
-
       {/* 🔮 Feedback — disabled in local mode (legacy from b7_oasis SaaS) */}
 
       {/* 📡 Console — Live Server Logs — admin only */}
