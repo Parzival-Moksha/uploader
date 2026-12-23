@@ -92,7 +92,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/ground/` | 37 | Poly Haven (polyhaven.com) | CC0 1.0 |
 | `public/ground/sbs1/` | 125 | Screaming Brain Studios, Tiny Texture Pack | CC0 1.0 |
 | `public/ground/sbs2/` | 160 | Screaming Brain Studios, Tiny Texture Pack 2 | CC0 1.0 |
-| `public/hdri/` | 28 | Poly Haven (polyhaven.com) and ambientCG night skies | CC0 1.0 |
+| `public/hdri/` | 29 | Poly Haven (polyhaven.com) and ambientCG night skies | CC0 1.0 |
 | `public/icons/` | 6 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/lipsync/wlipsync/` | 4 | mrxz, wLipSync (browser runtime and starter profile) | MIT |
 | `public/media-library/audio/nightingale-evening.mp3` | 1 | Adam Clark, "Nightingale song May 2012" (South Norfolk, UK; archive.org/details/NightingaleSongMay2012); trimmed, evened and levelled for the Oasis | CC0 1.0 (the edits too) |
@@ -105,6 +105,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/media-library/video/mo-sri-memeothy-steinberger.mp4` | 1 | the Oasis's author: mo sri memeothy steinberger (song on video, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
 | `public/media-library/video/pihkal.en.vtt` | 1 | the lyrics of PIHKAL, as captions (checked by him, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
 | `public/media-library/video/pihkal.mp4` | 1 | the Oasis's author: PIHKAL (song on video, 29 Nov 2026) | Performed by the Oasis's author, shipped with the Oasis by him |
+| `public/models/collab/` | 7 | the Oasis | Made by us: built from code (procedural meshes and procedurally drawn stone, brass, wood, moss, flame and foliage textures in scripts/collab-plaza/, no source images or scans), 22 Dec 2026; MIT with the code |
 | `public/models/cyberpunk/` | 74 | Quaternius, Cyberpunk Game Kit | CC0 1.0 |
 | `public/models/fantasy-props/` | 201 | Quaternius, Fantasy RPG Pack | CC0 1.0 |
 | `public/models/highlands-fantasy/` | 17 | Visions Mind (V. E. Guerreiro), "Highlands Fantasy" 3D buildings pack, visionsmind.itch.io/highlands-fantasy-pack-3d | CC0 1.0 |

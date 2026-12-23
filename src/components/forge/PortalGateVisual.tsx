@@ -488,6 +488,8 @@ const PORTAL_SKY_APERTURE_FRAGMENT_SHADER = `
 precision highp float;
 
 uniform sampler2D uSky;
+uniform sampler2D uNextSky;
+uniform float uSkyMix;
 uniform float uShape;
 uniform float uIntensity;
 uniform vec3 uTint;
@@ -527,9 +529,15 @@ void main() {
   );
 
   // HDRI texture sample if available; otherwise dark fallback.
-  vec3 color = uHasSky > 0.5
-    ? texture2D(uSky, skyUv).rgb * uTint * uIntensity
-    : vec3(0.012, 0.014, 0.04) * uIntensity;
+  vec3 color = vec3(0.012, 0.014, 0.04);
+  if (uHasSky > 0.5) {
+    color = texture2D(uSky, skyUv).rgb;
+    if (uSkyMix > 0.0) {
+      color = mix(color, texture2D(uNextSky, skyUv).rgb, smoothstep(0.0, 1.0, uSkyMix));
+    }
+    color *= uTint;
+  }
+  color *= uIntensity;
 
   // Tiny inner-edge fade so the rim sits like glass against the frame.
   color *= 1.0 - smoothstep(0.985, 1.0, mask) * 0.22;
@@ -538,32 +546,47 @@ void main() {
 }
 `
 
-// Singleton HDRI loader. The night-sky JPG is shared by every gate's aperture
-// — one fetch, one GPU upload, every PortalSkyAperture samples the same
-// texture by world-direction. Lazy because we don't want to fetch during SSR.
-// 2K (0.24 MB): an aperture is a small part of the screen, and the 4K (5.5 MB) was the biggest file of a first visit
-// (Perf, 27 Nov). The 4K stays for worlds that use it as their sky (sky-backgrounds 'night001').
+// Every gate samples the same night sky by world direction. The hosted arrival uses a smaller image
+// until a player approaches a gate. The 2K texture remains the close-up and desktop-local image.
 const PORTAL_SKY_HDRI_PATH = '/hdri/NightSkyHDRI001_2K_TONEMAPPED.jpg'
-let _portalSkyTexture: THREE.Texture | null = null
+const PORTAL_SKY_PREVIEW_PATH = '/hdri/NightSkyHDRI001_1K_TONEMAPPED.jpg'
+const STAGE_PORTAL_SKY = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+const PORTAL_SKY_BLEND_SECONDS = 0.22
+let portalSkyPreview: THREE.Texture | null = null
+let portalSkyFull: THREE.Texture | null = null
+
+function loadPortalSky(path: string): THREE.Texture {
+  const tex = new THREE.TextureLoader().load(`${process.env.NEXT_PUBLIC_BASE_PATH || ''}${path}`)
+  tex.colorSpace = THREE.SRGBColorSpace
+  tex.wrapS = THREE.RepeatWrapping
+  tex.wrapT = THREE.ClampToEdgeWrapping
+  tex.minFilter = THREE.LinearMipmapLinearFilter
+  tex.magFilter = THREE.LinearFilter
+  tex.generateMipmaps = true
+  return tex
+}
+
 function getPortalSkyTexture(): THREE.Texture | null {
   if (typeof window === 'undefined') return null
-  if (!_portalSkyTexture) {
-    const tex = new THREE.TextureLoader().load(
-      `${process.env.NEXT_PUBLIC_BASE_PATH || ''}${PORTAL_SKY_HDRI_PATH}`,
-    )
-    tex.colorSpace = THREE.SRGBColorSpace
-    tex.wrapS = THREE.RepeatWrapping
-    tex.wrapT = THREE.ClampToEdgeWrapping
-    tex.minFilter = THREE.LinearMipmapLinearFilter
-    tex.magFilter = THREE.LinearFilter
-    tex.generateMipmaps = true
-    _portalSkyTexture = tex
-  }
-  return _portalSkyTexture
+  if (STAGE_PORTAL_SKY) return portalSkyPreview ??= loadPortalSky(PORTAL_SKY_PREVIEW_PATH)
+  return portalSkyFull ??= loadPortalSky(PORTAL_SKY_HDRI_PATH)
 }
 
 export function preloadPortalGateVisualAssets(): void {
   void getPortalSkyTexture()
+}
+
+export function refinePortalSkyOnApproach(
+  gate: PortalGate,
+  previous: readonly [number, number, number] | null,
+  position: readonly [number, number, number],
+): void {
+  if (!STAGE_PORTAL_SKY || portalSkyFull || !previous) return
+  const [x, , z] = gate.position
+  const distanceSq = (position[0] - x) ** 2 + (position[2] - z) ** 2
+  const aheadOfPrevious = distanceSq < (previous[0] - x) ** 2 + (previous[2] - z) ** 2
+  const stepSq = (position[0] - previous[0]) ** 2 + (position[2] - previous[2]) ** 2
+  if (distanceSq < 36 && aheadOfPrevious && stepSq > 0.0001 && stepSq < 2.25) portalSkyFull = loadPortalSky(PORTAL_SKY_HDRI_PATH)
 }
 
 function PortalSkyAperture({
@@ -584,11 +607,13 @@ function PortalSkyAperture({
   intensity?: number
   inert?: boolean
 }) {
-  const skyTexture = getPortalSkyTexture()
+  const [skyTexture] = useState(() => portalSkyFull?.image ? portalSkyFull : getPortalSkyTexture())
   const material = useMemo(() => new THREE.ShaderMaterial({
     uniforms: {
       uSky: { value: skyTexture },
-      uHasSky: { value: skyTexture ? 1 : 0 },
+      uNextSky: { value: skyTexture },
+      uSkyMix: { value: 0 },
+      uHasSky: { value: skyTexture?.image ? 1 : 0 },
       uShape: { value: PORTAL_APERTURE_SHAPES[shape] },
       uIntensity: { value: inert ? intensity * 0.6 : intensity },
       uTint: { value: new THREE.Color(inert ? '#a0a0b0' : '#ffffff') },
@@ -603,13 +628,29 @@ function PortalSkyAperture({
 
   useEffect(() => () => material.dispose(), [material])
 
-  // Refresh the uniform if the texture finishes loading after material creation.
-  useFrame(() => {
-    if (skyTexture && skyTexture.image && material.uniforms.uHasSky.value === 0) {
-      material.uniforms.uSky.value = skyTexture
-      material.uniforms.uHasSky.value = 1
-    }
+  // Keep the preview in the upload frame. Blend detail over the following frames, then return to one sample.
+  useFrame((_, delta) => {
     void seed
+    const readyTexture = portalSkyFull?.image ? portalSkyFull : skyTexture
+    if (!readyTexture?.image) return
+    const { uSky, uNextSky, uSkyMix, uHasSky } = material.uniforms
+    if (!uHasSky.value) {
+      uSky.value = readyTexture
+      uNextSky.value = readyTexture
+      uHasSky.value = 1
+      return
+    }
+    if (uSky.value === readyTexture) return
+    if (uNextSky.value !== readyTexture) {
+      uNextSky.value = readyTexture
+      uSkyMix.value = 0
+      return
+    }
+    uSkyMix.value = Math.min(1, uSkyMix.value + Math.min(delta, 0.05) / PORTAL_SKY_BLEND_SECONDS)
+    if (uSkyMix.value === 1) {
+      uSky.value = readyTexture
+      uSkyMix.value = 0
+    }
   })
 
   return (

@@ -53,6 +53,7 @@ import { computeNameplateMetrics, drawRemoteNameplate, NAMEPLATE_FONT } from '..
 import { tagScale } from '../../lib/village/village-tags'
 import { VillageCorpseDrop, useVillageCombatPose } from '../village/VillageCombatHud'
 import { REMOTE_CAST_GESTURE_MS, getRemoteCast, isEventDrivenAnim } from '../../lib/remote-cast'
+import { PLAYER_IDLE_SPEED, remoteGait } from '../../lib/forge/move-speeds'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
 import { capMaterialTextures, PHONE_OTHER_BODY_TEXTURE_MAX } from '../../lib/forge/texture-cap'
 import { useCollabGlb } from '../../lib/collab/collab-avatar-client'
@@ -85,11 +86,7 @@ export interface RemoteVRMAvatarProps {
   chatBubbleId?: string
 }
 
-// Animation thresholds aligned with PlayerAvatar's TPS speeds:
-//   default WASD = 3.0 m/s (TPS_BASE_SPEED), shift = 12.0 (sprint x4),
-//   space = 0.75 (walk x0.25). Plain WASD is a walk, the run shows only on the way
-//   to a sprint; the controller plays each at the real speed over its measured stride.
-const WALK_SPEED = 0.1
+// Fallback for senders without a gait or measured strides.
 const RUN_SPEED = 4.2
 const SPRINT_SPEED = 7.5
 const CROSSFADE_SECONDS = 0.15
@@ -400,7 +397,7 @@ function VRMBodyFrom({
     if (!vrm) return
     const controller = new AnimationController(vrm, {
       crossfadeDuration: CROSSFADE_SECONDS,
-      walkSpeedThreshold: WALK_SPEED,
+      walkSpeedThreshold: PLAYER_IDLE_SPEED,
       runSpeedThreshold: RUN_SPEED,
       sprintSpeedThreshold: SPRINT_SPEED,
     })
@@ -575,7 +572,8 @@ function VRMBodyFrom({
     // A custom clip just ended (a knock-down got up, a dance stopped): back to idle, not frozen on its last frame.
     if (lastCustomAnimRef.current !== null && controller?.state === 'custom') controller.transitionTo('idle')
     lastCustomAnimRef.current = null
-    controller?.updateFromVelocity(speedRef.current)
+    // Snapshot timing can exaggerate a corner. Keep the sender's gait, but idle if snapshots stop.
+    controller?.updateFromVelocity(speedRef.current, remoteGait(networkAnimState))
   })
 
   if (!vrm) return null
@@ -662,7 +660,8 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
   // Speed mirror — the body's useFrame reads from a ref so we don't re-render
   // the entire VRM subtree on every speed change.
   const speedRef = useRef(0)
-  speedRef.current = speed
+  // A stop can arrive one render before the snapshot speed is cleared.
+  speedRef.current = animState === 'idle' ? 0 : speed
   const animStateRef = useRef('idle')
   // Hit poses come from this screen's own hit events, casts from the bolts (remote-cast.ts); the same names sent over
   // the network are ignored, so a player stuck in one on their own screen is not shown stuck here.

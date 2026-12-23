@@ -82,8 +82,8 @@ export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touc
         // Two ways in (Anorak, 1 Dec; Battlemage's 0689b93b: E in the rune circle opens the same summon menu), worded
         // for what is on screen: the list open (an empty village opens it by itself) or closed.
         : agentsList?.open
-          ? ['An agent is an AI that lives here and builds with you. Press ', agentsList.empty ? 'Summon a guide' : 'Summon an agent', ' in the list on the left, or stand in the glowing circle and press ', c('use'), '.']
-          : ['An agent is an AI that lives here and builds with you. Press the Agents button on the left, or stand in the glowing circle and press ', c('use'), '. Pick ', runtime === 'codex' ? 'Codex.' : runtime === 'claude' ? 'Claude Code.' : 'Claude Code or Codex.'],
+          ? ['An agent is an AI that lives here and builds with you. Press ', agentsList.empty ? 'Summon a guide' : 'Summon an agent', ' in the list on the left. Inside a glowing circle you can also press ', c('use'), '.']
+          : ['An agent is an AI that lives here and builds with you. Press the Agents button on the left, or press ', c('use'), ' inside a glowing circle. Pick ', runtime === 'codex' ? 'Codex.' : runtime === 'claude' ? 'Claude Code.' : 'Claude Code or Codex.'],
     }
     case 'talk-agent': return {
       title: 'Talk to your agent',

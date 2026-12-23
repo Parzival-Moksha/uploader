@@ -9,6 +9,8 @@ import type { EngineConnectionStatus } from '../store/slices/agentEngineSlice'
 export const ENGINE_GRACE_MS = 8_000
 /** Failed /api/health checks in a row before the Oasis server counts as down (one can be a hiccup). */
 export const SERVER_FAILS_DOWN = 2
+/** So many in a row (about a minute): trying again has not helped. */
+export const SERVER_FAILS_LONG = 6
 
 export interface WatchInput {
   now: number
@@ -37,6 +39,8 @@ export interface WatchInput {
    * Oasis is built as the package's edition since 28 Nov and showed the package's start line to strangers).
    */
   hosted?: boolean
+  /** In somebody's online world: `visitor` came by a link and runs nothing, `own` stands there with their own Oasis. */
+  online?: 'visitor' | 'own' | null
 }
 
 /** What a visitor of the hosted Oasis is told while its server does not answer. */
@@ -64,11 +68,16 @@ export function connectionWarnings(input: WatchInput): ConnectionWarningLine[] {
   }
   const start = input.packaged ? START_PACKAGED : null
   const serverDown = input.serverFailures >= SERVER_FAILS_DOWN
-  if (serverDown) {
+  if (serverDown && input.online) {
+    const long = input.serverFailures >= SERVER_FAILS_LONG
+    // Reloading does not help who runs the server that is gone: they get its start line.
+    const help = input.online === 'visitor' ? 'Reload the page.' : `Your own Oasis does not answer. ${start || 'Run pnpm dev.'}`
+    out.push({ id: 'oasis', title: 'Connection lost', detail: long ? help : 'Trying again.' })
+  } else if (serverDown) {
     out.push({ id: 'oasis', title: 'Oasis server offline', detail: input.hosted ? HOSTED_SERVER_DOWN : `Nothing saves or loads until it is back. ${start || 'Run pnpm dev.'}` })
   }
   // A public site has no agent engine or relay of the visitor's to start: only the server line.
-  if (input.hosted) return out
+  if (input.hosted || input.online === 'visitor') return out
   const engine = input.engine
   if (engine && engine.status !== 'disabled' && engine.status !== 'open' && input.now - engine.since >= ENGINE_GRACE_MS) {
     const retryIn = engine.nextRetryAt ? Math.max(0, Math.ceil((engine.nextRetryAt - input.now) / 1000)) : null

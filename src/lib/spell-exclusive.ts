@@ -58,6 +58,24 @@ export const EDIT_TOOL_SPELLS: ReadonlySet<SpellId> = new Set<SpellId>([
   'brush-wand', 'ground-texture', 'ground-elevation', 'sky-background', 'lights', 'text-3d', 'catalog-place',
 ])
 
+/** The window a spell opens, by its id in the window order (lib/ui-kit/layers.ts), or null for a spell without one. */
+export function spellWindowId(id: SpellId): string | null {
+  switch (id) {
+    case 'lights': return 'lights-panel'
+    case 'sky-background': return 'sky-panel'
+    case 'brush-wand': return 'paint-brush-panel'
+    case 'text-3d': return 'text3d-panel'
+    case 'ground-texture': case 'ground-elevation': return `spelltab-${id}`
+    default: return surfacesOf(id).includes('spelltabs') ? `spelltab-${id}` : null
+  }
+}
+
+/** Picking a spell (dock or book) whose window is up already puts it away (the owner, 22 Dec: its own tile closes it, like the X and Esc). */
+export function pickPutsAway(id: SpellId, isWindowOpen: (windowId: string) => boolean): boolean {
+  const windowId = spellWindowId(id)
+  return windowId !== null && isWindowOpen(windowId)
+}
+
 /** The slice of the world store a spell's windows live in. */
 export interface SpellStoreLike {
   paintMode: boolean

@@ -62,6 +62,7 @@ export const defaultSettings: OasisSettings = {
   boltSmoke: true,
   panelsInScene: true,
   combatLockOn: false,
+  returnAfterFall: true,
   // SOUND LAB — sensible defaults; sliders go 0-1.
   masterVolume: 0.8,
   sfxVolume: 0.85,
@@ -622,7 +623,7 @@ const _BASE_ASSET_CATALOG: AssetDefinition[] = [
   { id: 'qs_prop_access_point', name: 'Access Point', path: '/models/quaternius-scifi/Props/Prop_AccessPoint.gltf', category: 'scifi', defaultScale: 1.5 },
 
   // Drawn by code (src/lib/procedural-objects.ts): the village's summoning circle, to place anywhere.
-  { id: 'summoning-circle', name: 'Summoning Circle', path: 'procedural:summoning-circle', category: 'fantasy', defaultScale: 1, shortLabel: 'Summoning Circle', description: 'A mystical circle of turning runes with a breathing green glow and motes of light rising from it.', tags: ['summoning', 'circle', 'magic', 'runes', 'glow', 'portal', 'ritual'] },
+  { id: 'summoning-circle', name: 'Summoning Circle', path: 'procedural:summoning-circle', category: 'functional', defaultScale: 1, shortLabel: 'Summoning Circle', description: 'A glowing ring of runes. Stand inside to open the agent summon menu in your local Oasis.', tags: ['summoning', 'circle', 'magic', 'runes', 'glow', 'portal', 'ritual'] },
 
   // ─═══─ FANTASY PROPS (Quaternius Fantasy Props MegaKit) ─═══─
   { id: 'qf_anvil_log', name: 'Anvil on Log', path: '/models/fantasy-props/Anvil_Log.gltf', category: 'fantasy', defaultScale: 1.5 },

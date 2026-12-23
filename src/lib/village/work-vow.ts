@@ -128,6 +128,33 @@ export interface WorkTabRecord {
 
 export interface WorkQuestXp { id: string; title: string; xp: number; at: number }
 
+/**
+ * XP granted by the owner's key for a landed pull request on an Online Mission.
+ * Stored separately from `days` (counted work time) so counted time stays pure while this XP still
+ * raises the player's own level and appears as its own line in CharacterMenu.
+ * Numbers + mission ID only — never stranger-authored text.
+ */
+export interface WorkOnlineMissionXp {
+  id: string
+  num: number
+  prNumber: number
+  xp: number
+  awardedAt: number
+  at: number
+  date: string
+}
+
+/** Local anti-inflation caps: an online server's word alone cannot raise a player's level unchecked. */
+export const ONLINE_MISSION_XP_PER_MISSION_MAX = 1000
+export const ONLINE_MISSION_XP_DAILY_MAX = 1000
+export const ONLINE_MISSION_XP_WEEKLY_MAX = 3000
+export const ONLINE_MISSION_XP_ID_SHAPE = /^[A-Za-z0-9_-]{8,64}$/
+
+export type OnlineMissionXpStatus = 'awarded' | 'duplicate' | 'capped-day' | 'capped-week' | 'invalid'
+export type OnlineMissionXpOutcome =
+  | { file: WorkFile; status: 'awarded'; awarded: true }
+  | { file: WorkFile; status: Exclude<OnlineMissionXpStatus, 'awarded'>; awarded: false }
+
 export interface WorkManualEntry {
   seconds: number
   xp: number
@@ -230,6 +257,8 @@ export interface WorkFile {
   commits?: Commitment[]
   /** Agent hours: the latest event booked per agent and kind, so a replayed or doubled event is not booked twice. */
   marks?: Record<string, number>
+  /** Landed online-mission PR XP: separate from counted work time, capped locally, once ever per mission ID. */
+  onlineMissionXp?: WorkOnlineMissionXp[]
 }
 
 export function emptyWorkFile(): WorkFile {
@@ -343,6 +372,21 @@ export function parseWorkFile(value: unknown): WorkFile {
   if (raw.marks && typeof raw.marks === 'object') {
     for (const [key, ts] of Object.entries(raw.marks)) if (num(ts)) (file.marks ||= {})[key] = ts as number
   }
+  if (Array.isArray(raw.onlineMissionXp)) {
+    const seen = new Set<string>()
+    for (const entry of raw.onlineMissionXp) {
+      if (!entry || typeof entry !== 'object') continue
+      const id = typeof entry.id === 'string' ? entry.id : ''
+      const date = typeof entry.date === 'string' ? entry.date : ''
+      const mNum = typeof entry.num === 'number' && Number.isSafeInteger(entry.num) && entry.num >= 1 ? entry.num : 0
+      const pr = typeof entry.prNumber === 'number' && Number.isSafeInteger(entry.prNumber) && entry.prNumber >= 1 ? entry.prNumber : 0
+      const xp = typeof entry.xp === 'number' && Number.isSafeInteger(entry.xp) && entry.xp >= 1 && entry.xp <= ONLINE_MISSION_XP_PER_MISSION_MAX ? entry.xp : 0
+      const awardedAt = num(entry.awardedAt)
+      if (!ONLINE_MISSION_XP_ID_SHAPE.test(id) || seen.has(id) || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !mNum || !pr || !xp || !awardedAt) continue
+      seen.add(id)
+      ;(file.onlineMissionXp ||= []).push({ id, num: mNum, prNumber: pr, xp, awardedAt, at: num(entry.at), date })
+    }
+  }
   if (raw.holder && typeof raw.holder.tab === 'string') file.holder = { tab: raw.holder.tab, seq: num(raw.holder.seq), at: num(raw.holder.at), ...(typeof raw.holder.client === 'string' ? { client: raw.holder.client } : {}) }
   return file
 }
@@ -389,6 +433,61 @@ export function addQuestXp(input: WorkFile, entry: { date: string; id: string; t
   const day = file.days[entry.date] || (file.days[entry.date] = { freeSeconds: 0, freeXp: 0, missions: {} })
   ;(day.questXp ||= []).push({ id: entry.id, title: entry.title.replace(/\s+/g, ' ').trim().slice(0, 120), xp, at: now })
   return { file, awarded: true }
+}
+
+/**
+ * Book landed online-mission PR XP into the local work book, separate from counted work time.
+ * Enforces once-ever per mission ID, per-mission cap (<= 1000), local-day cap (<= 1000), and rolling
+ * 7-day cap (<= 3000) so an online server's word alone cannot inflate a player's level.
+ */
+export function addOnlineMissionXp(
+  input: WorkFile,
+  entry: { date: string; id: string; num: number; prNumber: number; xp: number; awardedAt: number },
+  now: number,
+): OnlineMissionXpOutcome {
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(entry.date)
+    || typeof entry.id !== 'string'
+    || !ONLINE_MISSION_XP_ID_SHAPE.test(entry.id)
+    || !Number.isSafeInteger(entry.num) || entry.num < 1
+    || !Number.isSafeInteger(entry.prNumber) || entry.prNumber < 1
+    || !Number.isSafeInteger(entry.xp) || entry.xp < 1 || entry.xp > ONLINE_MISSION_XP_PER_MISSION_MAX
+    || typeof entry.awardedAt !== 'number' || !Number.isFinite(entry.awardedAt) || entry.awardedAt <= 0
+  ) {
+    return { file: input, status: 'invalid', awarded: false }
+  }
+  const existing = input.onlineMissionXp || []
+  if (existing.some(item => item.id === entry.id)) {
+    return { file: input, status: 'duplicate', awarded: false }
+  }
+  const dayTotal = existing.reduce((sum, item) => (item.date === entry.date ? sum + item.xp : sum), 0)
+  if (dayTotal + entry.xp > ONLINE_MISSION_XP_DAILY_MAX) {
+    return { file: input, status: 'capped-day', awarded: false }
+  }
+  const weekStart = addDays(entry.date, -6)
+  const weekTotal = existing.reduce((sum, item) => (item.date >= weekStart && item.date <= entry.date ? sum + item.xp : sum), 0)
+  if (weekTotal + entry.xp > ONLINE_MISSION_XP_WEEKLY_MAX) {
+    return { file: input, status: 'capped-week', awarded: false }
+  }
+  const file: WorkFile = JSON.parse(JSON.stringify(input))
+  ;(file.onlineMissionXp ||= []).push({
+    id: entry.id,
+    num: entry.num,
+    prNumber: entry.prNumber,
+    xp: entry.xp,
+    awardedAt: entry.awardedAt,
+    at: now,
+    date: entry.date,
+  })
+  return { file, status: 'awarded', awarded: true }
+}
+
+/** Total landed online-mission PR XP and mission count (separate from counted work time). */
+export function onlineMissionXpSummary(file: Pick<WorkFile, 'onlineMissionXp'>): { xp: number; count: number } {
+  const list = file.onlineMissionXp || []
+  let xp = 0
+  for (const item of list) xp += item.xp
+  return { xp, count: list.length }
 }
 
 export function addManualTime(input: WorkFile, entry: { date: string; seconds: number; reason: string; valor?: number; multiplier?: number }, now: number): WorkFile {
@@ -579,7 +678,8 @@ export function applyWorkBeat(input: WorkFile, beat: WorkBeat, now: number, offs
     noteTab(file, localDay(now, offsetMinutes), beat, today, now)
     noteTab(file, localDay(midnight - 1, offsetMinutes), beat, credited - today, now)
   }
-  file.holder = { tab: beat.tab, seq: beat.seq, at: now, ...(beat.client ? { client: beat.client } : {}) }
+  // An older request may have queued behind Done. Never reopen seconds already paid by a run.
+  file.holder = { tab: beat.tab, seq: beat.seq, at: Math.max(holder.at, now), ...(beat.client ? { client: beat.client } : {}) }
   return { file, counting: true, credited }
 }
 

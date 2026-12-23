@@ -90,6 +90,7 @@ export function saveIntroChoice(choice: IntroChoice): void {
 export const INTRO_FADE_IN_MS = 350
 export const INTRO_VISIBLE_MS = 3000
 export const INTRO_FADE_OUT_MS = 700
+export const INTRO_SHADER_CAP_MS = 2500
 /** If the canvas never shows up (a failed load), the overlay still leaves after this long. */
 export const INTRO_HARD_CAP_MS = 10000
 
@@ -131,22 +132,26 @@ export function introWorldOnScreenAt(i: { nowMs: number; walkableAt: number | nu
 
 export type IntroPhase = 'showing' | 'leaving' | 'gone'
 
-/**
- * Where the overlay is in its life. The three seconds count from the moment the world's canvas is
- * on screen (`sceneAtMs`), so they are spent over the world and not over the black page before it.
- * All times are on one clock (performance.now()).
- */
-/**
- * The intro's phase. On the owner's Oasis it shows INTRO_VISIBLE_MS over the drawn canvas. With `playableAtMs` (the
- * deployed Oasis; Perf, 4 Dec, from the Innkeeper's cold first-load table: on a phone the intro stayed 5.3 s after the
- * world was walkable, a stranger's first minutes are where they leave) it starts fading the moment the world is walkable
- * and is gone INTRO_FADE_OUT_MS later. The hard cap holds either way.
- */
-export function introPhase(nowMs: number, mountedAtMs: number, sceneAtMs: number | null, playableAtMs?: number | null): IntroPhase {
+/** Only budget extra shader time if the local world is playable at least one
+ * fade before the normal exit. Later starts in Oasis Dusk spent the entire
+ * allowance and still stalled after the picture cleared. */
+export function canWaitForLocalDraw(walkableAtMs: number, normalFadeAtMs: number): boolean {
+  return walkableAtMs + INTRO_FADE_OUT_MS <= normalFadeAtMs
+}
+
+/** The normal fade starts at the same time on a ready page. A late draw can
+ * postpone it once, by at most 2.5 s, and never past the overall hard cap. */
+export function introFadeAt(mountedAtMs: number, sceneAtMs: number | null, playableAtMs?: number | null, drawnAtMs: number | null = 0): number {
   const cap = mountedAtMs + INTRO_HARD_CAP_MS
-  const end = playableAtMs !== undefined
-    ? (playableAtMs === null ? cap : Math.min(cap, playableAtMs + INTRO_FADE_OUT_MS))
-    : sceneAtMs === null ? cap : Math.min(cap, sceneAtMs + INTRO_VISIBLE_MS)
+  const fade = playableAtMs !== undefined
+    ? playableAtMs ?? cap
+    : sceneAtMs === null ? cap : sceneAtMs + INTRO_VISIBLE_MS - INTRO_FADE_OUT_MS
+  const release = Math.max(fade, Math.min(drawnAtMs ?? cap, fade + INTRO_SHADER_CAP_MS))
+  return Math.min(cap - INTRO_FADE_OUT_MS, release)
+}
+
+export function introPhase(nowMs: number, mountedAtMs: number, sceneAtMs: number | null, playableAtMs?: number | null, drawnAtMs?: number | null): IntroPhase {
+  const end = introFadeAt(mountedAtMs, sceneAtMs, playableAtMs, drawnAtMs) + INTRO_FADE_OUT_MS
   if (nowMs >= end) return 'gone'
   if (nowMs >= end - INTRO_FADE_OUT_MS) return 'leaving'
   return 'showing'

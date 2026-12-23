@@ -544,6 +544,8 @@ class Cohere:
         self.buf = np.zeros(0, np.float32)
         self.fed = 0
         self.line = 0
+        if self.device == "cuda":
+            self.torch.cuda.reset_peak_memory_stats()
 
     def add(self, samples):
         self.buf = np.concatenate([self.buf, samples])
@@ -584,6 +586,9 @@ class Cohere:
     def stop(self):
         self._read(self.buf)
         self.buf = np.zeros(0, np.float32)
+        # It may stay loaded for the next message: what this one worked with goes back to the card
+        if self.device == "cuda":
+            self.torch.cuda.empty_cache()
 
 
 def quiet_cut(audio, end, window, step):
@@ -688,6 +693,11 @@ def on_disk(name, models_dir):
 
 
 # --- the loop ---------------------------------------------------------------------------------------------------------
+def where(engine):
+    """Cohere says which device it is on: it can have moved to the processor."""
+    return {"device": engine.device} if isinstance(engine, Cohere) else {}
+
+
 def serve(name, models_dir, threads):
     t = time.perf_counter()
     try:
@@ -695,7 +705,7 @@ def serve(name, models_dir, threads):
     except Exception as e:  # a missing package, a failed download, no GPU …
         say(t="error", text=f"{type(e).__name__}: {e}")
         return 1
-    say(t="ready", model=name, load_s=round(time.perf_counter() - t, 2))
+    say(t="ready", model=name, load_s=round(time.perf_counter() - t, 2), **where(engine))
 
     active = False
     audio_s = compute_s = 0.0
@@ -756,7 +766,7 @@ def serve(name, models_dir, threads):
                 engine.stop()
                 compute_s += time.perf_counter() - t
                 active = False
-                say(t="stopped", sid=sid, audio_s=round(audio_s, 2), compute_s=round(compute_s, 3), rtf=round(compute_s / audio_s, 3) if audio_s else None)
+                say(t="stopped", sid=sid, audio_s=round(audio_s, 2), compute_s=round(compute_s, 3), rtf=round(compute_s / audio_s, 3) if audio_s else None, **where(engine))
             elif kind == "quit":
                 os._exit(0)  # skip the slow tidy-up of the model's threads
         except Exception as e:
@@ -766,6 +776,9 @@ def serve(name, models_dir, threads):
 
 def main():
     full_speed()
+    # A venv's python.exe is only a starter: who sets this process's priority needs the pid of the real one
+    if os.environ.get("EARS_TELL_PID"):
+        say(t="pid", pid=os.getpid())
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", choices=sorted(MODELS))
     ap.add_argument("--download", choices=sorted(MODELS))

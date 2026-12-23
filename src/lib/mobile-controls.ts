@@ -14,8 +14,8 @@ export interface MobileInputSnapshot {
 interface MobileControlsState extends MobileInputSnapshot {
   /** A tap not yet seen by a walking frame: a tap shorter than a frame still jumps once (Merge Kid). */
   jumpQueued: boolean
-  lookSurface: HTMLDivElement | null
-  setLookSurface: (element: HTMLDivElement | null) => void
+  lookSurface: HTMLCanvasElement | null
+  setLookSurface: (element: HTMLCanvasElement | null) => void
   setMove: (moveX: number, moveZ: number) => void
   setSprint: (sprint: boolean) => void
   setJump: (jump: boolean) => void
@@ -41,6 +41,7 @@ export function isProbablyMobileDevice(): boolean {
   const savedOverride = window.localStorage.getItem('oasis-mobile-override')
   if (savedOverride === '1') return true
   if (savedOverride === '0') return false
+  if (window.matchMedia('(pointer: fine)').matches) return false
 
   const navigatorWithHints = navigator as Navigator & {
     userAgentData?: { mobile?: boolean }

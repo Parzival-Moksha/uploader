@@ -10,6 +10,7 @@
 
 import 'server-only'
 
+import { modelGuide, readModel, storeModel, withModelImport } from './model-import'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   existsSync,
@@ -334,6 +335,8 @@ function parseSpatialWebOptions(value: unknown): SpatialWebOption[] | undefined 
 }
 
 export interface OasisToolContext {
+  /** Granted by the local transports for agent requests, never accepted in args. */
+  allowModelImport?: boolean
   source?: 'local' | 'api' | 'relay' | 'mcp' | 'merlin' | 'smoke' | string
   userId?: string
   worldId?: string
@@ -346,6 +349,7 @@ export interface OasisToolContext {
 }
 
 interface ResolvedOasisToolContext {
+  allowModelImport?: boolean
   source: string
   userId: string
   mode: OasisMode
@@ -417,6 +421,7 @@ function resolveToolContext(
     scopes: Array.isArray(context.scopes) ? context.scopes.filter((scope): scope is string => typeof scope === 'string') : [],
     requireExplicitWorld: context.requireExplicitWorld ?? (mode === 'hosted' && source === 'relay'),
     mutating: MUTATING_TOOLS.has(name),
+    allowModelImport: mode === 'local' && context.allowModelImport === true && (source === 'api' || source === 'mcp'),
     system: Boolean(context.system),
     admin: Boolean(context.admin),
     forkedWorldIds: new Map(),
@@ -1853,6 +1858,58 @@ async function loadLibraryCraftedScene(sceneId: string): Promise<CraftedScene | 
   }
 }
 
+tools.import_model = async (args) => {
+  if (!currentToolContext().allowModelImport) {
+    return { ok: false, message: 'Model import requires a local agent.', data: { status: 403 } }
+  }
+  const position = args.position === undefined ? [0, 0, -3] as const : validPos(args.position)
+  const rotation = args.rotation === undefined ? [0, 0, 0] as const : validPos(args.rotation)
+  const scale = args.scale === undefined ? 1 : args.scale
+  const solid = args.solid === undefined ? true : args.solid
+  const loop = args.loop === undefined || args.loop === true ? 'repeat' : args.loop === false ? 'once' : args.loop
+  if (!position || !rotation || typeof scale !== 'number' || !Number.isFinite(scale) || scale <= 0 ||
+    typeof solid !== 'boolean' || (loop !== 'once' && loop !== 'repeat' && loop !== 'pingpong')) {
+    return { ok: false, message: 'Use XYZ position and rotation, positive scale, boolean solid and a valid loop mode.' }
+  }
+  return withModelImport(async () => {
+    const { bytes, label, info, clip } = await readModel(args.path, args.clip)
+    const name = validStr(args.name, '').trim().slice(0, 150) || label
+    const catalogId = 'imported-model'
+    const id = `catalog-${catalogId}-${uid()}`
+    const stored = await storeModel(bytes)
+    const placement: CatalogPlacement = {
+      id, catalogId, name, glbPath: stored.glbPath, position: [...position], rotation: [...rotation], scale, solid,
+    }
+    const lockId = cleanWorldId(args.worldId) || currentToolContext().worldId || '__active__'
+    let saved = false
+    try {
+      return await withWorldLock(lockId, async () => {
+        const { worldId, state } = await loadRequestedWorld(args.worldId)
+        state.catalogPlacements = [...(state.catalogPlacements || []), placement]
+        if (clip) {
+          state.behaviors ??= {}
+          state.behaviors[id] = {
+            visible: true, movement: { type: 'static' }, animation: { clipName: clip, loop, speed: 1 },
+          }
+        }
+        await saveWorldState(worldId, state)
+        saved = true
+        const actor = mutationActorData(args)
+        emitWorldEvent('object_added', worldId, { id, catalogId, position, placement, ...actor })
+        if (clip) emitWorldEvent('behavior_set', worldId, {
+          objectId: id, movement: 'static', behavior: state.behaviors?.[id], position, ...actor,
+        })
+        return {
+          ok: true, message: `Placed ${name} (${info.triangles} triangles) in ${worldId}.`,
+          data: { worldId, ...placement, ...info, size: info.size.map(length => length * scale), clip: clip ?? null, loop },
+        }
+      })
+    } finally {
+      if (!saved) await stored.rollback().catch(() => console.warn('[import_model] Unused file', stored.glbPath))
+    }
+  })
+}
+
 tools.place_object = async (args) => {
   let catalogId = validStr(args.assetId || args.catalogId, '')
   // First try the fast path: baked-in catalog index. Then fall back to the
@@ -2551,6 +2608,7 @@ const CRAFT_TEXTURE_PRESETS = CRAFT_TEXTURE_LIBRARY.map(p => p.id)
 const CRAFT_TEXTURE_GUIDE = Object.fromEntries(CRAFT_TEXTURE_LIBRARY.map(p => [p.id, p.use || p.name]))
 
 const SELF_CRAFT_GUIDE = {
+  walking: 'Build in metres. Keep stair rises below 0.35 m and door clearances above 1.8 m. Static opaque model surfaces carry walkers. Name a node nosolid to let them pass, or solid_ followed by a name for solid glass.',
   strategyDefault: 'agent',
   geometryTypes: CRAFT_GEOMETRY_TYPES,
   shaderTypes: CRAFT_SHADER_TYPES,
@@ -2892,11 +2950,16 @@ tools.get_craft_job = async (args) => {
   }
 }
 
-tools.get_craft_guide = async () => ({
-  ok: true,
-  message: 'Self-craft guide ready. Use this schema to build explicit objects arrays for craft_scene.',
-  data: SELF_CRAFT_GUIDE,
-})
+tools.get_craft_guide = async () => {
+  const local = currentToolContext().allowModelImport
+  return {
+    ok: true,
+    message: local
+      ? 'Build custom shapes, textures and animations with a local script and import_model. For quick builds use self_craft_scene.'
+      : 'Use the primitive schema below for self_craft_scene.',
+    data: local ? { import_model: modelGuide(), ...SELF_CRAFT_GUIDE } : SELF_CRAFT_GUIDE,
+  }
+}
 
 tools.modify_object = async (args) => {
   const objectId = validStr(args.objectId || args.id, '')
@@ -4324,7 +4387,8 @@ function buildAvatarScreenshotArgs(args: Record<string, unknown>, fallbackSubjec
     width: Math.max(320, Math.min(1280, Math.round(validNum(args.width, thirdPerson ? 960 : 640)))),
     height: Math.max(180, Math.min(1280, Math.round(validNum(args.height, thirdPerson ? 540 : 640)))),
     views: [{
-      id: `${subject}-${thirdPerson ? 'tps' : 'portrait'}`,
+      // Only what the capture store keeps of a view id (api/oasis-tools): else the view reads as dropped.
+      id: `${subject.replace(/[^a-z0-9_-]+/g, '-')}-${thirdPerson ? 'tps' : 'portrait'}`,
       mode: thirdPerson ? 'third-person-follow' : 'avatar-portrait',
       agentType: subject,
       fov: validNum(args.fov, thirdPerson ? 72 : 45),
@@ -4419,6 +4483,11 @@ tools.screenshot_viewport = async (args) => {
       return { ok: false, message: error.message }
     }
     throw error
+  }
+
+  // Through nobody's eyes: the bridge could only drop such a view and report a failure that names no cause.
+  if (request.views.every(view => view.mode === 'agent-avatar-phantom' && !view.agentType)) {
+    return { ok: false, message: "agent-avatar-phantom looks through an avatar and none was named: pass agentType (whose eyes), or use mode current for the owner's camera." }
   }
 
   return new Promise<ToolResult>((resolve) => {
@@ -5158,7 +5227,7 @@ export function getPendingScreenshotRequest(options?: { worldId?: string; reques
 export const TOOL_NAMES = Object.keys(tools)
 
 const MUTATING_TOOLS = new Set([
-  'place_object', 'place_agent_window', 'place_browser_window', 'create_spatial_web_object', 'craft_scene', 'self_craft_scene', 'modify_object', 'remove_object',
+  'import_model', 'place_object', 'place_agent_window', 'place_browser_window', 'create_spatial_web_object', 'craft_scene', 'self_craft_scene', 'modify_object', 'remove_object',
   'set_sky', 'set_ground_preset', 'paint_ground_tiles', 'add_light',
   'modify_light', 'set_behavior', 'set_avatar', 'walk_avatar_to',
   'play_avatar_animation', 'create_portal_gate', 'craft_portal', 'clear_world',
@@ -5181,7 +5250,8 @@ export async function callTool(
   try {
     return await toolContextStorage.run(resolvedContext, async () => {
       // Serialize mutating operations on the intended world to prevent lost-update races.
-      if (resolvedContext.mutating) {
+      // import_model claims the process slot synchronously and locks only the final world edit.
+      if (resolvedContext.mutating && name !== 'import_model') {
         const worldId = cleanWorldId(effectiveArgs.worldId) || resolvedContext.worldId || '__active__'
         return withWorldLock(worldId, () => handler(effectiveArgs))
       }

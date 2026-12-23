@@ -264,7 +264,7 @@ function run(command, argv, options = {}) {
  * there is the release's). "dir/" is everything under it; "dir/*" only the files directly in it (profile pictures
  * sit beside the shipped avatar gallery, which is not theirs).
  */
-export const DATA_PLACES = ['.env', '.env.local', 'data/', 'prisma/data/', 'logs/', 'public/conjured/', 'public/images/',
+export const DATA_PLACES = ['.env', '.env.local', 'data/', 'prisma/data/', 'logs/', 'public/conjured/', 'public/models/imported/', 'public/images/',
   'public/generated-images/', 'public/generated-music/', 'public/generated-voices/', 'public/generated-videos/',
   'public/thumbs/', 'public/crafted-thumbs/', 'public/merlin/', 'public/portal-thumbs/', 'public/avatars/*', 'public/avatars/gallery/thumbs/*']
 /** Files that were neither the person's nor a release's are kept aside this many days after an update. */

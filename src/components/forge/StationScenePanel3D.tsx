@@ -14,7 +14,7 @@ import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber'
 import * as THREE from 'three'
 import type { SpatialWebObject } from '@/lib/spatial-web'
 import { controlCode, keyShort, matchesControl } from '@/lib/controls/keybindings'
-import { STATION_ACCENTS, stationById, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
+import { STATION_ACCENTS, STUDIO_IDS, stationById, stationExplain, stationStatus, stationStatusLine } from '@/lib/studio/studio-ids'
 import { useFeedStudioKeys, useStudioStationKeyName, useStudioStationLocked, useStudioStationWhy } from '@/lib/studio/use-studio'
 import { useStationFocused } from '@/lib/studio/use-station-focus'
 import {
@@ -90,6 +90,8 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
   const show = useOasisStore(st => st.spatialWebObjects.find(o => o.id === SHOW_SWITCH_ID)?.value)
   const styleValue = useOasisStore(st => st.spatialWebObjects.find(o => o.id === 'studio-style')?.value)
   const previews = hasPreview(key) && status === 'works'
+  const conversation = useOasisStore(st => key === 'diarization' && st.spatialWebObjects.some(o => o.id === STUDIO_IDS.shrine)
+    && st.agentEngine.order.some(id => st.agentEngine.agents[id]?.owned))
   const playing = useSyncExternalStore(subscribeStationPreview, () => stationPreviewPlaying() === object.id, () => false)
 
   // Setting it: the live panel's rules (StationPanel3D): a value only when it changes; a pick that sounds plays it.
@@ -153,8 +155,9 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
     tag: show !== undefined ? { label: showLabel(showOf(show)), color: showColor(showOf(show)) } : null,
     ms: station?.ms ? { value: `${msOf(s, station.ms)} ms`, line: msLine(s, station.ms) } : null,
     playing,
+    conversation,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [key, object.label, object.value, station, accent, kind, details, locked, why, keyName, show, playing, status])
+  }), [key, object.label, object.value, station, accent, kind, details, locked, why, keyName, show, playing, status, conversation])
   const [hover, setHover] = useState<string | null>(null)
   const [heightPx, setHeightPx] = useState(560)
   const hits = useRef<PlateHit[]>([])
@@ -253,6 +256,11 @@ export function StationScenePanel3D({ object, kind, canClickInteract, paint = pa
     event.stopPropagation()
     const t = hitAt(event)
     if (!t) return
+    if (t.id === 'conversation' && conversation) {
+      closeStationPanel()
+      window.dispatchEvent(new Event('oasis:studio-conversation'))
+      return
+    }
     if (t.id === 'hear') { if (playing) stopStationPreview(); else toggleStationPreview(object.id, previewPlan(key, s, styleValue)); return }
     if (keyName && status === 'works') { quickChangePanel(object.id); return }   // NEEDS A KEY: F's keychain
     const act = hitAction(t.id, kind, s, details, station?.ms)

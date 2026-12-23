@@ -18,6 +18,8 @@ export interface DictationLine {
 }
 
 export interface LiveDictationHandlers {
+  /** This dictation is for the owner's own agent: it may run in a quiet Online World (mic-device.ts). */
+  ownWords?: boolean
   lang?: string
   /** Every partial or final line, keyed by line number; a final line replaces its partial. */
   onLine?: (line: DictationLine) => void
@@ -136,7 +138,7 @@ export async function startLiveDictation(handlers: LiveDictationHandlers): Promi
   try {
     // The input chosen in Settings > Sound > Microphone (mic-device.ts), else the system default.
     // Through the agent mic fence: refused in a Collab Room; a room coming into view ends the dictation.
-    stream = await openMicrophone({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, { onFenced: () => finish() })
+    stream = await openMicrophone({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, { onFenced: () => finish(), ownWords: handlers.ownWords })
   } catch (error) {
     finish()
     if (error instanceof AgentMicFencedError) throw error

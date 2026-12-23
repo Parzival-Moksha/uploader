@@ -79,6 +79,7 @@ interface CreatePlacementSliceDeps<TState extends PlacementSliceState> {
   withUndo: (label: string, icon: string, fn: () => void) => void
   persist: (key: string, value: string) => void
   exitPlacementIfActive: () => void
+  scheduleSave?: () => void
   saveDelayMs?: number
   now?: () => number
   random?: () => number
@@ -109,6 +110,7 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
   withUndo,
   persist,
   exitPlacementIfActive,
+  scheduleSave: scheduleSaveDep,
   saveDelayMs = 100,
   now = Date.now,
   random = Math.random,
@@ -118,7 +120,7 @@ export function createPlacementSlice<TState extends PlacementSliceState>({
     try { require('../../lib/audio-manager').useAudioManager.getState().play('place') } catch {}
   },
 }: CreatePlacementSliceDeps<TState>): PlacementSlice {
-  const scheduleSave = () => setTimeout(() => get().saveWorldState(), saveDelayMs)
+  const scheduleSave = scheduleSaveDep ?? (() => setTimeout(() => get().saveWorldState(), saveDelayMs))
 
   const broadcastPlacementIfRealtimeSafe = (
     placement: CatalogPlacement,

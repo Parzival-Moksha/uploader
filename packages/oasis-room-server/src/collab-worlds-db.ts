@@ -17,7 +17,7 @@ import { createRequire } from 'node:module'
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { ONLINE_CODE_ALPHABET, ONLINE_LIMITS, type OnlineVisibility, type OnlineWorldMeta, type OnlineWorldPublicCard, type OnlineWorldRevision } from './collab-online-types.js'
+import { ONLINE_CODE_ALPHABET, ONLINE_LIMITS, type OnlineSpeak, type OnlineVisibility, type OnlineWorldMeta, type OnlineWorldPublicCard, type OnlineWorldRevision } from './collab-online-types.js'
 
 // ─── node:sqlite, loaded when a store opens (Node 22.13+; its ExperimentalWarning is not printed) ──────────────────────
 
@@ -93,6 +93,37 @@ const MIGRATIONS: readonly string[] = [
    );
    CREATE INDEX missions_status ON missions (status, updated_at);
    CREATE INDEX missions_creator ON missions (created_by_hash, status);`,
+  `ALTER TABLE missions ADD COLUMN num INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE missions ADD COLUMN claim_code TEXT;
+   ALTER TABLE missions ADD COLUMN pr_number INTEGER;
+   ALTER TABLE missions ADD COLUMN landed_by_github TEXT;
+   ALTER TABLE missions ADD COLUMN xp_awarded INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE missions ADD COLUMN xp_awarded_at INTEGER;
+   CREATE UNIQUE INDEX missions_num ON missions (num) WHERE num > 0;
+   CREATE TABLE mission_seq (id INTEGER PRIMARY KEY CHECK (id = 1), next_num INTEGER NOT NULL);
+   INSERT INTO mission_seq (id, next_num) VALUES (1, 1);`,
+  `CREATE TABLE world_assets (
+     world_id TEXT NOT NULL,
+     asset_id TEXT NOT NULL,
+     sha256 TEXT NOT NULL,
+     inbound_sha256 TEXT NOT NULL,
+     bytes INTEGER NOT NULL,
+     triangles INTEGER NOT NULL,
+     expanded_triangles INTEGER NOT NULL,
+     decoded_bytes INTEGER NOT NULL,
+     gpu_texture_bytes INTEGER NOT NULL,
+     morph_texture_bytes INTEGER NOT NULL,
+     status TEXT NOT NULL CHECK (status IN ('draft', 'published', 'history')),
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (world_id, asset_id)
+   );
+   CREATE INDEX world_assets_sha ON world_assets (sha256);
+   CREATE INDEX world_assets_world_status ON world_assets (world_id, status);`,
+  `ALTER TABLE worlds ADD COLUMN access_rev INTEGER NOT NULL DEFAULT 1;
+   ALTER TABLE worlds ADD COLUMN speak TEXT NOT NULL DEFAULT 'everyone' CHECK (speak IN ('everyone', 'owner', 'nobody'));`,
+  `ALTER TABLE worlds ADD COLUMN visitor_voice INTEGER NOT NULL DEFAULT 0 CHECK (visitor_voice IN (0, 1));
+   ALTER TABLE worlds ADD COLUMN guest_models INTEGER NOT NULL DEFAULT 1;
+   ALTER TABLE world_assets ADD COLUMN brought_by TEXT;`,
 ]
 export const SCHEMA_VERSION = MIGRATIONS.length
 const BACKUPS_KEPT = 3
@@ -126,9 +157,13 @@ export interface WorldRow {
   createdAt: number
   updatedAt: number
   lockedUntil: number
+  /** Goes up with every change of visibility, code or password: whoever was let in under an older one asks again. */
+  accessRev: number
+  speak: OnlineSpeak
+  visitorVoice: boolean
 }
 
-const WORLD_COLUMNS = 'id, owner, name, icon, visibility, any_edit, pvp, password, code, bytes, created_at, updated_at, locked_until'
+const WORLD_COLUMNS = 'id, owner, name, icon, visibility, any_edit, pvp, password, code, bytes, created_at, updated_at, locked_until, access_rev, speak, visitor_voice'
 
 function toWorld(r: Record<string, unknown> | undefined): WorldRow | null {
   if (!r) return null
@@ -137,6 +172,7 @@ function toWorld(r: Record<string, unknown> | undefined): WorldRow | null {
     visibility: String(r.visibility) as OnlineVisibility, anyoneCanEdit: Number(r.any_edit) === 1, pvp: Number(r.pvp) === 1,
     password: typeof r.password === 'string' ? r.password : null, code: String(r.code), bytes: Number(r.bytes),
     createdAt: Number(r.created_at), updatedAt: Number(r.updated_at), lockedUntil: Number(r.locked_until),
+    accessRev: Number(r.access_rev), speak: String(r.speak) as OnlineSpeak, visitorVoice: Number(r.visitor_voice) === 1,
   }
 }
 
@@ -154,7 +190,7 @@ export function newOnlineCode(): string {
 export function worldMeta(w: WorldRow, o: { mine: boolean; live: number; now?: number }): OnlineWorldMeta {
   const now = o.now ?? Date.now()
   return {
-    id: w.id, name: w.name, icon: w.icon, visibility: w.visibility, anyoneCanEdit: w.anyoneCanEdit, pvp: w.pvp,
+    id: w.id, name: w.name, icon: w.icon, visibility: w.visibility, anyoneCanEdit: w.anyoneCanEdit, pvp: w.pvp, speak: w.speak, visitorVoice: w.visitorVoice,
     hasPassword: Boolean(w.password), mine: o.mine, code: o.mine ? w.code : null, live: o.live,
     createdAt: w.createdAt, updatedAt: w.updatedAt, bytes: o.mine ? w.bytes : 0,
     guessingLocked: o.mine ? w.lockedUntil > now : false,
@@ -184,6 +220,8 @@ export interface WorldSettingsPatch {
   visibility?: OnlineVisibility
   anyoneCanEdit?: boolean
   pvp?: boolean
+  speak?: OnlineSpeak
+  visitorVoice?: boolean
   password?: string | null
   rotateCode?: boolean
 }
@@ -199,6 +237,7 @@ export interface StoreOptions {
 
 export class CollabStore {
   readonly db: SqlDatabase
+  readonly dir: string
   readonly file: string
   private readonly now: () => number
   private readonly log: (line: string) => void
@@ -212,6 +251,7 @@ export class CollabStore {
     this.log = o.log || (line => console.log(line))
     this.dbBytes = o.dbBytes ?? STORE_LIMITS.dbBytes
     this.worldsTotal = o.worldsTotal ?? STORE_LIMITS.worldsTotal
+    this.dir = o.dir
     fs.mkdirSync(o.dir, { recursive: true, mode: 0o700 })
     try { fs.chmodSync(o.dir, 0o700) } catch { /* Windows: no modes */ }
     this.file = path.join(o.dir, 'collab-worlds.db')
@@ -275,15 +315,17 @@ export class CollabStore {
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`),
       byId: p(`SELECT ${WORLD_COLUMNS} FROM worlds WHERE id = ?`),
       byCode: p(`SELECT ${WORLD_COLUMNS} FROM worlds WHERE code = ?`),
+      allIds: p('SELECT id, snapshot FROM worlds'),
       mine: p(`SELECT ${WORLD_COLUMNS} FROM worlds WHERE owner = ? ORDER BY updated_at DESC`),
       publicPage: p(`SELECT ${WORLD_COLUMNS} FROM worlds WHERE visibility = 'public' ORDER BY updated_at DESC, id LIMIT ? OFFSET ?`),
       snapshot: p('SELECT snapshot FROM worlds WHERE id = ?'),
-      settings: p(`UPDATE worlds SET name = ?, icon = ?, visibility = ?, any_edit = ?, pvp = ?, password = ?, code = ?, updated_at = ? WHERE id = ?`),
+      settings: p(`UPDATE worlds SET name = ?, icon = ?, visibility = ?, any_edit = ?, pvp = ?, password = ?, code = ?, speak = ?, visitor_voice = ?, access_rev = ?, updated_at = ? WHERE id = ?`),
       save: p('UPDATE worlds SET snapshot = ?, bytes = ?, updated_at = ? WHERE id = ?'),
       lock: p('UPDATE worlds SET locked_until = ? WHERE id = ?'),
       deleteWorld: p('DELETE FROM worlds WHERE id = ?'),
       deleteRevisions: p('DELETE FROM revisions WHERE world = ?'),
       revisions: p('SELECT rev, at, bytes FROM revisions WHERE world = ? ORDER BY rev DESC'),
+      revisionSnapshots: p('SELECT snapshot FROM revisions WHERE world = ? ORDER BY rev DESC'),
       revision: p('SELECT rev, at, bytes, snapshot FROM revisions WHERE world = ? AND rev = ?'),
       lastRevision: p('SELECT rev, at FROM revisions WHERE world = ? ORDER BY rev DESC LIMIT 1'),
       addRevision: p('INSERT INTO revisions (world, rev, at, bytes, snapshot) VALUES (?, ?, ?, ?, ?)'),
@@ -322,6 +364,16 @@ export class CollabStore {
       try { this.db.exec('ROLLBACK') } catch { /* nothing open */ }
       throw e
     }
+  }
+
+  /** Run work inside a single BEGIN IMMEDIATE ... COMMIT transaction (for atomic world + asset commits). */
+  runInTransaction<T>(work: () => T): T {
+    return this.tx(work)
+  }
+
+  /** All stored world IDs and their current snapshots (for startup asset reconciliation). */
+  allWorldSnapshots(): Array<{ id: string; snapshot: string }> {
+    return this.q.allIds.all().map(r => ({ id: String(r.id), snapshot: String(r.snapshot || '') }))
   }
 
   // ─── Worlds ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -378,18 +430,21 @@ export class CollabStore {
       const w = toWorld(this.q.byId.get(id))
       if (!w) return null
       const code = patch.rotateCode || patch.password !== undefined ? this.freeCode() : w.code
+      const visibility = patch.visibility ?? w.visibility
+      const accessRev = w.accessRev + (code !== w.code || visibility !== w.visibility ? 1 : 0)
       this.q.settings.run(
-        patch.name ?? w.name, patch.icon ?? w.icon, patch.visibility ?? w.visibility,
+        patch.name ?? w.name, patch.icon ?? w.icon, visibility,
         (patch.anyoneCanEdit ?? w.anyoneCanEdit) ? 1 : 0, (patch.pvp ?? w.pvp) ? 1 : 0,
-        patch.password !== undefined ? patch.password : w.password, code, this.now(), id,
+        patch.password !== undefined ? patch.password : w.password, code, patch.speak ?? w.speak, (patch.visitorVoice ?? w.visitorVoice) ? 1 : 0, accessRev, this.now(), id,
       )
       return toWorld(this.q.byId.get(id))
     })
   }
 
-  /** Really gone: the row and every revision. */
-  deleteWorld(id: string): boolean {
+  /** Really gone: the row and every revision (with optional in-transaction cleanup hook, e.g. world_assets). */
+  deleteWorld(id: string, beforeDeleteInTx?: () => void): boolean {
     return this.tx(() => {
+      beforeDeleteInTx?.()
       this.q.deleteRevisions.run(id)
       return Number(this.q.deleteWorld.run(id).changes) > 0
     })
@@ -402,15 +457,27 @@ export class CollabStore {
     this.q.trimRevisions.run(id, rev - STORE_LIMITS.revisionsKept)
   }
 
+  /** Save a snapshot inside an already-open transaction (caller must have checked assertRoom()). */
+  saveSnapshotInTx(id: string, snapshot: string): WorldRow | null {
+    const now = this.now()
+    if (Number(this.q.save.run(snapshot, Buffer.byteLength(snapshot), now, id).changes) === 0) return null
+    const last = this.q.lastRevision.get(id)
+    if (!last || now - Number(last.at) >= STORE_LIMITS.revisionEveryMs) this.keepRevision(id, snapshot, now)
+    return toWorld(this.q.byId.get(id))
+  }
+
   /** A live room's state written down (the hub debounces it). A revision is kept when the newest is 10 min old. */
-  saveSnapshot(id: string, snapshot: string): WorldRow | null {
+  saveSnapshot(
+    id: string,
+    snapshot: string,
+    afterInTx?: (ctx: { world: WorldRow; snapshot: string; revisionSnapshots: string[] }) => void,
+  ): WorldRow | null {
     this.assertRoom()
     return this.tx(() => {
-      const now = this.now()
-      if (Number(this.q.save.run(snapshot, Buffer.byteLength(snapshot), now, id).changes) === 0) return null
-      const last = this.q.lastRevision.get(id)
-      if (!last || now - Number(last.at) >= STORE_LIMITS.revisionEveryMs) this.keepRevision(id, snapshot, now)
-      return toWorld(this.q.byId.get(id))
+      const world = this.saveSnapshotInTx(id, snapshot)
+      if (!world) return null
+      if (afterInTx) afterInTx({ world, snapshot, revisionSnapshots: this.revisionSnapshots(id) })
+      return world
     })
   }
 
@@ -418,8 +485,16 @@ export class CollabStore {
     return this.q.revisions.all(id).map(r => ({ rev: Number(r.rev), at: Number(r.at), bytes: Number(r.bytes) }))
   }
 
+  revisionSnapshots(id: string): string[] {
+    return this.q.revisionSnapshots.all(id).map(r => String(r.snapshot || ''))
+  }
+
   /** The world goes back to revision `rev`; the state it had is kept as a revision first. -> the new snapshot, or null. */
-  restore(id: string, rev: number): { world: WorldRow; snapshot: string } | null {
+  restore(
+    id: string,
+    rev: number,
+    prepareInTx?: (ctx: { worldId: string; rawSnapshot: string; revisionSnapshots: string[] }) => string,
+  ): { world: WorldRow; snapshot: string } | null {
     this.assertRoom()
     return this.tx(() => {
       const r = Number.isInteger(rev) ? this.q.revision.get(id, rev) : undefined
@@ -427,7 +502,10 @@ export class CollabStore {
       if (!r || typeof current?.snapshot !== 'string') return null
       const now = this.now()
       this.keepRevision(id, current.snapshot, now)
-      const snapshot = String(r.snapshot)
+      const rawSnapshot = String(r.snapshot)
+      const snapshot = prepareInTx
+        ? prepareInTx({ worldId: id, rawSnapshot, revisionSnapshots: this.revisionSnapshots(id) })
+        : rawSnapshot
       this.q.save.run(snapshot, Buffer.byteLength(snapshot), now, id)
       return { world: toWorld(this.q.byId.get(id))!, snapshot }
     })

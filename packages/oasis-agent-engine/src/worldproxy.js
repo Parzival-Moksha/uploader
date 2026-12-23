@@ -5,6 +5,7 @@
 //
 // Two faces, one gate (createWorldGate):
 //   node worldproxy.js <url>   a stdio MCP server: a Hermes on this machine starts it (hermes.js, ACP mcpServers).
+//                              OASIS_AGENT_ID / _NAME in its environment say whose it is (gate-tools.js).
 //   startWorldGateServer(url)  an HTTP MCP endpoint on 127.0.0.1: a Hermes on another machine reaches it through the
 //                              SSH line's reverse forward (hermes.js, remote agents). One per agent, in the engine.
 //
@@ -22,6 +23,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WORLD_TOOLS_ALLOWED, WORLD_SERVER } from './worldtools.js';
 import { tokenHeaders } from './token.js';
+import { screenshotOwn } from './gate-tools.js';
 
 const PREFIX = `mcp__${WORLD_SERVER}__`;
 export const FREE_WORLD_TOOLS = new Set(WORLD_TOOLS_ALLOWED.filter((t) => t.startsWith(PREFIX)).map((t) => t.slice(PREFIX.length)));
@@ -76,8 +78,12 @@ async function messagesOf(res, id) {
 /**
  * ask(name, args) -> Promise<boolean>: with it, the gate lists every tool and asks before one that is not free (the
  * engine shows the owner a permission card); without it, only the free tools exist.
+ * own (gate-tools.js), for the one agent this gate serves: tools + call(name, args) are tools the gate answers itself
+ * (never sent to the Oasis); adjust(name, args) may change what goes to the Oasis and answer(name, sent, result) what
+ * comes back.
  */
-export function createWorldGate(url, { headers: extraHeaders = () => tokenHeaders(process.env, url), ask = null } = {}) {
+export function createWorldGate(url, { headers: extraHeaders = () => tokenHeaders(process.env, url), ask = null, own = null } = {}) {
+  const ownNames = new Set((own?.tools || []).map((t) => t.name));
   let session = null;
   let protocol = null;
   let initMsg = null; // the client's initialize, kept to open a new session when the Oasis forgets ours
@@ -132,11 +138,23 @@ export function createWorldGate(url, { headers: extraHeaders = () => tokenHeader
     return back;
   }
 
+  /** The gate's own tools join the Oasis's list, on its last page. */
+  function listed(msg, m) {
+    if (msg.method !== 'tools/list' || !ownNames.size || m?.id !== msg.id || !Array.isArray(m.result?.tools)) return m;
+    if (m.result.nextCursor) return m;
+    m.result.tools = [...m.result.tools.filter((t) => !ownNames.has(t?.name)), ...own.tools];
+    return m;
+  }
+
   async function handle(msg) {
     if (Array.isArray(msg)) return (await Promise.all(msg.map(handle))).flat(); // a batch: each part on its own
     if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') return []; // answers from the client: we ask it nothing
     const isRequest = msg.id != null;
     if (!msg.method.startsWith('notifications/') && !METHODS.has(msg.method)) return isRequest ? [fail(msg.id, `${msg.method} is not offered here`, -32601)] : [];
+    if (msg.method === 'tools/call' && ownNames.has(msg.params?.name)) {
+      if (!isRequest) return [];
+      try { return [{ jsonrpc: '2.0', id: msg.id, result: await own.call(msg.params.name, msg.params.arguments || {}) }]; } catch (e) { return [fail(msg.id, e.message)]; }
+    }
     if (msg.method === 'tools/call' && !FREE_WORLD_TOOLS.has(msg.params?.name)) {
       if (!ask) return isRequest ? [refusedTool(msg.id, msg.params?.name)] : [];
       const name = typeof msg.params?.name === 'string' ? msg.params.name : '';
@@ -156,7 +174,11 @@ export function createWorldGate(url, { headers: extraHeaders = () => tokenHeader
       }
     }
     try {
-      return await forward(msg);
+      if (msg.method !== 'tools/call' || !own?.adjust) return (await forward(msg)).map((m) => listed(msg, m));
+      const name = msg.params?.name;
+      const args = own.adjust(name, msg.params?.arguments || {});
+      const back = await forward({ ...msg, params: { ...msg.params, arguments: args } });
+      return back.map((m) => (m?.id === msg.id && m.result ? { ...m, result: own.answer(name, args, m.result) } : m));
     } catch (err) {
       return isRequest ? [fail(msg.id, `the Oasis is not reachable (${err.message})`)] : [];
     }
@@ -192,8 +214,8 @@ function refusal(req, port, secretPath) {
   return 0;
 }
 
-export function startWorldGateServer(url, { port = 0, host = '127.0.0.1', ask = null } = {}) {
-  const gate = createWorldGate(url, { ask });
+export function startWorldGateServer(url, { port = 0, host = '127.0.0.1', ask = null, own = null } = {}) {
+  const gate = createWorldGate(url, { ask, own });
   const sessionId = randomUUID();
   const secretPath = `/mcp/${randomBytes(24).toString('hex')}`;
   const server = http.createServer((req, res) => {
@@ -228,7 +250,8 @@ export function startWorldGateServer(url, { port = 0, host = '127.0.0.1', ask = 
 if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
   const url = process.argv[2];
   if (!url) { process.stderr.write('usage: node worldproxy.js <oasis mcp url>\n'); process.exit(2); }
-  const gate = createWorldGate(url);
+  const me = { id: process.env.OASIS_AGENT_ID || '', name: process.env.OASIS_AGENT_NAME || '' };
+  const gate = createWorldGate(url, { own: me.id ? screenshotOwn(me) : null });
   const out = (m) => process.stdout.write(JSON.stringify(m) + '\n');
   let buf = '';
   process.stdin.setEncoding('utf8');

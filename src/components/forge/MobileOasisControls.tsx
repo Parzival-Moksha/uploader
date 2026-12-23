@@ -1,6 +1,9 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { roomTalkTouch } from '@/lib/collab/room-talk-touch'
+import { roomTalk, useRoomTalk } from '@/lib/collab/collab-presence'
+import { useCollabSession } from '@/lib/collab/collab-session'
 import { KitChip, useKitStyle } from '@/components/ui-kit'
 import { pushMouseLookDelta, useInputManager } from '@/lib/input-manager'
 import { isProbablyMobileDevice, useMobileControls } from '@/lib/mobile-controls'
@@ -17,15 +20,12 @@ import { canRequestFullscreen, isFullscreenActive, requestOasisFullscreen } from
 import { dispatch } from '@/lib/event-bus'
 import { readProfile } from '@/lib/profile-client'
 import { FIRST_MINUTE_TAP_MS, firstMinuteEnabled, firstMinuteTapsCast } from '@/lib/first-minute'
+import { bindTouchLook, selectAtTouchPoint } from '@/lib/touch-look'
 import { EmoteDanceButton } from './EmoteDanceButton'
+import { ACTION_BUTTON_CSS } from './action-button-css'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 
 const PAD_RADIUS = 48
-const MOBILE_LOOK_MULTIPLIER = 2.1
-const LOOK_DEADZONE_PX = 4
-const PINCH_ZOOM_SENSITIVITY = 0.0028
-type TouchPoint = { x: number; y: number }
-type LookPointer = { id: number; start: TouchPoint; last: TouchPoint; dragged: boolean; downAt: number }
 
 function setGunTrigger(down: boolean, pointerId: number) {
   window.dispatchEvent(new CustomEvent('oasis:machine-gun-trigger', { detail: { down, pointerId } }))
@@ -54,13 +54,6 @@ function finiteNumber(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
-function firstTwoTouchDistance(points: Map<number, TouchPoint>): number | null {
-  const values = Array.from(points.values())
-  if (values.length < 2) return null
-  const [a, b] = values
-  return Math.hypot(a.x - b.x, a.y - b.y)
-}
-
 function dispatchTpsZoomDelta(delta: number): void {
   if (!Number.isFinite(delta) || delta === 0) return
   window.dispatchEvent(new CustomEvent('oasis:tps-zoom-delta', { detail: { delta } }))
@@ -75,10 +68,13 @@ export function useIsMobileOasis(): boolean {
 
   useEffect(() => {
     const update = () => setIsMobile(isProbablyMobileDevice())
+    const pointerQueries = ['(pointer: fine)', '(pointer: coarse)', '(any-pointer: coarse)'].map(query => window.matchMedia(query))
     update()
+    pointerQueries.forEach(query => query.addEventListener?.('change', update))
     window.addEventListener('resize', update)
     window.addEventListener('orientationchange', update)
     return () => {
+      pointerQueries.forEach(query => query.removeEventListener?.('change', update))
       window.removeEventListener('resize', update)
       window.removeEventListener('orientationchange', update)
     }
@@ -89,9 +85,11 @@ export function useIsMobileOasis(): boolean {
 
 export function MobileOasisControls({
   enabled,
+  lookEnabled,
   spellControlsEnabled = false,
 }: {
   enabled: boolean
+  lookEnabled: boolean
   spellControlsEnabled?: boolean
 }) {
   const kitLook = useKitStyle()
@@ -134,25 +132,27 @@ export function MobileOasisControls({
   const dashPointerId = useRef<number | null>(null)
   const jumpPointerId = useRef<number | null>(null)
   const shootPointerId = useRef<number | null>(null)
-  const lookPointerRef = useRef<LookPointer | null>(null)
-  const lookTouchesRef = useRef<Map<number, TouchPoint>>(new Map())
-  const pinchRef = useRef<{ distance: number } | null>(null)
   // Draw on the canvas while the wand strip is open.
   const paintHeldActive = useOasisStore(s => s.paintHeldActive)
   const inFormWorld = useOasisStore(s => isGoogleFormWorldObjects(s.spatialWebObjects))
   const setLookSurface = useMobileControls(s => s.setLookSurface)
-  const handlePointer = useRef<number | null>(null)
   const selectedSpellId = useOasisStore(s => s.selectedSpellId)
   const combatArmed = spellControlsEnabled && isCombatSpell(selectedSpellId)
   const canvasNeedsTouch = paintHeldActive
-
-  useEffect(() => {
-    if (!canvasNeedsTouch) return
-    lookPointerRef.current = null
-    lookTouchesRef.current.clear()
-    pinchRef.current = null
-    setLookActive(false)
-  }, [canvasNeedsTouch, setLookActive])
+  const tapRef = useRef<(point: { x: number; y: number }, heldMs: number) => void>(() => {})
+  tapRef.current = (point, heldMs) => {
+    if (shootPointerId.current !== null) return
+    // The first-minute guide casts through the crosshair. Only ordinary taps aim at the finger.
+    if (firstMinuteTapsCast() && firstMinuteEnabled()) {
+      if (heldMs <= FIRST_MINUTE_TAP_MS) window.dispatchEvent(new CustomEvent('oasis:cast-firebolt'))
+      return
+    }
+    if (combatArmed) {
+      fireMobileSpell(selectedSpellId, { clientX: point.x, clientY: point.y })
+    } else {
+      selectAtTouchPoint(point, !spellControlsEnabled)
+    }
+  }
 
   useEffect(() => {
     if (walking) return
@@ -201,124 +201,39 @@ export function MobileOasisControls({
   }, [enabled])
 
   useEffect(() => {
-    if (!enabled) return
-    const canvas = document.querySelector('#uploader-canvas') as HTMLElement | null
-    if (!canvas) return
-    const previousTouchAction = canvas.style.touchAction
-    const trackedTouches = lookTouchesRef.current
-    canvas.style.touchAction = 'none'
-    return () => {
-      canvas.style.touchAction = previousTouchAction
-      lookPointerRef.current = null
-      trackedTouches.clear()
-      pinchRef.current = null
-      setLookActive(false)
+    if (!lookEnabled) return
+    const wrapper = document.querySelector<HTMLElement>('#uploader-canvas')
+    const canvas = wrapper?.querySelector('canvas')
+    if (!wrapper || !canvas) return
+    const previousTouchAction = wrapper.style.touchAction
+    wrapper.style.touchAction = 'none'
+    const touchEditing = !canvasNeedsTouch && (enabled || navigator.maxTouchPoints > 0)
+    if (touchEditing) {
+      canvas.setAttribute('data-look-surface', '')
+      setLookSurface(canvas)
     }
-  }, [enabled, setLookActive])
+    const stopLook = canvasNeedsTouch ? undefined : bindTouchLook(canvas, {
+      canLook: () => {
+        const state = useInputManager.getState()
+        return state.can().mouseLook && (state.inputState === 'paint' || !state.hasActiveUILayer())
+      },
+      onStart: () => useInputManager.getState().releasePointerLock(),
+      onActive: setLookActive,
+      onTurn: pushMouseLookDelta,
+      onZoom: dispatchTpsZoomDelta,
+      onTap: (point, heldMs) => tapRef.current(point, heldMs),
+    })
+    return () => {
+      stopLook?.()
+      wrapper.style.touchAction = previousTouchAction
+      if (touchEditing) {
+        canvas.removeAttribute('data-look-surface')
+        setLookSurface(null)
+      }
+    }
+  }, [lookEnabled, enabled, canvasNeedsTouch, setLookActive, setLookSurface])
 
   if (!enabled) return null
-
-  const canLook = () => {
-    const state = useInputManager.getState()
-    if (state.inputState === 'paint' && state.can().mouseLook) return true
-    return state.can().mouseLook && !state.hasActiveUILayer()
-  }
-
-  // TransformControls tests its handles on the same DOM surface before React's
-  // bubbling handler. Only a hit owns the drag. Keep the tap target mounted so
-  // its compatibility click cannot fall through to the background and deselect.
-  const beginLook = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.currentTarget.dataset.transforming) {
-      handlePointer.current = event.pointerId
-      try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
-      return
-    }
-    if (event.pointerType === 'mouse' || !canLook()) return
-    event.preventDefault()
-    event.stopPropagation()
-    try { event.currentTarget.setPointerCapture(event.pointerId) } catch {}
-    if (event.pointerType === 'touch') {
-      lookTouchesRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-      const pinchDistance = firstTwoTouchDistance(lookTouchesRef.current)
-      if (pinchDistance !== null) {
-        pinchRef.current = { distance: pinchDistance }
-        lookPointerRef.current = null
-        setLookActive(false)
-        return
-      }
-    }
-    if (lookPointerRef.current) return
-    const point = { x: event.clientX, y: event.clientY }
-    lookPointerRef.current = { id: event.pointerId, start: point, last: point, dragged: false, downAt: event.timeStamp }
-    setLookActive(true)
-  }
-
-  const updateLook = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === 'touch' && lookTouchesRef.current.has(event.pointerId)) {
-      lookTouchesRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-      if (pinchRef.current) {
-        event.preventDefault()
-        event.stopPropagation()
-        const nextDistance = firstTwoTouchDistance(lookTouchesRef.current)
-        if (nextDistance !== null) {
-          dispatchTpsZoomDelta((pinchRef.current.distance - nextDistance) * PINCH_ZOOM_SENSITIVITY)
-          pinchRef.current = { distance: nextDistance }
-        }
-        return
-      }
-    }
-    const active = lookPointerRef.current
-    if (!active || active.id !== event.pointerId) return
-    event.preventDefault()
-    event.stopPropagation()
-
-    if (!canLook()) {
-      lookPointerRef.current = null
-      setLookActive(false)
-      return
-    }
-
-    const point = { x: event.clientX, y: event.clientY }
-    active.dragged ||= Math.hypot(point.x - active.start.x, point.y - active.start.y) > LOOK_DEADZONE_PX
-    if (active.dragged) {
-      pushMouseLookDelta(
-        (point.x - active.last.x) * MOBILE_LOOK_MULTIPLIER,
-        (point.y - active.last.y) * MOBILE_LOOK_MULTIPLIER,
-        event.timeStamp,
-      )
-      active.last = point
-    }
-  }
-
-  const endLook = (event: ReactPointerEvent<HTMLDivElement>, tapAllowed: boolean) => {
-    const active = lookPointerRef.current
-    if (handlePointer.current === event.pointerId) {
-      handlePointer.current = null
-      return
-    }
-    const wasTrackedTouch = lookTouchesRef.current.delete(event.pointerId)
-    if (lookTouchesRef.current.size < 2) pinchRef.current = null
-    if (active?.id !== event.pointerId && !wasTrackedTouch) return
-    event.preventDefault()
-    event.stopPropagation()
-    if (active?.id !== event.pointerId) return
-    lookPointerRef.current = null
-    setLookActive(false)
-    if (!tapAllowed || active.dragged || !canLook() || shootPointerId.current !== null ||
-      Math.hypot(event.clientX - active.start.x, event.clientY - active.start.y) > LOOK_DEADZONE_PX) return
-
-    // The first-minute guide casts through the crosshair. Only ordinary taps aim at the finger.
-    if (firstMinuteTapsCast() && firstMinuteEnabled()) {
-      if (event.timeStamp - active.downAt <= FIRST_MINUTE_TAP_MS) window.dispatchEvent(new CustomEvent('oasis:cast-firebolt'))
-      return
-    }
-    const detail = { clientX: event.clientX, clientY: event.clientY }
-    if (combatArmed) {
-      fireMobileSpell(selectedSpellId, detail)
-    } else if (!spellControlsEnabled) {
-      window.dispatchEvent(new CustomEvent('oasis:select-at-crosshair', { detail }))
-    }
-  }
 
   const pressMovement = (
     event: ReactPointerEvent<HTMLButtonElement>,
@@ -375,30 +290,6 @@ export function MobileOasisControls({
   return (
     <div data-kit-style={kitLook} className="pointer-events-none fixed inset-0 z-[calc(var(--z-hud)_+_10)] touch-none select-none">
       <style>{ACTION_BUTTON_CSS}</style>
-      {/* Full-canvas look surface — covers the entire viewport so any finger
-          drag rotates the camera (mobile feel). Joystick + action buttons are
-          siblings later in DOM order with their own pointer-events-auto, so
-          they sit ABOVE this overlay and keep working. Only the drawing wand needs the canvas itself. */}
-      <div
-        aria-hidden="true"
-        ref={setLookSurface}
-        data-look-surface=""
-        onPointerDownCapture={event => {
-          if (handlePointer.current !== null) {
-            event.stopPropagation()
-          } else if (lookTouchesRef.current.size > 0) {
-            // A second camera finger pinches even if it lands on a handle.
-            beginLook(event)
-          }
-        }}
-        onClick={event => event.stopPropagation()}
-        className={`absolute inset-0 touch-none ${canvasNeedsTouch ? 'pointer-events-none' : 'pointer-events-auto'}`}
-        onPointerDown={beginLook}
-        onPointerMove={updateLook}
-        onPointerUp={event => endLook(event, true)}
-        onPointerCancel={event => endLook(event, false)}
-        onLostPointerCapture={event => endLook(event, false)}
-      />
 
       <div
         data-mobile-joystick=""
@@ -430,6 +321,7 @@ export function MobileOasisControls({
         />
       </div>
 
+      <MobileRoomTalk />
       <div data-mobile-stack="" className="pointer-events-none absolute bottom-[calc(1.75rem+var(--oasis-dock-h,0px))] right-5 flex flex-col items-end gap-2 [&_button]:pointer-events-auto">
         {/* A slot of the right column just above Jump and Dash is reserved for the Emote/Dance button (Animator), so nothing sits on the Jump/Dash row.
             An empty slot takes no room. (Chat is a rail button now, under Character.) */}
@@ -489,30 +381,6 @@ export function MobileOasisControls({
     </div>
   )
 }
-
-/** The phone's action buttons (Jump, Dash, Place / Fire, Focus, Mana, Esc, Interact) as Forged plates, one family with the rail (Hipster, 14 Dec: Jump,
- *  Dash and Place "look shitty"). A tap squashes the plate and springs it back with an overshoot (the `scale` property, so it composes with Place's pulse) and
- *  throws one gold rim outwards (data-flash, set on pointerdown by the listener in MobileOasisControls). Other kit styles keep a plain dark button in the plate's colour. */
-const ACTION_BUTTON_CSS = `
-.mab { position: relative; display: inline-flex; align-items: center; justify-content: center; border: 2px solid var(--mab-accent); border-radius: 10px; background: rgba(8,8,12,0.72); color: var(--mab-accent); font-size: 11px; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; -webkit-tap-highlight-color: transparent; transition: scale 160ms cubic-bezier(0.2, 0.9, 0.3, 1.5), filter 140ms ease-out; }
-.mab:active:not(:disabled) { scale: 0.9; transition-duration: 70ms; }
-.mab:disabled { opacity: 0.45; filter: grayscale(0.7); }
-.mab::after { content: ''; position: absolute; inset: -3px; border: 2px solid #ffe08a; border-radius: 12px; opacity: 0; pointer-events: none; }
-.mab[data-flash]::after { animation: oasisMabRim 420ms ease-out; }
-@keyframes oasisMabRim { 0% { opacity: 0.95; transform: scale(0.97); box-shadow: 0 0 12px 2px rgba(255,224,138,0.8); } 100% { opacity: 0; transform: scale(1.32, 1.5); box-shadow: 0 0 0 0 rgba(255,224,138,0); } }
-[data-mab="gold"] { --mab-accent: #f5c96a; --mab-plate: url(/ui/rail/plate-gold.png); }
-[data-mab="ember"] { --mab-accent: #fb923c; --mab-plate: url(/ui/rail/plate-ember.png); }
-[data-mab="green"] { --mab-accent: #6ee7b7; --mab-plate: url(/ui/rail/plate-green.png); }
-[data-mab="red"] { --mab-accent: #fda4af; --mab-plate: url(/ui/rail/plate-red.png); }
-[data-mab="blue"] { --mab-accent: #7dd3fc; --mab-plate: url(/ui/rail/plate-blue.png); }
-[data-mab="violet"] { --mab-accent: #c4b5fd; --mab-plate: url(/ui/rail/plate-violet.png); }
-[data-mab="silver"] { --mab-accent: #e2e8f0; --mab-plate: url(/ui/rail/plate-silver.png); }
-[data-kit-style="forged"] .mab { border: 0; border-radius: 4px; background: var(--mab-plate) center / 100% 100% no-repeat; color: #f1dca8; font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; font-weight: 700; text-shadow: 0 1px 0 rgba(0,0,0,0.95), 0 0 6px rgba(0,0,0,0.8); filter: drop-shadow(0 4px 6px rgba(0,0,0,0.55)); }
-[data-kit-style="forged"] .mab::after { border-radius: 6px; }
-[data-kit-style="forged"] .mab[data-mab-big] { font-size: 13px; }
-@media (max-height: 480px) and (pointer: coarse) { .mab[data-mab-big] { height: 52px; } }
-@media (prefers-reduced-motion: reduce) { .mab { transition: none; animation: none !important; } .mab:active:not(:disabled) { scale: none; } .mab[data-flash]::after { animation: none; } }
-`
 
 function isCombatSpell(id: SpellId | null): boolean {
   // The Sky Leap is armed but is no weapon: the Fire button stays out of it (the Jump button, pressed in the air, leaps).
@@ -1020,4 +888,38 @@ function MobileManaButton() {
       Mana
     </button>
   )
+}
+
+function MobileRoomTalk() {
+  const offered = useCollabSession(s => s.voiceOffered)
+  const locked = useRoomTalk(s => s.locked)
+  const [touch] = useState(() => roomTalkTouch({ ...roomTalk, locked: () => useRoomTalk.getState().locked }))
+  useEffect(() => {
+    if (!offered) return
+    const reset = () => touch.lost()
+    const hide = () => { if (document.hidden) reset() }
+    window.addEventListener('blur', reset)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      reset()
+      window.removeEventListener('blur', reset)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [offered, touch])
+  if (!offered) return null
+  return <button type="button" aria-pressed={locked} data-mobile-talk="" data-mab="blue"
+    aria-label={locked ? 'Stop talking' : 'Hold to talk, slide up to lock'}
+    className="mab pointer-events-auto !absolute bottom-[calc(9rem+var(--oasis-dock-h,0px))] left-4 [@media(min-width:480px)_and_(max-height:540px)]:left-36 [@media(min-width:480px)_and_(max-height:540px)]:bottom-[calc(3rem+var(--oasis-dock-h,0px))] h-12 w-24 touch-none select-none"
+    onContextMenu={e => e.preventDefault()}
+    onPointerDown={e => {
+      if (e.button !== 0) return
+      e.preventDefault()
+      e.stopPropagation()
+      touch.down(e.pointerId, e.clientY, () => e.currentTarget.setPointerCapture(e.pointerId))
+    }}
+    onPointerMove={e => touch.move(e.pointerId, e.clientY)}
+    onPointerUp={e => touch.up(e.pointerId)}
+    onPointerCancel={e => touch.lost(e.pointerId)}
+    onLostPointerCapture={e => touch.lost(e.pointerId)}
+  >{locked ? 'Stop' : 'Talk ↑ lock'}</button>
 }

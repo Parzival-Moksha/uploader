@@ -1,13 +1,9 @@
-// ░▒▓ THE WORLD'S SOLIDS: crafted pieces and placed models together ▓▒░
-// solids.ts makes crafted primitives solid from the world's data. Placed catalog models and conjured models have no
-// shapes in the data, only triangles, so each gets one box (Perf's note, 27 Nov): around its LOWER part, the vertices
-// within LOWER_PART of its base, in the model's own frame and turned with it. A palm blocks at its trunk, not its
-// crown; a crate is a crate you can jump onto; a house is a block (no door yet: a hand-made footprint is later).
-// Worked out once per model from its loaded meshes (a 1-million-triangle model is sampled, about 10 ms once), again
-// only when its transform changes. Never solid: pictures and videos (imageUrl / videoUrl placements), portals, avatars
-// (skinned meshes), and anything not placed (agents, windows, panels).
-
+// Crafted shapes use their existing grid. GLBs use one worker-built triangle
+// tree per file, transformed for each placement. Keep the lower box for
+// unsupported models, failed workers and the explicit compatibility switch.
 import * as THREE from 'three'
+import { WalkSurfaces } from './model-surfaces'
+import { walkModel, walkRevision } from './walk-model'
 import { SolidIndex, craftedSolids, type Solid } from './solids'
 
 /** How far up from a model's base its footprint reaches, metres. */
@@ -31,14 +27,14 @@ const _v = new THREE.Vector3(), _inv = new THREE.Matrix4(), _m = new THREE.Matri
  * click proxy (a box round the whole model, crown and all), nothing tagged notSolid. `placeholder`: the loading box
  * (WorldObjects' PlaceholderBox) is still there, so the model is not loaded yet (Merge Goat on 8d59cfd3).
  */
-export function modelMeshes(group: THREE.Object3D): { meshes: THREE.Mesh[]; skinned: boolean; placeholder: boolean } {
+export function modelMeshes(group: THREE.Object3D, solidModel = false): { meshes: THREE.Mesh[]; skinned: boolean; placeholder: boolean } {
   const meshes: THREE.Mesh[] = []
   let skinned = false, placeholder = false
   group.traverse(o => {
     const mesh = o as THREE.Mesh
     if (!mesh.isMesh || mesh.userData?.notSolid || mesh.userData?.oasisSelectionProxy) return
     if (mesh.userData?.oasisPlaceholder) { placeholder = true; return }
-    if ((mesh as THREE.SkinnedMesh).isSkinnedMesh) { skinned = true; return }
+    if (!solidModel && (mesh as THREE.SkinnedMesh).isSkinnedMesh) { skinned = true; return }
     if ((mesh.geometry as THREE.BufferGeometry & { type?: string })?.type === 'RingGeometry') return
     if (mesh.geometry?.attributes?.position) meshes.push(mesh)
   })
@@ -93,9 +89,10 @@ export function modelSolid(group: THREE.Object3D, found = modelMeshes(group)): S
   return { shape: 'box', cx: _v.x, cy: (base + top) / 2, cz: _v.z, hx, hy: (top - base) / 2, hz, cos: ax / al, sin: -az / al }
 }
 
-interface PlacementLike { id: string; catalogId?: string; imageUrl?: string; videoUrl?: string }
+interface PlacementLike { id: string; solid?: boolean; catalogId?: string; imageUrl?: string; videoUrl?: string }
 type TransformLike = { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number }
 export interface WorldSolidsInput {
+  groundPresetId?: string | null
   world: string
   scene: THREE.Object3D
   craftedScenes: readonly Parameters<typeof craftedSolids>[0][number][]
@@ -107,7 +104,7 @@ export interface WorldSolidsInput {
 
 /** Placements that are models (not pictures, videos or portals). */
 export function isModelPlacement(p: PlacementLike): boolean {
-  return !p.imageUrl && !p.videoUrl && !/portal/i.test(p.catalogId || '')
+  return p.solid !== false && !p.imageUrl && !p.videoUrl && !/portal/i.test(p.catalogId || '')
 }
 
 interface RebuildState { structure: string; transforms: string; at: number; pending: boolean; tries: number; since: number }
@@ -124,29 +121,51 @@ export function shouldRebuild(prev: RebuildState | null, structure: string, tran
 /** Each model's box, kept while its group and its transform entry are the same objects. */
 const perModel = new WeakMap<THREE.Object3D, { t: TransformLike | undefined; meshes: string; solid: Solid | null }>()
 
+function useWalkModels() {
+  try { return typeof window === 'undefined' || window.localStorage?.getItem('oasis-model-solids') !== 'boxes' }
+  catch { return true }
+}
+
 let state: (RebuildState & { craftedKey: string; crafted: Solid[]; index: SolidIndex }) | null = null
 
 /** The world's solids now: crafted pieces plus placed models, rebuilt as shouldRebuild says. */
 export function worldSolidIndex(input: WorldSolidsInput, now = Date.now()): SolidIndex {
   const { world, craftedScenes, placedCatalogAssets, worldConjuredAssetIds, transforms, version } = input
   const models = new Set<string>(worldConjuredAssetIds)
+  // Explicit solidity keeps a fallback footprint even for glass or a moving rig.
+  const explicit = new Set(placedCatalogAssets.filter(p => p.solid === true).map(p => p.id))
   for (const p of placedCatalogAssets) if (isModelPlacement(p)) models.add(p.id)
   const own = [...craftedScenes.map(s => transforms[s.id]), ...[...models].map(id => transforms[id])].filter((t): t is TransformLike => !!t)
-  const structure = `${world}|${version(craftedScenes as object, placedCatalogAssets as object, worldConjuredAssetIds as object)}`
+  const exact = useWalkModels()
+  const groundless = input.groundPresetId === 'none'
+  const structure = `${world}|${input.scene.uuid}|${groundless}|${exact ? walkRevision() : 'box'}|${version(craftedScenes as object, placedCatalogAssets as object, worldConjuredAssetIds as object)}`
   const transformKey = own.length ? version(...own) : ''
-  if (state && !shouldRebuild(state, structure, transformKey, now)) return state.index
+  const expired = state?.index.loading && now - state.since >= PENDING_GIVE_UP_MS
+  if (state && !expired && !shouldRebuild(state, structure, transformKey, now)) return state.index
   const craftedOwn = craftedScenes.map(s => transforms[s.id]).filter((t): t is TransformLike => !!t)
   const craftedKey = `${world}|${version(craftedScenes as object, ...craftedOwn)}`
   const crafted = state?.craftedKey === craftedKey ? state.crafted : craftedSolids(craftedScenes, transforms)
   const solids = crafted.slice()
   let pending = false
+  let surfaces: WalkSurfaces | undefined
   if (models.size) {
     input.scene.traverse(o => {
       const id = o.userData?.oasisObjectId as string | undefined
       if (!id || !models.has(id)) return
       models.delete(id)
       if (!o.visible) return // hidden (a Studio picture under a result, a gated object): not there to bump into
-      const found = modelMeshes(o)
+      const model = exact && walkModel(o)
+      if (model) {
+        if (model.pending) { pending = true; return }
+        if (model.tree) {
+          (surfaces ??= new WalkSurfaces()).add(model.tree, model.matrix)
+          return
+        }
+        // A registered model with no static surfaces intentionally passes
+        // through unless the placement specifically requests a solid object.
+        if (!explicit.has(id)) return
+      }
+      const found = modelMeshes(o, explicit.has(id))
       const meshes = meshSetKey(found.meshes)
       const kept = perModel.get(o)
       const fresh = !!kept && kept.t === transforms[id] && kept.meshes === meshes && !found.placeholder
@@ -161,6 +180,6 @@ export function worldSolidIndex(input: WorldSolidsInput, now = Date.now()): Soli
   const again = !!state && state.structure === structure && state.pending
   const tries = again && pending ? state!.tries + 1 : 0
   const since = again ? state!.since : now
-  state = { structure, transforms: transformKey, at: now, pending, tries, since, craftedKey, crafted, index: new SolidIndex(solids) }
+  state = { structure, transforms: transformKey, at: now, pending, tries, since, craftedKey, crafted, index: new SolidIndex(solids, surfaces, groundless, pending && now - since < PENDING_GIVE_UP_MS) }
   return state.index
 }

@@ -169,7 +169,7 @@ export function ServicesSettings() {
       {!data && !error && <div className="text-[11px] text-gray-500" data-services-waiting>{slow ? 'slow to answer…' : 'reading…'}</div>}
       {data && <div className="text-[10px] text-gray-500 mt-1">
         {data.supervisor
-          ? 'The supervisor runs both without windows, keeps their logs in C:\\af_oasis\\logs and starts one again if it stops.'
+          ? 'The supervisor runs both without windows, keeps their logs in the logs folder of your Oasis and starts one again if it stops.'
           : 'The servers run in windows of their own (the OASIS launcher). Start the Oasis from the "Oasis app" desktop icon to run them hidden and restart them from here.'}
       </div>}
     </section>

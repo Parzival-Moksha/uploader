@@ -1,6 +1,8 @@
 'use client'
 
 import { createContext, useContext, useRef, useState } from 'react'
+import type { ListedModel } from '@/lib/collab/online-world-upload'
+import type { OnlineSpeak } from '@/lib/collab/collab-online-types'
 
 export type Visibility = 'private' | 'unlisted' | 'public'
 export type MissionStatus = 'open' | 'in-progress' | 'done'
@@ -10,6 +12,9 @@ export interface WorldOptions {
   visibility: Visibility
   anyoneCanEdit: boolean
   pvpEnabled: boolean
+  /** Who may write in the world. Missing when the server has no such rule yet. */
+  speak?: OnlineSpeak
+  visitorVoice?: boolean
 }
 
 export interface OnlineWorld extends WorldOptions {
@@ -19,16 +24,28 @@ export interface OnlineWorld extends WorldOptions {
   owned: boolean
   hasPassword: boolean
   guessingLocked?: boolean
+  /** Imported from a world on this PC: its models can be sent from here. */
+  canSendModels?: boolean
   code?: string | null
   revisions?: readonly { rev: number; at: number; bytes: number }[]
 }
 
 export interface OnlineMission {
   id: string
+  num?: number
   title: string
   notes: string
   status: MissionStatus
   assigneeName?: string | null
+  createdByName?: string
+  /** Claimer-private PR proof code (Hacker rule 7): present ONLY to the active claimer before XP is awarded. */
+  claimCode?: string | null
+  prNumber?: number | null
+  landedByGithub?: string | null
+  xpAwarded?: number
+  /** True when the local daily/weekly cap is still holding this mission's XP back. */
+  xpPendingCap?: boolean
+  updatedAt?: number
   canClaim: boolean
   canSetStatus: boolean
 }
@@ -36,17 +53,30 @@ export interface OnlineMission {
 /** Commands go straight to the adapter. Never persist, log or echo a password or pasted invite.
  * An omitted password keeps the existing one. Only the explicit remove switch sends null. */
 export type OnlineAction =
-  | { type: 'go-online' | 'go-local' }
+  /** 'go-online' signs in and loads the lists; 'go-there' also takes the player in when there is one place to go. */
+  | { type: 'go-online' | 'go-there' | 'go-local' }
   | { type: 'join'; invite: string; password?: string }
   | { type: 'enter'; id: string; password?: string }
   | { type: 'create'; options: WorldOptions; password?: string }
   | { type: 'settings'; id: string; options: WorldOptions; password?: string | null }
   | { type: 'list-revisions' | 'rotate-code'; id: string }
   | { type: 'restore-revision'; id: string; rev: number }
-  | { type: 'import'; localId: string; visibility: 'private' }
+  /** models: the files of this PC that may go, as the owner ticked them just now. Nothing else is sent, on neither. */
+  | { type: 'import'; localId: string; visibility: 'private'; models?: readonly string[] }
+  | { type: 'send-models'; id: string; models: readonly string[] }
   | { type: 'add-mission'; title: string; notes: string }
   | { type: 'claim'; id: string }
   | { type: 'status'; id: string; status: MissionStatus }
+  | {
+      type: 'run-mission-agent'
+      id: string
+      num: number
+      expectedUpdatedAt: number
+      expectedTitle: string
+      expectedNotes: string
+      expectedAuthor: string
+      confirmedPrompt: string
+    }
 
 /** Supplied only by the local client. The adapter owns identity, permissions, the network
  * and the return to local data. Keep room set until local saves are safe again. */
@@ -54,17 +84,28 @@ export interface OnlineUI {
   /** Opaque display generation, changed on account changes. Never a token. */
   generation: number
   connected: boolean
+  /** False: signed in or not, the lists are still to come. */
+  listed?: boolean
   creator: boolean
   /** Synchronously fence agent perception before rendering any shared mission text. */
   setMissionsVisible: (visible: boolean) => void
   busy?: string
   /** A safe, player-facing message. No raw responses. */
   notice?: string
+  /** Where the player is on the way to, until the world is in. */
+  going?: string
+  /** The world made or imported last from this page. */
+  fresh?: string
+  /** The last one they were in comes first. */
   worlds: readonly OnlineWorld[]
   missions: readonly OnlineMission[]
-  room: { worldId: string; name: string; code?: string; inviteLink?: string } | null
+  /** True on a local Oasis where an isolated builder can be started in a clean temporary copy of the repo. */
+  canRunMissionAgent?: boolean
+  room: { worldId: string; name: string; code?: string; inviteLink?: string; visitorLink?: string } | null
   /** Resolve true on success. Report failure in notice. */
   run: (action: OnlineAction) => Promise<boolean>
+  /** A local world's own models, or those of the local world an online one came from. Null when it cannot be read. */
+  listModels?: (of: { localId: string } | { worldId: string }) => Promise<ListedModel[] | null>
 }
 
 const OnlineContext = createContext<OnlineUI | null>(null)
@@ -100,9 +141,10 @@ export function useOnlineAction(ui: OnlineUI) {
   }
   return {
     send,
+    listModels: ui.listModels,
     busy: !!ui.busy || pending,
     message: ui.busy || (pending ? 'Working…' : ui.notice || (failed ? 'Couldn’t finish that. Please try again.' : '')),
   }
 }
 
-export type OnlineControls = ReturnType<typeof useOnlineAction>
+export type OnlineControls = Omit<ReturnType<typeof useOnlineAction>, 'listModels'> & Pick<OnlineUI, 'listModels'>

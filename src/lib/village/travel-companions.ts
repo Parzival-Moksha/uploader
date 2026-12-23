@@ -35,6 +35,28 @@ interface Roll extends CompanionSpot {
 }
 
 let pending: Exit | null = null
+let checkpoint: (CompanionSpot & { world: string; y: number; at: number; by: Set<string> }) | null = null
+
+/** A fall return is a short, same-world regroup. No portal roll on a narrow landing. */
+export function requestCompanionReturn(world: string, pose: { position: [number, number, number]; yaw: number }, now: number) {
+  pending = null
+  const [x, y, z] = pose.position
+  checkpoint = { world, x, y, z, yaw: pose.yaw, at: now, by: new Set() }
+  if (rolls.size) {
+    rolls.clear()
+    notify()
+  }
+}
+
+export function claimCompanionReturn(world: string, agentId: string, now: number) {
+  if (!checkpoint || checkpoint.world !== world || checkpoint.by.has(agentId)) return null
+  if (now > checkpoint.at + 1000) {
+    checkpoint = null
+    return null
+  }
+  checkpoint.by.add(agentId)
+  return checkpoint
+}
 const rolls = new Map<string, Roll>()
 const listeners = new Set<() => void>()
 let version = 0
@@ -46,6 +68,7 @@ function notify() {
 
 /** He just came out of a portal at `spot` (facing its way): followers come out of it next. */
 export function requestCompanionExit(spot: CompanionSpot, now: number): void {
+  checkpoint = null
   pending = { ...spot, at: now + COMPANION.delayMs, claimed: 0, by: new Set() }
 }
 
@@ -97,6 +120,7 @@ export function getCompanionsVersion(): number {
 
 /** Tests: start again. */
 export function resetCompanions(): void {
+  checkpoint = null
   pending = null
   rolls.clear()
   notify()

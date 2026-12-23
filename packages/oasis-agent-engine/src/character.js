@@ -175,6 +175,25 @@ export function characterNote(card, { file = '', tools = '', showFiles = true, m
   return `[Oasis you: ${parts.map((p) => (/[.!?]$/.test(p) ? p : `${p}.`)).join(' ').replace(/\]/g, ')')}]`;
 }
 
+/**
+ * The note of an agent that runs on another machine (Og on a Pi; the owner, 23 Dec: "a proper welcome"): no path of
+ * this PC, no script, no file. What it can do here is the tools of its world gate (gate-tools.js). The village note
+ * (who is around) follows it (hermes.js compose).
+ */
+export function remoteCharacterNote(card) {
+  const f = card.fields || {};
+  const parts = [`You are ${f.name || 'an agent'}, an agent in the owner's Oasis, a 3D village on his machine where he walks around and talks to you. You run on another machine: a path on his PC does not exist for you, and a path on yours does not open for him or for the other agents`];
+  if (f.role) parts.push(`Role: ${f.role}`);
+  if (card.who) parts.push(`Who you are: ${oneLine(card.who, WHO_MAX)}`);
+  if (f.look) parts.push(`Your look: ${f.look}`);
+  if (f.voice) parts.push(`Your voice: ${f.voice}`);
+  if (f.world || f.place) parts.push(`Your place: ${[f.world ? `the world "${f.world}".` : '', f.place || ''].filter(Boolean).join(' ')}`);
+  parts.push('Here you act through your Oasis tools: say_to_agent writes to another agent, my_card gives you this card again, look_around shows you what is around your avatar, and screenshot_viewport with mode agent-avatar-phantom shows what your own eyes see. No other way of messaging anybody reaches this village');
+  parts.push('To show somebody a picture, take it with a screenshot tool and put the picture line that the tool gives you into your message');
+  parts.push('A question for the owner, or something that blocks you, goes in your reply to him');
+  return `[Oasis you: ${parts.map((p) => (/[.!?]$/.test(p) ? p : `${p}.`)).join(' ').replace(/\]/g, ')')}]`;
+}
+
 /** What makes a card worth telling again: the owner's or the agent's words, its look, and the world it is in. */
 export function cardStamp(card) {
   const f = card.fields || {};

@@ -187,6 +187,35 @@ function commitDrafts({ record, local, mergedBases }: ReturnType<typeof pendingD
   }
 }
 
+/** A completed conversation can outlive its engine cleanup. The draft and receipt
+ * must reach storage in the same write, even if the page reloads immediately. */
+export function conversationAdded(jobId: string): boolean {
+  const receipts = readStoredDrafts()[VOICE_RECEIPTS]
+  return Array.isArray(receipts) && receipts.includes('conversation:' + jobId)
+}
+
+export async function addConversationDraft(agentId: string, jobId: string, text: string): Promise<void> {
+  await withDraftStorage(() => {
+    const pending = pendingDrafts()
+    const { record, local } = pending
+    const saved = record[VOICE_RECEIPTS]
+    const receipts = Array.isArray(saved) ? saved : []
+    const receipt = 'conversation:' + jobId
+    if (receipts.includes(receipt)) return
+    // Keep an active dictation live, just as appendDraftText does.
+    const spoken = liveText(store.sessions.get(agentId))
+    const base = spoken ? store.drafts.get(agentId) : record[agentId]
+    const next = appendDraft(typeof base === 'string' ? base.trimEnd() : '', text)
+    const draft = joinText(next, spoken)
+    record[agentId] = draft
+    record[VOICE_RECEIPTS] = [...receipts, receipt]
+    local.set(agentId, draft)
+    commitDrafts(pending)
+    store.drafts.set(agentId, next)
+    notify(false)
+  })
+}
+
 /** Commit one take and its text together before the recorder releases the audio. */
 export async function recoverMissionVoiceDraft(agentId: string, takeId: string, transcript: string): Promise<boolean> {
   if (typeof localStorage === 'undefined') return false
@@ -427,6 +456,7 @@ export async function startDictation(agentId: string, lang = 'en'): Promise<void
   const mine = () => store.sessions.get(agentId) === session
   try {
     const dictation = await (store.testStarter || startVillageDictation)({
+      ownWords: true,
       lang,
       signal: session.startup.signal,
       onStream: stream => {

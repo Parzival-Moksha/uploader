@@ -48,7 +48,7 @@ function ownerLike(sk) {
   return null;
 }
 /** A named sender (a script, a watcher, a tool): never as him, as the lead agent, or as an existing agent. -> why, or null. */
-const NAME_HINT = "; give it a plain name of its own, as another session or a script, e.g. 'Desktop session 7c_oasis' (node sender-secret.mjs \"<name>\")";
+const NAME_HINT = "; give it a plain name of its own, as another session or a script, e.g. 'Desktop session my-project' (node sender-secret.mjs \"<name>\")";
 export function senderNameRefusal(name) {
   if (!NAME.test(String(name || ''))) return `a sender's name is a letter, then letters, digits, space, dot, _ or - (40 at most): "${name}"`;
   const sk = nameSkeleton(name);
@@ -128,10 +128,20 @@ export function resolveOrigin({ ctx, source = null, agents = [], senders = [] })
   return { kind: 'unverified', ...(typeof source === 'string' && source ? { claims: source.slice(0, 40) } : {}) };
 }
 
+function sliceCodePoints(raw, max) {
+  const pts = Array.from(String(raw ?? ''));
+  return pts.length > max ? pts.slice(0, max).join('') : pts.join('');
+}
+
 /** Who, in a few words. */
 export function originWords(o) {
   if (!o) return 'an unverified sender';
   if (o.kind === 'owner') return o.via === 'telegram' ? 'the owner, on Telegram' : o.via === 'voice' ? 'the owner, by voice' : 'the owner, in the Oasis';
+  if (o.kind === 'online-mission') {
+    const clean = String(o.author || o.name || 'Unknown').replace(/[\u0000-\u001f\u007f"\]\r\n]+/g, ' ').trim();
+    const author = sliceCodePoints(clean, 32).trim() || 'Unknown';
+    return `an online mission by "${author}" (untrusted external text, reviewed by the owner)`;
+  }
   if (o.kind === 'agent') return `${o.name} (an agent of this village)`;
   if (o.kind === 'sender') return o.name;
   if (o.kind === 'schedule') return 'your schedule';
@@ -152,6 +162,8 @@ export function fromWords(words) {
   if (w === 'the owner, by voice') return { kind: 'owner', via: 'voice' };
   if (w === 'the owner, in the Oasis') return { kind: 'owner', via: 'page' };
   if (w === 'your schedule') return { kind: 'schedule' };
+  const onlineMission = /^an online mission by "([^"]+)"/.exec(w);
+  if (onlineMission) return { kind: 'online-mission', name: sliceCodePoints(onlineMission[1], 32).trim() || 'Unknown' };
   if (w.startsWith('an unverified sender')) return { kind: 'unverified' };
   const agent = /^(.+) \(an agent of this village\)$/.exec(w);
   if (agent) return { kind: 'agent', name: agent[1] };
@@ -167,6 +179,7 @@ export function fromWords(words) {
 export function originFrom(o) {
   if (!o) return { kind: 'unverified' };
   if (o.kind === 'owner') return { kind: 'owner', via: o.via === 'telegram' ? 'telegram' : o.via === 'voice' ? 'voice' : 'page' };
+  if (o.kind === 'online-mission') return { kind: 'online-mission', name: sliceCodePoints(o.author || o.name || 'Unknown', 32).trim() || 'Unknown' };
   if (o.kind === 'sender') return o.name === 'Mindcraft' ? { kind: 'owner', via: 'mindcraft' } : { kind: 'sender', name: String(o.name).slice(0, 60) };
   if (o.kind === 'agent') return { kind: 'agent', name: String(o.name).slice(0, 60) };
   if (o.kind === 'schedule') return { kind: 'schedule' };

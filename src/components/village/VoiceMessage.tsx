@@ -95,6 +95,8 @@ interface Recording {
   timer: number
   /** Stopped to keep, not to send (the widget's Stop): it becomes an unsent draft. */
   keep: boolean
+  /** Somebody has said what becomes of this take (send, keep or cancel): the first word holds until its stop event. */
+  decided?: boolean
   /** Its id in the keep (IndexedDB), and the next piece's number there. */
   keepId: string
   seq: number
@@ -277,6 +279,18 @@ export async function startRecording(agentId: string, priority?: 'now' | 'later'
   await startCapture(agentId, agentId, 'desktop', priority, carry)
 }
 
+/** Said again this often while he records: the engine keeps an unused model for ten minutes. */
+const WARM_AGAIN_MS = 4 * 60_000
+
+/** The engine loads this computer's voice model while he talks, not after he presses send (the owner, 22 Dec: 20 to 30
+ *  seconds of nothing). An older engine, or none: the message is heard as before. */
+async function warmForMessage() {
+  try {
+    await voiceMessagePicksReady()
+    await getAgentEngineClient().warmVoiceMessage(getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined)
+  } catch { /* it loads when the message arrives */ }
+}
+
 async function startCapture(slot: string, agentId: string, owner: TakeOwner, priority?: 'now' | 'later', carry?: { previous: Recording }, opts: { keepId?: string; aborted?: () => boolean } = {}): Promise<StartResult> {
   if (voiceStore.recordings.has(slot)) return { ok: false, reason: 'aborted' }
   const previous = carry?.previous
@@ -302,7 +316,8 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
   try {
     // The input chosen in Settings > Sound > Microphone (mic-device.ts), else the system default. A chosen one records
     // as it is (no echo cancelling, noise suppression or automatic gain: his Steinberg); the default keeps the cleaning.
-    r.stream = await openMicrophone(messageMicConstraints(getMicChoice() !== null))
+    // Voice joined mid-recording: the recording ends and is kept unsent (his words so far), nothing goes by itself.
+    r.stream = await openMicrophone(messageMicConstraints(getMicChoice() !== null), { ownWords: true, onFenced: () => { if (voiceStore.recordings.get(slot) === r) stopSlot(slot, { keep: true }) } })
     r.mic = micUsed(r.stream.getAudioTracks()[0])
     console.info(`[voice-message] recording on ${micLine(r.mic)}`)
   } catch (error) {
@@ -310,7 +325,7 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     markStopped()
     changed()
     tel(take, 'starting', 'gone', 'no-mic')
-    // The agent mic fence (mic-device.ts): no voice message to an agent while a Collab Room is in view.
+    // The agent mic fence (mic-device.ts): in a shared world only a quiet Online World lets a voice message through.
     showNotice(error instanceof AgentMicFencedError ? AGENT_MIC_FENCED_LINE : 'No microphone, or the browser is not allowed to use it.', 'error')
     return { ok: false, reason: 'no-mic' }
   }
@@ -372,6 +387,8 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     void sendRecording(agentId, r)
   }
   recorder.start(1000)
+  void warmForMessage()
+  let warmedAt = Date.now()
   tel(take, 'starting', 'recording', 'mic')
   // A voice message begun on a mission counts toward it, and keeps counting while he walks and changes world.
   const mission = missionFileOf(agentId)
@@ -387,6 +404,7 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     // Talking is work, with no key pressed.
     if (mission) markWorkActivity()
     if (Date.now() - r.startedAt >= MAX_MS) stopSlot(slot, { keep: true })
+    if (Date.now() - warmedAt >= WARM_AGAIN_MS) { warmedAt = Date.now(); void warmForMessage() }
     changed()
   }, 250)
   return { ok: true, take }
@@ -399,7 +417,10 @@ export function stopRecording(agentId: string, opts: { cancel?: boolean; keep?: 
 
 function stopSlot(slot: string, { cancel = false, keep = false }: { cancel?: boolean; keep?: boolean } = {}): void {
   const r = voiceStore.recordings.get(slot)
-  if (!r || r.phase !== 'recording') return
+  // The recorder's stop event comes a moment after stop(): a release, a timer or a joined room voice in that gap must
+  // not turn a kept take into a sent one, or a thrown away one into a draft (Hacker 1844).
+  if (!r || r.phase !== 'recording' || r.decided) return
+  r.decided = true
   r.cancelled = cancel
   r.keep = keep
   if (r.recorder && r.recorder.state !== 'inactive') r.recorder.stop()

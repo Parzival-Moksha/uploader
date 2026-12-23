@@ -144,6 +144,12 @@ export function ControlsTab() {
         <KitSlider label="Mouse sensitivity" value={Math.round(settings.mouseSensitivity * 10)} min={1} max={20} onChange={v => updateSetting('mouseSensitivity', v / 10)} format={v => `${(v / 10).toFixed(1)}x`} />
         <KitSlider label="Move speed" value={settings.moveSpeed} min={1} max={20} onChange={v => updateSetting('moveSpeed', v)} />
         <KitToggle
+          data-setting-return-after-fall=""
+          label="Return to safe ground if I fall out of the world"
+          checked={settings.returnAfterFall !== false}
+          onChange={next => updateSetting('returnAfterFall', next)}
+        />
+        <KitToggle
           data-setting-combat-lock-on=""
           checked={settings.combatLockOn === true}
           onChange={next => updateSetting('combatLockOn', next)}

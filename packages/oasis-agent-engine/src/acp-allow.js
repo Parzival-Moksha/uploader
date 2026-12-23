@@ -6,6 +6,7 @@
 //     and `node "<say.mjs>" …`, quoted or not, followed only by plain arguments. A chain, a pipe, a redirection, a
 //     substitution, a variable or an escape anywhere in the line is a card, as `Bash(node "<p>":*)` is for Claude.
 // Nothing else is ever answered here: every other request is the person's card.
+import { scriptSpellings } from './shell-arg.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FREE_WORLD_TOOLS } from './worldproxy.js';
@@ -80,7 +81,7 @@ export function scriptCommandAllowed(line, scripts) {
   if (typeof line !== 'string' || !/^[ -~]+$/.test(line)) return false;
   for (const p of scripts) {
     if (!p) continue;
-    for (const head of [`node "${p}"`, `node ${p}`]) {
+    for (const head of scriptSpellings(p).map((spelled) => `node ${spelled}`)) {
       if (line === head) return true;
       if (line.startsWith(head + ' ') && plainArgs(line.slice(head.length))) return true;
     }

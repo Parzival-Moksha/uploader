@@ -33,7 +33,7 @@ const engine = spawn(process.execPath, [path.join(PKG, 'src', 'index.js')], {
   env: {
     ...process.env, ...smokeHome(tmp), OASIS_PORT: String(PORT), OASIS_ROSTER: ROSTER, OASIS_TELEGRAM: '0', OASIS_LOOKS: '0', OASIS_CLIP_WATCHDOG: '0', OASIS_SCHEDULE_START_MS: '3600000',
     OASIS_CLAUDE_BIN: path.join(HERE, 'fake-claude.js'), FAKE_CLAUDE_STATE: path.join(tmp, 'fc-state.json'), FAKE_CLAUDE_LOG: FC_LOG,
-    OASIS_GEMINI_BIN: JSON.stringify([process.execPath, path.join(HERE, 'fake-acp.mjs'), AGY]),
+    OASIS_GEMINI_BIN: JSON.stringify([process.execPath, path.join(HERE, 'fake-acp.mjs'), AGY, '--agy-models']),
   },
 });
 for (const s of [engine.stdout, engine.stderr]) s.on('data', (d) => logs.push(String(d)));
@@ -48,6 +48,19 @@ try {
   const until = async (pred, ms, what) => { const end = Date.now() + ms; for (;;) { const v = pred(); if (v) return v; if (Date.now() > end) throw new Error(`timed out waiting for ${what}`); await sleep(50); } };
   const claudeGot = (text) => lines(FC_LOG).filter((l) => l.text && l.text.includes(text));
   const rosterOf = (id) => { try { const j = JSON.parse(fs.readFileSync(ROSTER, 'utf8')); return (j.agents || j).find((x) => x.id === id); } catch { return null; } };
+
+  // Moved from a Claude account onto Antigravity's Claude (22 Dec): over that limit it goes back to its account with the
+  // message, on the model and effort it had there, and Gemini never gets it.
+  const c = await cmd('spawnAgent', { name: 'Debbie', cwd: DESK, model: 'claude-opus-5-6', effort: 'high', permissionMode: 'default' });
+  await cmd('changeRuntime', { agentId: c.id, runtime: 'gemini', model: 'claude-opus-5-5-high' });
+  await until(() => rosterOf(c.id)?.runtime === 'gemini', 15000, 'the move to Antigravity');
+  await cmd('send', { agentId: c.id, text: 'please AGY_CLAUDE_LIMIT fix the door' });
+  await until(() => claudeGot('fix the door').length, 20000, 'the message back on its Claude account');
+  await sleep(1500);
+  const back = rosterOf(c.id);
+  check('from Claude: back on its account, on its own model, effort and mode', back && !back.runtime && back.model === 'claude-opus-5-6' && back.effort === 'high' && back.permissionMode === 'default', JSON.stringify({ r: back?.runtime, m: back?.model, e: back?.effort, p: back?.permissionMode }));
+  const asked = lines(path.join(AGY, 'prompts.jsonl')).filter((p) => p.text.includes('fix the door'));
+  check('Antigravity was asked once, Claude once', asked.length === 1 && claudeGot('fix the door').length === 1, `${asked.length} / ${claudeGot('fix the door').length}`);
 
   const a = await cmd('spawnAgent', { name: 'Gina', cwd: DESK, runtime: 'gemini', permissionMode: 'bypassPermissions' });
   await cmd('send', { agentId: a.id, text: 'please AGY_LIMIT build the arch' });

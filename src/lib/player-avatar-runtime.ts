@@ -8,10 +8,14 @@ export interface PlayerAvatarPose {
   camera?: PlayerCameraOrbit
   /** A world's spawn (lib/world-spawn.ts): the camera behind at the landing height, not a portal's arrival look-down. */
   landing?: boolean
+  /** The height is a floor somebody has looked at, so it stays also at or below 0 on a world with a ground. */
+  onFloor?: boolean
   /** The portal this pose steps out of (a portal's arrival, PortalGateLayer): the arrival draws no gate of its own when
    *  that one stands in the world (lib/world-travel-exit.ts). */
   gateId?: string
 }
+
+export type PlayerAvatarPlacement = PlayerAvatarPose & { keepHeldMovement?: true }
 
 /** The walking camera around the player: its angle round, its height angle, and the zoom (0..1). */
 export interface PlayerCameraOrbit {
@@ -32,14 +36,14 @@ export const LOCAL_PLAYER_OBJECT_NAME = 'oasis-local-player'
 const DEFAULT_CAST_DISTANCE = 3
 const DEFAULT_GROUND_Y = 0
 
-let latestPlayerAvatarPose: PlayerAvatarPose | null = null
+let latestPlayerAvatarPose: PlayerAvatarPlacement | null = null
 let playerSpellCasting = false
 let playerManaRecharging = false
 let playerAnimationState = 'idle'
 const spellListeners = new Set<() => void>()
 const manaRechargeListeners = new Set<() => void>()
 const animationStateListeners = new Set<(state: string) => void>()
-const teleportListeners = new Set<(pose: PlayerAvatarPose) => void>()
+const teleportListeners = new Set<(pose: PlayerAvatarPlacement) => void>()
 
 function cloneVec3(value: [number, number, number]): [number, number, number] {
   return [value[0], value[1], value[2]]
@@ -75,7 +79,7 @@ export function setPlayerAvatarPose(pose: PlayerAvatarPose | null): void {
     : null
 }
 
-export function getPlayerAvatarPose(): PlayerAvatarPose | null {
+export function getPlayerAvatarPose(): PlayerAvatarPlacement | null {
   if (!latestPlayerAvatarPose) return null
   return {
     position: cloneVec3(latestPlayerAvatarPose.position),
@@ -86,6 +90,7 @@ export function getPlayerAvatarPose(): PlayerAvatarPose | null {
     // first page) is read from here: without its landing flag the camera took a portal's 45-degree look-down instead of
     // the landing height (Hustler's gate on main c2c235ba, 3 Dec: pitch -42.9, 0.7.4 -19.1; lib/landing-camera.ts).
     ...(latestPlayerAvatarPose.landing ? { landing: true } : {}),
+    ...(latestPlayerAvatarPose.keepHeldMovement ? { keepHeldMovement: true } : {}),
   }
 }
 
@@ -182,13 +187,44 @@ export function consumeThirdPersonCameraRestored(): boolean {
   return restored
 }
 
+/** Where a teleport puts the feet: at its own height when that is known to be a floor or there is no ground, else a height above 0, else the terrain. */
+export function teleportHeight(pose: PlayerAvatarPose, groundless: boolean, terrainY: () => number): number {
+  const y = pose.position[1]
+  return Number.isFinite(y) && (pose.onFloor || groundless || y > 0) ? y : terrainY()
+}
+
+// Some initial placements run before the first playable frame, including a spawn sent before the avatar mounts.
+// A late-mounting avatar still gets that one arrival. Subsequent visits and explicit teleports require release.
+const initialArrival = { placedFor: null as string | null, playableFor: null as string | null, closed: false }
+
+export function markPlayerWorldPlayable(worldId: string): void {
+  initialArrival.playableFor ??= worldId
+  if (initialArrival.playableFor !== worldId || initialArrival.placedFor !== null) initialArrival.closed = true
+}
+
+export function requestPlayerAvatarWorldSpawn(worldId: string, pose: PlayerAvatarPose): void {
+  const keepHeldMovement = !initialArrival.closed
+    && (initialArrival.placedFor === null || initialArrival.placedFor === worldId)
+    && (initialArrival.playableFor === null || initialArrival.playableFor === worldId)
+  initialArrival.placedFor ??= worldId
+  if (!keepHeldMovement || initialArrival.playableFor !== null) initialArrival.closed = true
+  publishPlayerAvatarTeleport(pose, keepHeldMovement)
+}
+
 export function requestPlayerAvatarTeleport(pose: PlayerAvatarPose): void {
-  const next: PlayerAvatarPose = {
+  initialArrival.closed = true
+  publishPlayerAvatarTeleport(pose, false)
+}
+
+function publishPlayerAvatarTeleport(pose: PlayerAvatarPose, keepHeldMovement: boolean): void {
+  const next: PlayerAvatarPlacement = {
     position: cloneVec3(pose.position),
     yaw: pose.yaw,
     forward: cloneVec3(pose.forward),
     ...(pose.camera ? { camera: { ...pose.camera } } : {}),
     ...(pose.landing ? { landing: true } : {}),
+    ...(pose.onFloor ? { onFloor: true } : {}),
+    ...(keepHeldMovement ? { keepHeldMovement: true } : {}),
   }
   latestPlayerAvatarPose = next
   for (const listener of teleportListeners) {
@@ -218,7 +254,7 @@ export function subscribePlayerTurnToSee(listener: TurnToSeeListener): () => voi
   }
 }
 
-export function subscribePlayerAvatarTeleport(listener: (pose: PlayerAvatarPose) => void): () => void {
+export function subscribePlayerAvatarTeleport(listener: (pose: PlayerAvatarPlacement) => void): () => void {
   teleportListeners.add(listener)
   return () => {
     teleportListeners.delete(listener)

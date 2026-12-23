@@ -36,6 +36,12 @@ export class RateWindow {
   /** Would one more hit be over the limit? */
   full(key: string): boolean { return this.count(key) >= this.max }
 
+  /** How long until one more hit fits; 0 when it does now. */
+  waitMs(key: string): number {
+    const list = this.list(key)
+    return list.length < this.max ? 0 : Math.max(0, list[list.length - this.max] + this.windowMs - this.now())
+  }
+
   /** Counts one hit. */
   note(key: string): void {
     const list = this.list(key)
@@ -67,6 +73,7 @@ export class Lockouts {
     if (this.now() >= t) { this.until.delete(key); return false }
     return true
   }
+  leftMs(key: string): number { return this.locked(key) ? this.until.get(key)! - this.now() : 0 }
   lock(key: string, ms: number): void { this.until.set(key, this.now() + ms) }
   sweep(): void { const now = this.now(); for (const [k, t] of this.until) if (now >= t) this.until.delete(k) }
 }

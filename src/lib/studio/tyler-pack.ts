@@ -6,6 +6,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { privatePython } from '../../../packages/oasis-agent-engine/src/voice-python.js'
 import type { TylerSetup } from './summon-tyler'
 import { tylerAllowRules, type TylerAllowFile, type TylerAllowRules } from './tyler-allow'
 
@@ -15,8 +16,14 @@ export const TYLER_PACK_DIR = path.join('packages', 'tyler-studio')
  * fast line, about 5 on an ordinary one). Keep it equal to TYLER_SETUP_MB in summon-tyler.ts, and tell the front page's size owner. */
 export const TYLER_SETUP_BYTES = 990e6
 /** The folders the setup fills, inside a Tyler folder, and the file it leaves when it is done. */
-export const TYLER_SETUP_DIRS = ['.venv', '.cache']
+export const TYLER_SETUP_DIRS = ['.venv', '.cache', '.python']
 export const TYLER_SETUP_DONE = '.setup-done'
+/** What setup.py writes into it (SETUP_MARK there). On Windows an older mark counts as not done, once: the next start of the setup fetches
+ * the C++ runtime (17 s). studio-run.ts only asks whether the mark is there, so a Studio that works goes on working meanwhile. */
+const SETUP_MARK = '2'
+export function tylerSetupDone(cwd: string, platform: NodeJS.Platform = process.platform): boolean {
+  try { return fs.readFileSync(path.join(cwd, TYLER_SETUP_DONE), 'utf8').trim() === SETUP_MARK || platform !== 'win32' } catch { return false }
+}
 
 export function tylerPackSource(root: string = process.cwd()): string {
   return path.join(root, TYLER_PACK_DIR)
@@ -39,7 +46,7 @@ function sizeOf(dir: string, budget = { files: 200_000 }): number {
 
 /** How far a Tyler folder's setup is. Pure apart from reading the folder: tested with a temporary one. */
 export function tylerSetupProgress(cwd: string): TylerSetup {
-  if (fs.existsSync(path.join(cwd, TYLER_SETUP_DONE))) return { done: true, started: true, bytes: TYLER_SETUP_BYTES, expected: TYLER_SETUP_BYTES, error: null }
+  if (tylerSetupDone(cwd)) return { done: true, started: true, bytes: TYLER_SETUP_BYTES, expected: TYLER_SETUP_BYTES, error: null }
   const run = runs().get(path.resolve(cwd))
   const present = TYLER_SETUP_DIRS.filter(dir => fs.existsSync(path.join(cwd, dir)))
   const bytes = present.reduce((sum, dir) => sum + sizeOf(path.join(cwd, dir)), 0)
@@ -60,13 +67,29 @@ export function tylerPython(env: NodeJS.ProcessEnv = process.env, platform: Node
 }
 
 /** Starts the setup in a Tyler folder unless it is done or already running. */
-export function startTylerSetup(cwd: string, oasisRoot: string = process.cwd()): void {
+export function startTylerSetup(cwd: string, oasisRoot: string = process.cwd(), own: (folder: string) => Promise<string> = folder => privatePython(folder, undefined)): void {
   const key = path.resolve(cwd)
-  if (fs.existsSync(path.join(cwd, TYLER_SETUP_DONE)) || runs().get(key)?.running) return
-  const python = tylerPython().find(([cmd, args]) => spawnSync(cmd, [...args, '--version'], { windowsHide: true, timeout: 10_000 }).status === 0)
-  if (!python) { runs().set(key, { running: false, error: "no Python found for Tyler's tools: install Python 3.13 (python.org), then press Make Video again." }); return }
+  if (tylerSetupDone(cwd) || runs().get(key)?.running) return
   const run: SetupRun = { running: true, error: null }
   runs().set(key, run)
+  const python = tylerPython().find(([cmd, args]) => newEnough(spawnSync(cmd, [...args, '--version'], { windowsHide: true, timeout: 10_000 })))
+  if (python) { runSetup(python, cwd, oasisRoot, run); return }
+  // No Python the tools can use (none at all, or an older one): the same own copy voice typing brings (voice-python.js: pinned,
+  // sha256-checked, about 25 MB), kept in his own folder, so an update of the Oasis can't take it from under the tools.
+  void own(path.join(cwd, '.python')).then(
+    exe => runSetup([exe, []], cwd, oasisRoot, run),
+    (error: Error) => { run.running = false; run.error = `the tools need Python and its download did not work (${error.message}). Check the internet connection, then try again.` },
+  )
+}
+
+/** The oldest Python the pinned tools take (setup.py MIN_PY). An older one used to send setup.py looking for another, or fail. */
+const MIN_MINOR = 12
+export function newEnough(r: { status: number | null; stdout?: Buffer | string | null }): boolean {
+  const m = /^Python 3\.(\d+)/.exec(String(r.stdout ?? '').trim())
+  return r.status === 0 && Boolean(m) && Number(m![1]) >= MIN_MINOR
+}
+
+function runSetup(python: [string, string[]], cwd: string, oasisRoot: string, run: SetupRun): void {
   const child = spawn(python[0], [...python[1], 'setup.py', '--oasis-root', oasisRoot], { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
   let last = ''
   child.stdout?.on('data', (chunk: Buffer) => {

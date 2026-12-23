@@ -1,5 +1,5 @@
 /**
- * Online Oasis v1, world passwords (Hacker's spec 4). NFKC, 8-128 code points (normalizeOnlinePassword). Stored as
+ * Online Oasis v1, world passwords (Hacker's spec 4). NFKC, 1-128 code points (normalizeOnlinePassword). Stored as
  * scrypt$N$r$p$salt$hash (N 2^15, r 8, p 1, 32 bytes, 16-byte salt), compared with timingSafeEqual. At most 4 scrypt
  * runs at once and 32 waiting; past that a check is refused as busy (503), never run late. A world with no password
  * still runs one scrypt on a guess (dummyCheck), so a denial takes the same time whether a password exists or not.

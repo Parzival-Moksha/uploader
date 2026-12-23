@@ -12,6 +12,7 @@ import { effectiveStatus, selectHistoryCursor, type AgentLogEntry, type EngineAg
 import { DecisionCard } from './DecisionCards'
 import { OwnerAskShort, OwnerAskThread } from './OwnerAskCard'
 import { ToolCallCard, renderMarkdown } from '../../lib/anorak-renderers'
+import { MediaImageViewerContext } from '../forge/MediaBubble'
 import { TOOL_ICONS_MAP } from '../../lib/anorak-engine'
 import {
   VILLAGE_STATUS_COLOR,
@@ -140,6 +141,10 @@ const ThreadImagesContext = createContext<(fileId: string, name: string) => void
   openVillageImages([{ url: agentEngineFileUrl(fileId), name }], 0)
 })
 
+function openThreadMedia(url: string, name: string) {
+  openVillageImages([{ url, name }])
+}
+
 /** A Read of a picture: the picture itself, under the open card. */
 function ReadImages({ files }: { files: Array<{ id: string; name: string }> }) {
   const openImage = useContext(ThreadImagesContext)
@@ -154,7 +159,7 @@ function ReadImages({ files }: { files: Array<{ id: string; name: string }> }) {
           className="overflow-hidden rounded-md border border-white/15 transition-transform duration-300 hover:scale-[1.02] hover:border-cyan-300/60"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- served by the local engine, not optimizable */}
-          <img src={agentEngineFileUrl(file.id)} alt={file.name} loading="lazy" className="block max-h-[220px] max-w-full object-contain" />
+          <img src={agentEngineFileUrl(file.id)} alt={file.name} loading="lazy" draggable={false} className="block cursor-zoom-in max-h-[220px] max-w-full object-contain" />
         </button>
       ))}
     </div>
@@ -301,7 +306,7 @@ function SentFilesCard({ entry, compact }: { entry: Extract<AgentLogEntry, { typ
                   style={{ width: images.length === 1 ? '100%' : compact ? 128 : 'calc(50% - 8px)' }}
                 >
                   {/* eslint-disable-next-line @next/next/no-img-element -- served by the local engine, not optimizable */}
-                  <img src={url} alt={file.name} loading="lazy" className="block w-full rounded-sm object-cover" style={{ maxHeight: compact ? 130 : 280 }} />
+                  <img src={url} alt={file.name} loading="lazy" draggable={false} className="block cursor-zoom-in w-full rounded-sm object-cover" style={{ maxHeight: compact ? 130 : 280 }} />
                   <div className="mt-1 truncate text-center text-[9px] text-slate-500">{file.name}</div>
                 </button>
               )
@@ -407,7 +412,7 @@ function UserPictures({ images, compact }: { images: Array<{ fileId: string; nam
           className="block overflow-hidden rounded-md border border-white/20 bg-black/30 transition hover:border-white/60"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- served by the local engine, not optimizable */}
-          <img src={agentEngineFileUrl(image.fileId)} alt={image.name || 'picture'} loading="lazy" className="block object-cover" style={{ height: compact ? 44 : 72, maxWidth: compact ? 80 : 140 }} />
+          <img src={agentEngineFileUrl(image.fileId)} alt={image.name || 'picture'} loading="lazy" draggable={false} className="block cursor-zoom-in object-cover" style={{ height: compact ? 44 : 72, maxWidth: compact ? 80 : 140 }} />
         </button>
       ))}
     </div>
@@ -974,6 +979,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
   const liveText = !subagent && agent.live?.text ? hideSpokenLive(withoutRawData(agent.live.text)) : ''
 
   return (
+    <MediaImageViewerContext.Provider value={openThreadMedia}>
     <ThreadImagesContext.Provider value={openImage}>
     <SpokenAgentContext.Provider value={agent.id}>
     <div className={`flex h-full min-h-0 flex-col gap-2 ${VILLAGE_TYPE_CLASS}`} style={{ fontFamily: VILLAGE_FONT_BODY }}>
@@ -1044,6 +1050,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
     </div>
     </SpokenAgentContext.Provider>
     </ThreadImagesContext.Provider>
+    </MediaImageViewerContext.Provider>
   )
 }
 

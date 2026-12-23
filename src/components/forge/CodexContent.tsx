@@ -141,6 +141,7 @@ export function CodexContent({
   const hydratedSessionIdRef = useRef<string | null>(null)
 
   const voiceInput = useAgentVoiceInput({
+    ownWords: true,
     keepAs: 'a Codex window', // the kept voice-typing file says where it was said (Debugger, 29 Nov)
     enabled: true,
     transcribeEndpoint: '/api/voice/transcribe',

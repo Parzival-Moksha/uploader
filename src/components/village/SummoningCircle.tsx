@@ -1,16 +1,17 @@
 'use client'
 
 // ░▒▓ THE SUMMONING CIRCLE — a mystical circle: runes turning, a glow that breathes, motes rising ▓▒░
-// Replaces the plaza's flat green ring (the owner, 16 Dec). It idles (idleLook) wherever it stands: the plaza, or placed from the
-// Object Gallery. A summon plays the sequence on one (castLook: it opens, the agent steps out of nothing inside it, it burns
-// out). All the numbers are lib/village/summon-circle-look.ts; this only draws them. Runes are drawn strokes on a canvas
+// It idles (idleLook) where placed from the Object Gallery. A summon plays a separate sequence (castLook: the circle
+// opens, an agent steps out and the light fades). Timing lives in lib/village/summon-circle-look.ts.
+// Runes are drawn strokes on a canvas
 // (no font to fetch), and everything but the dark floor disc is additive light, so it reads on any ground.
 
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { dispatch } from '../../lib/event-bus'
 import { useOasisStore } from '../../store/oasisStore'
+import { registerSummonCircle } from '../../lib/village/summon-reach'
 import { CIRCLE_RADIUS_M, castLook, idleLook, moteSeeds, type CircleLook } from '../../lib/village/summon-circle-look'
 
 const GREEN = '#34d399'
@@ -127,7 +128,7 @@ export function SummoningCircle({ radius = CIRCLE_RADIUS_M, castAt, floor = true
   castAt?: number
   /** The dark disc under the light (off for a circle on a floor that is dark already). */
   floor?: boolean
-  /** A circle placed in the world (not the plaza's, not a show's): the object a click on it selects. It gets a pick surface. */
+  /** Only a placed object can be selected or open the picker. Ghosts and arrival effects omit this. */
   objectId?: string
 }) {
   const textures = useMemo(() => ({ rune: runeRingTexture(), star: starTexture(), glow: glowTexture(), beam: beamTexture() }), [])
@@ -144,6 +145,10 @@ export function SummoningCircle({ radius = CIRCLE_RADIUS_M, castAt, floor = true
   const motePositions = useMemo(() => new Float32Array(MOTES * 3), [])
 
   useEffect(() => () => { Object.values(textures).forEach(texture => texture?.dispose()) }, [textures])
+
+  useLayoutEffect(() => {
+    if (objectId && root.current) return registerSummonCircle(root.current, radius)
+  }, [objectId, radius])
 
   useFrame(({ clock }, delta) => {
     const t = clock.elapsedTime

@@ -10,7 +10,7 @@
 // scene mutations land identically. ─═̷─
 // ═══════════════════════════════════════════════════════════════════════════════
 
-import { useLayer } from '@/lib/ui-kit/layers'
+import { useSpellWindow } from './use-spell-window'
 import { useCallback, useContext, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -91,7 +91,7 @@ export function LightsPanel({ isOpen, onClose }: LightsPanelProps) {
   const bringPanelToFront = useOasisStore(s => s.bringPanelToFront)
   // Registered as open while it shows, so opening it puts it in front of an agent panel that was open first (the
   // owner, 1 Dec, three times: Lights opened behind the panel he was voice typing in). A click still raises it.
-  const panelZIndex = useLayer('lights-panel', 'panel', isOpen, onClose)
+  const panelZIndex = useSpellWindow('lights-panel', 'panel', isOpen, onClose)
   const kit = useKitStyle()
 
   const [panelSize, setPanelSize] = useState<PanelSize>(getInitialPanelSize)
@@ -202,16 +202,6 @@ export function LightsPanel({ isOpen, onClose }: LightsPanelProps) {
     event.preventDefault()
     event.stopPropagation()
   }, [panelSize, persistPanelSize])
-
-  // ── Escape closes
-  useEffect(() => {
-    if (!isOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isOpen, close])
 
   // ── Window resize: keep panel on-screen
   useEffect(() => {

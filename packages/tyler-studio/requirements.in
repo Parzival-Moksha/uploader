@@ -1,3 +1,4 @@
 faster-whisper==1.2.1
 opencv-python-headless<5    # 4.x: the Haar face cascade ships in the wheel (5.x dropped it); screen-recording check
 sherpa-onnx==2.0.3      # Diarization on this machine, no key or token (pyannote segmentation 3.0 + WeSpeaker ONNX models, fetched by setup.py)
+msvc-runtime ; sys_platform == "win32" and platform_machine == "AMD64"   # the C++ runtime faster-whisper and onnxruntime need: a bare Windows has none, or one from 2020 that crashes them (the i5, 23 Dec)

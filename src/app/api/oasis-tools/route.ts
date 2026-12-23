@@ -15,6 +15,7 @@ import { existsSync } from 'fs'
 import { mkdir, readdir, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { callTool, TOOL_NAMES, deliverScreenshot, getPendingScreenshotRequest, isScreenshotPending, type ToolResult } from '@/lib/mcp/oasis-tools'
+import { localModelRequest } from '@/lib/mcp/model-import'
 import { buildHermesRemoteExec } from '@/lib/hermes-remote'
 import { getOasisMode, readBrowserSession } from '@/lib/session'
 
@@ -268,6 +269,10 @@ function statusForToolResult(result: ToolResult): number {
   return status >= 400 && status <= 599 ? status : 400
 }
 
+function allowModelImport(request: NextRequest) {
+  return getOasisMode() === 'local' && localModelRequest(Object.fromEntries(request.headers.entries()))
+}
+
 export async function GET(request: NextRequest) {
   if (!isAuthorized(request)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -285,7 +290,7 @@ export async function GET(request: NextRequest) {
   }
 
   return NextResponse.json({
-    tools: TOOL_NAMES,
+    tools: allowModelImport(request) ? TOOL_NAMES : TOOL_NAMES.filter(name => name !== 'import_model'),
     screenshotPending: worldId ? !!screenshotRequest : isScreenshotPending(),
     screenshotRequest,
     version: '1.0.0',
@@ -364,6 +369,13 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'tool name is required. Available: ' + TOOL_NAMES.join(', ') }, { status: 400 })
   }
 
+  if (toolName === 'import_model' && getOasisMode() === 'hosted') {
+    return NextResponse.json({ ok: false, message: 'Tool not found.' }, { status: 404 })
+  }
+  if (toolName === 'import_model' && !allowModelImport(request)) {
+    return NextResponse.json({ ok: false, message: 'Model import requires a local agent.' }, { status: 403 })
+  }
+
   const requestWorldId = (request.nextUrl.searchParams.get('worldId') || '').trim()
   const bodyWorldId = typeof body.worldId === 'string' ? body.worldId.trim() : ''
   const rawArgs = body.args && typeof body.args === 'object' ? body.args : {}
@@ -381,6 +393,7 @@ export async function POST(request: NextRequest) {
   try {
     result = await callToolWithRouteTimeout(toolName, args, {
       source: 'api',
+      ...((toolName === 'import_model' || toolName === 'get_craft_guide') && allowModelImport(request) ? { allowModelImport: true } : {}),
       userId: session?.browserSessionId || process.env.ADMIN_USER_ID || 'local-user',
       requireExplicitWorld: mode === 'hosted',
     })

@@ -1,9 +1,10 @@
 'use client'
 
 import { useFrame, useThree } from '@react-three/fiber'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { suspendFallReturn } from '../../lib/forge/fall-return'
 import { holdKeysFor, openTravelExit } from '../../lib/world-travel-exit'
 import { getVrPortalTravel } from '../../lib/vr/vr-world-travel'
 import { resetTravelReady, waitTravelReady } from '../../lib/travel-ready'
@@ -40,7 +41,8 @@ import {
 import { useInputManager } from '../../lib/input-manager'
 import { useOasisStore } from '../../store/oasisStore'
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
-import { PortalGateVisual, preloadPortalGateVisualAssets } from './PortalGateVisual'
+import { PortalGateVisual, preloadPortalGateVisualAssets, refinePortalSkyOnApproach } from './PortalGateVisual'
+import { precompileArrivalShaders } from '../../lib/forge/scene-warmup'
 import { SelectableWrapper } from './WorldObjects'
 import { kitAlert, kitConfirm, kitPrompt } from '@/components/ui-kit'
 
@@ -503,6 +505,8 @@ export function PortalGateLayer() {
   const activePortalActionRef = useRef<string | null>(null)
   const [unavailableTargets, setUnavailableTargets] = useState<{ worldId: string; key: string; ids: ReadonlySet<string> } | null>(null)
   const gatesRef = useRef<PortalGate[]>([])
+  const gateGroupRef = useRef<THREE.Group>(null)
+  const firstGateShadersRef = useRef(false)
   const [, setRuntimeRevealVersion] = useState(0)
   const [revealBursts, setRevealBursts] = useState<PortalRevealBurst[]>([])
 
@@ -591,6 +595,16 @@ export function PortalGateLayer() {
 
   const visibleGates = gates.filter(gate => !gate.hidden || revealedRuntimePortalIds.has(gate.id))
   const hiddenWarmupGates = gates.filter(gate => gate.hidden && !revealedRuntimePortalIds.has(gate.id))
+  const hasVisibleGates = visibleGates.length > 0
+  useLayoutEffect(() => {
+    const group = gateGroupRef.current
+    if (!hasVisibleGates || !group || firstGateShadersRef.current) return
+    firstGateShadersRef.current = true
+    group.visible = false
+    const reveal = () => { group.visible = true }
+    void precompileArrivalShaders(group).then(reveal)
+    return reveal
+  }, [hasVisibleGates])
 
   const runWorldTransition = useCallback(async (
     gate: PortalGate,
@@ -688,6 +702,8 @@ export function PortalGateLayer() {
   const handlePortalAction = useCallback(async (gate: PortalGate) => {
     if (activePortalActionRef.current) return
     activePortalActionRef.current = gate.id
+    // Include the interval before the world changes even with portal VFX turned off.
+    const release = suspendFallReturn()
     try {
       const action = resolvePortalGateAction(gate)
       if (action.type === 'load_world') {
@@ -792,6 +808,7 @@ export function PortalGateLayer() {
       console.error('[PortalGateLayer] Portal action failed:', error)
       void kitAlert({ title: 'The portal did not open', body: error instanceof Error ? error.message : 'Portal action failed.', danger: true })
     } finally {
+      release()
       window.setTimeout(() => {
         if (activePortalActionRef.current === gate.id) activePortalActionRef.current = null
       }, 750)
@@ -800,6 +817,14 @@ export function PortalGateLayer() {
 
   useFrame(({ gl }) => {
     if (visibleGates.length === 0) return
+    if (gateGroupRef.current?.visible === false) {
+      // Shader preparation can hide the first gates. Once they are visible, sample a fresh
+      // position before allowing entry so a step across a hidden gate cannot fire on reveal.
+      for (const states of [triggerStatesRef.current, xrTriggerStatesRef.current]) {
+        for (const state of Object.values(states)) state.lastPlayerPosition = null
+      }
+      return
+    }
     const immersive = gl.xr.isPresenting
     const xrTravel = immersive ? getVrPortalTravel() : null
     const pose = immersive ? xrTravel?.readPose() : getPlayerAvatarPose()
@@ -816,6 +841,7 @@ export function PortalGateLayer() {
       const xrAction = xrTravel ? resolvePortalGateAction(gate) : null
       if (xrAction && (xrAction.type !== 'load_world' || !xrAction.worldId || xrAction.worldId === activeWorldId)) continue
       const state = triggerStates[gate.id] || createPortalTriggerState()
+      refinePortalSkyOnApproach(gate, state.lastPlayerPosition, pose.position)
       if (!shouldTriggerPortal(pose.position, gate, state, {
         nowMs,
         cooldownMs: PORTAL_COOLDOWN_MS,
@@ -852,7 +878,7 @@ export function PortalGateLayer() {
   if (visibleGates.length === 0 && hiddenWarmupGates.length === 0 && revealBursts.length === 0) return null
 
   return (
-    <group name="portal-gate-layer">
+    <group ref={gateGroupRef} name="portal-gate-layer">
       <PortalGateWarmup gates={hiddenWarmupGates} />
       {revealBursts.map(burst => (
         <PortalRevealBurstMesh key={burst.id} burst={burst} />

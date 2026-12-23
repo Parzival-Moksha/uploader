@@ -1,7 +1,7 @@
 'use client'
 
-// The intro overlay: the title and subtitle drawn over the live world for about three seconds,
-// then gone from the page. It never takes a click or a key (pointer-events: none, no focus), and
+// The intro holds its picture while the world first draws, fades the backdrop under the title,
+// then leaves the page. It never takes a click or a key (pointer-events: none, no focus), and
 // it holds no timers once it has left. Data, layout and timing live in intro-overlay.ts.
 
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -21,7 +21,9 @@ import {
   asciiTitle,
   createEmblemLoader,
   cellsPath,
+  canWaitForLocalDraw,
   introLayout,
+  introFadeAt,
   introPhase,
   isIntroChoice,
   readIntroChoice,
@@ -34,6 +36,7 @@ import {
   introEtaSeconds,
   introWorldOnScreenAt,
 } from './intro-overlay'
+import { watchIntroDraw } from '../../../lib/travel-ready'
 import { isProbablyMobileDevice } from '../../../lib/mobile-controls'
 
 const L = introLayout()
@@ -236,9 +239,15 @@ const INTRO_CSS = `
   position: fixed; inset: 0; z-index: var(--z-splash);
   pointer-events: none; user-select: none;
   opacity: 1;
-  animation: oasisIntroIn ${INTRO_FADE_IN_MS}ms ease-out both;
   transition: opacity ${INTRO_FADE_OUT_MS}ms ease-in;
 }
+.oasis-intro > svg { animation: oasisIntroIn ${INTRO_FADE_IN_MS}ms ease-out; }
+.oasis-intro[data-cover]::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: radial-gradient(ellipse at 50% 55%, #172f42, #070e1b 72%);
+  transition: opacity 240ms ease-out;
+}
+.oasis-intro[data-cover="ready"]::before { opacity: 0; }
 .oasis-intro[data-phase="leaving"] { opacity: 0; }
 .oasis-intro-eta {
   position: absolute; left: 0; right: 0; bottom: 9vh; text-align: center;
@@ -263,7 +272,7 @@ const INTRO_CSS = `
 }
 `
 
-interface Run { key: number; variant: IntroVariantId; phase: IntroPhase }
+interface Run { key: number; variant: IntroVariantId; phase: IntroPhase; preview?: boolean; drawn?: boolean }
 
 /** The deployed Oasis (a stranger's first load): the intro ends at the walkable world. */
 const HOSTED = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
@@ -292,7 +301,7 @@ export function IntroOverlay() {
       const choice = (event as CustomEvent<{ choice?: IntroChoice }>).detail?.choice
       if (!isIntroChoice(choice)) return
       if (choice === 'emblem') preloadEmblem()
-      setRun(choice === 'off' ? null : { key: nextKeyRef.current++, variant: choice, phase: 'showing' })
+      setRun(choice === 'off' ? null : { key: nextKeyRef.current++, variant: choice, phase: 'showing', preview: true })
     }
     const onChanged = (event: Event) => {
       if ((event as CustomEvent<{ choice?: IntroChoice }>).detail?.choice === 'off') setRun(null)
@@ -305,33 +314,56 @@ export function IntroOverlay() {
     }
   }, [])
 
-  // One clock per run: wait for the canvas, count three seconds over it, fade, leave the page.
+  // The draw check runs alongside the normal local or hosted countdown.
   const runKey = run?.key ?? 0
+  const preview = run?.preview
   useEffect(() => {
     if (!runKey) return
     const mountedAt = performance.now()
     let sceneAt: number | null = canvasOnScreen() ? mountedAt : null
-    // On the deployed Oasis the intro ends when the world is walkable (introPhase; Perf, 4 Dec).
-    let playableAt: number | null = null
-    // The fade starts in the event itself, on the element (Perf, 4 Dec: on a phone the intro stayed 4.9 s past the
-    // walkable world, because right after it the main thread is busy with bodies, models and shaders, and the 100 ms
-    // clock and React's update came seconds late). The CSS transition then runs on the compositor; the clock catches up.
-    // It fades once the world is walkable, the sky's first picture is on and the camera has settled, or 1.5 s after
-    // walkable at the latest (introWorldOnScreenAt; Perf, 4 Dec: a stranger's first second should be the world).
+    const hosted = HOSTED && !preview
     let walkableAt: number | null = null, skyAt: number | null = null, settledAt: number | null = null
+    let playableAt: number | null = null
+    // Schedule the normal local fade up front, even if a draw later blocks JS.
+    // Only an early first playable frame can reserve extra shader time.
+    let drawnAt: number | null = hosted ? null : 0
+    let stop: (() => void) | undefined
+    const el = rootRef.current
+    let exit: Animation | undefined
+    let deadline = Infinity
     const check = () => {
-      if (playableAt !== null) return
-      const at = introWorldOnScreenAt({ nowMs: performance.now(), walkableAt, skyAt, settledAt })
-      if (at === null) return
-      playableAt = at
-      const el = rootRef.current
-      if (el && el.dataset.phase === 'showing') el.dataset.phase = 'leaving'
+      const now = performance.now()
+      if (hosted) playableAt ??= introWorldOnScreenAt({ nowMs: now, walkableAt, skyAt, settledAt })
+      const at = introFadeAt(mountedAt, sceneAt, hosted ? playableAt : undefined, drawnAt)
+      if (at !== deadline) {
+        deadline = at
+        exit?.cancel()
+        exit = el?.animate?.([{ opacity: 1 }, { opacity: 0 }], {
+          duration: INTRO_FADE_OUT_MS, easing: 'ease-in', fill: 'forwards',
+        })
+        if (exit) exit.startTime = at
+      }
+      if (now >= deadline && el?.dataset.phase === 'showing') el.dataset.phase = 'leaving'
     }
-    const onPlayable = () => { if (walkableAt === null) walkableAt = performance.now(); check() }
+    check()
+    const onPlayable = () => {
+      if (walkableAt !== null) return
+      walkableAt = performance.now()
+      if (!hosted) {
+        if (!canWaitForLocalDraw(walkableAt, deadline)) return
+        drawnAt = null
+      }
+      stop = watchIntroDraw(at => {
+        drawnAt = at
+        setRun(current => current?.key === runKey ? { ...current, drawn: true } : current)
+        check()
+      })
+      check()
+    }
     const onSky = () => { if (skyAt === null) skyAt = performance.now(); check() }
     const onSettled = () => { if (settledAt === null) settledAt = performance.now(); check() }
-    if (HOSTED) {
-      window.addEventListener('oasis:world-playable', onPlayable)
+    if (!preview) window.addEventListener('oasis:world-playable', onPlayable)
+    if (hosted) {
       window.addEventListener('oasis:sky-preview', onSky)
       window.addEventListener('oasis:camera-settled', onSettled)
     }
@@ -339,16 +371,16 @@ export function IntroOverlay() {
     const bootMs = isProbablyMobileDevice() ? BOOT_MS.phone : BOOT_MS.laptop
     const timer = window.setInterval(() => {
       const now = performance.now()
-      if (HOSTED) check()
-      if (HOSTED && playableAt === null && ticks++ % 5 === 0) {
+      if (sceneAt === null && canvasOnScreen()) sceneAt = now
+      check()
+      if (hosted && playableAt === null && ticks++ % 5 === 0) {
         let received = 0
         for (const entry of performance.getEntriesByType('navigation').concat(performance.getEntriesByType('resource'))) {
           received += (entry as PerformanceResourceTiming).transferSize || 0
         }
         setEta(previous => introEtaSeconds({ elapsedMs: now, receivedBytes: received, bootMs, previous }))
       }
-      if (sceneAt === null && canvasOnScreen()) sceneAt = now
-      const phase = introPhase(now, mountedAt, sceneAt, HOSTED ? playableAt : undefined)
+      const phase = introPhase(now, mountedAt, sceneAt, hosted ? playableAt : undefined, drawnAt)
       if (phase === 'gone') {
         window.clearInterval(timer)
         setRun(current => (current && current.key === runKey ? null : current))
@@ -358,18 +390,24 @@ export function IntroOverlay() {
     }, 100)
     return () => {
       window.clearInterval(timer)
+      stop?.()
+      exit?.cancel()
       window.removeEventListener('oasis:world-playable', onPlayable)
       window.removeEventListener('oasis:sky-preview', onSky)
       window.removeEventListener('oasis:camera-settled', onSettled)
     }
-  }, [runKey])
+  }, [runKey, preview])
 
   if (!run) return null
   return (
-    <div ref={rootRef} className="oasis-intro" data-phase={run.phase} data-variant={run.variant} key={run.key} aria-hidden>
+    <div
+      ref={rootRef} className="oasis-intro" key={run.key} aria-hidden
+      data-cover={run.preview ? undefined : run.drawn ? 'ready' : 'waiting'}
+      data-phase={run.phase} data-variant={run.variant}
+    >
       <style dangerouslySetInnerHTML={{ __html: INTRO_CSS }} />
       <IntroArt variant={run.variant} />
-      {HOSTED && eta !== null && <div className="oasis-intro-eta">Opening the world · about {eta} s</div>}
+      {HOSTED && !run.preview && eta !== null && <div className="oasis-intro-eta">Opening the world · about {eta} s</div>}
     </div>
   )
 }

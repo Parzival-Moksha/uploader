@@ -1,0 +1,17 @@
+/* Reserve both top corners on wide screens. On phones the menu ends
+   at 104px, and the notice starts below the right-hand status plate. */
+.lane {
+  --voice-notice-top: max(0.75rem, env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  max-width: min(32rem, 100vw - 336px);
+}
+
+@media (max-width: 700px) {
+  .lane {
+    --voice-notice-top: max(5rem, env(safe-area-inset-top));
+    left: 112px;
+    right: 12px;
+    max-width: calc(100vw - 124px);
+  }
+}

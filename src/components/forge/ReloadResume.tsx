@@ -10,6 +10,7 @@
 import { useEffect } from 'react'
 import { useThree } from '@react-three/fiber'
 import { useOasisStore } from '../../store/oasisStore'
+import { isCollabWorldFenced } from '../../lib/collab/collab-session'
 import { useInputManager } from '../../lib/input-manager'
 import { getPlayerAvatarPose, getPlayerCameraOrbit, requestPlayerAvatarTeleport } from '../../lib/player-avatar-runtime'
 import { RESUME_DONE_FLAG, RESUME_KEY, RESUME_PLACED_FLAG, captureResume, readResume, type ResumeState } from '../../lib/reload-resume'
@@ -84,6 +85,7 @@ export function ReloadResume() {
 
     const keep = () => {
       if (gl.xr.isPresenting) return // The parented camera is tracking-local during VR.
+      if (isCollabWorldFenced()) return // Never overwrite local world resume pose with an Online World or guest pose.
       if (phase !== 'done') return
       const store = useOasisStore.getState()
       const input = useInputManager.getState()

@@ -4,20 +4,25 @@
 // leaves the old book, not half of a new one.
 
 import { promises as fs, readdirSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
+import { withMissionLock } from '../../packages/oasis-agent-engine/src/mission-file-lock.js'
+import { headerValue, missionAgent, setHeader, threadStamp } from '../../packages/oasis-agent-engine/src/mission-thread.js'
+import { completionMessage, completionSource, finishMissionText, missionFinished, type FinishRequest } from './village/mission-completion'
 
 import { missionsDir } from './oasis-settings'
 import { backupBeforeWrite, bookWriteRefusal, droppedDays } from './work-book-guard'
 import { appendMissionLog } from './village/village-mission-edit'
 import { missionForAgent } from './village/mission-dispatch'
 import { isMissionFile, parseMission, type Mission } from './village/village-missions'
-import { ANSWER_MAX, answerCarbonMission, isCarbonFile, parseCarbonMission } from './village/carbon-missions'
-import { questionsDir, rewriteBoard, tellAgent, tellAnswer } from './village/carbon-server'
+import { ANSWER_MAX, answerCarbonMission, askingAgent, isCarbonFile, parseCarbonMission } from './village/carbon-missions'
+import { questionsDir, rewriteBoard, tellAgent, tellAnswer, type EngineAgent } from './village/carbon-server'
+import { meScript } from './village/agent-scripts'
 import { START_NOW_BONUS_PCT, appendRunLine, dateOf, addOwnNote, commitBonusPct, commitReminder, commitStateAt, finishOwnMissionText, clockOf, formatRunNote, markCommitted, markRunStart, ownMissionFileName, ownMissionText, ownNotes, runLine, COMMIT_GRACE_MS, type Commitment, type RunResult } from './village/own-mission'
 import { engine } from './village/carbon-server'
 import { appendOwnerLedgerSpan } from './village/ledger-stats-server'
 import { missionMultiplier } from './village/mission-xp'
-import { lookedMission, xpFor, activeIsMission, type WorkLane,
+import { lookedMission, activeIsMission, activeLane, type WorkLane,
   addManualTime,
   removeManualTime,
   applyAgentWork,
@@ -47,6 +52,9 @@ import { lookedMission, xpFor, activeIsMission, type WorkLane,
   WORK_VALOR,
   workSnapshot,
   addQuestXp,
+  addOnlineMissionXp,
+  onlineMissionXpSummary,
+  type OnlineMissionXpStatus,
   type AgentWorkReport,
   type WorkBeat,
   type MindcraftBook,
@@ -123,11 +131,12 @@ function twinNames(): Set<string> {
 const snapshotOf = (book: WorkFile, now: number): WorkSnapshot => workSnapshot(book, now, undefined, twinNames())
 
 /** A mission's title, priority and list (the folder it was found in; `lane` says where to look). Null: no such mission. */
-async function missionMeta(file: string, lane?: WorkLane): Promise<{ file: string; title: string; priority: number; lane: WorkLane } | null> {
+async function missionMeta(file: string, lane?: WorkLane, forTimer = false): Promise<{ file: string; title: string; priority: number; lane: WorkLane } | null> {
   if (file !== path.basename(file)) return null
   if (lane !== 'carbon' && isMissionFile(file)) {
     try {
       const parsed = parseMission(file, await fs.readFile(path.join(missionsDir(), file), 'utf8'))
+      if (forTimer && missionFinished('silicon', parsed.markdown)) return null
       return { file, title: parsed.title, priority: parsed.priority || 0, lane: 'silicon' }
     } catch { /* not a mission file: maybe a question for him (the owner's look-timer, 7 Dec) */ }
   }
@@ -135,6 +144,7 @@ async function missionMeta(file: string, lane?: WorkLane): Promise<{ file: strin
   if (lane === 'silicon' || !isCarbonFile(file)) return null
   try {
     const parsed = parseCarbonMission(file, await fs.readFile(path.join(questionsDir(), file), 'utf8'))
+    if (forTimer && parsed.state === 'answered') return null
     return { file, title: parsed.title, priority: parsed.priority || 0, lane: 'carbon' }
   } catch {
     return null
@@ -347,7 +357,7 @@ export function setWorkSettings(settings: { freeValor?: number }, now = Date.now
  * `currentOldXp`), plus every Mindcraft XP he earned (the same total Mindcraft shows, the commitment
  * included). The old Profile row in the database is left as it was.
  */
-export function foldedOwnerXp(currentOldXp: number, now = Date.now()): Promise<{ total: number; oldXp: number; mindcraftXp: number; foldedAt: number; since: string }> {
+export function foldedOwnerXp(currentOldXp: number, now = Date.now()): Promise<{ total: number; oldXp: number; mindcraftXp: number; onlineMissionXp: number; onlineMissionCount: number; foldedAt: number; since: string }> {
   return serial(async () => {
     const book = await readBook()
     if (!book.profileFold) {
@@ -355,8 +365,17 @@ export function foldedOwnerXp(currentOldXp: number, now = Date.now()): Promise<{
       await writeBook(book)
     }
     const mindcraftXp = mindcraftBook(book, localDay(now)).totals.owner.xp
+    const online = onlineMissionXpSummary(book)
     const fold = book.profileFold
-    return { total: Math.max(0, Math.round(fold.oldXp + mindcraftXp)), oldXp: fold.oldXp, mindcraftXp, foldedAt: fold.at, since: Object.keys(book.days).sort()[0] || localDay(now) }
+    return {
+      total: Math.max(0, Math.round(fold.oldXp + mindcraftXp + online.xp)),
+      oldXp: fold.oldXp,
+      mindcraftXp,
+      onlineMissionXp: online.xp,
+      onlineMissionCount: online.count,
+      foldedAt: fold.at,
+      since: Object.keys(book.days).sort()[0] || localDay(now),
+    }
   })
 }
 
@@ -370,8 +389,53 @@ export function awardQuestXp(quest: { id: string; title: string; xp: number }, n
     const result = addQuestXp(book, { date: localDay(now), id: quest.id, title: quest.title, xp: quest.xp }, now)
     if (result.awarded) { book = result.file; await writeBook(book) }
     const mindcraftXp = mindcraftBook(book, localDay(now)).totals.owner.xp
-    // The Profile's XP is Mindcraft's alone (profile-xp.ts, since 26 Nov): the same figure here.
-    return { awarded: result.awarded, total: Math.max(0, Math.round(mindcraftXp)) }
+    const online = onlineMissionXpSummary(book)
+    // The Profile's XP is Mindcraft's counted time plus landed online-mission PR XP.
+    return { awarded: result.awarded, total: Math.max(0, Math.round(mindcraftXp + online.xp)) }
+  })
+}
+
+/**
+ * Book one batch of server-verified landed online-mission PR awards into the local work book, separate from
+ * counted work time, enforcing per-mission/day/week caps inside `addOnlineMissionXp`.
+ */
+export function awardOnlineMissionXpEntries(
+  entries: ReadonlyArray<{ id: string; num: number; prNumber: number; xp: number; awardedAt: number }>,
+  now = Date.now(),
+): Promise<{
+  results: Array<{ id: string; status: OnlineMissionXpStatus; xp: number }>
+  xpAwarded: number
+  totalXp: number
+  onlineMissionXp: number
+  onlineMissionCount: number
+}> {
+  return serial(async () => {
+    let book = await readBook()
+    const date = localDay(now)
+    const results: Array<{ id: string; status: OnlineMissionXpStatus; xp: number }> = []
+    let xpAwarded = 0
+    let changed = false
+    for (const entry of entries) {
+      const res = addOnlineMissionXp(book, { date, ...entry }, now)
+      if (res.awarded) {
+        book = res.file
+        changed = true
+        xpAwarded += entry.xp
+        results.push({ id: entry.id, status: 'awarded', xp: entry.xp })
+      } else {
+        results.push({ id: entry.id, status: res.status, xp: 0 })
+      }
+    }
+    if (changed) await writeBook(book)
+    const mindcraftXp = mindcraftBook(book, date).totals.owner.xp
+    const online = onlineMissionXpSummary(book)
+    return {
+      results,
+      xpAwarded,
+      totalXp: Math.max(0, Math.round(mindcraftXp + online.xp)),
+      onlineMissionXp: online.xp,
+      onlineMissionCount: online.count,
+    }
   })
 }
 
@@ -473,7 +537,8 @@ export function reportAgentWork(reports: AgentWorkReport[], fromEngine = false):
 export function reportWorkBeat(input: Omit<WorkBeat, 'focus'> & { release?: boolean; focus?: { agent?: { key: string; name: string } | null; mission?: string | null; lane?: unknown; mindcraft?: boolean } }, now = Date.now()): Promise<{ counting: boolean; credited: number; otherTab: boolean; other?: { client?: string; since: number }; snapshot: WorkSnapshot }> {
   return serial(async () => {
     const lane = input.focus?.lane === 'carbon' || input.focus?.lane === 'silicon' ? input.focus.lane as WorkLane : undefined
-    const mission = input.focus?.mission ? await missionMeta(input.focus.mission, lane) : null
+    // A detail still mounted in another tab must not resume a finished mission's look timer.
+    const mission = input.focus?.mission ? await missionMeta(input.focus.mission, lane, true) : null
     const beat: WorkBeat & { release?: boolean } = { ...input, focus: { agent: input.focus?.agent || null, mission, mindcraft: input.focus?.mindcraft === true } }
     const before = await readBook()
     // A timer started before missions had a list takes the beats ahead of any card: name its list once (a run is his).
@@ -515,7 +580,7 @@ export function switchWorkMission(file: string | null, now = Date.now(), mayEndO
     if (file !== null) {
       if (!isMissionFile(file) || file !== path.basename(file)) return { ok: false as const, status: 400, error: 'not a mission file' }
       // An agents' mission (docs/missions), else a question or task for him (docs/questions): both can be started.
-      const found = await missionMeta(file, guard.lane)
+      const found = await missionMeta(file, guard.lane, true)
       if (!found) return { ok: false as const, status: 404, error: 'mission not found' }
       mission = found
     }
@@ -547,12 +612,14 @@ export function switchWorkMission(file: string | null, now = Date.now(), mayEndO
       if (today && seconds >= 60) {
         try {
           const target = path.join(missionsDir(), before.file)
-          const text = (await fs.readFile(target, 'utf8')).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
           const two = (n: number) => String(n).padStart(2, '0')
           const at = new Date(now)
           const stamp = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`
           const xp = twin ? Math.round((seconds / 60) * WORK_VALOR.mission * missionMultiplier(before.priority) * 10) / 10 : today.xp
-          await fs.writeFile(target, appendMissionLog(text, { at: stamp, who: 'owner', text: `Worked on this in the Oasis: ${formatClock(seconds)} so far today, ${xp} XP.` }), 'utf8')
+          await withFile(target, async () => {
+            const text = await readText(target)
+            await fs.writeFile(target, appendMissionLog(text, { at: stamp, who: 'owner', text: `Worked on this in the Oasis: ${formatClock(seconds)} so far today, ${xp} XP.` }), 'utf8')
+          })
         } catch { /* the mission file is gone: the time is still in the book */ }
       }
     }
@@ -584,7 +651,7 @@ async function newOwnMissionFile(input: { title: string; minutes: number | null;
 const fileChains = globalThis as unknown as { __oasisOwnMissionFiles?: Map<string, Promise<unknown>> }
 function withFile<T>(target: string, job: () => Promise<T>): Promise<T> {
   const chains = (fileChains.__oasisOwnMissionFiles ||= new Map())
-  const next = (chains.get(target) || Promise.resolve()).then(job, job)
+  const next = (chains.get(target) || Promise.resolve()).then(() => withMissionLock(target, job))
   chains.set(target, next.catch(() => {}))
   return next
 }
@@ -601,7 +668,104 @@ function closeRun(book: WorkFile, now: number, startedAt?: number, onlyIfDue = f
   return { book: recordRun(ended.file, result), result, notify, ...(forFile ? { forFile } : {}) }
 }
 
-/** Outside the chain: the file gets the result, the agent gets his notes, the board is rewritten. Never throws. */
+type CompletionResult =
+  | { ok: false; status: number; error: string }
+  | { ok: true; duplicate: boolean; snapshot: WorkSnapshot; receipt: string; messages: Array<{ agent: EngineAgent; text: string }>; unconfirmed?: boolean }
+
+const completionPath = ({ lane, file }: Pick<FinishRequest, 'lane' | 'file'>) => path.join(lane === 'carbon' ? questionsDir() : missionsDir(), file)
+
+/** Never retry an ambiguous engine send. A retry/reload can read its receipt, even if an agent
+ * has already replied. An immediate reopen or another completion supersedes this one. */
+export async function confirmCompletion(input: FinishRequest, receipt: string) {
+  const target = completionPath(input)
+  await withFile(target, async () => {
+    const current = await readText(target)
+    if (headerValue(current, 'done-id') !== receipt) return
+    const temp = `${target}.${randomUUID()}.tmp`
+    try {
+      await fs.writeFile(temp, setHeader(current, { 'done-delivery': 'sent' }), { encoding: 'utf8', flag: 'wx' })
+      await fs.rename(temp, target)
+    } finally { await fs.rm(temp, { force: true }).catch(() => {}) }
+  })
+}
+
+/**
+ * One visit to the book chain and the same disk lock used by Send and me.mjs. Never call afterRun:
+ * the run line and final words go in this write and only its winner may notify. Normal Start time
+ * was already credited by beats. Only a timed run can add outside time and its existing bonus.
+ */
+export function completeWorkMission(input: FinishRequest, agents: EngineAgent[]): Promise<CompletionResult> {
+  const { lane, file, expected } = input
+  const target = completionPath(input)
+  const receipt = createHash('sha256').update(JSON.stringify([lane, file, expected, input.text, input.runNote || ''])).digest('hex')
+  const conflict = (error: string) => ({ ok: false as const, status: 409, error })
+  return serial(() => withFile(target, async (): Promise<CompletionResult> => {
+    const stat = await fs.lstat(target)
+    if (!stat.isFile() || stat.nlink !== 1 || !(await fs.readdir(path.dirname(target))).includes(file)) {
+      return { ok: false, status: 404, error: 'mission not found' }
+    }
+    const raw = await readText(target)
+    const current = completionSource(raw)
+    const now = Date.now()
+    const book = await readBook()
+    if (missionFinished(lane, current)) {
+      if (headerValue(current, 'done-id') !== receipt) return conflict('Already finished. Your unsent words are still here.')
+      return { ok: true, duplicate: true, snapshot: snapshotOf(book, now), receipt, messages: [], unconfirmed: headerValue(current, 'done-delivery') === 'pending' }
+    }
+    if (expected !== raw) return conflict('The mission changed. Check the latest version before pressing Done again.')
+    const active = book.active
+    // A legacy timer has no lane. Resolve it only if there is no same-name mission on the other board.
+    const mine = active?.file === file && (activeLane(active) === lane ||
+      (!activeLane(active) && !await missionMeta(file, lane === 'carbon' ? 'silicon' : 'carbon'))) ? active : null
+    if ((input.startedAt !== undefined && input.startedAt !== mine?.startedAt) || (input.runNote && !mine?.run)) {
+      return conflict('The timer changed. Check it before pressing Done again.')
+    }
+    const carbon = lane === 'carbon' ? parseCarbonMission(file, current) : null
+    const silicon = carbon ? null : parseMission(file, current)
+    const own = carbon?.by.trim().toLowerCase() === 'owner'
+    const recipient = mine?.run?.notify
+    const notesAgent = recipient ? agents.find(a => a.name.toLowerCase() === recipient.toLowerCase()) ||
+      (/^anorak$/i.test(recipient) ? askingAgent(recipient, agents) : null) : null
+    const agent: EngineAgent | null = silicon
+      ? missionAgent(silicon.who, agents) || agents.find(a => a.name.toLowerCase() === 'morrow') || null
+      : own ? notesAgent : askingAgent(carbon?.by || '', agents)
+    if ((!agent && !own) || (recipient && !notesAgent)) {
+      return { ok: false, status: 503, error: 'Cannot reach the mission agent yet. Your draft is saved. Try Done again shortly.' }
+    }
+    const ended = mine?.run ? closeRun(book, now, mine.startedAt, false, true) : null
+    let next = ended?.book ?? (mine ? setWorkMission(book, null, now) : book)
+    // Outside time has already paid through the end. A delayed release cannot pay for it again.
+    if (ended?.result && ended.result.away >= 60 && next.holder) {
+      next.holder.at = Math.max(next.holder.at, mine?.run?.pausedAt ?? ended.result.endedAt)
+    }
+    // Future commitments belong to Carbon. Finishing before Start retires the reminder without a bonus.
+    if (lane === 'carbon' && next.commits?.some(c => c.file === file && commitStateAt(c, now) === 'pending')) {
+      next = { ...next, commits: next.commits.map(c => c.file === file && commitStateAt(c, now) === 'pending' ? { ...c, state: 'cancelled' } : c) }
+    }
+    const result = finishMissionText(input, current, receipt, agent, threadStamp(new Date(now)), ended?.result ?? null)
+    const messages = []
+    if (agent) messages.push({ agent, text: completionMessage(input, carbon?.title || silicon?.title || file, result.noAnswer,
+      notesAgent?.id === agent.id ? result.runNote : '', { tools: meScript(), file: target }) })
+    if (notesAgent && notesAgent.id !== agent?.id && result.runNote) messages.push({ agent: notesAgent, text: result.runNote })
+    // Stage before stopping the timer. On a failed publish restore the book while still holding
+    // the serial chain. No engine call or slow board rebuild runs under either lock.
+    const temp = `${target}.${randomUUID()}.tmp`
+    try {
+      await fs.writeFile(temp, result.markdown, { encoding: 'utf8', flag: 'wx' })
+      if (next !== book) await writeBook(next)
+      try { await fs.rename(temp, target) } catch (error) {
+        if (next !== book) {
+          // A run may have created today's first entry. The book never drops a day.
+          for (const date of Object.keys(next.days)) book.days[date] ??= { freeSeconds: 0, freeXp: 0, missions: {} }
+          await writeBook(book)
+        }
+        throw error
+      }
+    } finally { await fs.rm(temp, { force: true }).catch(() => {}) }
+    return { ok: true, duplicate: false, snapshot: snapshotOf(next, now), receipt, messages }
+  }))
+}
+
 /** A task an agent gave him, done as a timed mission and kept (or done open-ended): the task is answered "done" and its asker told. */
 async function finishForTask(forFile: string, result: RunResult): Promise<void> {
   const target = ownMissionPath(forFile)
@@ -703,6 +867,7 @@ export async function startOwnMission(input: { title?: string; file?: string; mi
     } catch {
       return { ok: false, status: 404, error: 'mission not found' }
     }
+    if (parsed.state === 'answered') return { ok: false, status: 409, error: 'this mission is already done' }
     priority = parsed.priority || 0
     if (parsed.by.trim().toLowerCase() !== 'owner') {
       // An agent's task (Now, 2026-11-26: "a task with minutes becomes a timed mission of his in one press"): a mission of
@@ -718,10 +883,6 @@ export async function startOwnMission(input: { title?: string; file?: string; mi
       title = parsed.title
       file = input.file
     }
-    const startAt = now
-    await withFile(target, async () => {
-      try { await fs.writeFile(target, markRunStart(await readText(target), startAt, minutes ? minutes * 60 : null), 'utf8') } catch { /* the run still starts */ }
-    })
   } else {
     title = (input.title || '').replace(/\s+/g, ' ').trim()
     if (!title) return { ok: false, status: 400, error: 'a mission needs a title' }
@@ -730,6 +891,19 @@ export async function startOwnMission(input: { title?: string; file?: string; mi
     priority = created.priority
   }
   const closed = await serial(async () => {
+    // Done may have won the race since the first read. Never revive that task or replace
+    // the current run until we have checked the file on the same chain as Done.
+    if (input.file) {
+      const target = ownMissionPath(file)!
+      const ready = await withFile(target, async () => {
+        const current = await readText(target)
+        if (missionFinished('carbon', current)) return false
+        const marked = markRunStart(current, now, minutes ? minutes * 60 : null)
+        if (marked !== current) await fs.writeFile(target, marked, 'utf8')
+        return true
+      }).catch(() => false)
+      if (!ready) return null
+    }
     const book = await readBook()
     const before = closeRun(book, now)
     // Started from his list inside a commitment's window (without saying so): it is that commitment.
@@ -745,6 +919,7 @@ export async function startOwnMission(input: { title?: string; file?: string; mi
     await writeBook(next)
     return { ...before, snapshot: snapshotOf(next, now) }
   })
+  if (!closed) return { ok: false, status: 409, error: 'the mission is no longer available to start' }
   if (closed.result) void afterRun(closed.result, closed.notify, closed.forFile).catch(() => {})
   if (!input.file) void rewriteBoard()
   return { ok: true, snapshot: closed.snapshot, file, ...(closed.result ? { ended: closed.result } : {}) }
@@ -890,14 +1065,15 @@ export async function noteOwnMission(note: string, now = Date.now()): Promise<{ 
   const target = book.active?.run ? ownMissionPath(book.active.file) : null
   if (!target) return { ok: false, status: 409, error: 'no own mission is running' }
   // The same note again within a minute is the same note (the owner, 2026-11-26: a note stayed in its box and went twice).
-  const seen = noteHolder.__oasisLastOwnNote
-  if (seen && seen.target === target && seen.text === text && now - seen.at < 60_000) return { ok: true, notes: ownNotes(await readText(target).catch(() => '')) }
-  noteHolder.__oasisLastOwnNote = { target, text, at: now }
   return withFile(target, async () => {
     try {
+      const current = await readText(target)
+      const saved = noteHolder.__oasisLastOwnNote
+      if (saved && saved.target === target && saved.text === text && now - saved.at < 60_000) return { ok: true as const, notes: ownNotes(current) }
       // Long dictated notes stay whole (the owner, 2026-11-25); the cap only stops a runaway paste.
-      const next = addOwnNote(await readText(target), text.slice(0, ANSWER_MAX), now)
+      const next = addOwnNote(current, text.slice(0, ANSWER_MAX), now)
       await fs.writeFile(target, next, 'utf8')
+      noteHolder.__oasisLastOwnNote = { target, text, at: now }
       return { ok: true as const, notes: ownNotes(next) }
     } catch {
       return { ok: false as const, status: 404, error: 'the mission file is gone' }

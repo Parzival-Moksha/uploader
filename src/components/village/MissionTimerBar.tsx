@@ -7,15 +7,17 @@
 
 import type { CarbonMission } from '../../lib/village/carbon-missions'
 import { missionMultiplier, xpForMinutes } from '../../lib/village/mission-xp'
+import { missionFinished } from '../../lib/village/mission-completion'
 import { MissionStartButton } from './MissionStartButton'
 import { useMissionLook } from './useMissionLook'
 import { runClock } from '../../lib/village/own-mission'
 import { activeIsMission, creditedElsewhere, formatClock, type WorkLane } from '../../lib/village/work-vow'
 import { getWorkVowState, missionSpentSeconds, pauseOwnRun, subscribeWorkVow } from './work-vow-client'
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 
-export function MissionTimerBar({ mission, lane, valor = 1, onChange, className, start = true }: { mission: Pick<CarbonMission, 'file' | 'priority'>; lane: WorkLane; valor?: number; onChange?: (seconds: number) => void; className?: string; /** False where the mission has its own Start (his own, with its minutes). */ start?: boolean }) {
-  const look = useMissionLook(mission.file, lane)
+export function MissionTimerBar({ mission, lane, valor = 1, onChange, className, start = true }: { mission: Pick<CarbonMission, 'file' | 'priority'> & { markdown?: string }; lane: WorkLane; valor?: number; onChange?: (seconds: number) => void; className?: string; /** False where the mission has its own Start (his own, with its minutes). */ start?: boolean }) {
+  const finished = useMemo(() => missionFinished(lane, mission.markdown || ''), [lane, mission.markdown])
+  const look = useMissionLook(finished ? null : mission.file, lane)
   const work = useSyncExternalStore(subscribeWorkVow, getWorkVowState, getWorkVowState)
   // The one number every screen shows: all his time on this mission, going on from where it was.
   const active = work.snapshot?.active
@@ -33,8 +35,8 @@ export function MissionTimerBar({ mission, lane, valor = 1, onChange, className,
       <span data-mindcraft="multiplier" className="text-[38px] font-bold leading-none tabular-nums text-amber-100">{missionMultiplier(mission.priority).toFixed(1)}x</span>
       <span data-mindcraft="timer" className="text-[24px] font-bold leading-none tabular-nums text-white" title="Your time on this mission so far">{formatClock(spent)}</span>
       {left && <span data-mindcraft="run-clock" className="text-[14px] leading-none tabular-nums text-emerald-200">this run {formatClock(left.seconds)}{run?.plannedSeconds === null ? '' : left.over ? ' over' : ' left'}</span>}
-      {(run || !elsewhere) && <button type="button" data-mindcraft="pause" onClick={pause} className="rounded border border-white/30 px-3 py-1 text-[16px] text-white hover:bg-white/10">{paused ? '▶ go on' : '⏸ pause'}</button>}
-      {start && <MissionStartButton file={mission.file} lane={lane} />}
+      {!finished && (run || !elsewhere) && <button type="button" data-mindcraft="pause" onClick={pause} className="rounded border border-white/30 px-3 py-1 text-[16px] text-white hover:bg-white/10">{paused ? '▶ go on' : '⏸ pause'}</button>}
+      {start && (!finished || activeIsMission(active, mission.file, lane)) && <MissionStartButton file={mission.file} lane={lane} />}
       {elsewhere && !start && <span className="text-[13px] text-amber-200">your time is on “{active?.title}”</span>}
       <span data-mindcraft="xp-counter" className="text-[14px] leading-none text-amber-200">{xp.toFixed(1)} XP</span>
     </div>

@@ -13,6 +13,7 @@ import { useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useOasisStore } from '@/store/oasisStore'
 import { getInputCapabilities, useInputManager } from '@/lib/input-manager'
+import { deferPillRead } from '@/lib/collab/room-talk-key'
 import { controlCode, keyLabel, matchesControl } from '@/lib/controls/keybindings'
 import { layerZ, topmostLayer, useLayer } from '@/lib/ui-kit/layers'
 import { getPlayerAvatarPose, LOCAL_PLAYER_OBJECT_NAME } from '@/lib/player-avatar-runtime'
@@ -303,7 +304,9 @@ export function PillReadController({ deck, layout, settings, onSettings, hitMesh
         const id = target.current
         if (!id || !mayOpenNow()) return
         e.preventDefault(); e.stopImmediatePropagation()
-        actions.current.open(id)
+        if (!deferPillRead(e.code, () => {
+          if (target.current === id && mayOpenNow()) actions.current.open(id)
+        })) actions.current.open(id)
         return
       }
       if (!now) return

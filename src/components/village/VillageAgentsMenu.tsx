@@ -438,7 +438,6 @@ export function VillageAgentsMenu() {
               >
                 Summon an agent
               </KitButton>
-              <div className="mt-1.5 opacity-75">Or stand in the circle on the plaza and press E.</div>
             </div>
           )}
           {rows.map(row => {

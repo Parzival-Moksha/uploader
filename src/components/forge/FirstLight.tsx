@@ -11,6 +11,7 @@ import { useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 
 import { useOasisStore } from '../../store/oasisStore'
+import { isCollabWorldFenced, useCollabSession } from '../../lib/collab/collab-session'
 import { skyPreviewPath } from '../../lib/sky-backgrounds'
 
 /** A dusk blue, so the ground and the avatars read against it while the real sky loads. */
@@ -94,34 +95,42 @@ function readLooks(): Record<string, WorldLook> {
  * seen before shows the sky and ground it had last time straight away; its data then confirms or
  * corrects them. Nothing is saved meanwhile: saves wait for the world to be ready (world-persistence).
  */
+/** Runs one look-priming pass: syncs local world sky/ground cache when local, and no-ops during Online/guest visits. */
+export function primeWorldLookNow(): void {
+  // Never leak a local world's cached ground/sky into an Online World or guest room (nor record remote look under local activeWorldId).
+  if (isCollabWorldFenced()) return
+  const s = useOasisStore.getState()
+  if (s.isViewMode || !s.activeWorldId) return
+  if (s._worldReady) {
+    if (!s.worldSkyBackground && s.groundPresetId === 'none') return
+    const looks = readLooks()
+    const known = looks[s.activeWorldId]
+    if (known && known.sky === s.worldSkyBackground && known.ground === s.groundPresetId) return
+    looks[s.activeWorldId] = { sky: s.worldSkyBackground, ground: s.groundPresetId }
+    const ids = Object.keys(looks)
+    if (ids.length > 40) delete looks[ids[0]]
+    try { window.localStorage.setItem(LOOK_KEY, JSON.stringify(looks)) } catch { /* full: no priming next time */ }
+    return
+  }
+  const look = readLooks()[s.activeWorldId]
+  if (!look) return
+  const patch: Partial<{ worldSkyBackground: string; groundPresetId: string }> = {}
+  if (!s.worldSkyBackground && look.sky) patch.worldSkyBackground = look.sky
+  if (s.groundPresetId === 'none' && look.ground && look.ground !== 'none') patch.groundPresetId = look.ground
+  if (Object.keys(patch).length) useOasisStore.setState(patch)
+}
+
 export function WorldLookPrimer() {
   useEffect(() => {
-    const prime = () => {
-      const s = useOasisStore.getState()
-      if (s.isViewMode || !s.activeWorldId) return
-      if (s._worldReady) {
-        if (!s.worldSkyBackground && s.groundPresetId === 'none') return
-        const looks = readLooks()
-        const known = looks[s.activeWorldId]
-        if (known && known.sky === s.worldSkyBackground && known.ground === s.groundPresetId) return
-        looks[s.activeWorldId] = { sky: s.worldSkyBackground, ground: s.groundPresetId }
-        const ids = Object.keys(looks)
-        if (ids.length > 40) delete looks[ids[0]]
-        try { window.localStorage.setItem(LOOK_KEY, JSON.stringify(looks)) } catch { /* full: no priming next time */ }
-        return
-      }
-      const look = readLooks()[s.activeWorldId]
-      if (!look) return
-      const patch: Partial<{ worldSkyBackground: string; groundPresetId: string }> = {}
-      if (!s.worldSkyBackground && look.sky) patch.worldSkyBackground = look.sky
-      if (s.groundPresetId === 'none' && look.ground && look.ground !== 'none') patch.groundPresetId = look.ground
-      if (Object.keys(patch).length) useOasisStore.setState(patch)
-    }
-    prime()
-    return useOasisStore.subscribe((state, before) => {
+    primeWorldLookNow()
+    const unsubStore = useOasisStore.subscribe((state, before) => {
       if (state._worldReady !== before._worldReady || state.activeWorldId !== before.activeWorldId
-        || state.worldSkyBackground !== before.worldSkyBackground || state.groundPresetId !== before.groundPresetId) prime()
+        || state.worldSkyBackground !== before.worldSkyBackground || state.groundPresetId !== before.groundPresetId) primeWorldLookNow()
     })
+    const unsubCollab = useCollabSession.subscribe((state, before) => {
+      if (state.role !== before.role || state.restoringLocal !== before.restoringLocal) primeWorldLookNow()
+    })
+    return () => { unsubStore(); unsubCollab() }
   }, [])
   return null
 }

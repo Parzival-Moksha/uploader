@@ -38,6 +38,7 @@ export interface FarPlateModel {
   ms?: { value: string; line: string } | null
   /** Its preview plays now (Music, Sound effects): the HEAR row reads STOP. */
   playing?: boolean
+  conversation?: boolean
 }
 
 const PX = 2 // canvas pixels per panel pixel (from afar)
@@ -229,6 +230,10 @@ export function paintFarPlate(ctx: CanvasRenderingContext2D, m: FarPlateModel, h
       }
       button(ctx, left, y + 8, inner, 60, 'AUTO · Tyler decides', s.mode === 'auto', m.accent, 22, true, at('mode:auto'))
       y += 76
+    }
+    if (m.stationKey === 'diarization' && m.conversation) {
+      button(ctx, left, y + 12, inner, 58, 'CONVERSATION', false, m.accent, 24, false, at('conversation'))
+      y += 72
     }
     // Music and Sound effects: the HEAR button, as the live panel has it (station-preview.ts).
     if (hasPreview(m.stationKey)) {

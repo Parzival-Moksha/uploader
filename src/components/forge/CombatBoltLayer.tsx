@@ -39,6 +39,7 @@ import { VILLAGE_TARGET_PREFIX, damageVillageAgent } from '@/lib/village/village
 import { hitFirstMinuteDummy, isFirstMinuteTarget } from '@/lib/first-minute'
 import type { OasisSettings } from '@/components/scene-lib/types'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { isTouchInput } from '@/lib/touch-look'
 
 import {
   BOLT_CAST_ANIMATION_MS,
@@ -600,13 +601,13 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     if (!enabled) return
     const canvas = gl.domElement
     const isCanvasEvent = (event: Event) => event.target instanceof Node && canvas.contains(event.target)
-    const swallowCastFollowup = (event: Event) => {
-      if (Date.now() > suppressCastFollowupUntilRef.current || !isCanvasEvent(event)) return
+    const swallowCastFollowup = (event: MouseEvent) => {
+      if (Date.now() > suppressCastFollowupUntilRef.current || !isCanvasEvent(event) || isTouchInput(event)) return
       event.preventDefault()
       event.stopImmediatePropagation()
     }
     const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0 || !isCanvasEvent(event) || isTypingTarget(event.target)) return
+      if (event.button !== 0 || isTouchInput(event) || !isCanvasEvent(event) || isTypingTarget(event.target)) return
       // Mouse-look or a phone, as before; or third person, free mouse: a left click on the world casts at the cursor.
       const free = freeMouseCasting()
       if (document.pointerLockElement !== canvas && !isProbablyMobileDevice() && !free) return
@@ -621,7 +622,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
     // as a move. Its mousedown comes all the same: then it casts at the crosshair (the owner, 5 Dec: 'holding the right
     // mouse I should be able to shoot wherever the crosshair is, and when I release, shoot wherever I click').
     const onMouseDown = (event: MouseEvent) => {
-      if (event.button !== 0 || !isFreeMouseHeld() || !isCanvasEvent(event) || isTypingTarget(event.target)) return
+      if (event.button !== 0 || isTouchInput(event) || !isFreeMouseHeld() || !isCanvasEvent(event) || isTypingTarget(event.target)) return
       if (!canCastBolt() || !resolveActiveSpell()) return
       setCursorAim(null)
       suppressCastFollowupUntilRef.current = Date.now() + 700

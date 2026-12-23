@@ -18,12 +18,11 @@ import { MindcraftRoll } from './mindcraft-look'
 import { focusVillageAgent } from './village-actions'
 import { doneKey, missionDoneAt } from '../../lib/village/mission-done'
 import { MissionList } from './MissionList'
-import { MissionClose } from './MissionClose'
 import { MissionSplitPane } from './MissionSplitPane'
 import { MissionTimerBar } from './MissionTimerBar'
 import { ValorSlider } from './ValorSlider'
 import { HowItCounts } from './WorkRows'
-import { MissionThread, withoutMissionThread } from './MissionThread'
+import { MissionReopened, MissionThread, withoutMissionThread } from './MissionThread'
 
 function TodayByAgentDrawer({ children, help }: { children: ReactNode; help?: string }) {
   const [open, setOpen] = useState(false)
@@ -126,12 +125,12 @@ export function SiliconMissionDetail({ mission, names = [], onBack, onSent }: { 
   const spent = formatSiliconSpent(acc)
   const tokens = formatSiliconTokens(acc)
   const activeAgents = (acc?.agents || []).filter(a => a.agentMs > 0)
-  return <div data-mindcraft="silicon-detail" className="flex h-full min-h-0 min-w-0 flex-col gap-2">
+  return <div data-mindcraft="silicon-detail" className="flex h-full min-h-0 min-w-0 flex-col gap-2 overflow-y-auto">
     <div className="flex shrink-0 items-start gap-2">
       <MissionTimerBar mission={mission} lane="silicon" valor={valor} className="mc-timer min-w-0 flex-1" />
-      <MissionClose onClose={onBack} />
     </div>
     <div data-mindcraft="mission-detail-scroll" className="mc-card min-h-[72px] flex-1 space-y-2 overflow-y-auto overscroll-contain px-3 py-2">
+    <MissionReopened markdown={mission.markdown} />
     <h2 className="break-words text-[22px] font-bold leading-tight">{mission.title}</h2>
     <div className="shrink-0 text-[14px] text-white/75">Urgency {mission.urgency ?? '—'} · Impact {mission.impact ?? '—'} · Ease {mission.ease ?? '—'}</div>
     <ValorSlider mission={mission} onChange={setValor} className="mc-valor" />
@@ -169,6 +168,6 @@ export function SiliconMissionDetail({ mission, names = [], onBack, onSent }: { 
     {mission.pictureUrl && <img src={mission.pictureUrl} alt="" className="h-24 w-full shrink-0 object-cover" />}
     <div className="text-[17px] leading-relaxed">{renderMarkdown(body)}</div>
     </div>
-    <MissionThread key={`silicon:${mission.file}`} lane="silicon" mission={mission} valor={valor} onSent={onSent} />
+    <MissionThread key={`silicon:${mission.file}`} lane="silicon" mission={mission} valor={valor} onSent={onSent} onClose={onBack} />
   </div>
 }

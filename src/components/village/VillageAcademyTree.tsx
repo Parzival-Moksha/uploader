@@ -18,6 +18,7 @@ import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
+import { initialAgentHintY, resolveAgentSurfaceY, useVillageSolids } from '../../lib/village/agent-solids'
 import { plazaCenter, stationLocalToWorld, type Vec3, type VillageOrigin } from '../../lib/village/village-layout'
 import {
   ACADEMY_KEY_COLOR,
@@ -563,12 +564,18 @@ export function VillageAcademyTree({ origin }: { origin: VillageOrigin }) {
   const content = useSyncExternalStore(subscribeAcademy, () => getAcademyState().content, () => null)
   const trainee = useSyncExternalStore(subscribeAcademy, () => selectedTrainee(), () => null)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
+  const worldSpawn = useOasisStore(s => s.worldSpawn)
+  const groundPresetId = useOasisStore(s => s.groundPresetId)
+  const { solidsRef, version: solidsVersion } = useVillageSolids()
 
   const station = useMemo(() => {
     const foot = academyTreeStation(plazaCenter({ origin }), origin.yaw)
-    const y = sampleTerrainHeightAt(terrainHeights, foot.position[0], foot.position[2])
+    const terrainY = sampleTerrainHeightAt(terrainHeights, foot.position[0], foot.position[2])
+    const hintY = initialAgentHintY(worldSpawn, terrainY, groundPresetId)
+    const y = resolveAgentSurfaceY(solidsRef.current, foot.position[0], foot.position[2], hintY, terrainY, true, groundPresetId === 'none')
     return { position: [foot.position[0], y, foot.position[2]] as Vec3, rotationY: foot.rotationY }
-  }, [origin, terrainHeights])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [origin, terrainHeights, worldSpawn, groundPresetId, solidsVersion])
 
   const layout = useMemo(() => (content ? layoutAcademyNodes(content.skills) : []), [content])
 

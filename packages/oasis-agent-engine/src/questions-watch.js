@@ -8,6 +8,7 @@
 // Pure parts are exported for tests; the loop is startQuestionsWatch.
 import fs from 'node:fs';
 import path from 'node:path';
+import { headerValue } from './mission-thread.js';
 
 export const COALESCE_MS = 3 * 60_000;
 export const POLL_MS = 30_000;
@@ -22,7 +23,9 @@ export function fileFacts(text) {
   // For his log (owner-log.js): the question's own heading, and who asks (a 'by:', 'from:' or 'who:' line).
   const title = (/^#\s+(.+)$/m.exec(text)?.[1] || '').trim().slice(0, 160) || null;
   const by = (/^(?:by|from|who):\s*(.+)$/im.exec(text)?.[1] || '').trim().slice(0, 60) || null;
-  return { state, logLines: log.split('\n').filter((l) => l.trim()).length, title, by };
+  const receipt = text.includes('done-id:') && headerValue(text, 'done-id');
+  return { state, logLines: log.split('\n').filter((l) => l.trim()).length, title, by,
+    ...(receipt ? { receipt, notified: headerValue(text, 'done-agent') } : {}) };
 }
 
 /** The folder's .md files (README excluded) -> Map(name -> facts). */
@@ -74,6 +77,11 @@ export function startQuestionsWatch({ questionsDir, missionsDir, agent = 'Morrow
       for (const c of changes(seen.get(kind), after, kind)) {
         // Each change also to the engine at once (his log: a question filed for him), whatever the keeper is told.
         try { onChange?.({ dir: kind, ...c }); } catch { /* the log never stops the watch */ }
+        // Done tells its recipient directly. If that is the keeper, skip only this notification,
+        // not the owner's log event or future changes to the same file.
+        const facts = after.get(c.file);
+        if (facts.receipt && facts.receipt !== seen.get(kind)?.get(c.file)?.receipt &&
+            facts.notified.toLowerCase() === agent.toLowerCase()) continue;
         if (!pending.some((p) => p.dir === kind && p.file === c.file)) pending.push({ dir: kind, ...c });
       }
       if (after) seen.set(kind, after);

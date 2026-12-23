@@ -8,6 +8,7 @@
 /** A status line while the mic starts, in plain words. Unknown lines are shown as they are. */
 export function micStatusLine(text: string | null | undefined): string {
   const t = (text || '').trim()
+  if (/private copy of Python/i.test(t)) return t
   if (!t || /^Connecting to the voice helper/i.test(t)) return 'Starting the mic…'
   if (/Setting up the voice helper/i.test(t)) return `Setting up voice typing on this computer, once: about a minute.`
   const pct = /Downloading\b.*?(\d{1,3})\s*%/i.exec(t)

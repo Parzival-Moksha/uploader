@@ -55,7 +55,8 @@ function watch(listener: (state: EarsSetupState | null) => void): () => void {
 export function voiceSetupText(state: EarsSetupState, now = Date.now(), browser = true): string {
   const minutes = Math.max(0, Math.floor((now - (state.startedAt || now)) / 60_000))
   const so = minutes < 1 ? 'under a minute so far' : `${minutes} min so far`
-  const what = state.step === 'model' ? 'the speech model (about 260 MB)' : 'its packages (about 50 MB)'
+  const what = state.step === 'model' ? 'the speech model (about 260 MB)'
+    : state.text?.includes('private') ? 'a private copy of Python' : 'its packages (about 50 MB)'
   // A download's own percentage is worth showing; the helper's generic "Setting up…" lines are not.
   const pct = /(\d+)%/.exec(state.text || '')?.[1]
   const meanwhile = browser ? "Until then your browser's own recognition types." : 'Until then the mic waits for it.'

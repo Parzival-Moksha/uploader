@@ -237,7 +237,7 @@ export function splitCommands(body: string): BodyPart[] {
 /** The message the asking agent gets when he presses "not enough to decide". */
 export function formatUnclearNote(m: Pick<CarbonMission, 'file' | 'title'>): string {
   return [
-    `[Mindcraft · Carbon] The owner could not decide "${m.title}" (docs/questions/${m.file}) from the file.`,
+    `[Mindcraft · Carbon] The owner could not decide "${m.title}" (questions/${m.file}) from the file.`,
     'Add what is missing to the file itself (the context, the command to run, the text to approve, what a yes and a no lead to), not in your thread. Until the file changes, the mission sits at the bottom of his list.',
   ].join('\n')
 }
@@ -254,7 +254,7 @@ export function noteAttachmentFailed(text: string, words: string, failed: string
 
 export function formatAttachmentFailedNote(m: Pick<CarbonMission, 'file' | 'title'>, words: string, failed: string[]): string {
   return [
-    `[Mindcraft · Carbon] The owner opened "${m.title}" (docs/questions/${m.file}), but his card could not load: ${failed.join(', ')}.`,
+    `[Mindcraft · Carbon] The owner opened "${m.title}" (questions/${m.file}), but his card could not load: ${failed.join(', ')}.`,
     `What he said there (not counted as his answer; the question stays open): ${words.trim()}`,
     'Make the attachment load in the card (a file in docs/media, embedded as ../media/<name>), or send it to him another way; then he can decide.',
   ].join('\n')
@@ -403,7 +403,7 @@ export function resolveAsker<T extends { id: string; name: string }>(by: string,
 /** The message the asking agent gets: the mission, his answer in full, act on it. */
 export function formatAnswerForAsker(m: Pick<CarbonMission, 'file' | 'title'>, answer: string, state: 'answered' | 'parked'): string {
   return [
-    `[Mindcraft · Carbon] The owner ${state === 'parked' ? 'parked (later)' : 'answered'} your mission "${m.title}" (docs/questions/${m.file}):`,
+    `[Mindcraft · Carbon] The owner ${state === 'parked' ? 'parked (later)' : 'answered'} your mission "${m.title}" (questions/${m.file}):`,
     '',
     answer.trim(),
     '',
@@ -446,7 +446,7 @@ export function carbonWallMissions(list: CarbonMission[], max = 24): Mission[] {
 /** The message Anorak gets when the owner answers. */
 export function formatAnswerNote(m: Pick<CarbonMission, 'file' | 'title' | 'recommend' | 'predict'>, answer: string, state: 'answered' | 'parked', took: number | null, told?: string): string {
   return [
-    `[Mindcraft · Carbon] The owner ${state === 'parked' ? 'parked' : 'answered'} "${m.title}" (docs/questions/${m.file})${took !== null ? ` after ${took} min` : ''}:`,
+    `[Mindcraft · Carbon] The owner ${state === 'parked' ? 'parked' : 'answered'} "${m.title}" (questions/${m.file})${took !== null ? ` after ${took} min` : ''}:`,
     '',
     answer.trim(),
     '',

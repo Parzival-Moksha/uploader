@@ -33,15 +33,19 @@ import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { resolveClaude } from './claude.js';
+import { shellArg } from './shell-arg.js';
 import { browserLine } from './browsers.js';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const CLI = 'cli';
 /** api_error kinds that mean the account (or its model line) is out of usage: failover. Nothing else is. */
 export const LIMIT_KINDS = new Set(['usage_limit_reached', 'model_requires_usage_credits']);
 /** A refusal that did not say when it resets: try the account again after this long (a refused try costs nothing). */
 export const UNKNOWN_RESET_MS = 60 * 60_000;
+/** The script that adds an account, where this Oasis is installed (Settings shows it in its command). */
+const ADD_SCRIPT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'add-account.mjs').split(path.sep).join('/');
 /** Reset times a few seconds early in the clock of the API: wait a little past them. */
 const RESET_GRACE_MS = 30_000;
 /** How often a Claude folder's own login (its .claude.json) is read again. */
@@ -652,6 +656,7 @@ export class Accounts {
   /** For snapshots, the HUD and the settings: never a token. */
   view(now = this.now()) {
     return {
+      addCommand: `node ${shellArg(ADD_SCRIPT)}`,
       villageDefault: this.villageDefault,
       firstReset: this.firstReset(now),
       allExhausted: this.allExhausted(now),

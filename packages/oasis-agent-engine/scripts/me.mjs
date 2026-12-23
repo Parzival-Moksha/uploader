@@ -44,6 +44,8 @@
 //                                    he answered one of his Carbon missions (docs/questions/<file>) in a talk with you:
 //                                    it counts as his answer (state answered, answered-via you, his words in its thread)
 //                                    and its asker is told
+//   node me.mjs reopen <carbon|silicon> <file> "<one line why>"
+//                                    only the agent told by Done may put the mission back
 //   node me.mjs come later           he asked you to come when something is done and it is not yet: your turn's
 //                                    end does not walk you over; the next finished turn does
 //
@@ -62,7 +64,8 @@ import path from 'node:path';
 import { memoryDirFor, remember } from '../src/memory.js';
 import { OASIS_ROOT, setting } from '../src/settings.js';
 import { withMissionLock } from '../src/mission-file-lock.js';
-import { THREAD_TEXT_MAX, agentReplies, answeredInTalk, formatAnsweredInTalkNote, headerValue, holderOf, parseThread, threadStamp } from '../src/mission-thread.js';
+import { THREAD_TEXT_MAX, agentReplies, answeredInTalk, formatAnsweredInTalkNote, headerValue, holderOf, parseThread, reopenMission, threadStamp } from '../src/mission-thread.js';
+import { commandForms } from '../src/shell-arg.js';
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value || null; };
 // Only the agent this runs in (origin.js, 28 Nov): no --agent or --session, so nobody speaks for another.
@@ -315,6 +318,21 @@ try {
       return written;
     });
     console.log(`In the thread of ${file} (${parseThread(next).length} messages). ${holderOf(next, lane) === 'carbon' ? 'The next move is his: it is back in his list.' : 'The next move stays with the agents.'}`);
+  } else if (action === 'reopen') {
+    need();
+    const [lane, file, ...words] = rest;
+    const reason = await textArg(words);
+    if (!lane || !file || !reason) throw new Error('node me.mjs reopen <carbon|silicon> <file> "<one line why>"');
+    const full = missionFile(lane, file);
+    const me = await whoAmI();
+    await withMissionLock(full, () => {
+      const stat = fs.lstatSync(full);
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error('expected a regular mission file');
+      const current = fs.readFileSync(full, 'utf8');
+      const next = reopenMission(current, { lane, agentId: me.key, who: me.name, reason, at: threadStamp() });
+      fs.writeFileSync(full, next, 'utf8');
+    });
+    console.log(`Reopened ${file} with the reason at the top.`);
   } else if (action === 'answered') {
     need();
     const [file, ...words] = args.slice(1);
@@ -326,7 +344,7 @@ try {
     // One writer at a time; the answered check is made inside the lock, on the text that is written.
     const next = await withMissionLock(full, () => {
       const current = fs.readFileSync(full, 'utf8');
-      if (headerValue(current, 'state') === 'answered') throw new Error(`he already answered it (${headerValue(current, 'answered') || 'no date'}): add his new words to its thread with: node me.mjs thread carbon ${file} "<...>"`);
+      if (headerValue(current, 'state') === 'answered') throw new Error(`he already answered it (${headerValue(current, 'answered') || 'no date'}): add his new words to its thread with: ${commandForms((q) => `node me.mjs thread carbon ${q(file)} "<...>"`).map((f) => `${f.label}${f.line}`).join('  or  ')}`);
       const written = answeredInTalk(current, { via: me.name, text, at: threadStamp() });
       fs.writeFileSync(full, written, 'utf8');
       return written;
@@ -339,7 +357,7 @@ try {
     const asker = by && !/^anorak/.test(by) ? list.find((a) => String(a.name || '').toLowerCase() === by) : list.find((a) => String(a.name || '').toLowerCase() === 'anorakdev');
     let told = '';
     if (asker && asker.id !== me.id) {
-      await cmd({ cmd: 'send', agentId: asker.id, text: formatAnsweredInTalkNote({ file, title, via: me.name, text }) });
+      await cmd({ cmd: 'send', agentId: asker.id, text: formatAnsweredInTalkNote({ file, title, via: me.name, text, path: full }) });
       told = ` ${asker.name} is told.`;
     }
     console.log(`Counted: "${title}" is answered (via you).${told}`);
@@ -347,7 +365,7 @@ try {
     need();
     await come(rest);
   } else {
-    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | send "<file>" | video "<title>" <file> [--until YYYY-MM-DD] | shipped "<line>" [--area X] | compact ["<what to keep>"] | window <200k|default> | thread <carbon|silicon> <file> "<answer>" [--needs-you] | answered <file> "<his words>" | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
+    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | send "<file>" | video "<title>" <file> [--until YYYY-MM-DD] | shipped "<line>" [--area X] | compact ["<what to keep>"] | window <200k|default> | thread <carbon|silicon> <file> "<answer>" [--needs-you] | answered <file> "<his words>" | reopen <carbon|silicon> <file> "<reason>" | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
     process.exitCode = action ? 1 : 0;
   }
 } catch (error) {

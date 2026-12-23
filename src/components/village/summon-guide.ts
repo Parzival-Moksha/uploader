@@ -79,7 +79,8 @@ export async function summonGuide(): Promise<string> {
       ? await client.cmd('spawnAgent', { runtime: 'codex', name: GUIDE_NAME, cwd: workspace, createCwd: true, permissionMode: GUIDE_CODEX_MODE }, { timeoutMs: 10 * 60_000 })
       : await client.spawnAgent({ name: GUIDE_NAME, cwd: workspace, createCwd: true, model: GUIDE_MODEL, permissionMode: GUIDE_PERMISSION_MODE })
     focusWhenKnown(agent.id)
-    await client.send(agent.id, guideFirstMessage(workspace, runtime))
+    const voice = await client.cmd('earsSetup', {}, { timeoutMs: 1200 }).catch(() => null)
+    await client.send(agent.id, guideFirstMessage(workspace, runtime, voice?.cloudReady ? 'ready' : voice?.state))
     writeCardWhenReady(agent.id, guideWho(workspace, readme, runtime))
     return agent.id
   } finally {

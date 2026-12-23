@@ -2,8 +2,8 @@
 
 // ░▒▓ VILLAGE HUD — the Agents menu (VillageAgentsMenu), the Academy reader, the "T talk" / "E summon" prompts ▓▒░
 // The Village bar that sat at the top is gone (the owner, 2026-11-17: "ugly and useless"): the chime and voice
-// switches are in Settings → Agents, Skills is a main-menu tile (and K), Summon is the plaza's circle (E) and the
-// spellbook, and an offline engine is the red ConnectionWarning (forge/ConnectionWarning.tsx).
+// switches are in Settings → Agents, Skills is a main-menu tile (and K), and Summon is in Agents, the spellbook
+// and placed circles (E). An offline engine is the red ConnectionWarning (forge/ConnectionWarning.tsx).
 
 import { type ControlId } from '@/lib/controls/keybindings'
 import { useControlKey } from '@/lib/controls/use-keybindings'
@@ -15,6 +15,7 @@ import { VillageAgentsMenu } from './VillageAgentsMenu'
 import { AccountsWatch } from './AccountsWatch'
 import { NetworkWatch } from './NetworkWatch'
 import { VillageWatch } from './VillageWatch'
+import { StudioConversation } from './ConversationButton'
 import { VillageAcademyReader } from './VillageAcademyReader'
 import { GAME_HUD_TEXT, GameKeycap } from '../forge/GameKeycap'
 import { getTagSettings, subscribeTagSettings } from '../../lib/village/tag-style'
@@ -72,6 +73,7 @@ export function VillageHud() {
       {/* A video to watch: the watched mark and the Later card. A page card: it lived inside the 3D scene until
           3 Dec, where its <div>/<span>/<button> crashed the renderer ("R3F: Span is not part of the THREE namespace"). */}
       <VillageWatch />
+      <StudioConversation />
       {/* The Academy: the prompt at a node of the skill tree, and the node's sheet. */}
       <VillageAcademyReader />
 

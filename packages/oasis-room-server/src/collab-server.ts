@@ -8,7 +8,8 @@
  * Online Worlds (Online Oasis v1, optional): COLLAB_DATA_DIR (else DEMO_DATA; none: Online Worlds are off) holds
  * collab-worlds.db and creators.txt; COLLAB_ADMIN_HASHES (the owner's key hashes), COLLAB_CREATOR_HASHES,
  * COLLAB_OPEN_CREATORS=1 (every key may create), COLLAB_SELF_ORIGIN (another origin this server answers to, besides
- * COLLAB_PUBLIC_ORIGIN, that a sign-in assertion may name).
+ * COLLAB_PUBLIC_ORIGIN, that a sign-in assertion may name), COLLAB_VISITOR_LINK=1 (visitors by link: POST /visit-pass;
+ * off, and no such route, unless it is exactly 1).
  *
  * It answers: the WebSocket upgrade at /collab (or /rooms/collab, the doorman's public path), GET /health from
  * loopback, and a seat's custom avatar (Hacker's 4B): POST /collab/avatar (raw GLB bytes, the seat token in
@@ -23,8 +24,11 @@ import http from 'node:http'
 import type { Duplex } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { shortHash } from './collab-avatar.js'
+import { bodyWithin } from './collab-body-clock.js'
+import { WORLD_ASSET_LIMITS } from './collab-world-assets.js'
 import { CollabHub, COLLAB_DEFAULTS, type CollabOptions, type CollabSeatRef } from './collab-hub.js'
 import { CollabVoice, collabVoiceConfigFromEnv } from './collab-voice.js'
+import { CollabVoiceRuntime } from './collab-voice-runtime.js'
 import { CollabOnline, onlineRoute } from './collab-online.js'
 import { CreatorList } from './collab-identity.js'
 import { CollabStore } from './collab-worlds-db.js'
@@ -84,15 +88,27 @@ export interface CollabServerOptions extends Partial<CollabOptions> {
   createSecret: string
   bind?: string
   port?: number
+  /** How long a request's body may take. An avatar is up to 16 MiB: 60 s is about 2.3 Mbit/s, a slow venue Wi-Fi. */
+  bodyMs?: number
   publicOrigin?: string
   /** 8B voice; none: nobody is offered voice. */
   voice?: CollabVoice | null
+  voiceDataDir?: string
+  voiceMinuteLimit?: number
+  voiceRequest?: typeof fetch
+  now?: () => number
   /** Online Worlds; none: the REST routes are 404 and every 'enter' is denied. */
   online?: CollabOnline | null
 }
 
-export function startCollabServer(options: CollabServerOptions): Promise<{ server: http.Server; hub: CollabHub; port: number; stop(): Promise<void> }> {
-  const hub = new CollabHub(options)
+export async function startCollabServer(options: CollabServerOptions): Promise<{ server: http.Server; hub: CollabHub; port: number; stop(): Promise<void> }> {
+  const { voiceDataDir, voiceMinuteLimit, voiceRequest, now, ...hubOptions } = options
+  let voiceRuntime: CollabVoiceRuntime | null = null
+  if (options.voice && voiceDataDir) {
+    try { voiceRuntime = new CollabVoiceRuntime(options.voice.config, { dir: voiceDataDir, limit: voiceMinuteLimit, request: voiceRequest, now }) }
+    catch { console.warn('[collab] voice off: cannot open the voice ledger') }
+  }
+  const hub = new CollabHub({ ...hubOptions, voiceRuntime }, now)
   const publicOrigin = (options.publicOrigin || '').replace(/\/+$/, '')
   const maxPayload = hub.options.maxPayload
 
@@ -103,11 +119,13 @@ export function startCollabServer(options: CollabServerOptions): Promise<{ serve
     return isLoopback(peer) && forwarded ? forwarded : (peer || 'unknown')
   }
 
+  const bodyMs = options.bodyMs ?? 60_000
   const server = http.createServer((req, res) => {
+    bodyWithin(req, res, bodyMs)
     const path = (req.url || '/').split('?')[0]
     if (path === '/health' && req.method === 'GET' && isLoopback(req.socket.remoteAddress)) {
       res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ ok: true, ...hub.stats() }))
+      res.end(JSON.stringify({ ok: true, ...hub.stats(), openCreators: options.online?.creators.open ?? false, voice: hub.voiceAvailable, visitorLink: options.online?.visitorLink ?? false }))
       return
     }
     const avatar = avatarRoute(path)
@@ -254,21 +272,29 @@ export function startCollabServer(options: CollabServerOptions): Promise<{ serve
     acceptUpgrade(req, socket, head, { maxPayload, ip }, ws => hub.connect(ws))
   })
   server.headersTimeout = 10_000
-  // An avatar upload is up to 16 MiB: 60 s is about 2.3 Mbit/s, a slow venue Wi-Fi.
-  server.requestTimeout = 60_000
+  // Only behind bodyWithin, which holds every request to its own time: past the longest one, a model's.
+  server.requestTimeout = WORLD_ASSET_LIMITS.uploadMaxMs + 60_000
   server.maxHeadersCount = 60
 
   return new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(options.port ?? 4802, options.bind || '127.0.0.1', () => {
       server.off('error', reject)
+      hub.cleanVoiceAtStartup()
       const address = server.address()
       const port = typeof address === 'object' && address ? address.port : options.port ?? 4802
       resolve({
         server,
         hub,
         port,
-        stop: () => new Promise<void>(done => { hub.stop(); server.close(() => done()); server.closeAllConnections?.() }),
+        stop: async () => {
+          const closed = new Promise<void>(done => server.close(() => done()))
+          if (options.online) await options.online.stop()
+          hub.stop()
+          server.closeAllConnections?.()
+          await voiceRuntime?.stop()
+          await closed
+        },
       })
     })
   })
@@ -283,10 +309,10 @@ async function main(): Promise<void> {
   const port = Number(process.env.COLLAB_PORT || 4802)
   const bind = process.env.COLLAB_BIND || '127.0.0.1'
   const voiceSetup = collabVoiceConfigFromEnv(process.env)
-  const voice = 'config' in voiceSetup ? new CollabVoice(voiceSetup.config) : null
-  console.log(voice ? `[collab] voice on (${new URL(voice.config.url).host})` : `[collab] voice off: ${'off' in voiceSetup ? voiceSetup.off : ''}`)
   const publicOrigin = (process.env.COLLAB_PUBLIC_ORIGIN || '').replace(/\/+$/, '')
   const dataDir = (process.env.COLLAB_DATA_DIR || process.env.DEMO_DATA || '').trim()
+  const voice = 'config' in voiceSetup && dataDir ? new CollabVoice(voiceSetup.config) : null
+  if (!voice) console.log(`[collab] voice off: ${'off' in voiceSetup ? voiceSetup.off : 'no data folder for the voice ledger'}`)
   let store: CollabStore | null = null
   let online: CollabOnline | null = null
   if (dataDir) {
@@ -301,12 +327,13 @@ async function main(): Promise<void> {
         open: process.env.COLLAB_OPEN_CREATORS === '1',
       }),
       originAllowed: origin => originAllowed(origin, publicOrigin),
+      visitorLink: process.env.COLLAB_VISITOR_LINK === '1',
     })
-    console.log(`[collab] online worlds on, data folder ${nodePath.resolve(dataDir)}${process.env.COLLAB_OPEN_CREATORS === '1' ? ' (creation open to every key)' : ''}`)
+    console.log(`[collab] online worlds on, data folder ${nodePath.resolve(dataDir)}${process.env.COLLAB_OPEN_CREATORS === '1' ? ' (creation open to every key)' : ''}${online.visitorLink ? ' (visitors by link)' : ''}`)
   } else {
     console.log('[collab] online worlds off: no COLLAB_DATA_DIR or DEMO_DATA')
   }
-  const { stop } = await startCollabServer({ createSecret, bind, port, publicOrigin, voice, online })
+  const { stop } = await startCollabServer({ createSecret, bind, port, publicOrigin, voice, voiceDataDir: dataDir, online })
   console.log(`[collab] listening on ${bind}:${port} (rooms ${COLLAB_DEFAULTS.maxRooms}, people ${COLLAB_DEFAULTS.maxPeople}, payload ${COLLAB_DEFAULTS.maxPayload})`)
   const quit = () => { void stop().finally(() => { store?.close(); process.exit(0) }) }
   process.on('SIGTERM', quit)

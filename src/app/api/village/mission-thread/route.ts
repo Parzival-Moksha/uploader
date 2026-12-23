@@ -19,6 +19,7 @@ import { isCarbonFile, parseCarbonMission, type MissionHolder, type ThreadEntry 
 import { engine, questionsDir, rewriteBoard, send, tellAgent } from '@/lib/village/carbon-server'
 import { isMissionFile, parseMission } from '@/lib/village/village-missions'
 import { isAutomationRequest } from '@/lib/village/work-vow'
+import { meScript } from '@/lib/village/agent-scripts'
 import { MissionBusyError, withMissionLock } from '../../../../../packages/oasis-agent-engine/src/mission-file-lock.js'
 import { THREAD_TEXT_MAX, formatOwnerNote, headerValue, holderOf, missionAgent, ownerWrites, parseThread, setHeader, threadStamp } from '../../../../../packages/oasis-agent-engine/src/mission-thread.js'
 
@@ -101,7 +102,7 @@ export async function POST(request: NextRequest) {
   const next = write.markdown
   const shown = view(where.lane, where.file, next)
   if (write.duplicate) return NextResponse.json({ ok: true, ...shown, told: 'Already saved to the mission. Agent notification is unconfirmed.' })
-  const note = formatOwnerNote({ lane: where.lane, file: where.file, title: shown.title, text: body.text })
+  const note = formatOwnerNote({ lane: where.lane, file: where.file, title: shown.title, text: body.text, tools: meScript(), path: where.full })
   let told: string
   let board = ''
   if (where.lane === 'carbon') {

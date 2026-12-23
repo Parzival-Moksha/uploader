@@ -29,6 +29,7 @@ export function getAudioListener(): THREE.AudioListener | null { return _audioLi
 import { useOasisStore } from '../store/oasisStore'
 import { useInputManager, getInputCapabilities, consumeMouseLookDelta, wasUILayerClosedRecently } from '../lib/input-manager'
 import { getMobileInputSnapshot, isProbablyMobileDevice } from '../lib/mobile-controls'
+import { isTouchInput } from '../lib/touch-look'
 import { setCameraSnapshot } from '../lib/camera-bridge'
 import { getPlayerCinematic, subscribePlayerTurnToSee } from '../lib/player-avatar-runtime'
 import { angleDelta, easeTurn } from '../lib/studio/station-turn'
@@ -557,18 +558,15 @@ export function CameraController() {
       return el.tagName === 'CANVAS' || Boolean(el.closest('#uploader-canvas'))
     }
 
-    const maybeRequestLock = (target: EventTarget | null) => {
+    const maybeRequestLock = (event: MouseEvent) => {
       if (gl.xr.isPresenting) return
-      if (!isCanvasControlTarget(target)) return
+      if (!isCanvasControlTarget(event.target)) return
       if (wasUILayerClosedRecently(220)) return
-      // ░▒▓ Never pointer-lock on mobile. The touch-drag camera handler in
-      // MobileOasisControls relies on receiving pointermove events; once the
-      // browser engages pointer-lock the events go to the lock target and the
-      // touch-camera goes dead. Mobile users keep the always-free-look path. ▓▒░
-      if (isProbablyMobileDevice()) return
+      // Touch keeps its drag gesture. An actual mouse click can still lock on a tablet.
+      if (isTouchInput(event) || (isProbablyMobileDevice() && !(event.isTrusted && (event as PointerEvent).pointerType === 'mouse'))) return
       const state = useInputManager.getState()
       if (state.can().canLockPointer && !state.pointerLocked) {
-        state.requestPointerLock()
+        state.requestPointerLock(event.isTrusted && event.button === 0)
       }
     }
 
@@ -603,7 +601,7 @@ export function CameraController() {
       }
 
       // Standard path: lock pointer in states that support it
-      maybeRequestLock(e.target)
+      maybeRequestLock(e)
     }
     canvas.addEventListener('click', onClick)
     // When Escape had to stop a drag or a late lock, say so (lib/pointer-release.ts).

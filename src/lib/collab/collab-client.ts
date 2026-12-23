@@ -22,13 +22,17 @@ import type {
 import type { WorldEventEnvelope } from '../world-commands'
 import {
   COLLAB_SWITCHES_DEFAULT, isSafeStaticPath, sanitizeCollabMutation, sanitizeCollabStats, sanitizeCollabSwitches, sanitizeCollabVoice, sanitizeCollabVoiceAllow,
+  sanitizeCollabCanTalk, sanitizeCollabVoiceRefused, sanitizeCollabVoiceSeat, type CollabVoiceSeatFields, type CollabVoiceRefusedWhy,
   sanitizeCollabVoiceOff, sanitizeCollabWorld, type CollabStats, type CollabSwitches, type CollabVoiceOffWhy, type CollabVoiceToken,
 } from '../../../packages/oasis-room-server/src/collab-sanitize'
+import { sanitizeChatDisplayText } from '../world-chat'
 import { chunkCollabText, type CollabAgentCard } from './collab-world'
 import { isCollabRoomId, type CollabRole, type OnlineEnterPayload } from './collab-session'
-import type { OnlineWorldMeta } from './collab-online-types'
-import { COLLAB_GLB_ID, clearCollabAvatarAccess, setCollabAvatarAccess, uploadOwnCollabAvatar } from './collab-avatar-client'
+import { ONLINE_SPEAK, type OnlineSpeak, type OnlineWorldMeta } from './collab-online-types'
+import { COLLAB_GLB_ID, clearCollabAvatarAccess, isShippedGalleryAvatar, setCollabAvatarAccess, uploadOwnCollabAvatar } from './collab-avatar-client'
 import { COLLAB_IMAGE_ID, clearCollabImageAccess, setCollabImageAccess } from './collab-image-client'
+import { withoutOwnFiles, withPlainNames } from './own-files'
+import { cleanRoomMutation, cleanRoomWorld, closeOnlineModels, openOnlineModels, restOnlineModels } from './online-world-models'
 
 export interface CollabHello {
   role: CollabRole
@@ -42,6 +46,8 @@ export interface CollabHello {
   resume?: string | null
   /** Online Oasis v1: enter an Online World (role === 'online'). Never logged or persisted. */
   onlineEnter?: OnlineEnterPayload | null
+  /** With onlineEnter: the session in it is a visitor's pass. */
+  visitor?: boolean
   me: { name: string; color: string; avatar?: string }
   /** This seat's switches (6A), in the hello so they hold from the first frame. */
   sw?: CollabSwitches | null
@@ -53,11 +59,12 @@ export interface CollabChat { sid: string; name: string; color: string; text: st
 export interface CollabImageLine { id: string; sid: string; name: string; color: string; w: number; h: number; at: number }
 
 /** One seat of the room as the room server lists it (the host sees every seat, ghosts flagged). */
-export interface CollabSeat { sid: string; name: string; color: string; host: boolean; ghost: boolean; voiceIdentity?: string | null }
+export interface CollabSeat extends CollabVoiceSeatFields { sid: string; name: string; color: string; host: boolean; ghost: boolean; role?: 'installed' | 'visitor'; invited?: boolean; dm?: boolean }
 
 export interface CollabHandlers {
   onPlayers: (players: MultiplayerRoomPlayer[]) => void
   onChat: (chat: CollabChat) => void
+  onDirect?: (event: DirectEvent) => void
   /** 8B: a picture someone in the room pasted (never for a peer). */
   onImage?: (image: CollabImageLine) => void
   /** 8B: pictures the room no longer has (its ring was full, or their sender was removed): the page drops them. */
@@ -71,7 +78,13 @@ export interface CollabHandlers {
   /** Guests: the host's Company Mindcraft numbers, cleaned again (null: the host turned them off). */
   onStats?: (stats: CollabStats | null) => void
   /** Online Oasis v1: world settings or edit permission changed mid-visit. */
-  onWorldMeta?: (world: OnlineWorldMeta, canEdit: boolean) => void
+  onWorldMeta?: (world: OnlineWorldMeta, canEdit: boolean, canSpeak: boolean) => void
+  /** Online Worlds: a line of this person was not passed on: the owner's rule, or too many at once. */
+  onChatRefused?: (why: 'world' | 'slow') => void
+  /** Online Worlds: something placed here names a file of this PC, and went out without it. */
+  onKeptHere?: () => void
+  /** Visitor: the room server has taken the renewed pass. */
+  onPass?: () => void
   /** Online Oasis v1: server refused a live edit (read-only or over 1.5 MiB). */
   onMutRefused?: (why: 'read-only' | 'too big') => void
   /** Online Oasis v1: Online Missions list changed; refetch GET /collab/missions. */
@@ -88,6 +101,8 @@ export interface CollabHandlers {
   /** The room's seats besides this page, and how many the room server keeps hidden from it (ghosts; never from the host). */
   onRoster?: (seats: CollabSeat[], hidden: number) => void
   /** 8B voice (host and guests only): this seat's LiveKit token, cleaned (a new one rejoins or moves the room). */
+  onVoiceWake?: () => void
+  onVoiceRefused?: (why: CollabVoiceRefusedWhy) => void
   onVoice?: (token: CollabVoiceToken) => void
   /** 8B voice: the seats that may hear this seat's mic, by their own "who can talk to me". */
   onVoiceAllow?: (sids: string[]) => void
@@ -95,10 +110,36 @@ export interface CollabHandlers {
   onVoiceOff?: (why: CollabVoiceOffWhy) => void
 }
 
+export type DirectMode = 'free' | 'ask'
+export const DIRECT_REFUSALS = {
+  old: 'Their Oasis is too old for private messages.',
+  world: 'This world limits who can write.',
+  slow: 'Too many messages. Try again in a few seconds.',
+  closed: 'This person is not accepting messages.',
+  gone: 'This person is no longer here.',
+  hidden: 'Show yourself before sending a message.',
+  ask: 'This person has not allowed private messages from you yet.',
+}
+export type DirectEvent =
+  | { t: 'dm'; from: string; to: string; text: string }
+  | { t: 'dm-ask'; from: string }
+  | { t: 'dm-open'; with: string }
+  | { t: 'dm-muted'; list: string[] }
+  | { t: 'dm-refused'; to: string; why: keyof typeof DIRECT_REFUSALS }
+type DirectRequest =
+  | { t: 'dm'; to: string; text: string }
+  | { t: 'dm-ask'; to: string }
+  | { t: 'dm-allow'; who: string; allow: boolean }
+
 export interface CollabConnection extends MultiplayerRoomConnection {
   readonly host: boolean
   readonly online: boolean
+  readonly dm?: DirectMode
+  sendDirect?(request: DirectRequest): boolean
   readonly world?: OnlineWorldMeta
+  /** Online Worlds: may this person write (false only when the server says so). */
+  readonly canSpeak: boolean
+  readonly canTalk: boolean
   readonly hostToken?: string
   /** Guest or peer: this seat's rejoin token (single use; a new one comes with every welcome). */
   readonly resume?: string
@@ -119,13 +160,19 @@ export interface CollabConnection extends MultiplayerRoomConnection {
   readonly voice: boolean
   /** 8B: ask for a voice token (to join or rejoin), or leave voice. Nothing for a peer. */
   sendVoice(on: boolean): void
+  sendVoiceWake(): void
+  sendVoiceReady(): void
+  /** Visitor: the renewed pass, in its first use. */
+  sendPass(session: string): void
 }
 
 export class CollabDenied extends Error {
   readonly why?: string
-  constructor(why?: string) {
+  readonly retryAfterSec?: number
+  constructor(why?: string, retryAfterSec?: number) {
     super('collab: the room said no (unknown room, wrong secret, or full)')
     this.why = why
+    this.retryAfterSec = retryAfterSec
   }
 }
 
@@ -139,21 +186,6 @@ const CLIENT_BURST = 60
 /** The room server takes one switches change every 250 ms; the page sends the last state at most this often. */
 const SWITCHES_EVERY_MS = 300
 const TOKEN = /^[A-Za-z0-9_-]{22}$/
-const VOICE_IDENTITY_RE = /^[A-Za-z0-9_-]{1,32}(\.[A-Za-z0-9_-]{1,32})?$/
-
-function sanitizeVoiceAllowEntries(raw: Record<string, unknown>): string[] | null {
-  const fromStrict = sanitizeCollabVoiceAllow(raw)
-  if (fromStrict) return fromStrict
-  const sids = Object.prototype.hasOwnProperty.call(raw, 'sids') ? raw.sids : undefined
-  if (!Array.isArray(sids) || sids.length > 16) return null
-  const out: string[] = []
-  for (const entry of sids) {
-    if (typeof entry !== 'string' || !VOICE_IDENTITY_RE.test(entry)) return null
-    if (!out.includes(entry)) out.push(entry)
-  }
-  return out
-}
-
 function sanitizeOnlineWorldMeta(raw: unknown): OnlineWorldMeta | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const r = raw as Record<string, unknown>
@@ -166,6 +198,8 @@ function sanitizeOnlineWorldMeta(raw: unknown): OnlineWorldMeta | null {
     visibility: vis,
     anyoneCanEdit: r.anyoneCanEdit === true,
     pvp: r.pvp === true,
+    visitorVoice: r.visitorVoice === true,
+    ...((ONLINE_SPEAK as readonly unknown[]).includes(r.speak) ? { speak: r.speak as OnlineSpeak } : {}),
     hasPassword: r.hasPassword === true,
     mine: r.mine === true,
     code: typeof r.code === 'string' && r.code.length <= 12 ? r.code : null,
@@ -175,6 +209,15 @@ function sanitizeOnlineWorldMeta(raw: unknown): OnlineWorldMeta | null {
     bytes: typeof r.bytes === 'number' && Number.isFinite(r.bytes) ? Math.max(0, Math.floor(r.bytes)) : 0,
     guessingLocked: r.guessingLocked === true,
   }
+}
+
+/** Takes the files of this PC out of an edit for an Online World. True when there were any. */
+function keepOwnFilesHere(m: { kind: string; payload: Record<string, unknown> }): boolean {
+  const before = JSON.stringify(m.payload)
+  if (m.kind === 'object_added') m.payload = (withPlainNames([m.payload]) as Record<string, unknown>[])[0]
+  else if (m.kind === 'object_updated' && m.payload.updates) m.payload = { ...m.payload, updates: (withPlainNames([m.payload.updates]) as unknown[])[0] }
+  withoutOwnFiles(m.payload)
+  return JSON.stringify(m.payload) !== before
 }
 
 function sameSwitches(a: CollabSwitches | null, b: CollabSwitches | null): boolean {
@@ -200,6 +243,7 @@ function playerFrom(raw: Record<string, unknown>, id: string, isAgent: boolean):
     yaw: finite(raw.yaw),
     animState: typeof raw.anim === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(raw.anim) ? raw.anim : 'idle',
     updatedAt: Date.now(),
+    ...(!isAgent && (raw.role === 'visitor' || raw.role === 'installed') ? { role: raw.role } : {}),
   }
 }
 
@@ -209,15 +253,25 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
     let ws: WebSocket
     try { ws = new WebSocket(hello.endpoint) } catch (error) { reject(error); return }
     let welcomed = false
+    let voiceOffered = false
+    let voiceRoom: string | undefined
+    let canTalk = false
     let denied = false
     let deniedWhy: string | undefined
+    let deniedFor: number | undefined
     let busy = false
     let ended = false
     let sid = ''
     let host = false
     const peer = hello.role === 'peer'
     const isOnline = hello.role === 'online'
+    const visitor = isOnline && hello.visitor === true
     let canEditOnline = false
+    let dm: DirectMode | undefined
+    const directMode = (mode: unknown) => isOnline && (mode === 'free' || mode === 'ask') ? mode : undefined
+    const otherSeat = (who: unknown): who is string => typeof who === 'string' && who !== sid
+      && /^[A-Za-z0-9_-]{1,64}$/.test(who)
+      && people.some(p => p.sid === who && !p.ghost && (p.role === 'visitor' || p.role === 'installed'))
     let people: Record<string, unknown>[] = []
     let agents: Record<string, unknown>[] = []
     let snap: { v: number; n: number; parts: string[]; got: number } | null = null
@@ -225,11 +279,19 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
     let seat = ''
     let switchesAt = 0
     let switchesTimer: ReturnType<typeof setTimeout> | null = null
+    let profileTimer: ReturnType<typeof setTimeout> | null = null
     let switchesNext: CollabSwitches | null = null
     /** What the room server holds (or will, once the last send lands): the page never sends it again. */
     let switchesHeld: CollabSwitches | null = null
     let tokens = CLIENT_BURST
     let tokensAt = Date.now()
+    let currentName = hello.me.name
+    let currentColor = hello.me.color
+    let currentAvatar = hello.me.avatar && isSafeStaticPath(hello.me.avatar) ? hello.me.avatar : ''
+    let sentName = currentName
+    let sentColor = currentColor
+    let sentAvatar = currentAvatar
+    let pendingAvatarUpload: string | null = null
 
     const publish = () => {
       const list = people
@@ -243,11 +305,12 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
       for (const entry of people) {
         if (typeof entry.sid !== 'string' || entry.sid === sid) continue
         const p = playerFrom(entry, entry.sid, false)
-        const hasVoiceField = Object.prototype.hasOwnProperty.call(entry, 'voiceIdentity')
-        const voiceIdentity = hasVoiceField
-          ? (typeof entry.voiceIdentity === 'string' && VOICE_IDENTITY_RE.test(entry.voiceIdentity) ? entry.voiceIdentity : null)
-          : (typeof entry.vid === 'string' && VOICE_IDENTITY_RE.test(entry.vid) ? entry.vid : undefined)
-        seats.push({ sid: entry.sid, name: p.displayName, color: p.color, host: entry.host === true, ghost: entry.ghost === true, ...(voiceIdentity !== undefined ? { voiceIdentity } : {}) })
+        const role = isOnline && (entry.role === 'visitor' || entry.role === 'installed') ? entry.role : undefined
+        seats.push({
+          ...(role ? { role, invited: entry.invited === true, dm: entry.dm === true } : {}),
+          sid: entry.sid, name: p.displayName, color: p.color, host: entry.host === true, ghost: entry.ghost === true,
+          ...sanitizeCollabVoiceSeat(entry, entry.sid),
+        })
       }
       handlers.onRoster?.(seats, hidden)
     }
@@ -275,13 +338,73 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
       return true
     }
 
-    const send = (message: unknown, optional = false) => {
-      if (ws.readyState !== WebSocket.OPEN || !budget(optional)) return
+    const send = (message: unknown, optional = false): boolean => {
+      if (ws.readyState !== WebSocket.OPEN || !budget(optional)) return false
       ws.send(JSON.stringify(message))
+      return true
+    }
+
+    // The local send budget can run out just as a wake arrives. Coalesce
+    // unsent control frames only. Never retry a request that reached the wire.
+    type VoiceFrame = { t: 'voice'; on: boolean } | { t: 'voice-ready' | 'voice-wake' }
+    const pendingVoice = new Map<string, VoiceFrame>()
+    let voiceTimer: ReturnType<typeof setTimeout> | undefined
+    const resetVoiceQueue = () => {
+      clearTimeout(voiceTimer)
+      voiceTimer = undefined
+      pendingVoice.clear()
+    }
+    const flushVoice = () => {
+      voiceTimer = undefined
+      if (ended || ws.readyState !== WebSocket.OPEN) return resetVoiceQueue()
+      for (const [key, frame] of pendingVoice) {
+        if (frame.t === 'voice-wake' && !canTalk) { pendingVoice.delete(key); continue }
+        if (!send(frame)) {
+          voiceTimer = setTimeout(flushVoice, 50)
+          return
+        }
+        pendingVoice.delete(key)
+      }
+    }
+    const queueVoice = (frame: VoiceFrame) => {
+      if (frame.t === 'voice' && !frame.on) resetVoiceQueue()
+      pendingVoice.set(frame.t, frame)
+      if (!voiceTimer) flushVoice()
+    }
+
+    const flushProfile = () => {
+      profileTimer = null
+      if (ended || ws.readyState !== WebSocket.OPEN) return
+      const needsSend = currentName !== sentName || currentColor !== sentColor || currentAvatar !== sentAvatar
+      if (!needsSend) {
+        if (pendingAvatarUpload !== null) {
+          const upload = pendingAvatarUpload
+          pendingAvatarUpload = null
+          void uploadOwnCollabAvatar(upload)
+        }
+        return
+      }
+      if (send({ t: 'me', me: { name: currentName, color: currentColor, avatar: currentAvatar } })) {
+        sentName = currentName
+        sentColor = currentColor
+        sentAvatar = currentAvatar
+        if (pendingAvatarUpload !== null) {
+          const upload = pendingAvatarUpload
+          pendingAvatarUpload = null
+          void uploadOwnCollabAvatar(upload)
+        }
+        return
+      }
+      if (!ended && ws.readyState === WebSocket.OPEN && !profileTimer) {
+        profileTimer = setTimeout(flushProfile, 50)
+      }
     }
 
     ws.onopen = () => {
-      const me = { name: hello.me.name, color: hello.me.color, avatar: hello.me.avatar && isSafeStaticPath(hello.me.avatar) ? hello.me.avatar : '' }
+      const me = { name: currentName, color: currentColor, avatar: currentAvatar }
+      sentName = currentName
+      sentColor = currentColor
+      sentAvatar = currentAvatar
       const swClean = sanitizeCollabSwitches(hello.sw)
       const sw = swClean ? { sw: swClean } : {}
       switchesHeld = { ...COLLAB_SWITCHES_DEFAULT, ...(swClean || {}) }
@@ -290,7 +413,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
       if (isOnline && hello.onlineEnter) {
         const enter = hello.onlineEnter
         ws.send(JSON.stringify({
-          t: 'enter',
+          t: 'enter', dm: true,
           session: enter.session,
           ...(enter.world ? { world: enter.world } : enter.code ? { code: enter.code } : enter.invite ? { invite: enter.invite } : {}),
           ...(enter.password ? { password: enter.password } : {}),
@@ -310,7 +433,9 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
       if (!msg || typeof msg !== 'object') return
       switch (msg.t) {
         case 'welcome': {
+          if (welcomed || ended) return
           welcomed = true
+          dm = directMode(msg.dm)
           sid = String(msg.sid || '')
           host = msg.host === true
           const room = String(msg.room || '')
@@ -321,14 +446,31 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           // 4B: this seat's token for the avatar routes (a header, never a URL), then its own body if it is not a gallery one.
           seat = typeof msg.seat === 'string' ? msg.seat : ''
           setCollabAvatarAccess(hello.endpoint, seat)
-          // 8B: pictures go both ways for the host and guests only; a peer takes no chat and no pictures.
-          if (!peer) setCollabImageAccess(hello.endpoint, seat)
-          void uploadOwnCollabAvatar(hello.me.avatar)
+          // 8B: pictures go both ways for legacy host and guests only; peers and Online Worlds (text-only v1) take no pictures.
+          if (!peer && !isOnline) setCollabImageAccess(hello.endpoint, seat)
+          // Slice 3B: this seat may fetch this world's own models, until it ends.
+          if (worldMeta) openOnlineModels(hello.endpoint, seat, worldMeta.id)
+          if (!visitor) void uploadOwnCollabAvatar(currentAvatar)
           const voice = !peer && msg.voice === true
+          voiceOffered = voice
+          canTalk = voice && sanitizeCollabCanTalk(msg)
           const connection: CollabConnection = {
             host,
             online: isOnline,
+            get dm() { return dm },
+            sendDirect(request) {
+              if (!dm || ended || !welcomed || !sid) return false
+              if (request.t === 'dm-allow') {
+                return otherSeat(request.who) && send({ t: 'dm-allow', who: request.who, allow: request.allow === true })
+              }
+              if (!otherSeat(request.to) || !people.some(p => p.sid === request.to && p.dm === true)) return false
+              if (request.t === 'dm-ask') return send({ t: 'dm-ask', to: request.to })
+              const text = sanitizeChatDisplayText(request.text, 280)
+              return !!text && send({ t: 'dm', to: request.to, text })
+            },
             world: worldMeta,
+            canSpeak: msg.canSpeak !== false,
+            get canTalk() { return canTalk },
             voice,
             hostToken,
             resume,
@@ -346,22 +488,59 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
             sendMutation(payload: unknown) {
               if (isOnline ? !canEditOnline : !host) return
               const clean = sanitizeCollabMutation(payload)
+              // Nobody else has the files of this PC, and their paths and names are private (as on import).
+              if (clean && isOnline && keepOwnFilesHere(clean) && clean.kind === 'object_added') handlers.onKeptHere?.()
               if (clean) send({ t: 'mut', m: clean }, clean.kind === 'stroke_pointed')
             },
             sendCommand(): Promise<WorldEventEnvelope> {
               return Promise.reject(new Error('collab rooms take no world commands'))
             },
             sendProfile(profile: MultiplayerRoomProfile) {
-              const avatar = profile.avatarUrl && isSafeStaticPath(profile.avatarUrl) ? profile.avatarUrl : ''
-              send({ t: 'me', me: { name: profile.displayName || hello.me.name, color: profile.color || hello.me.color, avatar } })
-              void uploadOwnCollabAvatar(profile.avatarUrl)
+              const hasAvatar = profile.avatarUrl !== undefined
+              const trimmedName = typeof profile.displayName === 'string' ? profile.displayName.trim() : ''
+              const trimmedColor = typeof profile.color === 'string' ? profile.color.trim() : ''
+              currentName = trimmedName || currentName
+              currentColor = trimmedColor || currentColor
+              if (hasAvatar) {
+                currentAvatar = profile.avatarUrl && isSafeStaticPath(profile.avatarUrl) ? profile.avatarUrl : ''
+              }
+              const needsSend = currentName !== sentName || currentColor !== sentColor || currentAvatar !== sentAvatar
+              const sent = !needsSend || send({ t: 'me', me: { name: currentName, color: currentColor, avatar: currentAvatar } })
+              if (sent) {
+                sentName = currentName
+                sentColor = currentColor
+                sentAvatar = currentAvatar
+                if (profileTimer) { clearTimeout(profileTimer); profileTimer = null }
+              } else if (!ended && ws.readyState === WebSocket.OPEN && !profileTimer) {
+                profileTimer = setTimeout(flushProfile, 50)
+              }
+              if (hasAvatar && !visitor) {
+                const isCustomUpload = Boolean(currentAvatar) && !isShippedGalleryAvatar(currentAvatar)
+                if (!isCustomUpload) {
+                  pendingAvatarUpload = null
+                  void uploadOwnCollabAvatar(undefined)
+                } else if (sent) {
+                  pendingAvatarUpload = null
+                  void uploadOwnCollabAvatar(currentAvatar)
+                } else {
+                  if (currentAvatar !== sentAvatar) void uploadOwnCollabAvatar(undefined)
+                  pendingAvatarUpload = currentAvatar
+                }
+              } else if (sent && pendingAvatarUpload !== null) {
+                const upload = pendingAvatarUpload
+                pendingAvatarUpload = null
+                void uploadOwnCollabAvatar(upload)
+              }
             },
             sendVitals() { /* no combat in a collab room */ },
             async dispose() {
-              ended = true
+              ended = true; resetVoiceQueue()
+              pendingAvatarUpload = null
               clearCollabAvatarAccess(seat)
               clearCollabImageAccess(seat)
+              closeOnlineModels(seat)
               if (switchesTimer) { clearTimeout(switchesTimer); switchesTimer = null }
+              if (profileTimer) { clearTimeout(profileTimer); profileTimer = null }
               try { ws.close(1000, 'bye') } catch { /* already closed */ }
             },
             sendWorldText(text: string) {
@@ -372,7 +551,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
               parts.forEach((d, i) => ws.send(JSON.stringify({ t: 'snap', i, n: parts.length, d })))
             },
             sendAgents(cards: CollabAgentCard[]) {
-              if (host || peer || isOnline) send({ t: 'agents', list: cards })
+              if ((host || peer || isOnline) && !visitor) send({ t: 'agents', list: cards })
             },
             sendStats(stats: CollabStats | null) {
               if (!host) return
@@ -402,8 +581,17 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
             dropImagesOf(target: string) {
               if (host && typeof target === 'string' && target && target.length <= 64 && target !== sid) send({ t: 'drop-images', sid: target })
             },
+            sendVoiceWake() {
+              if (voice && !ended && canTalk) queueVoice({ t: 'voice-wake' })
+            },
+            sendVoiceReady() {
+              if (voice && !ended) queueVoice({ t: 'voice-ready' })
+            },
             sendVoice(on: boolean) {
-              if (voice && !ended) send({ t: 'voice', on: on === true })
+              if (voice && !ended) queueVoice({ t: 'voice', on: on === true })
+            },
+            sendPass(session: string) {
+              if (visitor && !ended) send({ t: 'pass', session })
             },
           }
           resolve(connection)
@@ -412,6 +600,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
         case 'denied':
           denied = true
           deniedWhy = typeof msg.why === 'string' ? msg.why : undefined
+          deniedFor = typeof msg.retryAfterSec === 'number' && msg.retryAfterSec > 0 ? msg.retryAfterSec : undefined
           return
         case 'busy':
           busy = true
@@ -429,6 +618,31 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           agents = Array.isArray(msg.list) ? msg.list.filter(x => x && typeof x === 'object') as Record<string, unknown>[] : []
           publish()
           return
+        // Private traffic has its own sink. No public chat, agent input, avatar bubble or logging.
+        case 'dm-muted':
+          if (dm && welcomed && !ended && Array.isArray(msg.list)
+            && msg.list.every(x => typeof x === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(x)))
+            handlers.onDirect?.({ t: 'dm-muted', list: msg.list })
+          return
+        case 'dm':
+        case 'dm-ask':
+        case 'dm-open':
+        case 'dm-refused': {
+          if (!dm || !welcomed || ended || !sid) return
+          if (msg.t === 'dm-ask') {
+            if (otherSeat(msg.from)) handlers.onDirect?.({ t: 'dm-ask', from: msg.from })
+          } else if (msg.t === 'dm-open') {
+            if (otherSeat(msg.with)) handlers.onDirect?.({ t: 'dm-open', with: msg.with })
+          } else if (msg.t === 'dm-refused') {
+            if (otherSeat(msg.to) && typeof msg.why === 'string' && Object.prototype.hasOwnProperty.call(DIRECT_REFUSALS, msg.why))
+              handlers.onDirect?.({ t: 'dm-refused', to: msg.to, why: msg.why as keyof typeof DIRECT_REFUSALS })
+          } else if (typeof msg.from === 'string' && typeof msg.to === 'string' && typeof msg.text === 'string') {
+            if (msg.from === sid ? !otherSeat(msg.to) : msg.to !== sid || !otherSeat(msg.from)) return
+            const text = sanitizeChatDisplayText(msg.text, 280)
+            if (text) handlers.onDirect?.({ t: 'dm', from: msg.from, to: msg.to, text })
+          }
+          return
+        }
         case 'chat': {
           if (peer) return
           const text = typeof msg.text === 'string' ? msg.text.slice(0, 280) : ''
@@ -443,7 +657,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           return
         }
         case 'image': {
-          if (peer || !welcomed) return
+          if (peer || isOnline || !welcomed) return
           const id = typeof msg.id === 'string' && COLLAB_IMAGE_ID.test(msg.id) ? msg.id : ''
           const w = finite(msg.w), h = finite(msg.h)
           if (!id || !Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > 1600 || h > 1600) return
@@ -459,7 +673,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           return
         }
         case 'images-gone': {
-          if (peer || !Array.isArray(msg.ids)) return
+          if (peer || isOnline || !Array.isArray(msg.ids)) return
           const ids = msg.ids.filter((x): x is string => typeof x === 'string' && COLLAB_IMAGE_ID.test(x)).slice(0, 4096)
           if (ids.length) handlers.onImagesGone?.(ids)
           return
@@ -490,6 +704,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           let parsed: unknown
           try { parsed = JSON.parse(whole) } catch { return }
           const world = sanitizeCollabWorld(parsed)
+          if (world && isOnline) cleanRoomWorld(world)
           if (world) handlers.onWorld?.(world)
           return
         }
@@ -497,6 +712,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           // For legacy local-share rooms, host applies nothing; for Online Worlds, server is truth and relays edits.
           if ((host && !isOnline) || peer) return
           const clean = sanitizeCollabMutation(msg.m)
+          if (clean && isOnline) cleanRoomMutation(clean)
           if (clean) handlers.onMutation?.(clean)
           return
         }
@@ -505,9 +721,17 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           const worldMeta = sanitizeOnlineWorldMeta(msg.world)
           if (!worldMeta) return
           canEditOnline = msg.canEdit === true
-          handlers.onWorldMeta?.(worldMeta, canEditOnline)
+          dm = directMode(msg.dm)
+          canTalk = voiceOffered && sanitizeCollabCanTalk(msg)
+          handlers.onWorldMeta?.(worldMeta, canEditOnline, msg.canSpeak !== false)
           return
         }
+        case 'chat-refused':
+          if (isOnline && welcomed && !ended) handlers.onChatRefused?.(msg.why === 'slow' ? 'slow' : 'world')
+          return
+        case 'pass':
+          if (visitor && welcomed && !ended) handlers.onPass?.()
+          return
         case 'mut-refused': {
           if (!isOnline || !welcomed || ended) return
           const why = msg.why === 'too big' ? 'too big' : 'read-only'
@@ -519,21 +743,37 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           handlers.onMissionsChanged?.(finite(msg.rev, 0))
           return
         }
+        case 'voice-wake':
+          if (voiceOffered && !ended) handlers.onVoiceWake?.()
+          return
+        case 'voice-refused': {
+          const why = sanitizeCollabVoiceRefused(msg)
+          if (voiceOffered && !ended && why) handlers.onVoiceRefused?.(why)
+          return
+        }
         case 'voice': {
           // A peer never holds voice; nothing counts before the welcome or after the room ended.
-          if (peer || !welcomed || ended) return
+          if (!voiceOffered || ended) return
           const clean = sanitizeCollabVoice(msg)
-          if (clean) handlers.onVoice?.(clean)
+          if (clean) {
+            // A successful room move has no intervening voice-off. Playback
+            // from the previous room cannot certify readiness in this one.
+            if (voiceRoom !== clean.room) pendingVoice.delete('voice-ready')
+            voiceRoom = clean.room
+            handlers.onVoice?.(clean)
+          }
           return
         }
         case 'voice-allow': {
-          if (peer || !welcomed || ended) return
-          const sids = sanitizeVoiceAllowEntries(msg)
+          if (!voiceOffered || ended) return
+          const sids = sanitizeCollabVoiceAllow(msg)
           if (sids) handlers.onVoiceAllow?.(sids)
           return
         }
         case 'voice-off':
-          if (peer || !welcomed || ended) return
+          voiceRoom = undefined
+          resetVoiceQueue()
+          if (!voiceOffered || ended) return
           handlers.onVoiceOff?.(sanitizeCollabVoiceOff(msg))
           return
         case 'invite':
@@ -552,29 +792,39 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           return
         }
         case 'ended':
-          ended = true
+          ended = true; resetVoiceQueue()
+          // A visitor whose time is up, or whose room server restarts, comes in again (collab-presence.ts).
+          if (visitor && (msg.why === 'expired' || msg.why === 'stopped')) restOnlineModels(seat)
+          else closeOnlineModels(seat)
           handlers.onEnded(typeof msg.why === 'string' ? msg.why : 'ended')
           return
         case 'kicked':
           if (!welcomed || ended) return
-          ended = true
+          ended = true; resetVoiceQueue()
+          closeOnlineModels(seat)
           handlers.onEnded('kicked')
           return
       }
     }
 
     ws.onclose = event => {
+      resetVoiceQueue()
       if (!welcomed) {
         if (busy || event.code === 4503) {
           reject(new CollabBusy())
           return
         }
-        reject(denied || event.code === 4403 ? new CollabDenied(deniedWhy) : new Error(`collab: closed before welcome (${event.code})`))
+        reject(denied || event.code === 4403 ? new CollabDenied(deniedWhy, deniedFor) : new Error(`collab: closed before welcome (${event.code})`))
         return
       }
       if (switchesTimer) { clearTimeout(switchesTimer); switchesTimer = null }
+      if (profileTimer) { clearTimeout(profileTimer); profileTimer = null }
+      pendingAvatarUpload = null
       clearCollabAvatarAccess(seat)
       clearCollabImageAccess(seat)
+      // Only a visitor's page dials again by itself; an installed Oasis goes back to its own world.
+      if (visitor && !ended && event.code !== 4410 && event.code !== 4409) restOnlineModels(seat)
+      else closeOnlineModels(seat)
       if (ended || event.code === 4410) return
       if (event.code === 4409) {
         // Removed by the host (its 'kicked' line may not have arrived first): never dial back in.

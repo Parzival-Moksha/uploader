@@ -14,7 +14,8 @@ import { COLLAB_IMAGE_LIMITS, cleanCollabJpeg, type CollabJpegCheck } from './co
 
 export { COLLAB_IMAGE_LIMITS, cleanCollabJpeg, type CollabJpegCheck } from './collab-jpeg.js'
 
-interface StoredImage { id: string; room: object; sid: string; fromHost: boolean; bytes: Uint8Array; width: number; height: number; at: number }
+/** `key`: the hash of the key that pasted it in an Online World. It stays in here: no page is ever sent it. */
+interface StoredImage { id: string; room: object; sid: string; key: string | null; fromHost: boolean; bytes: Uint8Array; width: number; height: number; at: number }
 
 export type ImagePutResult =
   | { status: 200; id: string; width: number; height: number; dropped: string[] }
@@ -60,7 +61,7 @@ export class CollabImageStore {
   }
 
   /** Cleans the file and keeps it in its room's ring. dropped: that room's oldest, gone to make room. */
-  put(room: object, sid: string, fromHost: boolean, upload: Uint8Array): ImagePutResult {
+  put(room: object, sid: string, fromHost: boolean, upload: Uint8Array, key: string | null = null): ImagePutResult {
     if (upload.length > this.limits.maxFileBytes) return { status: 413, error: 'Over 512 KiB.' }
     // The cleaner is parsing code fed by strangers: a throw in it is a refusal, never a dead room server.
     let check: CollabJpegCheck
@@ -85,7 +86,7 @@ export class CollabImageStore {
     if (this.total - freed + size > this.limits.serverBytes) return { status: 413, error: 'The server is full of pictures.' }
     for (const old of evict) this.delete(old.id)
     const id = randomBytes(16).toString('base64url')
-    this.byId.set(id, { id, room, sid, fromHost, bytes: check.bytes, width: check.width, height: check.height, at: this.now() })
+    this.byId.set(id, { id, room, sid, key, fromHost, bytes: check.bytes, width: check.width, height: check.height, at: this.now() })
     this.total += size
     return { status: 200, id, width: check.width, height: check.height, dropped: evict.map(i => i.id) }
   }
@@ -110,6 +111,13 @@ export class CollabImageStore {
     if (!i) return
     this.byId.delete(id)
     this.total -= i.bytes.length
+  }
+
+  /** A kick in an Online World: every picture of that key in the room, whatever became of the seat that pasted it. */
+  dropKeyImages(key: string, room: object): string[] {
+    const ids = [...this.byId.values()].filter(i => i.key === key && i.room === room).map(i => i.id)
+    for (const id of ids) this.delete(id)
+    return ids
   }
 
   /** A kick: every picture that seat pasted goes (Hacker, 19 Dec). Returns their ids so the room's pages drop them. */

@@ -642,6 +642,8 @@ export interface EngineAccountsView {
   allExhausted: boolean
   /** auto's rule in one line: "spending Yahoo first: it resets Tue 21:00". */
   strategy?: string | null
+  /** The command that adds an account, with this install's add-account.mjs (Settings shows it for PowerShell). */
+  addCommand?: string
   accounts: EngineAccount[]
 }
 
@@ -700,6 +702,7 @@ export type EngineServerMessage =
 
 /** Voice typing's local helper being set up (engine ears.js): packages, then the speech model. */
 export interface EarsSetupState {
+  cloudReady?: boolean
   state: 'idle' | 'installing' | 'ready' | 'failed' | 'off' | 'unsupported'
   step?: '' | 'packages' | 'model'
   text?: string
@@ -761,6 +764,7 @@ export interface EngineCommandMap {
   listSessions: { args: { limit?: number }; result: EngineSessionMeta[] }
   /** Load the dictation model ahead of the first mic press (never installs or downloads). */
   warmEars: { args: { engine?: 'elevenlabs' | 'local'; model?: string }; result: { warming: boolean; ready?: boolean; model?: string } }
+  warmVoiceMessage: { args: { transcriber?: 'elevenlabs' | 'local'; localModel?: string }; result: { warming: boolean; ready: boolean } }
   /** Whisper on the graphics card (voice messages, local): its add-on's state, or install it (once). */
   earsGpuAddon: { args: { install: boolean }; result: { state: 'ready' | 'installing' | 'failed' | 'idle' | 'unavailable'; text: string } }
   /** Cohere Nano (voice messages, local): its add-on's state, or install it (once). */
@@ -772,6 +776,14 @@ export interface EngineCommandMap {
   installEars: { args: Record<string, never>; result: EarsSetupState }
   /** The helper's setup as it stands, read-only (the line while it sets itself up). */
   earsSetup: { args: Record<string, never>; result: EarsSetupState }
+  conversation: {
+    args: { action: 'start'; jobId: string; speakers: -1 | 2 | 3 | 4; model: 'moonshine-medium' | 'parakeet-v3'; bytes: number }
+      | { action: 'chunk'; jobId: string; offset: number; pcm: string }
+      | { action: 'attach'; jobId: string; labels: string[] }
+      | { action: 'status' | 'cancel'; jobId: string }
+    result: { phase: 'upload' | 'running' | 'done' | 'error' | 'missing'; offset?: number; text?: string; error?: string; file?: string
+      turns?: Array<{ speaker: number; start: number; text: string; unsure?: boolean }> }
+  }
   listLive: { args: Record<string, never>; result: Array<EngineLiveRegistryEntry & { sessionId: string }> }
   spawnAgent: { args: SpawnAgentArgs; result: EngineAgentSnapshot }
   /** Any model (Hermes builder): a key kept on this machine, set from his page only, never read back (an empty key removes it). */
@@ -793,6 +805,8 @@ export interface EngineCommandMap {
   dismissBuild: { args: { agentId: string }; result: { ok: boolean; error?: string } }
   /** One agent per video (Citizens): a build agent of its own beside its show agent (id or name), named title, with this prompt. */
   buildAgent: { args: { agentId: string; title: string; prompt: string; job: string }; result: { agentId: string; name: string; buildFor: string } }
+  /** Fresh isolated Claude builder in a clean git-archive copy of the Oasis repo (Hacker rules 1-4). */
+  runOnlineMission: { args: { num: number; title: string; notes: string; author: string; confirmedPrompt: string }; result: { agentId: string; name: string; cwd: string; commit: string } }
   /** Its 'While building' list (build.js): from his page it applies at once; from anyone else it waits for his YES ({pending: true}). */
   setBuildProfile: { args: { agentId: string; profile: Record<string, unknown> | null }; result: unknown }
   /** His Yes or No to a request standing on an agent (EngineOwnerAsk); his page's socket only. */

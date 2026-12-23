@@ -40,7 +40,18 @@ export interface Solid {
 }
 
 /** Static grid and the small per-frame body list share the same collision query. */
-export interface SolidQuery { at(x: number, z: number): readonly Solid[] }
+export interface ModelSurfaces {
+  floor(x: number, z: number, limit: number, above?: boolean): number | null
+  blocker(x: number, z: number, nx: number, nz: number, feetY: number, radius: number): [number, number] | null
+  /** True when a stationary body at `(x, feetY, z)` hits an overhead surface below `HEAD` or overlaps a wall within `radius`. */
+  obstructed?(x: number, z: number, feetY: number, radius: number): boolean
+}
+export interface SolidQuery {
+  at(x: number, z: number): readonly Solid[]
+  surfaces?: ModelSurfaces
+  groundless?: boolean
+  loading?: boolean
+}
 
 const bottomOf = (s: Solid) => s.cy - s.hy
 
@@ -166,7 +177,7 @@ export class SolidIndex {
   private cells = new Map<string, number[]>()
   private seen: Uint32Array
   private stamp = 0
-  constructor(solids: Solid[]) {
+  constructor(solids: Solid[], readonly surfaces?: ModelSurfaces, readonly groundless = false, readonly loading = false) {
     this.solids = solids
     this.seen = new Uint32Array(solids.length)
     solids.forEach((s, i) => {
@@ -194,7 +205,7 @@ export class SolidIndex {
 
 /** The highest top under (x, z) that can be stood on from feet at `feetY` (within STEP above them), or null. */
 export function floorAt(index: SolidQuery, x: number, z: number, feetY: number): number | null {
-  let best: number | null = null
+  let best = index.surfaces?.floor(x, z, feetY + STEP) ?? null
   for (const s of index.at(x, z)) {
     if (s.blockingOnly) continue
     const top = topAt(s, x, z)
@@ -202,6 +213,94 @@ export function floorAt(index: SolidQuery, x: number, z: number, feetY: number):
     if (best === null || top > best) best = top
   }
   return best
+}
+
+/**
+ * Resolve an arrival once. A step cancels the search above the head but
+ * preserves an elevated spawn until its floor arrives. A later model load
+ * elsewhere is never a new arrival. The timeout also bounds a changing
+ * queue of files whose individual loading deadlines keep restarting.
+ */
+export class WalkArrival {
+  private until = 0
+  private x = 0
+  private z = 0
+  private stationary = false
+  private elevated?: boolean
+
+  begin(x: number, z: number, now = performance.now()) {
+    this.x = x
+    this.z = z
+    this.stationary = true
+    this.elevated = undefined
+    this.until = now + 60_000
+  }
+
+  get waiting() { return this.until !== 0 }
+  end() { this.until = 0 }
+
+  /**
+   * Somebody stands, and the floor under that very spot is gone while a model is still loading: the model they stand on
+   * is being loaded again (a line that broke, another version of the file). They are held as after an arrival. Who walks
+   * off an edge still falls: the spot they came from has its floor. (x, z): where they stood in the frame before.
+   * `carries`: does the terrain hold anybody there (terrainCarries in fall-return.ts)? With a ground it always does.
+   */
+  holdLostFloor(index: SolidQuery | null, x: number, z: number, feetY: number, terrainY: number, standing: boolean, carries: boolean, now = performance.now()) {
+    if (this.waiting || !standing || !index?.loading) return
+    // On the terrain. Without a ground only a painted tile or a sculpted hill carries, and only who stands right on it.
+    if (index.groundless ? carries && Math.abs(feetY - terrainY) < 0.05 : feetY <= terrainY + STEP) return
+    const support = floorAt(index, x, z, feetY)
+    if (support !== null && support >= feetY - STEP) return
+    this.begin(x, z, now)
+    if (index.groundless) this.elevated = true // a deck hardly above (or below) the terrain's zero too
+  }
+
+  floor(index: SolidQuery | null, x: number, z: number, feetY: number, terrainY: number, vy: number, now = performance.now()) {
+    if (!index || vy !== 0 || now >= this.until) this.end()
+    if (!index) return terrainY
+    if (!this.waiting) return walkSurfaceAt(index, x, z, feetY, terrainY)
+    if (Math.abs(x - this.x) > .001 || Math.abs(z - this.z) > .001) this.stationary = false
+    if (index.loading) {
+      // Classify once, before a downhill step can open a gap. Terrain is
+      // already available even when a distant model has yet to load.
+      this.elevated ??= feetY > terrainY + STEP
+      // Retire the hold as soon as the surface under us arrives, even if a
+      // different file is still pending. Walking off its edge must then fall.
+      const support = floorAt(index, x, z, feetY)
+      if (support === null || support < feetY - STEP) {
+        if (!this.elevated) return terrainY
+        return index.groundless ? feetY : Math.max(feetY, terrainY)
+      }
+    }
+    this.end()
+    return walkSurfaceAt(index, x, z, feetY, terrainY, this.stationary)
+  }
+}
+
+/** Shared by the player, XR and agents. With no base preset, the model
+ * takes precedence over sculpted terrain. Exposed sculpture still carries
+ * walkers. An ordinary step or a jump can never seek out a higher storey. */
+export function walkSurfaceAt(index: SolidQuery, x: number, z: number, feetY: number, terrainY: number, landing = false): number {
+  const support = floorAt(index, x, z, feetY)
+  if (landing && index.loading && (support === null || support < feetY - STEP)) {
+    return index.groundless ? feetY : Math.max(feetY, terrainY)
+  }
+  if (!index.groundless) return Math.max(terrainY, support ?? -Infinity)
+  if (support !== null) return support
+  if (landing && index.surfaces && !index.loading) {
+    let above = index.surfaces.floor(x, z, feetY, true)
+    // Recover a below-grade start (the lowered Moon), or feet embedded
+    // in the first slab. A clear canopy over a normal spawn stays overhead.
+    if (above !== null && (feetY < -HEAD || above < feetY + HEAD)) {
+      for (let i = 0; i < 8; i++) {
+        const next: number | null = index.surfaces.floor(x, z, above + HEAD - 1e-4)
+        if (next === null || next <= above + 1e-5) break
+        above = next
+      }
+      return above
+    }
+  }
+  return terrainY
 }
 
 /** A shape in the way at (x, z) for feet at `feetY`, or null. */
@@ -212,6 +311,12 @@ export function wallAt(index: SolidQuery, x: number, z: number, feetY: number, r
     if (top !== null && top > feetY + (s.blockingOnly ? 0 : STEP)) return s
   }
   return null
+}
+
+/** True when a stationary body at `(x, feetY, z)` has headroom up to `HEAD` and no wall overlap within `radius`. */
+export function standingClear(index: SolidQuery, x: number, z: number, feetY: number, radius = RADIUS): boolean {
+  if (wallAt(index, x, z, feetY, radius) !== null) return false
+  return !(index.surfaces?.obstructed?.(x, z, feetY, radius))
 }
 
 export interface SolidMove { x: number; z: number; feetY: number; blocked: boolean }
@@ -252,8 +357,11 @@ export function moveWithSolids(index: SolidQuery, fromX: number, fromZ: number, 
     }
     return null
   }
+  let normal: [number, number] | null = null
   const stepTo = (nx: number, nz: number): boolean => {
-    if (blocker(nx, nz)) return false
+    const wall = blocker(nx, nz)
+    normal = wall ? normalAt(wall, x, z) : index.surfaces?.blocker(x, z, nx, nz, f, r) ?? null
+    if (normal) return false
     x = nx; z = nz
     const floor = floorAt(index, x, z, f)
     if (floor !== null && floor > f) f = floor
@@ -262,9 +370,8 @@ export function moveWithSolids(index: SolidQuery, fromX: number, fromZ: number, 
   for (let i = 0; i < n; i++) {
     if (stepTo(x + sx, z + sz)) continue
     blocked = true
-    const wall = blocker(x + sx, z + sz)!
     // The way out at where it stands now (on a curve, the blocked point's normal would aim the slide back in).
-    const [nx, nz] = normalAt(wall, x, z)
+    const [nx, nz] = normal!
     const into = sx * nx + sz * nz
     const tx = sx - into * nx, tz = sz - into * nz
     if (Math.hypot(tx, tz) > 1e-5 && stepTo(x + tx, z + tz)) continue

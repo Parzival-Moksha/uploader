@@ -16,7 +16,14 @@ export interface ProfileXp {
   /** The XP to show and to level from. */
   xp: number
   /** Where it comes from (local only). */
-  sources?: { oldBalance: number; mindcraft: number; foldedAt: number; since?: string }
+  sources?: {
+    oldBalance: number
+    mindcraft: number
+    onlineMissions: number
+    onlineMissionCount: number
+    foldedAt: number
+    since?: string
+  }
 }
 
 /** Does this machine's Profile follow Mindcraft? Local Oasis only, and only while the work book can be read. */
@@ -28,7 +35,17 @@ export async function profileXp(databaseXp: number): Promise<ProfileXp> {
   if (!profileFollowsMindcraft()) return { xp: databaseXp }
   try {
     const folded = await foldedOwnerXp(databaseXp)
-    return { xp: Math.max(0, Math.round(folded.mindcraftXp)), sources: { oldBalance: 0, mindcraft: folded.mindcraftXp, foldedAt: folded.foldedAt, since: folded.since } }
+    return {
+      xp: Math.max(0, Math.round(folded.mindcraftXp + folded.onlineMissionXp)),
+      sources: {
+        oldBalance: 0,
+        mindcraft: folded.mindcraftXp,
+        onlineMissions: folded.onlineMissionXp,
+        onlineMissionCount: folded.onlineMissionCount,
+        foldedAt: folded.foldedAt,
+        since: folded.since,
+      },
+    }
   } catch {
     // The work book can't be read: show the database's XP rather than nothing.
     return { xp: databaseXp }

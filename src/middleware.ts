@@ -12,6 +12,11 @@ import { gateVerdict, isGatedPath, prepareGate, type GateList, type PreparedGate
 const GATE_POSSIBLE = process.env.NEXT_PUBLIC_OASIS_MODE !== 'hosted' && process.env.NEXT_PUBLIC_OASIS_EDITION !== 'slim'
 const GATE_TTL_MS = 3000
 const gateCache = new Map<string, { at: number; gate: Promise<PreparedGate> }>()
+/** A page being opened or reloaded, not something a page asks for. */
+function isPageVisit(request: NextRequest): boolean {
+  const dest = request.headers.get('sec-fetch-dest')
+  return dest === 'document' || (!dest && (request.headers.get('accept') || '').includes('text/html'))
+}
 
 /** The list as the route gives it for this browser's choice ('on' forces it on; '' follows the switch). */
 function shippedGate(request: NextRequest, token: string, choice: string): Promise<PreparedGate> {
@@ -33,15 +38,24 @@ const MOVED_FOLDERS: ReadonlyArray<readonly [string, string]> = [['/models/quate
 
 async function onlyWhatShips(request: NextRequest, token: string): Promise<NextResponse> {
   const { pathname } = request.nextUrl
+  // Settings reloads the page once a switch is written: a page visit drops what was kept, or that reload shows the old view
+  // (Merge Kid's holds 4737 and 4740; however long the write took, the visit comes after it).
+  if (isPageVisit(request)) gateCache.clear()
   for (const [from, to] of MOVED_FOLDERS) {
     if (pathname.startsWith(from)) return NextResponse.rewrite(new URL(to + pathname.slice(from.length) + request.nextUrl.search, request.url))
   }
   const choice = request.cookies.get('oasis-only-what-ships')?.value === 'on' ? 'on' : request.cookies.get('oasis-only-what-ships')?.value === 'off' ? 'off' : ''
-  if (!GATE_POSSIBLE || !isGatedPath(pathname) || choice === 'off') return NextResponse.next()
+  if (!GATE_POSSIBLE || !isGatedPath(pathname)) return NextResponse.next()
+  // One gallery address shows two bodies (and portraits), by the switch: the browser asks again each time (a 304 from this
+  // machine) instead of keeping the first answer for a year (Merge Kid on fb1bbb33). The package and the hosted Oasis have
+  // no switch and never come here: they keep next.config.mjs's immutable header.
+  const gallery = pathname.startsWith('/avatars/gallery/') ? { headers: { 'Cache-Control': 'no-cache' } } : undefined
+  if (choice === 'off') return NextResponse.next(gallery)
   const verdict = gateVerdict(pathname, await shippedGate(request, token, choice))
-  if (verdict.action === 'stand-in') return NextResponse.rewrite(new URL(verdict.to, request.url))
-  if (verdict.action === 'missing') return new NextResponse('Not in the package (Settings > Misc > Only what ships)', { status: 404 })
-  return NextResponse.next()
+  if (verdict.action === 'stand-in') return NextResponse.rewrite(new URL(verdict.to, request.url), { headers: { 'Cache-Control': 'no-cache' } })
+  // Never kept: next.config.mjs marks these folders immutable for a year, and a refusal kept that long would outlive the switch.
+  if (verdict.action === 'missing') return new NextResponse('Not in the package (Settings > Misc > Only what ships)', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+  return NextResponse.next(gallery)
 }
 
 export const config = {
@@ -60,7 +74,7 @@ export async function middleware(request: NextRequest) {
   const moveTo = localhostRedirect({
     host: request.headers.get('host'), pathname: request.nextUrl.pathname, search: request.nextUrl.search,
     key: request.nextUrl.searchParams.get('key'), cookieToken: request.cookies.get(LOCAL_TOKEN_COOKIE)?.value || null,
-    isDocument: request.headers.get('sec-fetch-dest') === 'document' || (!request.headers.get('sec-fetch-dest') && (request.headers.get('accept') || '').includes('text/html')),
+    isDocument: isPageVisit(request),
   })
   if (moveTo) return NextResponse.redirect(moveTo)
   const auth = request.headers.get('authorization') || ''

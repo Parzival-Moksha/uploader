@@ -61,7 +61,7 @@ node "<install folder>/scripts/oasis.mjs" stop      stop what it started
 
 ## In the village
 
-- In an empty village, the Agents list (top left) offers **Summon a guide**: a first Claude Code agent that greets the user and shows the keys. Otherwise **Agents → Summon an agent**, the spell book (B) → Agents, or E in the circle on the plaza opens the summon menu: a new session (name, model, permissions, avatar, folder) or one of the user's existing sessions. Hermes agents appear there when Hermes is installed on this machine.
+- In an empty village, **Agents** (top left) offers **Summon a guide** to show the user the controls. To start or continue a session, choose **Agents → Summon an agent** or open the spell book with **B** and pick an agent under **Agents**. Inside a Summoning Circle, **E** opens the same menu when no agent is nearby. For a new session, choose a name, model, permissions, avatar and folder. Hermes appears when installed on this machine.
 - Each agent's permission questions are shown to the user in the village. Nothing is approved for them.
 - Agents can speak with the browser's built-in voices; an ElevenLabs voice needs the user's own key in the Oasis's `.env` file.
 - The user's guide is at `/docs` in the Oasis (for example `http://localhost:4516/docs`); the page for coding agents is `AGENTS.md` in the install folder.

@@ -82,9 +82,12 @@ export async function startBrowserDictation(handlers: LiveDictationHandlers): Pr
   // system default on purpose, not Settings > Sound > Microphone: the recogniser always hears the default, and the
   // meter should show what it hears.
   let stream: MediaStream | null = null
+  // The fence can shut between the grant and the lines below: kept here until `fenced` exists (Hacker 1838).
+  let cutEarly = false
+  let cut: () => void = () => { cutEarly = true }
   try {
     // The agent mic fence: refused in a Collab Room (the recogniser never starts); a room coming into view ends it.
-    stream = await agentGetUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }, { onFenced: () => fenced() })
+    stream = await agentGetUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }, { onFenced: () => cut() })
   } catch (error) {
     if (error instanceof AgentMicFencedError) throw error
     throw new Error("No microphone here, or the browser isn't allowed to use it (click the icon left of the address)")
@@ -93,6 +96,10 @@ export async function startBrowserDictation(handlers: LiveDictationHandlers): Pr
   if (signal?.aborted) {
     stream.getTracks().forEach(track => track.stop())
     throw dictationStartStopped()
+  }
+  if (cutEarly) {
+    stream.getTracks().forEach(track => track.stop())
+    throw new AgentMicFencedError()
   }
   onStream?.(stream)
   let ctx: AudioContext | null = null
@@ -142,6 +149,8 @@ export async function startBrowserDictation(handlers: LiveDictationHandlers): Pr
     finish()
   }
 
+  cut = fenced
+
   const run = () => {
     const r = new Ctor()
     recognition = r
@@ -150,6 +159,7 @@ export async function startBrowserDictation(handlers: LiveDictationHandlers): Pr
     r.interimResults = true
     r.onstart = () => { onReady?.() }
     r.onresult = (event) => {
+      if (done || recognition !== r) return // cancelled, fenced, stale: a late result is nobody's
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i]
         const line: DictationLine = { line: base + i, text: result[0]?.transcript || '', final: result.isFinal }

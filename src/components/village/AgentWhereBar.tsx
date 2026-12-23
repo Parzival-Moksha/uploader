@@ -14,6 +14,8 @@ import { liveInThisWorld, readAgentThings } from './agent-move'
 import { useOasisStore } from '../../store/oasisStore'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import { showNotice } from '../forge/GlobalNotice'
+import { isVillageFollowOn } from './village-companion'
+import { clearTemporaryCallSpot, resolveFreeSpotNearPlayer, setTemporaryCallSpot } from './summon-arrival'
 import { callVillageAgent, currentVillageWorld, getVillageHomesFile } from './village-homes'
 import { isVillageAgentHere, useVillageWorldsVersion, villageAgentWorld, villageWorldName } from './village-worlds'
 
@@ -30,7 +32,32 @@ export function AgentWhereBar({ agentId }: { agentId: string }) {
   const [moving, setMoving] = useState(false)
   if (isVillageAgentHere(agentId) && !calledHere) return null
 
+  const callHere = async () => {
+    if (!here) return
+    if (!isVillageFollowOn(key, name)) {
+      // Keep temporary call placement separate from saved homes so existing homes are never
+      // overwritten and "Send home" leaves no stale persisted home even after a reload.
+      const { spot, noRoom, loading } = resolveFreeSpotNearPlayer(here, key, undefined, agentId)
+      if (loading) {
+        showNotice('Still loading the world floor — try Call here again in a moment.', 'info', { hint: true })
+        return
+      }
+      if (noRoom) {
+        showNotice(`No free standing room here for ${name}.`, 'info', { hint: true })
+        return
+      }
+      if (spot) setTemporaryCallSpot(here, key, spot)
+    }
+    await callVillageAgent(key, here)
+  }
+
+  const sendHome = async () => {
+    if (here) clearTemporaryCallSpot(here, key)
+    await callVillageAgent(key, null)
+  }
+
   const liveHere = async () => {
+    if (here) clearTemporaryCallSpot(here, key)
     setMoving(true)
     try {
       const found = await readAgentThings(agentId).catch(() => null)
@@ -60,12 +87,12 @@ export function AgentWhereBar({ agentId }: { agentId: string }) {
       </span>
       {calledHere ? (
         <>
-          <KitButton data-agent-send-home onClick={() => void callVillageAgent(key, null).catch(fail)} title="Back to its own world">Send home</KitButton>
+          <KitButton data-agent-send-home onClick={() => void sendHome().catch(fail)} title="Back to its own world">Send home</KitButton>
           <KitButton data-agent-live-here disabled={moving} onClick={() => void liveHere()} title="Its home world becomes this one: it stays here when you leave (it can bring what it built)">Live in this world</KitButton>
         </>
       ) : (
         <>
-          <KitButton variant="primary" data-agent-call-here onClick={() => { if (here) void callVillageAgent(key, here).catch(fail) }} title="It comes into this world and stays until you send it home">Call here</KitButton>
+          <KitButton variant="primary" data-agent-call-here onClick={() => { void callHere().catch(fail) }} title="It comes into this world and stays until you send it home">Call here</KitButton>
           {world && <KitButton data-agent-go-there onClick={() => switchWorld(world)} title={`Travel to ${villageWorldName(world)}`}>Go there</KitButton>}
           <KitButton data-agent-live-here disabled={moving} onClick={() => void liveHere()} title="Its home world becomes this one: it stays here when you leave (it can bring what it built)">Live in this world</KitButton>
         </>

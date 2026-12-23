@@ -16,7 +16,17 @@ import { getAgentEngineClient, type EyesPicture, type ViewPicture } from '../../
 import { getCameraSnapshot } from '../../lib/camera-bridge'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { useInputManager } from '../../lib/input-manager'
-import { AROUND_PICTURE, EYES_PICTURE, LOOK_PICTURE, computeAroundPoses, computeEyesPose, computeLookPose, type EyesPose } from '../../lib/village/village-eyes'
+import {
+  AROUND_PICTURE,
+  EYE_CAMERA_NEAR,
+  EYES_PICTURE,
+  LOOK_CAMERA_NEAR,
+  LOOK_PICTURE,
+  computeAroundPoses,
+  computeEyesPose,
+  computeLookPose,
+  type EyesPose,
+} from '../../lib/village/village-eyes'
 import type { Vec3 } from '../../lib/village/village-layout'
 import { getVillageStation, isFocusInputState } from './village-actions'
 import { vrAgentCaptureAllowed } from '../../lib/vr-frame-bridge'
@@ -39,6 +49,15 @@ function ownerHead(): Vec3 | null {
   return camera ? [camera[0], camera[1], camera[2]] : null
 }
 
+/** All scene groups tagged as belonging to `agentId` (own body, name tag, and selection effect). */
+export function findAgentSelfGroups(scene: THREE.Object3D, agentId: string): THREE.Object3D[] {
+  const own: THREE.Object3D[] = []
+  scene.traverse(node => {
+    if (node.userData?.oasisVillageAgentId === agentId) own.push(node)
+  })
+  return own
+}
+
 export function VillageEyes() {
   const gl = useThree(s => s.gl)
   const scene = useThree(s => s.scene)
@@ -47,7 +66,7 @@ export function VillageEyes() {
     const { width, height, fov, quality } = EYES_PICTURE
     const target = new THREE.WebGLRenderTarget(width, height, { format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false })
     target.texture.colorSpace = THREE.SRGBColorSpace
-    const camera = new THREE.PerspectiveCamera(fov, width / height, 0.1, 500)
+    const camera = new THREE.PerspectiveCamera(fov, width / height, EYE_CAMERA_NEAR, 500)
     const pixels = new Uint8Array(width * height * 4)
     const canvas = document.createElement('canvas')
     canvas.width = width
@@ -65,14 +84,19 @@ export function VillageEyes() {
       camera.lookAt(...pose.target)
       camera.updateMatrixWorld(true)
 
+      const hidden = findAgentSelfGroups(scene, agentId).map(node => ({ node, visible: node.visible }))
       const previousTarget = gl.getRenderTarget()
       const previousXr = gl.xr.enabled
       try {
+        for (const item of hidden) item.node.visible = false
         gl.xr.enabled = false
         gl.setRenderTarget(target)
+        // Post-processing disables autoClear. An earlier shot must not occlude this one.
+        gl.clear(true, true, false)
         gl.render(scene, camera)
         gl.readRenderTargetPixels(target, 0, 0, width, height, pixels)
       } finally {
+        for (const item of hidden) item.node.visible = item.visible
         gl.setRenderTarget(previousTarget)
         gl.xr.enabled = previousXr
       }
@@ -87,22 +111,26 @@ export function VillageEyes() {
     }
 
     // Pictures on request: other sizes than the eyes picture, so each gets what it needs for the one call.
-    const shoot = (pose: EyesPose, shot: { width: number; height: number; fov: number; quality: number }): string => {
+    const shoot = (pose: EyesPose, shot: { width: number; height: number; fov: number; quality: number }, hideNodes: readonly THREE.Object3D[] = [], near = LOOK_CAMERA_NEAR): string => {
       const shotTarget = new THREE.WebGLRenderTarget(shot.width, shot.height, { format: THREE.RGBAFormat, depthBuffer: true, stencilBuffer: false })
       shotTarget.texture.colorSpace = THREE.SRGBColorSpace
-      const shotCamera = new THREE.PerspectiveCamera(shot.fov, shot.width / shot.height, 0.1, 500)
+      const shotCamera = new THREE.PerspectiveCamera(shot.fov, shot.width / shot.height, near, 500)
       shotCamera.position.set(...pose.position)
       shotCamera.lookAt(...pose.target)
       shotCamera.updateMatrixWorld(true)
       const shotPixels = new Uint8Array(shot.width * shot.height * 4)
+      const hidden = hideNodes.map(node => ({ node, visible: node.visible }))
       const previousTarget = gl.getRenderTarget()
       const previousXr = gl.xr.enabled
       try {
+        for (const item of hidden) item.node.visible = false
         gl.xr.enabled = false
         gl.setRenderTarget(shotTarget)
+        gl.clear(true, true, false)
         gl.render(scene, shotCamera)
         gl.readRenderTargetPixels(shotTarget, 0, 0, shot.width, shot.height, shotPixels)
       } finally {
+        for (const item of hidden) item.node.visible = item.visible
         gl.setRenderTarget(previousTarget)
         gl.xr.enabled = previousXr
         shotTarget.dispose()
@@ -125,9 +153,10 @@ export function VillageEyes() {
       if (!vrAgentCaptureAllowed(gl.xr) || inCollabRoom()) return []
       const station = getVillageStation(agentId) // where its body is right now, at its desk or beside the owner
       if (!station) return []
+      const selfGroups = view === 'around' ? findAgentSelfGroups(scene, agentId) : []
       const shots = view === 'look'
-        ? [{ label: 'front', data: shoot(computeLookPose(station), LOOK_PICTURE) }]
-        : computeAroundPoses(station).map(pose => ({ label: pose.label, data: shoot(pose, AROUND_PICTURE) }))
+        ? [{ label: 'front', data: shoot(computeLookPose(station), LOOK_PICTURE, [], LOOK_CAMERA_NEAR) }]
+        : computeAroundPoses(station).map(pose => ({ label: pose.label, data: shoot(pose, AROUND_PICTURE, selfGroups, EYE_CAMERA_NEAR) }))
       return shots.filter(shot => shot.data).map(shot => ({ label: shot.label, data: shot.data, mediaType: 'image/jpeg' as const }))
     }
 

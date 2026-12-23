@@ -31,7 +31,7 @@ export function rewriteBoard(): Promise<string> {
   })
 }
 
-export type EngineAgent = { id: string; name: string }
+export type EngineAgent = { id: string; name: string; identity?: string }
 export type Engine = { base: string; headers: Record<string, string>; agents: EngineAgent[]; error?: string }
 
 /** The engine's address, its key, and who is in the village now. Never throws: no engine is an empty village. */
@@ -46,8 +46,9 @@ export async function engine(): Promise<Engine> {
     const dataDir = process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis')
     const senderSecret = (await fs.readFile(path.join(process.env.OASIS_SENDERS_DIR || path.join(dataDir, 'senders'), 'Mindcraft.secret'), 'utf8').catch(() => '')).trim()
     if (senderSecret) headers['x-oasis-sender-secret'] = senderSecret
-    const list = await (await fetch(`${base}/api/agents`, { headers, signal: AbortSignal.timeout(4000) })).json() as Array<{ id: string; name?: string }> | { agents?: Array<{ id: string; name?: string }> }
-    return { base, headers, agents: (Array.isArray(list) ? list : list.agents || []).map(a => ({ id: a.id, name: a.name || '' })) }
+    type Snapshot = { id: string; name?: string; identity?: string; sessionId?: string }
+    const list = await (await fetch(`${base}/api/agents`, { headers, signal: AbortSignal.timeout(4000) })).json() as Snapshot[] | { agents?: Snapshot[] }
+    return { base, headers, agents: (Array.isArray(list) ? list : list.agents || []).map(a => ({ id: a.id, name: a.name || '', identity: a.identity || a.sessionId || a.id })) }
   } catch (error) {
     return { base, headers, agents: [], error: `engine not reached: ${error instanceof Error ? error.message : String(error)}` }
   }

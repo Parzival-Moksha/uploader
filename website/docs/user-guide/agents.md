@@ -9,7 +9,8 @@ Every agent in the village is a real Claude Code session (or a Hermes agent) on 
 
 ## Summon
 
-- **Agents → Summon an agent**, the spell book's **Agents → Summon Claude Code** (it then appears in front of you), or **E** in the circle on the plaza.
+- Open **Agents → Summon an agent**, or choose **Spells → Agents → Claude Code** to have the agent appear in front of you. Both work without a circle.
+- To place a circle, choose **Spells → Build → Object Gallery → Functional → Summoning Circle** and click the ground. Stand inside and press **E** to open the summon menu. If an agent is nearby, **E** opens that agent's panel.
 - **New session:** a name, the model, the permissions (from "ask before acting" to "full access"), an avatar, an optional "who it is" line for its card, and the folder it works in (shown quietly; **change** picks another).
 - **Continue session:** your existing sessions, newest first. One that is open in another window can be summoned as a copy.
 - **Any model:** an agent on a model you run yourself, for example with Ollama (its address is already filled in). Press **List its models**, pick one that can use tools, and give it a context length of at least 64,000 in Ollama's settings. The first one downloads the Pi agent program once (about 27 MB).

@@ -8,7 +8,7 @@
 
 import { matchesControl } from '@/lib/controls/keybindings'
 import { create } from 'zustand'
-import { LOCK_ANSWER_MS, installDragLook, isDragLookOn, lockFailureCounts, noteLockFailed, noteLockGranted } from './drag-look'
+import { LOCK_ANSWER_MS, installDragLook, isDesktopFirefox, isDragLookOn, lockFailureCounts, noteLockFailed, noteLockGranted } from './drag-look'
 import { useEffect } from 'react'
 import { installPointerRelease, keepKeysThroughUnlock, keepLockThroughEscape, lockRequestPending, noteLockRequested, noteLockSettled } from './pointer-release'
 import { SPIKE_START, filterLookEvent, isSpaceTap, settleSpike, shouldGiveLookBack, spaceTargetIsWorld, wasLooking, type SpikeState } from './look-keys'
@@ -45,6 +45,8 @@ let lastUILayerClosedAt = 0
 let skipNextMouseLookSample = false
 let uiFocusHoldUntil = 0
 let uiFocusHoldTimeout: ReturnType<typeof setTimeout> | null = null
+let firefoxVoidRefusal: (() => void) | null = null
+let unansweredFirefoxVoidRequests = 0
 const MAX_MOUSE_LOOK_EVENT_DELTA = 96
 const MAX_MOUSE_LOOK_PENDING_DELTA = 384
 const MAX_MOUSE_LOOK_FRAME_DELTA = 160
@@ -340,7 +342,7 @@ interface InputManagerState {
   popUILayer: (id: string) => void
 
   // Pointer lock lifecycle
-  requestPointerLock: () => void
+  requestPointerLock: (trustedCanvasClick?: boolean) => void
   releasePointerLock: () => void
   /** Called by the global pointerlockchange listener — do NOT call manually */
   _syncPointerLockState: () => void
@@ -510,7 +512,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
 
   // ── POINTER LOCK LIFECYCLE ─────────────────────────────────────
 
-  requestPointerLock: () => {
+  requestPointerLock: (trustedCanvasClick) => {
     if (typeof document === 'undefined') return
     // Third person, free mouse: nothing locks the pointer (a click on the world, Space, a closed menu, placement, a
     // reload, the look given back after a panel), except a right-button turn (website/docs/developer/free-mouse-camera.md).
@@ -518,11 +520,9 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     if (get()._uiLayerStack.length > 0) return
     if (!STATE_CAPABILITIES[get().inputState].canLockPointer) return
     if (get().pointerLocked) return
-    // Mobile guard — never engage pointer-lock on touch devices. CameraController
-    // already gates its lock-on-click path the same way; without this guard
-    // direct callers (e.g. setPaintHeldActive) could grant lock on Android Chrome
-    // and starve MobileOasisControls' touch-camera fingers.
-    if (typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)) return
+    // On a touch device, only CameraController's trusted mouse click can lock.
+    // Direct requests from tools or panel transitions must leave touch look free.
+    if (!trustedCanvasClick && typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)) return
 
     const wrapper = document.querySelector('#uploader-canvas')
     const canvas = (wrapper?.querySelector('canvas') || wrapper) as HTMLElement | null
@@ -539,22 +539,54 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
 
     if (!stillNeedsLock()) return
     // A failure counts only when the window had focus and a click asked (lib/drag-look.ts lockFailureCounts).
+    const firefox = isDesktopFirefox()
     const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation
-    const fair = lockFailureCounts({ focused: document.hasFocus(), userActivated: activation ? activation.isActive : true })
-    // Drag look is on (this browser refused): ask again only on a click, so a browser that can lock gets it back.
-    if (isDragLookOn() && !fair) return
+    const fair = (firefox && trustedCanvasClick) ||
+      lockFailureCounts({ focused: document.hasFocus(), userActivated: activation ? activation.isActive : true })
+    if ((firefox || isDragLookOn()) && !fair) return
     // One request at a time: a second one while the first is on its way made the browser lock twice in a row.
     if (lockRequestPending()) return
-    noteLockRequested()
     // A refusal, or no answer at all (some embedded panes neither lock nor say no), counts once per request
     // (lib/drag-look.ts decides when the camera turns by dragging instead).
+    const listeners = firefox ? new AbortController() : null
     let failed = false
-    const fail = (reason: string) => { if (!failed) { failed = true; noteLockSettled(); if (fair) noteLockFailed(reason) } }
-    setTimeout(() => { if (!document.pointerLockElement && stillNeedsLock()) fail('no answer') }, LOCK_ANSWER_MS)
+    const fail = (reason: string) => {
+      if (failed || listeners?.signal.aborted) return
+      failed = true
+      clearTimeout(timer)
+      listeners?.abort()
+      noteLockSettled()
+      if (fair && (!firefox || stillNeedsLock())) noteLockFailed(reason, firefox)
+    }
+    const timer = setTimeout(() => {
+      if (!document.pointerLockElement && stillNeedsLock()) fail('no answer')
+      listeners?.abort()
+    }, LOCK_ANSWER_MS)
+    if (listeners) {
+      listeners.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
+      document.addEventListener('pointerlockchange', () => {
+        if (document.pointerLockElement !== canvas) return
+        firefoxVoidRefusal = null
+        listeners.abort()
+      }, { signal: listeners.signal })
+    }
+    noteLockRequested(undefined, listeners)
     try {
       const result = (canvas as HTMLElement).requestPointerLock() as unknown
       if (result && typeof (result as Promise<void>).then === 'function') {
+        // A Promise belongs to this request. A late document event may belong to a canceled one.
         ;(result as Promise<void>).catch(() => fail('refused'))
+      } else if (listeners) {
+        const refuse = () => {
+          firefoxVoidRefusal = null
+          fail('refused')
+        }
+        firefoxVoidRefusal = refuse
+        listeners.signal.addEventListener('abort', () => {
+          if (firefoxVoidRefusal !== refuse) return
+          firefoxVoidRefusal = null
+          unansweredFirefoxVoidRequests += 1
+        }, { once: true })
       }
     } catch { fail('refused') }
   },
@@ -584,6 +616,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
   // ── GLOBAL LISTENERS (call once from Scene.tsx mount) ──────────
 
   initGlobalListeners: () => {
+    const firefox = isDesktopFirefox()
     const mouseLookEvent = resolveMouseLookEventType()
     mouseLookDebugState.activeEventType = mouseLookEvent
 
@@ -592,6 +625,13 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     }
 
     const onPointerLockError = () => {
+      if (firefox) {
+        // The void API's error has no request ID. While an older reply is missing,
+        // the current request can still fail through its own timer or another error.
+        if (unansweredFirefoxVoidRequests > 0) unansweredFirefoxVoidRequests -= 1
+        else firefoxVoidRefusal?.()
+        if (document.pointerLockElement) return
+      }
       clearMouseLookAccumulator()
       set({ pointerLocked: false })
     }
@@ -631,7 +671,12 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     }
 
     const onContextMenu = (e: MouseEvent) => {
-      // Suppress context menu on canvas
+      // Firefox can open the menu before a right-button press has moved far enough to turn.
+      // Cancel it on the world canvas even when a scene listener stops the event bubbling.
+      if (firefox) {
+        if (e.target === document.querySelector('#uploader-canvas canvas')) e.preventDefault()
+        return
+      }
       const target = e.target as HTMLElement
       if (target?.closest('#uploader-canvas') || target?.tagName === 'CANVAS') {
         e.preventDefault()
@@ -675,15 +720,15 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     // Escape (key up) always gives the mouse back: lock, a lock on its way, pointer captures and their drags.
     const uninstallPointerRelease = installPointerRelease()
     // No pointer lock in this browser: drag to look (lib/drag-look.ts), through the touch-look queue.
-    const uninstallDragLook = installDragLook(pushMouseLookDelta, () => !get().freeMouse && get().can().mouseLook)
-    // Third person, free mouse: a right-button drag on the world turns (lib/free-mouse-turn.ts). Not while the terrain
-    // brush is out ('paint': its right button erases), not on a phone (a drag already turns there).
+    const uninstallDragLook = installDragLook(pushMouseLookDelta, () =>
+      !get().freeMouse && (!firefox || !get().pointerLocked) && get().can().mouseLook, firefox)
+    // A right-button drag on the world turns. Paint uses its right button to erase, and touch has its own look gesture.
     const uninstallFreeMouseTurn = installFreeMouseTurn({
+      dragOnly: firefox,
       active: () => {
         const s = get()
         if (!s.freeMouse || s._uiLayerStack.length > 0) return false
-        if (s.inputState !== 'third-person' && s.inputState !== 'placement') return false
-        return !(typeof navigator !== 'undefined' && /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent))
+        return s.inputState === 'third-person' || s.inputState === 'placement'
       },
       onWorld: target => {
         const canvas = document.querySelector('#uploader-canvas canvas')
@@ -700,7 +745,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
     document.addEventListener(mouseLookEvent, onMouseLookMove)
     document.addEventListener('keydown', onKeyDown)
     document.addEventListener('keyup', onKeyUp)
-    document.addEventListener('contextmenu', onContextMenu)
+    document.addEventListener('contextmenu', onContextMenu, firefox)
     document.addEventListener('focusin', onFocusIn)
     document.addEventListener('focusout', onFocusOut)
 
@@ -713,7 +758,7 @@ export const useInputManager = create<InputManagerState>((set, get) => ({
       document.removeEventListener(mouseLookEvent, onMouseLookMove)
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('keyup', onKeyUp)
-      document.removeEventListener('contextmenu', onContextMenu)
+      document.removeEventListener('contextmenu', onContextMenu, firefox)
       document.removeEventListener('focusin', onFocusIn)
       document.removeEventListener('focusout', onFocusOut)
     }

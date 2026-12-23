@@ -6,7 +6,7 @@
 // selected there is ONE effect in the scene (a ring and one of six small things), moved to the
 // agent each frame; its motion is computed in the vertex shader from one time uniform.
 
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import * as THREE from 'three'
 import { useThree } from '@react-three/fiber'
 import { useFrameWhen } from '@/lib/use-frame-when'
@@ -15,6 +15,7 @@ import { useInputManager } from '@/lib/input-manager'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
 import { getLiveObjectTransform } from '@/lib/live-object-transforms'
 import { villageAgentKey } from '@/lib/village/village-layout'
+import { queryAgentWorldSolids, resolveAgentDestinationOnRay, resolveAgentSurfaceY } from '@/lib/village/agent-solids'
 import { getVillageStation } from './village-actions'
 import { currentVillageWorld } from './village-homes'
 import {
@@ -28,7 +29,6 @@ import {
   getAgentSelectionFx,
   getAgentSelectionVersion,
   getSelectedVillageAgent,
-  groundPointOnTerrain,
   isRightClick,
   selectVillageAgent,
   sendVillageAgentTo,
@@ -274,7 +274,7 @@ function useSelectionTarget(): Target | null {
 export function AgentSelectionLayer() {
   const target = useSelectionTarget()
   const group = useRef<THREE.Group>(null)
-  const { gl, camera } = useThree()
+  const { gl, camera, scene } = useThree()
   const clock = useRef(0)
 
   // An agent that is gone cannot stay selected.
@@ -298,18 +298,22 @@ export function AgentSelectionLayer() {
     const g = group.current
     if (!g || !target) return false
     if (target.kind === 'village') {
+      g.userData.oasisVillageAgentId = target.id
       const station = getVillageStation(target.id)
       if (!station) return false
       g.position.set(station.anchor[0], station.anchor[1], station.anchor[2])
       g.scale.setScalar(1)
       return true
     }
+    g.userData.oasisVillageAgentId = null
     const avatar = useOasisStore.getState().placedAgentAvatars.find(a => a.id === target.id)
     if (!avatar) return false
     const live = getLiveObjectTransform(target.id)
     const p = live?.position ?? avatar.position
-    const ground = sampleTerrainHeightAt(useOasisStore.getState().terrainHeights, p[0], p[2])
-    g.position.set(p[0], Number.isFinite(ground) ? Math.max(ground, p[1]) : p[1], p[2])
+    const terrainY = sampleTerrainHeightAt(useOasisStore.getState().terrainHeights, p[0], p[2])
+    const solids = queryAgentWorldSolids(scene)
+    const ground = resolveAgentSurfaceY(solids, p[0], p[2], p[1], terrainY, false)
+    g.position.set(p[0], Number.isFinite(ground) ? ground : p[1], p[2])
     const scale = Array.isArray(avatar.scale) ? avatar.scale[1] : typeof avatar.scale === 'number' ? avatar.scale : 1
     g.scale.setScalar(Math.max(0.3, Math.min(4, scale || 1)))
     return true
@@ -354,13 +358,12 @@ export function AgentSelectionLayer() {
     }
   }, [gl])
 
-  // Right-click on the ground: the selected village agent walks there.
+  // Right-click on the ground or any solid surface: the selected village agent walks there.
   useEffect(() => {
     if (!target || target.kind !== 'village') return
     const agentId = target.id
     const el = gl.domElement
     let down: { at: number; x: number; y: number } | null = null
-    const raycaster = new THREE.Raycaster()
     const ndc = new THREE.Vector2()
 
     const onDown = (event: PointerEvent) => {
@@ -384,14 +387,16 @@ export function AgentSelectionLayer() {
         const rect = el.getBoundingClientRect()
         ndc.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1)
       }
-      raycaster.setFromCamera(ndc, camera)
-      const { origin, direction } = raycaster.ray
       const heights = useOasisStore.getState().terrainHeights
-      const hit = groundPointOnTerrain(
-        { ox: origin.x, oy: origin.y, oz: origin.z, dx: direction.x, dy: direction.y, dz: direction.z },
-        station.anchor[1],
-        (x, z) => sampleTerrainHeightAt(heights, x, z),
-      )
+      const solids = queryAgentWorldSolids(scene)
+      const hit = resolveAgentDestinationOnRay({
+        ndc,
+        camera,
+        scene,
+        solids,
+        startY: station.anchor[1],
+        terrainHeights: heights,
+      })
       if (!hit) return
       if (sendVillageAgentTo(agentId, hit.x, hit.z, station.anchor[0], station.anchor[2], currentVillageWorld())) {
         useOasisStore.getState().spawnMarchOrderVfx([hit.x, hit.y, hit.z])
@@ -403,7 +408,13 @@ export function AgentSelectionLayer() {
       el.removeEventListener('pointerdown', onDown)
       el.removeEventListener('pointerup', onUp)
     }
-  }, [target?.kind, target?.id, gl, camera]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [target?.kind, target?.id, gl, camera, scene]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useLayoutEffect(() => {
+    if (group.current) {
+      group.current.userData.oasisVillageAgentId = target?.kind === 'village' ? target.id : null
+    }
+  }, [target?.kind, target?.id])
 
   if (!target) return null
   return (

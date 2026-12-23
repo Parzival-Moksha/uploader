@@ -2,9 +2,11 @@ import 'server-only'
 
 import { randomUUID } from 'crypto'
 
+import type { RequestInfo } from '@modelcontextprotocol/sdk/types.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 
+import { localModelRequest } from './model-import'
 import { callTool, type OasisToolContext } from '@/lib/mcp/oasis-tools'
 import {
   OASIS_MCP_INSTRUCTIONS,
@@ -128,11 +130,12 @@ export function createOasisMcpServer(context?: Pick<OasisToolContext, 'worldId' 
         description: spec.description,
         inputSchema: spec.inputSchema,
       },
-      async (args: Record<string, unknown> = {}) => formatToolResult(await callTool(
+      async (args: Record<string, unknown>, extra: { requestInfo?: RequestInfo }) => formatToolResult(await callTool(
         spec.name,
         prepareOasisToolArgs(spec.name, args, context),
         {
           source: 'mcp',
+          allowModelImport: localModelRequest(extra.requestInfo?.headers),
           userId: context?.userId,
           worldId: context?.worldId,
           agentType: context?.agentType,

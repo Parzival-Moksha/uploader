@@ -11,6 +11,7 @@ import { useCallback, useEffect, useSyncExternalStore, type DragEvent as ReactDr
 import type { EngineSendPicture } from '../../lib/agent-engine-types'
 import { useOasisStore } from '../../store/oasisStore'
 import { showNotice } from '../forge/GlobalNotice'
+import { openVillageImages } from './village-actions'
 
 export interface ComposerPicture {
   id: string
@@ -196,10 +197,17 @@ export function PictureChips({ pictures, onRemove, large = false }: { pictures: 
   const size = large ? 64 : 48
   return (
     <div className="flex flex-wrap gap-1.5" data-composer-pictures>
-      {pictures.map(picture => (
+      {pictures.map((picture, index) => (
         <div key={picture.id} className="relative overflow-hidden rounded-md border border-white/25 bg-black/40" style={{ height: size }} title={picture.name}>
-          {/* eslint-disable-next-line @next/next/no-img-element -- a local object URL */}
-          <img src={picture.url} alt={picture.name} className="block h-full w-auto max-w-[120px] object-cover" />
+          <button
+            type="button"
+            aria-label={`Preview ${picture.name}`}
+            className="block h-full cursor-zoom-in"
+            onClick={() => openVillageImages(pictures.map(({ url, name }) => ({ url, name })), index)}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element -- a local object URL */}
+            <img src={picture.url} alt={picture.name} draggable={false} className="block h-full w-auto max-w-[120px] object-cover" />
+          </button>
           <button
             type="button"
             onClick={() => onRemove(picture.id)}

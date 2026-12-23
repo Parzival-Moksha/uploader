@@ -6,11 +6,11 @@
 //   1. walk-to-light: a lit ring on the ground about 8 m ahead (setQuestLight tells the chain where it is);
 //   2. cast-dummy: the straw dummy (first-minute.ts startFirstMinute; TargetDummy draws it);
 //   4. summon-agent: a circle on the spot where the first agent's desk stands, so summoning puts someone in it.
-// Each is bright while its quest is the current one, faint while it waits, and gone once done or skipped. Nothing is
+// Only the light waits in view. The dummy and the blue summon marker appear during their own steps. Nothing is
 // saved into the world; when the chain ends all three go (the dummy too, unless the first-minute prototype is on).
 // Cheap: a few flat-shaded meshes and one pulse per visible thing.
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { Billboard, Text } from '@react-three/drei'
@@ -18,6 +18,7 @@ import { controlCode, keyShort } from '@/lib/controls/keybindings'
 import { getFirstQuests, setQuestLight, subscribeFirstQuests, type FirstQuests, type QuestId } from '@/lib/first-quests/state'
 import { firstMinuteEnabled, getFirstMinuteState, resetFirstMinute, startFirstMinute } from '@/lib/first-minute'
 import { firstQuestPlaces } from '@/lib/first-quests/world-places'
+import { registerSummonCircle } from '@/lib/village/summon-reach'
 import { questWorldIdOf } from '@/lib/first-quests/quiet-worlds'
 import { useOasisStore } from '@/store/oasisStore'
 import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
@@ -76,7 +77,7 @@ export function QuestWorldLayer() {
     <>
       {walkable && dummy === 'waiting' && <TargetDummyFontWarmup />}
       {ring !== 'gone' && <LightRing position={places.ring} radius={places.ringRadius} bright={ring === 'current'} />}
-      {summon !== 'gone' && <SummonCircle position={places.summon} radius={places.summonRadius} bright={summon === 'current'} />}
+      {summon === 'current' && <SummonCircle position={places.summon} radius={places.summonRadius} />}
     </>
   )
 }
@@ -109,18 +110,23 @@ function LightRing({ position, radius, bright }: { position: [number, number, nu
 }
 
 /** Quest 4: a turning circle of runes on the ground where the first agent will stand. */
-function SummonCircle({ position, radius, bright }: { position: [number, number, number]; radius: number; bright: boolean }) {
+function SummonCircle({ position, radius }: { position: [number, number, number]; radius: number }) {
+  const root = useRef<THREE.Group>(null)
   const spin = useRef<THREE.Group>(null)
   const outerMat = useRef<THREE.MeshBasicMaterial>(null)
   const ticks = useMemo(() => Array.from({ length: 12 }, (_, i) => (i / 12) * Math.PI * 2), [])
+  // The optional E shortcut lives exactly as long as this marker in the quest's home world.
+  useLayoutEffect(() => {
+    if (root.current) return registerSummonCircle(root.current, radius)
+  }, [radius])
   useFrame(({ clock }, delta) => {
-    if (spin.current) spin.current.rotation.y += delta * (bright ? 0.5 : 0.15)
+    if (spin.current) spin.current.rotation.y += delta * 0.5
     const pulse = 0.5 + 0.5 * Math.sin(clock.elapsedTime * 1.8)
-    if (outerMat.current) outerMat.current.opacity = (bright ? 0.9 : 0.3) * (0.7 + 0.3 * pulse)
+    if (outerMat.current) outerMat.current.opacity = 0.9 * (0.7 + 0.3 * pulse)
   })
   const color = '#8fd3ff'
   return (
-    <group position={[position[0], position[1] + 0.05, position[2]]}>
+    <group ref={root} position={[position[0], position[1] + 0.05, position[2]]}>
       <mesh rotation={[-Math.PI / 2, 0, 0]}>
         <ringGeometry args={[radius * 0.92, radius, 64]} />
         <meshBasicMaterial ref={outerMat} color={color} transparent opacity={0.8} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
@@ -128,28 +134,25 @@ function SummonCircle({ position, radius, bright }: { position: [number, number,
       <group ref={spin}>
         <mesh rotation={[-Math.PI / 2, 0, 0]}>
           <ringGeometry args={[radius * 0.6, radius * 0.64, 48]} />
-          <meshBasicMaterial color={color} transparent opacity={bright ? 0.7 : 0.25} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+          <meshBasicMaterial color={color} transparent opacity={0.7} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
         </mesh>
         {ticks.map(a => (
           <mesh key={a} position={[Math.cos(a) * radius * 0.78, 0.005, Math.sin(a) * radius * 0.78]} rotation={[-Math.PI / 2, 0, -a]}>
             <planeGeometry args={[radius * 0.16, radius * 0.05]} />
-            <meshBasicMaterial color={color} transparent opacity={bright ? 0.8 : 0.3} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+            <meshBasicMaterial color={color} transparent opacity={0.8} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
           </mesh>
         ))}
       </group>
-      {/* While summoning is the quest: the key that opens the summon menu here (Battlemage's 0689b93b), like the plaza's. */}
-      {bright && (
-        <Billboard position={[0, 2.1, 0]}>
-          <mesh position={[0, 0, -0.01]}>
-            <planeGeometry args={[0.5, 0.42]} />
-            <meshBasicMaterial color="#0b1220" transparent opacity={0.85} toneMapped={false} />
-          </mesh>
-          <Text fontSize={0.28} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#05050a">
-            {keyShort(controlCode('use'))}
-            <meshBasicMaterial color="#e0f2fe" toneMapped={false} />
-          </Text>
-        </Billboard>
-      )}
+      <Billboard position={[0, 2.1, 0]}>
+        <mesh position={[0, 0, -0.01]}>
+          <planeGeometry args={[0.5, 0.42]} />
+          <meshBasicMaterial color="#0b1220" transparent opacity={0.85} toneMapped={false} />
+        </mesh>
+        <Text fontSize={0.28} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#05050a">
+          {keyShort(controlCode('use'))}
+          <meshBasicMaterial color="#e0f2fe" toneMapped={false} />
+        </Text>
+      </Billboard>
     </group>
   )
 }

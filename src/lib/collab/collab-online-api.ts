@@ -27,9 +27,22 @@ import type {
   OnlineWorldSettingsPatch,
 } from './collab-online-types'
 import { ONLINE_LIMITS } from './collab-online-types'
+import { withoutOwnFiles, withPlainNames } from './own-files'
 
+/** A sign-in lives this long on the server, and a model on a slow line needs up to 8 minutes of it (and its check). */
+const SESSION_MS = 30 * 60_000
+const UPLOAD_NEEDS_MS = 10 * 60_000
 /** Refresh the in-memory session slightly before its 30 min TTL ends. */
 const SESSION_REFRESH_MARGIN_MS = 60_000
+
+/** The room server gives one address 30 nonces in ten minutes (NonceBook), and every signed request costs one. Counted here
+ *  and kept over a reload, so a long job can stop while it still has one left. A few seconds longer than the server's. */
+const SIGNED_MAX = 30
+const SIGNED_WINDOW_MS = 605_000
+const SIGNED_KEY = 'oasis-online-signed'
+
+/** For every request to the room server: no cookie goes along and no other address is followed. */
+const ROOM_ONLY = { credentials: 'omit', redirect: 'error' } as const
 
 export class OnlineApiError extends Error {
   readonly status: number
@@ -103,6 +116,8 @@ export interface OnlineApiClient {
   ensureSession(force?: boolean): Promise<OnlineSessionInfo>
   /** Sign a fresh single-use assertion (POST /nonce + local /api/collab/auth) for sensitive owner actions. */
   signFreshAssertion(): Promise<string>
+  /** How many more signed requests the room server takes from this PC right now (it allows 30 in ten minutes). */
+  signedLeft(): number
   /** Revoke the in-memory session on the server (DELETE /collab/session) and clear local memory immediately. */
   revokeSession(): Promise<void>
   /** Forget the in-memory session token locally without a network call. */
@@ -115,6 +130,10 @@ export interface OnlineApiClient {
   deleteWorld(id: string): Promise<void>
   listRevisions(id: string): Promise<OnlineWorldRevision[]>
   restoreRevision(id: string, rev: number): Promise<OnlineWorldMeta>
+  /** Slice 3: ask to send one of the world's own models. It may be there already; else a one-minute pass for one upload. */
+  prepareWorldModel(worldId: string, sha256: string, bytes: number): Promise<{ assetId: string } | { grant: string }>
+  uploadWorldModel(worldId: string, grant: string, bytes: Uint8Array): Promise<string>
+  attachWorldModels(worldId: string, attachments: { placementId: string; assetId: string }[]): Promise<void>
   listMissions(): Promise<{ missions: OnlineMission[]; rev: number }>
   createMission(input: OnlineMissionCreateInput): Promise<OnlineMission>
   updateMission(id: string, patch: OnlineMissionPatchInput): Promise<{ mission?: OnlineMission; ok?: true }>
@@ -132,7 +151,7 @@ export function prepareImportSnapshot(rawWorld: Record<string, unknown>): Record
     groundPresetId: rawWorld.groundPresetId,
     groundTiles: rawWorld.groundTiles,
     craftedScenes: rawWorld.craftedScenes,
-    catalogPlacements: rawWorld.catalogPlacements ?? rawWorld.placedCatalogAssets,
+    catalogPlacements: withPlainNames(rawWorld.catalogPlacements ?? rawWorld.placedCatalogAssets),
     transforms: rawWorld.transforms,
     lights: rawWorld.lights ?? rawWorld.worldLights,
     skyBackgroundId: rawWorld.skyBackgroundId ?? rawWorld.worldSkyBackground,
@@ -141,6 +160,7 @@ export function prepareImportSnapshot(rawWorld: Record<string, unknown>): Record
     text3dObjects: rawWorld.text3dObjects,
   })
   if (!clean) return null
+  withoutOwnFiles(clean) // a copy: the local record keeps its paths
   const serialized = JSON.stringify(clean)
   if (new TextEncoder().encode(serialized).length > ONLINE_LIMITS.snapshotBytes) return null
   return clean
@@ -149,10 +169,26 @@ export function prepareImportSnapshot(rawWorld: Record<string, unknown>): Record
 export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): OnlineApiClient {
   const deps: OnlineApiDeps = { ...defaultDeps(), ...customDeps }
   let cached: OnlineSessionInfo | null = null
+  let cachedAt = 0
   let inflightHandshake: Promise<OnlineSessionInfo> | null = null
 
   const sessionValid = (info: OnlineSessionInfo | null): info is OnlineSessionInfo =>
     !!info && info.origin === deps.collabServerOrigin() && deps.now() + SESSION_REFRESH_MARGIN_MS < info.exp
+
+  let signedAt: number[] = []
+  function signedLately(): number[] {
+    let kept = signedAt
+    try {
+      const raw = JSON.parse(window.localStorage.getItem(SIGNED_KEY) || 'null') as unknown
+      if (Array.isArray(raw)) kept = raw.filter((t): t is number => typeof t === 'number')
+    } catch { /* no storage: this page's own count */ }
+    const now = deps.now()
+    return signedAt = kept.filter(t => t <= now && now - t < SIGNED_WINDOW_MS)
+  }
+  function noteSigned(): void {
+    signedAt = [...signedLately(), deps.now()]
+    try { window.localStorage.setItem(SIGNED_KEY, JSON.stringify(signedAt)) } catch { /* counted in this page only */ }
+  }
 
   async function signFreshAssertion(): Promise<string> {
     const base = deps.collabRestBase()
@@ -165,6 +201,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: '{}',
+        ...ROOM_ONLY,
         cache: 'no-store',
       })
     } catch {
@@ -174,6 +211,8 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
     if (!nonceRes.ok || !nonceJson?.nonce) {
       throw new OnlineApiError(nonceRes.status, nonceJson?.error || 'nonce', safeErrorMessage(nonceRes.status, nonceJson?.error))
     }
+
+    noteSigned()
 
     // 2) Ask our local loopback Oasis (/api/collab/auth) to sign the nonce with data/collab-identity.key.
     let authRes: Response
@@ -212,12 +251,13 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ assertion }),
+        ...ROOM_ONLY,
         cache: 'no-store',
       })
     } catch {
       throw new OnlineApiError(0, 'network', 'Could not finish connecting to Online Oasis.')
     }
-    const sessJson = await sessRes.json().catch(() => null) as { session?: string; exp?: number; creator?: boolean; error?: string } | null
+    const sessJson = await sessRes.json().catch(() => null) as { session?: string; exp?: number; creator?: boolean; visitorLink?: boolean; error?: string } | null
     if (!sessRes.ok || !sessJson?.session || typeof sessJson.exp !== 'number') {
       throw new OnlineApiError(sessRes.status, sessJson?.error || 'denied', safeErrorMessage(sessRes.status, sessJson?.error))
     }
@@ -226,9 +266,11 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
       session: sessJson.session,
       exp: sessJson.exp,
       creator: sessJson.creator === true,
+      ...(sessJson.visitorLink === true ? { visitorLink: true } : {}),
       origin,
     }
     cached = info
+    cachedAt = deps.now()
     return info
   }
 
@@ -262,6 +304,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
           ...(payload !== undefined ? { 'content-type': 'application/json' } : {}),
         },
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+        ...ROOM_ONLY,
         cache: 'no-store',
       })
     } catch {
@@ -282,6 +325,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
     peekSession: () => (sessionValid(cached) ? cached : null),
     ensureSession,
     signFreshAssertion,
+    signedLeft: () => Math.max(0, SIGNED_MAX - signedLately().length),
     async revokeSession() {
       const current = cached
       cached = null
@@ -291,6 +335,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
         await deps.fetch(`${deps.collabRestBase()}/session`, {
           method: 'DELETE',
           headers: { 'x-collab-session': current.session },
+          ...ROOM_ONLY,
           cache: 'no-store',
         })
       } catch {
@@ -347,6 +392,38 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
     async restoreRevision(id, rev) {
       const res = await request<{ world: OnlineWorldMeta }>('POST', `/worlds/${encodeURIComponent(id)}/restore`, { rev }, { freshAssertion: true })
       return res.world
+    },
+    async prepareWorldModel(worldId, sha256, bytes) {
+      // The server asks again at the end of the upload whether this sign-in lives: one in its last minutes would let
+      // a slow model arrive whole and then refuse it. By our own clock from when we got it, whatever the server's says.
+      if (cached && deps.now() - cachedAt > SESSION_MS - UPLOAD_NEEDS_MS) await ensureSession(true)
+      const res = await request<{ alreadyPublished?: boolean; assetId?: string; grant?: string }>(
+        'POST', `/worlds/${encodeURIComponent(worldId)}/assets/prepare`, { sha256, bytes }, { freshAssertion: true },
+      )
+      if (res.alreadyPublished === true && typeof res.assetId === 'string') return { assetId: res.assetId }
+      if (typeof res.grant === 'string') return { grant: res.grant }
+      throw new OnlineApiError(502, 'error', safeErrorMessage(502))
+    },
+    async uploadWorldModel(worldId, grant, bytes) {
+      let res: Response
+      try {
+        // The pass is the whole permission here: no session, no cookie, and no other address is followed.
+        res = await deps.fetch(`${deps.collabRestBase()}/worlds/${encodeURIComponent(worldId)}/assets`, {
+          method: 'POST',
+          headers: { 'content-type': 'model/gltf-binary', 'x-collab-upload-grant': grant },
+          body: bytes as unknown as BodyInit,
+          ...ROOM_ONLY,
+          cache: 'no-store',
+        })
+      } catch {
+        throw new OnlineApiError(0, 'network', safeErrorMessage(0))
+      }
+      const json = await res.json().catch(() => null) as { assetId?: string; error?: string } | null
+      if (!res.ok || typeof json?.assetId !== 'string') throw new OnlineApiError(res.status, json?.error || 'error', safeErrorMessage(res.status, json?.error))
+      return json.assetId
+    },
+    async attachWorldModels(worldId, attachments) {
+      await request<{ ok: true }>('POST', `/worlds/${encodeURIComponent(worldId)}/assets/attach`, { attachments }, { freshAssertion: true })
     },
     async listMissions() {
       const res = await request<{ missions: OnlineMission[]; rev: number }>('GET', '/missions')

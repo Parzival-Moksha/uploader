@@ -20,7 +20,7 @@ import { Roll } from '@/components/ui-kit/Roll'
 /** What this PC has: an ElevenLabs key in the engine, the local helper installed. null: not known yet. */
 interface Ears { offline: boolean; key: boolean | null; helper: boolean | null }
 
-const HELPER_WHAT = 'Uses your Python 3. Downloads its packages once (about 50 MB, 160 MB on disk, about a minute), and one English speech model of about 260 MB at its first use. Runs on this computer only: nothing you say leaves it.'
+const HELPER_WHAT = 'Downloads a private copy of Python if needed, about 50 MB of packages and a 260 MB English model. Conversation adds 32 MB on first use. Audio stays on this computer.'
 
 export function VoiceTypingSetup() {
   const typing = useSyncExternalStore(subscribeVoiceTypingEngine, getVoiceTypingEngine, () => DEFAULT_VOICE_TYPING_ENGINE)

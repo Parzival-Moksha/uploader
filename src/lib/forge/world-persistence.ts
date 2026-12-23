@@ -19,8 +19,9 @@ import type { WorldWriteDecision } from './world-access'
 import type { SpatialWebObject } from '../spatial-web'
 import type { PaintStroke } from './paint-stroke'
 import type { Text3DObject } from './text-3d-object'
-import type { WorldSpawn } from '../world-spawn'
+import type { WorldSpawn, ZoneStart } from '../world-spawn'
 import { isCollabWorldFenced } from '../collab/collab-session'
+import { cancelDelayedWorldSave, consumeDelayedWorldSave, hasDelayedWorldSave } from './delayed-world-save'
 import { holdsDeepLinkUrl } from '../deep-link-url'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -61,6 +62,7 @@ export interface WorldState {
   ambience?: string
   /** Where a newcomer lands when nothing else places him (lib/world-spawn.ts): { position, yaw }. None: (0, 0, 3) as before. */
   spawn?: WorldSpawn
+  zoneStarts?: ZoneStart[]
   /** User-generated ground presets (custom textures from Imagine) */
   customGroundPresets?: GroundPreset[]
   /** 3D agent windows placed in the world (Claude Code / Merlin / DevCraft panels) */
@@ -140,8 +142,9 @@ export function getActiveWorldId(): string {
   return localStorage.getItem('oasis-active-world') || DEFAULT_WORLD_ID
 }
 
-export function setActiveWorldId(id: string, options: { publish?: boolean; keepDeepLink?: boolean } = {}): void {
+export function setActiveWorldId(id: string, options: { publish?: boolean; keepDeepLink?: boolean; allowWhileFenced?: boolean } = {}): void {
   if (typeof window === 'undefined') return
+  if (isCollabWorldFenced() && !options.allowWhileFenced) return
   const holdUrl = holdsDeepLinkUrl({ keepDeepLink: options.keepDeepLink, preferredWorldId: window.__oasisPreferredWorldId, id })
   if (!holdUrl && window.__oasisPreferredWorldId && window.__oasisPreferredWorldId !== id) {
     delete window.__oasisPreferredWorldId
@@ -305,12 +308,16 @@ export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, 
       body: JSON.stringify(state),
     })
     if (!res.ok) {
+      failedWorlds.add(id)
       const detail = await res.text().catch(() => '')
       throw new Error(`HTTP ${res.status}${detail ? ` ${detail.slice(0, 500)}` : ''}`)
     }
     const result = typeof res.json === 'function'
       ? await res.json().catch(() => null) as SaveWorldResponse | null
       : null
+    if (result?.conflict) refusedWorlds.add(id)
+    else if (result?.saved) { refusedWorlds.delete(id); failedWorlds.delete(id) }
+    else if (result?.saved === false) failedWorlds.add(id)
     if (result?.forkedFromWorldId && result.worldId) {
       setActiveWorldId(result.worldId, { publish: true })
       // ─═̷─ Fork welcome — dedicated modal event picked up by
@@ -330,6 +337,7 @@ export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, 
     }
     return result
   } catch (err) {
+    failedWorlds.add(id)
     console.error('[WorldPersistence] Failed to save:', err)
     return null
   }
@@ -502,10 +510,12 @@ export async function updateWorldWithRetry(
   change: (state: WorldState) => Omit<WorldState, 'version' | 'savedAt'>,
   attempts = 3,
 ): Promise<SaveWorldResponse | null> {
+  if (isCollabWorldFenced()) return null
   let result: SaveWorldResponse | null = null
   for (let attempt = 0; attempt < attempts; attempt += 1) {
+    if (isCollabWorldFenced()) return null
     const state = await loadWorld(worldId)
-    if (!state) return null
+    if (!state || isCollabWorldFenced()) return null
     result = await saveWorld(change(state), worldId, state.savedAt ? { clientLoadedAt: state.savedAt } : {})
     if (!result?.conflict) return result
   }
@@ -534,20 +544,59 @@ let pendingSaveOptions: DebouncedSaveOptions | null = null
 // answer has just moved on. A world switch (cancelPendingSave) drops a save still waiting.
 let saveInFlight: Promise<void> | null = null
 let saveGeneration = 0
-// The last save that answered was refused as a conflict, and none has passed since (hooks/useWorldEvents.ts saves again
-// once the page has caught up with the server's save).
-let lastSaveRefused = false
-/** The page's last save was refused (a conflict) and nothing has saved since. */
-export function saveWasRefused(): boolean { return lastSaveRefused }
+// Keyed by worldId so a successful save to another world never hides a conflict/failure on home (Hacker read, 22 Dec).
+const refusedWorlds = new Set<string>()
+const failedWorlds = new Set<string>()
+/** The page's last save for this world (default: active world) was refused (a conflict) and none has passed since. */
+export function saveWasRefused(worldId?: string): boolean {
+  return refusedWorlds.has(worldId || getActiveWorldId())
+}
+/** True if a local save failed (network/HTTP error) or was refused (conflict) for this world (or any world when omitted). */
+export function saveHadFailure(worldId?: string): boolean {
+  if (worldId) return failedWorlds.has(worldId) || refusedWorlds.has(worldId)
+  return failedWorlds.size > 0 || refusedWorlds.size > 0
+}
+/** World ids that currently have an in-flight ordered save chain. */
+export function inFlightWorldIds(): string[] {
+  return Array.from(worldSaveChains.keys())
+}
+/** True when any local save is currently in flight (globally or for a specific world). */
+export function hasInFlightWorldSave(worldId?: string): boolean {
+  return Boolean(saveInFlight || (worldId ? worldSaveChains.has(worldId) : worldSaveChains.size > 0))
+}
+/** Waits for all in-flight local saves (saveInFlight + worldSaveChains) to settle, up to timeoutMs. */
+export async function waitForWorldSaves(worldId?: string, timeoutMs = 8000): Promise<'idle' | 'timeout'> {
+  const deadline = Date.now() + Math.max(0, timeoutMs)
+  while (true) {
+    const waiters: Promise<void>[] = []
+    if (saveInFlight) waiters.push(saveInFlight)
+    if (worldId) {
+      const chain = worldSaveChains.get(worldId)
+      if (chain) waiters.push(chain)
+    } else {
+      for (const chain of worldSaveChains.values()) waiters.push(chain)
+    }
+    if (waiters.length === 0) return 'idle'
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return 'timeout'
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const outcome = await Promise.race([
+      Promise.all(waiters).then(() => 'done' as const),
+      new Promise<'timeout'>(resolve => { timer = setTimeout(() => resolve('timeout'), remaining) }),
+    ])
+    if (timer !== null) clearTimeout(timer)
+    if (outcome === 'timeout') return 'timeout'
+  }
+}
 
 function sendInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string | undefined, options: DebouncedSaveOptions | null): Promise<SaveWorldResponse | null> {
+  // Root fence: never enqueue a local world save while a Collab guest or Online World visit is fenced.
+  if (isCollabWorldFenced()) return Promise.resolve(null)
   const generation = saveGeneration
   const send = async (): Promise<SaveWorldResponse | null> => {
-    if (generation !== saveGeneration) return null
+    if (generation !== saveGeneration || isCollabWorldFenced()) return null
     const clientLoadedAt = options?.getClientLoadedAt ? options.getClientLoadedAt() : options?.clientLoadedAt
     const result = await saveWorld(state, worldId, clientLoadedAt ? { clientLoadedAt } : {})
-    if (result?.conflict) lastSaveRefused = true
-    else if (result?.saved) lastSaveRefused = false
     if (worldId) noteWorldAcknowledged(worldId, result, options?.line)
     options?.onResult?.(result)
     return result
@@ -590,8 +639,11 @@ function trackWorldSave(worldId: string, tracked: Promise<void>) {
 /** Saves to the world it names, after that world's save on its way, with the time that save's answer gave when that
  * save holds the same load's content (line), else the loaded time given. */
 export function saveWorldInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string, clientLoadedAt: string | null | undefined, line?: number): Promise<SaveWorldResponse | null> {
+  // Root fence: never queue an online/guest snapshot behind an in-flight local save (prevents delayed overwrite after Go Local).
+  if (isCollabWorldFenced()) return Promise.resolve(null)
   const known = worldAcknowledged.get(worldId)?.seq ?? 0
   const send = async (): Promise<SaveWorldResponse | null> => {
+    if (isCollabWorldFenced()) return null
     const answered = worldAcknowledged.get(worldId)
     const loadedAt = answered && answered.seq > known && answered.line === line ? answered.savedAt : clientLoadedAt
     const result = await saveWorld(state, worldId, loadedAt ? { clientLoadedAt: loadedAt } : {})
@@ -604,11 +656,17 @@ export function saveWorldInOrder(state: Omit<WorldState, 'version' | 'savedAt'>,
   return run
 }
 
+/** True when either a short store-level delayed save (100 ms) or a debounced PUT is waiting. */
+export function hasPendingWorldSave(): boolean {
+  return Boolean(hasDelayedWorldSave() || pendingSaveState)
+}
+
 export function debouncedSaveWorld(
   state: Omit<WorldState, 'version' | 'savedAt'>,
   delayMs = 1000,
   options: DebouncedSaveOptions = {},
 ): void {
+  if (isCollabWorldFenced()) return
   if (saveTimer) clearTimeout(saveTimer)
   pendingSaveState = state
   pendingSaveOptions = options
@@ -619,11 +677,16 @@ export function debouncedSaveWorld(
     pendingSaveOptions = null
     saveTimer = null
     // The world it belongs to is the one active now (a later switch must not send it to the next world).
-    if (stateToSave) void sendInOrder(stateToSave, getActiveWorldId(), optionsToUse)
+    if (stateToSave && !isCollabWorldFenced()) void sendInOrder(stateToSave, getActiveWorldId(), optionsToUse)
   }, delayMs)
 }
 
 export async function flushPendingSaveWorld(worldId?: string): Promise<SaveWorldResponse | null> {
+  if (isCollabWorldFenced()) {
+    cancelPendingSave()
+    return null
+  }
+  consumeDelayedWorldSave()
   if (!pendingSaveState) return null
   if (saveTimer) {
     clearTimeout(saveTimer)
@@ -639,9 +702,10 @@ export async function flushPendingSaveWorld(worldId?: string): Promise<SaveWorld
 /** ░▒▓ Cancel any pending debounced save — MUST be called before world switch ▓▒░
  * Prevents stale saves from overwriting the new world's state (especially lights). A save waiting behind the one on
  * its way is dropped too; the next world's saves do not wait for the old world's. */
-/** Drops a save still waiting; true if one was (its change is in the store and not yet on the server). */
+/** Drops a save still waiting (delayed store timer or debounced PUT); true if one was (its change is in the store and not yet on the server). */
 export function cancelPendingSave(): boolean {
-  const hadPending = Boolean(saveTimer && pendingSaveState)
+  const hadDelayed = cancelDelayedWorldSave()
+  const hadPending = Boolean((saveTimer && pendingSaveState) || hadDelayed)
   if (saveTimer) {
     clearTimeout(saveTimer)
     saveTimer = null

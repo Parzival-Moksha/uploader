@@ -134,16 +134,20 @@ export interface ThreadImage {
   name: string
 }
 
-/** Every picture the agent sent or opened, oldest first, each once. */
+/** Pasted, sent and opened attachments, oldest first, each file once. */
 export function threadImages(entries: readonly AgentLogEntry[]): ThreadImage[] {
   const seen = new Set<string>()
   const out: ThreadImage[] = []
+  const add = (id: string, name?: string) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    out.push({ id, name: name || 'picture' })
+  }
   for (const entry of entries) {
-    if (entry.type !== 'tool' || !entry.attachments) continue
-    for (const file of entry.attachments) {
-      if (!file.isImage || seen.has(file.id)) continue
-      seen.add(file.id)
-      out.push({ id: file.id, name: file.name })
+    if (entry.type === 'user' && entry.images) {
+      for (const file of entry.images) add(file.fileId, file.name)
+    } else if (entry.type === 'tool' && entry.attachments) {
+      for (const file of entry.attachments) if (file.isImage) add(file.id, file.name)
     }
   }
   return out

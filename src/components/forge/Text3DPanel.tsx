@@ -14,6 +14,7 @@ import { wordsInView } from '@/lib/forge/words-in-view'
 
 import { useInputManager, useUILayer } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
+import { useSpellWindow } from './use-spell-window'
 import {
   TEXT3D_MAX_LENGTH,
   clampText3DInput,
@@ -60,7 +61,6 @@ export function Text3DPanel() {
   const [panelPosition, setPanelPosition] = useState<PanelPosition>(getInitialPanelPosition)
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
   const bringPanelToFront = useOasisStore(s => s.bringPanelToFront)
-  const panelZIndex = useOasisStore(s => s.getPanelZIndex('text3d-panel', 9996))
 
   useUILayer('text3d-panel', isOpen)
   const frameOnClose = useFrameOnClose(isOpen, 'words')
@@ -79,6 +79,7 @@ export function Text3DPanel() {
   }, [isOpen])
 
   const close = useCallback(() => setOpen(false), [setOpen])
+  const panelZIndex = useSpellWindow('text3d-panel', 'panel', isOpen, close)
 
   const persistPanelPosition = useCallback((position: PanelPosition) => {
     try { localStorage.setItem(PANEL_POSITION_KEY, JSON.stringify(position)) } catch {}

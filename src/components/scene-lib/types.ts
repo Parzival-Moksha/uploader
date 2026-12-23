@@ -73,6 +73,7 @@ export interface OasisSettings {
   /** Holding a combat spell, the body faces the aim while it moves and walks sideways/backwards (off: it moves and turns
    *  as unarmed; Anorak, 5 Dec: one way of moving everywhere, lock-on a named toggle). */
   combatLockOn: boolean
+  returnAfterFall: boolean
   // ─═̷─═̷─🔊 SOUND LAB ─═̷─═̷─🔊
   // Volume mixers (0-1). spatialAudioEnabled toggles Three.js PositionalAudio
   // for spell effects — when on, bolts emit 3D sound that falls off with

@@ -239,10 +239,14 @@ export interface CraftedScene {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 export interface CatalogPlacement {
+  /** Optional collision override for script-made GLBs. Existing catalog models keep their default. */
+  solid?: boolean
   id: string                              // unique per placement: `catalog-${catalogId}-${timestamp}`
   catalogId: string                       // references AssetDefinition.id from ASSET_CATALOG
   name: string
   glbPath: string                         // path to the .gltf/.glb file
+  /** In an Online World: a model of that world on the room server, instead of glbPath (lib/collab/online-world-models.ts). */
+  onlineAssetId?: string
   position: [number, number, number]
   rotation?: [number, number, number]     // Euler angles in radians
   scale: number

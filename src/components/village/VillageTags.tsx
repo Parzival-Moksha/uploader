@@ -464,6 +464,7 @@ export function VillageTag({ agentId, name, color, rim, status, statusColor, mar
     let sum = 0
     for (let i = 0; i < agentId.length; i += 1) sum += agentId.charCodeAt(i)
     root.current.position.y = TAG.defaultTop
+    root.current.userData.oasisVillageAgentId = agentId
     const tag: TagEntry = { agentId, root: root.current, board: board.current, holder: holder.current, spin: null, top: TAG.defaultTop, measured: false, tries: 0, nextMeasureAt: 0, phase: (sum % 63) / 10 }
     entry.current = tag
     tags.add(tag)

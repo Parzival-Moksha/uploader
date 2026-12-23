@@ -3,12 +3,12 @@
 // ░▒▓ TRAVEL READY — tells the wormhole when the next world can be SEEN smoothly (src/lib/travel-ready.ts) ▓▒░
 // While a travel waits (the flag is down), every frame's duration is judged: once the world's files are in, a short
 // settle has passed, the scene warmer has nothing left in view, and 20 frames in a row came in under 33 ms, the flag goes
-// up and the tunnel opens. A slow machine is let through at the cap. Nothing runs while no travel waits.
+// up and the tunnel opens. A slow machine is let through at the cap. The intro independently watches its first draws.
 
 import { useEffect, useMemo, useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 
-import { SteadyFrames, drawReady, isTravelReady, markTravelReady, subscribeTravelReady } from '../../lib/travel-ready'
+import { SteadyFrames, drawReady, introFrame, isTravelReady, markTravelReady, subscribeTravelReady } from '../../lib/travel-ready'
 import { getWorldLoadState } from '../../lib/world-load-progress'
 import { warmWaiting } from '../../lib/forge/scene-warmup'
 
@@ -22,7 +22,8 @@ export function TravelReadyDriver() {
     if (!isTravelReady()) { steady.reset(); last.current = null; loadedAt.current = null }
   }), [steady])
 
-  useFrame(() => {
+  useFrame(({ gl }) => {
+    introFrame?.(performance.now(), getWorldLoadState().isLoading, gl.info.programs)
     if (isTravelReady()) return
     const now = performance.now()
     const duration = last.current === null ? 0 : now - last.current

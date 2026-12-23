@@ -13,6 +13,7 @@ import * as THREE from 'three'
 import { useAudioManager } from '@/lib/audio-manager'
 import { hitFirstMinuteDummy, isFirstMinuteTarget } from '@/lib/first-minute'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { isTouchInput } from '@/lib/touch-look'
 import { isFreeMouseTurning, onTurnUnlockWithLeftHeld } from '@/lib/free-mouse-turn'
 import { setPlayerSpellCasting } from '@/lib/player-avatar-runtime'
 import { VILLAGE_TARGET_PREFIX, damageVillageAgent } from '@/lib/village/village-combat'
@@ -158,7 +159,7 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
     const canvas = gl.domElement
     const onCanvas = (event: Event) => event.target instanceof Node && canvas.contains(event.target)
     const onDown = (event: PointerEvent) => {
-      if (event.button !== 0 || !onCanvas(event) || isTypingTarget(event.target)) return
+      if (event.button !== 0 || isTouchInput(event) || !onCanvas(event) || isTypingTarget(event.target)) return
       const free = freeMouseCasting()
       if (document.pointerLockElement !== canvas && !isProbablyMobileDevice() && !free) return
       if (!armed() || !canCastBolt() || triggerRef.current) return
@@ -215,7 +216,7 @@ export function MachineGunLayer({ enabled }: { enabled: boolean }) {
       if (trigger?.source === 'canvas' && trigger.pointerId === event.pointerId) stopTrigger()
     }
     const swallowClick = (event: MouseEvent) => {
-      if (armed() && onCanvas(event) && (document.pointerLockElement === canvas || isProbablyMobileDevice() || freeMouseCasting())) {
+      if (!isTouchInput(event) && armed() && onCanvas(event) && (document.pointerLockElement === canvas || isProbablyMobileDevice() || freeMouseCasting())) {
         event.preventDefault()
         event.stopImmediatePropagation()
       }

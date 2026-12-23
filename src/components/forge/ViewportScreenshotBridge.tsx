@@ -8,6 +8,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { readEmbodiedAgentSettingsFromStorage } from '@/lib/agent-action-settings'
 import { getLiveObjectTransform } from '@/lib/live-object-transforms'
 import { getPlayerAvatarPose } from '@/lib/player-avatar-runtime'
+import { getVillageStation } from '@/components/village/village-actions'
 
 type ScreenshotFormat = 'jpeg' | 'png' | 'webp'
 
@@ -99,6 +100,12 @@ export function ViewportScreenshotBridge() {
     const aspect = Math.max(0.1, width / Math.max(height, 1))
     const normalizeAgentIdentity = (value?: string | null) => (value || '').trim().toLowerCase().replace(/[\s_-]+/g, '')
     const resolveAgentAvatar = (subject?: string) => {
+      // A village agent asking for its own avatar (the engine's gate-tools.js): its body is a station, not a placed avatar.
+      if (subject?.startsWith('village:')) {
+        const station = getVillageStation(subject.slice('village:'.length))
+        return station ? { id: subject, position: station.anchor, rotation: [0, station.rotationY, 0] as [number, number, number] } : null
+      }
+
       const normalizedSubject = normalizeAgentIdentity(subject)
       if (!normalizedSubject) return null
 

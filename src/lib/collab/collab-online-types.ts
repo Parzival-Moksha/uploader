@@ -3,7 +3,7 @@
  * plus client-only request payload shapes.
  */
 export * from '../../../packages/oasis-room-server/src/collab-online-types'
-import type { OnlineMissionStatus, OnlineVisibility } from '../../../packages/oasis-room-server/src/collab-online-types'
+import type { OnlineMissionStatus, OnlineSpeak, OnlineVisibility } from '../../../packages/oasis-room-server/src/collab-online-types'
 
 export interface OnlineWorldCreateInput {
   name: string
@@ -27,9 +27,14 @@ export interface OnlineWorldSettingsPatch {
   visibility?: OnlineVisibility
   anyoneCanEdit?: boolean
   pvp?: boolean
+  speak?: OnlineSpeak
+  visitorVoice?: boolean
   password?: string | null
   rotateCode?: true
 }
+
+/** Where this PC keeps the models no other Oasis has: conjured ones, and models an agent's script made. */
+export const OWN_MODEL_ROOT = /^\/(?:conjured|models\/imported)\//i
 
 export interface OnlineMissionCreateInput {
   title: string
@@ -51,5 +56,7 @@ export interface OnlineSessionInfo {
   session: string
   exp: number
   creator: boolean
+  /** The room server takes visitors by link. */
+  visitorLink?: boolean
   origin: string
 }

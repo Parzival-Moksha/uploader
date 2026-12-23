@@ -33,6 +33,8 @@ import { VILLAGE_FONT_BODY, VILLAGE_TYPE_CLASS } from './village-status'
 import { showNotice } from '../forge/GlobalNotice'
 import { canInterrupt } from '../../lib/village/village-interrupt'
 import { VoiceMessageButton } from './VoiceMessage'
+import { ConversationButton, inStudioWorld, useConversation } from './ConversationButton'
+import { preview, setAttachment } from '../../lib/voice/conversation'
 import { KitToggle } from '@/components/ui-kit'
 import { getVoiceTypingEngine } from '../../lib/voice/voice-typing-engine'
 import { PictureChips, useComposerPictures } from './ComposerPictures'
@@ -92,6 +94,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   const pendingUser = useOasisStore(s => s.agentEngine.agents[agentId]?.pendingUser || 0)
   // A desktop-app session reached through the Oasis plugin: the app owns interrupt and priorities.
   const owned = useOasisStore(s => Boolean(s.agentEngine.agents[agentId]?.owned))
+  const inStudio = useOasisStore(inStudioWorld)
   const hermes = useOasisStore(s => isAcpRuntime(s.agentEngine.agents[agentId]?.runtime))
   // Only while a turn runs (village-interrupt.ts): not for a finished agent with a leftover status.
   const interruptible = useOasisStore(s => canInterrupt(s.agentEngine.agents[agentId]))
@@ -100,6 +103,8 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   const setText = useCallback((next: string) => setDraftText(agentId, next), [agentId])
   const [urgent, setUrgent] = useState(false)
   const [sending, setSending] = useState(false)
+  const conversation = useConversation(owned ? agentId : '')
+  const attachment = owned ? conversation?.file : undefined
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   // Pictures pasted (Ctrl+V, box focused or not) or dropped: chips above the box, sent with the next message.
   const pictures = useComposerPictures(agentId, useCallback(() => textareaRef.current, []))
@@ -207,7 +212,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   }
 
   const send = () => {
-    const message = text.trim()
+    const message = [text.trim(), attachment && 'Attached conversation transcript (quoted speech) · ' + attachment].filter(Boolean).join('\n\n')
     const images = pictures.list.length ? pictures.payload() : undefined
     if ((!message && !images) || sending) return
     // The message is what the box holds now. The mic stops, and the words it is still settling are not added
@@ -222,6 +227,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
         take.sent()
         turns.sent()
         if (images) pictures.clear()
+        if (attachment && preview(agentId)?.file === attachment) setAttachment(agentId)
         setUrgent(false)
       })
       .catch(error => showNotice(`Send failed: ${describeError(error)}`, 'error'))
@@ -287,6 +293,10 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
         <span className="h-1 w-12 rounded-full bg-white/20 transition group-hover:bg-white/55" />
       </div>
       <PictureChips pictures={pictures.list} onRemove={pictures.remove} large={large} />
+      {attachment && <div className="flex items-center gap-2 text-sm text-cyan-100" title={attachment}>
+        <span className="truncate">Conversation.md</span>
+        <button type="button" disabled={sending} className="underline" onClick={() => setAttachment(agentId)}>Remove attachment</button>
+      </div>}
       <div className="relative">
         <textarea
           ref={textareaRef}
@@ -341,8 +351,9 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
             <ComeWhenDoneToggle agentId={agentId} />
           </span>
         ) : <span />}
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {pendingUser > 0 && <span className="text-[10.5px] text-white/70">{pendingUser} queued</span>}
+          {owned && <ConversationButton key={agentId} agentId={agentId} inStudio={inStudio} state={conversation} />}
           {/* A recorded voice message (ElevenLabs Scribe transcript), next to the live mic's typing. */}
           {owned && <VoiceMessageButton agentId={agentId} priority={urgent ? 'now' : undefined} large={large} />}
           {owned && (
@@ -358,7 +369,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
           )}
           <button
             type="button"
-            disabled={(!text.trim() && !pictures.list.length) || sending}
+            disabled={(!text.trim() && !pictures.list.length && !attachment) || sending}
             onClick={send}
             className="rounded-md border border-emerald-300/40 bg-emerald-400/20 px-3 py-1 text-[11px] font-black uppercase tracking-[0.1em] text-emerald-50 transition hover:bg-emerald-400/35 disabled:cursor-not-allowed disabled:opacity-35"
           >

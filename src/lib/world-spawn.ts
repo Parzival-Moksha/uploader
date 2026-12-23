@@ -7,6 +7,23 @@
 
 export interface WorldSpawn { position: [number, number, number]; yaw: number }
 
+export interface ZoneStart extends WorldSpawn { zone?: number; name?: string }
+
+/** Optional authored jump checkpoints. Omit the field entirely in ordinary worlds. */
+export function readZoneStarts(raw: unknown): ZoneStart[] | undefined {
+  if (!Array.isArray(raw)) return
+  const starts: ZoneStart[] = []
+  for (const entry of raw.slice(0, 256)) {
+    const pose = readWorldSpawn(entry)
+    if (!pose) continue
+    const start: ZoneStart = pose
+    if (Number.isSafeInteger(entry.zone)) start.zone = entry.zone
+    if (typeof entry.name === 'string') start.name = entry.name
+    starts.push(start)
+  }
+  return starts.length ? starts : undefined
+}
+
 /** A spawn from world data, or null (anything malformed or absurd is no spawn: the world behaves as before). */
 export function readWorldSpawn(raw: unknown): WorldSpawn | null {
   if (!raw || typeof raw !== 'object') return null

@@ -14,6 +14,11 @@ export function sayLine(sayScript) {
   return `To write to one of them: node "${slash(sayScript)}" "<their name>" "<text>"; write only your words: the engine itself marks who sent it ([Oasis from: <your name>]), and a "From ..." you type naming someone else shows as quoted. Their messages reach you the same way. Answer an agent with say.mjs, not in your reply: your reply in a turn an agent started is not for the owner (it folds, between agents, and is never read to him). In such a turn write to the owner only what concerns him, short, with <for-owner/> anywhere in that text (it then shows in his thread), or nothing.`;
 }
 
+/** The same for an agent on another machine: it has the world gate's say_to_agent, not say.mjs (gate-tools.js). */
+export function remoteSayLine() {
+  return `To write to one of them, call your tool say_to_agent with their name and your words: the Oasis itself marks who sent it, and their messages reach you the same way. Answer an agent with say_to_agent, not in your reply: your reply in a turn an agent started is not for the owner (it folds, between agents, and is never read to him). In such a turn write to the owner only what concerns him, short, with <for-owner/> anywhere in that text (it then shows in his thread), or nothing.`;
+}
+
 /**
  * The note's line on the Oasis-today page (index.js characterFor), or '' without one. Not for a KEPT agent (its allowed
  * list only: the summoned Tyler): the page is not on its list, and a Studio editor needs no village brief (Merge Goat

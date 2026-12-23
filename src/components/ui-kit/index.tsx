@@ -83,7 +83,9 @@ export function KitPanel({ title, icon, onClose, headerExtra, children, classNam
 
 export function KitCloseButton({ onClick, title = 'Close' }: { onClick: () => void; title?: string }) {
   const kit = useKitStyle()
-  return <button type="button" data-kit-style={kit} className="kit-close" onClick={onClick} title={title} aria-label={title}>✕</button>
+  // The press stops here: a title bar that drags its window takes the pointer on a press, and the browser then gives the click to the bar,
+  // not to this button (the owner, 22 Dec: the X of the Lights window did nothing).
+  return <button type="button" data-kit-style={kit} className="kit-close" onPointerDown={event => event.stopPropagation()} onClick={onClick} title={title} aria-label={title}>✕</button>
 }
 
 // ── buttons ────────────────────────────────────────────────────────────────────────────────────

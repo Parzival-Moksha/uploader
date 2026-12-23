@@ -20,6 +20,7 @@ import { questionsDir } from '@/lib/village/carbon-server'
 import { isMissionFile, parseMission, rankMissions } from '@/lib/village/village-missions'
 import { appendMissionLog, missionFileName, newMissionMarkdown, setMissionHeader, type MissionHeaderPatch } from '@/lib/village/village-mission-edit'
 import { removeHeader, setHeader } from '../../../../../packages/oasis-agent-engine/src/mission-thread.js'
+import { MissionBusyError, withMissionLock } from '../../../../../packages/oasis-agent-engine/src/mission-file-lock.js'
 import { isDoneState } from '@/lib/village/mission-list'
 
 export const dynamic = 'force-dynamic'
@@ -44,6 +45,16 @@ async function readMission(file: string): Promise<string> {
 
 function fail(status: number, error: string) {
   return NextResponse.json({ error }, { status })
+}
+
+// Inline edits and log writes must not put an old, open copy back over Done or an agent's reply.
+async function editMission(file: string, change: (before: string) => Promise<Response>): Promise<Response> {
+  try {
+    return await withMissionLock(file, async () => change(await readMission(file)))
+  } catch (error) {
+    if (error instanceof MissionBusyError) return fail(503, error.message)
+    return fail(404, 'mission not found')
+  }
 }
 
 export async function GET(request: NextRequest) {
@@ -89,22 +100,20 @@ export async function PATCH(request: NextRequest) {
   const body = await request.json().catch(() => null) as { file?: unknown; patch?: MissionHeaderPatch; by?: unknown } | null
   const file = missionPath(body?.file)
   if (!file || !body?.patch || typeof body.patch !== 'object') return fail(400, 'file and patch are required')
-  try {
-    const before = await readMission(file)
-    const { markdown, changes } = setMissionHeader(before, body.patch)
+  const patch = body.patch
+  return editMission(file, async before => {
+    const { markdown, changes } = setMissionHeader(before, patch)
     if (!changes.length) return NextResponse.json({ ok: true, changes })
     const by = typeof body.by === 'string' && body.by.trim() ? body.by : 'owner'
     const at = stamp()
     // Closed from the page: the time is part of the record (the done list sorts by it).
     const moved = changes.some(change => change.startsWith('state '))
-    const closed = moved && isDoneState(String(body.patch.state || ''))
+    const closed = moved && isDoneState(String(patch.state || ''))
     // Moved back from done: the old stamp must not speak for the next finish.
-    const kept = moved && !closed ? removeHeader(markdown, 'done-at') : markdown
-    await fs.writeFile(file, appendMissionLog(closed ? setHeader(markdown, { 'done-at': at }) : kept, { at, who: by, text: changes.join(', ') }), 'utf8')
+    const kept = moved ? ['done-at', 'done-id', 'done-for', 'done-agent', 'done-delivery', 'reopened'].reduce(removeHeader, markdown) : markdown
+    await fs.writeFile(file, appendMissionLog(closed ? setHeader(kept, { 'done-at': at }) : kept, { at, who: by, text: changes.join(', ') }), 'utf8')
     return NextResponse.json({ ok: true, changes })
-  } catch {
-    return fail(404, 'mission not found')
-  }
+  })
 }
 
 /** One more entry in the log, or a new mission. */
@@ -131,12 +140,11 @@ export async function POST(request: NextRequest) {
   const guess = body.guess && typeof body.guess.text === 'string' && body.guess.text.trim()
     ? { who: typeof body.guess.who === 'string' ? body.guess.who : 'owner', text: body.guess.text }
     : null
-  try {
-    await fs.writeFile(file, appendMissionLog(await readMission(file), { at: stamp(), who, text: body.text, guess }), 'utf8')
+  const text = body.text
+  return editMission(file, async before => {
+    await fs.writeFile(file, appendMissionLog(before, { at: stamp(), who, text, guess }), 'utf8')
     return NextResponse.json({ ok: true })
-  } catch {
-    return fail(404, 'mission not found')
-  }
+  })
 }
 
 /** The whole text. `expected` is what the editor started from: a file changed meanwhile is not overwritten. */
@@ -147,11 +155,10 @@ export async function PUT(request: NextRequest) {
   const file = missionPath(body?.file)
   if (!file || typeof body?.markdown !== 'string' || typeof body.expected !== 'string') return fail(400, 'file, markdown and expected are required')
   if (body.markdown.length > MAX_BYTES) return fail(413, 'too long')
-  try {
-    if (await readMission(file) !== body.expected.replace(/\r\n?/g, '\n')) return fail(409, 'the file changed on disk since you opened it')
-    await fs.writeFile(file, `${body.markdown.replace(/\r\n?/g, '\n').replace(/\s+$/, '')}\n`, 'utf8')
+  const { expected, markdown } = body
+  return editMission(file, async before => {
+    if (before !== expected.replace(/\r\n?/g, '\n')) return fail(409, 'the file changed on disk since you opened it')
+    await fs.writeFile(file, `${markdown.replace(/\r\n?/g, '\n').replace(/\s+$/, '')}\n`, 'utf8')
     return NextResponse.json({ ok: true })
-  } catch {
-    return fail(404, 'mission not found')
-  }
+  })
 }

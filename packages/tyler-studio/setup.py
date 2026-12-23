@@ -5,7 +5,7 @@
   <here>/.venv          a Python venv with faster-whisper 1.2.1, OpenCV 4 (the screen-recording check), sherpa-onnx (Diarization) and their dependencies, pinned with hashes (requirements.txt, ~430 MB)
   <here>/.cache         the speech model from Hugging Face at a pinned commit (small: ~464 MB); diarization/ the two speaker models (~33 MB, sha256-checked)
   <here>/config.json    the ffmpeg to use (the Oasis's own ffmpeg-static when it has libass), the venv's python, the model, the media folder
-  <here>/.setup-done    empty, written last
+  <here>/.setup-done    SETUP_MARK, written last
 
 Prints one line per step, "SETUP <n>/5: <what>", then "SETUP DONE" or "SETUP FAILED: <why, in plain words>". Any Python 3.9+ can start
 it (the Oasis's voice typing uses 'py -3.13' on Windows, 'python3' elsewhere, or OASIS_STT_PYTHON); the pinned tools need 3.12+, so an
@@ -25,6 +25,7 @@ VENV = HERE / ".venv"
 # the Hugging Face commit each model is fetched at, so a new machine can never pull a different build (Merge Goat, 1 Dec)
 MODEL_REVISIONS = {"small": "536b0662742c02347bc0e980a01041f333bce120"}
 CACHE = HERE / ".cache"
+SETUP_MARK = "2"    # 2: with the C++ runtime (23 Dec). tyler-pack.ts holds the same number: raise both when an older setup has to run again
 # Diarization runs here with no key or token (the owner, 5 Dec: "Diarization, that's already included"): pyannote's segmentation
 # 3.0 (MIT) and WeSpeaker ResNet34 on VoxCeleb (CC BY 4.0) as ONNX, from sherpa-onnx's own releases, each checked by its sha256.
 DIAR = CACHE / "diarization"
@@ -99,6 +100,22 @@ def better_python():
         if v and v >= MIN_PY:
             return [exe, *c[1:]]
     return None
+
+
+# The C++ runtime (msvc-runtime, pinned) lies in .venv/Scripts; Windows would still take its own copy first. On a PC whose copy is from 2020
+# (14.25) the speech tool crashed while loading its model, and a bare Windows has none at all (the i5, 23 Dec). A .pth line runs whenever the
+# .venv's Python starts, before any tool is imported, and a DLL already loaded under that name is the one every tool gets.
+RUNTIME = ("msvcp140.dll", "msvcp140_1.dll")
+RUNTIME_PTH = ("import os, sys, ctypes; [ctypes.WinDLL(p) for p in (os.path.join(sys.prefix, 'Scripts', n) for n in " + repr(RUNTIME) + ") if os.path.exists(p)]\n")
+
+
+def has_runtime():
+    return os.name != "nt" or all((VENV / "Scripts" / n).exists() for n in RUNTIME)
+
+
+def use_runtime():
+    if os.name == "nt" and has_runtime():
+        (VENV / "Lib" / "site-packages" / "tyler_runtime.pth").write_text(RUNTIME_PTH, encoding="utf-8")
 
 
 def venv_version():
@@ -189,12 +206,12 @@ def main():
 
     say(4, "installing faster-whisper and OpenCV into it (about 420 MB on disk, once)")
     ok = subprocess.run([str(vpy()), "-I", "-c", "import faster_whisper, cv2, sherpa_onnx"], capture_output=True).returncode == 0
-    if not ok:
+    if not (ok and has_runtime()):
         # pinned with hashes (Merge Goat, 1 Dec); a slow line gets a long timeout and retries (the 4 Dec laptop: "my internet is super slow")
         r = subprocess.run([str(vpy()), "-I", "-m", "pip", "install", "--disable-pip-version-check", "--progress-bar", "off", "--require-hashes",
                             "--only-binary", ":all:", "--timeout", "120", "--retries", "8", "-r", str(HERE / "requirements.txt")],
                            capture_output=True, text=True, errors="replace")
-        if r.returncode:
+        if r.returncode and not ok:                # only the runtime is missing and we are offline: the test below says whether it runs without
             out = (r.stdout or "") + (r.stderr or "")
             errs = [l.strip() for l in out.splitlines() if l.strip().startswith("ERROR")]
             why = errs[-1][6:].strip() if errs else (out.strip().splitlines() or ["no output"])[-1]
@@ -202,6 +219,7 @@ def main():
             fail(f"pip could not install Tyler's tools: {why[:300]}" + (" (the connection failed: run it again when online)" if net else ""))
     else:
         print("  already installed", flush=True)
+    use_runtime()
     # what the stations can count on, for the Oasis's needs check (Academy reads config.json): OpenCV = Thumbnail + screen check
     cfg["opencv"] = subprocess.run([str(vpy()), "-I", "-c", "import cv2"], capture_output=True).returncode == 0
 
@@ -216,6 +234,12 @@ def main():
     if r.returncode:
         fail(f"the speech model did not download: {(r.stderr or r.stdout).strip()[-200:]}")
     cfg["model_path"] = r.stdout.strip().splitlines()[-1]
+    # load it once here: a computer the speech tool can't run on is told now, not after the first recording
+    r = subprocess.run([str(vpy()), "-I", "-c", "import sys; from faster_whisper import WhisperModel; WhisperModel(sys.argv[1], device='cpu', compute_type='int8')", cfg["model_path"]],
+                       capture_output=True, text=True, errors="replace")
+    if r.returncode:
+        last = (r.stderr.strip().splitlines() or [f"it crashed, code {r.returncode & 0xFFFFFFFF:#x}"])[-1]
+        fail(f"the speech tool does not run on this computer: {last[:200]}")
     print("  and the two speaker models for Diarization (about 33 MB, no key)", flush=True)
     diar = fetch_diarization()
     cfg["diarization"] = str(diar) if diar else ""
@@ -232,7 +256,7 @@ def main():
     (HERE / "work" / "inbox").mkdir(parents=True, exist_ok=True)
     studio = Path(os.environ.get("STUDIO_DIR") or HERE.parent)              # the studio's results, the second belt (Anorak 2 Dec)
     (studio / "results").mkdir(parents=True, exist_ok=True)
-    (HERE / ".setup-done").write_text("", encoding="utf-8")
+    (HERE / ".setup-done").write_text(SETUP_MARK, encoding="utf-8")
     print("SETUP DONE", flush=True)
 
 

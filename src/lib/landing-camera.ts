@@ -19,6 +19,17 @@ export function cameraNeverPlaced(position: { x: number; y: number; z: number },
   return Math.abs(position.x - x) < epsilon && Math.abs(position.y - y) < epsilon && Math.abs(position.z - z) < epsilon
 }
 
+/** A camera that nothing moves right now (a menu is open), after the avatar it stood behind was put somewhere else and
+ *  turned: as far from the avatar as before and at the same angle to it. `turn` is what the camera itself has to turn by. */
+export function cameraMovedAlong(camera: readonly [number, number, number], from: { at: readonly [number, number, number]; yaw: number }, to: { at: readonly [number, number, number]; yaw: number }): { position: [number, number, number]; turn: number } {
+  const turn = to.yaw - from.yaw
+  const dx = camera[0] - from.at[0], dz = camera[2] - from.at[2]
+  return {
+    position: [to.at[0] + dx * Math.cos(turn) + dz * Math.sin(turn), to.at[1] + camera[1] - from.at[1], to.at[2] - dx * Math.sin(turn) + dz * Math.cos(turn)],
+    turn,
+  }
+}
+
 /** Behind the avatar, looking where it faces (`facingYaw`, 0 = +z): the first landing's camera angles. */
 export function landingCameraOrbit(facingYaw: number): { azimuth: number; elevation: number } {
   const a = facingYaw + Math.PI

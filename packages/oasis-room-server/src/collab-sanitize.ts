@@ -49,7 +49,7 @@ const STATIC_PREFIXES = [
   'generated-images', 'generated-videos', 'generated-voices', 'conjured',
 ]
 const STATIC_EXTENSIONS = ['glb', 'gltf', 'vrm', 'fbx', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'mp3', 'ogg', 'wav', 'm4a', 'mp4', 'webm', 'hdr', 'exr', 'ktx2']
-const STATIC_PATH = new RegExp(`^/(?:${STATIC_PREFIXES.join('|').replace(/-/g, '\\-')})/[A-Za-z0-9_\\-./]{1,300}\\.(?:${STATIC_EXTENSIONS.join('|')})$`, 'i')
+const STATIC_PATH = new RegExp(`^/(?:${STATIC_PREFIXES.join('|').replace(/-/g, '\\-')})/[A-Za-z0-9_\\-./ ]{1,300}\\.(?:${STATIC_EXTENSIONS.join('|')})$`, 'i')
 /** Any scheme at all (special schemes even without slashes: "http:evil.example" is a full address to a browser). */
 const SCHEME = /^\s*[a-z][a-z0-9+.\-]*:/i
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/
@@ -65,7 +65,7 @@ export const COLLAB_LIMITS = {
 /** A plain path to a static asset of this Oasis, or not. */
 export function isSafeStaticPath(value: string): boolean {
   if (typeof value !== 'string' || !STATIC_PATH.test(value)) return false
-  if (value.includes('..') || value.includes('//') || value.includes('/.')) return false
+  if (value.includes('..') || value.includes('//') || value.includes('/.') || value.includes('/ ') || value.includes(' /') || value.includes('  ')) return false
   return true
 }
 
@@ -267,11 +267,52 @@ export function sanitizeCollabSwitches(raw: unknown): Partial<CollabSwitches> | 
 }
 
 /** 8B voice: the room server's LiveKit token for this seat, as the page takes it (every field checked again). */
-export interface CollabVoiceToken { url: string; room: string; token: string; exp: number }
-export type CollabVoiceOffWhy = 'ghost' | 'unavailable' | 'off'
+export interface CollabVoiceToken { url: string; room: string; token: string; exp: number; speak: boolean }
+export type CollabVoiceOffWhy = 'ghost' | 'unavailable' | 'off' | 'quiet' | 'used-up' | 'day-used'
+export type CollabVoiceRefusedWhy = 'listen-only' | 'ghost' | 'used-up' | 'day-used'
+export type CollabVoiceRequest = { t: 'voice-wake' } | { t: 'voice-ready' } | { t: 'voice'; on: boolean }
+export type CollabVoiceResponse =
+  | { t: 'voice-wake' }
+  | ({ t: 'voice' } & CollabVoiceToken)
+  | { t: 'voice-allow'; sids: string[] }
+  | { t: 'voice-off'; why: CollabVoiceOffWhy }
+  | { t: 'voice-refused'; why: CollabVoiceRefusedWhy }
+
+function voiceField(raw: unknown, key: string): unknown {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) && Object.prototype.hasOwnProperty.call(raw, key)
+    ? (raw as Record<string, unknown>)[key] : undefined
+}
+
+export function sanitizeCollabVoiceRequest(raw: unknown): CollabVoiceRequest | null {
+  const t = voiceField(raw, 't')
+  if (t === 'voice-wake' || t === 'voice-ready') return { t }
+  const on = voiceField(raw, 'on')
+  return t === 'voice' && typeof on === 'boolean' ? { t, on } : null
+}
+
+export function sanitizeCollabCanTalk(raw: unknown): boolean {
+  return voiceField(raw, 'canTalk') === true
+}
+
+export interface CollabVoiceSeatFields { voiceIdentity?: string | null; voiceReady?: true; listenOnly?: true }
+export function sanitizeCollabVoiceSeat(raw: unknown, sid: string): CollabVoiceSeatFields {
+  const id = voiceField(raw, 'voiceIdentity')
+  const valid = typeof id === 'string' && VOICE_IDENTITY.test(id) && id.split('.')[0] === sid
+  const restricted = voiceField(raw, 'listenOnly')
+  return {
+    voiceIdentity: valid ? id : null,
+    ...(valid && voiceField(raw, 'voiceReady') === true ? { voiceReady: true } : {}),
+    ...(restricted !== undefined && restricted !== false ? { listenOnly: true } : {}),
+  }
+}
+
+export function sanitizeCollabVoiceRefused(raw: unknown): CollabVoiceRefusedWhy | null {
+  const why = voiceField(raw, 'why')
+  return why === 'listen-only' || why === 'ghost' || why === 'used-up' || why === 'day-used' ? why : null
+}
 const VOICE_ROOM_ID = /^collab-[A-Za-z0-9_-]{22}$/
 const VOICE_JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
-const VOICE_SEAT = /^[A-Za-z0-9_-]{8}$/
+const VOICE_IDENTITY = /^[A-Za-z0-9_-]{8}(?:\.[A-Za-z0-9_-]{1,32})?$/
 const VOICE_TOKEN_MAX = 2048
 /** A room has at most 16 people, so a seat's voice-allow names at most 15 others. */
 const VOICE_ALLOW_MAX = 16
@@ -294,7 +335,7 @@ export function sanitizeCollabVoice(raw: unknown): CollabVoiceToken | null {
   if (typeof room !== 'string' || !VOICE_ROOM_ID.test(room)) return null
   if (typeof token !== 'string' || token.length > VOICE_TOKEN_MAX || !VOICE_JWT.test(token)) return null
   if (typeof exp !== 'number' || !Number.isSafeInteger(exp) || exp <= 0) return null
-  return { url, room, token, exp }
+  return { url, room, token, exp, speak: own('speak') === true }
 }
 
 /** {t:'voice-allow'} -> the seat ids that may hear this seat's mic (seat-shaped, each once, at most 16). */
@@ -304,14 +345,14 @@ export function sanitizeCollabVoiceAllow(raw: unknown): string[] | null {
   if (!Array.isArray(sids) || sids.length > VOICE_ALLOW_MAX) return null
   const out: string[] = []
   for (const sid of sids) {
-    if (typeof sid !== 'string' || !VOICE_SEAT.test(sid)) return null
+    if (typeof sid !== 'string' || !VOICE_IDENTITY.test(sid)) return null
     if (!out.includes(sid)) out.push(sid)
   }
   return out
 }
 
-/** {t:'voice-off'} -> why (only the two the room server sends; anything else is a plain off). */
+/** {t:'voice-off'} -> why (anything else is a plain off). */
 export function sanitizeCollabVoiceOff(raw: unknown): CollabVoiceOffWhy {
-  const why = raw && typeof raw === 'object' && Object.prototype.hasOwnProperty.call(raw, 'why') ? (raw as Record<string, unknown>).why : undefined
-  return why === 'ghost' || why === 'unavailable' ? why : 'off'
+  const why = voiceField(raw, 'why')
+  return why === 'ghost' || why === 'unavailable' || why === 'quiet' || why === 'used-up' || why === 'day-used' ? why : 'off'
 }

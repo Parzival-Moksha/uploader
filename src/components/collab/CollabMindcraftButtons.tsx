@@ -22,7 +22,7 @@ export function CollabMindcraftButtons() {
   const stats = useCollabStats(s => s.guestStats)
   const [open, setOpen] = useState<'carbon' | 'silicon' | null>(null)
   // Only while this page is a guest in a room: once the room ends (the host's Stop, expiry) the buttons go too.
-  const inRoom = useCollabSession(s => s.role === 'guest')
+  const inRoom = useCollabSession(s => s.role === 'guest' && !s.visitor)
   const toggle = (side: 'carbon' | 'silicon') => setOpen(current => (current === side ? null : side))
   if (!inRoom) return null
   const carbonTotal = stats ? stats.users.reduce((sum, u) => sum + u.carbonMin, 0) : 0

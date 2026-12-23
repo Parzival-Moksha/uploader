@@ -15,8 +15,93 @@ const EVERY_MS = 4000
 
 let file: HomesFile = EMPTY_HOMES
 let version = 0
+let serverVersion = 0
+let inFlightWrites = 0
+let resyncNeeded = false
+let pendingServerFile: HomesFile | null = null
+let homesSynced = false
+const callSeq = new Map<string, number>()
+const pendingCallCount = new Map<string, number>()
 const listeners = new Set<() => void>()
 const answering = new Set<string>()
+
+export interface TemporaryCallSpot {
+  x: number
+  z: number
+  yaw: number
+  y?: number
+  /** Timestamp (ms) when the temporary call spot was recorded; any newer saved home (`home.at > spot.at`) supersedes it. */
+  at?: number
+}
+
+const CALL_SPOTS_STORAGE_KEY = 'oasis.village.callSpots.v1'
+let callSpotsCache: Record<string, TemporaryCallSpot> | null = null
+
+function readCallSpots(): Record<string, TemporaryCallSpot> {
+  if (callSpotsCache) return callSpotsCache
+  callSpotsCache = {}
+  try {
+    const raw = typeof window !== 'undefined' ? window.sessionStorage?.getItem(CALL_SPOTS_STORAGE_KEY) : null
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, TemporaryCallSpot>
+      if (parsed && typeof parsed === 'object') callSpotsCache = parsed
+    }
+  } catch {
+    // sessionStorage unavailable (tests/private mode) — keep in-memory map
+  }
+  return callSpotsCache
+}
+
+function writeCallSpots(next: Record<string, TemporaryCallSpot>): void {
+  callSpotsCache = next
+  try {
+    if (typeof window !== 'undefined') window.sessionStorage?.setItem(CALL_SPOTS_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isTempSpotSuperseded(world: string, key: string, spot: TemporaryCallSpot): boolean {
+  const home = homeOf(file, world, key)
+  return Boolean(home && typeof spot.at === 'number' && Number.isFinite(spot.at) && home.at > spot.at)
+}
+
+/** Remember a temporary "Call here" standing spot (separate from saved homes in village-homes.local.json). */
+export function setTemporaryCallSpot(world: string, key: string, spot: TemporaryCallSpot): void {
+  const all = { ...readCallSpots() }
+  const at = typeof spot.at === 'number' && Number.isFinite(spot.at) ? spot.at : Date.now()
+  all[`${world}|${key}`] = { ...spot, at }
+  writeCallSpots(all)
+}
+
+/** Read a temporary "Call here" spot for `(world, key)`, if any (null if superseded by a newer saved home). */
+export function getTemporaryCallSpot(world: string, key: string): TemporaryCallSpot | null {
+  const spot = readCallSpots()[`${world}|${key}`] ?? null
+  if (!spot || isTempSpotSuperseded(world, key, spot)) return null
+  return spot
+}
+
+/** Clear a temporary "Call here" spot (e.g. on "Send home", "Live in this world", or an explicit home save). */
+export function clearTemporaryCallSpot(world: string, key: string): void {
+  const all = { ...readCallSpots() }
+  const k = `${world}|${key}`
+  if (!(k in all)) return
+  delete all[k]
+  writeCallSpots(all)
+}
+
+/** All active temporary "Call here" spots currently recorded in `world` (excluding any superseded by newer homes). */
+export function getWorldTemporaryCallSpots(world: string): Array<{ key: string; spot: TemporaryCallSpot }> {
+  const prefix = `${world}|`
+  const out: Array<{ key: string; spot: TemporaryCallSpot }> = []
+  for (const [k, spot] of Object.entries(readCallSpots())) {
+    if (!k.startsWith(prefix)) continue
+    const key = k.slice(prefix.length)
+    if (isTempSpotSuperseded(world, key, spot)) continue
+    out.push({ key, spot })
+  }
+  return out
+}
 
 function changed(next: HomesFile): void {
   file = next
@@ -33,6 +118,44 @@ export function getVillageHomesVersion(): number {
   return version
 }
 
+/** Monotonic per-agent counter bumped on each local callVillageAgent call (detects Send home / Call elsewhere immediately). */
+export function getVillageCallSeq(key: string): number {
+  return callSeq.get(key) ?? 0
+}
+
+/** True while a local callVillageAgent request for `key` has not yet answered. */
+export function hasPendingVillageCall(key: string): boolean {
+  return (pendingCallCount.get(key) ?? 0) > 0
+}
+
+/** True once the page has received and applied an authoritative homes snapshot from the server. */
+export function hasVillageHomesLoaded(): boolean {
+  return homesSynced || serverVersion > 0
+}
+
+function flushServerHomes(): void {
+  if (inFlightWrites > 0 || !pendingServerFile) return
+  const next = pendingServerFile
+  pendingServerFile = null
+  resyncNeeded = false
+  changed(next)
+}
+
+function recordServerHomes(saved: HomesFile | null): void {
+  if (!saved) {
+    if (!resyncNeeded) flushServerHomes()
+    return
+  }
+  homesSynced = true
+  if (saved.version > serverVersion || (saved.version === serverVersion && inFlightWrites === 0)) {
+    serverVersion = saved.version
+    if (!pendingServerFile || saved.version >= pendingServerFile.version) {
+      pendingServerFile = saved
+    }
+  }
+  flushServerHomes()
+}
+
 /** The world the owner is in (the one the village shows). */
 export function currentVillageWorld(): string | null {
   const state = useOasisStore.getState()
@@ -45,24 +168,40 @@ export function getVillageHome(world: string | null | undefined, key: string | n
 }
 
 async function post(body: Record<string, unknown>): Promise<HomesFile | null> {
-  const response = await fetch(HOMES_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  const data = await response.json().catch(() => ({})) as { file?: unknown; error?: string }
-  if (!response.ok) throw new Error(data.error || `homes answered ${response.status}`)
-  return data.file ? parseHomesFile(data.file) : null
+  inFlightWrites += 1
+  try {
+    const response = await fetch(HOMES_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const data = await response.json().catch(() => ({})) as { file?: unknown; error?: string }
+    if (!response.ok) {
+      pendingServerFile = null
+      resyncNeeded = true
+      throw new Error(data.error || `homes answered ${response.status}`)
+    }
+    return data.file ? parseHomesFile(data.file) : null
+  } catch (error) {
+    pendingServerFile = null
+    resyncNeeded = true
+    throw error
+  } finally {
+    inFlightWrites = Math.max(0, inFlightWrites - 1)
+  }
 }
 
 /** The owner's choice: this agent lives here now (`at`, facing `yaw`). Shown at once, saved on the server. */
-export async function setVillageHome(world: string, key: string, at: { x: number; z: number; yaw: number }): Promise<void> {
-  changed(withHome(file, world, key, { x: at.x, z: at.z, yaw: at.yaw, by: 'owner', at: Date.now() }))
-  const saved = await post({ action: 'set', world, agent: key, home: { ...at, by: 'owner' } })
-  if (saved) changed(saved)
+export async function setVillageHome(world: string, key: string, at: { x: number; z: number; yaw: number; y?: number }): Promise<void> {
+  // An explicit home save supersedes any temporary "Call here" spot in this world so the agent moves there immediately.
+  clearTemporaryCallSpot(world, key)
+  const y = typeof at.y === 'number' && Number.isFinite(at.y) ? at.y : undefined
+  changed(withHome(file, world, key, { x: at.x, z: at.z, ...(y !== undefined ? { y } : {}), yaw: at.yaw, by: 'owner', at: Date.now() }))
+  const saved = await post({ action: 'set', world, agent: key, home: { x: at.x, z: at.z, ...(y !== undefined ? { y } : {}), yaw: at.yaw, by: 'owner' } })
+  recordServerHomes(saved)
 }
 
 /** Back to its seat on the ring (its desk) in this world. */
 export async function clearVillageHome(world: string, key: string): Promise<void> {
   changed(withHome(file, world, key, null))
   const saved = await post({ action: 'clear', world, agent: key })
-  if (saved) changed(saved)
+  recordServerHomes(saved)
 }
 
 /** The whole file as this page has it (village-worlds: the village's world, calls, home spots). */
@@ -74,17 +213,26 @@ export function getVillageHomesFile(): HomesFile {
 export async function setVillageWorld(world: string | null): Promise<void> {
   changed({ ...file, villageWorld: world, version: file.version })
   const saved = await post({ action: 'village', world })
-  if (saved) changed(saved)
+  recordServerHomes(saved)
 }
 
 /** "Call here" (a world) or "Send home" (null). */
 export async function callVillageAgent(key: string, world: string | null): Promise<void> {
+  callSeq.set(key, (callSeq.get(key) ?? 0) + 1)
+  pendingCallCount.set(key, (pendingCallCount.get(key) ?? 0) + 1)
   const calls = { ...file.calls }
   if (world) calls[key] = world
   else delete calls[key]
   changed({ ...file, calls })
-  const saved = await post({ action: 'call', agent: key, world })
-  if (saved) changed(saved)
+  let saved: HomesFile | null = null
+  try {
+    saved = await post({ action: 'call', agent: key, world })
+  } finally {
+    const rem = (pendingCallCount.get(key) ?? 1) - 1
+    if (rem <= 0) pendingCallCount.delete(key)
+    else pendingCallCount.set(key, rem)
+  }
+  recordServerHomes(saved)
 }
 
 /** Which agent of this page a request is for, if any. */
@@ -121,23 +269,34 @@ async function answerRequests(): Promise<void> {
         // Facing the plaza, so it looks into the village; without a plaza, the way it faces now.
         const plaza = getVillagePlaza()
         const yaw = plaza ? yawToward({ x, z }, { x: plaza[0], z: plaza[2] }) : live?.rotationY ?? 0
-        answer = { id: request.id, ok: true, world, agent: request.agentKey, home: { x, z, yaw }, note: `your home in "${worldName}" is at x ${x.toFixed(1)}, z ${z.toFixed(1)}, facing the plaza` }
+        const y = request.kind === 'here' && typeof live?.anchor[1] === 'number' && Number.isFinite(live.anchor[1]) ? live.anchor[1] : undefined
+        answer = { id: request.id, ok: true, world, agent: request.agentKey, home: { x, z, ...(y !== undefined ? { y } : {}), yaw }, note: `your home in "${worldName}" is at x ${x.toFixed(1)}, z ${z.toFixed(1)}, facing the plaza` }
       }
     }
     try {
       const saved = await post({ action: 'answer', ...answer })
-      if (saved) changed(saved)
+      if (answer.ok && answer.home) clearTemporaryCallSpot(world, request.agentKey)
+      recordServerHomes(saved)
     } catch {
       answering.delete(request.id)
     }
   }
 }
 
-async function refresh(): Promise<void> {
-  const response = await fetch(`${HOMES_URL}?since=${file.version}`, { cache: 'no-store' })
+export async function refreshVillageHomes(): Promise<void> {
+  const since = resyncNeeded && inFlightWrites === 0 ? -1 : serverVersion
+  const response = await fetch(`${HOMES_URL}?since=${since}`, { cache: 'no-store' })
   if (!response.ok) return
   const data = await response.json() as { unchanged?: boolean }
-  if (!data.unchanged) changed(parseHomesFile(data))
+  if (!data.unchanged) {
+    recordServerHomes(parseHomesFile(data))
+  } else if (!homesSynced) {
+    homesSynced = true
+    if (inFlightWrites === 0) {
+      version += 1
+      listeners.forEach(listener => listener())
+    }
+  }
   if (file.requests.length) await answerRequests()
 }
 
@@ -149,7 +308,7 @@ export function useVillageHomesSync(): void {
     const tick = () => {
       if (!alive || busy) return
       busy = true
-      refresh().catch(() => {}).finally(() => { busy = false })
+      refreshVillageHomes().catch(() => {}).finally(() => { busy = false })
     }
     tick()
     const timer = window.setInterval(tick, EVERY_MS)

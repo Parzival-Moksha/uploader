@@ -18,7 +18,7 @@ import { PROVIDERS, REMESH_PRESETS, LIGHT_INTENSITY_MAX, LIGHT_INTENSITY_STEP, t
 import type { PlacementPending, PlacementVfxType } from '../../lib/forge/placement-types'
 import { dispatch } from '../../lib/event-bus'
 import { useContext } from 'react'
-import { ASSET_CATALOG, SKY_BACKGROUNDS } from '../scene-lib/constants'
+import { SKY_BACKGROUNDS } from '../scene-lib/constants'
 import { SettingsContext } from '../scene-lib/contexts'
 import { DeleteConfirmModal } from './DeleteConfirmModal'
 import { AvatarGallery } from './AvatarGallery'
@@ -56,7 +56,7 @@ import {
   type PortalActionPreset,
 } from '../../lib/forge/placement-builders'
 import { PortalTransitionSettingsPanel } from './PortalTransitionSettingsPanel'
-import { createSpatialWebObjectFromTemplate, SPATIAL_WEB_ASSET_TEMPLATES } from '../../lib/spatial-web-presets'
+import { FunctionalCards, FUNCTIONAL_COUNT, MODEL_CATALOG } from './FunctionalCards'
 import { useOasisCapabilities } from '@/lib/oasis-mode-client'
 import { MusicBody } from './spelltabs/bodies/MusicBody'
 import { VideoBody } from './spelltabs/bodies/VideoBody'
@@ -1285,14 +1285,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
     return () => window.removeEventListener('oasis:open-wizard-assets-tab', onOpenWizardAssetsTab as EventListener)
   }, [])
 
-  const placeSpatialWebTemplate = useCallback((template: typeof SPATIAL_WEB_ASSET_TEMPLATES[number]) => {
-    enterPlacementMode({
-      type: 'spatialWeb',
-      name: template.label,
-      spatialWebObject: createSpatialWebObjectFromTemplate(template),
-    })
-  }, [enterPlacementMode])
-
   // ░▒▓ Catch orphan crafted scenes without thumbnails on mount ▓▒░
   useCraftedThumbnailGenerator()
   const portalThumbVersion = usePortalThumbnailGenerator()
@@ -1315,7 +1307,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
   // First sight of the catalog: any model with no picture on disk gets one rendered, the category in view first.
   useEffect(() => {
     if (!isOpen || mode !== 'assets' || assetSubTab !== 'catalog') return
-    requestCatalogThumbnails(ASSET_CATALOG.filter(a => assetCategory === 'all' || a.category === assetCategory).map(a => a.id))
+    requestCatalogThumbnails(MODEL_CATALOG.filter(a => assetCategory === 'all' || a.category === assetCategory).map(a => a.id))
   }, [isOpen, mode, assetSubTab, assetCategory])
   // Conjured, Crafted and Images left the catalog; an old link to them lands on the catalog.
   useEffect(() => {
@@ -2183,13 +2175,13 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
             <div className="mb-2">
               <CatalogCategories
                 items={[
-                  ...['all', ...Array.from(new Set(ASSET_CATALOG.map(a => a.category)))].map(cat => ({
+                  ...['all', ...Array.from(new Set(MODEL_CATALOG.map(a => a.category)))].map(cat => ({
                     id: `cat:${cat}`,
                     label: cat === 'all' ? 'all' : cat.replace(/-/g, ' '),
-                    count: cat === 'all' ? ASSET_CATALOG.length : ASSET_CATALOG.filter(a => a.category === cat).length,
+                    count: cat === 'all' ? MODEL_CATALOG.length : MODEL_CATALOG.filter(a => a.category === cat).length,
                   })),
                   { id: 'portals', label: 'portals', count: PORTAL_GATE_VARIANT_DEFS.length, title: 'Gates to other worlds', special: true },
-                  { id: 'spatial', label: 'functional', count: SPATIAL_WEB_ASSET_TEMPLATES.length, title: 'Buttons, sliders, text and panels that work in 3D', special: true },
+                  { id: 'spatial', label: 'functional', count: FUNCTIONAL_COUNT, title: 'Summoning Circle and interactive controls', special: true },
                 ]}
                 active={assetSubTab === 'portals' || assetSubTab === 'spatial' ? assetSubTab : `cat:${assetCategory}`}
                 onChange={id => {
@@ -2205,7 +2197,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
               <>
                 {/* Catalog grid — unified AssetCard */}
                 <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${colsCatalog}, minmax(0, 1fr))` }}>
-                  {ASSET_CATALOG
+                  {MODEL_CATALOG
                     .filter(a => assetCategory === 'all' || a.category === assetCategory)
                     .map(asset => (
                     <AssetCard
@@ -2328,23 +2320,12 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <div className="text-[10px] text-cyan-300 font-mono uppercase tracking-wider">Functional primitives</div>
-                      <div className="text-[9px] text-gray-500">Place 3D form controls for voice-built sites, menus, and kiosks.</div>
+                      <div className="text-[9px] text-gray-500">Place a summoning circle or add controls for sites, menus and kiosks.</div>
                     </div>
                   </div>
                 </div>
                 <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${colsCatalog}, minmax(0, 1fr))` }}>
-                  {SPATIAL_WEB_ASSET_TEMPLATES.map(template => (
-                    <AssetCard
-                      key={template.id}
-                      id={template.id}
-                      name={template.label}
-                      type="spatial"
-                      thumbnailUrl={functionalThumbnail({ id: template.id, type: template.type, visualStyle: template.visualStyle })}
-                      subtitle={template.subtitle}
-                      accentColor={template.accentColor}
-                      onClick={() => placeSpatialWebTemplate(template)}
-                    />
-                  ))}
+                  <FunctionalCards />
                 </div>
               </>
             )}

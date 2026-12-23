@@ -30,9 +30,23 @@ export const GUIDE_KEYS: Array<[string, string]> = [
   ['N', 'jump to whoever needs you'],
 ]
 
+/** Only the known state enters the prompt. Never pass installer or error text to an agent. */
+export function guideVoiceLine(state?: string): string {
+  const pick = 'For another language, try the larger Parakeet v3 in Settings → Sound.'
+  switch (state) {
+    case 'ready': return 'Voice typing is ready. ' + pick
+    case 'installing': return 'Voice typing is setting up in the background. ' + pick
+    case 'failed': return 'Voice setup needs a retry in Settings → Sound, where Parakeet v3 offers more languages.'
+    case 'unsupported': return 'Local voice is unavailable here. Try browser dictation if supported.'
+    case 'off': return 'Local voice setup is switched off on this computer.'
+    default: return 'Check voice typing in Settings → Sound. ' + pick
+  }
+}
+
 /** The first message the guide gets: it says all this in its own words, briefly, then stops. */
-export function guideFirstMessage(folder: string, runtime: GuideRuntime = 'claude'): string {
+export function guideFirstMessage(folder: string, runtime: GuideRuntime = 'claude', voiceState?: string): string {
   const keys = GUIDE_KEYS.map(([key, what]) => `${key} ${what}`).join(', ')
+  const voice = 'Include one short line in the written reply. ' + guideVoiceLine(voiceState)
   if (runtime === 'codex') {
     return [
       '(Sent by the Oasis when you clicked "Summon a guide".)',
@@ -40,6 +54,7 @@ export function guideFirstMessage(folder: string, runtime: GuideRuntime = 'claud
       '1. Greet them.',
       `2. Say in three short lines what this place is: the Oasis is a village where their coding agents stand as people they can walk up to and talk with; you are one of them, a Codex agent working in ${folder}, and you can see and build in this world with the Oasis tools.`,
       `3. Give the keys that matter: ${keys}.`,
+      voice,
       '4. Ask what they are working on, and say how to bring in more agents: the Agents button on the left, then Summon an agent, then Codex.',
       'No tour, no feature list, no tools or commands for this reply. Your spoken line carries all four points in under 80 words: it is the first voice they hear here. The text may show the keys as one short line.',
     ].join('\n')
@@ -50,6 +65,7 @@ export function guideFirstMessage(folder: string, runtime: GuideRuntime = 'claud
     '1. Greet them.',
     `2. Say in three short lines what this place is: the Oasis shows their Claude Code sessions as people they can walk up to and talk with; you are one of them, a Claude Code session working in ${folder}.`,
     `3. Give the keys that matter: ${keys}.`,
+    voice,
     '4. Ask what they are working on, and offer to bring in one of their own sessions: the Agents button on the left, then Summon an agent, then Continue session; or they tell you its name and you say where to click.',
     'No tour, no feature list, no tools or commands for this reply. Your spoken line carries all four points in under 80 words: it is the first voice they hear here. The text may show the keys as one short line.',
   ].join('\n')

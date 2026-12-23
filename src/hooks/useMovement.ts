@@ -21,6 +21,7 @@ import type { MovementPreset } from '../lib/conjure/types'
 import { useOasisStore } from '../store/oasisStore'
 import { isAvatarLocomotionReady } from '../lib/avatar-locomotion-ready'
 import { clearLiveObjectTransform, setLiveObjectTransform } from '../lib/live-object-transforms'
+import { AGENT_WALL_PIN_SETTLE_S } from '../lib/village/agent-solids'
 
 // ═══════════════════════════════════════════════════════════════════════════
 // INTERNAL STATE — refs that survive across frames without triggering renders
@@ -44,6 +45,13 @@ const MAX_DELTA = 0.05
 /** Distance threshold to consider "arrived" at moveTarget — tight to avoid position snap */
 const ARRIVE_THRESHOLD = 0.05
 
+export interface SolidMoveStep {
+  x: number
+  z: number
+  y: number
+  blocked: boolean
+}
+
 export function useMovement(
   groupRef: React.RefObject<Group>,
   movement: MovementPreset | undefined,
@@ -51,7 +59,10 @@ export function useMovement(
   moveTarget?: [number, number, number],
   moveSpeed?: number,
   resolveGroundHeight?: (x: number, z: number) => number,
+  stepSolidMove?: (fromX: number, fromZ: number, toX: number, toZ: number, feetY: number, dt: number) => SolidMoveStep,
 ): void {
+  const blockedForRef = useRef(0)
+  const lastTargetRef = useRef<[number, number, number] | undefined>(undefined)
   const stateRef = useRef<MovementState>({
     initialized: false,
     elapsed: 0,
@@ -95,18 +106,25 @@ export function useMovement(
       if (!isAvatarLocomotionReady(objectId)) {
         return
       }
+      if (lastTargetRef.current !== moveTarget) {
+        lastTargetRef.current = moveTarget
+        blockedForRef.current = 0
+      }
       const [tx, , tz] = moveTarget
       const speed = moveSpeed || 3
-      const dx = tx - group.position.x
-      const dz = tz - group.position.z
+      const prevX = group.position.x
+      const prevZ = group.position.z
+      const dx = tx - prevX
+      const dz = tz - prevZ
       const dist = Math.sqrt(dx * dx + dz * dz)
 
       if (dist < ARRIVE_THRESHOLD) {
-        // Arrived — snap XZ to target, optionally ground to terrain
+        // Arrived — snap XZ to target, optionally ground to terrain/solids
         const y = resolveGroundHeight ? resolveGroundHeight(tx, tz) : group.position.y
         group.position.x = tx
         group.position.y = y
         group.position.z = tz
+        blockedForRef.current = 0
         syncLiveTransform()
         useOasisStore.getState().clearMoveTarget(objectId)
         useOasisStore.getState().setObjectTransform(objectId, {
@@ -117,17 +135,43 @@ export function useMovement(
         return
       }
 
-      // Move toward target — XZ steering, optional terrain grounding
+      // Move toward target — XZ steering with optional real-solid wall/stair resolution
       const step = speed * delta
       const ratio = Math.min(step / dist, 1)
-      group.position.x += dx * ratio
-      group.position.z += dz * ratio
-      if (resolveGroundHeight) {
-        group.position.y = resolveGroundHeight(group.position.x, group.position.z)
+      const wantX = prevX + dx * ratio
+      const wantZ = prevZ + dz * ratio
+      if (stepSolidMove) {
+        const res = stepSolidMove(prevX, prevZ, wantX, wantZ, group.position.y, delta)
+        group.position.set(res.x, res.y, res.z)
+        const horizMoved = Math.hypot(res.x - prevX, res.z - prevZ)
+        if (res.blocked && horizMoved < 1e-3) {
+          blockedForRef.current += delta
+          if (blockedForRef.current >= AGENT_WALL_PIN_SETTLE_S) {
+            blockedForRef.current = 0
+            syncLiveTransform()
+            useOasisStore.getState().clearMoveTarget(objectId)
+            useOasisStore.getState().setObjectTransform(objectId, {
+              position: [res.x, res.y, res.z],
+              rotation: [group.rotation.x, group.rotation.y, group.rotation.z],
+              scale: [group.scale.x, group.scale.y, group.scale.z],
+            })
+            return
+          }
+        } else {
+          blockedForRef.current = 0
+        }
+      } else {
+        group.position.x = wantX
+        group.position.z = wantZ
+        if (resolveGroundHeight) {
+          group.position.y = resolveGroundHeight(group.position.x, group.position.z)
+        }
       }
 
       // Face movement direction (smooth rotation)
-      const targetAngle = Math.atan2(dx, dz)
+      const faceDx = stepSolidMove ? (group.position.x - prevX) || dx : dx
+      const faceDz = stepSolidMove ? (group.position.z - prevZ) || dz : dz
+      const targetAngle = Math.atan2(faceDx, faceDz)
       let angleDiff = targetAngle - group.rotation.y
       // Wrap to [-PI, PI]
       while (angleDiff > Math.PI) angleDiff -= Math.PI * 2

@@ -39,6 +39,7 @@ import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
 import { worldToolsUrl } from './worldtools.js';
 import { startWorldGateServer } from './worldproxy.js';
+import { screenshotOwn } from './gate-tools.js';
 import { registerAttachment } from './files.js';
 import { picturesOutOfText } from './pictures.js';
 import { requiredToken, tokenHeaders } from './token.js';
@@ -52,7 +53,7 @@ import { oasisTodayFile } from './settings.js';
 import { QUESTIONS_DIR } from './character.js';
 import { modelFitsHarness } from './models.js';
 import { cleanBooking } from './booked-move.js';
-import { AGY_CONTINUE, SHORT_MS, agyPools, clockOf, outUntil, poolOf, quotaRefusal, standInFor } from './agy-quota.js';
+import { AGY_CONTINUE, MOVE_MS, SHORT_MS, agyPools, clockOf, outUntil, poolOf, quotaRefusal, standInFor } from './agy-quota.js';
 import { isLocalEndpoint, parseContextInt, probeLlamaServerContext, resolvePiContextConfig } from './pi-context.js';
 import { POOL_WAIT_TIMEOUT_MS, evaluatePoolAfterTurn, evaluatePoolBeforeTurn, poolCompactNotice, poolKeyFor } from './pi-pool.js';
 // Our own scripts, as Claude's rules name them (start-rules.js scriptRules, memory.js meAllowRules): answered without a card (acp-allow.js).
@@ -632,6 +633,8 @@ export class HermesAgent {
     this.agyMisses = 0;
     this.agySwitching = false;
     this.agyNoStandIn = 0;
+    this.agyNoHome = 0;
+    this.agyHomeHold = false; // its messages wait to go back to its Claude account
     this.geminiModeRestart = false;
     this.geminiLaunchBypass = false; // actual argv, not the desired mode or ACP's reported submode
     this.hub = hub;
@@ -746,12 +749,30 @@ export class HermesAgent {
   /** Its own model (the owner's pick, else the one agy opened with), never a stand-in. */
   agyOwn() { return this.model || this.agyStandIn?.back || this.resolvedModel || ''; }
 
+  /**
+   * It came from a Claude account onto Antigravity's Claude quota, and that is out for longer than MOVE_MS: it goes back
+   * to its account instead of standing in on Gemini (the owner by way of Anorakdev, 22 Dec). Not one that ran on Gemini
+   * here and was given a Claude model later (agyStays), and not again for a limit no account could take (agyNoHome).
+   */
+  agyHomeDue(out = (this.hub.agyPools || agyPools).out(poolOf(this.agyOwn()))) {
+    return Boolean(this.keptClaude && !this.keptClaude.agyStays && out && this.agyNoHome !== out
+      && /^claude/i.test(this.agyOwn()) && this.hub.agyFallbackOn?.() !== false && out - Date.now() > MOVE_MS);
+  }
+
+  /** No Claude account could take it: for this limit it carries on with Gemini here, as one that never was on Claude. */
+  agyStayHere() {
+    this.agyNoHome = (this.hub.agyPools || agyPools).out(poolOf(this.agyOwn()));
+    this.agyUnhold();
+    this.pump();
+  }
+
   /** Where the next turn goes: { model, standIn? }, or { hold: until } when no quota can take it. */
   agyAim() {
     const pools = this.hub.agyPools || agyPools;
     const own = this.agyOwn();
     const out = pools.out(poolOf(own));
     if (!out) return { model: own };
+    if (this.agyHomeDue(out)) return { hold: out, home: true };
     const may = poolOf(own) === 'third-party' && this.hub.agyFallbackOn?.() !== false && this.agyNoStandIn !== out ? standInFor(own, this.modelIds) : null;
     const gemini = pools.out('gemini');
     // A limit that is back in a few minutes is waited out; an agent already standing in stays so until it is back.
@@ -764,7 +785,7 @@ export class HermesAgent {
   agyReady() {
     if (this.agySwitching) return false;
     const aim = this.agyAim();
-    if (aim.hold) { this.agyHold(aim.hold); return false; }
+    if (aim.hold) { this.agyHold(aim.hold, { home: aim.home }); return false; }
     if ((aim.standIn || this.agyStandIn) && aim.model !== this.resolvedModel) { this.agyUnhold(); void this.agySwitch(aim); return false; }
     // The session may sit on another model than the one aimed at (a way back that failed): that quota counts too.
     const on = this.resolvedModel ? (this.hub.agyPools || agyPools).out(poolOf(this.resolvedModel)) : 0;
@@ -805,13 +826,17 @@ export class HermesAgent {
   }
 
   /** The queue waits until the quota is back; the hub may move the agent to another harness meanwhile. */
-  agyHold(until) {
-    if (this.agyHeld === until && this.agyTimer) return this.recomputeStatus();
+  agyHold(until, { home = false } = {}) {
+    this.agyHomeHold = home;
+    if (this.agyHeld === until && this.agyTimer) {
+      if (home) this.hub.onAgyHold?.(this, until); // a new message after the held ones were taken back
+      return this.recomputeStatus();
+    }
     this.agyHeld = until;
     clearTimeout(this.agyTimer);
     this.agyTimer = setTimeout(() => { this.agyTimer = null; this.agyHeld = 0; this.pump(); this.recomputeStatus(); }, Math.min(2 ** 31 - 1, Math.max(1000, until - Date.now() + 500))); // Node fires a longer one at once
     this.agyTimer.unref?.();
-    this.emit('notice', { subtype: 'model', text: `Antigravity usage limit: its messages are kept and go out at ${clockOf(until)}.` });
+    this.emit('notice', { subtype: 'model', text: home ? `Antigravity's Claude quota is used up until ${clockOf(until)}: it goes back to its Claude account with its messages.` : `Antigravity usage limit: its messages are kept and go out at ${clockOf(until)}.` });
     this.persist();
     this.recomputeStatus();
     this.hub.onAgyHold?.(this, until);
@@ -821,6 +846,7 @@ export class HermesAgent {
     clearTimeout(this.agyTimer);
     this.agyTimer = null;
     this.agyHeld = 0;
+    this.agyHomeHold = false;
   }
 
   /**
@@ -995,7 +1021,9 @@ export class HermesAgent {
     // session/new, seconds later. The last line's gate is closed first (same port).
     if (this.remote && this.worldTools) {
       const port = this.remote.worldPort;
-      this.gateReady = (this.gateClosing || Promise.resolve()).then(() => startWorldGateServer(worldToolsUrl(), { port, ask: (name, args) => this.askTool(name, args) })).then(
+      // It has no path of this PC: writing to an agent, its card and looking around are tools of this gate.
+      const own = this.hub.gateTools?.(this) || screenshotOwn(this);
+      this.gateReady = (this.gateClosing || Promise.resolve()).then(() => startWorldGateServer(worldToolsUrl(), { port, own, ask: (name, args) => this.askTool(name, args) })).then(
         (g) => { this.gate = g; return g; },
         (e) => { this.hub.log(`[${this.name}] world gate on ${port} did not start (${e.message}): no world tools on this line`); return null; },
       );
@@ -1201,7 +1229,7 @@ export class HermesAgent {
     // before the ones that spend credits or change worlds (askTool). One gate per process, closed with it (onExit).
     if (this.mcpHttp) {
       if (!this.gate) {
-        this.gate = await startWorldGateServer(worldToolsUrl(), { port: 0, ask: (name, args) => this.askTool(name, args) }).catch((e) => {
+        this.gate = await startWorldGateServer(worldToolsUrl(), { port: 0, own: screenshotOwn(this), ask: (name, args) => this.askTool(name, args) }).catch((e) => {
           this.hub.log(`[${this.name}] world gate did not start (${e.message}): free tools only`);
           return null;
         });
@@ -1210,7 +1238,9 @@ export class HermesAgent {
     }
     // Hermes may not hand its own environment to the servers it starts: the local key (token.js) goes along by name.
     const token = requiredToken();
-    return [{ name: worldServerName(this.runtime), command: process.execPath, args: [PROXY_SCRIPT, worldToolsUrl()], env: token ? [{ name: 'OASIS_LOCAL_TOKEN', value: token }] : [] }];
+    // Whose gate it is: a screenshot that names nobody takes its own avatar (gate-tools.js).
+    const env = [{ name: 'OASIS_AGENT_ID', value: this.id }, { name: 'OASIS_AGENT_NAME', value: String(this.name || '') }, ...(token ? [{ name: 'OASIS_LOCAL_TOKEN', value: token }] : [])];
+    return [{ name: worldServerName(this.runtime), command: process.execPath, args: [PROXY_SCRIPT, worldToolsUrl()], env }];
   }
 
   /**
@@ -1911,7 +1941,8 @@ export class HermesAgent {
       // Say.mjs only when an agent wrote (not a job, a script or a schedule; Tyler, 6 Dec).
       const voiceNote = !fromOwner ? (this.speak ? villageNoteFor(this.turnFrom, true, this.ownerOpen) : null) : this.speak ? VOICE_NOTE : this.speakWentOff ? VOICE_OFF_NOTE : null;
       if (fromOwner) this.speakWentOff = false;
-      if (voiceNote) blocks.push({ type: 'text', text: voiceNote });
+      // An agent on another machine answers agents with its gate's tool, not with a script of this PC.
+      if (voiceNote) blocks.push({ type: 'text', text: this.remote ? voiceNote.replaceAll('say.mjs', 'say_to_agent') : voiceNote });
       if (this.hub.character) {
         let you = null;
         try { you = this.hub.character(this); } catch { you = null; }
@@ -1919,12 +1950,13 @@ export class HermesAgent {
           blocks.push({ type: 'text', text: you.note });
           // At a start, the village too (who else is here, how to write to them, the working notes): a Claude
           // villager knows that by itself, this agent would not (index.js villageFor).
-          if (this.youDue && !this.remote && this.hub.village) { try { const v = this.hub.village(this); if (v?.note) blocks.push({ type: 'text', text: v.note }); } catch { /* without it */ } }
+          if (this.youDue && this.hub.village) { try { const v = this.hub.village(this); if (v?.note) blocks.push({ type: 'text', text: v.note }); } catch { /* without it */ } }
           this.youDue = false;
           this.youStamp = you.stamp;
         }
       }
-      if (voiceNote === VOICE_NOTE && !this.voiceChoice && !this.voiceOffered) {
+      // Picking a voice is a script of this PC: not offered to an agent on another machine.
+      if (voiceNote === VOICE_NOTE && !this.remote && !this.voiceChoice && !this.voiceOffered) {
         this.voiceOffered = true;
         this.persist();
         blocks.push({ type: 'text', text: voicePickNote(VOICE_SCRIPT) });
@@ -2279,16 +2311,20 @@ export class HermesAgent {
     const fits = modelFitsHarness(this.runtime, model, this.knownModelIds());
     if (!fits.ok) return { ok: false, error: fits.why };
     const { base, effort } = splitModelId(model);
+    // Picked here from Gemini to Claude: it lives on Antigravity, so an empty Claude quota stands Gemini in (agyHomeDue).
+    const stays = this.runtime === 'gemini' && this.keptClaude && poolOf(this.agyOwn()) === 'gemini' && poolOf(base) === 'third-party';
     if (effort) this.effort = effort;
-    if (!this.proc || !this.isReady) { this.model = base; this.persist(); this.emit('model', { model: base, applied: 'on next start' }); return { ok: true, data: { model: base } }; }
+    if (!this.proc || !this.isReady) { this.model = base; if (stays) this.keptClaude = { ...this.keptClaude, agyStays: true }; this.persist(); this.emit('model', { model: base, applied: 'on next start' }); return { ok: true, data: { model: base } }; }
     try {
       await this.applyModelAndEffort(base, this.effort);
     } catch (e) { return { ok: false, error: e.message }; }
+    if (stays) this.keptClaude = { ...this.keptClaude, agyStays: true };
     this.model = base;
     // His pick ends a stand-in, and asks that quota again at once (he may have bought credits).
     if (this.runtime === 'gemini') { (this.hub.agyPools || agyPools).clear(poolOf(base)); this.agyMisses = 0; }
     this.agyStandIn = null;
     this.agyNoStandIn = 0;
+    this.agyNoHome = 0;
     this.persist();
     this.emit('model', { model: base, resolved: this.resolvedModel, resolvedEffort: this.resolvedEffort });
     if (this.queue.length) this.pump();

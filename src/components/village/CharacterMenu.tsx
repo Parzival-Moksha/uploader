@@ -105,7 +105,7 @@ interface Profile {
   maxMana?: number
   unspentSkillPoints?: number
   skills?: PlayerSkillSet
-  xpSources?: { oldBalance?: number; mindcraft?: number; foldedAt?: number; since?: string }
+  xpSources?: { oldBalance?: number; mindcraft?: number; onlineMissions?: number; onlineMissionCount?: number; foldedAt?: number; since?: string }
 }
 
 const number = (value: number) => Math.round(value).toLocaleString('en-US')
@@ -361,6 +361,11 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
               {sources && typeof sources.mindcraft === 'number' && (
                 <div className={`${TEXT.note} mt-1 text-[12px]`}>
                   {number(Math.round(sources.mindcraft))} XP from your time in the Oasis{sources.since ? ` since ${new Date(`${sources.since}T12:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })}` : ''}: one XP for every minute of counted work, and the bonuses of missions kept.
+                </div>
+              )}
+              {sources && typeof sources.onlineMissions === 'number' && sources.onlineMissions > 0 && (
+                <div className={`${TEXT.note} mt-1 text-[12px]`} data-online-mission-xp-line>
+                  {number(Math.round(sources.onlineMissions))} XP from landed online missions{sources.onlineMissionCount ? ` (${number(sources.onlineMissionCount)} ${sources.onlineMissionCount === 1 ? 'pull request' : 'pull requests'})` : ''}.
                 </div>
               )}
             </div>

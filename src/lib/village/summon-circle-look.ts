@@ -29,7 +29,7 @@ export interface CircleLook {
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x))
 const smooth = (x: number) => { const t = clamp01(x); return t * t * (3 - 2 * t) }
 
-/** The plaza's circle and a placed one: always there, breathing. `t` is seconds. */
+/** A placed circle at rest. `t` is seconds. */
 export function idleLook(t: number): CircleLook {
   const breath = 0.5 + 0.5 * Math.sin(t * 1.3)
   return { opacity: 1, glow: 0.75 + 0.25 * breath, scale: 1, spin: 0.18, beam: 0, rise: 0.35 }

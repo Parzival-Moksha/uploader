@@ -10,8 +10,7 @@
 
 import { dayShort } from './CarbonRow'
 import { MissionList } from './MissionList'
-import { MissionThread, withoutMissionThread } from './MissionThread'
-import { MissionClose } from './MissionClose'
+import { MissionReopened, MissionThread, withoutMissionThread } from './MissionThread'
 import { MissionSplitPane } from './MissionSplitPane'
 import { WatchRows } from './WatchRows'
 import { OwnerAskRows, useOwnerAsks } from './OwnerAskCard'
@@ -95,15 +94,6 @@ function keepKeys(event: React.KeyboardEvent) {
   if (event.key !== 'Escape') event.stopPropagation()
 }
 
-/**
- * Shared conversation composer for Carbon and an agent's own mission page.
- * Send posts to /api/village/mission-thread without marking the mission answered.
- * `onDone` retains the callers' existing seam and refreshes the mission after a successful Send.
- */
-export function CarbonAnswerBox({ mission, onDone, valor = 1 }: { mission: CarbonMission; onDone: (holder?: MissionHolder) => void; valor?: number }) {
-  return <MissionThread key={`carbon:${mission.file}`} lane="carbon" mission={mission} onSent={onDone} valor={valor} />
-}
-
 export function CarbonMissionView({ mission, onBack, onAnswered, onSent, onMission, embedded = false, ownerPanelOf }: { mission: CarbonMission; onBack: () => void; onAnswered: (holder?: MissionHolder) => void; onSent?: (holder?: MissionHolder) => void; onMission: (next: CarbonMission) => void; embedded?: boolean; ownerPanelOf?: string }) {
   // The whole body, nothing cut; commands stand in their own box with a copy button.
   const body = useMemo(() => splitCommands(withoutMissionThread(mission.body)).map((part, index) => (part.kind === 'command'
@@ -124,7 +114,7 @@ export function CarbonMissionView({ mission, onBack, onAnswered, onSent, onMissi
     const about = `About the mission “${mission.title}”: `
     if (!draftText(askerId).includes(about.trim())) appendDraftText(askerId, about)
     setAgentPanelTab('thread') // its panel may be on its missions page, where there is no box to type in
-    focusVillageAgent(askerId)
+    if (askerId !== ownerPanelOf) focusVillageAgent(askerId)
   }
   const answered = mission.state === 'answered'
   const xp = expectedXp(mission)
@@ -132,20 +122,20 @@ export function CarbonMissionView({ mission, onBack, onAnswered, onSent, onMissi
   const [valor, setValor] = useState(1)
 
   return (
-    <div data-mindcraft="carbon-mission" className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2.5 text-[18px]">
+    <div data-mindcraft="carbon-mission" className="flex h-full min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-y-auto text-[18px]">
       <div className="flex shrink-0 items-start gap-2">
         <MissionTimerBar mission={mission} lane="carbon" valor={valor} className="mc-timer min-w-0 flex-1" start={!(mission.by.trim().toLowerCase() === 'owner' && mission.state !== 'answered')} />
-        <MissionClose onClose={onBack} />
       </div>
       <div data-mindcraft={embedded ? 'gallery-reading' : 'mission-detail-scroll'} className="mc-card min-h-[72px] flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-3 py-2">
+      <MissionReopened markdown={mission.markdown} />
       {!(embedded && (mission as { pictureUrl?: string | null }).pictureUrl) && <CarbonMissionPicture file={mission.file} markdown={mission.markdown} />}
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <div data-mindcraft="mission-kicker" className="text-[11px] text-white/50">{mission.kind === 'task' ? 'A thing to do' : 'A question'} · asked {dayShort(mission.asked)}{mission.by ? ` by ${mission.by}` : ''}</div>
           <div className="mc-strong break-words text-[22px] leading-tight">{mission.title}</div>
         </div>
-        {askerId && askerId !== ownerPanelOf && ( // in that agent's own panel its message box is right below
-          <button type="button" data-mindcraft="talk-to-asker" onClick={talk} className="mc-btn shrink-0 px-3 py-1" style={INLINE_BTN} title={`Open ${askerName}'s panel with this mission quoted in its box; close it to come back here`}>
+        {askerId && (
+          <button type="button" data-mindcraft="talk-to-asker" onClick={talk} className="mc-btn shrink-0 px-3 py-1" style={INLINE_BTN} title={`Open ${askerName}'s conversation with this mission quoted in the draft`}>
             Talk to {askerName}
           </button>
         )}
@@ -169,7 +159,7 @@ export function CarbonMissionView({ mission, onBack, onAnswered, onSent, onMissi
         {mission.by.trim().toLowerCase() === 'owner' && mission.state !== 'answered' && <StartOwn mission={mission} onStarted={onAnswered} />}
       </div>
       </div>
-      <CarbonAnswerBox mission={mission} onDone={holder => onSent?.(holder)} valor={valor} />
+      <MissionThread key={`carbon:${mission.file}`} lane="carbon" mission={mission} onSent={onSent} onClose={onBack} valor={valor} />
     </div>
   )
 }

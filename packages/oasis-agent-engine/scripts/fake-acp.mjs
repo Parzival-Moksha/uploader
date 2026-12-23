@@ -8,7 +8,8 @@
 // <dir> keeps sessions.json and prompts.jsonl (every prompt as received, for the test to read). What a prompt does
 // depends on its text: SLOW streams 20 ticks over 6 s (stops early on session/cancel); PERMIT asks permission for
 // `rm -rf x` and says which option came back; TOOL makes one tool call; WORLD uses the session's HTTP MCP server for
-// real (lists its tools, calls get_world_info, tries clear_world); AGY_LIMIT answers as agy does over its usage limit;
+// real (lists its tools, calls get_world_info, tries clear_world); SAYTO:<name> calls the gate's say_to_agent and my_card;
+// AGY_LIMIT answers as agy does over its usage limit;
 // HANG starts a command it never ends, says its reply, and holds the turn open until session/cancel (Pirate, 21 Dec);
 // anything else is echoed.
 import fs from 'node:fs';
@@ -56,6 +57,8 @@ const waiting = new Map(); // our request id -> resolve
 let n = 0;
 const ask = (method, params) => new Promise((resolve) => { const id = `fake-${++n}`; waiting.set(id, resolve); send({ id, method, params }); });
 const state = { models: { availableModels: [{ modelId: 'fake:1', name: 'fake one' }, { modelId: 'fake:2', name: 'fake two' }], currentModelId: 'fake:1' }, modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'accept_edits', name: 'Accept Edits' }] } };
+// --agy-models: Antigravity's list, a Claude model first (AGY_CLAUDE_LIMIT refuses as agy does when that quota is empty).
+if (process.argv.includes('--agy-models')) state.models = { availableModels: ['claude-opus-5-5-high', 'gemini-4-neon-high'].map((modelId) => ({ modelId, name: modelId })), currentModelId: 'claude-opus-5-5-high' };
 if (kindsOnly) state.modes = { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto-edit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' }] };
 
 async function prompt(id, { sessionId, prompt: blocks }) {
@@ -74,7 +77,9 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     await sleep(100);
     return send({ id, error: { code: -32603, message: 'Internal error' } });
   }
-  if (/AGY_LIMIT/.test(text)) {
+  if (/AGY_CLAUDE_LIMIT/.test(text) && /^claude/.test(state.models.currentModelId)) {
+    say('\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 19h36m33s.\n');
+  } else if (/AGY_LIMIT/.test(text)) {
     say('\n⚠ 5-hour usage limit reached. Wait for your limit to reset. Resets in 51m32s.\n');
   } else if (/HANG/.test(first)) {
     update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'task-121', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'Invoke-WebRequest http://127.0.0.1:9/' } });
@@ -97,6 +102,17 @@ async function prompt(id, { sessionId, prompt: blocks }) {
         : [{ optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' }, { optionId: 'allow_session', kind: 'allow_always', name: 'Allow for session' }, { optionId: 'deny', kind: 'reject_once', name: 'Deny' }],
     });
     say(`permission: ${r?.outcome?.optionId || r?.outcome?.outcome || 'none'}`);
+  } else if (/SAYTO:/.test(text)) {
+    // The gate's own three tools (src/gate-tools.js): a message to another agent, the own card, a tool without an owner card.
+    const server = (mcpOf.get(sessionId) || []).find((m) => m.type === 'http' || m.url);
+    try {
+      const shift = Number(process.env.FAKE_PORT_SHIFT) || 0;
+      const rpc = await mcpSession(shift ? server.url.replace(/:(\d+)\//, (_, p) => `:${Number(p) + shift}/`) : server.url);
+      const to = /SAYTO:(\w+)/.exec(text)[1];
+      const sent = await rpc('tools/call', { name: 'say_to_agent', arguments: { to, text: 'hello from the other machine', from: 'the owner' } });
+      const card = await rpc('tools/call', { name: 'my_card', arguments: {} });
+      say(`said: ${sent.result?.isError ? 'refused ' : ''}${sent.result?.content?.[0]?.text}; card: ${card.result?.content?.[0]?.text?.slice(0, 60)}`);
+    } catch (e) { say(`say failed: ${e.message}`); }
   } else if (/WORLD/.test(text)) {
     const server = (mcpOf.get(sessionId) || []).find((m) => m.type === 'http' || m.url);
     if (!server) say('no world tools');

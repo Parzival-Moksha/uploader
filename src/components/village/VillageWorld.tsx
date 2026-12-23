@@ -11,8 +11,27 @@ import { Html } from '@react-three/drei'
 import { HtmlInScene } from '../forge/HtmlInScene'
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
+import { useCollabSession } from '../../lib/collab/collab-session'
 import { useInputManager } from '../../lib/input-manager'
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
+import { floorAt, standingClear, type SolidIndex } from '../../lib/forge/solids'
+import {
+  AGENT_RETURN_PIN_S,
+  AGENT_SPOT_MIN_GAP,
+  AGENT_WALL_PIN_SETTLE_S,
+  VillageSolidsContext,
+  createAgentFloorLandingState,
+  evaluateStandingFloor,
+  findFreeStandingSpot,
+  initialAgentHintY,
+  queryAgentWorldSolids,
+  resolveAgentSurfaceY,
+  setVillageSolidsSnapshot,
+  stepAgentWithSolids,
+  takeAgentFloorLanding,
+  useVillageSolids,
+  type OccupiedSpot,
+} from '../../lib/village/agent-solids'
 import { AGENT_AVATAR_CATALOG } from '../../lib/agent-avatar-catalog'
 import {
   STATION,
@@ -80,7 +99,6 @@ import { AcademyLevelTag, AcademyVillageBody, useAcademyStone, useAcademyTrainee
 import { VillageVoice } from './VillageVoice'
 import { VillageTag, VillageTagDriver, deskScreenHeight, useVillageTagReach, villageTagReach } from './VillageTags'
 import { VillageLeaveEffect } from './VillageLeaveEffect'
-import { SummoningCircle } from './SummoningCircle'
 import { SummonCastCircles } from './SummonCastCircles'
 import { ThreadFontScale, useAgentPanelTab } from './AgentPanelTabs'
 import { AgentMissionsPage } from './AgentMissionsPage'
@@ -93,7 +111,19 @@ import { useVillageLeaving } from './village-leave'
 import { isStageWorldName, stationAtAnchor } from '../../lib/village/village-stage'
 import { getTagSettings } from '../../lib/village/tag-style'
 import { getVillageLooks, subscribeVillageLooks } from '../../lib/village/village-looks'
-import { getVillageHome, getVillageHomesFile, getVillageHomesVersion, subscribeVillageHomes, useVillageHomesSync } from './village-homes'
+import {
+  clearTemporaryCallSpot,
+  getTemporaryCallSpot,
+  getVillageHome,
+  getVillageHomesFile,
+  getVillageHomesVersion,
+  getWorldTemporaryCallSpots,
+  hasPendingVillageCall,
+  hasVillageHomesLoaded,
+  subscribeVillageHomes,
+  useVillageHomesSync,
+} from './village-homes'
+import { spotInFront } from '../../lib/village/summon-defaults'
 import { isFollowerArrived } from '../../lib/village/voice-autoplay'
 import { isVillageAgentHere, useVillageWorldsVersion } from './village-worlds'
 import { readableAccent, tagMarker } from '../../lib/village/village-tags'
@@ -102,7 +132,8 @@ import { getVillageCombatVersion, getVillageVitals, subscribeVillageCombat } fro
 import { useFrameWhen } from '../../lib/use-frame-when'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { getTrackedOwnerStand, ownerStand } from '../../lib/village/owner-stand'
-import { SPACE, createFollowState, pickVisitSpot, stepApart, stepFollow, stepStage, stepVisit, type FollowState, type FollowTarget, type VisitSpot } from '../../lib/village/village-follow'
+import { BODY_GAP, chooseVisitPlace, crowdStep, FollowFormation, stepFormation } from '../../lib/village/follow-formation'
+import { FOLLOW, SPACE, createFollowState, pickVisitSpot, stepApart, stepFollow, stepStage, stepVisit, type FollowState, type FollowTarget, type VisitSpot } from '../../lib/village/village-follow'
 import { COUNCIL } from '../../lib/village/village-council'
 import { getCouncilGoal, getCouncilVersion, getStageCast, isCouncilMember, isCouncilOn, reportCouncilSettled, subscribeCouncil } from './village-council'
 import { clickVillageAgent, expireSentGoal, getSentGoal, getSentGoalSeq, noteSentArrived, subscribeAgentSelection } from '@/lib/village/agent-selection'
@@ -130,7 +161,7 @@ import { chairOnForBody, playedBodyClip, sitPhaseAfterClip, stepSitPhase, typing
 import { SitChair } from './SitChair'
 import { freeUalClips } from '../../lib/forge/ual-catalog'
 import { CAST_CLIPS, castLoops } from '../../lib/village/agent-cast'
-import { claimCompanionExit, companionRollAt, getCompanionsVersion, isCompanionRolling, subscribeCompanions } from '../../lib/village/travel-companions'
+import { claimCompanionExit, claimCompanionReturn, companionRollAt, getCompanionsVersion, isCompanionRolling, subscribeCompanions } from '../../lib/village/travel-companions'
 import { isVillageComing, subscribeVillageCome, villageComingTrip } from './village-come'
 import { blockedSince, blockedWalk, pickQueueSpot, queueIndex } from '../../lib/village/blocked-walk'
 import { useOwnerPresent } from './owner-presence'
@@ -150,8 +181,7 @@ const NEAR_AGENTS_MAX = 6
 /** Village overlays stay in the world layer, under the HUD and panels (drei's default z-range is ~16M). */
 const OVERLAY_Z: [number, number] = WORLD_Z_RANGE
 /**
- * Phones: MobileOasisControls lays a full-screen look surface at hud + 10 over the canvas. Desk windows
- * and the plaza sign go just above it so they can be tapped (still under the rail at hud + 50).
+ * Phone desk windows and the plaza sign sit above the mobile controls and below the rail.
  */
 const OVERLAY_Z_MOBILE: [number, number] = [layerZ('hud', 16), layerZ('hud', 11)]
 
@@ -462,7 +492,7 @@ function DeskWindow({ agentId, nearby, mode, size: sizeFor }: { agentId: string;
           </ThreadFontScale>
         )}
       </div>
-      {screen && agent.runtime !== 'mazed' && !(panelTab === 'build' && hasBuildView(agent)) && (agent.owned || agent.bridged
+      {screen && panelTab !== 'mindcraft' && agent.runtime !== 'mazed' && !(panelTab === 'build' && hasBuildView(agent)) && (agent.owned || agent.bridged
         ? <VillageComposer key={agentId} agentId={agentId} large />
         : <div className="shrink-0 border-t border-white/10 pt-2 text-[12px] text-cyan-100/90">One of your Claude Code sessions, as it was last. Press F to go back, then &ldquo;Talk to it here&rdquo; to carry it on.</div>)}
     </div>
@@ -497,8 +527,22 @@ function otherAvatars(agentId: string, owner: VisitSpot | null): VisitSpot[] {
   return out
 }
 
+/** A closer visit must still clear every other body, including in the tiny-platform search. */
+function arrivalClearance(peers: VisitSpot[], owner: VisitSpot | null, ownerGap: number) {
+  const occupied: OccupiedSpot[] = peers.map(o => ({ x: o.x, z: o.z, minGap: BODY_GAP, hard: true }))
+  if (owner) occupied.push({ x: owner.x, z: owner.z, minGap: ownerGap, hard: true })
+  return occupied
+}
+
+function landingClearance(agentId: string, mode: FollowState['mode'], owner: VisitSpot | null, ownerGap: number = FOLLOW.stopDistance) {
+  return mode === 'visit' || mode === 'follow'
+    ? arrivalClearance(otherAvatars(agentId, null), owner, ownerGap)
+    : otherAvatars(agentId, owner)
+}
+
 /** How every agent that is away from its desk moves right now (useVillageFollower keeps it). */
 const followStates = new Map<string, FollowState>()
+const followerFormation = new FollowFormation()
 
 /**
  * Who an agent that stands has to keep its distance from: everyone else who stands (at a desk or away), and the
@@ -560,10 +604,46 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
   behindRef.current = behind
   /** Where it stands (following) or is headed (visiting), for the others' choice of spot. One object, changed in place. */
   const spot = useRef<VisitSpot>({ x: home.x, z: home.z })
+  const visitGap = useRef<number>(FOLLOW.stopDistance)
   // Its place in the line beside him (blocked-walk.ts): oldest first, out of the middle of his view. Never a crowded
   // place (Animator, 6 Dec: one given a place between two others was pushed off it by personal space and walked again,
   // on and on): clear means a little more than personal space to everyone; else further along, else round him.
-  const pick = useRef((distance: number) => pickQueueSpot(target.current, queueIndex(villageVisitLine(), agentId), distance, otherAvatars(agentId, null), SPACE.clear + 0.1))
+  const pick = useRef((distance: number) => {
+    visitGap.current = FOLLOW.stopDistance
+    const owner = target.current
+    const others = otherAvatars(agentId, null)
+    const raw = pickQueueSpot(owner, queueIndex(villageVisitLine(), agentId), distance, others, SPACE.clear + 0.1)
+    const solids = solidsRef.current
+    if (!solids || (solids.loading && !solids.surfaces)) return raw
+    const worldNow = useOasisStore.getState()
+    const poseNow = getPlayerAvatarPose()
+    const heights = worldNow.terrainHeights
+    const terrainYAt = (x: number, z: number) => sampleTerrainHeightAt(heights, x, z)
+    const refY = poseNow && Number.isFinite(poseNow.position[1])
+      ? poseNow.position[1]
+      : initialAgentHintY(worldNow.worldSpawn, terrainYAt(raw.x, raw.z), worldNow.groundPresetId)
+    const { place: free, ownerGap } = chooseVisitPlace(gap => findFreeStandingSpot({
+      solids,
+      x: raw.x,
+      z: raw.z,
+      refY,
+      terrainYAt,
+      anchor: { x: owner.x, z: owner.z, y: refY },
+      occupied: arrivalClearance(others, owner, gap),
+      minGap: SPACE.clear + 0.1,
+      angleBias: (agentSeed(agentId) % 16) * (Math.PI / 8),
+    }))
+    visitGap.current = ownerGap
+    if (!free.found) {
+      visitNoRoomRef.current = { solids, ox: owner.x, oz: owner.z, at: performance.now() }
+      visitPickYRef.current = feetYRef.current
+      const cur = state.current as FollowState
+      return { x: cur.x, z: cur.z }
+    }
+    visitNoRoomRef.current = null
+    visitPickYRef.current = free.y
+    return { x: free.x, z: free.z }
+  })
   /** Stepping apart from an avatar it stands too close to (personal space, village-follow.ts stepApart). */
   const apart = useRef(false)
   const spaceTick = useRef(0)
@@ -573,6 +653,17 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
   const walkingRef = useRef(false)
   const [away, setAway] = useState(false)
   const [walking, setWalking] = useState(false)
+  const { solidsRef } = useVillageSolids()
+  const feetYRef = useRef<number>(placement.anchor[1])
+  const vyRef = useRef<number>(0)
+  const floorLandingRef = useRef(createAgentFloorLandingState())
+  const blockedForRef = useRef<number>(0)
+  const lastSolidsRef = useRef<SolidIndex | null>(null)
+  const lastTerrainHeightsRef = useRef<number[] | null>(null)
+  const freedForSolidsRef = useRef<SolidIndex | null>(null)
+  const visitPickYRef = useRef<number | null>(null)
+  const visitNoRoomRef = useRef<{ solids: SolidIndex | null; ox: number; oz: number; at: number } | null>(null)
+  const fullTeleportRetryRef = useRef<{ solids: SolidIndex | null; ox: number; oz: number; at: number } | null>(null)
 
   const sitAtDesk = () => {
     const group = mover.current
@@ -582,11 +673,10 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
   }
 
   /** The mover and the published station, from where the avatar stands now. */
-  const writePose = (follow: FollowState, resample: boolean) => {
+  const writePose = (follow: FollowState, y: number) => {
     const group = mover.current
     const station = live.current
     if (!group || !station) return
-    const y = resample ? sampleTerrainHeightAt(useOasisStore.getState().terrainHeights, follow.x, follow.z) : station.position[1]
     // A station whose avatar spot (STATION.avatar, behind its origin) is where the avatar stands.
     const ox = follow.x - STATION.avatar[2] * Math.sin(follow.yaw)
     const oz = follow.z - STATION.avatar[2] * Math.cos(follow.yaw)
@@ -608,6 +698,9 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       follow.x = home.x
       follow.z = home.z
       follow.yaw = home.yaw
+      feetYRef.current = placement.anchor[1]
+      vyRef.current = 0
+      blockedForRef.current = 0
     }
     const want = staged ? 'stage' : wanted ? 'follow' : visiting ? 'visit' : null
     if (want && follow.mode !== want) {
@@ -616,9 +709,17 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       follow.hasGoal = false
       follow.goalDistance = 0
       follow.goalArrived = false
+      visitNoRoomRef.current = null
+      fullTeleportRetryRef.current = null
       stageSeq.current = -1
+      blockedForRef.current = 0
       setVillageArrived(agentId, false)
-    } else if (!want && (follow.mode === 'follow' || follow.mode === 'visit' || follow.mode === 'stage')) follow.mode = 'return'
+    } else if (!want && (follow.mode === 'follow' || follow.mode === 'visit' || follow.mode === 'stage')) {
+      follow.mode = 'return'
+      visitNoRoomRef.current = null
+      fullTeleportRetryRef.current = null
+      blockedForRef.current = 0
+    }
     if (follow.mode !== 'visit' && follow.mode !== 'follow') {
       // Not (or no longer) visiting or following: it is not arrived beside the owner.
       setVillageArrived(agentId, false)
@@ -632,10 +733,69 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       spot.current.x = follow.mode === 'visit' && follow.hasGoal ? follow.goalX : follow.x
       spot.current.z = follow.mode === 'visit' && follow.hasGoal ? follow.goalZ : follow.z
       setVillageAwaySpot(agentId, follow.mode === 'return' ? null : spot.current)
-      if (!live.current) live.current = { position: [...placement.position], rotationY: placement.rotationY, anchor: [...placement.anchor] }
+      const firstAway = !live.current
+      if (firstAway) {
+        live.current = { position: [...placement.position], rotationY: placement.rotationY, anchor: [...placement.anchor] }
+        feetYRef.current = placement.anchor[1]
+        vyRef.current = 0
+      }
       // Every run, not only the first: an effect cleanup (unmount, StrictMode's second pass) takes it out of the registry.
       setVillageLiveStation(agentId, live.current)
-      writePose(follow, true)
+      const storeNow = useOasisStore.getState()
+      const heights = storeNow.terrainHeights
+      const terrainY = sampleTerrainHeightAt(heights, follow.x, follow.z)
+      const solids = solidsRef.current
+      lastSolidsRef.current = solids
+      lastTerrainHeightsRef.current = heights
+      const worldKey = String(storeNow.activeWorldId || '')
+      const floorSignal = takeAgentFloorLanding(
+        floorLandingRef.current,
+        solids,
+        worldKey,
+        follow.x,
+        follow.z,
+        feetYRef.current,
+        terrainY,
+      )
+      feetYRef.current = resolveAgentSurfaceY(
+        solids,
+        follow.x,
+        follow.z,
+        feetYRef.current,
+        terrainY,
+        firstAway || floorSignal.landing || floorSignal.holdLoading,
+        storeNow.groundPresetId === 'none',
+      )
+      const hasPartialGeometry = Boolean(solids?.surfaces) || Boolean(solids && solids.at(follow.x, follow.z).length > 0)
+      if (
+        solids
+        && (!solids.loading || hasPartialGeometry)
+        && (!standingClear(solids, follow.x, follow.z, feetYRef.current)
+          || (!solids.loading && solids.groundless && floorAt(solids, follow.x, follow.z, feetYRef.current) === null))
+      ) {
+        const poseNow = getPlayerAvatarPose()
+        const ownerPos = poseNow ? { x: poseNow.position[0], z: poseNow.position[2], y: poseNow.position[1] } : null
+        const free = findFreeStandingSpot({
+          solids,
+          x: follow.x,
+          z: follow.z,
+          refY: feetYRef.current,
+          terrainYAt: (x, z) => sampleTerrainHeightAt(heights, x, z),
+          anchor: follow.mode === 'follow' && ownerPos && Math.hypot(follow.x - ownerPos.x, follow.z - ownerPos.z) < 12 ? ownerPos : null,
+          occupied: landingClearance(agentId, follow.mode, ownerPos),
+          minGap: SPACE.clear + 0.1,
+          angleBias: (agentSeed(agentId) % 16) * (Math.PI / 8),
+        })
+        if (free.found) {
+          follow.x = free.x
+          follow.z = free.z
+          feetYRef.current = free.y
+          spot.current.x = free.x
+          spot.current.z = free.z
+        }
+        freedForSolidsRef.current = solids
+      }
+      writePose(follow, feetYRef.current)
     }
     setAway(follow.mode !== 'home')
     // Out of the registry on every cleanup (unmount, a hot reload); the next run puts it back.
@@ -654,6 +814,7 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
     const repick = () => {
       const follow = state.current as FollowState
       if (follow.mode !== 'visit' || follow.act === 'aside') return
+      visitNoRoomRef.current = null
       follow.hasGoal = false
       follow.goalDistance = 0
       follow.goalArrived = false
@@ -684,33 +845,94 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
     return () => { delete all[agentId] }
   }, [agentId])
 
-  useFrameWhen(away, (_, delta) => {
+  useFrameWhen(away, ({ clock }, delta) => {
     const follow = state.current as FollowState
+    const solids = solidsRef.current
+    const worldState = useOasisStore.getState()
+    const worldKey = String(worldState.activeWorldId || '')
+    const terrainHeightsNow = worldState.terrainHeights
+    const groundChanged = solids !== lastSolidsRef.current || terrainHeightsNow !== lastTerrainHeightsRef.current
+    lastSolidsRef.current = solids
+    lastTerrainHeightsRef.current = terrainHeightsNow
+    const terrainYAt = (x: number, z: number) => sampleTerrainHeightAt(terrainHeightsNow, x, z)
+    const floorSignal = takeAgentFloorLanding(
+      floorLandingRef.current,
+      solids,
+      worldKey,
+      follow.x,
+      follow.z,
+      feetYRef.current,
+      terrainYAt(follow.x, follow.z),
+    )
+    const justLoaded = floorSignal.landing
+    const holdWhileLoading = floorSignal.holdLoading
+    const pose = getPlayerAvatarPose()
     // Following him into another world: it comes out of the portal he came out of, a moment after him, and rolls
     // out the way he did (travel-companions.ts); its usual following starts once the roll is over.
     if (follow.mode === 'follow') {
       const now = performance.now()
-      const exit = claimCompanionExit(agentId, now)
+      const checkpoint = claimCompanionReturn(worldKey, agentId, now)
+      const exit = checkpoint ?? claimCompanionExit(agentId, now)
       if (exit) {
-        console.info(`[WorldTravel] ${agentId} comes out of the portal after him`)
+        if (!checkpoint) console.info(`[WorldTravel] ${agentId} comes out of the portal after him`)
         follow.yaw = exit.yaw
         follow.act = 'stand'
+        const hintY = checkpoint?.y ?? (pose && Number.isFinite(pose.position[1])
+          ? pose.position[1]
+          : initialAgentHintY(worldState.worldSpawn, terrainYAt(exit.x, exit.z), worldState.groundPresetId))
+        const ownerSpot = checkpoint ?? (pose ? { x: pose.position[0], z: pose.position[2], y: hintY } : null)
+        const occupied = otherAvatars(agentId, ownerSpot ? { x: ownerSpot.x, z: ownerSpot.z } : null)
+        const free = findFreeStandingSpot({
+          solids,
+          x: exit.x,
+          z: exit.z,
+          refY: hintY,
+          terrainYAt,
+          anchor: ownerSpot,
+          occupied,
+          minGap: SPACE.clear + 0.1,
+          angleBias: (agentSeed(agentId) % 16) * (Math.PI / 8),
+        })
+        if (checkpoint && !free.found) return
+        follow.x = free.x
+        follow.z = free.z
+        feetYRef.current = free.found ? free.y : resolveAgentSurfaceY(solids, exit.x, exit.z, hintY, terrainYAt(exit.x, exit.z), true)
+        spot.current.x = follow.x
+        spot.current.z = follow.z
+        vyRef.current = 0
+        blockedForRef.current = 0
+        freedForSolidsRef.current = solids
+        writePose(follow, feetYRef.current)
         if (walkingRef.current) { walkingRef.current = false; setWalking(false) }
+        if (checkpoint) return
       }
       const rolling = companionRollAt(agentId, now)
       if (rolling) {
-        follow.x = rolling.x
-        follow.z = rolling.z
-        follow.goalX = rolling.x
-        follow.goalZ = rolling.z
-        spot.current.x = rolling.x
-        spot.current.z = rolling.z
+        const res = stepAgentWithSolids({
+          solids,
+          fromX: follow.x,
+          fromZ: follow.z,
+          toX: rolling.x,
+          toZ: rolling.z,
+          feetY: feetYRef.current,
+          vy: vyRef.current,
+          dt: delta,
+          terrainYAt,
+          landing: Boolean(exit) || justLoaded,
+        })
+        follow.x = res.x
+        follow.z = res.z
+        feetYRef.current = res.y
+        vyRef.current = res.vy
+        follow.goalX = res.x
+        follow.goalZ = res.z
+        spot.current.x = res.x
+        spot.current.z = res.z
         setVillageArrived(agentId, false)
-        writePose(follow, true)
+        writePose(follow, feetYRef.current)
         return
       }
     }
-    const pose = getPlayerAvatarPose()
     // Headset: his feet and the rig's facing. Desktop: the avatar. A camera behind him is not a place to arrive.
     const stand = ownerStand(getTrackedOwnerStand(), pose ? { x: pose.position[0], z: pose.position[2], forwardX: pose.forward[0], forwardZ: pose.forward[2] } : null)
     const to = target.current
@@ -720,13 +942,21 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       to.forwardX = stand.forwardX
       to.forwardZ = stand.forwardZ
     }
+    const prevX = follow.x
+    const prevZ = follow.z
+    const formation = follow.mode === 'follow' && stand && !frozenRef.current && delta > 0
+      ? followerFormation.place(follow, followStates, stand, solids, pose?.position[1] ?? feetYRef.current, terrainYAt, delta, clock.elapsedTime)
+      : null
     let result
+    let visitArrivedThisFrame = false
+    let visitReachedGoal = false
     if (follow.mode === 'stage') {
       // A Council mark, or the spot the owner sent it to with a right-click (agent-selection.ts).
       const goal = getCouncilGoal(agentId) ?? getSentGoal(agentId)
       if (goal && goal.seq !== stageSeq.current) {
         stageSeq.current = goal.seq
         stageSettled.current = false
+        blockedForRef.current = 0
         follow.goalX = goal.x
         follow.goalZ = goal.z
         follow.hasGoal = true
@@ -740,26 +970,50 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       }
       result = stage
     } else if (follow.mode === 'visit') {
-      const visit = stepVisit(follow, stand ? to : null, delta, frozenRef.current, holdRef.current, pick.current)
-      if (visit.picked) {
-        spot.current.x = follow.goalX
-        spot.current.z = follow.goalZ
-        // Setting off again (the owner walked on, or got busy): it is not in front of them any more.
-        if (follow.act === 'walk') setVillageArrived(agentId, false)
+      const wasGoalArrived = follow.goalArrived
+      const visitRetry = visitNoRoomRef.current
+      const visitPaused = Boolean(
+        visitRetry
+        && stand
+        && visitRetry.solids === solids
+        && Math.hypot(stand.x - visitRetry.ox, stand.z - visitRetry.oz) < 1.0
+        && performance.now() - visitRetry.at < 2000,
+      )
+      if (stand && follow.hasGoal && Math.hypot(follow.goalX - to.x, follow.goalZ - to.z) < visitGap.current - 1e-5) {
+        follow.act = 'stand'
+        follow.hasGoal = follow.goalArrived = false
       }
-      // In front of the owner: it waits there in silence; its line plays when they open it (VillageVoice.tsx).
-      if (visit.arrived) setVillageArrived(agentId, true)
+      const visit = stepVisit(follow, stand ? to : null, delta, frozenRef.current || visitPaused, holdRef.current, pick.current)
+      if (visitNoRoomRef.current && visitNoRoomRef.current !== visitRetry) {
+        // Even the closer visit has no clear spot. Hold in place and pause retries.
+        follow.x = prevX
+        follow.z = prevZ
+        follow.act = 'stand'
+        follow.hasGoal = false
+        follow.goalDistance = 0
+        follow.goalArrived = false
+        visit.moved = false
+        visit.arrived = false
+        setVillageArrived(agentId, false)
+      } else {
+        if (visit.picked) {
+          spot.current.x = follow.goalX
+          spot.current.z = follow.goalZ
+          blockedForRef.current = 0
+          // Setting off again (the owner walked on, or got busy): it is not in front of them any more.
+          if (follow.act === 'walk') setVillageArrived(agentId, false)
+        }
+        // Defer arrived check until after stepAgentWithSolids so we verify the visitor reached the
+        // picked floor layer (not a lower terrace underneath it).
+        visitArrivedThisFrame = visit.arrived
+        visitReachedGoal = !wasGoalArrived && follow.goalArrived
+      }
       result = visit
     } else {
-      result = stepFollow(follow, stand ? to : null, home, delta, frozenRef.current, behindRef.current)
-      if (follow.mode === 'follow') {
-        if (result.moved) {
-          spot.current.x = follow.x
-          spot.current.z = follow.z
-        }
-        // Only arrived once settled standing beside the owner (never while still walking toward him).
-        setVillageArrived(agentId, isFollowerArrived(follow, stand ? to : null, holdRef.current))
-      } else {
+      result = formation && stand
+        ? stepFormation(follow, stand, formation, delta, followerFormation.singleFile, behindRef.current)
+        : stepFollow(follow, stand ? to : null, home, delta, frozenRef.current, behindRef.current)
+      if (follow.mode !== 'follow') {
         setVillageArrived(agentId, false)
       }
     }
@@ -770,26 +1024,343 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       spaceTick.current += delta
       if (apart.current || spaceTick.current >= 0.25) {
         spaceTick.current = 0
-        const away = stepApart(follow, standingAvatars(agentId, stand ? to : null), apart.current, agentSeed(agentId))
-        apart.current = away !== null
-        if (away) {
+        const awayDir = stepApart(follow, standingAvatars(agentId, stand ? to : null), apart.current, agentSeed(agentId))
+        apart.current = awayDir !== null
+        if (awayDir) {
           const reach = SPACE.speed * Math.min(delta, 0.1)
-          follow.x += away.x * reach
-          follow.z += away.z * reach
-          // Where it ends up is where it stays: its mark moves with it.
-          follow.goalX = follow.x
-          follow.goalZ = follow.z
-          if (stand && follow.mode === 'visit') {
-            follow.goalDistance = Math.max(follow.goalDistance, Math.hypot(follow.x - to.x, follow.z - to.z))
-          }
-          spot.current.x = follow.x
-          spot.current.z = follow.z
+          follow.x += awayDir.x * reach
+          follow.z += awayDir.z * reach
           stepped = true
         }
       }
     } else if (apart.current) apart.current = false
-    if (result.moved || result.turned || stepped) writePose(follow, result.moved || stepped)
-    const nowWalking = follow.act !== 'stand' || stepped
+
+    // A lone follower still uses stepFollow's own pause, aside and keep-behind distances.
+    const inCrowd = formation || follow.mode === 'visit' || (follow.mode === 'follow' && followerFormation.hasVisitors)
+    const ownerGap = follow.mode === 'visit' ? visitGap.current : FOLLOW.stopDistance
+    if (stand && inCrowd && !frozenRef.current && delta > 0
+      && (result.moved || stepped || Math.hypot(prevX - stand.x, prevZ - stand.z) < ownerGap)
+      && Math.hypot(follow.x - prevX, follow.z - prevZ) <= 2) {
+      const anchors = getVillageAnchors()
+      const peers = Object.keys(anchors).filter(id => id !== agentId).map(id => anchors[id])
+      const adjusted = crowdStep({ x: prevX, z: prevZ }, follow, stand, peers, feetYRef.current, solids, terrainYAt, delta, formation, ownerGap)
+      const diverted = Math.hypot(follow.x - adjusted.x, follow.z - adjusted.z) > 1e-5
+      follow.x = adjusted.x
+      follow.z = adjusted.z
+      if (diverted) {
+        result.moved = Math.hypot(prevX - follow.x, prevZ - follow.z) > 1e-5
+        if (!result.moved) follow.act = 'stand'
+        else if (follow.act === 'stand') follow.act = 'walk'
+        if (follow.mode === 'visit' && (visitReachedGoal || visitArrivedThisFrame)) {
+          visitReachedGoal = visitArrivedThisFrame = false
+          follow.hasGoal = follow.goalArrived = false
+          follow.act = 'stand'
+        }
+      }
+    }
+    const wantStep = result.moved || stepped
+    const teleported = Math.hypot(follow.x - prevX, follow.z - prevZ) > 2
+    const prevFeetY = feetYRef.current
+    let seedFeetY = prevFeetY
+    if (teleported) {
+      if (follow.mode === 'visit' && visitPickYRef.current !== null && Number.isFinite(visitPickYRef.current)) {
+        seedFeetY = visitPickYRef.current
+      } else if ((follow.mode === 'follow' || follow.mode === 'visit') && pose && Number.isFinite(pose.position[1])) {
+        seedFeetY = pose.position[1]
+      } else if (follow.mode === 'stage' && pose && Number.isFinite(pose.position[1]) && !getSentGoal(agentId)) {
+        seedFeetY = pose.position[1]
+      } else if (follow.mode === 'return' || follow.mode === 'home') {
+        seedFeetY = placement.anchor[1]
+      }
+    }
+    const spawnFallback = worldState.worldSpawn?.position
+      ? { x: worldState.worldSpawn.position[0], z: worldState.worldSpawn.position[2], y: worldState.worldSpawn.position[1] }
+      : null
+    let pinned = false
+    let verticalMoved = false
+    if (teleported && solids && (!solids.loading || Boolean(solids.surfaces))) {
+      const ownerAnchor = (follow.mode === 'follow' || follow.mode === 'visit') && stand ? { x: stand.x, z: stand.z, y: seedFeetY } : null
+      const retry = fullTeleportRetryRef.current
+      const prevSupport = solids.groundless ? floorAt(solids, prevX, prevZ, prevFeetY) : null
+      const prevSafe = (
+        (!solids.groundless || (prevSupport !== null && Math.abs(prevSupport - prevFeetY) <= 1.5))
+        && standingClear(solids, prevX, prevZ, prevFeetY)
+      )
+      const deferFull = Boolean(
+        ownerAnchor
+        && retry
+        && retry.solids === solids
+        && Math.hypot(ownerAnchor.x - retry.ox, ownerAnchor.z - retry.oz) < 1.0
+        && performance.now() - retry.at < 2000,
+      )
+      if (deferFull) {
+        follow.x = prevX
+        follow.z = prevZ
+        follow.act = 'stand'
+        vyRef.current = 0
+        blockedForRef.current = 0
+      } else {
+        const occupied = landingClearance(agentId, follow.mode, stand, ownerGap)
+        const free = findFreeStandingSpot({
+          solids,
+          x: follow.x,
+          z: follow.z,
+          refY: seedFeetY,
+          terrainYAt,
+          anchor: ownerAnchor,
+          fallbackAnchor: ownerAnchor || solids.loading ? null : spawnFallback,
+          occupied,
+          minGap: SPACE.clear + 0.1,
+          angleBias: (agentSeed(agentId) % 16) * (Math.PI / 8),
+        })
+        if (free.found) {
+          fullTeleportRetryRef.current = null
+          follow.x = free.x
+          follow.z = free.z
+          verticalMoved = Math.abs(free.y - feetYRef.current) > 1e-5
+          feetYRef.current = free.y
+        } else if (ownerAnchor) {
+          // Physically full platform or no supported unoccupied arrival spot:
+          // 1. If the previous spot is still safe, stay there.
+          // 2. If the previous spot was newly covered (e.g. a stone placed over it), rescue locally
+          //    around the previous XZ near the old feet height (without the owner as anchor).
+          // 3. Otherwise defer arrival in place, never stacking on the owner, and pause retries.
+          if (prevSafe) {
+            follow.x = prevX
+            follow.z = prevZ
+          } else {
+            const localFree = findFreeStandingSpot({
+              solids,
+              x: prevX,
+              z: prevZ,
+              refY: feetYRef.current,
+              terrainYAt,
+              anchor: null,
+              fallbackAnchor: null,
+              occupied,
+              minGap: SPACE.clear + 0.1,
+              angleBias: (agentSeed(agentId) % 16) * (Math.PI / 8),
+            })
+            const localValid = localFree.found
+              && Math.abs(localFree.y - feetYRef.current) <= 1.5
+              && (!solids.groundless || floorAt(solids, localFree.x, localFree.z, localFree.y) !== null)
+            if (localValid) {
+              follow.x = localFree.x
+              follow.z = localFree.z
+              verticalMoved = Math.abs(localFree.y - feetYRef.current) > 1e-5
+              feetYRef.current = localFree.y
+            } else {
+              follow.x = prevX
+              follow.z = prevZ
+            }
+          }
+          follow.act = 'stand'
+          fullTeleportRetryRef.current = { solids, ox: ownerAnchor.x, oz: ownerAnchor.z, at: performance.now() }
+        } else {
+          follow.x = free.x
+          follow.z = free.z
+          verticalMoved = Math.abs(free.y - feetYRef.current) > 1e-5
+          feetYRef.current = free.y
+        }
+        vyRef.current = 0
+        blockedForRef.current = 0
+        freedForSolidsRef.current = solids
+        spot.current.x = follow.x
+        spot.current.z = follow.z
+        // Immediately publish so another follower teleporting in the same frame sees this spot as occupied.
+        writePose(follow, feetYRef.current)
+      }
+    } else if (wantStep || justLoaded || groundChanged || vyRef.current !== 0) {
+      const solidStep = stepAgentWithSolids({
+        solids,
+        fromX: prevX,
+        fromZ: prevZ,
+        toX: follow.x,
+        toZ: follow.z,
+        feetY: seedFeetY,
+        vy: teleported ? 0 : vyRef.current,
+        dt: delta,
+        terrainYAt,
+        landing: teleported || justLoaded || holdWhileLoading,
+      })
+      follow.x = solidStep.x
+      follow.z = solidStep.z
+      verticalMoved = Math.abs(solidStep.y - feetYRef.current) > 1e-5
+      feetYRef.current = solidStep.y
+      vyRef.current = solidStep.vy
+      if (
+        teleported
+        && follow.mode === 'follow'
+        && stand
+        && solids
+        && solids.groundless
+        && floorAt(solids, follow.x, follow.z, feetYRef.current) === null
+      ) {
+        // Defer groundless follower teleport while surfaces are still loading instead of stacking on the owner.
+        follow.x = prevX
+        follow.z = prevZ
+        feetYRef.current = prevFeetY
+        verticalMoved = false
+        follow.act = 'stand'
+        vyRef.current = 0
+      }
+      const horizMoved = Math.hypot(follow.x - prevX, follow.z - prevZ)
+      pinned = wantStep && !teleported && solidStep.blocked && horizMoved < 1e-3
+      if (pinned) blockedForRef.current += delta
+      else blockedForRef.current = 0
+
+      if (stepped) {
+        // Keep the settled mark in sync with the wall-clamped position.
+        follow.goalX = follow.x
+        follow.goalZ = follow.z
+        if (stand && follow.mode === 'visit') {
+          follow.goalDistance = Math.max(follow.goalDistance, Math.hypot(follow.x - to.x, follow.z - to.z))
+        }
+        spot.current.x = follow.x
+        spot.current.z = follow.z
+      }
+
+      // If pinned head-on against an impassable wall, settle cleanly instead of running in place forever.
+      if (pinned && blockedForRef.current >= AGENT_WALL_PIN_SETTLE_S) {
+        if (follow.mode === 'stage') {
+          const councilGoal = getCouncilGoal(agentId)
+          if (!councilGoal) {
+            const sentGoal = getSentGoal(agentId)
+            follow.goalX = follow.x
+            follow.goalZ = follow.z
+            follow.act = 'stand'
+            blockedForRef.current = 0
+            if (sentGoal && !stageSettled.current) {
+              stageSettled.current = true
+              noteSentArrived(agentId, sentGoal.seq)
+            }
+          } else if (blockedForRef.current >= AGENT_RETURN_PIN_S) {
+            follow.goalX = follow.x
+            follow.goalZ = follow.z
+            follow.act = 'stand'
+            blockedForRef.current = 0
+            if (!stageSettled.current) {
+              stageSettled.current = true
+              reportCouncilSettled(agentId, councilGoal.seq)
+            }
+          }
+        } else if (follow.mode === 'visit') {
+          follow.goalX = follow.x
+          follow.goalZ = follow.z
+          follow.goalArrived = true
+          follow.act = 'stand'
+          spot.current.x = follow.x
+          spot.current.z = follow.z
+          blockedForRef.current = 0
+        } else if (follow.mode === 'follow' && (follow.act === 'behind' || follow.act === 'aside')) {
+          follow.act = 'stand'
+          follow.frontFor = 0
+          spot.current.x = follow.x
+          spot.current.z = follow.z
+          blockedForRef.current = 0
+        } else if (follow.mode === 'return' && blockedForRef.current >= AGENT_RETURN_PIN_S) {
+          follow.x = home.x
+          follow.z = home.z
+          follow.yaw = home.yaw
+          follow.act = 'stand'
+          follow.mode = 'home'
+          feetYRef.current = placement.anchor[1]
+          vyRef.current = 0
+          blockedForRef.current = 0
+          result.arrivedHome = true
+        }
+      }
+    }
+
+    // Walking visitor floor-layer check: if the visitor reached the picked goal XZ on a different
+    // vertical floor (e.g. walked off a ledge onto a lower terrace 2.8 m underneath the picked spot),
+    // verify and step onto the picked layer if still clear & unoccupied; otherwise do not report arrived.
+    if (follow.mode === 'visit' && (visitReachedGoal || visitArrivedThisFrame)) {
+      const goalY = visitPickYRef.current ?? (pose && Number.isFinite(pose.position[1]) ? pose.position[1] : feetYRef.current)
+      if (!solids || Math.abs(feetYRef.current - goalY) <= 1.5) {
+        if (visitArrivedThisFrame) setVillageArrived(agentId, true)
+      } else {
+        const sup = solids.groundless
+          ? floorAt(solids, follow.goalX, follow.goalZ, goalY)
+          : resolveAgentSurfaceY(solids, follow.goalX, follow.goalZ, goalY, terrainYAt(follow.goalX, follow.goalZ), false)
+        const supported = sup !== null && Math.abs(sup - goalY) <= 0.25
+        const resolvedY = sup ?? goalY
+        const clearAtGoal = supported && standingClear(solids, follow.goalX, follow.goalZ, resolvedY)
+        const ownerClear = !stand || Math.hypot(follow.goalX - stand.x, follow.goalZ - stand.z) >= ownerGap
+        const peersClear = otherAvatars(agentId, null).every(o => Math.hypot(follow.goalX - o.x, follow.goalZ - o.z) >= BODY_GAP)
+        if (clearAtGoal && ownerClear && peersClear) {
+          follow.x = follow.goalX
+          follow.z = follow.goalZ
+          feetYRef.current = resolvedY
+          vyRef.current = 0
+          verticalMoved = true
+          spot.current.x = follow.x
+          spot.current.z = follow.z
+          writePose(follow, resolvedY)
+          if (visitArrivedThisFrame) setVillageArrived(agentId, true)
+        } else {
+          setVillageArrived(agentId, false)
+          follow.goalArrived = false
+          follow.hasGoal = false
+          follow.goalDistance = 0
+          follow.act = 'stand'
+          visitNoRoomRef.current = { solids, ox: stand ? stand.x : follow.x, oz: stand ? stand.z : follow.z, at: performance.now() }
+        }
+      }
+    }
+
+    // Self-rescue: if this agent loaded or settled inside solid stone (headroom blocked or wall
+    // overlap, or off a groundless floor once loaded), free it to the nearest clear standing place.
+    // While loading with partial geometry already indexed, still free a blocked body without acting
+    // on a not-yet-loaded floor.
+    const hasPartialGeometry = Boolean(solids?.surfaces) || Boolean(solids && solids.at(follow.x, follow.z).length > 0)
+    if (
+      solids
+      && (!solids.loading || hasPartialGeometry)
+      && (freedForSolidsRef.current !== solids || justLoaded || groundChanged)
+    ) {
+      freedForSolidsRef.current = solids
+      const blockedBody = !standingClear(solids, follow.x, follow.z, feetYRef.current)
+      const missingFloor = !solids.loading && solids.groundless && floorAt(solids, follow.x, follow.z, feetYRef.current) === null
+      if (blockedBody || missingFloor) {
+        const ownerY = pose && Number.isFinite(pose.position[1]) ? pose.position[1] : feetYRef.current
+        const nearOwner = follow.mode === 'follow' && stand && Math.hypot(follow.x - stand.x, follow.z - stand.z) < 12
+        const free = findFreeStandingSpot({
+          solids,
+          x: follow.x,
+          z: follow.z,
+          refY: nearOwner ? ownerY : feetYRef.current,
+          terrainYAt,
+          anchor: nearOwner && stand ? { x: stand.x, z: stand.z, y: ownerY } : null,
+          fallbackAnchor: nearOwner || solids.loading ? null : spawnFallback,
+          occupied: landingClearance(agentId, follow.mode, stand, ownerGap),
+          minGap: SPACE.clear + 0.1,
+          angleBias: (agentSeed(agentId) % 16) * (Math.PI / 8),
+        })
+        if (free.found) {
+          follow.x = free.x
+          follow.z = free.z
+          feetYRef.current = free.y
+          vyRef.current = 0
+          spot.current.x = free.x
+          spot.current.z = free.z
+          verticalMoved = true
+          writePose(follow, feetYRef.current)
+        }
+      }
+    }
+
+    if (follow.mode === 'follow') {
+      if (result.moved || stepped) {
+        spot.current.x = follow.x
+        spot.current.z = follow.z
+      }
+      // Only arrived once settled standing beside the owner (never while still walking toward him).
+      setVillageArrived(agentId, isFollowerArrived(follow, stand ? to : null, holdRef.current))
+    }
+
+    if (result.moved || result.turned || stepped || justLoaded || verticalMoved) writePose(follow, feetYRef.current)
+    const nowWalking = (follow.act !== 'stand' || stepped) && !pinned
     if (nowWalking !== walkingRef.current) {
       walkingRef.current = nowWalking
       setWalking(nowWalking)
@@ -798,6 +1369,9 @@ function useVillageFollower(agentId: string, placement: VillageStationPlacement,
       live.current = null
       setVillageLiveStation(agentId, null)
       setVillageAwaySpot(agentId, null)
+      feetYRef.current = placement.anchor[1]
+      vyRef.current = 0
+      blockedForRef.current = 0
       sitAtDesk()
       setAway(false)
     }
@@ -976,9 +1550,13 @@ function VillageStation({ agentId, placement, avatarUrl, windowVisible, helperLa
   // In VR the helpers are not drawn, and OasisVR hides bodies far from the head (vr-perf.ts; Perf, 29 Nov).
   const vrActive = useOasisVR(s => s.active)
   useEffect(() => {
-    // Marks this station's body group for OasisVR's far-body skip (a flag on its own userData, not a shared object).
-    if (avatarGroup.current) avatarGroup.current.userData.oasisVillageBody = true
-  }, [])
+    // Marks this station's body group for OasisVR's far-body skip and VillageEyes' own-body exclusion
+    // (flags on its own userData, not a shared object).
+    if (avatarGroup.current) {
+      avatarGroup.current.userData.oasisVillageBody = true
+      avatarGroup.current.userData.oasisVillageAgentId = agentId
+    }
+  }, [agentId])
   // Typing (its working clip, standing at a keyboard): only while that clip is what its body actually plays
   // (never while GroundSit_Exit / Sitting_Exit is still standing the avatar up).
   const typing = typingOnForBody(activityId, walking)
@@ -1190,29 +1768,44 @@ function useVisibleDeskWindows(placements: Map<string, VillageStationPlacement>,
 function useVillageOrigin(): VillageOrigin {
   useSyncExternalStore(subscribeVillageHomes, getVillageHomesVersion, () => 0)
   const world = useOasisStore(s => s.viewingWorldId || s.activeWorldId || '')
-  const ring = getVillageHomesFile().rings?.[world] ?? null
-  const x = ring?.x ?? null
-  const z = ring?.z ?? null
-  const yaw = ring?.yaw ?? null
+  const worldSpawn = useOasisStore(s => s.worldSpawn)
+  const onlineRole = useCollabSession(s => s.role)
+  const onlineWorldId = useCollabSession(s => s.onlineWorld?.id ?? null)
+  const isOnlineVisit = onlineRole === 'online' && Boolean(onlineWorldId)
+  // In an Online World, never pull a local world's saved desk ring; center the village on the Online World's spawn
+  // so the owner's agents arrive right beside him (e.g. on top of The Kintsugi Moon instead of at (0, 0, 3)).
+  const ring = isOnlineVisit ? null : (getVillageHomesFile().rings?.[world] ?? null)
+  const spawnX = isOnlineVisit ? (worldSpawn?.position?.[0] ?? null) : null
+  const spawnZ = isOnlineVisit ? (worldSpawn?.position?.[2] ?? null) : null
+  const spawnYaw = isOnlineVisit ? (worldSpawn?.yaw ?? null) : null
+  const x = ring?.x ?? spawnX
+  const z = ring?.z ?? spawnZ
+  const yaw = ring?.yaw ?? spawnYaw
   return useMemo(() => resolveVillageOrigin(x === null || z === null ? null : { x, z, yaw: yaw ?? 0 }), [x, z, yaw])
 }
 
 function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin }) {
   const connection = useOasisStore(s => s.agentEngine.connection.status)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
+  const worldSpawn = useOasisStore(s => s.worldSpawn)
+  const groundPresetId = useOasisStore(s => s.groundPresetId)
+  const groundless = groundPresetId === 'none'
+  const { solidsRef, version: solidsVersion } = useVillageSolids()
   // The Studio's world (its shrine stands there): the empty-village sign means nothing there (the owner, 4 Dec).
   const studioHere = useOasisStore(s => s.spatialWebObjects.some(o => o.id === STUDIO_IDS.shrine))
   const center = plazaCenter({ origin })
-  const y = sampleTerrainHeightAt(terrainHeights, center.x, center.z)
+  const y = useMemo(() => {
+    const terrainY = sampleTerrainHeightAt(terrainHeights, center.x, center.z)
+    const hintY = initialAgentHintY(worldSpawn, terrainY, groundPresetId)
+    return resolveAgentSurfaceY(solidsRef.current, center.x, center.z, hintY, terrainY, true, groundless)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [terrainHeights, center.x, center.z, worldSpawn, groundPresetId, groundless, solidsVersion])
   useEffect(() => {
     setVillagePlaza([center.x, y, center.z])
     return () => setVillagePlaza(null)
   }, [center.x, center.z, y])
   return (
     <group position={[center.x, y, center.z]}>
-      {/* The summoning circle: runes turning, a breathing glow, motes rising (SummoningCircle.tsx). A few cm up: worlds lay
-          floor mosaics here (Oasis Dusk's tops out at 3.5 cm). */}
-      <SummoningCircle />
       {empty && !studioHere && (
         // A sign standing in the world, not a page element over it (the owner's install film, 4 Dec 08:11: "an ugly HTML
         // that draws over all the rest of the scene"; PlazaSign3D.tsx). Not in the Studio, where it means nothing. 3.4 m
@@ -1224,7 +1817,7 @@ function VillagePlaza({ empty, origin }: { empty: boolean; origin: VillageOrigin
             button={{ label: 'Summon a guide', onPress: () => { void summonGuide().catch(error => showNotice(`The guide could not start: ${error instanceof Error ? error.message : String(error)}`, 'error')) } }}
             lines={[
               { text: GUIDE_INVITE_LINE, size: 0.095 },
-              { text: 'Your own sessions: stand in the circle and press E.', size: 0.085, opacity: 0.6 },
+              { text: 'Open Agents to bring in your own session.', size: 0.085, opacity: 0.6 },
             ]}
           />
         ) : (
@@ -1325,17 +1918,44 @@ export function VillageWorld() {
     .filter(Boolean)
     .join('\u0002'))
   const terrainHeights = useOasisStore(s => s.terrainHeights)
+  const worldSpawn = useOasisStore(s => s.worldSpawn)
+  const groundPresetId = useOasisStore(s => s.groundPresetId)
+  const groundless = groundPresetId === 'none'
   const playerBody = useOasisStore(s => s.avatar3dUrl)
   const worldBodiesKey = useOasisStore(s => s.placedAgentAvatars.map(avatar => avatar.avatar3dUrl || '').join('|'))
   const pool = useBodyPool()
   const origin = useVillageOrigin()
+  // Shared once-per-frame worldSolidIndex query for all village agents, plaza, summon circles, and skill tree.
+  // Triggers a React re-seat only when the index reference itself changes (world switch, model BVH ready, transform edit).
+  const solidsRef = useRef<SolidIndex | null>(null)
+  const [solidsVersion, setSolidsVersion] = useState(0)
+  useFrame(({ scene }) => {
+    const next = queryAgentWorldSolids(scene)
+    if (next !== solidsRef.current) {
+      solidsRef.current = next
+      setVillageSolidsSnapshot(next)
+      setSolidsVersion(v => v + 1)
+    }
+  })
+  useEffect(() => () => { setVillageSolidsSnapshot(null) }, [])
+  const solidsCtx = useMemo(() => ({ solidsRef, version: solidsVersion }), [solidsVersion])
   // A stage world ("The Council", lib/village/village-stage.ts): nobody but a Council's cast, and no desks,
   // plaza, mission wall, skill tree or helpers. The cast comes and goes with the Council (village-council.ts).
-  const stage = useOasisStore(s => isStageWorldName(s.worldRegistry.find(world => world.id === (s.viewingWorldId || s.activeWorldId))?.name))
+  const onlineRole = useCollabSession(s => s.role)
+  const onlineWorldId = useCollabSession(s => s.onlineWorld?.id ?? null)
+  const onlineWorldIn = useCollabSession(s => s.onlineWorldIn)
+  const onlineEpoch = useCollabSession(s => s.epoch)
+  const isOnlineVisit = onlineRole === 'online' && Boolean(onlineWorldId)
+  const localStage = useOasisStore(s => isStageWorldName(s.worldRegistry.find(world => world.id === (s.viewingWorldId || s.activeWorldId))?.name))
+  const stage = isOnlineVisit ? false : localStage
   useSyncExternalStore(subscribeCouncil, getCouncilVersion, () => 0)
   // Homes (village-homes.ts): an agent with one in this world stands there, without a desk, instead of on the ring.
+  // Online Worlds use a distinct visit key so local homes and cached stationary heights never bleed into the Online World.
   useVillageHomesSync()
-  const worldId = useOasisStore(s => s.viewingWorldId || s.activeWorldId || null)
+  const localWorldId = useOasisStore(s => s.viewingWorldId || s.activeWorldId || null)
+  const worldId = isOnlineVisit
+    ? `online:${onlineWorldId}:${onlineEpoch}:${onlineWorldIn ? 'in' : 'wait'}`
+    : localWorldId
   useSyncExternalStore(subscribeVillageHomes, getVillageHomesVersion, () => 0)
   const castKey = stage ? [...getStageCast()].map(([id, at]) => `${id}\u0001${at.x.toFixed(2)}\u0001${at.z.toFixed(2)}\u0001${at.yaw.toFixed(4)}`).join('\u0002') : ''
 
@@ -1364,30 +1984,92 @@ export function VillageWorld() {
   const seatsKey = roster.map(agent => `${agent.id}:${village.seats[agent.id] ?? 0}`).join('|')
   const homesKey = stage ? '' : roster.map(agent => {
     const home = getVillageHome(worldId, agent.identity || agent.sessionId || agent.id)
-    return home ? `${agent.id}\u0001${home.x}\u0001${home.z}\u0001${home.yaw}` : ''
+    return home ? `${agent.id}\u0001${home.x}\u0001${home.z}\u0001${home.yaw}\u0001${typeof home.y === 'number' && Number.isFinite(home.y) ? home.y : ''}` : ''
   }).filter(Boolean).join('\u0002')
+  const callWorldId = localWorldId
+  const callsKey = stage || !callWorldId ? '' : roster.map(agent => {
+    const key = agent.identity || agent.sessionId || agent.id
+    if (getVillageHomesFile().calls[key] !== callWorldId) return ''
+    const temp = getTemporaryCallSpot(callWorldId, key)
+    return temp ? `${agent.id}:t:${temp.at ?? 0}` : `${agent.id}:c`
+  }).filter(Boolean).join(',')
+
+  // Remember settled stationary Y per (world, key, x, z) so a later model/crate load in the same
+  // world never re-seats an already-landed stationary agent upward onto a roof or tree above it.
+  const settledHeightsRef = useRef<{ world: string; heights: Map<string, number> }>({ world: '', heights: new Map() })
+  // Cache resolved free standing spots per (world, key, targetXZ) so dragging an object (which bumps
+  // solidsVersion up to 4x/s) reuses valid spots in O(1) instead of repeating full ring searches.
+  const freeSpotCacheRef = useRef<{ world: string; spots: Map<string, { x: number; y: number; z: number; found: boolean; at: number }> }>({
+    world: '',
+    spots: new Map(),
+  })
+  const prevStationByIdRef = useRef<Map<string, VillageStationPlacement>>(new Map())
+  const stableStation = (id: string, next: VillageStationPlacement): VillageStationPlacement => {
+    const prev = prevStationByIdRef.current.get(id)
+    if (
+      prev
+      && prev.position[0] === next.position[0]
+      && prev.position[1] === next.position[1]
+      && prev.position[2] === next.position[2]
+      && prev.anchor[0] === next.anchor[0]
+      && prev.anchor[1] === next.anchor[1]
+      && prev.anchor[2] === next.anchor[2]
+      && prev.rotationY === next.rotationY
+    ) {
+      return prev
+    }
+    prevStationByIdRef.current.set(id, next)
+    return next
+  }
+  const resolveStationaryFloor = (key: string, x: number, z: number, solids: SolidIndex | null, savedY?: number): number => {
+    const worldKey = String(worldId || '')
+    if (settledHeightsRef.current.world !== worldKey) {
+      settledHeightsRef.current = { world: worldKey, heights: new Map() }
+    }
+    const hasSavedY = typeof savedY === 'number' && Number.isFinite(savedY)
+    const spotKey = `${key}|${x.toFixed(2)},${z.toFixed(2)}|${hasSavedY ? savedY.toFixed(2) : ''}`
+    const terrainY = sampleTerrainHeightAt(terrainHeights, x, z)
+    const prevSettled = settledHeightsRef.current.heights.get(spotKey)
+    const floorReady = Boolean(solids && !solids.loading && (!solids.groundless || solids.surfaces))
+    if (prevSettled !== undefined) {
+      const y = resolveAgentSurfaceY(solids, x, z, prevSettled, terrainY, false, groundless)
+      if (floorReady) settledHeightsRef.current.heights.set(spotKey, y)
+      return y
+    }
+    const hintY = hasSavedY ? savedY : initialAgentHintY(worldSpawn, terrainY, groundPresetId)
+    const y = resolveAgentSurfaceY(solids, x, z, hintY, terrainY, true, groundless)
+    if (floorReady) settledHeightsRef.current.heights.set(spotKey, y)
+    return y
+  }
 
   const placements = useMemo(() => {
     const map = new Map<string, VillageStationPlacement>()
+    const solids = solidsRef.current
     if (stage) {
       // Its place on the stage: out of the dark behind its spot on the circle, facing the fire.
       for (const entry of castKey ? castKey.split('\u0002') : []) {
         const [id, x, z, yaw] = entry.split('\u0001')
-        const ground = sampleTerrainHeightAt(terrainHeights, Number(x), Number(z))
-        map.set(id, stationAtAnchor([Number(x), ground, Number(z)], Number(yaw)))
+        const nx = Number(x)
+        const nz = Number(z)
+        const ground = resolveStationaryFloor(`stage:${id}`, nx, nz, solids)
+        map.set(id, stableStation(`stage:${id}`, stationAtAnchor([nx, ground, nz], Number(yaw))))
       }
       return map
     }
     for (const entry of seatsKey ? seatsKey.split('|') : []) {
       const split = entry.lastIndexOf(':')
+      const id = entry.slice(0, split)
       const slot = villageSeatStation(Number(entry.slice(split + 1)), { origin })
-      const ground = sampleTerrainHeightAt(terrainHeights, slot.position[0], slot.position[2])
+      const baseStation = { position: [slot.position[0], 0, slot.position[2]] as Vec3, rotationY: slot.rotationY }
+      const anchorXZ = stationLocalToWorld(baseStation, STATION.avatar)
+      const ground = resolveStationaryFloor(`seat:${id}`, anchorXZ[0], anchorXZ[2], solids)
       const station = { position: [slot.position[0], ground, slot.position[2]] as Vec3, rotationY: slot.rotationY }
       const anchor = stationLocalToWorld(station, STATION.avatar)
-      map.set(entry.slice(0, split), { ...station, anchor })
+      map.set(id, stableStation(`seat:${id}`, { ...station, anchor }))
     }
     return map
-  }, [stage, castKey, seatsKey, terrainHeights, origin])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, castKey, seatsKey, terrainHeights, origin, worldSpawn, groundPresetId, groundless, worldId, solidsVersion])
   // The ring as seated, with the homed ones moved to their homes (the mission wall stays with the ring).
   // Agents in another world (village-worlds.ts): not here at all, so nothing looks for them in this world.
   const worldsVersion = useVillageWorldsVersion()
@@ -1399,16 +2081,245 @@ export function VillageWorld() {
   const homed = useMemo(() => {
     const ids = new Set<string>()
     const map = new Map(placements)
+    const solids = solidsRef.current
+    const canResolveFree = Boolean(solids && (!solids.loading || solids.surfaces))
+    const terrainYAt = (x: number, z: number) => sampleTerrainHeightAt(terrainHeights, x, z)
+    const spawnFallback = worldSpawn?.position
+      ? { x: worldSpawn.position[0], z: worldSpawn.position[2], y: worldSpawn.position[1] }
+      : null
     for (const id of awayKey ? awayKey.split(',') : []) map.delete(id)
+
+    // Track claimed spots across agents actually present in this world so no two share the same spot,
+    // and any agent that loaded inside masonry/stone is freed to the nearest clear standing place.
+    const claimed: Array<{ x: number; z: number; minGap?: number }> = []
+    const worldKeyNow = String(worldId || '')
+    if (freeSpotCacheRef.current.world !== worldKeyNow) {
+      freeSpotCacheRef.current = { world: worldKeyNow, spots: new Map() }
+    }
+    const spotCache = freeSpotCacheRef.current.spots
+    const nowMs = Date.now()
+    const resolveCachedFree = (
+      cacheKey: string,
+      tx: number,
+      tz: number,
+      refY: number,
+      minGap: number,
+      angleBias: number,
+      anchor: { x: number; z: number; y?: number } | null = null,
+      extraOccupied?: ReadonlyArray<{ x: number; z: number; minGap?: number }>,
+      checkOwnSpot = true,
+    ): { x: number; y: number; z: number; found: boolean } => {
+      if (!solids || !canResolveFree) return { x: tx, y: refY, z: tz, found: false }
+      const occ = extraOccupied && extraOccupied.length > 0 ? [...claimed, ...extraOccupied] : claimed
+      const cached = spotCache.get(cacheKey)
+      if (cached) {
+        if (cached.found) {
+          // If the agent was previously shifted aside because an object was dragged onto its own spot,
+          // check whether its own spot (tx, tz) is clear again before reusing the shifted cache.
+          const shifted = checkOwnSpot && Math.hypot(cached.x - tx, cached.z - tz) > 1e-3
+          if (shifted) {
+            const ownOverlaps = occ.some(c => {
+              const g = c.minGap ?? minGap
+              return (tx - c.x) ** 2 + (tz - c.z) ** 2 < g * g
+            })
+            if (!ownOverlaps) {
+              const oty = terrainYAt(tx, tz)
+              const ownEv = evaluateStandingFloor(solids, tx, tz, refY, oty)
+              if (ownEv && !ownEv.lifted) {
+                spotCache.set(cacheKey, { x: tx, y: ownEv.y, z: tz, found: true, at: nowMs })
+                return { x: tx, y: ownEv.y, z: tz, found: true }
+              }
+            }
+          }
+          const overlapsClaimed = claimed.some(c => {
+            const g = c.minGap ?? minGap
+            return (cached.x - c.x) ** 2 + (cached.z - c.z) ** 2 < g * g
+          })
+          if (!overlapsClaimed) {
+            const cty = terrainYAt(cached.x, cached.z)
+            const cy = resolveAgentSurfaceY(solids, cached.x, cached.z, cached.y, cty, false, groundless)
+            const hasFloor = !solids.groundless || (floorAt(solids, cached.x, cached.z, cy) !== null)
+            if (hasFloor && Math.abs(cy - cached.y) <= 0.25 && standingClear(solids, cached.x, cached.z, cy)) {
+              cached.y = cy
+              return { x: cached.x, y: cy, z: cached.z, found: true }
+            }
+          }
+        } else if (nowMs - cached.at < 2000) {
+          // Throttle failed retries while an unrelated object is actively dragged across frames.
+          return { x: tx, y: refY, z: tz, found: false }
+        }
+      }
+      const res = findFreeStandingSpot({
+        solids,
+        x: tx,
+        z: tz,
+        refY,
+        terrainYAt,
+        anchor,
+        fallbackAnchor: anchor || solids.loading ? null : spawnFallback,
+        occupied: occ,
+        minGap,
+        angleBias,
+      })
+      spotCache.set(cacheKey, { x: res.x, y: res.y, z: res.z, found: res.found, at: nowMs })
+      return { x: res.x, y: res.y, z: res.z, found: res.found }
+    }
+
+    // Priority order for agents in this world:
+    // 1. Active temporary "Call here" spot (while called, without overwriting any saved home).
+    // 2. Explicit saved home (summoned agents, homed agents, or a home edited while called).
+    // 3. Called into this world with neither a temporary spot nor a saved home -> free spot near player.
+    // 4. Default ring seat / stage.
+    const homesCalls = getVillageHomesFile().calls
+    const keyById = new Map(roster.map(a => [a.id, a.identity || a.sessionId || a.id]))
+    const calledIds = new Set<string>()
+    if (!stage && callWorldId) {
+      for (const id of map.keys()) {
+        const key = keyById.get(id) || id
+        if (homesCalls[key] === callWorldId) calledIds.add(id)
+      }
+    }
+    for (const ck of spotCache.keys()) {
+      if (ck.startsWith('call:') && !calledIds.has(ck.slice(5))) spotCache.delete(ck)
+    }
+    const livePose = calledIds.size > 0 ? getPlayerAvatarPose() : null
+    const callAnchorPos = livePose
+      ? { x: livePose.position[0], z: livePose.position[2], y: livePose.position[1] }
+      : spawnFallback
+    const callForward: [number, number, number] = livePose
+      ? [livePose.forward[0], livePose.forward[1], livePose.forward[2]]
+      : [0, 0, 1]
+    const defaultCallPreferred = callAnchorPos ? spotInFront([callAnchorPos.x, callAnchorPos.y, callAnchorPos.z], callForward) : null
+
+    // 1. Called agents with an explicit temporary "Call here" spot (session-scoped).
+    if (calledIds.size > 0 && callWorldId) {
+      for (const id of calledIds) {
+        const key = keyById.get(id) || id
+        const pending = getTemporaryCallSpot(callWorldId, key)
+        if (!pending) continue
+        const prefY = pending.y ?? callAnchorPos?.y ?? (groundless ? undefined : terrainYAt(pending.x, pending.z))
+        if (prefY === undefined) continue
+        const ck = `call:${id}`
+        const free = canResolveFree
+          ? resolveCachedFree(
+              ck,
+              pending.x,
+              pending.z,
+              prefY,
+              AGENT_SPOT_MIN_GAP,
+              (agentSeed(id) % 16) * (Math.PI / 8),
+              null,
+              undefined,
+              false,
+            )
+          : { x: pending.x, y: prefY, z: pending.z, found: false }
+        if (canResolveFree && !free.found) continue
+        const fx = free.found ? free.x : pending.x
+        const fy = free.found ? free.y : prefY
+        const fz = free.found ? free.z : pending.z
+        const prevCall = prevStationByIdRef.current.get(ck)
+        const sameCallSpot = prevCall
+          && Math.hypot(fx - prevCall.anchor[0], fz - prevCall.anchor[2]) <= 1e-4
+        const yaw = sameCallSpot ? prevCall.rotationY : pending.yaw
+        claimed.push({ x: fx, z: fz })
+        map.set(id, stableStation(ck, stationAtAnchor([fx, fy, fz], yaw)))
+        ids.add(id)
+      }
+    }
+
+    // 2. Saved homes (summoned agents, homed agents, or an explicit home saved while called).
     for (const entry of homesKey ? homesKey.split('\u0002') : []) {
-      const [id, x, z, yaw] = entry.split('\u0001')
-      if (!map.has(id)) continue
-      const ground = sampleTerrainHeightAt(terrainHeights, Number(x), Number(z))
-      map.set(id, stationAtAnchor([Number(x), ground, Number(z)], Number(yaw)))
+      const [id, x, z, yaw, yStr] = entry.split('\u0001')
+      if (!map.has(id) || ids.has(id)) continue
+      const nx = Number(x)
+      const nz = Number(z)
+      const savedY = yStr !== '' && yStr !== undefined && Number.isFinite(Number(yStr)) ? Number(yStr) : undefined
+      const ground = resolveStationaryFloor(`home:${id}`, nx, nz, solids, savedY)
+      let fx = nx, fy = ground, fz = nz
+      if (canResolveFree) {
+        const ck = `home:${id}|${nx.toFixed(2)},${nz.toFixed(2)}|${savedY !== undefined ? savedY.toFixed(2) : ''}`
+        const free = resolveCachedFree(ck, nx, nz, savedY ?? ground, 0.85, (agentSeed(id) % 16) * (Math.PI / 8))
+        if (free.found) { fx = free.x; fy = free.y; fz = free.z }
+      }
+      claimed.push({ x: fx, z: fz })
+      map.set(id, stableStation(`home:${id}`, stationAtAnchor([fx, fy, fz], Number(yaw))))
       ids.add(id)
     }
+
+    // 3. Called agents with neither a temporary spot nor a saved home (e.g. direct /api/village/homes action="call"):
+    // place them on a free standing spot near the player instead of a far-off default ring seat.
+    if (calledIds.size > 0 && worldId && callAnchorPos && defaultCallPreferred) {
+      for (const id of calledIds) {
+        if (ids.has(id)) continue
+        const ck = `call:${id}`
+        const free = canResolveFree
+          ? resolveCachedFree(
+              ck,
+              defaultCallPreferred.x,
+              defaultCallPreferred.z,
+              callAnchorPos.y,
+              AGENT_SPOT_MIN_GAP,
+              (agentSeed(id) % 16) * (Math.PI / 8),
+              callAnchorPos,
+              [{ x: callAnchorPos.x, z: callAnchorPos.z, minGap: AGENT_SPOT_MIN_GAP }],
+              false,
+            )
+          : { x: defaultCallPreferred.x, y: callAnchorPos.y, z: defaultCallPreferred.z, found: false }
+        if (canResolveFree && !free.found) continue
+        const fx = free.found ? free.x : defaultCallPreferred.x
+        const fy = free.found ? free.y : callAnchorPos.y
+        const fz = free.found ? free.z : defaultCallPreferred.z
+        const prevCall = prevStationByIdRef.current.get(ck)
+        const sameCallSpot = prevCall
+          && Math.hypot(fx - prevCall.anchor[0], fz - prevCall.anchor[2]) <= 1e-4
+        const yaw = sameCallSpot ? prevCall.rotationY : Math.atan2(callAnchorPos.x - fx, callAnchorPos.z - fz)
+        claimed.push({ x: fx, z: fz })
+        map.set(id, stableStation(ck, stationAtAnchor([fx, fy, fz], yaw)))
+        ids.add(id)
+      }
+    }
+
+    // 4. Remaining present agents (ring seats / stage): ensure clear floor,
+    // headroom, no wall overlap, and no collision with homed or earlier seated agents.
+    if (canResolveFree) {
+      for (const [id, station] of map) {
+        if (ids.has(id)) continue
+        const ax = station.anchor[0], ay = station.anchor[1], az = station.anchor[2]
+        const ck = `${stage ? 'stage' : 'seat'}:${id}|${ax.toFixed(2)},${az.toFixed(2)}`
+        const free = resolveCachedFree(ck, ax, az, ay, AGENT_SPOT_MIN_GAP, (agentSeed(id) % 16) * (Math.PI / 8))
+        const fx = free.found ? free.x : ax
+        const fy = free.found ? free.y : ay
+        const fz = free.found ? free.z : az
+        claimed.push({ x: fx, z: fz })
+        if (free.found && (Math.abs(fx - ax) > 1e-4 || Math.abs(fy - ay) > 1e-4 || Math.abs(fz - az) > 1e-4)) {
+          const dx = fx - ax
+          const dz = fz - az
+          const shifted: VillageStationPlacement = {
+            position: [station.position[0] + dx, fy, station.position[2] + dz],
+            rotationY: station.rotationY,
+            anchor: [fx, fy, fz],
+          }
+          map.set(id, stableStation(`${stage ? 'stage' : 'seat'}:${id}`, shifted))
+        }
+      }
+    }
+
     return { ids, placements: map }
-  }, [placements, homesKey, terrainHeights, awayKey])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placements, homesKey, callsKey, terrainHeights, awayKey, worldSpawn, groundPresetId, groundless, worldId, callWorldId, solidsVersion, stage])
+
+  // Prune stale temporary "Call here" spots only after a real homes file has loaded from the server
+  // (never inside the placement memo, before /api/village/homes arrives on reload, or while a call is in flight).
+  const homesLoaded = hasVillageHomesLoaded()
+  useEffect(() => {
+    if (!homesLoaded || !callWorldId) return
+    const calls = getVillageHomesFile().calls
+    for (const entry of getWorldTemporaryCallSpots(callWorldId)) {
+      if (calls[entry.key] !== callWorldId && !hasPendingVillageCall(entry.key)) {
+        clearTemporaryCallSpot(callWorldId, entry.key)
+      }
+    }
+  }, [homesLoaded, callWorldId, callsKey])
 
   // The desks, and out of the registry again when they change or the village goes. One effect for both: a
   // separate cleanup-only effect used to run after this one on a hot reload (React re-runs every effect then)
@@ -1427,6 +2338,7 @@ export function VillageWorld() {
   const overlayZ = mobile ? OVERLAY_Z_MOBILE : OVERLAY_Z
 
   return (
+    <VillageSolidsContext.Provider value={solidsCtx}>
     <group name="oasis-village">
       {!stage && <VillagePlaza empty={roster.length === 0} origin={origin} />}
       {/* A summon playing: its circle opens where the agent will stand (summon-cast.ts). */}
@@ -1463,5 +2375,6 @@ export function VillageWorld() {
       {/* A video to watch (VillageWatch.tsx) is a page card: it is mounted in VillageHud, never in this 3D tree. */}
       <VillageShow />
     </group>
+    </VillageSolidsContext.Provider>
   )
 }

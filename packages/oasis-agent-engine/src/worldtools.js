@@ -25,7 +25,7 @@ const WEB = (process.env.OASIS_WEB_URL || 'http://127.0.0.1:4516').replace(/\/+$
 // or delete library files.
 const FREE_TOOLS = [
   'get_world_state', 'get_world_info', 'query_objects', 'search_assets', 'get_asset_catalog', 'list_worlds',
-  'place_object', 'modify_object', 'remove_object', 'self_craft_scene', 'get_craft_guide', 'get_craft_job',
+  'place_object', 'modify_object', 'remove_object', 'import_model', 'self_craft_scene', 'get_craft_guide', 'get_craft_job',
   'set_sky', 'set_ground_preset', 'paint_ground_tiles', 'add_light', 'modify_light', 'set_behavior',
   'walk_avatar_to', 'list_avatar_animations', 'play_avatar_animation',
   'screenshot_viewport', 'screenshot_avatar',

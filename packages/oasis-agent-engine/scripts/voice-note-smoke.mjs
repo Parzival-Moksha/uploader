@@ -8,6 +8,8 @@
 //   a node socket with no Origin         -> refused
 //   a socket with the page's Origin but a sender's secret -> refused (a secret is never his page)
 //   and the voice folder holds nothing new
+// warmVoiceMessage (he started recording: load the model) is his page's alone in the same way; from his page, for the
+// cloud, it loads nothing.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -55,18 +57,18 @@ const REFUSED = 'comes from his page only';
 const kept = () => (fs.existsSync(VOICE) ? fs.readdirSync(VOICE, { recursive: true }).length : 0);
 
 /** One voiceNote over HTTP, as the engine's other callers send commands. */
-async function overHttp(headers) {
-  const r = await fetch(`http://127.0.0.1:${PORT}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(NOTE) });
+async function overHttp(headers, cmd = NOTE) {
+  const r = await fetch(`http://127.0.0.1:${PORT}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(cmd) });
   return { status: r.status, error: String((await r.json().catch(() => ({})))?.error || '') };
 }
 
 /** One voiceNote over a socket opened with these headers; the engine's reply to it. */
-async function overSocket(headers) {
+async function overSocket(headers, cmd = NOTE) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers });
   try {
     await new Promise((res, rej) => { ws.on('error', rej); ws.on('message', (d) => { if (JSON.parse(String(d)).type === 'hello') res(); }); });
     const reply = new Promise((res) => ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.type === 'reply' && m.id === 7) res(m); }));
-    ws.send(JSON.stringify({ id: 7, ...NOTE }));
+    ws.send(JSON.stringify({ id: 7, ...cmd }));
     return await Promise.race([reply, sleep(10_000).then(() => ({ ok: null, error: 'no reply in 10 s' }))]);
   } finally { ws.close(); }
 }
@@ -86,6 +88,14 @@ try {
   check('a socket with no Origin is refused', s.ok === false && String(s.error).includes(REFUSED), JSON.stringify(String(s.error).slice(0, 90)));
   s = await overSocket({ origin: 'http://127.0.0.1:4516', 'x-oasis-sender-secret': senderSecret });
   check("the page's Origin with a sender's secret is refused", s.ok === false && String(s.error).includes(REFUSED), JSON.stringify(String(s.error).slice(0, 90)));
+
+  const WARM = { cmd: 'warmVoiceMessage', transcriber: 'local' };
+  h = await overHttp({ 'x-oasis-sender-secret': senderSecret }, WARM);
+  check("loading the voice message model with a sender's secret is refused", h.status === 400 && h.error.includes('only his page'), JSON.stringify(h.error.slice(0, 90)));
+  s = await overSocket({}, WARM);
+  check('and from a socket with no Origin', s.ok === false && String(s.error).includes('only his page'), JSON.stringify(String(s.error).slice(0, 90)));
+  s = await overSocket({ origin: 'http://127.0.0.1:4516' }, { ...WARM, transcriber: 'elevenlabs' });
+  check('his page may, and for the cloud nothing loads', s.ok === true && !JSON.stringify(s).includes('"warming":true'), JSON.stringify(s).slice(0, 120));
 
   check('and nothing was kept in the voice folder', kept() === before, `${before} -> ${kept()}`);
 } catch (e) {

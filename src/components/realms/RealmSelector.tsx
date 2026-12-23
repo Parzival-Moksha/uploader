@@ -8,6 +8,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
+import { isCollabWorldFenced } from '../../lib/collab/collab-session'
 import type { WorldVisibility } from '@/lib/xp'
 import { completeQuest } from '@/lib/quests'
 import { useUILayer } from '@/lib/input-manager'
@@ -126,6 +127,7 @@ export function RealmSelector({
   }, [activeWorldId, switchWorld])
 
   const createManualSnapshot = useCallback(async (worldId: string) => {
+    if (isCollabWorldFenced()) return
     try {
       await fetch(`/api/worlds/${worldId}/snapshots`, { method: 'PUT' })
       loadSnapshots(worldId)

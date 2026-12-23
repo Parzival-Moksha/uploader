@@ -41,6 +41,8 @@ export const DEFAULT_AGENT_ENGINE_URL = 'ws://127.0.0.1:4530/ws'
  */
 export const ENGINE_OLDER_THAN_PAGE = 'The agent engine is older than this page: restart it in Menu > Settings > Misc (Restart next to Agent engine).'
 export const ENGINE_OUTDATED_EVENT = 'oasis:engine-outdated'
+/** Only a head start: everything works without them, so an older engine that lacks them announces nothing. */
+const OPTIONAL_COMMANDS: ReadonlySet<string> = new Set<EngineCommandName>(['warmVoiceMessage'])
 /** Widened permissions the engine tells the page about when there is no Telegram (confirm.js): { lines } (SecurityNotices). */
 export const ENGINE_SECURITY_EVENT = 'oasis:engine-security'
 /** A new line of his log (detail: { entry }); OwnerLogList.tsx keeps the list. */
@@ -139,7 +141,7 @@ export type EyesCapturer = (agentId: string) => EyesPicture | null
 /** Does one step of the Council's scene and resolves with what to tell the moderator (rejects with why not). */
 export type StageHandler = (request: { action: string } & Record<string, unknown>) => Promise<unknown>
 
-const LONG_COMMANDS: Partial<Record<EngineCommandName, number>> = { listSessions: 60000, spawnAgent: 45000, observe: 45000, changeRuntime: 90000 }
+const LONG_COMMANDS: Partial<Record<EngineCommandName, number>> = { listSessions: 60000, spawnAgent: 45000, observe: 45000, changeRuntime: 90000, runOnlineMission: 90000 }
 
 export class AgentEngineClient {
   readonly url: string
@@ -264,6 +266,11 @@ export class AgentEngineClient {
   /** Wakes the dictation model (Moonshine) so the first words come fast; ElevenLabs voice typing needs no warming. */
   warmEars(engine?: 'elevenlabs' | 'local', model?: string) {
     return this.cmd('warmEars', { ...(engine ? { engine } : {}), ...(model ? { model } : {}) })
+  }
+
+  /** A voice message is being recorded: this computer's model for it loads now (his page only; nothing for the cloud). */
+  warmVoiceMessage(transcriber?: 'elevenlabs' | 'local', localModel?: string) {
+    return this.cmd('warmVoiceMessage', { ...(transcriber ? { transcriber } : {}), ...(transcriber !== 'elevenlabs' && localModel ? { localModel } : {}) })
   }
 
   /** Whisper on the graphics card for voice messages: its add-on's state, or (install) install it now, once. */
@@ -727,7 +734,7 @@ export class AgentEngineClient {
         else {
           const text = message.error || (failedInside && data?.error ? String(data.error) : `${pending.cmd} failed`)
           if (isUnknownCommandError(text)) {
-            if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(ENGINE_OUTDATED_EVENT, { detail: { cmd: pending.cmd } }))
+            if (typeof window !== 'undefined' && !OPTIONAL_COMMANDS.has(pending.cmd)) window.dispatchEvent(new CustomEvent(ENGINE_OUTDATED_EVENT, { detail: { cmd: pending.cmd } }))
             pending.reject(new Error(ENGINE_OLDER_THAN_PAGE))
           } else {
             // What the engine answered with it (needsRestart for a mode switch) rides on the error.

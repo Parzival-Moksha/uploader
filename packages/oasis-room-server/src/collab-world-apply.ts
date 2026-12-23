@@ -46,7 +46,11 @@ export class OnlineWorldCopy {
   /** Goes up with every change: the snapshot version the pages see. */
   version = 0
 
-  constructor(snapshot: string | null, private readonly maxBytes = ONLINE_LIMITS.snapshotBytes) {
+  constructor(
+    snapshot: string | null,
+    private readonly maxBytes = ONLINE_LIMITS.snapshotBytes,
+    private readonly canonicalize?: (worldObj: Record<string, unknown>) => void,
+  ) {
     this.reset(snapshot)
   }
 
@@ -55,6 +59,7 @@ export class OnlineWorldCopy {
     let parsed: unknown = {}
     try { parsed = snapshot ? JSON.parse(snapshot) : {} } catch { parsed = {} }
     this.state = sanitizeCollabWorld(parsed) || {}
+    this.canonicalize?.(this.state)
     this.text = JSON.stringify(this.state)
     this.bytesNow = Buffer.byteLength(this.text)
     this.dirty = false
@@ -62,6 +67,12 @@ export class OnlineWorldCopy {
   }
 
   get bytes(): number { return this.bytesNow }
+
+  /** Current catalog placement by id, or undefined (for canonicalizing merged object_updated results). */
+  placementById(id: string): Record<string, unknown> | undefined {
+    const found = itemOf(this.state.catalogPlacements, id)
+    return found ? { ...found } : undefined
+  }
 
   /** The world as JSON for the pages (cached until the next change). */
   json(): string {
@@ -74,7 +85,9 @@ export class OnlineWorldCopy {
    * caller logs it and keeps the last good save).
    */
   forStore(): string | null {
-    const text = JSON.stringify(sanitizeCollabWorld(this.state) || {})
+    const cleaned = sanitizeCollabWorld(this.state) || {}
+    this.canonicalize?.(cleaned)
+    const text = JSON.stringify(cleaned)
     const bytes = Buffer.byteLength(text)
     if (bytes > this.maxBytes) return null
     this.bytesNow = bytes

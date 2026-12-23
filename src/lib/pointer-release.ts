@@ -18,6 +18,7 @@
 const PENDING_MS = 1500
 
 let lockRequestedAt = -Infinity
+let lockRequestAbort: AbortController | null = null
 let cancelLockUntil = -Infinity
 const captures = new Map<number, Element>()
 /**
@@ -46,18 +47,26 @@ let notify: ((what: string) => void) | null = null
 
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
 
-/** A pointer-lock request is on its way (asked less than PENDING_MS ago, no answer yet). */
+/** Firefox tracks the request until its observer ends. Other browsers use the pending window. */
 export function lockRequestPending(at = now()): boolean {
-  return at - lockRequestedAt < PENDING_MS
+  return lockRequestAbort?.signal.aborted === false || at - lockRequestedAt < PENDING_MS
 }
 
-export function noteLockRequested(at = now()): void {
+export function noteLockRequested(at = now(), abort: AbortController | null = null): void {
+  lockRequestAbort?.abort()
+  lockRequestAbort = abort
   lockRequestedAt = at
 }
 
-/** The browser answered (locked, freed or refused). */
+/** Clear the pending window. Firefox's request observer settles separately. */
 export function noteLockSettled(): void {
   lockRequestedAt = -Infinity
+}
+
+function cancelLockRequest(): void {
+  lockRequestAbort?.abort()
+  lockRequestAbort = null
+  noteLockSettled()
 }
 
 /** Something to tell the owner when Escape had to free the mouse (GlobalNotice; set by a component). */
@@ -97,7 +106,7 @@ export function freeMouse(at = now()): string[] {
   if (lockRequestPending(at)) {
     // The lock may still land: give it straight back when it does.
     cancelLockUntil = at + PENDING_MS
-    noteLockSettled()
+    cancelLockRequest()
     freed.push('a pending pointer lock')
   }
   for (const [pointerId, element] of [...captures]) {
@@ -142,7 +151,7 @@ export function installPointerRelease(): () => void {
   const giveBackLock = () => {
     releaseHeldKeys()
     if (document.pointerLockElement) document.exitPointerLock()
-    noteLockSettled()
+    cancelLockRequest()
   }
   const onHidden = () => { if (document.visibilityState === 'hidden') giveBackLock() }
   const onBlur = () => {
@@ -163,6 +172,7 @@ export function installPointerRelease(): () => void {
   window.addEventListener('beforeunload', giveBackLock)
   document.addEventListener('visibilitychange', onHidden)
   return () => {
+    if (lockRequestAbort) cancelLockRequest()
     window.removeEventListener('pagehide', giveBackLock)
     window.removeEventListener('beforeunload', giveBackLock)
     document.removeEventListener('visibilitychange', onHidden)

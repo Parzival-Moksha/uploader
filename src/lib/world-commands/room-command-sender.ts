@@ -17,6 +17,51 @@ import { createDurableRetryGate } from './durable-retry'
 export const COMMAND_RATE_RETRIES = 3
 export const COMMAND_RATE_RETRY_MS = 300
 
+const RETRYING_REJECTED_TTL_MS = 30_000
+const retryingRejectedByWorld = new Map<string, Map<string, number>>()
+
+function markRetryingRejected(worldId: string, commandId: string): void {
+  let map = retryingRejectedByWorld.get(worldId)
+  if (!map) {
+    map = new Map()
+    retryingRejectedByWorld.set(worldId, map)
+  }
+  map.set(commandId, Date.now() + RETRYING_REJECTED_TTL_MS)
+}
+
+function clearRetryingRejected(worldId: string, commandId: string): void {
+  const map = retryingRejectedByWorld.get(worldId)
+  if (!map) return
+  map.delete(commandId)
+  if (map.size === 0) retryingRejectedByWorld.delete(worldId)
+}
+
+/** Clears all retrying-rejected markers for a world once a clean server snapshot reconciles it. */
+export function clearRetryingRejectedForWorld(worldId: string): void {
+  retryingRejectedByWorld.delete(worldId)
+}
+
+/** True while a durable room command on this world was refused (rate-limited) and is still waiting to retry. */
+export function hasRetryingRejectedWorldCommand(worldId: string): boolean {
+  const map = retryingRejectedByWorld.get(worldId)
+  if (!map || map.size === 0) return false
+  const now = Date.now()
+  for (const [id, expiresAt] of map.entries()) {
+    if (expiresAt <= now) map.delete(id)
+  }
+  if (map.size === 0) {
+    retryingRejectedByWorld.delete(worldId)
+    return false
+  }
+  return true
+}
+
+let legacyFallbackSaveWorldId: string | null = null
+/** Non-null only during a legacyFallback() saveWorldState() call, naming the world that command belonged to. */
+export function getLegacyFallbackSaveWorldId(): string | null {
+  return legacyFallbackSaveWorldId
+}
+
 export function isRateLimitedRejection(error: string | undefined): boolean {
   return !!error && /rate limited/i.test(error)
 }
@@ -33,7 +78,7 @@ export function shouldFallbackAfterCommandSendError(error: unknown): boolean {
   return true
 }
 
-export type CommandSettleOutcome = 'accepted' | 'rejected' | 'legacy'
+export type CommandSettleOutcome = 'accepted' | 'rejected' | 'superseded' | 'legacy'
 
 export interface RoomCommandSenderDeps {
   worldId: string
@@ -58,6 +103,12 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
   const setTimer = deps.setTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms))
   const warn = deps.warn ?? ((...args: unknown[]) => console.warn(...args))
   const gate = createDurableRetryGate(deps.isLive)
+  let abandoned = 0
+  const releaseGate = (): boolean => {
+    const prior = abandoned
+    gate.release()
+    return abandoned !== prior
+  }
 
   return mutation => {
     const command = legacyMutationToWorldCommand(mutation, {
@@ -75,13 +126,27 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
     // A relief stamp belongs to the relief between two resets: after a newer reset it is dropped, not sent.
     const stampEpoch = command.kind === 'terrain.brush' ? deps.terrainResetEpoch() : null
     const overtakenByReset = () => stampEpoch !== null && stampEpoch !== deps.terrainResetEpoch()
-    const dropQuietly = () => deps.markSettled(command.id, 'rejected')
+    const dropSuperseded = () => deps.markSettled(command.id, 'superseded')
+    const dropAbandoned = () => deps.markSettled(command.id, 'rejected')
+    const dropFromGate = () => {
+      if (overtakenByReset()) dropSuperseded()
+      else {
+        abandoned += 1
+        dropAbandoned()
+      }
+    }
 
     const legacyFallback = () => {
       try {
-        if (commandIsDurable) deps.markSettled(command.id, 'legacy')
+        if (commandIsDurable) {
+          deps.markSettled(command.id, 'legacy')
+          clearRetryingRejected(deps.worldId, command.id)
+        }
         deps.sendMutation(mutation)
-        setTimer(() => deps.saveWorldState(), 0)
+        setTimer(() => {
+          legacyFallbackSaveWorldId = deps.worldId
+          try { deps.saveWorldState() } finally { legacyFallbackSaveWorldId = null }
+        }, 0)
       } catch (fallbackError) {
         warn('[oasis-room] legacy mutation fallback failed:', mutation.kind, fallbackError)
         deps.requestRecovery()
@@ -95,35 +160,48 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
           // sent; newer ones wait behind it), not the world loaded again over it.
           if (event.kind === 'command.rejected' && commandIsDurable && attempt < COMMAND_RATE_RETRIES
             && isRateLimitedRejection(event.error) && !overtakenByReset() && gate.mayRetry(seq)) {
+            markRetryingRejected(deps.worldId, command.id)
             setTimer(() => {
-              if (!gate.live()) {
-                // The connection went away during the wait: nothing more goes through it.
-                dropQuietly()
-                gate.release()
-                return
-              }
               if (overtakenByReset()) {
                 // A Reset Relief came during the wait: this stamp's relief is gone here, so it is gone there too.
-                dropQuietly()
+                // If releasing the queue abandoned any held command on a dead connection, request recovery once.
+                dropSuperseded()
+                clearRetryingRejected(deps.worldId, command.id)
+                if (releaseGate()) deps.requestRecovery()
+                return
+              }
+              if (!gate.live()) {
+                // The connection went away while a refused command waited to retry: keep it rejected and request recovery
+                // so a later local edit cannot flush the refused change before a clean snapshot reconciles the world.
+                dropAbandoned()
+                clearRetryingRejected(deps.worldId, command.id)
                 gate.release()
+                deps.requestRecovery()
                 return
               }
               if (gate.stillNewest(seq)) { attemptSend(attempt + 1); return }
               warn('[oasis-room] refused change overtaken by a newer one; loading the world again:', command.kind)
               deps.markSettled(command.id, 'rejected')
+              clearRetryingRejected(deps.worldId, command.id)
               gate.release()
               deps.requestRecovery()
             }, COMMAND_RATE_RETRY_MS * (attempt + 1))
             return
           }
-          if (commandIsDurable && attempt > 0) gate.release()
+          const releasedAbandoned = commandIsDurable && attempt > 0 ? releaseGate() : false
           if (event.kind === 'command.rejected' && commandIsDurable && overtakenByReset()) {
-            // Refused, and its relief was reset meanwhile: nothing to recover.
-            dropQuietly()
+            // Refused, and its relief was reset meanwhile: nothing to recover unless releasing abandoned held commands.
+            dropSuperseded()
+            clearRetryingRejected(deps.worldId, command.id)
+            if (releasedAbandoned) deps.requestRecovery()
             return
           }
           if (commandIsDurable) {
             deps.markSettled(command.id, event.kind === 'command.accepted' ? 'accepted' : 'rejected')
+            clearRetryingRejected(deps.worldId, command.id)
+          }
+          if (event.kind === 'command.accepted' && releasedAbandoned) {
+            deps.requestRecovery()
           }
           if (event.kind === 'command.rejected') {
             warn('[oasis-room] command rejected:', command.kind, event.error || command.id)
@@ -141,6 +219,7 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
           } else {
             if (!commandIsDurable) return
             deps.markSettled(command.id, 'rejected')
+            clearRetryingRejected(deps.worldId, command.id)
             deps.requestRecovery()
           }
         })
@@ -150,7 +229,7 @@ export function createRoomCommandSender(deps: RoomCommandSenderDeps): (mutation:
 
     if (commandIsDurable) {
       // Held behind a retry, a stamp is checked again when its turn comes.
-      gate.submit(startSend, dropQuietly, overtakenByReset)
+      gate.submit(startSend, dropFromGate, overtakenByReset)
     } else {
       startSend(0)
     }

@@ -73,8 +73,10 @@ export function useMissionLook(file: string | null, lane: WorkLane): { seconds: 
       // would never give it back; Merge Kid on d997e3be).
       const held = workFocusNow()
       if (mine && (held.mission || !held.agent)) setWorkFocus({ agent: before && before.key === focusedAgentKey() ? before : null, mission: null })
-      // A pause belongs to the look: closing the mission, or Mindcraft, must never leave all work uncounted (Merge Goat).
-      setWorkPaused(false)
+      // Only a look-only pause expires on leaving. X never resumes a paused Start clock, even
+      // when the detail being closed was on a different mission. A run has its own server pause.
+      const active = getWorkVowState().snapshot?.active
+      if (!active || active.run) setWorkPaused(false)
     }
   }, [file, lane])
   return { seconds, paused: state.paused === true, running: state.running, togglePause: () => setWorkPaused(!(getWorkVowState().paused === true)) }

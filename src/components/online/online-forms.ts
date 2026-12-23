@@ -7,7 +7,7 @@ export function normalInvite(input: string, origin: string): string | null {
   try {
     const url = new URL(value)
     if (url.origin !== new URL(origin).origin || url.username || url.password) return null
-    if (!/^https?:$/.test(url.protocol) || !/^#join=[A-Za-z0-9_-]{22}$/.test(url.hash)) return null
+    if (!/^https?:$/.test(url.protocol) || !/^#(?:(?:join|invite|world)=[A-Za-z0-9_-]{22}|code=[A-HJ-NP-Z2-9]{6})$/.test(url.hash)) return null
     return value
   } catch { return null }
 }
@@ -15,7 +15,13 @@ export function normalInvite(input: string, origin: string): string | null {
 export function roomPassword(raw: string): string | null {
   const password = raw.normalize('NFKC')
   const size = Array.from(password).length
-  return !size || (size >= 8 && size <= 128) ? password : null
+  return size <= 128 ? password : null
+}
+
+/** Said under the field, blocks nothing. */
+export const passwordHint = (raw: string): string => {
+  const size = Array.from(raw.normalize('NFKC')).length
+  return size > 0 && size < 8 ? 'Short passwords are easy to guess.' : 'Up to 128 characters'
 }
 
 export function cleanText(value: string, limit: number) {
@@ -27,11 +33,12 @@ export function onlineWorldsFor(worlds: readonly OnlineWorld[], tab: 'mine' | 'p
 }
 
 export function worldCommand(draft: WorldOptions, editing: OnlineWorld | undefined, password: string, remove: boolean): OnlineAction | null {
-  const { visibility, anyoneCanEdit, pvpEnabled } = draft
+  const { visibility, anyoneCanEdit, pvpEnabled, speak } = draft
   const name = cleanText(draft.name, 64).trim()
   const normalized = roomPassword(password)
   if (!name || (editing && !editing.owned) || normalized === null) return null
-  const options = { name, visibility, anyoneCanEdit, pvpEnabled }
+  const options = { name, visibility, anyoneCanEdit, pvpEnabled, ...(speak ? { speak } : {}),
+    ...(editing?.owned && typeof draft.visitorVoice === 'boolean' ? { visitorVoice: draft.visitorVoice } : {}) }
   const change = normalized ? { password: normalized } : {}
   if (!editing) return { type: 'create', options, ...change }
   return { type: 'settings', id: editing.id, options, ...(remove && editing.hasPassword ? { password: null } : change) }

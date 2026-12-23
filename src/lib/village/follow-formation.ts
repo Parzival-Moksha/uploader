@@ -1,0 +1,203 @@
+import { floorAt, HEAD, RADIUS, standingClear, STEP, type SolidQuery } from '../forge/solids'
+import { FOLLOW, segmentGap, turnToward, VISIT, watchInReach, type FollowState, type FollowTarget, type VisitSpot } from './village-follow'
+
+const PITCH = 1.6
+const BACK = FOLLOW.stopDistance + 0.3
+export const BODY_GAP = VISIT.clearance
+
+/** Try the ordinary queue first. On a cramped deck only the called visitor
+ * may come closer. Keep this choice with that goal until the next pick. */
+export function chooseVisitPlace<T extends { found: boolean }>(search: (ownerGap: number) => T) {
+  const normal = search(FOLLOW.stopDistance)
+  if (normal.found) return { place: normal, ownerGap: FOLLOW.stopDistance }
+  return { place: search(BODY_GAP), ownerGap: BODY_GAP }
+}
+
+/** A raised deck with terrain far below it is an edge too. Never treat a lower floor as a step. */
+function supported(solids: SolidQuery, x: number, z: number, y: number, terrain: (x: number, z: number) => number) {
+  const floor = floorAt(solids, x, z, y)
+  const ground = solids.groundless ? -Infinity : terrain(x, z)
+  const h = Math.max(floor ?? -Infinity, ground)
+  return Math.abs(y - h) <= STEP + 0.15 && standingClear(solids, x, z, h)
+}
+
+/** Stable per agent, including after a change of lane. No random motion at rest. */
+function personalPlace(id: string) {
+  let seed = 2166136261
+  for (let i = 0; i < id.length; i++) seed = Math.imul(seed ^ id.charCodeAt(i), 16777619) >>> 0
+  const angle = (seed % 360) * Math.PI / 180
+  const radius = 0.1 + ((seed >>> 8) % 101) / 1000
+  return { x: 0, z: 0, side: radius * Math.cos(angle), back: radius * Math.sin(angle), lag: 0.02 + (seed % 111) / 1000 }
+}
+
+/** A single plan per scene frame, shared by every follower. Keep the same places through turns.
+ * On joining, leaving or changing lane count, fill front to back from the nearest available feet. */
+export class FollowFormation {
+  private frame = -1
+  private time = 0
+  private readonly trail: Array<VisitSpot & { t: number }> = []
+  private yaw = NaN
+  private columns = 0
+  private flanking = false
+  private visitors = false
+  private readonly spots = new Map<FollowState, ReturnType<typeof personalPlace>>()
+
+  get singleFile() { return this.columns === 1 }
+  get hasVisitors() { return this.visitors }
+
+  place(self: FollowState, group: ReadonlyMap<string, FollowState>, owner: FollowTarget,
+    solids: SolidQuery | null, y: number, terrain: (x: number, z: number) => number, dt: number, frame: number) {
+    if (frame !== this.frame || !this.spots.has(self)) {
+      this.frame = frame
+      const active = [...group.values()]
+      this.visitors = active.some(state => state.mode === 'visit')
+      const members = active.filter(state => state.mode === 'follow')
+      if (members.length < 2) {
+        this.spots.clear()
+        this.yaw = NaN
+        return null
+      }
+      const changed = members.length !== this.spots.size || members.some(state => !this.spots.has(state))
+      const facing = Math.atan2(owner.forwardX || 0, owner.forwardZ || 0)
+      // On a bridge don't rotate a long line out over the void for a glance.
+      // Face back down the deck at once on a U-turn so the lead agent can yield.
+      const keepAxis = solids && this.singleFile && !changed && Math.abs(Math.sin(facing - this.yaw)) > 0.5
+        && !supported(solids, owner.x - BACK * Math.sin(facing), owner.z - BACK * Math.cos(facing), y, terrain)
+      const behindMissing = !!solids?.groundless
+        && floorAt(solids, owner.x - BACK * Math.sin(facing), owner.z - BACK * Math.cos(facing), y + 1) === null
+      if (changed || (behindMissing && !keepAxis) || (this.singleFile && Math.cos(facing - this.yaw) < -0.85)) this.yaw = facing
+      else if (!keepAxis) this.yaw = turnToward(this.yaw, facing, 1.15 * Math.min(dt, 0.1))
+      const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw)
+      // Compare both shoulders to the centre of the same tread, not the owner's higher step.
+      let columns = members.length > 2 ? 4 : 2
+      if (solids) {
+        for (const back of [0, BACK]) {
+          const x = owner.x - back * fx, z = owner.z - back * fz
+          const h = floorAt(solids, x, z, y + back * 0.4) ?? (solids.groundless ? y : terrain(x, z))
+          for (const sign of [-1, 1]) {
+            while (columns > 1) {
+              const offset = sign * ((columns - 1) * PITCH / 2 + RADIUS)
+              if (supported(solids, x + offset * fz, z - offset * fx, h, terrain)) break
+              columns /= 2
+            }
+          }
+        }
+      }
+      // At the end of a platform there may be no deck behind the player. Keep
+      // the middle clear with a queue on either shoulder if both are supported.
+      const flank = !!solids && behindMissing && !keepAxis
+        && [-BACK, BACK].every(side => supported(solids, owner.x + side * fz, owner.z - side * fx, y, terrain))
+      if (flank) columns = 2
+      const assign = changed || columns !== this.columns || flank !== this.flanking
+      this.flanking = flank
+      this.columns = columns
+      const ids = assign ? new Map([...group].map(([id, state]) => [state, id] as const)) : null
+      if (assign) this.spots.clear()
+      // Each agent follows the same short trail a fraction of a second apart.
+      // Reset on a new formation or a teleport. Narrow lines yield immediately.
+      const last = this.trail[this.trail.length - 1]
+      if (assign || columns === 1 || (last && Math.hypot(last.x - owner.x, last.z - owner.z) > FOLLOW.teleportDistance)) this.trail.length = 0
+      this.time += Math.max(dt, 0)
+      this.trail.push({ t: this.time, x: owner.x, z: owner.z })
+      while (this.trail.length > 1 && this.trail[1].t < this.time - 0.15) this.trail.shift()
+      const ordered = this.spots.values()
+      for (let i = 0, n = members.length; i < n; i++) {
+        const lane = i % columns
+        const offset = flank ? BACK : (lane < 2 ? 0.5 : 1.5) * PITCH
+        const side = columns === 1 ? 0 : (lane % 2 ? 1 : -1) * offset
+        const row = Math.floor(i / columns)
+        const back = flank ? -row * PITCH : BACK + row * PITCH
+        let spot
+        if (ids) {
+          const x = owner.x - back * fx + side * fz, z = owner.z - back * fz - side * fx
+          const distance = (p: VisitSpot) => (p.x - x) ** 2 + (p.z - z) ** 2
+          const nearest = members.reduce((a, b) => distance(a) <= distance(b) ? a : b)
+          spot = personalPlace(ids.get(nearest)!)
+          this.spots.set(nearest, spot)
+          members.splice(members.indexOf(nearest), 1)
+        } else spot = ordered.next().value!
+        const lateral = columns === 1 ? 0 : spot.side
+        // Interpolate across uneven frames so a change of frame rate cannot skip a stride.
+        const t = this.time - spot.lag
+        const index = this.trail.findIndex(sample => sample.t >= t)
+        const a = this.trail[Math.max(0, index - 1)], b = this.trail[index]
+        const u = a === b ? 0 : (t - a.t) / (b.t - a.t)
+        spot.x = a.x + (b.x - a.x) * u - (back + spot.back) * fx + (side + lateral) * fz
+        spot.z = a.z + (b.z - a.z) * u - (back + spot.back) * fz - (side + lateral) * fx
+      }
+    }
+    return this.spots.get(self) ?? null
+  }
+}
+
+export function stepFormation(state: FollowState, owner: FollowTarget, goal: VisitSpot, dt: number, singleFile: boolean, watching = false) {
+  const step = Math.min(dt, 0.1)
+  const dx = goal.x - state.x, dz = goal.z - state.z
+  const left = Math.hypot(dx, dz)
+  const distance = Math.hypot(state.x - owner.x, state.z - owner.z)
+  const speed = Number.isFinite(state.lastX) ? Math.hypot(owner.x - state.lastX, owner.z - state.lastZ) / step : 0
+  state.lastX = owner.x
+  state.lastZ = owner.z
+  const ahead = ((state.x - owner.x) * (owner.forwardX ?? 0) + (state.z - owner.z) * (owner.forwardZ ?? 0)) / Math.max(distance, 1e-6)
+  const hold = watching && state.act === 'stand' && watchInReach(ahead, distance, speed)
+  // There is no passing lane on a narrow deck. Yield via the existing checked
+  // teleport landing path, never by walking through the player or off the deck.
+  const yieldOnBridge = singleFile && distance < BACK && left > 2
+    && (state.x - owner.x) * (goal.x - owner.x) + (state.z - owner.z) * (goal.z - owner.z) < 0
+  const far = distance > FOLLOW.teleportDistance || yieldOnBridge
+  const moved = !hold && left > 0.01
+  const yaw = state.yaw
+  state.act = moved && !far ? 'walk' : 'stand'
+  if (moved) {
+    const scale = far ? 1 : Math.min(1, Math.min(FOLLOW.runSpeed, FOLLOW.walkSpeed + left * 3) * step / left)
+    state.x += dx * scale
+    state.z += dz * scale
+  }
+  const face = state.act === 'walk' ? Math.atan2(dx, dz) : Math.atan2(owner.x - state.x, owner.z - state.z)
+  state.yaw = turnToward(yaw, face, FOLLOW.turnRate * step)
+  return { moved, turned: yaw !== state.yaw, arrivedHome: false }
+}
+
+type Anchor = readonly [number, number, number]
+
+/** Test the proposed step against the last published feet of all neighbours, walking or still.
+ * Already overlapping bodies may separate. Never move a neighbour to make room. */
+export function crowdStep(from: VisitSpot, to: VisitSpot, owner: FollowTarget, peers: readonly Anchor[],
+  y: number, solids: SolidQuery | null, terrain: (x: number, z: number) => number, dt: number, goal?: VisitSpot | null,
+  ownerGap: number = FOLLOW.stopDistance) {
+  const dx = to.x - from.x, dz = to.z - from.z
+  const ox = from.x - owner.x, oz = from.z - owner.z
+  const distance = Math.hypot(ox, oz)
+  const retreat = distance < ownerGap - 1e-6
+  const stride = Math.hypot(dx, dz)
+  const reach = retreat
+    ? Math.max(stride, Math.min(ownerGap - distance + 0.01, FOLLOW.runSpeed * Math.min(dt, 0.1)))
+    : stride
+  if (reach < 1e-6) return from
+  const heading = retreat ? Math.atan2(oz, ox) : Math.atan2(dz, dx)
+  // Prefer the direct step. Try glancing past a body on either side before waiting.
+  let maxTurn = distance > ownerGap + reach ? 10 : 12
+  for (let i = 0; i <= maxTurn; i++) {
+    // At an occupied mark, wait for the other body to leave instead of shuffling left and right.
+    if (i === 1 && !retreat && goal && Math.hypot(goal.x - from.x, goal.z - from.z) < BODY_GAP + reach
+      && peers.some(p => Math.abs(p[1] - y) <= HEAD && Math.hypot(p[0] - goal.x, p[2] - goal.z) < BODY_GAP)) return from
+    const angle = heading + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * Math.PI / 12
+    const direct = i === 0 && !retreat
+    const x = direct ? to.x : from.x + reach * Math.cos(angle)
+    const z = direct ? to.z : from.z + reach * Math.sin(angle)
+    if (segmentGap(from.x, from.z, x, z, owner.x, owner.z) < Math.min(ownerGap, distance) - 1e-6) continue
+    if (peers.some(p => {
+      if (Math.abs(p[1] - y) > HEAD) return false
+      return segmentGap(from.x, from.z, x, z, p[0], p[2]) < BODY_GAP
+        && Math.hypot(from.x - p[0], from.z - p[2]) >= BODY_GAP
+    })) continue
+    // Let the tail of a line continue along a bridge while the front fans out.
+    // A perpendicular step over an edge must stop, not drift along it.
+    if (solids && !supported(solids, x, z, y, terrain)) {
+      if (direct) maxTurn = 8 // Require at least half the stride towards the goal along the edge.
+      continue
+    }
+    return { x, z }
+  }
+  return from
+}

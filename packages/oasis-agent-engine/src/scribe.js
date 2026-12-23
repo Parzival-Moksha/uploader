@@ -3,14 +3,13 @@
 // for voice notes: scribe_v2, no audio-event tags, the village's names as key terms; the key is never logged or sent to
 // the page) or on this computer (the owner, 27 Nov: "voice typing ... local or cloud, and also the voice messages,
 // separately"; "Moonshine Medium ... could we use the same thing for voice messages?"): the same Moonshine Medium helper
-// voice typing runs (ears.py), fed the whole recording, on one thread at below-normal priority, so the Oasis keeps its
-// frame rate and nothing leaves the PC.
+// voice typing runs (ears.py), fed the whole recording; nothing leaves the PC. The model loads when he starts recording
+// and stays for ten minutes after the last message (warm-ears.js).
 // His voice is kept where nothing cleans it away (it was in the Windows temp folder): <voiceDir>/messages for voice
 // messages and <voiceDir>/typing for what he voice-typed (the owner: "whenever I voice type ... I want it to be recorded
 // and saved together with its text"), each recording with a .json beside it: which agent, when, the words. voiceDir is a
 // machine setting (OASIS_VOICE_DIR), else ~/oasis-voice: outside every repository, so no commit can take it.
 import { spawn } from 'node:child_process';
-import readline from 'node:readline';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readScribeKey } from './telegram.js';
 import { registerAttachment } from './files.js';
-import { COHERE_MODEL, GPU_MODELS, MESSAGE_MODELS, cohereAddonState, cohereInstalled, cohereRunDevice, cohereThreads, earsCudaDirs, earsPaths, gpuAddonState, messageModelDefault, pickModel, startCohereAddonInstall } from './ears.js';
+import { COHERE_MODEL, GPU_MODELS, MESSAGE_MODELS, cohereAddonState, cohereCpuOnly, cohereDevice, cohereInstalled, cohereThreads, earsCudaDirs, earsPaths, gpuAddonState, headsetStreaming, messageModelDefault, pickModel, startCohereAddonInstall } from './ears.js';
+import { createMessageEars } from './warm-ears.js';
 import { setting } from './settings.js';
 
 const SCRIBE_API = 'https://api.elevenlabs.io/v1/speech-to-text';
@@ -91,7 +91,7 @@ export function cohereFallback() {
  */
 export async function localTranscribe(file, { timeoutMs = 3_600_000, model: asked, log } = {}) {
   const model = pickModel(asked, MESSAGE_MODELS, messageModelDefault());
-  if (model !== COHERE_MODEL) return { ...(await hear(file, model, { timeoutMs })), model, fellBack: null };
+  if (model !== COHERE_MODEL) return { ...(await hear(file, model, { timeoutMs, log })), model, fellBack: null };
   let why = '';
   if (!cohereInstalled()) {
     why = 'its add-on is not installed';
@@ -100,77 +100,73 @@ export async function localTranscribe(file, { timeoutMs = 3_600_000, model: aske
   }
   if (!why) {
     try {
-      return { ...(await hear(file, model, { timeoutMs, threads: cohereThreads(), device: cohereRunDevice(), log })), model, fellBack: null };
+      return { ...(await hear(file, model, { timeoutMs, log })), model, fellBack: null };
     } catch (e) {
       why = e.message;
     }
   }
   const instead = cohereFallback();
   log?.(`voice message: Cohere Nano could not hear it (${String(why).slice(0, 200)}); ${LOCAL_MODEL_NAMES[instead]} heard it instead`);
-  return { ...(await hear(file, instead, { timeoutMs })), model: instead, fellBack: `Cohere Nano: ${String(why).slice(0, 200)}` };
+  return { ...(await hear(file, instead, { timeoutMs, keepWarm: false, log })), model: instead, fellBack: `Cohere Nano: ${String(why).slice(0, 200)}` };
+}
+
+/** ears.py for one spec of the message ears (warm-ears.js); it says its own pid, for its priority. */
+function spawnHelper({ model, device, threads, python, models }) {
+  return spawn(python, [EARS_PY, '--model', model, '--models-dir', models, '--threads', String(threads)], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MOONSHINE_ORT_SINGLE_THREAD: '1', EARS_CUDA_DIRS: earsCudaDirs().join(path.delimiter), EARS_COHERE_DEVICE: device, EARS_TELL_PID: '1' } });
+}
+
+/** A recording as 16 kHz mono PCM, through ffmpeg. */
+const decoder = (file) => (level) => {
+  const ff = spawn(ffmpegPath(), ['-loglevel', 'error', '-i', file, '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  ff.on('error', () => { /* no sound comes out: no words */ });
+  if (level !== 'normal') lower(ff);
+  return { pcm: ff.stdout, stop: () => { try { ff.kill(); } catch { /* done */ } } };
+};
+
+const messageEars = createMessageEars({ spawnHelper, inHeadset: headsetStreaming });
+/** The engine is stopping: the loaded model goes too. */
+export function stopMessageEars() { messageEars.stop(); }
+
+/** Which helper hears messages with this model: Cohere on the graphics card where it can (the processor while the
+ *  headset streams, and where its install has no CUDA), the others on one thread. */
+function helperSpec(model, { headset = false } = {}) {
+  const { python, models } = earsPaths();
+  if (!python) throw new Error('Local transcription needs the voice helper: press the microphone on a text field once to install it.');
+  if (GPU_MODELS.includes(model) && gpuAddonState().state !== 'ready') throw new Error('Whisper Turbo needs its graphics-card add-on.');
+  if (model !== COHERE_MODEL) return { model, device: 'cpu', threads: 1, python, models };
+  return { model, device: headset || cohereCpuOnly() ? 'cpu' : cohereDevice(), threads: cohereThreads(), python, models };
 }
 
 /**
- * One recording through one model of the helper: ffmpeg turns it into 16 kHz mono PCM, a helper of its own (ears.py, the
- * one voice typing uses, but not the live one: dictation goes on undisturbed) hears it, the settled lines are the text.
- * Below normal priority; one thread (Cohere: cohereThreads). Resolves { text, audioS, seconds }.
+ * He started recording a voice message that this computer will hear: its model loads while he talks (the owner, 22 Dec:
+ * nothing happened for 20 to 30 seconds after he pressed send). Said again every few minutes while he records. Nothing
+ * is ever installed or downloaded from here, and it never throws. -> { warming, ready }
  */
-function hear(file, model, { timeoutMs, threads = 1, device = 'cpu', log = null }) {
-  return new Promise((resolve, reject) => {
-    const { python, models } = earsPaths();
-    if (!python) { reject(new Error('Local transcription needs the voice helper: press the microphone on a text field once to install it.')); return; }
-    if (GPU_MODELS.includes(model) && gpuAddonState().state !== 'ready') { reject(new Error('Whisper Turbo needs its graphics-card add-on.')); return; }
-    const t0 = Date.now();
-    const ears = spawn(python, [EARS_PY, '--model', model, '--models-dir', models, '--threads', String(threads)], { windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', MOONSHINE_ORT_SINGLE_THREAD: '1', EARS_CUDA_DIRS: earsCudaDirs().join(path.delimiter), EARS_COHERE_DEVICE: device } });
-    lower(ears);
-    let finished = false;
-    const finish = (err, value) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      try { ears.stdin.write(JSON.stringify({ t: 'quit' }) + '\n'); } catch { /* gone */ }
-      setTimeout(() => { try { ears.kill(); } catch { /* gone */ } }, 2000);
-      if (err) reject(err); else resolve(value);
-    };
-    const timer = setTimeout(() => finish(new Error('the local transcription took too long')), timeoutMs);
-    const lines = new Map();
-    let buf = '';
-    const send = (msg) => new Promise((r) => { if (!ears.stdin.write(JSON.stringify(msg) + '\n')) ears.stdin.once('drain', r); else r(); });
-    ears.on('error', (e) => finish(new Error(`the voice helper did not start (${e.code || e.message})`)));
-    let errTail = '';
-    ears.on('exit', (code) => finish(new Error(`the voice helper stopped (${code ?? '?'})${errTail.trim() ? `: ${errTail.trim().split('\n').pop().slice(0, 200)}` : ''}`)));
-    ears.stderr.on('data', (d) => { errTail = (errTail + d).slice(-600); });
-    // Cohere says where it runs and what each piece cost (the graphics card's peak memory): into the engine's log
-    if (log) readline.createInterface({ input: ears.stderr }).on('line', (l) => { if (l.startsWith('cohere: ')) log(`voice message: ${l}`); });
-    ears.stdout.on('data', async (d) => {
-      buf += d;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        let m; try { m = JSON.parse(line); } catch { continue; }
-        if (m.t === 'ready') feed().catch((e) => finish(e));
-        else if (m.t === 'final' && m.sid === 1) lines.set(m.line, m.text);
-        else if (m.t === 'stopped' && m.sid === 1) {
-          const text = [...lines.entries()].sort((a, b) => a[0] - b[0]).map((e) => e[1]).filter(Boolean).join(' ').trim();
-          finish(null, { text, audioS: m.audio_s, seconds: Math.round((Date.now() - t0) / 100) / 10 });
-        } else if (m.t === 'error') finish(new Error(`the voice helper: ${String(m.text || '').slice(0, 160)}`));
-      }
-    });
-    const feed = async () => {
-      await send({ t: 'start', sid: 1, lang: 'en' });
-      const ff = spawn(ffmpegPath(), ['-loglevel', 'error', '-i', file, '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'], { windowsHide: true });
-      lower(ff);
-      let rest = Buffer.alloc(0);
-      for await (const chunk of ff.stdout) {
-        const all = rest.length ? Buffer.concat([rest, chunk]) : chunk;
-        const even = all.length - (all.length % 6400); // whole 200 ms pieces of 16-bit samples
-        for (let o = 0; o < even; o += 6400) await send({ t: 'audio', pcm: all.subarray(o, o + 6400).toString('base64') });
-        rest = all.subarray(even);
-      }
-      if (rest.length > 1) await send({ t: 'audio', pcm: rest.subarray(0, rest.length - (rest.length % 2)).toString('base64') });
-      await send({ t: 'stop' });
-    };
-  });
+export function warmMessageEars({ model: asked, log } = {}) {
+  try {
+    const model = pickModel(asked, MESSAGE_MODELS, messageModelDefault());
+    if (model === COHERE_MODEL && !cohereInstalled()) return { warming: false, ready: false };
+    const headset = headsetStreaming();
+    const spec = helperSpec(model, { headset });
+    if (!fs.existsSync(spec.python)) return { warming: false, ready: false };
+    return messageEars.prepare(spec, { headset: spec.device === 'cuda' ? { ...spec, device: 'cpu' } : null, log });
+  } catch { return { warming: false, ready: false }; }
+}
+
+/**
+ * One recording through one model of the helper: ffmpeg turns it into 16 kHz mono PCM, the message ears (warm-ears.js;
+ * not the live ones: dictation goes on undisturbed) hear it, the settled lines are the text. At normal priority, since
+ * he is waiting for his own words, but below normal in the headset, whose picture must not stutter.
+ * Resolves { text, audioS, seconds }.
+ */
+async function hear(file, model, { timeoutMs, keepWarm = true, log = null }) {
+  const headset = headsetStreaming();
+  const spec = helperSpec(model, { headset });
+  const t0 = Date.now();
+  const { text, audioS, waitedMs } = await messageEars.hear(spec, decoder(file), { timeoutMs, level: headset ? 'below' : 'normal', keepWarm, log });
+  const seconds = Math.round((Date.now() - t0) / 100) / 10;
+  log?.(`voice message: ${Math.round(audioS || 0)} s heard in ${seconds} s by ${LOCAL_MODEL_NAMES[model] || model} (${waitedMs < 100 ? 'its model was loaded' : `${(waitedMs / 1000).toFixed(1)} s of it waiting for the model`})`);
+  return { text, audioS, seconds };
 }
 
 function keep(kind, audio, type) {

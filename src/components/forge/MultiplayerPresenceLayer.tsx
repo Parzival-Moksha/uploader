@@ -30,6 +30,7 @@ import {
 } from '@/lib/multiplayer-identity'
 import { isShippedGalleryAvatar } from '@/lib/collab/collab-avatar-client'
 import { withProfileAvatarBust } from '@/lib/profile-avatar-url'
+import { DEFAULT_PROFILE_AVATAR_3D_URL } from '@/lib/profile-defaults'
 import { readProfile } from '@/lib/profile-client'
 import { showNotice } from './GlobalNotice'
 import { hopFromFullCopy, isCopyFullError, useRoomChip } from '@/lib/room-chip'
@@ -40,8 +41,10 @@ import { startCollabPresence } from '@/lib/collab/collab-presence'
 import { isVillageProfileClient } from '@/lib/oasis-profile'
 import { villageCollabCards } from '@/components/village/village-collab-cards'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
-import { appendWorldChatMessage, recentChatBubbleBySession, setWorldChatSender, useWorldChat, type RecentChatBubble } from '@/lib/world-chat'
+import { appendWorldChatMessage, recentChatBubbleBySession, sanitizeChatDisplayName, setWorldChatSender, useWorldChat, type RecentChatBubble } from '@/lib/world-chat'
 import { getRemoteCast } from '../../lib/remote-cast'
+import { RoomPersonPicker, type PersonBodies } from './RoomPersonPicker'
+import { useRoomPeople } from '@/lib/collab/room-people'
 import { RemoteVRMAvatar } from './RemoteVRMAvatar'
 import {
   appendLiveStrokePoint,
@@ -233,10 +236,10 @@ function animationStateForSpeed(speed: number): string {
 const TALKABLE_PLAYER_PREFIX = 'party-djinn'
 const TALK_RADIUS_M = 4
 
-function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomPlayer; chatBubble?: RecentChatBubble }) {
+function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: MultiplayerRoomPlayer; bodies: PersonBodies; chatBubble?: RecentChatBubble }) {
   const groupRef = useRef<THREE.Group>(null)
   const hosted = useIsHostedOasis()
-  useBodySolid(groupRef, !hosted)
+  useBodySolid(groupRef, !hosted && player.role !== 'visitor')
   const bufferRef = useRef<RemoteSnapshot[]>([])
   // Server↔local time anchor. We compute serverNow as
   //   serverNow = performance.now() - firstLocalTime + firstServerTime
@@ -258,6 +261,18 @@ function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomP
   const avatarUrl = player.collabGlb && !isShippedGalleryAvatar(listedAvatarUrl)
     ? visitorAvatarForSeed(player.playerId || player.sessionId || 'remote-visitor')
     : listedAvatarUrl
+  const badge = useCollabSession(s => {
+    if (s.role !== 'online' && !s.visitor) return null
+    if (player.playerId !== 'collab:' + player.sessionId) return null
+    const seat = s.seats.find(p => p.sid === player.sessionId)
+    if (!seat?.role || seat.ghost) return null
+    return seat.host ? 'Owner' : seat.role === 'visitor' ? 'Visitor' : 'Installed'
+  })
+  useEffect(() => {
+    if (!badge) return
+    bodies.set(player.sessionId, groupRef)
+    return () => { bodies.delete(player.sessionId) }
+  }, [badge, bodies, player.sessionId])
   const displayName = resolveVisitorDisplayName(player.playerId || player.sessionId, {
     profileName: player.displayName,
   })
@@ -425,7 +440,7 @@ function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomP
       profileAvatarUrl={player.profileAvatarUrl}
       cacheKey={player.sessionId}
       combatId={`pvp:${player.sessionId}`}
-      displayName={displayName}
+      displayName={badge ? badge + ' · ' + (sanitizeChatDisplayName(displayName) || 'Player') : displayName}
       color={color}
       speed={speed}
       animState={player.animState}
@@ -438,6 +453,9 @@ function RemotePresenceAvatar({ player, chatBubble }: { player: MultiplayerRoomP
 export function MultiplayerPresenceLayer() {
   // What each player just said, over their heads for a few seconds.
   const chatMessages = useWorldChat(state => state.messages)
+  const people = useRef<PersonBodies>(new Map())
+  const onlinePeople = useCollabSession(s => s.role === 'online' || (s.role === 'guest' && s.visitor))
+  const threads = useRoomPeople(s => s.threads)
   const [chatNow, setChatNow] = useState(() => Date.now())
   useEffect(() => {
     const timer = window.setInterval(() => setChatNow(Date.now()), 1000)
@@ -447,6 +465,8 @@ export function MultiplayerPresenceLayer() {
   // On the hosted Oasis the placeholder world does not exist: until a deep link or the landing world sets the real one,
   // there is no room to join (Perf, 28 Nov: every demo visit first asked join-claim?worldId=forge-default and got a 404).
   const hostedOasis = useIsHostedOasis()
+  const hostedOasisRef = useRef(hostedOasis)
+  hostedOasisRef.current = hostedOasis
   const activeWorldId = hostedOasis && rawActiveWorldId === 'forge-default' ? '' : rawActiveWorldId
   const activeWorldPvpEnabled = useOasisStore(s => {
     const id = s.viewingWorldId || s.activeWorldId
@@ -485,6 +505,13 @@ export function MultiplayerPresenceLayer() {
   const setWorldChatLocalSessionId = useWorldChat(state => state.setLocalSessionId)
   // Go Online (lib/collab): while this page hosts or joins a Collab Room, that room replaces the world room.
   const collabKey = useCollabSession(collabSessionKey)
+  // Keep an Online World's presence identity decoupled from the underlying local activeWorldId (Merge Kid 4611 +
+  // Merge Goat + Anorakdev): deleting or updating the home return world while Online must never restart the socket.
+  const isOnlineVisit = Boolean(collabKey && collabKey.startsWith('online:'))
+  const presenceWorldId = isOnlineVisit ? collabKey! : activeWorldId
+  const presenceRawWorldId = isOnlineVisit ? collabKey! : rawActiveWorldId
+  const presenceIsGoogleForm = isOnlineVisit ? false : activeWorldIsGoogleForm
+  const presencePvpEnabled = isOnlineVisit ? false : activeWorldPvpEnabled
   const reconnectAttemptRef = useRef(0)
   // Tracks which world we last cleared live-strokes for, so transient WS
   // reconnects (which bump reconnectTick) don't wipe in-progress strokes.
@@ -679,14 +706,14 @@ export function MultiplayerPresenceLayer() {
   }, [])
 
   useEffect(() => {
-    if (!activeWorldId) {
+    if (!presenceWorldId) {
       setPlayers([])
       setWorldChatWorldId(null)
       setWorldChatSender(null)
       setWorldChatLocalSessionId(null)
       return
     }
-    if (activeWorldIsGoogleForm) {
+    if (presenceIsGoogleForm) {
       // A form world joins no room: a peer that walks into one leaves it (the Join box is not offered there).
       if (useCollabSession.getState().role === 'peer') useCollabSession.getState().stop('You left the room: a form world does not join rooms.')
       setPlayers([])
@@ -695,7 +722,7 @@ export function MultiplayerPresenceLayer() {
       setWorldChatLocalSessionId(null)
       return
     }
-    setWorldChatWorldId(activeWorldId)
+    setWorldChatWorldId(presenceWorldId)
     const playerId = playerIdRef.current
     if (!playerId) return
 
@@ -707,9 +734,13 @@ export function MultiplayerPresenceLayer() {
         lastSentAtRef.current = 0
       }
       const stopCollab = startCollabPresence({
-        // The store's own id (a collab guest on the public site may still stand in the placeholder world).
-        worldId: rawActiveWorldId,
-        me: () => ({ name: playerNameRef.current, color: playerColorRef.current, avatar: avatarUrlRef.current || undefined }),
+        // The store's own id (or stable online visit key so home-world changes never restart an Online World visit).
+        worldId: presenceRawWorldId,
+        me: () => ({
+          name: playerNameRef.current,
+          color: playerColorRef.current,
+          avatar: avatarUrlRef.current || (hostedOasisRef.current ? visitorAvatarForSeed(playerId) : DEFAULT_PROFILE_AVATAR_3D_URL),
+        }),
         setPlayers,
         setConnection: next => { connectionRef.current = next; resetPose() },
         notice: text => showNotice(text, 'info'),
@@ -767,7 +798,7 @@ export function MultiplayerPresenceLayer() {
       worldId: activeWorldId,
       playerId,
       displayName: playerNameRef.current,
-      avatarUrl: avatarUrlRef.current || undefined,
+      avatarUrl: avatarUrlRef.current || (hostedOasisRef.current ? visitorAvatarForSeed(playerId) : DEFAULT_PROFILE_AVATAR_3D_URL),
       profileAvatarUrl: profileAvatarUrlRef.current || undefined,
       color: playerColorRef.current,
       pvpEnabled: activeWorldPvpEnabled,
@@ -916,14 +947,17 @@ export function MultiplayerPresenceLayer() {
         commandRejectRecoveryTimerRef.current = null
       }
     }
-  }, [activeWorldId, activeWorldIsGoogleForm, activeWorldPvpEnabled, reconnectTick, roomMoveTick, setWorldChatLocalSessionId, setWorldChatWorldId, collabKey, rawActiveWorldId])
+  }, [presenceWorldId, presenceIsGoogleForm, presencePvpEnabled, reconnectTick, roomMoveTick, setWorldChatLocalSessionId, setWorldChatWorldId, collabKey, presenceRawWorldId])
 
   // Push avatar/profile changes as a small mutation instead of reconnecting
   // the whole room. This decouples cosmetic changes from session lifecycle.
   useEffect(() => {
     const connection = connectionRef.current
     if (!connection) return
-    connection.sendProfile({ avatarUrl: avatarUrl || '' })
+    const fallback = hostedOasisRef.current && playerIdRef.current
+      ? visitorAvatarForSeed(playerIdRef.current)
+      : DEFAULT_PROFILE_AVATAR_3D_URL
+    connection.sendProfile({ avatarUrl: avatarUrl || fallback })
   }, [avatarUrl])
 
   useFrame(() => {
@@ -984,13 +1018,15 @@ export function MultiplayerPresenceLayer() {
     lastSentAtRef.current = now
   })
 
-  if (!activeWorldId || players.length === 0) return null
+  if (!presenceWorldId || players.length === 0) return null
 
   const bubbles = recentChatBubbleBySession(chatMessages, chatNow)
   return (
     <group name="multiplayer-presence-layer">
+      {onlinePeople && <RoomPersonPicker bodies={people.current} />}
       {players.map(player => (
-        <RemotePresenceAvatar key={player.sessionId} player={player} chatBubble={bubbles.get(player.sessionId)} />
+        <RemotePresenceAvatar key={player.sessionId} player={player} bodies={people.current}
+          chatBubble={threads.get(player.sessionId)?.muted ? undefined : bubbles.get(player.sessionId)} />
       ))}
     </group>
   )

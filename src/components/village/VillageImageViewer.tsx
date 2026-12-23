@@ -2,20 +2,28 @@
 
 // ░▒▓ VILLAGE IMAGE VIEWER — a picture opens full-screen inside the Oasis, not in a new browser tab ▓▒░
 // Fits 90% of whichever side limits it, on a dark backdrop. ← / → (buttons or arrow keys) step through the
-// pictures of the thread; Esc or a click on the backdrop closes it. Rendered into <body> on top of everything:
+// pictures of the thread; Esc, the picture or the backdrop closes it. Rendered into <body> on top of everything:
 // the agent panels (z ~9400) and the drei Html desk screens (z <= 80).
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { useLayer } from '../../lib/ui-kit/layers'
 import { createPortal } from 'react-dom'
 import { closeVillageImages, getVillageImageViewer, stepVillageImages, subscribeVillageImageViewer } from './village-actions'
 
-const VIEWER_Z = 2147483000
+const VIEWER_Z = 2147483647
 
 export function VillageImageViewer() {
   const viewer = useSyncExternalStore(subscribeVillageImageViewer, getVillageImageViewer, () => null)
 
+  const open = !!viewer
+  const closeButton = useRef<HTMLButtonElement>(null)
+  // The shared capture listener handles Escape before this component's keyboard listener.
+  useLayer('village-image-viewer', 'dialog', open, closeVillageImages)
+
   useEffect(() => {
-    if (!viewer) return
+    if (!open) return
+    const previous = document.activeElement
+    closeButton.current?.focus({ preventScroll: true })
     // Window capture: the village keys step aside while the viewer is open (village-actions), and nothing
     // after this sees Esc or the arrows (no leaving the agent, no walking).
     const onKeyDown = (event: KeyboardEvent) => {
@@ -27,8 +35,11 @@ export function VillageImageViewer() {
       event.stopImmediatePropagation()
     }
     window.addEventListener('keydown', onKeyDown, { capture: true })
-    return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
-  }, [viewer])
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, { capture: true })
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [open])
 
   if (!viewer || typeof document === 'undefined') return null
   const image = viewer.images[viewer.index]
@@ -40,6 +51,7 @@ export function VillageImageViewer() {
     <div
       data-ui-panel="village-image-viewer"
       role="dialog"
+      aria-modal="true"
       aria-label={image.name}
       className="fixed inset-0 flex items-center justify-center bg-black/90 backdrop-blur-sm"
       style={{ zIndex: VIEWER_Z }}
@@ -63,9 +75,9 @@ export function VillageImageViewer() {
           key={image.url}
           src={image.url}
           alt={image.name}
-          onClick={stop}
-          className="block rounded-md object-contain shadow-[0_30px_90px_rgba(0,0,0,0.7)]"
-          style={{ maxWidth: '90vw', maxHeight: '90vh' }}
+          draggable={false}
+          className="block cursor-zoom-out object-contain"
+          style={{ width: '90vw', height: '90vh' }}
         />
       )}
       {many && (
@@ -76,6 +88,7 @@ export function VillageImageViewer() {
       )}
       <button
         type="button"
+        ref={closeButton}
         aria-label="Close"
         className="absolute right-5 top-5 flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/55 text-[18px] text-white/90 transition hover:bg-white/15"
         onClick={event => { stop(event); closeVillageImages() }}

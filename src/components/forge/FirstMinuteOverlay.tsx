@@ -16,6 +16,7 @@ import {
   subscribeFirstMinute,
 } from '@/lib/first-minute'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { isTouchInput } from '@/lib/touch-look'
 import { freeMouseCasting } from '@/lib/cursor-aim'
 
 const TAP_MAX_MOVE_PX = 12
@@ -51,10 +52,11 @@ export function FirstMinuteOverlay() {
     let down: { x: number; y: number; at: number; id: number } | null = null
     // MobileOasisControls owns the phone's look surface, including its guided taps.
     const onDown = (e: PointerEvent) => {
-      if (!(e.target instanceof HTMLCanvasElement) || (e.pointerType === 'mouse' && e.button !== 0)) return
+      if (isTouchInput(e) || !(e.target instanceof HTMLCanvasElement) || (e.pointerType === 'mouse' && e.button !== 0)) return
       down = { x: e.clientX, y: e.clientY, at: performance.now(), id: e.pointerId }
     }
     const onUp = (e: PointerEvent) => {
+      if (isTouchInput(e)) return
       const d = down
       down = null
       if (!d || d.id !== e.pointerId) return

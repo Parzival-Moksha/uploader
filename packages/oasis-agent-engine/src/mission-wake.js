@@ -264,6 +264,7 @@ export function readMissions(missionsDir, questionsDir) {
   const read = (dir, n) => { try { return fs.readFileSync(path.join(dir, n), 'utf8'); } catch { return null; } };
   const heads = new Map();
   const done = new Set();
+  const unanswered = new Set();
   for (const [dir, kind] of [[questionsDir, 'question'], [missionsDir, 'mission']]) {
     if (!dir) continue;
     for (const n of files(dir)) {
@@ -271,7 +272,10 @@ export function readMissions(missionsDir, questionsDir) {
       if (text === null) continue;
       const stem = missionStem(n);
       const { head, title } = missionHead(text);
-      if (missionStatus(head).kind === 'done') done.add(stem);
+      // The owner dismissed this question without deciding. Even a same-name Silicon
+      // completion must not release an agent waiting for that answer.
+      if (kind === 'question' && head['done-outcome'] === 'no-answer') unanswered.add(stem);
+      if (missionStatus(head).kind === 'done' && !unanswered.has(stem)) done.add(stem);
       if (kind === 'mission') heads.set(stem, { head, title });
     }
   }

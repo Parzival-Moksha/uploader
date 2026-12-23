@@ -12,6 +12,7 @@
 import { useCallback, useContext, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 
+import { useSpellWindow } from './use-spell-window'
 import { useUILayer } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import { useAudioManager } from '@/lib/audio-manager'
@@ -81,7 +82,7 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
   const worldSkyBackground = useOasisStore(s => s.worldSkyBackground)
   const setWorldSkyBackground = useOasisStore(s => s.setWorldSkyBackground)
   const bringPanelToFront = useOasisStore(s => s.bringPanelToFront)
-  const panelZIndex = useOasisStore(s => s.getPanelZIndex('sky-panel', 9996))
+  const panelZIndex = useSpellWindow('sky-panel', 'panel', isOpen, onClose)
   const { settings } = useContext(SettingsContext)
 
   const [panelSize, setPanelSize] = useState<PanelSize>(getInitialPanelSize)
@@ -192,16 +193,6 @@ export function SkyPanel({ isOpen, onClose }: SkyPanelProps) {
     event.preventDefault()
     event.stopPropagation()
   }, [panelSize, persistPanelSize])
-
-  // ── Escape closes
-  useEffect(() => {
-    if (!isOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isOpen, close])
 
   // ── Window resize: keep panel on-screen
   useEffect(() => {

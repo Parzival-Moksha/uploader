@@ -142,10 +142,16 @@ export function useLayer(id: string, layer: UiLayer, open = true, close?: () => 
 
 // ── Esc: the topmost closes first ─────────────────────────────────────────────────────────────────────────────
 
-function isTyping(target: unknown): boolean {
-  const t = target as { tagName?: string; isContentEditable?: boolean } | null
+const NOT_WRITTEN_IN = new Set(['range', 'color', 'checkbox', 'radio', 'file', 'button', 'image', 'reset', 'submit'])
+/**
+ * A field with an Escape of its own: a text box, a list, an editable text. A slider, a colour or a checkbox keeps the focus after it is
+ * used but has nothing to cancel: Escape there closes the window (the owner, 22 Dec: Lights stayed up after its slider was dragged).
+ */
+export function isWritingTarget(target: unknown): boolean {
+  const t = target as { tagName?: string; type?: string; isContentEditable?: boolean } | null
   if (!t) return false
-  return t.isContentEditable === true || t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT'
+  if (t.tagName === 'INPUT') return !NOT_WRITTEN_IN.has(String(t.type || 'text').toLowerCase())
+  return t.isContentEditable === true || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT'
 }
 
 type EscEvent = { key: string; repeat?: boolean; target?: unknown; defaultPrevented?: boolean; preventDefault: () => void; stopImmediatePropagation: () => void }
@@ -161,7 +167,7 @@ function onEscape(event: EscEvent) {
   if (!s) return
   const top = topmostLayer()
   if (!top || !top.closes) return
-  if (isTyping(event.target) && top.layer !== 'dialog') {
+  if (isWritingTarget(event.target) && top.layer !== 'dialog') {
     // The field's own Esc first (cancel an edit, stop dictation). If it had none, the key leaves the field, so the
     // next Esc closes the window (a dead key otherwise: Hustler, 23 Nov).
     const field = event.target as { blur?: () => void }

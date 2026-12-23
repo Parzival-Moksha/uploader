@@ -183,7 +183,8 @@ export function SpellDock({
   const close = useCallback(() => { setOpen(false); setChapter(null) }, [])
   // Esc closes the flyout through the UI-kit stack (src/lib/ui-kit/layers.ts): the topmost thing that registered a close takes the key and the
   // key goes no further, so an Esc that closes the flyout does not also cancel a placement under it.
-  useLayer('spell-dock', 'hud', open, close)
+  // On the place layer while open: a spell's window that lies over the dock must not cover the tile that puts it away.
+  const openZ = useLayer('spell-dock', 'place', open, close)
 
   useEffect(() => {
     if (!open) return
@@ -236,9 +237,9 @@ export function SpellDock({
       ref={rootRef}
       data-spell-dock=""
       data-ui-panel="spell-dock"
-      // Open, above the village prompt banner that stands over it (hud + 10); closed, below it.
-      className={`pointer-events-none fixed bottom-3 left-1/2 ${open ? 'z-[calc(var(--z-hud)_+_12)]' : 'z-[calc(var(--z-hud)_+_6)]'} -translate-x-1/2 select-none`}
-      style={{ fontFamily }}
+      // Open, above the spell windows and the village prompt banner that stands over it (hud + 10); closed, below the banner.
+      className="pointer-events-none fixed bottom-3 left-1/2 z-[calc(var(--z-hud)_+_6)] -translate-x-1/2 select-none"
+      style={open ? { fontFamily, zIndex: openZ } : { fontFamily }}
     >
       <style>{STYLES}</style>
       <div className="relative grid grid-cols-[50px_52px_50px] items-center gap-x-[18px] gap-y-1.5">

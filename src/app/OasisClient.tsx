@@ -22,10 +22,12 @@ import {
   type ClientOasisMode,
 } from '@/lib/oasis-mode-client'
 import { IntroOverlay } from '@/components/forge/splash/IntroOverlay'
+import { isIntroChoice } from '@/components/forge/splash/intro-overlay'
 import { firstMinuteEnabled } from '@/lib/first-minute'
 import { threeSpellsEnabled } from '@/lib/three-spells'
 import { noteFirstQuestsParam, noteQuestLink } from '@/lib/first-quests/state'
-import { isCollabGuest, isCollabSite } from '@/lib/collab/collab-session'
+import { isCollabGuest, isCollabSite, stripCollabLink } from '@/lib/collab/collab-session'
+import { GuestVoiceNotice } from '@/components/collab/GuestVoiceNotice'
 import { CollabInviteCard } from '@/components/collab/CollabInviteCard'
 import { LocalOnlineUIProvider } from '@/components/online/LocalOnlineUIProvider'
 
@@ -51,6 +53,8 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   useEffect(() => {
     setMounted(true)
     if (isCollabSite() && !isCollabGuest()) setCollabBare(true)
+    // Next's router may have put the address back as the page was opened.
+    if (isCollabSite()) stripCollabLink()
   }, [])
   const onWebglRefused = useCallback(() => { setWebglRefused(true); demoLoadFailed('webgl') }, [])
   const [mode, setMode] = useState<ClientOasisMode>('local')
@@ -120,6 +124,9 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
       const keptParams = new URLSearchParams()
       // The VR entry diagnostics mount after session init; keep this explicit request until then.
       if (params.get('vr') === '1') keptParams.set('vr', '1')
+      // A session change can remount the intro after URL cleanup.
+      const intro = params.get('intro')
+      if (isIntroChoice(intro)) keptParams.set('intro', intro)
       const keptSearch = keptParams.toString() ? `?${keptParams}` : ''
       window.history.replaceState({}, '', `${window.location.pathname}${keptSearch}${window.location.hash}`)
     }
@@ -267,10 +274,10 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
     <OasisModeProvider mode={mode} capabilities={capabilities}>
       <LocalOnlineUIProvider enabled={localOnlineEnabled}>
         <main className="w-full h-screen bg-black">
-          {/* The world shows at once and loads in view. The intro overlay is a see-through title
-              on top of it for about three seconds; it takes no input and then leaves the page. */}
+          {/* The world draws behind the intro until its shaders are ready. */}
           {collabBare ? <CollabInviteCard /> : (
             <>
+              {mounted && isCollabSite() && isCollabGuest() && <GuestVoiceNotice />}
               {!webglRefused && <IntroOverlay />}
               {ready && <WebglBoundary onRefused={onWebglRefused}><Scene /></WebglBoundary>}
             </>

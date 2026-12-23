@@ -24,6 +24,8 @@ import { completeCapturedVoiceInput, type CapturedVoiceCompletion } from '@/lib/
 export type VoiceBackendState = 'idle' | 'loading' | 'ready' | 'error'
 
 export interface UseAgentVoiceInputOptions {
+  /** The box of one of the owner's own agents: its mic works in a quiet Online World too. */
+  ownWords?: boolean
   enabled?: boolean
   /** Kept for old call sites; live dictation goes to the agent engine instead. */
   transcribeEndpoint?: string
@@ -68,6 +70,7 @@ export function useAgentVoiceInput({
   enablePlayerLipSync = false,
   lang = 'en',
   keepAs,
+  ownWords = false,
 }: UseAgentVoiceInputOptions): AgentVoiceInputController {
   // The sound of this dictation (the same mic stream, the browser's Opus encoder off the main thread): kept on this PC
   // with its words when it ends. These boxes have no "send", so the end of the dictation is when it counts.
@@ -151,6 +154,7 @@ export function useAgentVoiceInput({
       const recordingCompletion = captureCompletionRef.current?.()
       const dictation = await startVillageDictation({
         lang,
+        ownWords,
         onStream: stream => {
           if (!recordingRef.current) recordingRef.current = recordTypingStream(stream)
           void startPlayerLipSync(stream)

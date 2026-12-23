@@ -3,11 +3,15 @@
 // ░▒▓ AGENT MISSIONS — the "Mindcraft" page of an agent's panel ▓▒░
 // The owner, 22 Nov 2026: "if you've got questions I want to see them". And 9 Dec: the panel still drew them the old way
 // while Mindcraft had moved on. So this page draws nothing of its own: it is Mindcraft's list and mission detail,
-// holding this agent's open missions. The panel is narrow, so it shows one or the other: Close brings the list back. A change to how a mission looks in Mindcraft shows here by itself.
+// holding this agent's open missions. The panel is narrow, so it shows one or the other. X brings the list back.
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { carbonListItem } from '../../lib/village/mission-list'
 import type { CarbonMission } from '../../lib/village/carbon-missions'
+import { clearDictationError, stopDictation, toggleDictation } from '../../lib/voice/village-dictation'
+import { missionVoiceKey } from '../../lib/village/mission-voice'
+import { subscribeVillageVoiceStop, subscribeVillageVoiceToggle, takeVillageVoiceRequest } from './village-actions'
+import { isMissionSendInFlight } from './mission-thread-client'
 import { CarbonMissionView } from './CarbonMissions'
 import { MissionList } from './MissionList'
 import { useMindcraftLook } from './mindcraft-look'
@@ -30,6 +34,24 @@ function AgentMissions({ agentId, name }: { agentId: string; name: string }) {
   const rows = useMemo(() => openMissionsOf(agentId, missions).map(carbonListItem), [agentId, missions])
   // From every mission, not only the open ones: an answered one stays on screen until he closes it, as in Mindcraft.
   const current = selected ? missions.find(mission => mission.file === selected) ?? null : null
+  const file = current?.file
+  // The agent composer is unmounted in this tab. Its text stays in the agent store. The
+  // mission gets V only while its own box is visible, in either the E or F panel.
+  useEffect(() => {
+    stopDictation(agentId)
+    takeVillageVoiceRequest(agentId)
+  }, [agentId])
+  useEffect(() => {
+    if (!file) return
+    const key = missionVoiceKey(file)
+    const offToggle = subscribeVillageVoiceToggle(() => {
+      if (isMissionSendInFlight(`carbon:${file}`)) return
+      clearDictationError(key)
+      toggleDictation(key)
+    })
+    const offStop = subscribeVillageVoiceStop(() => stopDictation(key))
+    return () => { offToggle(); offStop(); stopDictation(key) }
+  }, [file])
   const changed = () => {
     void refreshVillageMissions()
     nowChanged()

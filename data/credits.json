@@ -1,8 +1,8 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-22T14:16:25+01:00",
+ "generatedAt": "2026-12-23T20:12:21+01:00",
  "summary": {
-  "totalEntries": 187,
+  "totalEntries": 188,
   "thirdPartyProjects": 159,
   "attributionStrictlyRequired": 5,
   "notes": "Written by the cut from what this package ships: every asset, avatar, sound and library, with its maker and licence. ASSETS.md has the same, file by file."
@@ -1320,6 +1320,7 @@
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": [
+     "public/hdri/NightSkyHDRI001_1K_TONEMAPPED.jpg",
      "public/hdri/NightSkyHDRI001_2K_TONEMAPPED.jpg",
      "public/hdri/NightSkyHDRI001_4K_TONEMAPPED.jpg",
      "public/hdri/NightSkyHDRI001_4K_TONEMAPPED_preview.jpg",
@@ -1400,6 +1401,25 @@
      "public/conjured/debugger-amethyst-choir-2.glb",
      "public/conjured/demo-mosslight.glb",
      "public/conjured/demo-sea-above.glb"
+    ]
+   },
+   {
+    "id": "public-models-collab",
+    "title": "models/collab",
+    "author": "the Oasis",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Made by us: built from code (procedural meshes and procedurally drawn stone, brass, wood, moss, flame and foliage textures in scripts/collab-plaza/, no source images or scans), 22 Dec 2026; MIT with the code",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/models/collab/collab-astrolabe.glb",
+     "public/models/collab/collab-celestial-arch.glb",
+     "public/models/collab/collab-cowork-pavilion.glb",
+     "public/models/collab/collab-fireside-hearth.glb",
+     "public/models/collab/collab-lantern-pylon.glb",
+     "public/models/collab/collab-observatory-tree.glb",
+     "public/models/collab/collab-plaza-ground.glb"
     ]
    },
    {

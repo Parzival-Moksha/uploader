@@ -5,12 +5,13 @@ import { advance, useFrame, useThree } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useOasisStore } from '@/store/oasisStore'
 import { useInputManager } from '@/lib/input-manager'
-import { getPlayerAvatarPose, requestPlayerAvatarTeleport, setPlayerAvatarPose, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
+import { getPlayerAvatarPose, requestPlayerAvatarTeleport, setPlayerAnimationState, setPlayerAvatarPose, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { rigForward, setTrackedOwnerStand } from '@/lib/village/owner-stand'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
 import { geometryVersion } from '@/lib/forge/ground-guard'
-import { solidsOn } from '@/lib/forge/solids'
+import { solidsOn, WalkArrival } from '@/lib/forge/solids'
 import { worldSolidIndex } from '@/lib/forge/world-solids'
+import { effectiveWorldSceneKey, useCollabSession } from '@/lib/collab/collab-session'
 import { bodySolids, withBodySolids } from '@/lib/forge/body-solids'
 import { setCameraSnapshot } from '@/lib/camera-bridge'
 import { nextShadows, nextViewDistance, type VrConfigPage } from '@/lib/vr/vr-settings'
@@ -238,7 +239,7 @@ export function OasisVR() {
       spellsOffset: 0, grab: makeVrObjectGrab(), wand: makeVrWand(), wandEquipped: false, wandPage: false, wandClear: false,
       lastDraw: 0, lastScroll: 0, shownAgent: '',
       notice: '',
-      feetY: 0, verticalSpeed: 0,
+      feetY: 0, verticalSpeed: 0, arrival: new WalkArrival(),
     }
   }, [gl])
   const actions = useRef<{ draw: () => void; openPanel: () => void; reopen: () => void; toggleMenu: () => void; back: () => void;
@@ -275,10 +276,10 @@ export function OasisVR() {
   const playerSolids = () => {
     if (!solidsOn()) return null
     const store = useOasisStore.getState()
-    const world = String(store.activeWorldId || '')
+    const world = effectiveWorldSceneKey(store.activeWorldId, useCollabSession.getState())
     return withBodySolids(
       worldSolidIndex({
-        world, scene,
+        world, scene, groundPresetId: store.groundPresetId,
         craftedScenes: store.craftedScenes,
         placedCatalogAssets: store.placedCatalogAssets,
         worldConjuredAssetIds: store.worldConjuredAssetIds,
@@ -627,7 +628,8 @@ export function OasisVR() {
       headPose()
       const groundY = groundAt(target[0], target[2])
       const explicitY = gateLanding ? gateLanding.y : spawnY
-      const solidFeetY = vrFeetOnSpot(playerSolids(), explicitY ?? groundY, target[0], target[2], groundY)
+      const solidFeetY = vrFeetOnSpot(playerSolids(), explicitY ?? groundY, target[0], target[2], groundY, true)
+      r.arrival.begin(target[0], target[2])
       r.verticalSpeed = 0
       r.feetY = explicitY !== null ? Math.max(explicitY, solidFeetY) : solidFeetY
       const landedY = placeHeadAt(r.feetY)
@@ -1473,6 +1475,7 @@ export function OasisVR() {
       r.grab.cancel()
       r.wand.finish()
       r.verticalSpeed = 0
+      r.arrival.end()
       r.feetY = feet
       const landedY = placeHeadAt(feet)
       r.rig.position.x += step.x - r.head.x
@@ -1664,8 +1667,9 @@ export function OasisVR() {
       r.rig.position.set(pose?.position[0] ?? camera.position.x, 0, pose?.position[2] ?? camera.position.z)
       const entryGroundY = groundAt(r.rig.position.x, r.rig.position.z)
       const entryPoseY = pose && Number.isFinite(pose.position[1]) ? pose.position[1] : null
-      const entrySolidY = vrFeetOnSpot(playerSolids(), entryPoseY ?? entryGroundY, r.rig.position.x, r.rig.position.z, entryGroundY)
+      const entrySolidY = vrFeetOnSpot(playerSolids(), entryPoseY ?? entryGroundY, r.rig.position.x, r.rig.position.z, entryGroundY, true)
       r.verticalSpeed = 0
+      r.arrival.begin(r.rig.position.x, r.rig.position.z)
       r.feetY = entryPoseY !== null ? Math.max(entryPoseY, entrySolidY) : entrySolidY
       r.rig.position.y = r.feetY
       const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(saved.quaternion)
@@ -1751,6 +1755,7 @@ export function OasisVR() {
       r.bodies = []
       // Effect cleanup also runs on ordinary desktop mounts (React StrictMode / hot reload).
       if (!saved) return
+      setPlayerAnimationState('idle')
       // Drop VR focus before restoring desktop cameras and input state.
       useOasisStore.getState().agentEngineDispatch({ type: 'focus', agentId: null })
       r.rig.remove(camera); (saved.parent || scene).add(camera)
@@ -1802,6 +1807,7 @@ export function OasisVR() {
           vrLog('session-visibility', { visibility: session?.visibilityState || 'ended' })
           if (r.input.setVisibility(session?.visibilityState || 'hidden')) {
             if (session?.visibilityState !== 'visible') {
+              setPlayerAnimationState('idle')
               for (const controller of r.controllers) {
                 delete controller.userData.xrUiHeld
                 delete controller.userData.xrSelectPress
@@ -1973,13 +1979,14 @@ export function OasisVR() {
       }
       actions.current?.draw()
     }
-    if (!tracked) return
+    if (!tracked) { setPlayerAnimationState('idle'); return }
     vrLogOnce('first-tracked-frame')
     vrLogOnce('head-pose-begin')
     headPose()
     vrLogOnce('head-pose-end', { x: r.head.x, y: r.head.y, z: r.head.z })
     if (r.wormhole) {
       if (r.wormhole.frame(delta)) {
+        setPlayerAnimationState('idle')
         followHud(delta)
         for (const [index, controller] of r.controllers.entries()) {
           r.rays[index].visible = false
@@ -2001,6 +2008,7 @@ export function OasisVR() {
       }
     }
     let dx = 0, dz = 0, hasLeft = false, wantsJump = false
+    let running = false, walked = false
     let menuHover: PanelButtonId | null = null
     let railHover: VrRailId | null = null
     let pillHover: VrRecPillHitId | null = null
@@ -2097,7 +2105,7 @@ export function OasisVR() {
         } else if (r.wand.owns(controller)) r.wand.finish()
       } else if (source.handedness === 'left' && r.input.canWalk) {
         const [x, y] = vrStick(source.gamepad.axes)
-        const running = r.input.runStep(rising.includes(VR_STICK_CLICK), x !== 0 || y !== 0,
+        running = r.input.runStep(rising.includes(VR_STICK_CLICK), x !== 0 || y !== 0,
           Boolean(source.gamepad.buttons[VR_GRIP]?.pressed))
         hasLeft = true
         ;[dx, dz] = vrWalkStep(x, y, yaw, delta, running ? playerSprintSpeed() : VR_WALK_SPEED)
@@ -2128,22 +2136,25 @@ export function OasisVR() {
       }
     }
     // Step exactly once, in either controller order and even with just the right hand.
-    if (r.input.canWalk && (hasLeft || wantsJump || r.verticalSpeed !== 0)) {
+    if (r.input.canWalk && (hasLeft || wantsJump || r.verticalSpeed !== 0 || r.arrival.waiting)) {
       const solids = playerSolids()
       if (!Number.isFinite(r.feetY)) r.feetY = groundAt(r.head.x, r.head.z)
       const step = vrStepAgainstSolids(solids, r.head.x, r.head.z, r.head.x + dx, r.head.z + dz, r.feetY)
-      const floor = vrFeetOnSpot(solids, step.sweepY, step.x, step.z, groundAt(step.x, step.z))
+      const floor = r.arrival.floor(solids, step.x, step.z, step.sweepY, groundAt(step.x, step.z), r.verticalSpeed)
       const jump = wantsJump && !r.controllers.some(c => c.userData.xrUiHeld)
       const { body, tookOff } = bodyStep({ y: r.feetY, vy: r.verticalSpeed }, floor, delta, jump)
       const rigY = placeHeadAt(body.y)
       r.feetY = body.y
       r.verticalSpeed = body.vy
+      walked = (dx !== 0 || dz !== 0) && (step.x !== r.head.x || step.z !== r.head.z)
       r.rig.position.x += step.x - r.head.x
       r.rig.position.z += step.z - r.head.z
       r.rig.position.y = rigY
       headPose()
       if (tookOff) window.dispatchEvent(new Event('oasis:player-jump'))
     }
+    // PlayerAvatar yields to XR. Publish the stick's actual walk or sprint, including a momentary grip.
+    setPlayerAnimationState(walked ? (running ? 'sprint' : 'walk') : 'idle')
     if (r.panel.visible && (menuHover !== r.hover || railHover !== r.railHover)) {
       r.hover = menuHover; r.railHover = railHover; actions.current?.draw()
     }

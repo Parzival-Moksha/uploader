@@ -8,11 +8,11 @@ import { useOasisStore } from '@/store/oasisStore'
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
 import { accountChoices, shownAccounts, windowText } from '@/lib/village/village-accounts'
 
-const ADD = 'node C:\\af_oasis\\packages\\oasis-agent-engine\\scripts\\add-account.mjs'
-
 export function AccountsSettings() {
   const view = useOasisStore(s => s.agentEngine.connection.server?.accounts || null)
   const now = Date.now()
+  // The engine names its own script: wherever this Oasis is installed.
+  const add = view?.addCommand || 'node "packages/oasis-agent-engine/scripts/add-account.mjs"'
   return (
     <section data-accounts-settings>
       <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Claude accounts</div>
@@ -57,7 +57,7 @@ export function AccountsSettings() {
           </label>
           <div className="text-[10px] text-gray-500">
             To add an account: sign in to claude.ai with it, run <code className="text-gray-400">claude setup-token</code> in
-            PowerShell, then <code className="text-gray-400">{ADD}</code> and paste the token there. Each agent can be pinned to
+            PowerShell, then <code className="text-gray-400">{add}</code> and paste the token there. Each agent can be pinned to
             one in its session panel (account).
           </div>
         </>

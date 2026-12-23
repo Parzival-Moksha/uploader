@@ -10,6 +10,8 @@
 export interface VillageHome {
   x: number
   z: number
+  /** Optional standing height (metres) for multi-storey / raised-deck worlds; re-validated against solids on load. */
+  y?: number
   /** Facing: 0 = +Z, like a station's rotationY. */
   yaw: number
   by: 'owner' | 'agent'
@@ -69,9 +71,11 @@ const LIMIT = 5000
 export function cleanHome(raw: unknown): VillageHome | null {
   const h = raw as Partial<VillageHome> | null
   if (!h || !finite(h.x) || !finite(h.z) || Math.abs(h.x) > LIMIT || Math.abs(h.z) > LIMIT) return null
+  const y = finite(h.y) && Math.abs(h.y) <= LIMIT ? Math.round(h.y * 1000) / 1000 : undefined
   return {
     x: Math.round(h.x * 100) / 100,
     z: Math.round(h.z * 100) / 100,
+    ...(y !== undefined ? { y } : {}),
     yaw: finite(h.yaw) ? Math.round(h.yaw * 1000) / 1000 : 0,
     by: h.by === 'agent' ? 'agent' : 'owner',
     at: finite(h.at) ? h.at : Date.now(),

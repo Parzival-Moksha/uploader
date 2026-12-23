@@ -28,8 +28,7 @@ import { villageKeyAction, VILLAGE_VIEW_NONE, nextVillageView, villageViewKey, t
 import { awayAgentWinsPrompt } from '../../lib/village/village-follow'
 import { runningDictations, stopAllDictations } from '../../lib/voice/village-dictation'
 import { getVillageSoundDebug } from './village-sound'
-import { getFirstQuests } from '@/lib/first-quests/state'
-import { firstQuestPlaces } from '@/lib/first-quests/world-places'
+import { inSummonCircle } from '@/lib/village/summon-reach'
 
 export const VILLAGE_SESSION_LAYER = 'village-session'
 export const VILLAGE_PICKER_LAYER = 'village-picker'
@@ -37,8 +36,6 @@ export const VILLAGE_PICKER_LAYER = 'village-picker'
 export const VILLAGE_TALK_RADIUS = 3.4
 /** ...and within this height (the avatar stands on the ground; a noclip camera may fly above). */
 export const VILLAGE_TALK_HEIGHT = 2.5
-/** Stand this close to the plaza center (the summoning circle) for E to open the picker. */
-export const VILLAGE_PLAZA_RADIUS = 2.4
 
 // ─── station registry (VillageWorld writes, proximity + camera rig read) ─────
 
@@ -229,7 +226,7 @@ export function focusVillageSubagent(agentId: string, key: string): boolean {
   return true
 }
 
-// ─── plaza (the summoning circle; VillagePlaza writes, proximity + HUD read) ──
+// The plaza remains the map and home anchor. The HUD's legacy inPlaza flag tracks usable circles only.
 
 const plazaListeners = places.plazaListeners
 
@@ -598,7 +595,7 @@ if (typeof window !== 'undefined' && process.env.NODE_ENV !== 'production') {
       requestPlayerAvatarTeleport({ position, yaw, forward: [Math.sin(yaw), 0, Math.cos(yaw)] })
       return true
     },
-    /** Put the player avatar in the middle of the summoning circle. */
+    /** Put the player avatar in the middle of the plaza. */
     teleportToPlaza: () => {
       const plaza = places.plaza
       if (!plaza) return false
@@ -807,13 +804,7 @@ export function updateVillageProximity(): void {
   if (nearby !== store.agentEngine.nearbyAgentId) store.agentEngineDispatch({ type: 'nearby', agentId: nearby })
   updateNearbyMini(actor)
   // An agent within reach wins the E key; otherwise standing in the circle makes E summon.
-  const plaza = places.plaza
-  // The first quests' rune circle (quest 6, summon your first agent) counts as the summon circle while that quest is up:
-  // a newcomer standing in it presses E, as the plaza's circle has worked since 3 Nov (Anorak, 1 Dec, from Hustler's
-  // walk of 0.7.3: it marked the spot and took no key).
-  const questCircle = getFirstQuests().current === 'summon-agent' ? firstQuestPlaces() : null
-  const inQuestCircle = Boolean(questCircle && actor && Math.hypot(actor[0] - questCircle.summon[0], actor[2] - questCircle.summon[2]) <= questCircle.summonRadius)
-  const nextInPlaza = !nearby && (inQuestCircle || Boolean(plaza && findNearestStation(actor, { plaza }, VILLAGE_PLAZA_RADIUS, VILLAGE_TALK_HEIGHT)))
+  const nextInPlaza = !nearby && inSummonCircle(actor, VILLAGE_TALK_HEIGHT)
   if (nextInPlaza !== places.inPlaza) {
     places.inPlaza = nextInPlaza
     plazaListeners.forEach(listener => listener())
@@ -885,7 +876,8 @@ export function handleVillageKeyDown(event: KeyboardEvent): boolean {
     nearbyAgentId: village.nearbyAgentId,
     targetAgentId: selectedNow && village.agents[selectedNow] ? selectedNow : null,
     worldKeysFree: input.can().enterFocuses || input.inputState === 'agent-focus' || inSessionView,
-    inPlaza: places.inPlaza,
+    // A move, a delete or a world switch can happen between the HUD's 150 ms ticks.
+    inPlaza: matchesControl(event.code, 'use') && inSummonCircle(getVillageActorPosition(), VILLAGE_TALK_HEIGHT),
     agentCount: village.order.length,
     stationAimed: stationAimed() !== null,
     dictating: runningDictations().some(d => d.phase === 'starting' || d.phase === 'listening'),

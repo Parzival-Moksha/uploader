@@ -57,6 +57,8 @@ export function onTurnUnlockWithLeftHeld(listener: (pointerId: number) => void):
 }
 
 export interface FreeMouseTurnDeps {
+  /** Firefox drags with a free cursor. Left click in mouse-look can still request a lock. */
+  dragOnly?: boolean
   /** The free-mouse mode is on and the world may be turned now (a walking state, no panel open, not a phone). */
   active: () => boolean
   /** The press is on the world (the canvas), not on a page panel over it. */
@@ -79,6 +81,8 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
   const tracker = createTurnTracker()
   let swallowMenuUntil = 0
   let pointer: number | null = null
+  let lastX = 0
+  let lastY = 0
   const finish = (event?: PointerEvent) => {
     pointer = null
     heldNow = false
@@ -89,11 +93,13 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     if (event && (event.buttons & 1) && deps.locked()) {
       for (const listener of turnReleases) listener(event.pointerId)
     }
-    deps.endTurn()
+    if (!deps.dragOnly) deps.endTurn()
   }
   const onDown = (e: PointerEvent) => {
-    if (e.button !== 2 || e.pointerType === 'touch' || !deps.active() || !deps.onWorld(e.target)) return
+    if (e.button !== 2 || e.pointerType === 'touch' || e.pointerType === 'pen' || !deps.active() || !deps.onWorld(e.target)) return
     tracker.down(e.clientX, e.clientY)
+    lastX = e.clientX
+    lastY = e.clientY
     pointer = e.pointerId
     heldNow = true
   }
@@ -101,14 +107,25 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     // The second mouse button is an edge on pointermove, not another pointerdown.
     if (!tracker.held && e.pointerType === 'mouse' && e.button === 2 && (e.buttons & 3) === 3) onDown(e)
     if (!tracker.held || e.pointerId !== pointer) return
-    if ((e.buttons & 2) === 0) { finish(e); return }
+    if ((e.buttons & 2) === 0 || (deps.dragOnly && !deps.active())) { finish(e); return }
     // Under the lock the cursor stands still: the movement itself counts.
     const step = tracker.move(e.clientX + (deps.locked() ? e.movementX : 0), e.clientY + (deps.locked() ? e.movementY : 0))
-    if (step === 'start') { turningNow = true; deps.beginTurn() }
-    if (step && !deps.locked() && (e.movementX || e.movementY)) deps.pushDelta(e.movementX, e.movementY)
+    if (step === 'start') {
+      turningNow = true
+      if (!deps.dragOnly) deps.beginTurn()
+    }
+    if (!step || deps.locked()) return
+    const dx = deps.dragOnly ? e.clientX - lastX : e.movementX
+    const dy = deps.dragOnly ? e.clientY - lastY : e.movementY
+    lastX = e.clientX
+    lastY = e.clientY
+    if (dx || dy) deps.pushDelta(dx, dy)
   }
   const onUp = (e: PointerEvent) => { if (e.pointerId === pointer && e.button === 2) finish(e) }
-  const onMenu = (e: Event) => { if (now() < swallowMenuUntil || tracker.turning) { e.preventDefault(); e.stopImmediatePropagation() } }
+  const onMenu = (e: Event) => {
+    if (deps.dragOnly && !deps.onWorld(e.target)) return
+    if (now() < swallowMenuUntil || tracker.turning) { e.preventDefault(); e.stopImmediatePropagation() }
+  }
   const onAway = () => { if (tracker.held) finish() }
   const onHidden = () => { if (document.visibilityState === 'hidden') onAway() }
   window.addEventListener('pointerdown', onDown, true)
@@ -127,6 +144,9 @@ export function installFreeMouseTurn(deps: FreeMouseTurnDeps): () => void {
     window.removeEventListener('blur', onAway)
     document.removeEventListener('visibilitychange', onHidden)
     heldNow = false
-    if (turningNow) { turningNow = false; deps.endTurn() }
+    if (turningNow) {
+      turningNow = false
+      if (!deps.dragOnly) deps.endTurn()
+    }
   }
 }

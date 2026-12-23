@@ -1,7 +1,7 @@
 'use client'
 
 import { PartyTile } from './PartyTile'
-import { isCollabSite, useCollabSession } from '@/lib/collab/collab-session'
+import { isCollabSite, isCollabWorldFenced, useCollabSession } from '@/lib/collab/collab-session'
 import { useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import { KitButton, KitChip, KitToggle, useKitStyle } from '@/components/ui-kit'
 import { useMindcraftLook } from '@/components/village/mindcraft-look'
@@ -219,6 +219,8 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const multiplayer = variant ? variant === 'multiplayer' : oasisMode !== 'local'
   const collabSite = isCollabSite()
   const roomRole = useCollabSession(s => s.role)
+  /** Came by a visitor link: the registry only knows the site's empty lobby, the room box below names the world. */
+  const visitor = useCollabSession(s => s.visitor)
   const adapter = useOnlineUI()
   const onlineUI = !multiplayer && !collabSite && oasisMode === 'local' ? adapter : null
   const [online, chooseOnline] = useState(false)
@@ -539,7 +541,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   }
 
   const handleCreateSnapshot = async () => {
-    if (!worldId || !canEditSettings) return
+    if (isCollabWorldFenced() || !worldId || !canEditSettings) return
     setBusyLabel('Snapshot')
     setMenuMessage(null)
     try {
@@ -558,7 +560,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   }
 
   const handleRestoreSnapshot = async (snapshotId: string) => {
-    if (!worldId || !canEditSettings) return
+    if (isCollabWorldFenced() || !worldId || !canEditSettings) return
     setBusyLabel('Restoring')
     setMenuMessage(null)
     try {
@@ -695,7 +697,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
           <WorldMenuContents ui={onlineUI} online={online} choose={chooseOnline} choices={worldRegistry}>
           {/* Parties on this Wi-Fi: join one in a click, or host one (PartyTile.tsx). Not on the collab site. */}
           {!collabSite && <PartyTile />}
-          <div className="flex flex-wrap items-center gap-3 border-b pb-3" style={{ borderColor: 'color-mix(in srgb, currentColor 20%, transparent)' }}>
+          {!visitor && <div className="flex flex-wrap items-center gap-3 border-b pb-3" style={{ borderColor: 'color-mix(in srgb, currentColor 20%, transparent)' }}>
             <button type="button" disabled={!canEditSettings} onClick={() => setEditOpen(open => !open)}
               aria-label={canEditSettings ? 'Edit world name' : worldName}
               className="w-[100px] shrink-0 rounded transition hover:brightness-110 disabled:cursor-default max-[700px]:hidden [&_.world-picture]:w-full"
@@ -743,9 +745,9 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                 <span className="shrink-0 text-cyan-200/75">Lv {ownerLevel}</span>
               </div>}
             </div>
-          </div>
+          </div>}
 
-          {(collabSite || roomRole) && <GoOnlinePanel />}
+          {(collabSite || roomRole) && <GoOnlinePanel worldName={worldName} />}
           {/* The collab site (a guest in a host's room): the world's name and the room box only. No New world, lists,
               share links, copies or snapshots there (Vibehacker + Anorakdev P0, 18 Dec): the site hosts no worlds of its own. */}
           {!collabSite && (<>

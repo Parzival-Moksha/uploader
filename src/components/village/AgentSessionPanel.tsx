@@ -267,7 +267,7 @@ export function AgentSessionPanel() {
       {/* A build agent whose build ended (one agent per video): Dismiss, and it leaves. */}
       {agent.buildFor && (agent.building?.endedAt || agent.building?.state === 'built' || agent.building?.state === 'failed') ? (
         <div data-build-agent-done className="flex shrink-0 items-center gap-2 rounded-md border border-sky-300/30 bg-sky-950/40 px-2 py-1 text-[11.5px] text-sky-50">
-          <span className="min-w-0 flex-1 truncate" title={agent.building.line || undefined}>{agent.building.state === 'failed' ? 'Failed' : 'Built'}{agent.building.title ? `: ${agent.building.title}` : ''}{agent.building.line ? ` · ${agent.building.line}` : ''}. Its thread stays readable from its show agent's Build tab.</span>
+          <span className="min-w-0 flex-1 truncate" title={agent.building.line || undefined}>{agent.building.state === 'failed' ? 'Failed' : 'Built'}{agent.building.title ? `: ${agent.building.title}` : ''}{agent.building.line ? ` · ${agent.building.line}` : ''}. Its thread stays readable from its show agent&apos;s Build tab.</span>
           <KitChip type="button" className="shrink-0 text-[11px]" onClick={() => { void dismissBuildAgent(agent).catch(error => showNotice(`Dismiss failed: ${describeError(error)}`, 'error')) }}>Dismiss</KitChip>
         </div>
       ) : null}
@@ -280,7 +280,7 @@ export function AgentSessionPanel() {
 
       {/* Keyed by agent: N to the next agent gets a fresh box, and T's "mic on" request finds it. The build's page has
           none: it is read-only, the foreman's own thread is one tab away. */}
-      {showingBuild || mazed ? null : agent.owned ? (
+      {panelTab === 'mindcraft' || showingBuild || mazed ? null : agent.owned ? (
         agent.alive || agent.status !== 'error' ? composer : (
           <div className="shrink-0 border-t border-white/10 pt-2 text-[11.5px] text-rose-100/90">
             The process stopped. Sending a message restarts it.

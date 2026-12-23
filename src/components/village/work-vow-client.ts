@@ -67,6 +67,13 @@ const listeners = G.listeners
 function set(patch: Partial<WorkVowState>): void {
   state = G.state
   const next = { ...state, ...patch }
+  // X may leave a started clock paused. Its pause must never transfer to a replacement or to free time.
+  const prior = state.snapshot?.active
+  const active = next.snapshot?.active
+  if (state.paused && prior && !prior.run && (active?.startedAt !== prior.startedAt || active.file !== prior.file || activeLane(active) !== activeLane(prior))) {
+    paused = false
+    next.paused = false
+  }
   if (next.snapshot === state.snapshot && next.pendingSeconds === state.pendingSeconds && next.running === state.running && next.otherTab === state.otherTab && next.unsaved === state.unsaved && next.automated === state.automated && next.other === state.other && next.inMindcraft === state.inMindcraft && next.paused === state.paused) return
   state = next
   G.state = next
@@ -218,7 +225,7 @@ let pendingMs = G.pendingMs
 let lastReadAt = 0
 let lastTickAt = 0
 let lastBeatAt = 0
-let inFlight: Promise<void> | null = null
+let inFlight: Promise<boolean> | null = null
 /** The route said no (hosted, shared on the network) or failed: try again after this moment. */
 let quietUntil = 0
 /** This tab let go while hidden; its next report says it is back. */
@@ -259,38 +266,39 @@ async function post(body: unknown): Promise<{ counting?: boolean; credited?: num
   }
 }
 
-function beat(): Promise<void> {
+function beat(): Promise<boolean> {
   if (inFlight) return inFlight
-  if (isQuiet()) return Promise.resolve()
+  if (isQuiet()) return Promise.resolve(false)
   inFlight = sendBeat().finally(() => { inFlight = null })
   return inFlight
 }
 
-async function sendBeat(): Promise<void> {
+async function sendBeat(): Promise<boolean> {
   lastBeatAt = Date.now()
   const seconds = Math.floor(pendingMs / 1000)
   seq += 1
   const back = letGoHidden
   const answer = await post({ tab, seq, seconds, focus, ...(back ? { back: true } : {}) })
-  if (!answer) return // offline or mid-reload: the seconds stay pending and go with the next report
+  if (!answer) return false // offline or mid-reload: the seconds stay pending and go with the next report
   letGoHidden = false
   if (answer.counting === false) {
     if (answer.otherTab) {
       // A different tab reported within the last minute: it counts, what was counted here is its to count.
       pendingMs = 0
       set({ snapshot: answer.snapshot || state.snapshot, pendingSeconds: 0, otherTab: true, running: false, other: answer.other })
-      return
+      return true
     }
     // Turned away for another reason (a report that crossed this tab's own letting-go): nobody else
     // counts, so say "back" with the next report and keep the seconds.
     letGoHidden = true
     lastBeatAt = 0
     set({ snapshot: answer.snapshot || state.snapshot, otherTab: false })
-    return
+    return false
   }
   // The server took what the clock allows; anything it did not take is dropped, never sent twice.
   pendingMs = Math.max(0, pendingMs - seconds * 1000)
   set({ snapshot: answer.snapshot || state.snapshot, pendingSeconds: Math.floor(pendingMs / 1000), otherTab: false, other: undefined })
+  return true
 }
 
 function tick(): void {
@@ -450,6 +458,32 @@ let runDraft = ''
 export function setRunDraft(text: string): void {
   runDraft = text
 }
+
+/** Freeze the clock identity and any unsaved run note at the press. Settle the last active
+ * seconds before Done. The server ends the timer in the completion itself, never a second Stop. */
+export async function prepareMissionDone(file: string, lane: WorkLane) {
+  const active = getWorkVowState().snapshot?.active
+  const mine = active?.file === file && activeLane(active) === lane ? active : null
+  const note = mine?.run ? runDraft : ''
+  if (mine || (!active && focus.mission === file && focus.lane === lane)) {
+    if (inFlight) await inFlight
+    if (pendingMs >= 1000 && !(await beat())) throw new Error('Your last seconds are still saving. Try Done again in a moment.')
+  }
+  const requested = getWorkVowState().snapshot
+  return {
+    fields: {
+      ...(mine ? { startedAt: mine.startedAt } : {}),
+      ...(note.trim() ? { runNote: note } : {}),
+      ...(automation().automated ? { automation: true } : {}),
+    },
+    saved(snapshot?: WorkSnapshot) {
+      const current = getWorkVowState().snapshot
+      if (note && note === runDraft && current?.active?.startedAt === mine?.startedAt) runDraft = ''
+      if (snapshot && (!current || (snapshot.now >= current.now && (current === requested || snapshot.now > current.now)))) set({ snapshot })
+    },
+  }
+}
+
 async function flushRunDraft(): Promise<void> {
   const text = runDraft.trim()
   if (!text) return

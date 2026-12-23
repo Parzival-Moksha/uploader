@@ -9,6 +9,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useKitStyle } from '@/components/ui-kit'
+import { ACTION_BUTTON_CSS } from './action-button-css'
 import { useInputManager, useUILayer } from '@/lib/input-manager'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { useAudioManager } from '@/lib/audio-manager'
@@ -24,18 +26,8 @@ const EMOTE_TRAY_STYLES = `
   background: linear-gradient(180deg, rgba(14,15,20,0.96), rgba(8,9,13,0.98));
   box-shadow: 0 10px 28px rgba(0,0,0,0.68);
 }
-[data-emote-btn] {
-  transition: filter 120ms ease-out, transform 120ms ease-out;
-}
-[data-emote-btn]:hover {
+[data-emote-control="desktop"] .mab:hover {
   filter: brightness(1.16) drop-shadow(0 0 6px rgba(245,201,106,0.45));
-}
-[data-emote-btn]:active {
-  transform: scale(0.96);
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-emote-btn] { transition: none !important; }
-  [data-emote-btn]:active { transform: none !important; }
 }
 `
 
@@ -73,6 +65,7 @@ function SparkleIcon({ className = 'h-4 w-4' }: { className?: string }) {
 }
 
 export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' }) {
+  const kitLook = useKitStyle()
   const [open, setOpen] = useState(false)
   const [activeId, setActiveId] = useState<string | null>(() => activeEmoteIdFromState(getPlayerAnimationState()))
   const rootRef = useRef<HTMLDivElement>(null)
@@ -233,86 +226,56 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
     </div>
   ) : null
 
-  if (variant === 'mobile') {
-    const mobileTray = tray && typeof document !== 'undefined' ? createPortal(tray, document.body) : null
-    return (
-      <div ref={rootRef} data-emote-control="mobile" className="pointer-events-none relative flex items-center gap-1.5">
-        <style>{EMOTE_TRAY_STYLES}</style>
-        {mobileTray}
-        {activeId && !open ? (
-          <button
-            type="button"
-            data-emote-stop=""
-            aria-label="Stop emote"
-            onClick={stop}
-            className="mab pointer-events-auto h-11 touch-none px-3"
-            data-mab="red"
-          >
-            ■ Stop
-          </button>
-        ) : null}
-        <button
-          type="button"
-          data-emote-trigger=""
-          aria-expanded={open}
-          aria-label="Dance and emotes"
-          onClick={() => {
-            useAudioManager.getState().play('buttonClick')
-            setOpen(prev => !prev)
-          }}
-          className="mab pointer-events-auto h-11 min-w-[88px] gap-1.5 touch-none px-3"
-          data-mab={open || activeId ? 'gold' : 'violet'}
-        >
-          <SparkleIcon className="h-3.5 w-3.5" />
-          <span>Emote</span>
-        </button>
-      </div>
-    )
-  }
+  // A phone mounts the plate styles with its other controls. Desktop has no thumb stack.
+  const mobile = variant === 'mobile'
+  const trigger = (
+    <button
+      type="button"
+      data-emote-trigger=""
+      aria-expanded={open}
+      aria-label={mobile ? 'Dance and emotes' : 'Dance and emotes (X for random dance)'}
+      title={mobile ? undefined : 'Dance & Emotes (X for random dance)'}
+      onClick={() => {
+        useAudioManager.getState().play('buttonClick')
+        setOpen(prev => !prev)
+      }}
+      className="mab pointer-events-auto h-11 min-w-[88px] gap-1.5 touch-none px-3"
+      data-mab={open || activeId ? 'gold' : 'violet'}
+    >
+      <SparkleIcon className="h-3.5 w-3.5" />
+      <span>Emote</span>
+    </button>
+  )
+  const stopButton = activeId && !open ? (
+    <button
+      type="button"
+      data-emote-stop=""
+      aria-label={mobile ? 'Stop emote' : 'Stop animation'}
+      title={mobile ? undefined : 'Stop animation'}
+      onClick={stop}
+      className="mab pointer-events-auto h-11 touch-none px-3"
+      data-mab="red"
+    >
+      ■ Stop
+    </button>
+  ) : null
 
   return (
     <div
       ref={rootRef}
-      data-emote-control="desktop"
-      data-ui-panel="emote-menu"
-      className={`pointer-events-none fixed bottom-4 left-[calc(50%+176px)] ${open ? 'z-[calc(var(--z-hud)_+_12)]' : 'z-[calc(var(--z-hud)_+_6)]'} hidden select-none min-[701px]:flex items-center gap-1.5 [@media(pointer:coarse)]:hidden`}
+      data-kit-style={kitLook}
+      data-emote-control={variant}
+      data-ui-panel={mobile ? undefined : 'emote-menu'}
+      className={mobile
+        ? 'pointer-events-none relative flex items-center gap-1.5'
+        : `pointer-events-none fixed bottom-4 left-[calc(50%+176px)] ${open ? 'z-[calc(var(--z-hud)_+_12)]' : 'z-[calc(var(--z-hud)_+_6)]'} hidden select-none min-[701px]:flex items-center gap-1.5 [@media(pointer:coarse)]:hidden`}
     >
+      {!mobile && <style>{ACTION_BUTTON_CSS}</style>}
       <style>{EMOTE_TRAY_STYLES}</style>
-      {tray}
-      <button
-        type="button"
-        data-emote-btn=""
-        data-emote-trigger=""
-        aria-expanded={open}
-        aria-label="Dance and emotes (X for random dance)"
-        title="Dance & Emotes (X for random dance)"
-        onClick={() => {
-          useAudioManager.getState().play('buttonClick')
-          setOpen(prev => !prev)
-        }}
-        className="pointer-events-auto flex h-[44px] items-center gap-1.5 rounded-xl px-3 text-[11px] font-black uppercase tracking-[0.08em] text-amber-100"
-        style={{
-          background: 'linear-gradient(180deg, #2a2016, #0e0a06)',
-          boxShadow: open || activeId
-            ? '0 0 0 2px #f5c96a, 0 0 14px rgba(245,201,106,0.55)'
-            : '0 0 0 2px #5a3d16, 0 0 0 3px #e0b765, 0 5px 14px rgba(0,0,0,0.65)',
-        }}
-      >
-        <SparkleIcon className="h-4 w-4 text-amber-200" />
-        <span>Emote</span>
-      </button>
-      {activeId && !open ? (
-        <button
-          type="button"
-          data-emote-stop=""
-          aria-label="Stop animation"
-          title="Stop animation"
-          onClick={stop}
-          className="pointer-events-auto h-[44px] rounded-xl border border-rose-300/60 bg-rose-950/90 px-2.5 text-[11px] font-black uppercase tracking-wider text-rose-100 shadow-lg hover:bg-rose-900"
-        >
-          ■ Stop
-        </button>
-      ) : null}
+      {mobile && tray && typeof document !== 'undefined' ? createPortal(tray, document.body) : tray}
+      {mobile && stopButton}
+      {trigger}
+      {!mobile && stopButton}
     </div>
   )
 }

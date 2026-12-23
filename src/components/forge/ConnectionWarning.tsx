@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { requestConfigTab } from './config/config-tab-request'
 
 import { useOasisStore } from '../../store/oasisStore'
+import { useCollabSession } from '../../lib/collab/collab-session'
 import { ENGINE_OUTDATED_EVENT, getAgentEngineClient } from '../../lib/agent-engine-client'
 import { connectionWarnings, type ConnectionWarningLine } from '../../lib/connection-watch'
 import { startUpdatePolling, useOasisUpdate } from '../../lib/oasis-update-client'
@@ -64,6 +65,7 @@ function usePoll(check: () => void | Promise<void>, everyMs: number, enabled: bo
 export function ConnectionWarning({ local }: { local: boolean }) {
   const connection = useOasisStore(s => s.agentEngine.connection)
   const kitLook = useKitStyle()
+  const online = useCollabSession(s => (s.visitor ? 'visitor' as const : s.role ? 'own' as const : null))
   const [serverFailures, setServerFailures] = useState(0)
   // The server answers 401: it runs, but this browser has not got its local key (local-token.ts).
   const [keyMissing, setKeyMissing] = useState(false)
@@ -141,6 +143,7 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     keyMissing,
     packaged: process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim',
     hosted: process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted',
+    online,
   })
   if (!lines.length) return <SecurityNotices />
 

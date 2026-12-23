@@ -18,6 +18,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useUILayer } from '@/lib/input-manager'
+import { useSpellWindow } from '../use-spell-window'
 import { useAudioManager } from '@/lib/audio-manager'
 import { useFeatureKey } from '@/lib/feature-keys-client'
 import { openKeychain } from '@/components/village/keychain-store'
@@ -140,6 +141,8 @@ export function SpellTabFrame({
 }: SpellTabFrameProps) {
   const store = layoutKey ?? spellId
   useUILayer(`spelltab-${spellId}`, isOpen)
+  // Escape closes it, in the one Escape order; its place on screen stays its own (place + 50, below).
+  useSpellWindow(`spelltab-${spellId}`, 'place', isOpen, onClose)
   // The window wears the menu style chosen in Settings (the owner, 27 Nov: the music panel "needs to look like a game").
   const kit = useKitStyle()
   // Generation spells need the user's own key for their service (src/lib/feature-keys.ts).
@@ -203,19 +206,6 @@ export function SpellTabFrame({
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [persistPosition, persistSize])
-
-  // ── Escape closes
-  useEffect(() => {
-    if (!isOpen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isOpen, onClose])
 
   // ── Drag (title bar — desktop only)
   const beginDrag = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {

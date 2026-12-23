@@ -64,7 +64,7 @@
  *   guest asks with {t:'voice', on:true} and gets a LiveKit token over this socket (collab-voice.ts: exactly the spec's
  *   grants, self-checked, 2 min), at most one every voiceTokenGapMs. Never a peer, never a ghost (every participant of a
  *   LiveKit room sees every other, and 'hidden' is not granted): turning ghost takes the seat out of voice. The hub
- *   makes no LiveKit call at all: whoever leaves is shut out by the publishers. A seat's LiveKit identity is
+ *   reserves a minute before granting access and removes participants through LiveKit on departure. The identity is
  *   <sid>.<join nonce> (64 random bits a connection), so a rejoin under a kept sid never rides on, or collides with, its
  *   old connection. Each seat in voice gets {t:'voice-allow', sids}: the identities that may subscribe to its mic, by
  *   their own "who can talk to me", current non-ghost seats in voice only; every players entry names its
@@ -80,18 +80,32 @@
  *   1.5 MiB) and saved at most once every onlineSaveMs. A legacy join never opens an Online room, and an Online seat's
  *   rejoin token works only with the same session's key. An Online room has no lifetime and no host-gone rule: it
  *   closes, saved, when nobody has been in it for onlineEmptyMs.
+ * - What an Online World's owner decides (the visitor spec's part 4, 23 Dec): who may write here (world.speak, read at
+ *   each line and at both ends of a picture's upload; each listener's own switch filters after it), text has a limit of
+ *   its own per key and per address, a kick removes the whole key from the world, and the last seat is the owner's.
+ *   Whatever a page waits for on the way in is asked again at the moment its seat is made (admit's `stands`).
+ * - A visitor by link (the visitor spec, 23 Dec): 'enter' with a pass (POST /visit-pass) instead of a session makes a
+ *   visitor's seat, whatever the key, the world owner's included. It is never a host, may only do what
+ *   collab-capabilities.ts says, and is handed only that file's frames, each one only while the pass lives. One pass has
+ *   one seat, and seat, rejoin token and downloads end with it (visitEnded).
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { CollabSocket, CollabSocketHandlers } from './collab-ws.js'
 import { CollabAvatarStore, shortHash } from './collab-avatar.js'
 import { isCollabGalleryAvatar } from './collab-glb.js'
 import { CollabImageStore } from './collab-image.js'
+import { RateWindow, ipBucket } from './collab-rate.js'
 import type { CollabVoice } from './collab-voice.js'
-import type { CollabOnline } from './collab-online.js'
+import type { CollabVoiceRuntime } from './collab-voice-runtime.js'
+import type { CollabOnline, OnlineDoor } from './collab-online.js'
+import { capabilitiesOf, may, mayMessage, visitorFrame, type CollabRole } from './collab-capabilities.js'
+import { DmBook } from './collab-dm.js'
+import type { Visit, VisitEnd } from './collab-identity.js'
+import { canonicalizeOnlinePlacement } from './collab-world-assets.js'
 import { OnlineWorldCopy } from './collab-world-apply.js'
 import { ONLINE_LIMITS } from './collab-online-types.js'
 import { StoreError, worldMeta, type WorldRow } from './collab-worlds-db.js'
-import { COLLAB_SWITCHES_DEFAULT, sanitizeCollabAgents, sanitizeCollabMutation, sanitizeCollabStats, sanitizeCollabSwitches, sanitizeCollabWorld, sanitizePersona, type CollabAgent, type CollabPersona, type CollabSwitches } from './collab-sanitize.js'
+import { COLLAB_SWITCHES_DEFAULT, sanitizeCollabAgents, sanitizeCollabMutation, sanitizeCollabStats, sanitizeCollabSwitches, sanitizeCollabVoiceRequest, sanitizeCollabWorld, sanitizePersona, type CollabAgent, type CollabPersona, type CollabSwitches, type CollabVoiceOffWhy, type CollabVoiceRefusedWhy } from './collab-sanitize.js'
 
 /** A guest with more than this still unsent gets the next world later (see sendSnapshot). */
 const SNAPSHOT_BACKLOG_BYTES = 256 * 1024
@@ -101,6 +115,8 @@ const SNAPSHOT_MIN_GAP_MS = 1000
 const STATS_MIN_GAP_MS = 10_000
 /** The whole stats message, after cleaning. */
 const STATS_MAX_BYTES = 4096
+const VOICE_AWAKE_MS = 10 * 60_000
+const VOICE_WAKE = JSON.stringify({ t: 'voice-wake' })
 const STATS_OFF = JSON.stringify({ t: 'stats', s: null })
 /** Avatar uploads being received at once, server-wide (each may hold up to 16 MiB before it is checked). */
 const MAX_UPLOADS_IN_FLIGHT = 8
@@ -148,6 +164,17 @@ export const COLLAB_DEFAULTS = {
   /** A seat gets at most one voice token this often (8B); its page asks only to join or rejoin. */
   voiceTokenGapMs: 5000,
   chatChars: 280,
+  /** An Online World's text: lines in chatWindowMs from one key (all its seats), and from one address (its owner's not
+   *  counted). An owner's agents have the same numbers of their own. The message rate above stays over it. */
+  chatWindowMs: 10_000,
+  chatPerKey: 5,
+  chatPerIp: 60,
+  /** A refused line is answered at most this often a seat. */
+  chatRefusedGapMs: 1000,
+  /** An Online World's visitors by link from one address: seats at once (a script with many keys, Quentin, 23 Dec). */
+  visitorSeatsPerIp: 3,
+  /** A kick keeps that address's visitors out of that world for this long. */
+  kickedIpMs: 15 * 60_000,
   playersHz: 10,
   /** Online Worlds open at once (each holds its world in memory, up to 1.5 MiB); not counted in maxRooms. */
   maxOnlineRooms: 30,
@@ -172,6 +199,8 @@ interface Member {
   agents: CollabAgent[]
   agentsAt: number
   persona: CollabPersona
+  /** The card as it came (cleaned). `persona` is what the room is shown: a visitor who may not write has no words there. */
+  card: CollabPersona
   pose: { p: [number, number, number]; yaw: number; anim: string } | null
   tokens: number
   tokensAt: number
@@ -190,6 +219,7 @@ interface Member {
   switchesTimer: ReturnType<typeof setTimeout> | null
   /** 8B: this seat holds a voice token (it is in the room's LiveKit room, or may be). */
   voiceOn: boolean
+  voiceReady: boolean
   voiceAt: number
   /** sha256 hex of this seat's rejoin token (guests and peers; null for a host, which rejoins with its host token). */
   resumeKey: string | null
@@ -197,17 +227,27 @@ interface Member {
   known: string
   /** Online Worlds: the session's key (its hash) this seat entered with; null in a shared-local-world room. */
   owner: string | null
+  /** A visitor by link: its pass. Null for everybody else. */
+  visit: Visit | null
+  /** Let in while the world was not public, the owner like anybody: two such people may write to each other first. A way back keeps it. */
+  invited: boolean
+  /** Its page shows private lines (it said so with its hello). An older Oasis would drop them without a word. */
+  readsDm: boolean
+  dmRefusedAt: number
+  /** Seat ids in the last private mute frame queued for this connection. */
+  mutedSent: string[] | null
   /** 64 random bits, new each connection: the LiveKit identity is <sid>.<voiceNonce>. */
   voiceNonce: string
-  /** The last {t:'mut-refused'} sent to this seat. */
+  /** The last {t:'mut-refused'} and {t:'chat-refused'} sent to this seat. */
   refusedAt: number
+  chatRefusedAt: number
 }
 
 /**
  * A rejoin token's seat: the room, the id that seat knows, its kind, the address of its hello; `until` and `left` (an
  * order, for the caps' oldest-out) are set when the seat leaves.
  */
-interface Resume { room: Room; sid: string; known: string; peer: boolean; ip: string; until: number | null; left: number; owner: string | null }
+interface Resume { room: Room; sid: string; known: string; peer: boolean; ip: string; until: number | null; left: number; owner: string | null; visit: Visit | null; invited: boolean }
 
 /** A current seat, as the avatar routes see it (opaque outside the hub). */
 export interface CollabSeatRef {
@@ -237,28 +277,41 @@ interface Room {
   rotatedAt: number
   /** 8B: the LiveKit room's name, collab-<128 random bits>; never the invite, new after every removal. */
   voiceRoom: string
+  voiceAwakeUntil: number
   /** An Online World's room; null for a shared local world. */
   online: OnlineRoom | null
 }
 
 interface OnlineRoom {
   worldId: string
+  voiceSpeak: WorldRow['speak'] | undefined
+  voiceVisitorVoice: boolean
   copy: OnlineWorldCopy
   /** Keys removed from this room: they stay out until it closes. */
   kicked: Set<string>
+  /** A visitor's number, by key: their name while they may not write here. */
+  visitorNumbers: Map<string, number>
+  /** Who may write a private line to whom. */
+  dm: DmBook
   saveTimer: ReturnType<typeof setTimeout> | null
   /** When the last seat left (the room closes onlineEmptyMs later); null while someone is in. */
   emptySince: number | null
   /** The world was deleted: nothing more is saved. */
   gone: boolean
+  /** Room close requested (host 'end' or hub.stop()) while a world delete was in flight: runs once delete rolls back. */
+  deferredEndWhy: string | null
 }
 
-type EnterRefusal = 'denied' | 'session' | 'busy' | 'full'
+type EnterRefusal = 'denied' | 'session' | 'busy' | 'full' | 'crowd' | 'blocked'
+type Refused = { why: EnterRefusal; retryAfterSec?: number }
+/** Addresses kept out after a kick, and a world's numbered visitors: the oldest goes first past this. */
+const BOOK_MAX = 10_000
 
 const sha256 = (text: string) => createHash('sha256').update(text, 'utf8').digest()
 const roomKey = (id: string) => sha256(id).toString('hex')
 const token16 = () => randomBytes(16).toString('base64url')
 const TOKEN = /^[A-Za-z0-9_-]{22}$/
+const roleOf = (member: { visit: Visit | null }): CollabRole => member.visit ? 'visitor' : 'installed'
 const voiceIdOf = (member: { sid: string; voiceNonce: string }) => `${member.sid}.${member.voiceNonce}`
 /** "Who can talk to me", least strict first. */
 const TALK_RANK: Record<CollabSwitches['talk'], number> = { all: 0, host: 1, none: 2 }
@@ -289,41 +342,75 @@ export class CollabHub {
   readonly avatars: CollabAvatarStore
   /** 8B: pasted pictures, memory only. */
   readonly images: CollabImageStore
+  private readonly voiceWakeBySeat: RateWindow
+  private readonly voiceReadyBySeat: RateWindow
+  private readonly chatByKey: RateWindow
+  private readonly chatByIp: RateWindow
+  /** Private lines, questions included: the chat's numbers, counted apart. */
+  private readonly dmByKey: RateWindow
+  private readonly dmByIp: RateWindow
+  /** After a kick: `<worldId> <address>` to when that address's visitors may come again. */
+  private readonly kickedIps = new Map<string, number>()
   private avatarSweptAt = 0
   private uploadsInFlight = 0
   private readonly uploadsInFlightByIp = new Map<string, number>()
   private ticker: ReturnType<typeof setInterval>
+  private stopped = false
   private now: () => number
   /** 8B voice: null when the server has no collab LiveKit project (then nobody is offered voice). */
   readonly voice: CollabVoice | null
+  private readonly voiceRuntime: CollabVoiceRuntime | null
+  private voiceReconciledAt: number
   /** Online Worlds: null when the server keeps no store (then 'enter' is always denied). */
   readonly online: CollabOnline | null
 
-  constructor(options: Partial<CollabOptions> & { createSecret: string; voice?: CollabVoice | null; online?: CollabOnline | null }, now: () => number = Date.now) {
-    const { voice = null, online = null, ...rest } = options
+  constructor(options: Partial<CollabOptions> & { createSecret: string; voice?: CollabVoice | null; voiceRuntime?: CollabVoiceRuntime | null; online?: CollabOnline | null }, now: () => number = Date.now) {
+    const { voice = null, voiceRuntime = null, online = null, ...rest } = options
     this.options = { ...COLLAB_DEFAULTS, ...rest }
-    this.voice = voice
+    this.voice = voiceRuntime ? voice : null
+    this.voiceRuntime = voiceRuntime
+    this.voiceReconciledAt = now()
     this.online = online
     this.now = now
     online?.setHooks({
       live: worldId => this.liveIn(worldId),
-      settingsChanged: (world, rotated, doorsClosed) => this.onlineSettingsChanged(world, rotated, doorsClosed),
+      liveSeatInWorld: (token, worldId) => this.hasLiveSeatInWorld(token, worldId),
+      settingsChanged: (world, doorsClosed) => this.onlineSettingsChanged(world, doorsClosed),
       flush: worldId => { const room = this.onlineRooms.get(worldId); if (room) this.flushOnline(room) },
       deleted: worldId => this.onlineDeleted(worldId),
+      deleteEnded: worldId => this.onlineDeleteEnded(worldId),
       restored: (worldId, snapshot) => this.onlineRestored(worldId, snapshot),
       missionsChanged: rev => this.onlineMissionsChanged(rev),
+      door: (owner, invite) => this.door(owner, invite),
+      visitBar: (worldId, owner, ip) => this.visitBar(worldId, owner, ip),
+      visitStands: visit => this.visitStands(visit),
+      visitEnded: (visit, why) => this.visitEnded(visit, why),
     })
     this.avatars = new CollabAvatarStore(now)
     this.images = new CollabImageStore(now)
+    this.voiceWakeBySeat = new RateWindow(60_000, 1, now)
+    this.voiceReadyBySeat = new RateWindow(1000, 1, now)
+    this.chatByKey = new RateWindow(this.options.chatWindowMs, this.options.chatPerKey, now)
+    this.chatByIp = new RateWindow(this.options.chatWindowMs, this.options.chatPerIp, now)
+    this.dmByKey = new RateWindow(this.options.chatWindowMs, this.options.chatPerKey, now)
+    this.dmByIp = new RateWindow(this.options.chatWindowMs, this.options.chatPerIp, now)
     this.ticker = setInterval(() => this.tick(), Math.round(1000 / this.options.playersHz))
     this.ticker.unref?.()
   }
 
   stop(): void {
+    this.stopped = true
     clearInterval(this.ticker)
     for (const room of [...this.rooms.values()]) this.endRoom(room, 'stopped')
     this.avatars.clear()
     this.images.clear()
+  }
+
+  get voiceAvailable(): boolean { return this.voiceRuntime?.ready === true }
+
+  cleanVoiceAtStartup(): void {
+    this.voiceReconciledAt = this.now()
+    void this.voiceRuntime?.reconcile(this.voiceSeats())
   }
 
   stats(): { rooms: number; people: number } {
@@ -348,7 +435,7 @@ export class CollabHub {
     const helloTimer = setTimeout(() => { if (!helloSeen) socket.close(4408, 'hello') }, this.options.helloTimeoutMs)
     helloTimer.unref?.()
 
-    const deny = (why: EnterRefusal = 'denied') => {
+    const deny = (why: EnterRefusal = 'denied', retryAfterSec?: number) => {
       const slow = this.recent(this.failedHellos, ip, 600_000).length >= this.options.failedHellosPerIp10Min
       if (why !== 'busy') this.noteFailedHello(ip)
       const answer = () => {
@@ -359,7 +446,7 @@ export class CollabHub {
           return
         }
         // A bad session or a full room tells nothing about a world the key may not enter: the page says which.
-        socket.send(JSON.stringify(why === 'denied' ? { t: 'denied' } : { t: 'denied', why }))
+        socket.send(JSON.stringify(why === 'denied' ? { t: 'denied' } : { t: 'denied', why, ...(retryAfterSec ? { retryAfterSec } : {}) }))
         socket.close(4403, 'denied')
       }
       if (why === 'busy') { answer(); return }
@@ -388,7 +475,7 @@ export class CollabHub {
             if (closed || socket.closed) return
             if (msg.t === 'enter') {
               this.enter(socket, msg).then(got => {
-                if ('why' in got) { deny(got.why); return }
+                if ('why' in got) { deny(got.why, got.retryAfterSec); return }
                 // The socket closed while the entry was checked: its seat goes at once.
                 if (closed || socket.closed) { this.leave(got.room, got.member); return }
                 member = got.member
@@ -408,6 +495,7 @@ export class CollabHub {
         }
         if (!member || !room) return // a message before the hello was answered: dropped
         if (room.members.get(member.sid) !== member) return // removed by the host: nothing more from it
+        if (member.visit && !this.online?.sessions.isLive(member.visit)) return // the pass is over: the tick clears the seat
         // A host's world chunks have their own cap (one world a second, 80 chunks, 1.5 MB), not the message rate:
         // one world is dozens of chunks at once.
         if (!(member.host && msg.t === 'snap' && !room.online) && !this.allowMessage(member)) return
@@ -464,7 +552,7 @@ export class CollabHub {
     // A host coming back (a reload, a reconnect) starts with its numbers off, like the page's switch: it sends them again.
     if (hostOk) this.clearStats(room)
     const { member, seat, resume } = this.addMember(room, socket, hostOk, msg.me, peer, msg.sw, msg.room)
-    return this.welcome(room, member, seat, resume)
+    return this.welcome(room, member, seat, resume, msg)
   }
 
   /**
@@ -477,13 +565,14 @@ export class CollabHub {
     const key = sha256(msg.resume).toString('hex')
     const found = this.resumes.get(key)
     // An Online seat's token is good only with the session it entered under; a local room's only without one.
-    if (!found || found.owner !== owner) return null
-    if (found.room.online && owner !== null && found.room.online.kicked.has(owner)) return null
+    // A visitor's comes back only with its pass (enterVisit).
+    if (!found || found.owner !== owner || found.visit) return null
+    if (found.room.online && (this.online?.assets.isWorldDeleting(found.room.online.worldId) || (owner !== null && found.room.online.kicked.has(owner)))) return null
     const { room } = found
     if (this.rooms.get(room.key) !== room) { this.resumes.delete(key); return null }
     if (found.until !== null && this.now() > found.until) { this.resumes.delete(key); return null }
     const old = room.members.get(found.sid)
-    if (!old && room.members.size >= this.options.maxPeople) return null
+    if (!old && !this.hasSeat(room, 'installed')) return null
     this.resumes.delete(key)
     if (old) {
       old.resumeKey = null
@@ -493,20 +582,27 @@ export class CollabHub {
     }
     // The same seat comes back (Merge Kid's 4264, Merge Goat's E): its sid stays, so its pictures are still its own and
     // the host is not offered to remove them; only the connection's tokens (seat, rejoin) are new.
-    const { member, seat, resume } = this.addMember(room, socket, false, msg.me, found.peer, msg.sw, found.known, found.sid, owner)
-    return this.welcome(room, member, seat, resume)
+    const { member, seat, resume } = this.addMember(room, socket, false, msg.me, found.peer, msg.sw, found.known, found.sid, owner, null, found.invited)
+    return this.welcome(room, member, seat, resume, msg)
   }
 
   /** The welcome and what a new seat needs first. A guest's or peer's welcome names the id it knows, never a newer one. */
-  private welcome(room: Room, member: Member, seat: string, resume: string | null): { room: Room; member: Member } {
+  private welcome(room: Room, member: Member, seat: string, resume: string | null, hello: Record<string, unknown>): { room: Room; member: Member } {
     const socket = member.socket
+    member.readsDm = Boolean(room.online) && hello.dm === true
     const peer = member.peer
     if (room.online) {
       // An Online World: the world's card and what this seat may do; the invite only to the owner's tabs.
       const world = this.online?.store.world(room.online.worldId) ?? null
-      socket.send(JSON.stringify({ t: 'welcome', sid: member.sid, host: member.host, seat, ...(resume ? { resume } : {}), ...(member.host ? { room: room.id } : {}), world: world ? this.metaFor(room, member, world) : null, canEdit: this.mayEdit(member, world), ...(this.voice ? { voice: true } : {}) }))
+      socket.send(JSON.stringify({ t: 'welcome', sid: member.sid, host: member.host, seat, ...(resume ? { resume } : {}), ...(member.host ? { room: room.id } : {}), world: world ? this.metaFor(room, member, world) : null, canEdit: this.mayEdit(member, world), canSpeak: this.maySpeak(room, member, world), dm: this.dmFor(member, world), canTalk: this.mayTalk(room, member, world), ...(member.visit ? { role: 'visitor', capabilities: capabilitiesOf('visitor'), exp: member.visit.exp } : {}), ...(this.voice && !member.peer ? { voice: true } : {}) }))
     } else {
       socket.send(JSON.stringify({ t: 'welcome', room: member.host ? room.id : member.known, sid: member.sid, host: member.host, seat, ...(resume ? { resume } : {}), ...(peer ? { peer: true } : this.voice ? { voice: true } : {}) }))
+    }
+    if (this.voice && !member.peer) {
+      this.tellMuteAdditions(room, member)
+    }
+    if (this.mayListen(room, member)) {
+      if (this.voiceAwake(room)) socket.send(VOICE_WAKE)
     }
     // Its hidden cards (or the host's, for the room's) are hidden from the others from this moment on.
     if (member.switches.cards === 'hidden' && (member.agents.length || (member.host && room.agents.length))) this.sendAgents(room, member)
@@ -526,9 +622,11 @@ export class CollabHub {
    * The 'enter' hello: a session, exactly one of world, code or invite (an invite is an Online room's id), a password
    * when the world has one and is not mine. CollabOnline.admit decides; every refusal is the same 'denied'.
    */
-  private async enter(socket: CollabSocket, msg: Record<string, unknown>): Promise<{ room: Room; member: Member } | { why: EnterRefusal }> {
+  private async enter(socket: CollabSocket, msg: Record<string, unknown>): Promise<{ room: Room; member: Member } | Refused> {
     const online = this.online
-    if (!online) return { why: 'denied' }
+    if (!online || this.stopped) return { why: 'denied' }
+    const visit = online.visitOf(msg.session)
+    if (visit) return this.enterVisit(socket, msg, visit)
     const owner = online.ownerOf(msg.session)
     if (!owner) return { why: 'session' }
     // A dropped or reloaded seat with its rejoin token (only under the session it entered with).
@@ -537,24 +635,127 @@ export class CollabHub {
       if (back) return back
     }
     const given = (['world', 'code', 'invite'] as const).filter(k => msg[k] !== undefined).length
-    let inviteWorldId: string | null = null
-    if (typeof msg.invite === 'string' && TOKEN.test(msg.invite)) {
-      const invited = this.rooms.get(roomKey(msg.invite))
-      if (invited?.online) inviteWorldId = invited.online.worldId
-    }
+    const door = this.door(owner, msg.invite)
     // More or fewer than one: admit is asked with none, so it refuses after the same work.
     const admitted = given === 1
-      ? await online.admit({ owner, ip: socket.ip, worldId: msg.world, code: msg.code, inviteWorldId, password: msg.password })
+      ? await online.admit({ owner, ip: socket.ip, worldId: msg.world, code: msg.code, inviteWorldId: door.worldId, password: msg.password, stands: door.stands })
       : await online.admit({ owner, ip: socket.ip, password: msg.password })
     if (!admitted.ok) return { why: admitted.why }
-    if (socket.closed) return { why: 'denied' }
+    if (socket.closed || this.stopped) return { why: 'denied' }
+    // Asked once more at the moment the seat is made; nothing below waits.
+    if (!admitted.stands()) return { why: 'denied' }
     let room = this.onlineRooms.get(admitted.world.id) ?? null
-    if (room?.online?.kicked.has(owner)) return { why: 'denied' }
-    if (room && room.members.size >= this.options.maxPeople) return { why: 'full' }
+    if (room && !this.hasSeat(room, admitted.mine ? 'owner' : 'installed')) return { why: 'full' }
     if (!room) room = this.openOnlineRoom(admitted.world.id)
     if (!room) return { why: 'busy' }
     const { member, seat, resume } = this.addMember(room, socket, admitted.mine, msg.me, false, msg.sw, room.id, undefined, owner)
-    return this.welcome(room, member, seat, resume)
+    return this.welcome(room, member, seat, resume, msg)
+  }
+
+  /**
+   * A way in as only the hub knows it: the live room an invite names, and what may change while a password is checked:
+   * the key was removed, the invite was replaced or its room closed.
+   */
+  private door(owner: string, invite: unknown): OnlineDoor {
+    const key = typeof invite === 'string' && TOKEN.test(invite) ? roomKey(invite) : null
+    const named = key === null ? undefined : this.rooms.get(key)
+    const room = named?.online ? named : null
+    const link = (worldId: string) => invite === undefined || (room !== null && key !== null && this.rooms.get(key) === room && this.onlineRooms.get(worldId) === room)
+    return {
+      worldId: room?.online?.worldId ?? null,
+      room,
+      link,
+      stands: worldId => !this.onlineRooms.get(worldId)?.online?.kicked.has(owner) && link(worldId),
+    }
+  }
+
+  private visitBar(worldId: string, owner: string, ip: string): { why: 'removed' | 'blocked'; retryAfterSec?: number } | null {
+    if (this.onlineRooms.get(worldId)?.online?.kicked.has(owner)) return { why: 'removed' }
+    const blocked = this.ipBlockedMs(worldId, ip)
+    return blocked > 0 ? { why: 'blocked', retryAfterSec: Math.ceil(blocked / 1000) } : null
+  }
+
+  private visitStands(visit: Visit): boolean {
+    const room = this.onlineRooms.get(visit.worldId)
+    return !room?.online?.kicked.has(visit.ownerHash) && (visit.room === null || visit.room === room)
+  }
+
+  /**
+   * A visitor takes its seat with its pass, which names one world. The pass has one seat: a second page takes it over
+   * under the same sid, and so does a page that comes back with the seat's rejoin token.
+   */
+  private enterVisit(socket: CollabSocket, msg: Record<string, unknown>, visit: Visit): { room: Room; member: Member } | Refused {
+    if (msg.world !== visit.worldId || msg.code !== undefined || msg.invite !== undefined || !this.online?.visitStands(visit)) return { why: 'denied' }
+    // All of it before anybody is moved. Whoever is in already from an address that a kick closed stays in.
+    const blocked = this.ipBlockedMs(visit.worldId, socket.ip)
+    if (blocked > 0) return { why: 'blocked', retryAfterSec: Math.ceil(blocked / 1000) }
+    const open = this.onlineRooms.get(visit.worldId) ?? null
+    const old = open ? this.seatOfVisit(open, visit) : null
+    if (open && !this.hasSeat(open, 'visitor', old)) return { why: 'full' }
+    const ip = ipBucket(socket.ip)
+    if (open && [...open.members.values()].filter(m => m !== old && m.visit && ipBucket(m.socket.ip) === ip).length >= this.options.visitorSeatsPerIp) return { why: 'crowd' }
+    const room = open ?? this.openOnlineRoom(visit.worldId)
+    if (!room) return { why: 'busy' }
+    const given = typeof msg.resume === 'string' && TOKEN.test(msg.resume) ? this.resumes.get(sha256(msg.resume).toString('hex')) : undefined
+    const back = given && given.visit === visit && given.room === room && (given.until === null || this.now() <= given.until) ? given : null
+    const sid = old?.sid ?? back?.sid
+    this.clearVisit(room, visit, { t: 'ended', why: 'elsewhere' }, 4411, 'elsewhere')
+    const { member, seat, resume } = this.addMember(room, socket, false, msg.me, false, msg.sw, room.id, sid, visit.ownerHash, visit)
+    return this.welcome(room, member, seat, resume, msg)
+  }
+
+  /** How long this address's visitors are still kept out of the world after a kick there; 0: not (any more). */
+  private ipBlockedMs(worldId: string, ip: string): number {
+    return Math.max(0, (this.kickedIps.get(`${worldId} ${ipBucket(ip)}`) ?? 0) - this.now())
+  }
+
+  /** The room's own memory of a kick ends with the room; this one does not (an empty room closes after 30 s). */
+  private blockIps(worldId: string, ips: readonly string[]): void {
+    for (const ip of ips) {
+      const key = `${worldId} ${ipBucket(ip)}`
+      this.kickedIps.delete(key)
+      this.kickedIps.set(key, this.now() + this.options.kickedIpMs)
+    }
+    while (this.kickedIps.size > BOOK_MAX) this.kickedIps.delete(this.kickedIps.keys().next().value as string)
+  }
+
+  private seatOfVisit(room: Room, visit: Visit): Member | null {
+    for (const member of room.members.values()) if (member.visit === visit) return member
+    return null
+  }
+
+  /** Takes away all a pass has here: its rejoin tokens, what it is downloading, and its seat with one last word. */
+  private clearVisit(room: Room | null, visit: Visit, last: Record<string, unknown>, code: number, reason: string): void {
+    for (const [token, back] of this.resumes) if (back.visit === visit) this.resumes.delete(token)
+    this.online?.assets.cutDownloads(d => d.visit === visit)
+    const member = room ? this.seatOfVisit(room, visit) : null
+    if (!room || !member) return
+    member.resumeKey = null
+    this.leave(room, member)
+    // Past the seat's own filter, and never behind what a slow reader has not taken yet.
+    member.socket.cut(JSON.stringify(last), code, reason)
+  }
+
+  private visitEnded(visit: Visit, why: VisitEnd): void {
+    const room = this.onlineRooms.get(visit.worldId) ?? null
+    // Unless the same person is here through another seat as well.
+    if (room && ![...room.members.values()].some(m => m.owner === visit.ownerHash && m.visit !== visit)) room.online?.dm.endVisit(visit.ownerHash)
+    if (why === 'kicked') this.clearVisit(room, visit, { t: 'kicked' }, 4409, 'removed')
+    else this.clearVisit(room, visit, { t: 'ended', why }, 4410, 'ended')
+    if (room && (why === 'expired' || why === 'replaced')) this.moveVoice(room)
+  }
+
+  /** A visitor's socket as the hub uses it: only a visitor's frames, and none once the pass is over. */
+  private visitorSocket(socket: CollabSocket, visit: Visit): CollabSocket {
+    const sessions = this.online?.sessions
+    return {
+      send: text => visitorFrame(text) && sessions?.isLive(visit) === true && socket.send(text),
+      close: (code, reason) => socket.close(code, reason),
+      cut: (text, code, reason) => socket.cut(text, code, reason),
+      get closed() { return socket.closed },
+      get buffered() { return socket.buffered },
+      ip: socket.ip,
+    }
   }
 
   /** An Online World's room, opened from the store (its snapshot cleaned again on the way in). */
@@ -564,6 +765,7 @@ export class CollabHub {
     if (this.onlineRooms.size >= this.options.maxOnlineRooms) return null
     let snapshot: string | null
     try { snapshot = this.online.store.snapshotOf(worldId) } catch { return null }
+    const world = this.online.store.world(worldId)
     const id = token16()
     const room: Room = {
       id,
@@ -581,7 +783,22 @@ export class CollabHub {
       playersDirty: true,
       rotatedAt: 0,
       voiceRoom: `collab-${token16()}`,
-      online: { worldId, copy: new OnlineWorldCopy(snapshot, this.options.onlineWorldBytes), kicked: new Set(), saveTimer: null, emptySince: this.now(), gone: false },
+      voiceAwakeUntil: 0,
+      online: {
+        worldId,
+        voiceSpeak: world?.speak,
+        voiceVisitorVoice: world?.visitorVoice ?? false,
+        copy: new OnlineWorldCopy(snapshot, this.options.onlineWorldBytes, worldObj => {
+          this.online?.assets.canonicalizeWorld(worldId, worldObj)
+        }),
+        kicked: new Set(),
+        visitorNumbers: new Map(),
+        dm: new DmBook(),
+        saveTimer: null,
+        emptySince: this.now(),
+        gone: false,
+        deferredEndWhy: null,
+      },
     }
     this.rooms.set(room.key, room)
     this.onlineRooms.set(worldId, room)
@@ -601,27 +818,189 @@ export class CollabHub {
     return worldMeta(world, { mine: member.host, live: this.liveIn(room.online?.worldId ?? ''), now: this.now() })
   }
 
+  /**
+   * Room for one more (`without`: a seat that this one replaces)? In an Online World the last seat is kept for its owner,
+   * who can always get in to act, and one more is kept from visitors.
+   */
+  private hasSeat(room: Room, who: CollabRole | 'owner', without: Member | null = null): boolean {
+    const max = this.options.maxPeople
+    const seats = [...room.members.values()].filter(m => m !== without)
+    if (seats.length >= max) return false
+    if (!room.online || who === 'owner') return true
+    if (seats.filter(m => !m.host).length >= max - 1) return false
+    return who !== 'visitor' || seats.filter(m => m.visit).length < max - 2
+  }
+
+  /** May this seat write or paste a picture now, by the world's own rule? (Each listener's switch filters after it.) */
+  private maySpeak(room: Room, member: Member, world: WorldRow | null): boolean {
+    if (!room.online) return true
+    return world?.speak === 'everyone' || (world?.speak === 'owner' && member.host)
+  }
+
+  /** The rule as it is in the store at this moment. */
+  private maySpeakNow(room: Room, member: Member): boolean {
+    return this.maySpeak(room, member, room.online ? this.online?.store.world(room.online.worldId) ?? null : null)
+  }
+
+  /** Takes one line from this seat, or tells it why not. A shared local world has neither the rule nor these limits. */
+  private takesLine(room: Room, member: Member, agent: boolean): boolean {
+    if (!room.online) return true
+    if (!this.maySpeakNow(room, member)) { this.refuseChat(member, 'world'); return false }
+    const kind = agent ? 'agents ' : ''
+    const key = kind + (member.owner ?? member.sid)
+    const ip = kind + ipBucket(member.socket.ip)
+    const byIp = agent || !member.host
+    if (this.chatByKey.full(key) || (byIp && this.chatByIp.full(ip))) { this.refuseChat(member, 'slow'); return false }
+    this.chatByKey.note(key)
+    if (byIp) this.chatByIp.note(ip)
+    return true
+  }
+
+  private isMuted(room: Room, from: Member, by: Member): boolean {
+    return from !== by && from.owner !== null && by.owner !== null && from.owner !== by.owner && room.online?.dm.isMuted(from.owner, by.owner) === true
+  }
+
+  /** For the page's button: may this seat write first to whoever was let in like it ('free'), or only answer and ask? */
+  private dmFor(member: Member, world: WorldRow | null): 'free' | 'ask' {
+    return member.host || (member.invited && world !== null && world.visibility !== 'public') ? 'free' : 'ask'
+  }
+
+  private refuseDm(member: Member, to: string, why: 'world' | 'slow' | 'hidden' | 'gone' | 'closed' | 'old' | 'ask'): void {
+    const now = this.now()
+    if (member.dmRefusedAt && now - member.dmRefusedAt < this.options.chatRefusedGapMs) return
+    member.dmRefusedAt = now
+    member.socket.send(JSON.stringify({ t: 'dm-refused', to, why }))
+  }
+
+  /**
+   * One private line, or the question whether one may be written (`text` null). Everything is asked at this moment: the
+   * world's rule, both seats, the other's switch, then the book (collab-dm.ts). It goes to these two sockets only and is
+   * kept and logged nowhere. A muted sender sees their line as sent.
+   */
+  private privateLine(room: Room, member: Member, to: unknown, text: string | null): void {
+    const world = room.online ? this.online?.store.world(room.online.worldId) ?? null : null
+    if (!room.online || !world || member.peer || !member.owner || typeof to !== 'string' || to.length > 64) return
+    if (!this.maySpeak(room, member, world)) { this.refuseDm(member, to, 'world'); return }
+    const ip = ipBucket(member.socket.ip)
+    if (this.dmByKey.full(member.owner) || (!member.host && this.dmByIp.full(ip))) { this.refuseDm(member, to, 'slow'); return }
+    this.dmByKey.note(member.owner)
+    if (!member.host) this.dmByIp.note(ip)
+    if (member.switches.ghost) { this.refuseDm(member, to, 'hidden'); return }
+    const other = room.members.get(to)
+    if (!other || !other.owner || other.peer || other.owner === member.owner || other.switches.ghost
+      || (other.visit && !this.online?.sessions.isLive(other.visit))) { this.refuseDm(member, to, 'gone'); return }
+    if (!this.mayTalkTo(member, other)) { this.refuseDm(member, to, 'closed'); return }
+    if (!other.readsDm) { this.refuseDm(member, to, 'old'); return }
+    const { dm } = room.online
+    dm.worldIs(world.visibility === 'public')
+    const open = dm.mayWrite(member.owner, other.owner, member.host || (world.visibility !== 'public' && member.invited && other.invited))
+    const muted = dm.isMuted(member.owner, other.owner)
+    if (text === null) {
+      // Open already (a new tab, a new seat): the page only did not know. Said to a muted one too, or silence would tell.
+      if (open) member.socket.send(JSON.stringify({ t: 'dm-open', with: to }))
+      else if (dm.ask(member.owner, other.owner) && !muted) other.socket.send(JSON.stringify({ t: 'dm-ask', from: member.sid }))
+      return
+    }
+    // Shut for a muted one like for anybody else, so that nothing tells them.
+    if (!open) { this.refuseDm(member, to, 'ask'); return }
+    const line = JSON.stringify({ t: 'dm', from: member.sid, to, name: member.persona.name, color: member.persona.color, text, at: this.now() })
+    if (!muted && other.socket.send(line)) dm.noteReached(member.owner, other.owner)
+    member.socket.send(line)
+  }
+
+  /** "Allow messages from this person", or mute them. Their other tabs and next seats too: it goes by the key. */
+  private allowDm(room: Room, member: Member, who: unknown, allow: unknown): void {
+    if (!room.online || !member.owner || typeof who !== 'string' || typeof allow !== 'boolean') return
+    const other = room.members.get(who)
+    // Somebody hidden is not there for anybody but the host, and may be muted by the host only.
+    if (!other?.owner || other.peer || other.owner === member.owner || (other.switches.ghost && !member.host)) return
+    const news = room.online.dm.allow(other.owner, member.owner, allow)
+    for (const m of room.members.values()) if (m.owner === member.owner) this.tellMuteAdditions(room, m)
+    // An explicit unmute follows the matching roster, just like removing a departed seat from the mute list.
+    room.playersDirty = true
+    if (!news) return
+    if (member.switches.ghost || room.online.dm.isMuted(member.owner, other.owner)) return
+    other.socket.send(JSON.stringify({ t: 'dm-open', with: member.sid }))
+  }
+
+  /** Mutes belong to keys on the server. Resolve them against the same seats the listener can see. */
+  private mutedSeats(room: Room, member: Member, roster: Iterable<Member> = room.members.values()): string[] | null {
+    if (!room.online || (!member.readsDm && (!this.voice || member.peer))) return null
+    return [...roster].filter(m => this.isMuted(room, m, member) && (member.host || !m.switches.ghost)).map(m => m.sid)
+  }
+
+  private tellMuteAdditions(room: Room, member: Member): void {
+    const list = this.mutedSeats(room, member)
+    if (list) this.sendMutes(member, list, true)
+  }
+
+  private sendMutes(member: Member, list: string[], keepPrevious = false): boolean {
+    const previous = member.mutedSent
+    const next = keepPrevious && previous ? [...new Set([...previous, ...list])] : list
+    if (!previous && !next.length && !this.voice) return true
+    if (previous && previous.length === next.length && previous.every(sid => next.includes(sid))) return true
+    if (!member.socket.send(JSON.stringify({ t: 'dm-muted', list: next }))) return false
+    member.mutedSent = next
+    return true
+  }
+
+  private refuseChat(member: Member, why: 'world' | 'slow'): void {
+    const now = this.now()
+    if (member.chatRefusedAt && now - member.chatRefusedAt < this.options.chatRefusedGapMs) return
+    member.chatRefusedAt = now
+    member.socket.send(JSON.stringify({ t: 'chat-refused', why }))
+  }
+
   /** May this seat edit now: the owner always; another seat while the world lets anyone edit, and not as a ghost. */
   private mayEdit(member: Member, world: WorldRow | null): boolean {
-    if (!world || member.peer) return false
+    if (!world || member.peer || !may(roleOf(member), 'build')) return false
     if (member.host) return true
     return world.anyoneCanEdit && !member.switches.ghost
   }
 
   private sendWorldCard(room: Room, member: Member, world: WorldRow): void {
-    member.socket.send(JSON.stringify({ t: 'world', world: this.metaFor(room, member, world), canEdit: this.mayEdit(member, world) }))
+    member.socket.send(JSON.stringify({ t: 'world', world: this.metaFor(room, member, world), canEdit: this.mayEdit(member, world), canSpeak: this.maySpeak(room, member, world), canTalk: this.mayTalk(room, member, world), dm: this.dmFor(member, world) }))
   }
 
   private onlineMut(room: Room, member: Member, m: ReturnType<typeof sanitizeCollabMutation>): void {
     const o = room.online
     if (!o || !m || member.peer) return
+    if (this.online?.assets.isWorldDeleting(o.worldId)) { this.refuseMut(member, 'read-only'); return }
     // Read from the store at each edit: "anyone can edit" turning off applies to the next one.
     const world = this.online?.store.world(o.worldId) ?? null
     if (!this.mayEdit(member, world)) { this.refuseMut(member, 'read-only'); return }
-    const result = o.copy.apply(m)
+    // Enforce the single canonical placement shape on the resulting placement (both stored & transmitted):
+    // either a shipped catalog glbPath, a same-world published onlineAssetId (no glbPath), or an inert placeholder.
+    const isPublished = (assetId: unknown) => Boolean(this.online?.assets.isPublished(o.worldId, assetId))
+    let canonicalMut = m
+    if (m.kind === 'object_added') {
+      canonicalizeOnlinePlacement(m.payload, isPublished)
+    } else if (m.kind === 'object_updated') {
+      const id = typeof m.payload.id === 'string' ? m.payload.id : null
+      const before = id ? o.copy.placementById(id) : undefined
+      if (!before) return
+      const rawUpdates = m.payload.updates && typeof m.payload.updates === 'object' && !Array.isArray(m.payload.updates)
+        ? m.payload.updates as Record<string, unknown>
+        : null
+      if (!rawUpdates || ('id' in rawUpdates && rawUpdates.id !== id)) return
+      const merged: Record<string, unknown> = { ...before, ...rawUpdates }
+      canonicalizeOnlinePlacement(merged, isPublished)
+      const removedExistingKey = Object.keys(before).some(k => !(k in merged))
+      if (removedExistingKey) {
+        canonicalMut = { kind: 'object_added', payload: merged }
+      } else {
+        const cleanUpdates: Record<string, unknown> = {}
+        for (const k of Object.keys(rawUpdates)) {
+          if (k in merged) cleanUpdates[k] = merged[k]
+        }
+        if (Object.keys(cleanUpdates).length === 0) return
+        canonicalMut = { kind: 'object_updated', payload: { id: id!, updates: cleanUpdates } }
+      }
+    }
+    const result = o.copy.apply(canonicalMut)
     if (result === 'bad') return
     if (result === 'too big') { this.refuseMut(member, 'too big'); return }
-    this.broadcastInRoom(room, { t: 'mut', from: member.sid, m }, member)
+    this.broadcastInRoom(room, { t: 'mut', from: member.sid, m: canonicalMut }, member)
     if (result === 'changed') this.scheduleSave(room)
   }
 
@@ -645,10 +1024,18 @@ export class CollabHub {
     if (!o || !this.online) return
     if (o.saveTimer) { clearTimeout(o.saveTimer); o.saveTimer = null }
     if (o.gone || !o.copy.dirty) return
+    if (this.online.assets.isWorldDeleting(o.worldId)) {
+      if (this.onlineRooms.get(o.worldId) === room) this.scheduleSave(room)
+      return
+    }
     const text = o.copy.forStore()
     if (text === null) { console.log('[collab] online: a world past its size cap was not saved'); return }
     try {
-      this.online.store.saveSnapshot(o.worldId, text)
+      let maybeUnlink: Set<string> = new Set()
+      this.online.store.saveSnapshot(o.worldId, text, ({ revisionSnapshots }) => {
+        maybeUnlink = this.online!.assets.syncWorldReferencesInTx(o.worldId, text, revisionSnapshots)
+      })
+      this.online.assets.unlinkUnreferencedShas(maybeUnlink)
       o.copy.dirty = false
     } catch (error) {
       console.log(`[collab] online: save failed (${error instanceof StoreError ? error.message : error instanceof Error ? error.name : 'error'})`)
@@ -656,22 +1043,47 @@ export class CollabHub {
     }
   }
 
-  private onlineSettingsChanged(world: WorldRow, rotated: boolean, doorsClosed: boolean): void {
+  private onlineSettingsChanged(world: WorldRow, doorsClosed: boolean): void {
     const room = this.onlineRooms.get(world.id)
-    if (!room) return
-    for (const member of room.members.values()) if (!member.peer) this.sendWorldCard(room, member, world)
-    // A new password or code: the room's invite is replaced too (the seats already in stay).
-    if (rotated) this.rotateInvite(room, true)
-    // A new password, a new code or a switch to Private: a seat that has left must come in again like anyone else (Hacker's
-    // n3, 22 Dec: its rejoin token is the same door as the invite). Seats still in keep theirs.
-    if (doorsClosed) for (const [key, back] of this.resumes) if (back.room === room && back.until !== null) this.resumes.delete(key)
+    if (!room?.online) return
+    room.online.dm.worldIs(world.visibility === 'public')
+    const ruleChanged = room.online.voiceSpeak !== world.speak || room.online.voiceVisitorVoice !== world.visitorVoice
+    room.online.voiceSpeak = world.speak
+    room.online.voiceVisitorVoice = world.visitorVoice
+    for (const member of room.members.values()) {
+      if (!member.peer) this.sendWorldCard(room, member, world)
+      // Who may write here may have changed, and with it what a visitor is called.
+      member.persona = this.shownCard(room, member, world)
+    }
+    room.playersDirty = true
+    if (doorsClosed) this.stopRoomVoice(room, 'off')
+    else if (ruleChanged) this.moveVoice(room)
+    if (!doorsClosed) return
+    // A new password, a new code or a switch to Private: the room's invite is replaced (the seats already in stay), and a
+    // seat that has left must come in again like anyone else (Hacker's n3, 22 Dec: its rejoin token is the same door as
+    // the invite). Seats still in keep theirs.
+    this.rotateInvite(room, true)
+    for (const [key, back] of this.resumes) if (back.room === room && back.until !== null) this.resumes.delete(key)
   }
 
   private onlineDeleted(worldId: string): void {
     const room = this.onlineRooms.get(worldId)
     if (!room?.online) return
     room.online.gone = true
+    room.online.deferredEndWhy = null
     this.endRoom(room, 'deleted')
+  }
+
+  private onlineDeleteEnded(worldId: string): void {
+    const room = this.onlineRooms.get(worldId)
+    if (!room?.online || room.online.gone) return
+    const deferredWhy = room.online.deferredEndWhy
+    room.online.deferredEndWhy = null
+    if (deferredWhy) {
+      this.endRoom(room, deferredWhy)
+      return
+    }
+    if (room.online.copy.dirty) this.scheduleSave(room)
   }
 
   private onlineRestored(worldId: string, snapshot: string): void {
@@ -715,6 +1127,7 @@ export class CollabHub {
       playersDirty: true,
       rotatedAt: 0,
       voiceRoom: `collab-${token16()}`,
+      voiceAwakeUntil: 0,
       online: null,
     }
     this.rooms.set(room.key, room)
@@ -723,18 +1136,20 @@ export class CollabHub {
     return { room, member }
   }
 
-  private addMember(room: Room, socket: CollabSocket, host: boolean, me: unknown, peer: boolean, sw: unknown, known: string, keepSid?: string, owner: string | null = null): { member: Member; seat: string; resume: string | null } {
+  private addMember(room: Room, socket: CollabSocket, host: boolean, me: unknown, peer: boolean, sw: unknown, known: string, keepSid?: string, owner: string | null = null, visit: Visit | null = null, invited?: boolean): { member: Member; seat: string; resume: string | null } {
     const sid = keepSid ?? randomBytes(6).toString('base64url')
     const seat = token16()
     const resume = host ? null : token16()
+    const card = this.personaOf(me, host ? 'Host' : 'Guest', visit ? 'visitor' : 'installed')
     const member: Member = {
       sid,
-      socket,
+      socket: visit ? this.visitorSocket(socket, visit) : socket,
       host,
       peer,
       agents: [],
       agentsAt: 0,
-      persona: sanitizePersona(me, host ? 'Host' : 'Guest'),
+      persona: card,
+      card,
       pose: null,
       tokens: this.options.rateBurst,
       tokensAt: this.now(),
@@ -743,40 +1158,79 @@ export class CollabHub {
       snapCount: 0,
       snapStartedAt: 0,
       wantsSnapshot: !host && !peer,
-      switches: { ...COLLAB_SWITCHES_DEFAULT, ...(sanitizeCollabSwitches(sw) || {}) },
+      // A visitor is never hidden: nobody is read by somebody they cannot see.
+      switches: { ...COLLAB_SWITCHES_DEFAULT, ...(sanitizeCollabSwitches(sw) || {}), ...(visit ? { ghost: false } : {}) },
       switchesAt: 0,
       switchesPending: null,
       switchesTimer: null,
       seatKey: sha256(seat).toString('hex'),
       voiceOn: false,
-      voiceAt: 0,
+      voiceReady: false,
+      voiceAt: -Infinity,
       resumeKey: resume ? sha256(resume).toString('hex') : null,
       known,
       owner,
+      visit,
+      invited: Boolean(room.online) && (invited ?? this.online?.store.world(room.online!.worldId)?.visibility !== 'public'),
+      readsDm: false,
+      dmRefusedAt: 0,
+      mutedSent: null,
       voiceNonce: randomBytes(8).toString('base64url'),
       refusedAt: 0,
+      chatRefusedAt: 0,
     }
+    member.persona = this.shownCard(room, member)
     room.members.set(sid, member)
     this.seats.set(member.seatKey, { room, member })
-    if (member.resumeKey) this.resumes.set(member.resumeKey, { room, sid, known, peer, ip: socket.ip, until: null, left: 0, owner })
+    if (member.resumeKey) this.resumes.set(member.resumeKey, { room, sid, known, peer, ip: socket.ip, until: null, left: 0, owner, visit, invited: member.invited })
     if (host) room.hostLeftAt = null
     if (room.online) room.online.emptySince = null
     room.playersDirty = true
     return { member, seat, resume }
   }
 
-  /** The current seat holding this token, or null (a bad token, a seat that left, a room that ended). */
+  /** A page's own card, cleaned. A visitor's body is one of the shipped gallery's, or the default. */
+  /**
+   * What the room is shown of a seat's card. Where a visitor may not write, a name and a status line would be the way
+   * round it: they get a number instead, the same one for as long as the room is open.
+   */
+  private shownCard(room: Room, member: Member, world: WorldRow | null = room.online ? this.online?.store.world(room.online.worldId) ?? null : null): CollabPersona {
+    if (!room.online || !member.visit || this.maySpeak(room, member, world)) return member.card
+    const numbers = room.online.visitorNumbers, key = member.visit.ownerHash
+    let n = numbers.get(key)
+    if (n === undefined) {
+      n = ([...numbers.values()].at(-1) ?? 0) + 1
+      numbers.set(key, n)
+      if (numbers.size > BOOK_MAX) numbers.delete(numbers.keys().next().value as string)
+    }
+    return { name: `Visitor ${n}`, color: member.card.color, avatar: member.card.avatar }
+  }
+
+  private personaOf(raw: unknown, fallbackName: string, role: CollabRole): CollabPersona {
+    const persona = sanitizePersona(raw, fallbackName)
+    return may(role, 'ownBody') || isCollabGalleryAvatar(persona.avatar) ? persona : { ...persona, avatar: '' }
+  }
+
+  /** The current seat holding this token, or null (a bad token, a seat that left, a room that ended, a pass that is over). */
   private seatOf(token: unknown): { room: Room; member: Member } | null {
     if (typeof token !== 'string' || !TOKEN.test(token)) return null
     const found = this.seats.get(sha256(token).toString('hex'))
     if (!found || found.room.members.get(found.member.sid) !== found.member) return null
+    if (found.member.visit && !this.online?.sessions.isLive(found.member.visit)) return null
     return found
+  }
+
+  /** Live same-world seat check for Slice 3 world GLB downloads (checked BEFORE any DB or blob lookup). */
+  hasLiveSeatInWorld(token: unknown, worldId: string): { sid: string; owner: string | null; visit: Visit | null } | null {
+    const found = this.seatOf(token)
+    if (!found || found.member.peer || !found.room.online || found.room.online.worldId !== worldId) return null
+    return { sid: found.member.sid, owner: found.member.owner, visit: found.member.visit }
   }
 
   /** The seat and its rate limits, before an upload's body is read. One upload in flight a seat (the 60 s gap). */
   beginAvatarUpload(token: unknown, ip: string): { status: 403 | 409 | 429 } | { status: 0; seat: CollabSeatRef } {
     const found = this.seatOf(token)
-    if (!found) return { status: 403 }
+    if (!found || !may(roleOf(found.member), 'ownBody')) return { status: 403 }
     // A seat whose listed body is a gallery one (or none) has no file to send: whatever arrives is a stale read from
     // an earlier choice (Merge Kid's 4264, Merge Goat's D). The hub decides this itself, not the page.
     if (!this.wantsOwnFile(found.member)) return { status: 409 }
@@ -840,7 +1294,7 @@ export class CollabHub {
    */
   beginImageUpload(token: unknown, ip: string): { status: 403 | 429 } | { status: 0; seat: CollabSeatRef } {
     const found = this.seatOf(token)
-    if (!found || found.member.peer) return { status: 403 }
+    if (!found || found.member.peer || !may(roleOf(found.member), 'picture') || !this.maySpeakNow(found.room, found.member)) return { status: 403 }
     const fromIp = this.uploadsInFlightByIp.get(ip) || 0
     if (this.uploadsInFlight >= MAX_UPLOADS_IN_FLIGHT || fromIp >= MAX_UPLOADS_IN_FLIGHT_PER_IP) return { status: 429 }
     if (!this.images.beginUpload(found.member.sid, ip)) return { status: 429 }
@@ -856,7 +1310,9 @@ export class CollabHub {
     const room = seat.room as Room
     const member = room.members.get(seat.sid)
     if (!member || member.seatKey !== seat.key || !this.rooms.has(room.key)) return { status: 403, error: 'Not in the room.' }
-    const result = this.images.put(room, member.sid, member.host, bytes)
+    // The world's rule may have become stricter while the picture was on its way.
+    if (!this.maySpeakNow(room, member)) return { status: 403, error: 'Not in this world.' }
+    const result = this.images.put(room, member.sid, member.host, bytes, member.owner)
     if (result.status !== 200) return result
     if (result.dropped.length) this.sendToPeople(room, { t: 'images-gone', ids: result.dropped })
     this.sendLine(room, member, { t: 'image', from: member.sid, name: member.persona.name, color: member.persona.color, id: result.id, w: result.width, h: result.height, at: this.now() })
@@ -917,11 +1373,7 @@ export class CollabHub {
       member.agents = []
       this.sendAgents(room)
     }
-    // Out of every allowlist with it (a kick also moves the room's voice: see kick); the publishers shut it out.
-    if (member.voiceOn) {
-      member.voiceOn = false
-      this.sendVoiceAllow(room)
-    }
+    this.removeVoice(room, member)
     if (room.online && room.members.size === 0) room.online.emptySince = this.now()
   }
 
@@ -935,8 +1387,20 @@ export class CollabHub {
     return false
   }
 
+  private cleanLine(raw: unknown): string {
+    return typeof raw === 'string' ? raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, this.options.chatChars) : ''
+  }
+
   private onMemberMessage(room: Room, member: Member, msg: Record<string, unknown>): void {
+    // The one table: a message that is not in it, or not this role's, is dropped.
+    if (!mayMessage(roleOf(member), msg.t)) return
     switch (msg.t) {
+      case 'pass': {
+        // The page has its renewed pass: this first use confirms it, and the token before is dead.
+        const visit = this.online?.visitOf(msg.session)
+        if (visit && visit === member.visit) member.socket.send(JSON.stringify({ t: 'pass', exp: visit.exp }))
+        return
+      }
       case 'pose': {
         const p = Array.isArray(msg.p) ? msg.p : []
         const anim = typeof msg.anim === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(msg.anim) ? msg.anim : 'idle'
@@ -946,7 +1410,8 @@ export class CollabHub {
       }
       case 'me': {
         const before = member.persona.avatar
-        member.persona = sanitizePersona(msg.me, member.persona.name)
+        member.card = this.personaOf(msg.me, member.card.name, roleOf(member))
+        member.persona = this.shownCard(room, member)
         // Another body chosen (a gallery one, or another file): the uploaded one goes, so nobody is sent the old file
         // under the new choice (Merge Kid's 4254). The new file, if any, comes in its own upload.
         if (member.persona.avatar !== before) this.avatars.dropSeat(member.sid, true)
@@ -956,9 +1421,22 @@ export class CollabHub {
       case 'chat': {
         // A peer's page is a local Oasis with its agents: no chat goes either way (Hacker, 18 Dec).
         if (member.peer) return
-        const text = typeof msg.text === 'string' ? msg.text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, this.options.chatChars) : ''
-        if (!text) return
+        const text = this.cleanLine(msg.text)
+        if (!text || !this.takesLine(room, member, false)) return
         this.sendLine(room, member, { t: 'chat', from: member.sid, name: member.persona.name, color: member.persona.color, text, at: this.now() })
+        return
+      }
+      case 'dm': {
+        const text = this.cleanLine(msg.text)
+        if (text) this.privateLine(room, member, msg.to, text)
+        return
+      }
+      case 'dm-ask': {
+        this.privateLine(room, member, msg.to, null)
+        return
+      }
+      case 'dm-allow': {
+        this.allowDm(room, member, msg.who, msg.allow)
         return
       }
       case 'mut': {
@@ -982,15 +1460,21 @@ export class CollabHub {
         if (!member.host) return
         const agent = sanitizePersona(msg.agent, 'Agent')
         const text = typeof msg.text === 'string' ? msg.text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, 1000) : ''
-        if (text) this.sendLine(room, member, { t: 'chat', from: 'agent', name: agent.name, color: agent.color, text, at: this.now() })
+        if (text && this.takesLine(room, member, true)) this.sendLine(room, member, { t: 'chat', from: 'agent', name: agent.name, color: agent.color, text, at: this.now() })
         return
       }
       case 'switches':
         this.setSwitches(room, member, msg.sw)
         return
       case 'voice':
-        this.setVoice(room, member, msg.on)
+      case 'voice-wake':
+      case 'voice-ready': {
+        const request = sanitizeCollabVoiceRequest(msg)
+        if (request?.t === 'voice') this.setVoice(room, member, request.on)
+        if (request?.t === 'voice-wake') this.wakeVoice(room, member)
+        if (request?.t === 'voice-ready') this.readyVoice(room, member)
         return
+      }
       case 'rotate':
         if (member.host) this.rotateInvite(room)
         return
@@ -1127,7 +1611,7 @@ export class CollabHub {
   private sendLine(room: Room, from: Member, message: unknown): void {
     const text = JSON.stringify(message)
     for (const member of room.members.values()) {
-      if (!member.peer && this.mayTalkTo(from, member)) member.socket.send(text)
+      if (!member.peer && this.mayTalkTo(from, member) && !this.isMuted(room, from, member)) member.socket.send(text)
     }
   }
 
@@ -1139,6 +1623,7 @@ export class CollabHub {
   private setSwitches(room: Room, member: Member, raw: unknown): void {
     const change = sanitizeCollabSwitches(raw)
     if (!change) return
+    if (member.visit) delete change.ghost
     const before = member.switches
     const next = { ...(member.switchesPending || before), ...change }
     const urgent = (next.ghost && !before.ghost) || TALK_RANK[next.talk] > TALK_RANK[before.talk]
@@ -1172,49 +1657,176 @@ export class CollabHub {
     }
     // A ghost is in no LiveKit room (everyone there sees everyone); a new "who can talk to me" changes who may hear whom.
     if (next.ghost && member.voiceOn) {
-      member.voiceOn = false
-      room.playersDirty = true
-      member.socket.send(JSON.stringify({ t: 'voice-off', why: 'ghost' }))
-      this.sendVoiceAllow(room)
+      this.removeVoice(room, member, 'ghost')
     } else if (next.talk !== before.talk) this.sendVoiceAllow(room)
+    if (before.ghost && !next.ghost && this.mayListen(room, member) && this.voiceAwake(room)) {
+      this.tellMuteAdditions(room, member)
+      member.socket.send(VOICE_WAKE)
+    }
+  }
+
+  private voiceAwake(room: Room): boolean {
+    const now = this.now()
+    if (room.voiceAwakeUntil > now) return true
+    if (room.voiceAwakeUntil) this.stopRoomVoice(room, 'quiet')
+    return false
+  }
+
+  private wakeVoice(room: Room, member: Member): void {
+    if (!this.voiceRuntime || member.peer) return
+    if (!this.voiceAvailable) { this.removeVoice(room, member, 'unavailable'); return }
+    if (!this.voiceWakeBySeat.take(member.sid)) return
+    const refuse = (why: CollabVoiceRefusedWhy) => member.socket.send(JSON.stringify({ t: 'voice-refused', why }))
+    if (member.switches.ghost) { refuse('ghost'); return }
+    if (!this.mayListen(room, member)) return
+    if (!this.mayTalk(room, member)) { refuse('listen-only'); return }
+    const now = this.now()
+    const wasAwake = this.voiceAwake(room)
+    const visitor = member.visit ? { key: member.visit.ownerHash, ip: ipBucket(member.socket.ip) } : null
+    const end = now + VOICE_AWAKE_MS
+    try {
+      const why = this.voiceRuntime.wake(room.online?.worldId ?? room.hostDigest.toString('hex'), visitor, Math.max(now, room.voiceAwakeUntil), end)
+      if (why) {
+        if (why === 'used-up') this.stopAllVoice(why)
+        refuse(why)
+        return
+      }
+    } catch {
+      this.stopAllVoice('unavailable')
+      if (!wasAwake) this.removeVoice(room, member, 'unavailable')
+      return
+    }
+    room.voiceAwakeUntil = end
+    if (!wasAwake) {
+      for (const seat of room.members.values()) if (this.mayListen(room, seat)) seat.socket.send(VOICE_WAKE)
+    }
+  }
+
+  private readyVoice(room: Room, member: Member): void {
+    if (!member.voiceOn || member.voiceReady || !this.mayListen(room, member) || !this.voiceAwake(room)) return
+    if (!this.voiceReadyBySeat.take(voiceIdOf(member))) return
+    member.voiceReady = true
+    room.playersDirty = true
   }
 
   /** 8B: a host or guest turns its voice on (a fresh token, also after a drop) or off. */
-  private setVoice(room: Room, member: Member, on: unknown): void {
-    if (!this.voice || member.peer || typeof on !== 'boolean') return
+  private setVoice(room: Room, member: Member, on: boolean): void {
+    if (!this.voice || member.peer) return
     if (!on) {
-      if (!member.voiceOn) return
-      member.voiceOn = false
-      room.playersDirty = true
-      this.sendVoiceAllow(room)
+      this.removeVoice(room, member)
       return
     }
     if (member.switches.ghost) { member.socket.send(JSON.stringify({ t: 'voice-off', why: 'ghost' })); return }
+    if (!this.voiceAvailable) { this.removeVoice(room, member, 'unavailable'); return }
     const now = this.now()
-    if (member.voiceAt && now - member.voiceAt < this.options.voiceTokenGapMs) return
-    member.voiceAt = now
-    if (!this.sendVoiceToken(room, member)) {
-      member.socket.send(JSON.stringify({ t: 'voice-off', why: 'unavailable' }))
-      // A re-ask (after a LiveKit drop) that could not be minted: the page leaves voice on that voice-off, so the hub
-      // takes it out too.
-      if (member.voiceOn) {
-        member.voiceOn = false
-        room.playersDirty = true
-        this.sendVoiceAllow(room)
-      }
+    if (now - member.voiceAt < this.options.voiceTokenGapMs) return
+    const wasAwake = room.voiceAwakeUntil !== 0
+    if (!this.voiceAwake(room)) {
+      if (!wasAwake) this.removeVoice(room, member, 'quiet')
       return
     }
-    if (member.voiceOn) { this.sendVoiceAllow(room, member); return }
+    member.voiceAt = now
+    const voiceRoom = room.voiceRoom
+    const refused = this.sendVoiceToken(room, member)
+    if (refused) {
+      if (room.voiceRoom === voiceRoom) this.removeVoice(room, member, refused)
+      return
+    }
     member.voiceOn = true
+    member.voiceReady = false
     room.playersDirty = true
     this.sendVoiceAllow(room)
   }
 
-  private sendVoiceToken(room: Room, member: Member): boolean {
-    const minted = this.voice?.mint(room.voiceRoom, voiceIdOf(member))
-    if (!minted || !this.voice) return false
-    member.socket.send(JSON.stringify({ t: 'voice', url: this.voice.config.url, room: room.voiceRoom, token: minted.token, exp: minted.exp }))
-    return true
+  private voiceWorld(room: Room): WorldRow | null {
+    return room.online ? this.online?.store.world(room.online.worldId) ?? null : null
+  }
+
+  private mayListen(room: Room, member: Member, world = this.voiceWorld(room)): boolean {
+    if (!this.voice || this.stopped || member.peer || member.socket.closed || member.switches.ghost ||
+        this.rooms.get(room.key) !== room || room.members.get(member.sid) !== member) return false
+    if (!room.online) return true
+    return !!world && !!this.online && !this.online.assets.isWorldDeleting(room.online.worldId) &&
+      (!member.visit || this.online.sessions.isLive(member.visit))
+  }
+
+  private mayTalk(room: Room, member: Member, world = this.voiceWorld(room)): boolean {
+    return this.mayListen(room, member, world) && (!member.visit || world?.visitorVoice === true) && this.maySpeak(room, member, world)
+  }
+
+  private sendVoiceToken(room: Room, member: Member): CollabVoiceOffWhy | null {
+    if (!this.voice || !this.voiceRuntime?.ready || !this.mayListen(room, member)) return 'unavailable'
+    const identity = voiceIdOf(member)
+    const speak = this.mayTalk(room, member)
+    const minted = this.voice.mint(room.voiceRoom, identity, speak)
+    if (!minted) return 'unavailable'
+    try {
+      if (!this.voiceRuntime.admit(room.voiceRoom, member.sid, identity)) {
+        this.stopAllVoice('used-up')
+        return 'used-up'
+      }
+    } catch { this.stopAllVoice('unavailable'); return 'unavailable' }
+    member.socket.send(JSON.stringify({ t: 'voice', url: this.voice.config.url, room: room.voiceRoom, token: minted.token, exp: minted.exp, speak }))
+    return null
+  }
+
+  private removeVoice(room: Room, member: Member, why?: CollabVoiceOffWhy): void {
+    if (why) member.socket.send(JSON.stringify({ t: 'voice-off', why }))
+    if (!member.voiceOn || !this.voiceRuntime) return
+    const voiceRoom = room.voiceRoom
+    const identity = voiceIdOf(member)
+    member.voiceOn = false
+    member.voiceReady = false
+    member.voiceNonce = randomBytes(8).toString('base64url')
+    room.playersDirty = true
+    this.sendVoiceAllow(room)
+    void this.voiceRuntime.revoke(voiceRoom, identity).catch(() => false).then(revoked => {
+      if (!revoked && this.rooms.get(room.key) === room && room.voiceRoom === voiceRoom) this.stopRoomVoice(room, 'unavailable')
+    })
+  }
+
+  private voiceSeats() {
+    const roomFor = (voiceRoom: string) => [...this.rooms.values()].find(room => room.voiceRoom === voiceRoom)
+    return {
+      current: (voiceRoom: string) => !!roomFor(voiceRoom),
+      holdingSid: (voiceRoom: string, identity: string) => {
+        const room = roomFor(voiceRoom)
+        return room && [...room.members.values()].find(member => member.voiceOn && voiceIdOf(member) === identity && this.mayListen(room, member))?.sid
+      },
+      usedUp: () => this.stopAllVoice('used-up'),
+      unavailable: (voiceRoom?: string) => {
+        if (voiceRoom === undefined) this.stopAllVoice('unavailable')
+        else {
+          const room = roomFor(voiceRoom)
+          if (room) this.stopRoomVoice(room, 'unavailable')
+        }
+      },
+    }
+  }
+
+  private stopAllVoice(why: CollabVoiceOffWhy): void {
+    for (const room of this.rooms.values()) {
+      if (room.voiceAwakeUntil) this.stopRoomVoice(room, why)
+    }
+  }
+
+  private stopRoomVoice(room: Room, why: CollabVoiceOffWhy): void {
+    const old = room.voiceRoom
+    room.voiceRoom = `collab-${token16()}`
+    room.voiceAwakeUntil = 0
+    for (const member of room.members.values()) {
+      const wasInVoice = member.voiceOn
+      member.voiceOn = false
+      member.voiceReady = false
+      if (wasInVoice) member.voiceNonce = randomBytes(8).toString('base64url')
+      if (wasInVoice || (why !== 'off' && this.mayListen(room, member))) member.socket.send(JSON.stringify({ t: 'voice-off', why }))
+    }
+    room.playersDirty = true
+    this.retireVoice(old)
+  }
+
+  private retireVoice(voiceRoom: string): void {
+    void this.voiceRuntime?.retire(voiceRoom, this.voiceSeats()).catch(() => {})
   }
 
   /**
@@ -1222,7 +1834,7 @@ export class CollabHub {
    * to me": current non-ghost seats in voice only (field name kept: sids).
    */
   private sendVoiceAllow(room: Room, only?: Member): void {
-    const inVoice = [...room.members.values()].filter(m => m.voiceOn && !m.peer && !m.switches.ghost)
+    const inVoice = [...room.members.values()].filter(m => m.voiceOn && this.mayListen(room, m))
     for (const from of only ? [only] : inVoice) {
       if (!from.voiceOn) continue
       const sids = inVoice.filter(to => to !== from && this.mayTalkTo(from, to)).map(voiceIdOf)
@@ -1248,23 +1860,48 @@ export class CollabHub {
 
   /** The host removes a seat (never another host seat): it is told, out of the room, closed, and the room rotates
    *  at once so its old link is dead; only the seats that remain get the new id. Voice: the seat leaves its LiveKit room
-   *  (leave), and the room's voice moves to a fresh LiveKit room with new tokens for the seats still in it. */
+   *  (leave), and the room's voice moves to a fresh LiveKit room with new tokens for the seats still in it.
+   *  In an Online World it is the person who is removed: every seat, every way back and every picture of that key in this
+   *  world, with one new invite and one voice move for all of it. */
   private kick(room: Room, by: Member, sid: unknown): void {
     if (typeof sid !== 'string') return
     const target = room.members.get(sid)
     if (!target || target === by || target.host) return
-    // In an Online World the key stays out of this room until it closes (another tab, a new session of the same key).
-    if (room.online && target.owner) room.online.kicked.add(target.owner)
-    // Its rejoin token dies first: the removed page cannot come back on it.
-    if (target.resumeKey) { this.resumes.delete(target.resumeKey); target.resumeKey = null }
-    target.socket.send(JSON.stringify({ t: 'kicked' }))
-    // A kick takes what that seat pasted with it, and the pages drop those pictures (Hacker, 19 Dec). A leave keeps them.
-    const gone = this.images.dropSeatImages(target.sid)
-    this.leave(room, target)
-    target.socket.close(4409, 'removed')
+    const { online } = room
+    const key = online ? target.owner : null
+    if (online && key !== null && key === this.online?.store.world(online.worldId)?.owner) {
+      // The world's owner came in by the link as well and removes that visitor: only what the link gave goes. The key is
+      // never remembered as removed (one click would lock the owner out), and nothing of the owner's own is touched.
+      this.online.sessions.endVisits(v => v.worldId === online.worldId && v.ownerHash === key, 'kicked')
+      this.rotateInvite(room, true)
+      this.moveVoice(room)
+      return
+    }
+    // Before the seats go: a fresh key from the same address would be back in seconds.
+    if (online) this.blockIps(online.worldId, [...room.members.values()].filter(m => m === target || (key !== null && m.owner === key && !m.host)).map(m => m.socket.ip))
+    // The key stays out of this room until it closes (another tab, a new session of the same key).
+    if (online && key) {
+      online.kicked.add(key)
+      online.dm.endVisit(key)
+      this.online?.sessions.endVisits(v => v.worldId === online.worldId && v.ownerHash === key, 'kicked')
+    }
+    const seats = key ? [...room.members.values()].filter(m => m.owner === key && !m.host) : [target]
+    // The rejoin tokens die first: no removed page can come back on one, nor a tab that had left before.
+    for (const [token, back] of this.resumes) {
+      if (back.room === room && (back.sid === target.sid || (key && back.owner === key))) this.resumes.delete(token)
+    }
+    // A kick takes what that person pasted with it, and the pages drop those pictures (Hacker, 19 Dec). A leave keeps them.
+    // Pictures and downloads carry the key themselves: a tab that has left may have no rejoin token any more.
+    const gone = key ? this.images.dropKeyImages(key, room) : this.images.dropSeatImages(target.sid)
+    if (online && key) this.online?.assets.cutDownloads(d => d.worldId === online.worldId && d.owner === key)
+    for (const seat of seats) {
+      seat.resumeKey = null
+      seat.socket.send(JSON.stringify({ t: 'kicked' }))
+      this.leave(room, seat)
+      seat.socket.close(4409, 'removed')
+    }
     if (gone.length) this.sendToPeople(room, { t: 'images-gone', ids: gone })
     this.rotateInvite(room, true)
-    // Option (a): the removed seat may keep its LiveKit link; the room's voice moves where its token does not reach.
     this.moveVoice(room)
   }
 
@@ -1275,17 +1912,24 @@ export class CollabHub {
     if (gone.length) this.sendToPeople(room, { t: 'images-gone', ids: gone })
   }
 
-  /** A removed seat's token stays good for its 2 minutes: the room's voice moves where that token does not reach. */
+  /** Move the current voice seats to a new room and retire the old one. */
   private moveVoice(room: Room): void {
+    if (!this.voiceRuntime || !this.voiceAwake(room)) return
+    const old = room.voiceRoom
     room.voiceRoom = `collab-${token16()}`
+    this.retireVoice(old)
     for (const member of room.members.values()) {
       if (!member.voiceOn) continue
       member.voiceAt = this.now()
-      if (!this.sendVoiceToken(room, member)) {
+      member.voiceReady = false
+      member.voiceNonce = randomBytes(8).toString('base64url')
+      const refused = this.sendVoiceToken(room, member)
+      if (refused && member.voiceOn) {
         member.voiceOn = false
-        member.socket.send(JSON.stringify({ t: 'voice-off', why: 'unavailable' }))
+        member.socket.send(JSON.stringify({ t: 'voice-off', why: refused }))
       }
     }
+    room.playersDirty = true
     this.sendVoiceAllow(room)
   }
 
@@ -1334,13 +1978,19 @@ export class CollabHub {
 
   private endRoom(room: Room, why: string): void {
     if (room.online) {
+      if (!room.online.gone && this.online?.assets.isWorldDeleting(room.online.worldId)) {
+        // Keep the room and its unsaved edits alive until the running delete commits or rolls back (Hacker rd-9ffe).
+        room.online.deferredEndWhy = room.online.deferredEndWhy ?? why
+        return
+      }
       this.flushOnline(room)
       if (room.online.saveTimer) { clearTimeout(room.online.saveTimer); room.online.saveTimer = null }
+      // A visitor who came by this room's invite could not get in again without it: that pass ends with the room.
+      this.online?.sessions.endVisits(v => v.room === room, why === 'deleted' ? 'deleted' : 'room')
       if (this.onlineRooms.get(room.online.worldId) === room) this.onlineRooms.delete(room.online.worldId)
     }
     this.rooms.delete(room.key)
-    // Whoever keeps a LiveKit link after the end keeps it to a room nobody is sent to again.
-    room.voiceRoom = `collab-${token16()}`
+    this.stopRoomVoice(room, 'off')
     const text = JSON.stringify({ t: 'ended', why })
     for (const member of [...room.members.values()]) {
       member.socket.send(text)
@@ -1369,13 +2019,14 @@ export class CollabHub {
     const now = this.now()
     for (const room of [...this.rooms.values()]) {
       if (room.online) {
-        if (room.online.emptySince !== null && now - room.online.emptySince > this.options.onlineEmptyMs) this.endRoom(room, 'empty')
+        if (!this.online?.assets.isWorldDeleting(room.online.worldId) && room.online.emptySince !== null && now - room.online.emptySince > this.options.onlineEmptyMs) this.endRoom(room, 'empty')
         continue
       }
       if (now - room.createdAt > this.options.roomLifetimeMs) this.endRoom(room, 'expired')
       else if (room.hostLeftAt !== null && now - room.hostLeftAt > this.options.hostAbsentMs) this.endRoom(room, 'host-gone')
     }
     for (const [key, back] of this.resumes) if (back.until !== null && now > back.until) this.resumes.delete(key)
+    for (const [key, until] of this.kickedIps) if (until <= now) this.kickedIps.delete(key)
   }
 
   private tick(): void {
@@ -1384,7 +2035,24 @@ export class CollabHub {
     const now = this.now()
     if (now - this.avatarSweptAt >= 1000) {
       this.avatarSweptAt = now
+      if (this.voiceRuntime) {
+        for (const room of this.rooms.values()) this.voiceAwake(room)
+        this.voiceWakeBySeat.sweep()
+        this.voiceReadyBySeat.sweep()
+        const seats = this.voiceSeats()
+        this.voiceRuntime.chargeDue(seats)
+        if (now - this.voiceReconciledAt >= (this.voiceAvailable ? 60_000 : 5000)) {
+          this.voiceReconciledAt = now
+          void this.voiceRuntime.reconcile(seats)
+        }
+      }
       this.images.sweep()
+      this.online?.sessions.sweep()
+      this.chatByKey.sweep()
+      this.chatByIp.sweep()
+      this.dmByKey.sweep()
+      this.dmByIp.sweep()
+      for (const { online, members } of this.onlineRooms.values()) online?.dm.sweep(new Set([...members.values()].map(m => m.owner ?? '')), now, this.options.resumeKeepMs)
       const gone = new Set(this.avatars.sweep())
       if (gone.size) for (const room of this.rooms.values()) if ([...room.members.keys()].some(sid => gone.has(sid))) room.playersDirty = true
     }
@@ -1395,9 +2063,11 @@ export class CollabHub {
       if (!room.playersDirty) continue
       room.playersDirty = false
       const all = [...room.members.values()]
+      const world = this.voiceWorld(room)
       const entry = (m: Member) => {
         const glb = this.avatars.idOfSeat(m.sid)
-        return { sid: m.sid, host: m.host, ...m.persona, ...(m.pose || {}), ...(glb ? { glb } : {}), ...(m.switches.ghost ? { ghost: true } : {}), voiceIdentity: m.voiceOn && !m.switches.ghost ? voiceIdOf(m) : null }
+        const canListen = this.mayListen(room, m, world)
+        return { sid: m.sid, host: m.host, ...m.persona, ...(m.pose || {}), ...(glb ? { glb } : {}), ...(m.switches.ghost ? { ghost: true } : {}), ...(room.online ? { role: roleOf(m) } : {}), ...(m.invited ? { invited: true } : {}), ...(m.readsDm ? { dm: true } : {}), voiceIdentity: m.voiceOn && !m.switches.ghost ? voiceIdOf(m) : null, ...(m.voiceOn && m.voiceReady ? { voiceReady: true } : {}), ...(canListen && !this.mayTalk(room, m, world) ? { listenOnly: true } : {}) }
       }
       const visible = all.filter(m => !m.switches.ghost).map(entry)
       const hidden = all.length - visible.length
@@ -1405,10 +2075,15 @@ export class CollabHub {
       const forHost = JSON.stringify({ t: 'players', list: all.map(entry) })
       const forOthers = JSON.stringify({ t: 'players', list: visible, ...(hidden ? { hidden } : {}) })
       for (const member of all) {
-        if (member.host) member.socket.send(forHost)
+        const muted = this.mutedSeats(room, member, all)
+        // New mutes precede the roster. Old mutes stay in force until the corresponding roster is queued.
+        if (muted && !this.sendMutes(member, muted, true)) continue
+        let sent: boolean
+        if (member.host) sent = member.socket.send(forHost)
         // A ghost sees itself in its own list (its page knows where it stands).
-        else if (member.switches.ghost) member.socket.send(JSON.stringify({ t: 'players', list: [...visible, entry(member)], ...(hidden > 1 ? { hidden: hidden - 1 } : {}) }))
-        else member.socket.send(forOthers)
+        else if (member.switches.ghost) sent = member.socket.send(JSON.stringify({ t: 'players', list: [...visible, entry(member)], ...(hidden > 1 ? { hidden: hidden - 1 } : {}) }))
+        else sent = member.socket.send(forOthers)
+        if (sent && muted) this.sendMutes(member, muted)
       }
     }
   }

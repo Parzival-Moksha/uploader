@@ -12,6 +12,7 @@
 // `holder:` in the header says whose move it is: `carbon` (the owner) or `silicon` (an agent). He writes: silicon.
 // An agent answers with --needs-you: carbon. A Carbon mission (docs/questions) without the line is his; a Silicon
 // mission (docs/missions) without it is the agents'.
+import { commandForms } from './shell-arg.js';
 
 export const THREAD_HEADING = '## Thread';
 export const OWNER = 'the owner';
@@ -155,6 +156,21 @@ export function agentReplies(markdown, { who, text, at, needsYou = false }) {
   return setHeader(appendThread(markdown, { at, who, text }), { holder: needsYou ? 'carbon' : 'silicon' });
 }
 
+/** Reopen only an owner completion addressed to this agent. Keep the old words in the thread,
+ * clear the last round's result, and change the revision so a delayed Done cannot close this round. */
+export function reopenMission(markdown, { lane, agentId, who, reason, at }) {
+  const why = reason.trim();
+  if (!why || why.length > 300 || /[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]/.test(why)) throw new Error('give one line why (up to 300 characters)');
+  if (!agentId || headerValue(markdown, 'done-for') !== agentId || !headerValue(markdown, 'done-id')
+      || headerValue(markdown, 'state') !== (lane === 'carbon' ? 'answered' : 'shipped')) {
+    throw new Error('only the agent notified by Done may reopen this completed mission');
+  }
+  const keys = ['done-at', 'done-id', 'done-for', 'done-agent', 'done-outcome', 'done-delivery'];
+  if (lane === 'carbon') keys.push('answered', 'answered-via', 'answer', 'took', 'hit');
+  const next = setHeader(keys.reduce(removeHeader, markdown), { state: 'open', holder: lane, reopened: why });
+  return appendThread(next, { who, at, text: `Reopened — ${why}` });
+}
+
 /**
  * Item 12: he answered a Carbon mission in a talk with an agent (any agent). It counts: state answered, the day,
  * the answer's first line, who heard it, and the move goes to the agents; his words in full in the thread.
@@ -165,24 +181,30 @@ export function answeredInTalk(markdown, { via, text, at }) {
   return setHeader(withEntry, { state: 'answered', answered: day, 'done-at': at.slice(0, 16), answer: answerLine(text), 'answered-via': cleanWho(via), holder: 'silicon' });
 }
 
-/** The message the agent gets when he writes on a mission: his words, and how to answer him. */
-export function formatOwnerNote({ lane, file, title, text, tools = 'C:/af_oasis/packages/oasis-agent-engine/scripts/me.mjs' }) {
-  const where = lane === 'carbon' ? `docs/questions/${file}` : `docs/missions/${file}`;
+/** A mission file as a note names it: its full path on this install when the caller has it, forward slashes. */
+const namedFile = (full, lane, file) => (full ? String(full).replace(/\\/g, '/') : `${lane === 'carbon' ? 'questions' : 'missions'}/${file}`);
+
+/**
+ * The message the agent gets when he writes on a mission: his words, and how to answer him. `tools`: me.mjs, `path`:
+ * the mission file, both as this install has them (never a folder of one PC: an installed Oasis is somewhere else).
+ */
+export function formatOwnerNote({ lane, file, title, text, tools = 'packages/oasis-agent-engine/scripts/me.mjs', path = '' }) {
+  const where = namedFile(path, lane, file);
   return [
     `[Mindcraft · thread] The owner wrote on the mission "${title}" (${where}):`,
     '',
     String(text).trim(),
     '',
     'Pick it up now: act on it, update the mission\'s description in the file if his words change it, then answer him in the mission\'s thread:',
-    `  node "${tools}" thread ${lane} ${file} "<your answer>"   (add --needs-you if the next move is his)`,
+    ...commandForms((q) => `node ${q(tools)} thread ${lane} ${q(file)} "<your answer>"`).map(({ label, line }) => `  ${label}${line}   (add --needs-you if the next move is his)`),
     'Answer so he reads it fastest: the answer itself in the first line, then at most three short lines (what changed for him, what he decides). No hashes, test counts or review steps.',
   ].join('\n');
 }
 
 /** The asker's note when he answered its Carbon mission in a talk with another agent. */
-export function formatAnsweredInTalkNote({ file, title, via, text }) {
+export function formatAnsweredInTalkNote({ file, title, via, text, path = '' }) {
   return [
-    `[Mindcraft · Carbon] The owner answered your mission "${title}" (docs/questions/${file}) in a talk with ${via}:`,
+    `[Mindcraft · Carbon] The owner answered your mission "${title}" (${namedFile(path, 'carbon', file)}) in a talk with ${via}:`,
     '',
     String(text).trim(),
     '',

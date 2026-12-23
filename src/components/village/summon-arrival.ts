@@ -10,10 +10,131 @@ import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import { setVillageAgentSkin } from '../../lib/village/village-memory'
 import { spotInFront } from '../../lib/village/summon-defaults'
+import { AGENT_SPOT_MIN_GAP, findFreeStandingSpot, getVillageSolidsSnapshot, subscribeVillageSolidsSnapshot } from '../../lib/village/agent-solids'
+import type { SolidQuery } from '../../lib/forge/solids'
+import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
-import { callVillageAgent, currentVillageWorld, setVillageHome } from './village-homes'
+import { showNotice } from '../forge/GlobalNotice'
+import { getVillageAnchors } from './village-actions'
+import type { VillageHome } from '../../lib/village/village-homes'
+import {
+  callVillageAgent,
+  clearTemporaryCallSpot,
+  currentVillageWorld,
+  getTemporaryCallSpot,
+  getVillageCallSeq,
+  getVillageHome,
+  getVillageHomesFile,
+  getWorldTemporaryCallSpots,
+  setTemporaryCallSpot,
+  setVillageHome,
+  subscribeVillageHomes,
+  type TemporaryCallSpot,
+} from './village-homes'
 import { startSummonShow } from './summon-cast'
-import { watchWorldVisit } from '../../lib/forge/place-media-here'
+import { watchWorldVisit, type WorldVisit } from '../../lib/forge/place-media-here'
+
+export {
+  clearTemporaryCallSpot,
+  getTemporaryCallSpot,
+  getWorldTemporaryCallSpots,
+  setTemporaryCallSpot,
+  type TemporaryCallSpot,
+}
+
+function seedForKey(key: string): number {
+  let h = 2166136261
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 16777619)
+  return h >>> 0
+}
+
+export interface FreeSpotNearPlayerResult {
+  spot: TemporaryCallSpot | null
+  /** True when solids are settled and no supported, unobstructed, unoccupied spot exists near the player. */
+  noRoom: boolean
+  /** True when world surfaces are still loading and no verified spot is ready near the player yet. */
+  loading: boolean
+}
+
+/**
+ * Resolve a free standing spot near the player (in front of them, clear of solid stone, walls,
+ * roofs, live avatars, temporary call spots, and already-saved homes in this world so rapid
+ * calls/summons fan out). Shared by spell summons (`afterSummon`) and UI "Call here" (`AgentWhereBar`).
+ */
+export function resolveFreeSpotNearPlayer(
+  world: string,
+  key: string,
+  poseOverride?: { position: readonly [number, number, number]; forward: readonly [number, number, number] } | null,
+  excludeAgentId?: string | null,
+): FreeSpotNearPlayerResult {
+  const pose = poseOverride === undefined ? getPlayerAvatarPose() : poseOverride
+  if (!pose) return { spot: null, noRoom: false, loading: false }
+  const pos: [number, number, number] = [pose.position[0], pose.position[1], pose.position[2]]
+  const fwd: [number, number, number] = [pose.forward[0], pose.forward[1], pose.forward[2]]
+  const rawSpot: TemporaryCallSpot = {
+    ...spotInFront(pos, fwd),
+    ...(Number.isFinite(pos[1]) ? { y: pos[1] } : {}),
+  }
+  const solids = getVillageSolidsSnapshot()
+  if (!solids) {
+    return { spot: null, noRoom: false, loading: true }
+  }
+  if (solids.loading && solids.groundless && !solids.surfaces) {
+    return { spot: null, noRoom: false, loading: true }
+  }
+  const storeNow = useOasisStore.getState()
+  const heights = storeNow.terrainHeights
+  const anchors = getVillageAnchors()
+  const occupied: Array<{ x: number; z: number; minGap?: number }> = []
+  for (const [id, a] of Object.entries(anchors)) {
+    if (excludeAgentId && id === excludeAgentId) continue
+    occupied.push({ x: a[0], z: a[2], minGap: AGENT_SPOT_MIN_GAP })
+  }
+  const worldHomes = getVillageHomesFile().homes[world]
+  if (worldHomes) {
+    for (const [homeKey, home] of Object.entries(worldHomes)) {
+      if (homeKey === key) continue
+      occupied.push({ x: home.x, z: home.z, minGap: AGENT_SPOT_MIN_GAP })
+    }
+  }
+  for (const entry of getWorldTemporaryCallSpots(world)) {
+    if (entry.key === key) continue
+    occupied.push({ x: entry.spot.x, z: entry.spot.z, minGap: AGENT_SPOT_MIN_GAP })
+  }
+  occupied.push({ x: pos[0], z: pos[2], minGap: AGENT_SPOT_MIN_GAP })
+  const querySolids: SolidQuery = solids.loading && !solids.groundless
+    // Visible-terrain world with a slow pending model: search loaded ground/solids with loading:false on a local
+    // view (never mutating the shared index) so flat ground and gentle slopes work immediately while missing
+    // elevated decks still fail the drop tolerance and stay pending while solids.loading is true.
+    ? { at: (x, z) => solids.at(x, z), surfaces: solids.surfaces, groundless: false, loading: false }
+    : solids
+  const free = findFreeStandingSpot({
+    solids: querySolids,
+    x: rawSpot.x,
+    z: rawSpot.z,
+    refY: pos[1],
+    terrainYAt: (x, z) => sampleTerrainHeightAt(heights, x, z),
+    anchor: { x: pos[0], z: pos[2], y: pos[1] },
+    occupied,
+    minGap: AGENT_SPOT_MIN_GAP,
+    angleBias: (seedForKey(key) % 16) * (Math.PI / 8),
+  })
+  if (!free.found) {
+    return solids.loading
+      ? { spot: null, noRoom: false, loading: true }
+      : { spot: null, noRoom: true, loading: false }
+  }
+  return {
+    spot: {
+      x: free.x,
+      z: free.z,
+      y: free.y,
+      yaw: Math.atan2(pos[0] - free.x, pos[2] - free.z),
+    },
+    noRoom: false,
+    loading: false,
+  }
+}
 
 export interface ArrivalChoices {
   /** /avatars/gallery/….vrm, or '' to let the village pick. */
@@ -24,15 +145,50 @@ export interface ArrivalChoices {
   here?: boolean
 }
 
-function whenSession(agentId: string, run: (key: string) => void): void {
+function sameVillageHome(a: VillageHome | null, b: VillageHome | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.at === b.at && a.x === b.x && a.z === b.z && a.y === b.y && a.yaw === b.yaw
+}
+
+function whenSession(agentId: string, run: (key: string) => void, onCancel?: () => void): void {
   const now = useOasisStore.getState().agentEngine.agents[agentId]
   if (now?.sessionId) { run(villageAgentKey(now)); return }
   const stopAt = Date.now() + 5 * 60_000
   const unsubscribe = useOasisStore.subscribe(state => {
     const agent = state.agentEngine.agents[agentId]
     if (agent?.sessionId) { unsubscribe(); run(villageAgentKey(agent)) }
-    else if (!agent || Date.now() > stopAt) unsubscribe()
+    else if (!agent || Date.now() > stopAt) { unsubscribe(); onCancel?.() }
   })
+}
+
+function watchSummonVisit(world: string | null, showVisit: WorldVisit) {
+  let left = !world
+  let stopped = false
+  const leavers: Array<() => void> = []
+  const markLeft = () => {
+    if (left) return
+    left = true
+    if (!stopped) leavers.splice(0).forEach(fn => fn())
+  }
+  const offStore = world
+    ? useOasisStore.subscribe(() => {
+        if (currentVillageWorld() !== world) markLeft()
+      })
+    : () => {}
+  if (showVisit.world && showVisit.world === world) {
+    showVisit.onLeave(markLeft)
+  }
+  return {
+    here: () => Boolean(world) && !left && currentVillageWorld() === world && (showVisit.world === world ? showVisit.here() : true),
+    onLeave: (fn: () => void) => { if (stopped) return; if (left) fn(); else leavers.push(fn) },
+    stop: (stopShow = true) => {
+      stopped = true
+      leavers.length = 0
+      offStore()
+      if (stopShow) showVisit.stop()
+    },
+  }
 }
 
 export function afterSummon(agentId: string, choices: ArrivalChoices): void {
@@ -41,23 +197,123 @@ export function afterSummon(agentId: string, choices: ArrivalChoices): void {
   // Taken now, while the caster still stands where the spell was cast.
   const pose = choices.here ? getPlayerAvatarPose() : null
   const world = choices.here ? currentVillageWorld() : null
-  // The show belongs to the world this was cast in: it is dropped if he has been anywhere else by the time it would start.
+  const fileAtCast = getVillageHomesFile()
+  const callsAtCast = { ...fileAtCast.calls }
+  const homesAtCast = world ? { ...fileAtCast.homes[world] } : null
+  // One visit watcher for the whole summon lifecycle (session wait, placement retries, and show).
+  // Keep it alive until the last placement attempt so A -> B -> A is always detected as a departure.
   const visit = watchWorldVisit()
-  window.setTimeout(() => visit.stop(), SHOW_WAIT_MS)
+  const summonVisit = watchSummonVisit(world, visit)
+  const waitStopTimer = globalThis.setTimeout(() => summonVisit.stop(), SHOW_WAIT_MS)
   whenSession(agentId, key => {
+    clearTimeout(waitStopTimer)
     if (choices.avatar) setVillageAgentSkin(key, choices.avatar)
     const role = choices.role?.trim()
     if (role) getAgentEngineClient().setCharacter(agentId, { role }).catch(() => { /* it can be written in its settings */ })
     if (pose && world) {
-      const spot = spotInFront(pose.position, pose.forward)
-      void setVillageHome(world, key, spot)
-        .then(() => callVillageAgent(key, world))
-        // Its circle opens where it stands and it steps out of nothing inside it (summon-cast.ts).
-        .then(() => startSummonShow(agentId, spot, visit))
-        .catch(() => { visit.stop() /* it stands on the ring instead */ })
+      // "Superseded" means the agent's call changed AFTER this summon was cast (not an older call from before
+      // continuing a session here). Issue the call to the cast world once when key is known, never repeated.
+      const callAtCast = callsAtCast[key]
+      const callNow = getVillageHomesFile().calls[key]
+      if (callNow !== callAtCast && callNow !== world) {
+        summonVisit.stop()
+        return
+      }
+      const homeAtStart = homesAtCast?.[key] ?? null
+      let callSettled = callNow === world
+      let callFailed = false
+      const callPromise = callSettled
+        ? Promise.resolve()
+        : callVillageAgent(key, world)
+            .then(() => { callSettled = true })
+            .catch(() => { callSettled = true; callFailed = true })
+      const myCallSeq = getVillageCallSeq(key)
+
+      // After leaving the cast visit (including A -> B -> A): no floor lookups, no saved home, no show.
+      if (!summonVisit.here()) {
+        summonVisit.stop()
+        return
+      }
+
+      // Do not treat our own in-flight call as missing before its request answers (an earlier concurrent
+      // summon's response may not include this call yet). A local Send home / Call elsewhere bumps callSeq.
+      const stillEligible = (): boolean =>
+        !callFailed
+        && summonVisit.here()
+        && getVillageCallSeq(key) === myCallSeq
+        && (!callSettled || getVillageHomesFile().calls[key] === world)
+        && sameVillageHome(getVillageHome(world, key), homeAtStart)
+
+      const saveHomeAndShow = (spot: TemporaryCallSpot) => {
+        void callPromise
+          .then(() => {
+            if (!stillEligible()) { summonVisit.stop(); return }
+            return setVillageHome(world, key, spot)
+              // Its circle opens where it stands and it steps out of nothing inside it (summon-cast.ts).
+              .then(() => {
+                if (summonVisit.here()) {
+                  summonVisit.stop(false)
+                  startSummonShow(agentId, spot, visit)
+                } else {
+                  summonVisit.stop()
+                }
+              })
+          })
+          .catch(() => { summonVisit.stop() /* it stands on the ring instead */ })
+      }
+
+      const tryPlace = (): 'placed' | 'stop' | 'wait' => {
+        if (!stillEligible()) return 'stop'
+        const { spot, noRoom, loading } = resolveFreeSpotNearPlayer(world, key, pose, agentId)
+        if (loading) return 'wait'
+        if (noRoom || !spot) {
+          const agentName = useOasisStore.getState().agentEngine.agents[agentId]?.name || 'this agent'
+          showNotice(`No free standing room here for ${agentName}.`, 'info', { hint: true })
+          return 'stop'
+        }
+        saveHomeAndShow(spot)
+        return 'placed'
+      }
+
+      const first = tryPlace()
+      if (first === 'stop') {
+        summonVisit.stop()
+      } else if (first === 'wait') {
+        // World surfaces are still loading: keep listening until solids settle, the visit ends, or
+        // placement intent is superseded (never report "no room" early while still loading).
+        let done = false
+        let unsubSolids = () => {}
+        let unsubHomes = () => {}
+        const cleanup = () => {
+          if (done) return
+          done = true
+          unsubSolids()
+          unsubHomes()
+        }
+        const cancelAndStop = () => {
+          if (done) return
+          cleanup()
+          summonVisit.stop()
+        }
+        const retry = () => {
+          if (done) return
+          const outcome = tryPlace()
+          if (outcome === 'placed') cleanup()
+          else if (outcome === 'stop') cancelAndStop()
+        }
+        unsubSolids = subscribeVillageSolidsSnapshot(retry)
+        unsubHomes = subscribeVillageHomes(() => {
+          if (!done && !stillEligible()) cancelAndStop()
+        })
+        summonVisit.onLeave(cancelAndStop)
+      }
     } else {
+      summonVisit.stop(false)
       startSummonShow(agentId, null, visit)
     }
+  }, () => {
+    clearTimeout(waitStopTimer)
+    summonVisit.stop()
   })
 }
 

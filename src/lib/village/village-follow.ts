@@ -163,6 +163,11 @@ export function followSpeed(distance: number): number {
   return FOLLOW.walkSpeed + (FOLLOW.runSpeed - FOLLOW.walkSpeed) * t * t
 }
 
+/** Leave a video carrier in reach when the player stops and turns to speak to it. */
+export function watchInReach(ahead: number, distance: number, speed: number): boolean {
+  return ahead > Math.cos(FOLLOW.watchFaceAngle) && distance < FOLLOW.watchHoldReach && speed < FOLLOW.watchHoldSpeed
+}
+
 /**
  * Which way to step aside: off the owner's path (to the side it is already on), leaning away from them.
  * Without the owner's facing, or standing exactly on them: straight away, or to +X.
@@ -198,7 +203,7 @@ export function asideDirection(state: Pick<FollowState, 'x' | 'z' | 'yaw'>, targ
 }
 
 /** How near the segment (ax, az) → (bx, bz) comes to (ox, oz). */
-function segmentGap(ax: number, az: number, bx: number, bz: number, ox: number, oz: number): number {
+export function segmentGap(ax: number, az: number, bx: number, bz: number, ox: number, oz: number): number {
   const dx = bx - ax
   const dz = bz - az
   const len2 = dx * dx + dz * dz
@@ -466,7 +471,7 @@ export function stepFollow(
       const off = ahead > -Math.cos(FOLLOW.watchCone) || distance < FOLLOW.watchNear
       // He turned to it to talk (it is ahead of him, within reach): it stays where it is.
       const speed = Number.isFinite(prevX) ? Math.hypot(target.x - prevX, target.z - prevZ) / step : 0
-      const faced = ahead > Math.cos(FOLLOW.watchFaceAngle) && distance < FOLLOW.watchHoldReach && speed < FOLLOW.watchHoldSpeed
+      const faced = watchInReach(ahead, distance, speed)
       state.frontFor = off && !faced ? state.frontFor + step : 0
       if (state.frontFor >= FOLLOW.watchDelay) {
         state.goalX = spot.x

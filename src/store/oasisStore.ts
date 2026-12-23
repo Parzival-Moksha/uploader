@@ -29,6 +29,8 @@ import {
   type WorldMeta,
   type WorldState,
 } from '../lib/forge/world-persistence'
+import { cancelDelayedWorldSave, hasDelayedWorldSave, scheduleDelayedWorldSave } from '../lib/forge/delayed-world-save'
+import { clearRetryingRejectedForWorld, getLegacyFallbackSaveWorldId, hasRetryingRejectedWorldCommand } from '../lib/world-commands/room-command-sender'
 import { OASIS_DUSK_WORLD_ID, previousVisit, rememberWorldVisit, returnWorlds } from '../lib/forge/world-return'
 import { worldMutationBus } from '../lib/world-mutation-bus'
 import { applyStoreWorldCommand } from '../lib/world-commands/store-adapter'
@@ -139,7 +141,7 @@ import { STATION_CUES, STUDIO_IDS, STUDIO_NO_CLIP_LINE, STUDIO_ONE_JOB_REST, stu
 import { studioSkillToLearn, studioStationKeychain } from '../lib/studio/studio-locks'
 import { noteStationTurn } from '../lib/studio/studio-notes'
 import { applyShow, noteShowStation } from '../lib/studio/shows-client'
-import { readWorldSpawn, type WorldSpawn } from '../lib/world-spawn'
+import { readWorldSpawn, readZoneStarts, type WorldSpawn, type ZoneStart } from '../lib/world-spawn'
 import { SHOW_SWITCH_ID } from '../lib/studio/shows'
 import { RUN_STATUS_ID, followStudioJob, setStudioJobPhase, studioJobBusy } from '../lib/studio/studio-job-follow'
 import { BROWSER_ADDRESS_FOCUS_EVENT, BROWSER_FOCUS_DELAY_MS, markPlacedBrowserWindow } from '../lib/browser-window-arrival'
@@ -752,6 +754,8 @@ interface RoomCommandSaveGuard {
   pending: Record<string, number>
   suppressFullSaveUntil: number
   legacyFallbackUntil: number
+  /** Durable command ids rejected by the room (needing recovery) until a clean server snapshot reconciles this world. */
+  unreconciledRejectedIds?: Record<string, true>
 }
 
 interface OasisState {
@@ -855,6 +859,7 @@ interface OasisState {
   worldLights: WorldLight[]            // per-world placeable light sources
   worldSkyBackground: string           // per-world sky preset ID; empty while a world is still loading
   worldAmbience: string                // the world's own ambience (src/lib/ambience.ts); '' = none set
+  worldZoneStarts?: ZoneStart[]
   worldSpawn: WorldSpawn | null        // where a newcomer lands when nothing else places him (lib/world-spawn.ts)
   activeWorldId: string
   worldRegistry: WorldMeta[]
@@ -868,7 +873,7 @@ interface OasisState {
   _roomCommandSaveGuards: Record<string, RoomCommandSaveGuard>
   setWorldCommandAuthority: (authority: WorldCommandAuthority | null) => void
   markWorldCommandSubmitted: (worldId: string, commandId: string) => void
-  markWorldCommandSettled: (worldId: string, commandId: string, outcome: 'accepted' | 'rejected' | 'legacy') => void
+  markWorldCommandSettled: (worldId: string, commandId: string, outcome: 'accepted' | 'rejected' | 'superseded' | 'legacy') => void
   applyRoomWorldSnapshot: (worldId: string, state: WorldState, options?: { revision?: number; reason?: string }) => void
 
   // ─═̷─═̷─📋 MINDCRAFT 3D — mission map selected mission ─═̷─═̷─📋
@@ -1135,6 +1140,8 @@ interface OasisState {
   redo: () => void
   beginUndoBatch: (label: string, icon: string) => void
   commitUndoBatch: () => void
+  /** Clears undoStack, redoStack, and any open drag/paint batch (called across Online World / Collab guest borders). */
+  clearUndoHistory: () => void
 }
 
 /** Forms whose Send is in flight (see interactSpatialWebObject). */
@@ -1210,6 +1217,30 @@ export const useOasisStore = create<OasisState>((set, get) => {
     return spatialObjectBelongsToGoogleFormSubmit(object, get().spatialWebObjects)
   }
 
+  const hasUnreconciledRejectedCommand = (worldId = currentLoadedWorldId()) => {
+    if (!worldId) return false
+    if (hasRetryingRejectedWorldCommand(worldId)) return true
+    const ids = get()._roomCommandSaveGuards[worldId]?.unreconciledRejectedIds
+    return Boolean(ids && Object.keys(ids).length > 0)
+  }
+
+  const clearUnreconciledRejectionInGuards = (
+    guards: Record<string, RoomCommandSaveGuard>,
+    worldId: string | null | undefined,
+  ): Record<string, RoomCommandSaveGuard> => {
+    if (!worldId) return guards
+    clearRetryingRejectedForWorld(worldId)
+    const existing = guards[worldId]
+    if (!existing?.unreconciledRejectedIds || Object.keys(existing.unreconciledRejectedIds).length === 0) return guards
+    return {
+      ...guards,
+      [worldId]: {
+        ...existing,
+        unreconciledRejectedIds: undefined,
+      },
+    }
+  }
+
   const shouldSkipFullSaveForRoomCommandAuthority = () => {
     const state = get()
     const worldId = currentLoadedWorldId()
@@ -1231,7 +1262,21 @@ export const useOasisStore = create<OasisState>((set, get) => {
   // save's answer moves the loaded time, and a visit's acknowledged copy, only for the line that sent it: a late answer
   // from the world he left, or from his own world while a visit is open, used to stamp its time on what is on screen.
   let contentLine = 0
-  const newLine = <T,>(loadedAt: T): T => { contentLine += 1; return loadedAt }
+  const newLine = <T,>(loadedAt: T): T => { cancelDelayedWorldSave(); contentLine += 1; return loadedAt }
+  const scheduleSave = () => {
+    if ((get().isViewMode && !get().isViewModeEditable) || !canWriteCurrentWorld() || isCollabWorldFenced() || !get()._worldReady || shouldSkipFullSaveForRoomCommandAuthority() || hasUnreconciledRejectedCommand()) return
+    const line = contentLine
+    const fire = () => {
+      if (contentLine !== line) return
+      if (get()._isReceivingRemoteUpdate) {
+        // Remote event or silent refresh is still active on this same load line: wait another 100 ms instead of dropping the edit (Kid 4621 / Goat 4622 / Hacker 1563).
+        scheduleDelayedWorldSave(fire, 100)
+        return
+      }
+      get().saveWorldState()
+    }
+    scheduleDelayedWorldSave(fire, 100)
+  }
   const resultOfLine = (line: number) => (result: SaveWorldResponse | null) => {
     if (line === contentLine) handleWorldSaveResult(result)
   }
@@ -1292,7 +1337,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   // is saved only to the visited world, only when it is open-build, with the visit's own loaded time; his own world only
   // when no visit is on screen. Taken before anything is cleared, so the snapshot is the world the target names.
   const worldSnapshotOf = (state: OasisState) => {
-    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, worldSpawn, customGroundPresets, placedAgentAvatars, placedAgentWindows } = state
+    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, worldSpawn, worldZoneStarts, customGroundPresets, placedAgentAvatars, placedAgentWindows } = state
     const normalizedAgentWorldState = normalizeSharedAgentAvatarWorldState({
       windows: placedAgentWindows,
       avatars: placedAgentAvatars,
@@ -1311,6 +1356,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       skyBackgroundId: worldSkyBackground,
       // As saveWorldState sends them: a leaving save never drops the world's ambience, its spawn or its own ground presets.
       ambience: worldAmbience || undefined,
+      ...(worldZoneStarts ? { zoneStarts: worldZoneStarts } : {}),
       ...(worldSpawn ? { spawn: worldSpawn } : {}),
       ...(relevantCustom.length > 0 && { customGroundPresets: relevantCustom }),
       agentWindows: normalizedAgentWorldState.windows, agentAvatars: normalizedAgentWorldState.avatars,
@@ -1342,8 +1388,10 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }
   }
   const leavingWorldSave = (): (() => void) | null => {
+    // A Collab Room guest or Online World visit holds remote state: never capture or enqueue it under a local world id.
+    if (isCollabWorldFenced()) return null
     const state = get()
-    if (!state._worldReady || !canWriteCurrentWorld()) return null
+    if (!state._worldReady || !canWriteCurrentWorld() || hasUnreconciledRejectedCommand()) return null
     const visit = state.isViewMode
     const worldId = visit
       ? (state.isViewModeEditable ? state.viewingWorldId : null)
@@ -1362,6 +1410,9 @@ export const useOasisStore = create<OasisState>((set, get) => {
   // The world on screen saved (saveWorldState). `now`: sent at once rather than after his own world's 1 s wait, and the
   // promise answers with the server's answer (Merge Goat on PR 12: a carry finishes only on its world's acknowledgement).
   const saveCurrentWorld = (now: boolean): Promise<SaveWorldResponse | null> => {
+    // A legacy fallback save belongs strictly to the world its command was sent on — never write a newly loaded destination world.
+    const legacyWorldId = getLegacyFallbackSaveWorldId()
+    if (legacyWorldId && legacyWorldId !== currentLoadedWorldId()) return Promise.resolve(null)
     // Don't save read-only viewed worlds, but do save open-build worlds.
     if (get().isViewMode && !get().isViewModeEditable) return Promise.resolve(null)
     if (!canWriteCurrentWorld()) return Promise.resolve(null)
@@ -1374,11 +1425,13 @@ export const useOasisStore = create<OasisState>((set, get) => {
       console.warn('[World] ⚠️ Save blocked — world not loaded yet (preventing empty-state overwrite)')
       return Promise.resolve(null)
     }
-    if (shouldSkipFullSaveForRoomCommandAuthority()) {
-      console.info('[World] Snapshot save skipped — room command authority owns the pending mutation')
+    if (shouldSkipFullSaveForRoomCommandAuthority() || hasUnreconciledRejectedCommand()) {
+      console.info('[World] Snapshot save skipped — room command authority owns or is reconciling the pending mutation')
       return Promise.resolve(null)
     }
-    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, viewingWorldId, customGroundPresets, placedAgentWindows, placedAgentAvatars, _loadedObjectCount, _worldLoadedAt, worldSpawn } = get()
+    // This save captures the latest state right now, so any pending 100 ms delayed trigger is subsumed.
+    cancelDelayedWorldSave()
+    const { terrainParams, terrainHeights, groundPresetId, groundTiles, craftedScenes, worldConjuredAssetIds, placedCatalogAssets, portalGates, spatialWebObjects, paintStrokes, text3dObjects, transforms, behaviors, worldLights, worldSkyBackground, worldAmbience, viewingWorldId, customGroundPresets, placedAgentWindows, placedAgentAvatars, _loadedObjectCount, _worldLoadedAt, worldSpawn, worldZoneStarts } = get()
     const normalizedAgentWorldState = normalizeSharedAgentAvatarWorldState({
       windows: placedAgentWindows,
       avatars: placedAgentAvatars,
@@ -1423,6 +1476,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       skyBackgroundId: worldSkyBackground,
       ambience: worldAmbience || undefined,
       // Kept as loaded (no tool edits it yet; Wizard sets it in the seeds): a save never drops it.
+      ...(worldZoneStarts ? { zoneStarts: worldZoneStarts } : {}),
       ...(worldSpawn ? { spawn: worldSpawn } : {}),
       ...(relevantCustom.length > 0 && { customGroundPresets: relevantCustom }),
       agentWindows: normalizedAgentWorldState.windows,
@@ -1635,7 +1689,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       })
       worldMutationBus.broadcast({ kind: 'object_removed', payload: { id: existingAvatar.id } })
       broadcastAgentTypeWindows(agentType)
-      setTimeout(() => get().saveWorldState(), 100)
+      scheduleSave()
       return null
     }
 
@@ -1675,7 +1729,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       const updatedAvatar = get().placedAgentAvatars.find(entry => entry.id === existingAvatar.id)
       if (updatedAvatar) worldMutationBus.broadcast({ kind: 'agent_avatar_added', payload: updatedAvatar })
       broadcastAgentTypeWindows(agentType)
-      setTimeout(() => get().saveWorldState(), 100)
+      scheduleSave()
       return existingAvatar.id
     }
 
@@ -1713,7 +1767,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     const createdAvatar = get().placedAgentAvatars.find(entry => entry.id === avatarId)
     if (createdAvatar) worldMutationBus.broadcast({ kind: 'agent_avatar_added', payload: createdAvatar })
     broadcastAgentTypeWindows(agentType)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
     return avatarId
   }
 
@@ -1798,6 +1852,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         _worldReady: true,
         _loadedObjectCount: switchObjCount,
         _worldLoadedAt: newLine(world.savedAt || null),
+        _roomCommandSaveGuards: clearUnreconciledRejectionInGuards(get()._roomCommandSaveGuards, worldId),
         activeWorldId: worldId,
         terrainParams: world?.terrain || null,
         terrainHeights: normalizeTerrainHeights(world?.terrainHeights),
@@ -1818,6 +1873,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         // Every field the leaving save sends, from this world's own data (Merge Kid on 0e0f14d4: a switch kept the
         // world before's ambience, and leaving wrote its rain into this world).
         worldAmbience: world?.ambience || '',
+        worldZoneStarts: readZoneStarts(world?.zoneStarts),
         worldSpawn: readWorldSpawn(world?.spawn),
         customGroundPresets: withGroundPresetsOf(world),
         placedAgentWindows: normalizedAgentWorldState.windows,
@@ -1858,6 +1914,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
           skyBackgroundId: world.skyBackgroundId || 'night007',
           // Every field a save sends, from the world's own data: a repair never drops its ambience or its spawn.
           ambience: world.ambience || undefined,
+          zoneStarts: readZoneStarts(world.zoneStarts),
           spawn: readWorldSpawn(world.spawn) ?? undefined,
           ...(Array.isArray(world.customGroundPresets) && world.customGroundPresets.length > 0 ? { customGroundPresets: world.customGroundPresets } : {}),
           agentWindows: normalizedAgentWorldState.windows,
@@ -1894,7 +1951,11 @@ export const useOasisStore = create<OasisState>((set, get) => {
       if (visiting || preview) {
         // A new visit keeps its contents. A previous public preview reopens under
         // its own permissions. Both need a real world behind Back.
-        setActiveWorldId(id, { publish: true })
+        setActiveWorldId(id, { publish: true, allowWhileFenced: true })
+        // Keep Online World return target off the deleted world id too so Go Local loads the surviving world.
+        if (useCollabSession.getState().returnLocalWorldId === removed) {
+          useCollabSession.setState({ returnLocalWorldId: id })
+        }
         // Changing the return address never makes the departing contents savable
         // as home. Only an ongoing visit retains its own version and permission.
         set({ activeWorldId: id, ...(visiting ? {} : { _worldReady: false, _worldLoadedAt: newLine(null) }) })
@@ -2001,7 +2062,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   worldLights: [],
   worldSkyBackground: '',
   worldAmbience: '',
-  worldSpawn: null,
+  worldSpawn: null, worldZoneStarts: undefined,
   activeWorldId: isBrowser ? getActiveWorldId() : 'forge-default',
   worldRegistry: [],
   _worldReady: false,  // ░▒▓ GUARD: prevents saving empty state before world load completes ▓▒░
@@ -2028,6 +2089,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
             pending: { ...existing.pending, [commandId]: now + 30_000 },
             suppressFullSaveUntil: Math.max(existing.suppressFullSaveUntil, now + 30_000),
             legacyFallbackUntil: existing.legacyFallbackUntil,
+            ...(existing.unreconciledRejectedIds ? { unreconciledRejectedIds: existing.unreconciledRejectedIds } : {}),
           },
         },
       }
@@ -2037,19 +2099,23 @@ export const useOasisStore = create<OasisState>((set, get) => {
     const now = Date.now()
     set(state => {
       const existing = state._roomCommandSaveGuards[worldId]
-      if (!existing) return {}
-      const pending = { ...existing.pending }
+      if (!existing && outcome !== 'rejected') return {}
+      const pending = { ...(existing?.pending ?? {}) }
       delete pending[commandId]
       const activePending = Object.fromEntries(
         Object.entries(pending).filter(([, expiresAt]) => expiresAt > now),
       )
       const hasPending = Object.keys(activePending).length > 0
-      const legacyFallbackUntil = outcome === 'legacy' ? now + 3_000 : existing.legacyFallbackUntil
+      const legacyFallbackUntil = outcome === 'legacy' ? now + 3_000 : (existing?.legacyFallbackUntil ?? 0)
       const suppressFullSaveUntil = outcome === 'legacy'
         ? 0
         : hasPending
-          ? Math.max(existing.suppressFullSaveUntil, now + 30_000)
+          ? Math.max(existing?.suppressFullSaveUntil ?? 0, now + 30_000)
           : now + (outcome === 'accepted' ? 2_000 : 750)
+      const nextRejectedIds: Record<string, true> = { ...(existing?.unreconciledRejectedIds ?? {}) }
+      if (outcome === 'rejected') nextRejectedIds[commandId] = true
+      else if (outcome === 'legacy') delete nextRejectedIds[commandId]
+      const hasUnreconciled = Object.keys(nextRejectedIds).length > 0
       return {
         _roomCommandSaveGuards: {
           ...state._roomCommandSaveGuards,
@@ -2057,17 +2123,24 @@ export const useOasisStore = create<OasisState>((set, get) => {
             pending: activePending,
             suppressFullSaveUntil,
             legacyFallbackUntil,
+            ...(hasUnreconciled ? { unreconciledRejectedIds: nextRejectedIds } : {}),
           },
         },
       }
     })
+    if (outcome === 'rejected' && worldId === currentLoadedWorldId()) {
+      // Drop any waiting full-snapshot save so a rejected optimistic mutation cannot ride out with an earlier edit.
+      cancelPendingSave()
+    }
   },
 
   // ─═̷─═̷─📋 MINDCRAFT 3D ─═̷─═̷─📋
   applyRoomWorldSnapshot: (worldId, world, options = {}) => {
     const state = get()
+    const onlineSession = useCollabSession.getState()
+    const onlineActive = onlineSession.role === 'online' && !onlineSession.restoringLocal
     const currentWorldId = state.viewingWorldId || state.activeWorldId
-    if (!worldId || currentWorldId !== worldId || deletedWorlds.has(worldId)) return
+    if (!worldId || (!onlineActive && (currentWorldId !== worldId || deletedWorlds.has(worldId)))) return
     const incomingRevision = Number.isFinite(options.revision) ? Math.max(0, Math.floor(options.revision as number)) : 0
     if (incomingRevision > 0 && incomingRevision < state._lastRoomSnapshotRevision) {
       console.warn('[World] Ignored stale room snapshot:', worldId, 'rev=', incomingRevision, 'current=', state._lastRoomSnapshotRevision)
@@ -2105,14 +2178,16 @@ export const useOasisStore = create<OasisState>((set, get) => {
     })
     set({
       // Ready only with the world's own version: without one, a save would go with no version guard (Merge Goat, 19 Dec).
-      // A Collab Room guest is the one page ready without it (Merge Kid's hold on 62a1e3b4, Merge Goat's rule): the host
-      // shares its world with no savedAt (lib/collab/collab-world.ts), _worldReady is also what lets him spawn and play,
-      // and a guest never writes (canWriteCurrentWorld, saveWorldState and saveWorld all refuse one).
-      _worldReady: (state.isViewMode ? state.isViewModeEditable : true) && (Boolean(world.savedAt) || isCollabGuest()),
+      // A Collab Room guest or an active Online World visit is ready without savedAt — preview view-mode flags are
+      // already cleared on online entry before the socket opens, so the connection never restarts on snapshot.
+      // Local oasis.db writes remain fenced at every entry point by isCollabWorldFenced().
+      _worldReady: onlineActive || isCollabGuest() || ((state.isViewMode ? state.isViewModeEditable : true) && Boolean(world.savedAt)),
+      ...(isCollabGuest() || isCollabOnlineWorld() ? { undoStack: [], redoStack: [], _undoBatch: null } : {}),
       _isReceivingRemoteUpdate: false,
       _loadedObjectCount: loadedObjCount,
       _worldLoadedAt: newLine(world.savedAt || null),
       _lastRoomSnapshotRevision: Math.max(state._lastRoomSnapshotRevision, incomingRevision),
+      _roomCommandSaveGuards: clearUnreconciledRejectionInGuards(state._roomCommandSaveGuards, worldId),
       terrainParams: world.terrain || null,
       terrainHeights: normalizeTerrainHeights(world.terrainHeights),
       groundPresetId: world.groundPresetId || 'none',
@@ -2130,6 +2205,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       worldLights: lights,
       worldSkyBackground: world.skyBackgroundId || 'night007',
       worldAmbience: world.ambience || '',
+      worldZoneStarts: readZoneStarts(world.zoneStarts),
       worldSpawn: readWorldSpawn(world.spawn),
       customGroundPresets: mergedCustom,
       placedAgentWindows: normalizedAgentWorldState.windows,
@@ -2206,7 +2282,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
           : [...state.worldConjuredAssetIds, assetId],
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   setAgentAvatarTransform: (id, transform) => {
     set((state) => {
@@ -2234,7 +2310,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       kind: 'object_transformed',
       payload: { id, position: transform.position, rotation: transform.rotation, scale: transform.scale },
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   removeConjuredAssetFromWorld: (assetId) => {
     if (!canWriteCurrentWorld()) return
@@ -2246,7 +2322,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         inspectedObjectId: state.inspectedObjectId === assetId ? null : state.inspectedObjectId,
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   addCraftedScene: (scene, options) => {
     // ░▒▓ Spawn at the position already set on the scene (derived from avatar forward) ▓▒░
@@ -2263,7 +2339,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     get().spawnPlacementVfx(scene.position)
     worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: scene.position } })
     // Auto-save world on scene add
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   canWriteCurrentWorld: () => canWriteCurrentWorld(),
   removeCraftedScene: (id) => {
@@ -2276,7 +2352,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         inspectedObjectId: state.inspectedObjectId === id ? null : state.inspectedObjectId,
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   updateCraftedScene: (id, updates) => {
     runLocalWorldCommand('crafted.update', { id, updates })
@@ -2323,7 +2399,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       }
       runLocalWorldCommand('object.add', { object: placement })
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
     awardXp('PLACE_CATALOG_OBJECT', get().activeWorldId)
   },
   removeCatalogAsset: (id) => {
@@ -2339,7 +2415,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         localAudioBehaviors: Object.fromEntries(Object.entries(state.localAudioBehaviors).filter(([key]) => key !== id)),
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemoteCatalogPlacement: (placement: CatalogPlacement) => {
     set(state => {
@@ -2405,7 +2481,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     })
     get().spawnPlacementVfx(object.position)
     worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: object.position } })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   placeSpatialWebObjectAt: (object, position) => {
     const placedObject: SpatialWebObject = {
@@ -2419,12 +2495,12 @@ export const useOasisStore = create<OasisState>((set, get) => {
     exitPlacementIfActive()
     get().spawnPlacementVfx(placedObject.position)
     worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: placedObject.position } })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
     awardXp('PLACE_CATALOG_OBJECT', get().activeWorldId)
   },
   updateSpatialWebObject: (id, updates) => {
     runLocalWorldCommand('spatial.update', { id, updates })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   setSpatialWebObjectValue: (id, value) => {
     const now = new Date().toISOString()
@@ -2440,7 +2516,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }))
     if (!keepLocal) {
       worldMutationBus.broadcast({ kind: 'spatial_web_value_set', payload: { id, value, event: 'change', lastInteractionAt: now, interactionCount } })
-      setTimeout(() => get().saveWorldState(), 100)
+      scheduleSave()
     }
   },
   interactSpatialWebObject: async (id, event = 'press', requestedValue) => {
@@ -2461,7 +2537,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     ) || object.id === PORTAL_ZERO_SPELLBOOK_PICKUP_ID || spatialObjectBelongsToGoogleForm(object)
     const scheduleSpatialInteractionSave = () => {
       if (keepInteractionLocal) return
-      setTimeout(() => get().saveWorldState(), 100)
+      scheduleSave()
     }
     const patchSpatialObject = (targetId: string, updates: Partial<SpatialWebObject>) => {
       set(state => ({
@@ -3161,7 +3237,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         inspectedObjectId: state.inspectedObjectId === id ? null : state.inspectedObjectId,
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   seedSpatialWebRsvpDemo: () => {
     const formId = 'hackathon-rsvp-demo'
@@ -3287,7 +3363,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       worldMutationBus.broadcast({ kind: 'spatial_web_added', payload: object })
       worldMutationBus.broadcast({ kind: 'placement_vfx', payload: { position: object.position } })
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
 
   // ─═̷─═̷─🎨 PAINT STROKE ACTIONS ─═̷─═̷─🎨
@@ -3298,7 +3374,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     withUndo('Paint stroke', 'paint', () => {
       set(state => ({ paintStrokes: [...state.paintStrokes, stroke] }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   updatePaintStroke: (id, updates) => {
     if (!canWriteCurrentWorld()) return
@@ -3307,7 +3383,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     withUndo('Update stroke', 'paint', () => {
       runLocalWorldCommand('stroke.update', { id, updates: clean })
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   removePaintStroke: (id) => {
     if (!canWriteCurrentWorld()) return
@@ -3319,7 +3395,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         inspectedObjectId: state.inspectedObjectId === id ? null : state.inspectedObjectId,
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemotePaintStroke: (stroke) => {
     set(state => {
@@ -3375,7 +3451,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       runLocalWorldCommand('text3d.add', { object: normalizedObject })
     })
     get().spawnPlacementVfx(normalizedObject.position)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   updateText3dObject: (id, updates) => {
     if (!canWriteCurrentWorld()) return
@@ -3385,7 +3461,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     withUndo('Update 3D text', 'text', () => {
       runLocalWorldCommand('text3d.update', { id, updates: sanitizedUpdates })
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   removeText3dObject: (id) => {
     if (!canWriteCurrentWorld()) return
@@ -3397,7 +3473,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         inspectedObjectId: state.inspectedObjectId === id ? null : state.inspectedObjectId,
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemoteText3dAdded: (object) => {
     set(state => {
@@ -3497,12 +3573,13 @@ export const useOasisStore = create<OasisState>((set, get) => {
     })
     exitPlacementIfActive()
     get().spawnPlacementVfx(position)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
 
-    if (direction === 'two-way' && resolvedTargetWorldId && linkedPortalId) {
+    if (!isCollabWorldFenced() && direction === 'two-way' && resolvedTargetWorldId && linkedPortalId) {
       void (async () => {
+        if (isCollabWorldFenced()) return
         const targetState = await loadWorld(resolvedTargetWorldId)
-        if (!targetState) return
+        if (!targetState || isCollabWorldFenced()) return
         if ((targetState.portalGates || []).some(existing => existing.id === linkedPortalId || existing.linkedPortalId === gateId)) return
         const existingTargetGates = targetState.portalGates || []
         const returnPosition: [number, number, number] = [30, 0, 0]
@@ -3548,12 +3625,13 @@ export const useOasisStore = create<OasisState>((set, get) => {
         inspectedObjectId: state.inspectedObjectId === id ? null : state.inspectedObjectId,
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
 
-    if (gate?.direction === 'two-way' && gate.targetWorldId && gate.linkedPortalId) {
+    if (!isCollabWorldFenced() && gate?.direction === 'two-way' && gate.targetWorldId && gate.linkedPortalId) {
       void (async () => {
+        if (isCollabWorldFenced()) return
         const targetState = await loadWorld(gate.targetWorldId)
-        if (!targetState?.portalGates?.length) return
+        if (!targetState?.portalGates?.length || isCollabWorldFenced()) return
         const { version: _version, savedAt: _savedAt, ...targetSaveState } = targetState
         await saveWorld({
           ...targetSaveState,
@@ -3593,7 +3671,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       updatedGate = result.patch.portalGates?.find(portal => portal.id === id) || get().portalGates.find(portal => portal.id === id)
     })
     if (updatedGate) worldMutationBus.broadcast({ kind: 'portal_added', payload: updatedGate })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   addLocalPortalGate: (gate) => {
     set(state => ({
@@ -3626,7 +3704,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       }
       set((state) => ({ craftedScenes: [...state.craftedScenes, clone] }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   deleteFromLibrary: (sceneId) => {
     removeFromSceneLibrary(sceneId).then(() =>
@@ -3636,7 +3714,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
   // ─═̷─═̷─🪄 PLACEMENT + VFX ACTIONS ─═̷─═̷─🪄
   // ░▒▓ The ritual of placing objects into the world ▓▒░
-  ...createPlacementSlice({ set, get, withUndo, persist, exitPlacementIfActive }),
+  ...createPlacementSlice({ set, get, withUndo, persist, exitPlacementIfActive, scheduleSave }),
 
   openObjectOverlay: (overlay) => {
     set({
@@ -3815,7 +3893,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   // ─═̷─═̷─🌍 TERRAIN + WORLD ACTIONS ─═̷─═̷─🌍
   setTerrainParams: (terrainParams) => {
     withUndo('Terrain', '🏔️', () => set({ terrainParams }))
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   setTerrainLoading: (terrainLoading) => set({ terrainLoading }),
   setTerrainBrushPanelOpen: (terrainBrushPanelOpen) => {
@@ -3902,7 +3980,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     terrainBroadcaster.reset()
     bumpTerrainResetEpoch() // and stamps already handed to the room sender, refused or held, are dropped there
     withUndo('Reset relief', 'terrain', () => runLocalWorldCommand('terrain.reset', {}))
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemoteTerrainReset: () => {
     terrainBroadcaster.reset() // our unsent stamps were raised before this reset, here and in the room's order
@@ -3911,7 +3989,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   },
   setGroundPreset: (groundPresetId) => {
     runLocalWorldCommand('ground.setPreset', { groundPresetId })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemoteGroundChange: (groundPresetId: string) => {
     set({ groundPresetId })
@@ -3956,7 +4034,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     withUndo('Clear all tiles', 'clear', () => {
       runLocalWorldCommand('ground.tiles.clear', {})
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   // ─═̷─═̷─🖼️ IMAGINE ACTIONS ─═̷─═̷─🖼️
   applyRemoteGroundPaint: (cx, cz, presetId, size, stretch) => {
@@ -4033,7 +4111,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     } else {
       runLocalWorldCommand('object.behavior.update', { id, updates: partial })
     }
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemoteObjectBehavior: (id, updates) => {
     set((state) => {
@@ -4097,7 +4175,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       payload: { id, updates: { moveTarget: target, moveSpeed } as Partial<ObjectBehavior> & { moveTarget: [number, number, number] } },
     })
     worldMutationBus.broadcast({ kind: 'march_order_vfx', payload: { position: target } })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   clearMoveTarget: (id) => {
     set((state) => {
@@ -4113,7 +4191,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       payload: { id, updates: { moveTarget: null } as Partial<ObjectBehavior> & { moveTarget: null } },
     })
     // Final position is synced by the caller after arrival.
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   setObjectTransform: (id, transform) => {
     if (get().placedAgentAvatars.some(avatar => avatar.id === id)) {
@@ -4123,7 +4201,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
     runLocalWorldCommand('object.transform', { id, position: transform.position, rotation: transform.rotation, scale: transform.scale })
     // Use the canonical saveWorldState — never assemble payload manually
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemoteObjectTransform: (
     id: string,
@@ -4155,7 +4233,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   // ─═̷─═̷─🌅 SKY — per-world sky preset ─═̷─═̷─🌅
   setWorldSkyBackground: (id) => {
     runLocalWorldCommand('sky.set', { skyBackgroundId: id })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemoteSkyChange: (skyBackgroundId: string) => {
     set({ worldSkyBackground: skyBackgroundId })
@@ -4163,7 +4241,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   // The world's own ambience (Settings > Sound > Ambience, "The world's own"): saved with the world like its sky
   setWorldAmbience: (id) => {
     runLocalWorldCommand('ambience.set', { ambience: id })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   // ─═̷─═̷─💡 LIGHT CRUD — placeable light sources, per-world ─═̷─═̷─💡
   addWorldLight: (type) => {
@@ -4188,7 +4266,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       }
       runLocalWorldCommand('light.add', { light })
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
     awardXp('ADD_LIGHT', get().activeWorldId)
   },
   placeLightAt: (type, position) => {
@@ -4207,7 +4285,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     })
     exitPlacementIfActive()
     get().spawnPlacementVfx(position)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
     awardXp('ADD_LIGHT', get().activeWorldId)
   },
   removeWorldLight: (id) => {
@@ -4220,15 +4298,15 @@ export const useOasisStore = create<OasisState>((set, get) => {
         inspectedObjectId: s.inspectedObjectId === id ? null : s.inspectedObjectId,
       }))
     })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   updateWorldLight: (id, updates) => {
     runLocalWorldCommand('light.update', { id, updates })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   setWorldLightTransform: (id, position) => {
     runLocalWorldCommand('light.update', { id, updates: { position } })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   applyRemoteLightAdded: (light: WorldLight) => {
     set(state => {
@@ -4255,17 +4333,20 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }
     if (get().isViewMode) { releaseRestoreIfAborted(); return } // don't overwrite viewed world with user's own data
     // A Collab Room guest or active Online World is showing remote state: block local loads unless explicitly restoring on exit.
+    // Never let a local restore run if another Online World visit (role === 'online') has already started!
     if (collabGuestHoldsWorld()) { releaseRestoreIfAborted(); return }
-    if (isCollabWorldFenced() && !restoreFromOnline) return
+    if (useCollabSession.getState().role === 'online' || (isCollabWorldFenced() && !restoreFromOnline)) return
     const keepWorldReady = options.silent === true && get()._worldReady
     const markRemote = options.remote === true
 
     // ░▒▓ CRITICAL: Cancel any pending saves BEFORE loading ▓▒░
     // Without this, a debounced save of stale/empty state can fire AFTER
     // the load starts, overwriting the world we're about to read.
-    cancelPendingSave()
+    const droppedSave = cancelPendingSave()
+    const loadLine = contentLine
+    const commandSuppressedAtStart = shouldSkipFullSaveForRoomCommandAuthority()
     set({
-      ...(keepWorldReady ? {} : { _worldReady: false, worldSkyBackground: '', worldAmbience: '', worldSpawn: null }),
+      ...(keepWorldReady ? {} : { _worldReady: false, worldSkyBackground: '', worldAmbience: '', worldSpawn: null, worldZoneStarts: undefined, undoStack: [], redoStack: [], _undoBatch: null }),
       ...(markRemote ? { _isReceivingRemoteUpdate: true } : {}),
     }) // Block saves until load completes unless this is a silent remote refresh
 
@@ -4278,7 +4359,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       if (get().isViewMode) { releaseRestoreIfAborted(); return } // check again after async — view mode may have been entered during fetch
       if (get().activeWorldId !== loadingWorldId || deletedWorlds.has(loadingWorldId)) { releaseRestoreIfAborted(); return }
       if (collabGuestHoldsWorld()) { releaseRestoreIfAborted(); return } // the host's world arrived while this load was out
-      if (isCollabWorldFenced() && !restoreFromOnline) return
+      if (useCollabSession.getState().role === 'online' || (isCollabWorldFenced() && !restoreFromOnline)) return
       worldLoadRetryMs = 5000
       if (!world) {
         set({
@@ -4286,6 +4367,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
           _isReceivingRemoteUpdate: false,
           _loadedObjectCount: 0,
           _worldLoadedAt: newLine(null),
+          _roomCommandSaveGuards: clearUnreconciledRejectionInGuards(get()._roomCommandSaveGuards, loadingWorldId),
+          ...(keepWorldReady ? {} : { undoStack: [], redoStack: [], _undoBatch: null }),
           terrainParams: null,
           terrainHeights: createFlatTerrainHeights(),
           groundPresetId: 'none',
@@ -4303,14 +4386,17 @@ export const useOasisStore = create<OasisState>((set, get) => {
           worldLights: seedDefaultLights(),
           worldSkyBackground: '',
           worldAmbience: '',
-          worldSpawn: null,
+          worldSpawn: null, worldZoneStarts: undefined,
           placedAgentWindows: [],
           placedAgentAvatars: [],
           liveAgentAvatarAudio: {},
           audioPlaybackScopes: {},
           localAudioBehaviors: {},
         })
-        if (restoreFromOnline) useCollabSession.getState().finishRestoreLocal()
+        if (restoreFromOnline) {
+          useCollabSession.getState().finishRestoreLocal()
+          setActiveWorldId(loadingWorldId)
+        }
         console.log('[World] No data — initialized empty world')
         return
       }
@@ -4336,6 +4422,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
         _isReceivingRemoteUpdate: false,
         _loadedObjectCount: loadedObjCount,
         _worldLoadedAt: newLine(world.savedAt || null),
+        _roomCommandSaveGuards: clearUnreconciledRejectionInGuards(get()._roomCommandSaveGuards, loadingWorldId),
+        ...(keepWorldReady ? {} : { undoStack: [], redoStack: [], _undoBatch: null }),
         terrainParams: world.terrain || null,
         terrainHeights: normalizeTerrainHeights(world.terrainHeights),
         groundPresetId: world.groundPresetId || 'none',
@@ -4353,6 +4441,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         worldLights: lights,
         worldSkyBackground: world.skyBackgroundId || 'night007',
         worldAmbience: world.ambience || '',
+        worldZoneStarts: readZoneStarts(world.zoneStarts),
         worldSpawn: readWorldSpawn(world.spawn),
         customGroundPresets: mergedCustom,
         placedAgentWindows: normalizedAgentWorldState.windows,
@@ -4362,7 +4451,10 @@ export const useOasisStore = create<OasisState>((set, get) => {
         localAudioBehaviors: {},
       })
       rememberWorldVisit({ id: loadingWorldId })
-      if (restoreFromOnline) useCollabSession.getState().finishRestoreLocal()
+      if (restoreFromOnline) {
+        useCollabSession.getState().finishRestoreLocal()
+        setActiveWorldId(loadingWorldId)
+      }
       if ((sanitizedAgentAvatars.changed || normalizedAgentWorldState.changed) && !get().isViewMode && canWriteCurrentWorld()) {
         console.warn('[World] Repaired invalid agent avatar URLs while loading the active world.')
         void saveWorld({
@@ -4383,6 +4475,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
           skyBackgroundId: world.skyBackgroundId || 'night007',
           // Every field a save sends, from the world's own data: a repair never drops its ambience or its spawn.
           ambience: world.ambience || undefined,
+          zoneStarts: readZoneStarts(world.zoneStarts),
           spawn: readWorldSpawn(world.spawn) ?? undefined,
           ...(Array.isArray(world.customGroundPresets) && world.customGroundPresets.length > 0 ? { customGroundPresets: world.customGroundPresets } : {}),
           agentWindows: normalizedAgentWorldState.windows,
@@ -4400,13 +4493,30 @@ export const useOasisStore = create<OasisState>((set, get) => {
       // in a few seconds (then less often, up to once a minute). A silent refresh keeps its world as it was: still that
       // world's own, with its own time.
       set({ _isReceivingRemoteUpdate: false })
-      if (keepWorldReady || !isBrowser) { releaseRestoreIfAborted(); return }
+      if (keepWorldReady) {
+        // Silent same-world refresh failed (Hacker 1564): if it cancelled a waiting local edit on this same load line
+        // and no newer edit timer has taken over, re-queue ONE versioned save without replaying rejected commands.
+        if (
+          droppedSave
+          && loadLine === contentLine
+          && !commandSuppressedAtStart
+          && !hasUnreconciledRejectedCommand(loadingWorldId)
+          && !isCollabWorldFenced()
+          && !hasDelayedWorldSave()
+          && !shouldSkipFullSaveForRoomCommandAuthority()
+        ) {
+          get().saveWorldState()
+        }
+        releaseRestoreIfAborted()
+        return
+      }
+      if (!isBrowser) { releaseRestoreIfAborted(); return }
       const line = contentLine
       const wait = worldLoadRetryMs
       worldLoadRetryMs = Math.min(60_000, worldLoadRetryMs * 2)
       setTimeout(() => {
         const now = get()
-        if (line !== contentLine || now._worldReady || now.isViewMode || now.activeWorldId !== loadingWorldId) {
+        if (line !== contentLine || now._worldReady || now.isViewMode || now.activeWorldId !== loadingWorldId || useCollabSession.getState().role === 'online') {
           releaseRestoreIfAborted()
           return
         }
@@ -4429,6 +4539,9 @@ export const useOasisStore = create<OasisState>((set, get) => {
   switchWorld: worldId => switchToWorld(worldId),
 
   createNewWorld: (name, icon = '🌍') => {
+    // While fenced (Collab guest or Online World), never create a local world, place a local portal door into the shared
+    // world, or swap a local world onto screen (Merge Goat + Hacker HOLD on 4f0e1aa6).
+    if (isCollabWorldFenced()) return ''
     // Save current world first — only if world was loaded (prevent empty-state nuke), and only to itself: made from a
     // visit, the same save sent the visited world's objects under his own world's id (leavingWorldSave).
     const saveLeavingWorld = leavingWorldSave()
@@ -4448,8 +4561,8 @@ export const useOasisStore = create<OasisState>((set, get) => {
       const fromWorldId = get().activeWorldId
       createWorld(name, icon).then(meta => {
         get().refreshWorldRegistry()
-        if (get().activeWorldId !== fromWorldId) {
-          console.warn(`[World] Made "${name}" (${meta.id}); left ${fromWorldId} meanwhile, so no gate was placed`)
+        if (isCollabWorldFenced() || get().activeWorldId !== fromWorldId) {
+          console.warn(`[World] Made "${name}" (${meta.id}); left ${fromWorldId} or entered online meanwhile, so no gate was placed`)
           return
         }
         get().placePortalGateAt({
@@ -4466,15 +4579,24 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
     // Create and switch to new world (async) — seed with default lights so it's not pitch black
     createWorld(name, icon).then(meta => {
+      if (isCollabWorldFenced()) {
+        void get().refreshWorldRegistry()
+        return
+      }
       const defaultLights: WorldLight[] = DEFAULT_WORLD_LIGHTS.map((l, i) => ({ ...l, id: `light-${l.type}-default-${i}`, visible: true } as WorldLight))
       setActiveWorldId(meta.id, { publish: true })
       return getWorldRegistry().then(registry => {
+        if (isCollabWorldFenced()) {
+          set({ worldRegistry: registry })
+          return
+        }
         set({
           _worldReady: true,  // New world is "loaded" — it's empty by definition
           _loadedObjectCount: 0,
           _worldLoadedAt: newLine(meta.lastSavedAt || null),
           _worldCommandAuthority: null,
           _lastRoomSnapshotRevision: 0,
+          _roomCommandSaveGuards: clearUnreconciledRejectionInGuards(get()._roomCommandSaveGuards, meta.id),
           activeWorldId: meta.id,
           worldRegistry: registry,
           terrainParams: null,
@@ -4497,7 +4619,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
           worldLights: defaultLights,
           worldSkyBackground: '',
           worldAmbience: '',
-          worldSpawn: null,
+          worldSpawn: null, worldZoneStarts: undefined,
           selectedObjectId: null,
           paintMode: false,
           paintBrushPresetId: null,
@@ -4546,6 +4668,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   },
 
   importWorldFromJson: async (json) => {
+    if (isCollabWorldFenced()) return null
     const meta = await importWorld(json)
     if (!meta) return null
     const registry = await getWorldRegistry()
@@ -4653,7 +4776,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }
     broadcastAgentWindowAndLinkedAvatar(window.id)
     get().spawnPlacementVfx(window.position)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
     // A browser window he just placed: zoom into it as E does, the cursor in its address bar (the owner, 1 Dec;
     // lib/browser-window-arrival.ts). Not while something else already holds the view.
     if (window.agentType === 'browser') {
@@ -4721,14 +4844,14 @@ export const useOasisStore = create<OasisState>((set, get) => {
       }))
     }
     worldMutationBus.broadcast({ kind: 'object_removed', payload: { id, linkedAvatarIds } })
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   updateAgentWindow: (id, partial) => {
     set(state => ({
       placedAgentWindows: state.placedAgentWindows.map(w => w.id === id ? { ...w, ...partial } : w),
     }))
     broadcastAgentWindowAndLinkedAvatar(id)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   removeAgentAvatar: (id) => {
     if (!canWriteCurrentWorld()) return
@@ -4763,7 +4886,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     })
     worldMutationBus.broadcast({ kind: 'object_removed', payload: { id } })
     affectedWindowIds.forEach(windowId => broadcastAgentWindowAndLinkedAvatar(windowId))
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   setAgentWindowAnchorMode: (id, anchorMode) => {
     set(state => {
@@ -4802,7 +4925,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       }
     })
     broadcastAgentWindowAndLinkedAvatar(id)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
   assignAvatarToAgentWindow: (windowId, avatarUrl) => {
     const window = get().placedAgentWindows.find(entry => entry.id === windowId)
@@ -4836,7 +4959,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       })
       worldMutationBus.broadcast({ kind: 'object_removed', payload: { id: existingAvatar.id } })
       broadcastAgentWindowAndLinkedAvatar(windowId)
-      setTimeout(() => get().saveWorldState(), 100)
+      scheduleSave()
       return null
     }
 
@@ -4871,7 +4994,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         ),
       }))
       broadcastAgentWindowAndLinkedAvatar(windowId)
-      setTimeout(() => get().saveWorldState(), 100)
+      scheduleSave()
       return existingAvatar.id
     }
 
@@ -4905,7 +5028,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
       ],
     }))
     broadcastAgentWindowAndLinkedAvatar(windowId)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
     return avatarId
   },
   assignSharedAgentAvatar: (agentType, avatarUrl, options) => {
@@ -5119,6 +5242,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
 
   // ─═̷─═̷─👁️ VIEW MODE — peek into someone else's world (read-only) ─═̷─═̷─👁️
   enterViewMode: (worldId, allowEdit = true) => {
+    if (isCollabWorldFenced()) return
     terrainBroadcaster.reset() // waiting relief stamps belong to the world being left
     // Save the world he leaves before entering view mode: his own world, or an open-build visit with a change still
     // waiting (one visit to the next used to drop it), each to itself (leavingWorldSave; it keeps ambience and spawn).
@@ -5127,8 +5251,9 @@ export const useOasisStore = create<OasisState>((set, get) => {
     if (!leftVisit) cancelPendingSave()
     saveLeavingWorld?.()
 
-    // Set view mode flag IMMEDIATELY — prevents initWorlds/loadWorldState from overwriting
-    set({ isViewMode: true, isViewModeEditable: false, viewingWorldId: worldId, viewingWorldMeta: { name: 'Loading...', icon: '⏳' }, worldSpawn: null, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
+    // Set view mode flag IMMEDIATELY — prevents initWorlds/loadWorldState from overwriting,
+    // and clears undo/redo/open batch in the same update so home (or previous visit) history cannot leak into the preview.
+    set({ isViewMode: true, isViewModeEditable: false, viewingWorldId: worldId, viewingWorldMeta: { name: 'Loading...', icon: '⏳' }, worldSpawn: null, worldZoneStarts: undefined, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0, undoStack: [], redoStack: [], _undoBatch: null })
 
     const requestId = ++viewModeRequestSeq
     loadPublicWorld(worldId).then(result => {
@@ -5140,7 +5265,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         // them into it); his own world is loaded instead, as switchWorld does when the world he clicked does not load.
         // From his own world too: entering cleared its loaded time and started a new load line, so what is on screen
         // has no time of its own to save with (a save would go without the version guard); loaded again, it has.
-        set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldReady: false })
+        set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldReady: false, undoStack: [], redoStack: [], _undoBatch: null })
         get().loadWorldState()
         // The deep link failed and the visitor stays in the world initWorlds chose: the address bar (held while the preview
         // was pending, see keepDeepLink) settles on that world, so a refresh or a shared link never lands on the dead one.
@@ -5170,6 +5295,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         _worldReady: isEditable && Boolean(state.savedAt),
         _loadedObjectCount: viewObjCount,
         _worldLoadedAt: newLine(state.savedAt || null),
+        _roomCommandSaveGuards: clearUnreconciledRejectionInGuards(get()._roomCommandSaveGuards, worldId),
         isViewModeEditable: isEditable,
         viewingWorldMeta: meta,
         terrainParams: state.terrain || null,
@@ -5192,6 +5318,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
         // the visit wrote his own world's ambience into it).
         worldAmbience: state.ambience || '',
         // A previewed world's own spawn (the Forms front door lands him facing its altar); applied by PlayerAvatar.
+        worldZoneStarts: readZoneStarts(state.zoneStarts),
         worldSpawn: readWorldSpawn(state.spawn),
         customGroundPresets: withGroundPresetsOf(state),
         placedAgentWindows: normalizedAgentWorldState.windows,
@@ -5201,6 +5328,10 @@ export const useOasisStore = create<OasisState>((set, get) => {
         inspectedObjectId: null,
         paintMode: false,
         paintBrushPresetId: null,
+        // Clear undo/redo/open batch again once the visited world has loaded so nothing created during loading carries over.
+        undoStack: [],
+        redoStack: [],
+        _undoBatch: null,
       })
       rememberWorldVisit({ id: worldId, preview: true, editable: isEditable })
       if (isEditable) noteVisitAcknowledged()
@@ -5209,6 +5340,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   },
 
   exitViewMode: () => {
+    if (isCollabWorldFenced()) return
     if (!get().isViewMode) return
     // An open-build visit with a change still waiting (the store's 100 ms save, a carry set down a moment ago) is saved
     // to the visited world before it is left; the load below would drop it.
@@ -5216,7 +5348,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     terrainBroadcaster.reset()
     // Close the write window in the same update as the visit. The home load may
     // wait for deletion recovery, and leavingWorldSave must never send this visit there.
-    set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldReady: false, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0 })
+    set({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null, _worldReady: false, _worldLoadedAt: newLine(null), _worldCommandAuthority: null, _lastRoomSnapshotRevision: 0, undoStack: [], redoStack: [], _undoBatch: null })
     // Reload user's own active world
     get().loadWorldState()
     console.log('[ViewMode] Exited — back to own world')
@@ -5230,6 +5362,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
   // ═══════════════════════════════════════════════════════════════════════════════
 
   undo: () => {
+    if (!canWriteCurrentWorld()) return
     const { undoStack } = get()
     if (undoStack.length === 0) return
     const command = undoStack[undoStack.length - 1]
@@ -5242,11 +5375,12 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }))
     set({ _isUndoRedoing: false })
     broadcastSnapshotMutationDelta(command.after, command.before)
-    // Persist the restored state
-    setTimeout(() => get().saveWorldState(), 100)
+    // Persist the restored state (cancelled if we switch worlds or enter/leave a preview before it fires)
+    scheduleSave()
   },
 
   redo: () => {
+    if (!canWriteCurrentWorld()) return
     const { redoStack } = get()
     if (redoStack.length === 0) return
     const command = redoStack[redoStack.length - 1]
@@ -5259,7 +5393,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
     }))
     set({ _isUndoRedoing: false })
     broadcastSnapshotMutationDelta(command.before, command.after)
-    setTimeout(() => get().saveWorldState(), 100)
+    scheduleSave()
   },
 
   // ─═̷─═̷─ BATCH — for continuous ops (drag transforms, paint strokes) ─═̷─═̷─
@@ -5285,7 +5419,33 @@ export const useOasisStore = create<OasisState>((set, get) => {
       redoStack: [],  // new action clears redo stack
     }))
   },
+
+  clearUndoHistory: () => {
+    cancelDelayedWorldSave()
+    set({ undoStack: [], redoStack: [], _undoBatch: null })
+  },
 })})  // }) closes return ({...}), }) closes arrow function + create()
+
+// Never let undo/redo or an open drag/paint batch cross the border between local worlds and Online Worlds / Collab
+// guest rooms (Merge Goat + Hustler finding, 22 Dec). Clears synchronously on every entry, world switch (epoch), or leave.
+useCollabSession.subscribe((now, prev) => {
+  const crossing = (now.role !== prev.role || now.epoch !== prev.epoch)
+    && (now.role === 'online' || now.role === 'guest' || prev.role === 'online' || prev.role === 'guest')
+  if (crossing) useOasisStore.getState().clearUndoHistory()
+  // Clear any local read-only/preview view-mode flags BEFORE the presence layer opens the Online World socket
+  // (Merge Goat HOLD on 281ad876: clearing viewingWorldId at snapshot time restarted the presence effect and threw him out).
+  if (now.role === 'online' && prev.role !== 'online') {
+    const st = useOasisStore.getState()
+    if (st.isViewMode || st.viewingWorldId) {
+      // Merge Kid PAGE HOLD 4304: if a caller accidentally stashed the read-only viewingWorldId, repair
+      // returnLocalWorldId to the owned activeWorldId before clearing view mode.
+      if (now.returnLocalWorldId && now.returnLocalWorldId === st.viewingWorldId && st.activeWorldId && st.activeWorldId !== st.viewingWorldId) {
+        useCollabSession.setState({ returnLocalWorldId: st.activeWorldId })
+      }
+      useOasisStore.setState({ isViewMode: false, isViewModeEditable: false, viewingWorldId: null, viewingWorldMeta: null })
+    }
+  }
+})
 
 // A Collab Room guest page (lib/collab/collab-session.ts, latched before this store is made) only watches the host's
 // world: every local world edit is a no-op for the page's whole life, whatever menu, key or spell asks for it, and
@@ -5293,7 +5453,7 @@ export const useOasisStore = create<OasisState>((set, get) => {
 // applyRemote* paths, which stay as they are.
 export const COLLAB_GUEST_BLOCKED_ACTIONS = [
   'addAgentWindow', 'addCraftedScene', 'addLocalPortalGate', 'addPaintStroke', 'addSpatialWebObject', 'addText3dObject',
-  'addWorldLight', 'assignAvatarToAgentWindow', 'clearAllGroundTiles', 'deleteWorldById', 'enterPaintMode',
+  'addWorldLight', 'assignAvatarToAgentWindow', 'beginUndoBatch', 'clearAllGroundTiles', 'commitUndoBatch', 'deleteWorldById', 'enterPaintMode',
   'enterPlacementMode', 'eraseGroundTile', 'paintGroundArea', 'placeCatalogAsset', 'placeConjuredAssetInWorld',
   'placeLibraryScene', 'placeLibrarySceneAt', 'placeLightAt', 'placeSpatialWebObjectAt', 'redo', 'undo',
   'removeAgentAvatar', 'removeAgentWindow', 'removeCatalogAsset', 'removeConjuredAssetFromWorld', 'removeCraftedScene',

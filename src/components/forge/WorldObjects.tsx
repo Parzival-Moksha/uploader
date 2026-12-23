@@ -26,6 +26,7 @@ function UploadGate({ urls, children }: { urls: Array<string | null | undefined>
   return useUploadGone(urls) ? null : <>{children}</>
 }
 import { REVIEW_VIDEO_FRAME } from '../../lib/video-keys'
+import { registerWalkModel } from '../../lib/forge/walk-model'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { useOasisStore, type ConjureVfxType, CONJURE_VFX_LIST } from '../../store/oasisStore'
 import { CarryObject } from './CarryObject'
@@ -91,7 +92,22 @@ import { createLipSyncController, registerLipSync, unregisterLipSync, getLipSync
 import { keepTryingToPlay, onEachSoundGesture } from '../../lib/media/speaker-playback'
 import { clearAvatarLocomotionReady, setAvatarLocomotionReady } from '../../lib/avatar-locomotion-ready'
 import { getLiveObjectTransform, setLiveObjectTransform } from '../../lib/live-object-transforms'
+import { getVillageAnchors } from '../village/village-actions'
 import { sampleTerrainHeightAt } from '../../lib/forge/terrain-brush'
+import { bodyStep } from '../../lib/forge/jump'
+import { floorAt, standingClear, type SolidIndex } from '../../lib/forge/solids'
+import {
+  AGENT_SPOT_MIN_GAP,
+  createAgentFloorLandingState,
+  findFreeStandingSpot,
+  initialAgentHintY,
+  queryAgentWorldSolids,
+  resolveAgentDestinationOnRay,
+  resolveAgentSurfaceY,
+  resolvePlacedAvatarHintY,
+  stepAgentWithSolids,
+  takeAgentFloorLanding,
+} from '../../lib/village/agent-solids'
 import { getCameraSnapshot } from '../../lib/camera-bridge'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
 import { findNearestSpatialWebObject, SPATIAL_WEB_INTERACTION_RADIUS } from '../../lib/spatial-web'
@@ -111,6 +127,7 @@ import {
   DEFAULT_GEMINI_AGENT_WINDOW_WIDTH,
 } from '../../lib/gemini-live'
 import { resolveAgentAvatarUrl } from '../../lib/agent-avatar-catalog'
+import { useOnlineModel } from '../../lib/collab/online-world-models'
 import { canReceiveMoveOrder, resolveMoveOrderObjectIds } from '../../lib/march-order'
 import { getViewerUserIdClient } from '../../lib/viewer-identity-client'
 import { LIGHT_INTENSITY_MAX, type ConjuredAsset, type WorldLight } from '../../lib/conjure/types'
@@ -288,6 +305,13 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   const clearAgentMaterialization = useOasisStore(s => s.clearAgentMaterialization)
   const terrainHeights = useOasisStore(s => s.terrainHeights)
   const terrainHeightsRef = useRef(terrainHeights)
+  const wrapperScene = useThree(s => s.scene)
+  const floorLandingRef = useRef(createAgentFloorLandingState())
+  const placedInitWorldRef = useRef<string | null>(null)
+  const placedStoredPosRef = useRef<[number, number, number] | null>(null)
+  const rescuedPosRef = useRef<[number, number, number] | null>(null)
+  const freedForSolidsRef = useRef<SolidIndex | null>(null)
+  const solidVyRef = useRef(0)
 
   useEffect(() => {
     terrainHeightsRef.current = terrainHeights
@@ -304,9 +328,39 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
     }
   }, [selected, allowTransform])
 
-  const resolveTerrainHeight = useCallback((x: number, z: number) => {
-    return sampleTerrainHeightAt(terrainHeightsRef.current, x, z)
-  }, [])
+  const resolveTerrainHeight = useCallback((x: number, z: number, hintY?: number, landing = false) => {
+    const terrainY = sampleTerrainHeightAt(terrainHeightsRef.current, x, z)
+    if (!groundToTerrain) return terrainY
+    const solids = queryAgentWorldSolids(wrapperScene)
+    const storeNow = useOasisStore.getState()
+    const worldKey = String(storeNow.activeWorldId || '')
+    const prevY = typeof hintY === 'number' && Number.isFinite(hintY)
+      ? hintY
+      : (groupRef.current ? groupRef.current.position.y : initialAgentHintY(storeNow.worldSpawn, terrainY, storeNow.groundPresetId))
+    const floorSignal = takeAgentFloorLanding(floorLandingRef.current, solids, worldKey, x, z, prevY, terrainY)
+    return resolveAgentSurfaceY(solids, x, z, prevY, terrainY, landing || floorSignal.landing || floorSignal.holdLoading, storeNow.groundPresetId === 'none')
+  }, [groundToTerrain, wrapperScene])
+
+  const stepSolidMove = useCallback((fromX: number, fromZ: number, toX: number, toZ: number, feetY: number, dt: number) => {
+    const solids = queryAgentWorldSolids(wrapperScene)
+    const worldKey = String(useOasisStore.getState().activeWorldId || '')
+    const terrainYAt = (x: number, z: number) => sampleTerrainHeightAt(terrainHeightsRef.current, x, z)
+    const floorSignal = takeAgentFloorLanding(floorLandingRef.current, solids, worldKey, fromX, fromZ, feetY, terrainYAt(fromX, fromZ))
+    const res = stepAgentWithSolids({
+      solids,
+      fromX,
+      fromZ,
+      toX,
+      toZ,
+      feetY,
+      vy: solidVyRef.current,
+      dt,
+      terrainYAt,
+      landing: floorSignal.landing || floorSignal.holdLoading,
+    })
+    solidVyRef.current = res.vy
+    return { x: res.x, z: res.z, y: res.y, blocked: res.blocked }
+  }, [wrapperScene])
 
   // ░▒▓ Still objects skip three's per-frame matrix pass (src/lib/static-matrix.ts). The keeper
   // watches the subtree and wakes it on any move; a selected object (gizmo) stays awake. ▓▒░
@@ -329,6 +383,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
     behavior?.moveTarget,
     behavior?.moveSpeed,
     groundToTerrain ? resolveTerrainHeight : undefined,
+    groundToTerrain ? stepSolidMove : undefined,
   )
 
   // Apply initial transforms from stored overrides (position + rotation + scale)
@@ -337,7 +392,89 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
     wakeStaticMatrix(groupRef.current)
     if (initialPosition) {
       const [x, y, z] = initialPosition
-      groupRef.current.position.set(x, groundToTerrain ? resolveTerrainHeight(x, z) : y, z)
+      const storeNow = useOasisStore.getState()
+      const initKey = `${storeNow.activeWorldId || ''}|${id}`
+      const firstPlacement = placedInitWorldRef.current !== initKey
+      const previousStoredPosition = firstPlacement ? null : placedStoredPosRef.current
+      placedInitWorldRef.current = initKey
+      placedStoredPosRef.current = [x, y, z]
+      if (groundToTerrain) {
+        const terrainY = sampleTerrainHeightAt(terrainHeightsRef.current, x, z)
+        const curPos = groupRef.current.position
+        const { hintY, landing } = resolvePlacedAvatarHintY({
+          storedPosition: [x, y, z],
+          previousStoredPosition,
+          currentPosition: [curPos.x, curPos.y, curPos.z],
+          firstPlacement,
+          worldSpawn: storeNow.worldSpawn,
+          terrainY,
+          groundPresetId: storeNow.groundPresetId,
+        })
+        if (landing) floorLandingRef.current = createAgentFloorLandingState()
+        // Clear any prior stone-rescue override whenever the stored XYZ actually changes
+        // (including after a rescued avatar walks via useMovement and saves its new destination).
+        const sameStoredPos = !firstPlacement
+          && previousStoredPosition != null
+          && Math.abs(previousStoredPosition[0] - x) <= 1e-4
+          && Math.abs(previousStoredPosition[1] - y) <= 1e-4
+          && Math.abs(previousStoredPosition[2] - z) <= 1e-4
+        if (!sameStoredPos) rescuedPosRef.current = null
+        // On an unchanged saved pose re-read (or rotate/resize), preserve a prior stone-rescue XZ
+        // instead of putting the avatar back inside the obstacle it was just freed from.
+        const useX = sameStoredPos && rescuedPosRef.current ? rescuedPosRef.current[0] : x
+        const useZ = sameStoredPos && rescuedPosRef.current ? rescuedPosRef.current[2] : z
+        const resolvedY = resolveTerrainHeight(useX, useZ, hintY, landing)
+        const solidsNow = queryAgentWorldSolids(wrapperScene)
+        const stillStuck = Boolean(
+          solidsNow
+          && !solidsNow.loading
+          && (!standingClear(solidsNow, useX, useZ, resolvedY)
+            || (solidsNow.groundless && floorAt(solidsNow, useX, useZ, resolvedY) === null)),
+        )
+        if (stillStuck && solidsNow) {
+          const occupied: Array<{ x: number; z: number; minGap?: number }> = []
+          for (const other of storeNow.placedAgentAvatars) {
+            if (other.id === id) continue
+            const livePos = getLiveObjectTransform(other.id)?.position ?? storeNow.transforms[other.id]?.position ?? other.position
+            if (livePos) occupied.push({ x: livePos[0], z: livePos[2], minGap: AGENT_SPOT_MIN_GAP })
+          }
+          const vAnchors = getVillageAnchors()
+          for (const vid in vAnchors) occupied.push({ x: vAnchors[vid][0], z: vAnchors[vid][2], minGap: AGENT_SPOT_MIN_GAP })
+          let idSeed = 0
+          for (let i = 0; i < id.length; i++) idSeed += id.charCodeAt(i)
+          const spawnFallback = storeNow.worldSpawn?.position
+            ? { x: storeNow.worldSpawn.position[0], z: storeNow.worldSpawn.position[2], y: storeNow.worldSpawn.position[1] }
+            : null
+          const free = findFreeStandingSpot({
+            solids: solidsNow,
+            x: useX,
+            z: useZ,
+            refY: landing ? hintY : resolvedY,
+            terrainYAt: (tx, tz) => sampleTerrainHeightAt(terrainHeightsRef.current, tx, tz),
+            fallbackAnchor: spawnFallback,
+            occupied,
+            minGap: AGENT_SPOT_MIN_GAP,
+            angleBias: (idSeed % 16) * (Math.PI / 8),
+          })
+          freedForSolidsRef.current = solidsNow
+          const fx = free.found ? free.x : useX
+          const fy = free.found ? free.y : resolvedY
+          const fz = free.found ? free.z : useZ
+          if (free.found) rescuedPosRef.current = [fx, fy, fz]
+          groupRef.current.position.set(fx, fy, fz)
+          setLiveObjectTransform(id, {
+            position: [fx, fy, fz],
+            rotation: [groupRef.current.rotation.x, groupRef.current.rotation.y, groupRef.current.rotation.z],
+            scale: [groupRef.current.scale.x, groupRef.current.scale.y, groupRef.current.scale.z],
+          })
+        } else {
+          if (solidsNow && !solidsNow.loading) freedForSolidsRef.current = solidsNow
+          groupRef.current.position.set(useX, resolvedY, useZ)
+        }
+      } else {
+        groupRef.current.position.set(x, y, z)
+      }
+      solidVyRef.current = 0
     }
     if (initialRotation) groupRef.current.rotation.set(...initialRotation)
     if (initialScale != null) {
@@ -347,7 +484,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         groupRef.current.scale.set(...initialScale)
       }
     }
-  }, [initialPosition, initialRotation, initialScale, groundToTerrain, resolveTerrainHeight])
+  }, [id, initialPosition, initialRotation, initialScale, groundToTerrain, resolveTerrainHeight])
 
   // These three join the frame loop only while they have work (most objects never do).
   useFrameWhen(!!liveTransformResolver, () => {
@@ -358,13 +495,63 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
     if (next.rotation) groupRef.current.rotation.set(...next.rotation)
   })
 
-  useFrameWhen(groundToTerrain, () => {
+  useFrameWhen(groundToTerrain, (_, delta) => {
     if (!groundToTerrain || transformDraggingRef.current || !groupRef.current) return
     const group = groupRef.current
     const p = group.position
     const y = resolveTerrainHeight(p.x, p.z)
-    if (Math.abs(p.y - y) > 0.0001) {
+    if (solidVyRef.current !== 0 && !behavior?.moveTarget) {
+      const stepped = bodyStep({ y: p.y, vy: solidVyRef.current }, y, delta, false)
+      p.y = stepped.body.y
+      solidVyRef.current = stepped.body.vy
+    } else if (solidVyRef.current === 0 && Math.abs(p.y - y) > 0.0001) {
       p.y = y
+    }
+    if (!behavior?.moveTarget) {
+      const solidsNow = queryAgentWorldSolids(wrapperScene)
+      if (solidsNow && !solidsNow.loading && freedForSolidsRef.current !== solidsNow) {
+        freedForSolidsRef.current = solidsNow
+        if (
+          !standingClear(solidsNow, p.x, p.z, p.y)
+          || (solidsNow.groundless && floorAt(solidsNow, p.x, p.z, p.y) === null)
+        ) {
+          const storeNow = useOasisStore.getState()
+          const occupied: Array<{ x: number; z: number; minGap?: number }> = []
+          for (const other of storeNow.placedAgentAvatars) {
+            if (other.id === id) continue
+            const livePos = getLiveObjectTransform(other.id)?.position ?? storeNow.transforms[other.id]?.position ?? other.position
+            if (livePos) occupied.push({ x: livePos[0], z: livePos[2], minGap: AGENT_SPOT_MIN_GAP })
+          }
+          const vAnchors = getVillageAnchors()
+          for (const vid in vAnchors) occupied.push({ x: vAnchors[vid][0], z: vAnchors[vid][2], minGap: AGENT_SPOT_MIN_GAP })
+          let idSeed = 0
+          for (let i = 0; i < id.length; i++) idSeed += id.charCodeAt(i)
+          const spawnFallback = storeNow.worldSpawn?.position
+            ? { x: storeNow.worldSpawn.position[0], z: storeNow.worldSpawn.position[2], y: storeNow.worldSpawn.position[1] }
+            : null
+          const free = findFreeStandingSpot({
+            solids: solidsNow,
+            x: p.x,
+            z: p.z,
+            refY: p.y,
+            terrainYAt: (tx, tz) => sampleTerrainHeightAt(terrainHeightsRef.current, tx, tz),
+            fallbackAnchor: spawnFallback,
+            occupied,
+            minGap: AGENT_SPOT_MIN_GAP,
+            angleBias: (idSeed % 16) * (Math.PI / 8),
+          })
+          if (free.found) {
+            rescuedPosRef.current = [free.x, free.y, free.z]
+            p.set(free.x, free.y, free.z)
+            solidVyRef.current = 0
+            setLiveObjectTransform(id, {
+              position: [p.x, p.y, p.z],
+              rotation: [group.rotation.x, group.rotation.y, group.rotation.z],
+              scale: [group.scale.x, group.scale.y, group.scale.z],
+            })
+          }
+        }
+      }
     }
     setLiveObjectTransform(id, {
       position: [p.x, p.y, p.z],
@@ -1471,6 +1658,41 @@ const NOOP_RAYCAST = () => {}
 
 export function CatalogModelRenderer({ path, scale, objectId }: { path: string; scale: number; objectId?: string; displayName?: string }) {
   const { scene, animations } = useGLTF(path)
+  return <PlacedModel scene={scene} animations={animations} path={path} scale={scale} objectId={objectId} imported={path.startsWith('/models/imported/')} />
+}
+
+const NO_CLIPS: THREE.AnimationClip[] = []
+
+/** A model of an Online World, from its room server (lib/collab/online-world-models.ts), or the box that stands for it. */
+function OnlineModelRenderer({ assetId, name, position, scale, objectId }: { assetId: string; name: string; position: [number, number, number]; scale: number; objectId: string }) {
+  const camera = useThree(s => s.camera)
+  const view = useOnlineModel(assetId, name, () => camera.position.distanceTo(new THREE.Vector3(...position)))
+  if (view.state === 'loading') return <PlaceholderBox />
+  if (view.state === 'missing') return <MissingModel objectId={objectId} />
+  return <PlacedModel scene={view.scene} animations={NO_CLIPS} path={null} scale={scale} objectId={objectId} imported walk={view.walk} />
+}
+
+/** Something stands here that this visitor's page does not have. It can be selected and is walked through. */
+function MissingModel({ objectId }: { objectId: string }) {
+  return (
+    <mesh
+      position={[0, 0.5, 0]}
+      userData={{ notSolid: true }}
+      onClick={(e) => {
+        if (useOasisStore.getState().placementPending) return
+        e.stopPropagation()
+        dispatch({ type: 'SELECT_OBJECT', payload: { id: objectId } })
+      }}
+    >
+      <boxGeometry args={[1, 1, 1]} />
+      <meshStandardMaterial color="#94A3B8" transparent opacity={0.35} roughness={0.9} depthWrite={false} />
+    </mesh>
+  )
+}
+
+/** A loaded model where it was placed. `path` null: no file of this page's own (its size is not asked for). `walk`
+ *  false: it keeps the plain box round its foot instead of real ground and walls. */
+function PlacedModel({ scene, animations, path, scale, objectId, imported, walk = true }: { scene: THREE.Group; animations: THREE.AnimationClip[]; path: string | null; scale: number; objectId?: string; imported: boolean; walk?: boolean }) {
   const sceneRef = useRef<THREE.Group>(null)
   const mixerRef = useRef<THREE.AnimationMixer | null>(null)
   const currentActionRef = useRef<THREE.AnimationAction | null>(null)
@@ -1480,7 +1702,10 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
   // ─═̷─═̷─🦴 SkeletonUtils.clone for proper skinned mesh + bone cloning ─═̷─═̷─🦴
   const clonedScene = useMemo(() => {
     const clone = SkeletonUtils.clone(scene) as THREE.Group
+    if (walk) registerWalkModel(clone, scene, animations, imported)
     clone.traverse((child) => {
+      // A file cannot supply world interaction tags. Keep the cached GLB untouched.
+      if (imported) child.userData = {}
       if ((child as THREE.Mesh).isMesh) {
         child.raycast = placementOnlyRaycast
         // Enable vertex colors for models that use them (Kenney assets etc.)
@@ -1497,13 +1722,19 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
       }
     })
     return clone
-  }, [scene])
+  }, [scene, animations, imported, walk])
 
   // ░▒▓ Create mixer on mount — manual AnimationMixer (same pattern as Cortex) ▓▒░
   useEffect(() => {
     const mixer = new THREE.AnimationMixer(clonedScene)
     mixerRef.current = mixer
-    return () => { mixer.stopAllAction(); mixer.uncacheRoot(clonedScene) }
+    return () => {
+      mixer.stopAllAction()
+      mixer.uncacheRoot(clonedScene)
+      // A replacement mixer (including a Strict Mode remount) needs its own action.
+      currentActionRef.current = null
+      currentClipRef.current = null
+    }
   }, [clonedScene])
 
   // ░▒▓ Animation system — plays clips based on ObjectBehavior config ▓▒░
@@ -1554,21 +1785,24 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
     const clip = animations.find(a => a.name === clipName)
     if (!clip) return
 
-    // Skip if already playing the same clip
-    if (currentClipRef.current === clipName) return
-
-    const newAction = mixer.clipAction(clip)
-
-    // Crossfade from previous
-    if (currentActionRef.current) {
-      currentActionRef.current.fadeOut(0.3)
-    }
-
     const loopMap = {
       once: THREE.LoopOnce,
       repeat: THREE.LoopRepeat,
       pingpong: THREE.LoopPingPong,
     } as const
+    // A clamped one-shot stays at its last pose until the Inspector changes
+    // playback. Three returns the same action for the same clip.
+    const action = currentActionRef.current
+    if (action && currentClipRef.current === clipName && action.timeScale === speed &&
+        action.loop === loopMap[loop]) return
+
+    const newAction = mixer.clipAction(clip)
+
+    // Crossfade from previous
+    if (currentActionRef.current && currentActionRef.current !== newAction) {
+      currentActionRef.current.fadeOut(0.3)
+    }
+
     newAction.setLoop(loopMap[loop] || THREE.LoopRepeat, Infinity)
     newAction.clampWhenFinished = loop === 'once'
     newAction.timeScale = speed
@@ -1580,7 +1814,8 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
 
   useEffect(() => {
     const mixer = mixerRef.current
-    if (!mixer || !objectId) return
+    // A one-shot imported clip holds its final pose, even for an Idle clip.
+    if (!mixer || !objectId || imported) return
 
     const handleFinished = () => {
       const activeAnimation = useOasisStore.getState().behaviors[objectId]?.animation
@@ -1592,7 +1827,7 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
     return () => {
       mixer.removeEventListener('finished', handleFinished)
     }
-  }, [objectId])
+  }, [objectId, imported])
 
   // ░▒▓ Tick the mixer every frame — drives all active animations ▓▒░
   // (A model without clips has nothing to tick.)
@@ -1622,6 +1857,7 @@ export function CatalogModelRenderer({ path, scale, objectId }: { path: string; 
   useEffect(() => {
     if (!objectId) return
     const stats = extractModelStats(clonedScene, animations)
+    if (path === null) { setObjectMeshStats(objectId, stats); return }
     // HEAD fetch for file size — cheap, no body
     // ░▒▓ OASIS_BASE prefix for basePath-aware deployment ▓▒░
     fetch(`${OASIS_BASE}${path}`, { method: 'HEAD' })
@@ -3614,20 +3850,37 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
     e.stopPropagation()
     e.nativeEvent?.preventDefault?.()
     e.preventDefault?.()
-    let point = e.point as THREE.Vector3
+    const storeState = useOasisStore.getState()
+    const solids = queryAgentWorldSolids(scene)
+    let target: [number, number, number]
     if (consumeRecentPointerLockRightClick()) {
-      const raycaster = crosshairRaycasterRef.current
-      const plane = crosshairPlaneRef.current
-      const hit = crosshairPointRef.current
-      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera)
-      if (raycaster.ray.intersectPlane(plane, hit)) {
-        point = hit
+      const hit = resolveAgentDestinationOnRay({
+        ndc: new THREE.Vector2(0, 0),
+        camera,
+        scene,
+        solids,
+        startY: initialAgentHintY(storeState.worldSpawn, 0, storeState.groundPresetId),
+        terrainHeights: storeState.terrainHeights,
+      })
+      if (hit) {
+        target = [hit.x, hit.y, hit.z]
+      } else {
+        const raycaster = crosshairRaycasterRef.current
+        const plane = crosshairPlaneRef.current
+        const pt = crosshairPointRef.current
+        raycaster.setFromCamera(new THREE.Vector2(0, 0), camera)
+        if (!raycaster.ray.intersectPlane(plane, pt)) return
+        target = [pt.x, pt.y, pt.z]
       }
+    } else {
+      const point = e.point as THREE.Vector3
+      const terrainY = sampleTerrainHeightAt(storeState.terrainHeights, point.x, point.z)
+      const y = resolveAgentSurfaceY(solids, point.x, point.z, point.y, terrainY, true)
+      target = [point.x, y, point.z]
     }
-    const target: [number, number, number] = [point.x, 0, point.z]
     moveOrderObjectIds.forEach((id) => setMoveTarget(id, target))
     spawnMarchOrderVfx(target)
-  }, [camera, moveOrderObjectIds, paintMode, placementPending, setMoveTarget, spawnMarchOrderVfx])
+  }, [camera, moveOrderObjectIds, paintMode, placementPending, scene, setMoveTarget, spawnMarchOrderVfx])
 
   useEffect(() => {
     if (paintMode || placementPending || moveOrderObjectIds.length === 0) return
@@ -3635,18 +3888,24 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       if (event.button !== 2) return
       if (!useInputManager.getState().pointerLocked) return
       event.preventDefault()
-      const raycaster = crosshairRaycasterRef.current
-      const plane = crosshairPlaneRef.current
-      const hit = crosshairPointRef.current
-      raycaster.setFromCamera(new THREE.Vector2(0, 0), camera)
-      if (!raycaster.ray.intersectPlane(plane, hit)) return
-      const target: [number, number, number] = [hit.x, 0, hit.z]
+      const storeState = useOasisStore.getState()
+      const solids = queryAgentWorldSolids(scene)
+      const hit = resolveAgentDestinationOnRay({
+        ndc: new THREE.Vector2(0, 0),
+        camera,
+        scene,
+        solids,
+        startY: initialAgentHintY(storeState.worldSpawn, 0, storeState.groundPresetId),
+        terrainHeights: storeState.terrainHeights,
+      })
+      if (!hit) return
+      const target: [number, number, number] = [hit.x, hit.y, hit.z]
       moveOrderObjectIds.forEach((id) => setMoveTarget(id, target))
       spawnMarchOrderVfx(target)
     }
     window.addEventListener('mousedown', handleLockedRightClick, true)
     return () => window.removeEventListener('mousedown', handleLockedRightClick, true)
-  }, [camera, moveOrderObjectIds, paintMode, placementPending, setMoveTarget, spawnMarchOrderVfx])
+  }, [camera, moveOrderObjectIds, paintMode, placementPending, scene, setMoveTarget, spawnMarchOrderVfx])
 
   useEffect(() => {
     const resolvePointerNdc = (event: Event): THREE.Vector2 => {
@@ -3818,7 +4077,9 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
           >
             <CatalogModelErrorBoundary path={renderAsset.imageUrl || renderAsset.glbPath} name={renderAsset.name}>
               <Suspense fallback={<PlaceholderBox />}>
-                {renderAsset.videoUrl
+                {renderAsset.onlineAssetId
+                  ? <OnlineModelRenderer assetId={renderAsset.onlineAssetId} name={renderAsset.name} position={t?.position || renderAsset.position} scale={renderAsset.scale} objectId={renderAsset.id} />
+                  : renderAsset.videoUrl
                   ? <VideoPlaneRenderer objectId={renderAsset.id} videoUrl={renderAsset.videoUrl} scale={renderAsset.scale} frameStyle={renderAsset.imageFrameStyle} frameThickness={renderAsset.imageFrameThickness} mediaOpacity={renderAsset.mediaOpacity} review={renderAsset.reviewControls === true} title={renderAsset.name} />
                   : renderAsset.imageUrl
                     ? (
@@ -3836,6 +4097,8 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
                     )
                     : !renderAsset.glbPath && renderAsset.audioUrl
                       ? <AudioSourceRenderer objectId={renderAsset.id} scale={renderAsset.scale} />
+                      : !renderAsset.glbPath
+                        ? <MissingModel objectId={renderAsset.id} />
                       : renderAsset.glbPath === SUMMONING_CIRCLE_PATH
                         ? <group scale={renderAsset.scale || 1}><SummoningCircle objectId={renderAsset.id} /></group>
                       : renderAsset.glbPath.endsWith('.vrm')

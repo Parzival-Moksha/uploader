@@ -108,52 +108,156 @@ export function verifyAssertion(assertion: unknown, check: AssertionCheck): { ow
   return { ownerHash: sha256hex(raw) }
 }
 
-interface SessionEntry { ownerHash: string; ip: string; exp: number; at: number }
+/** A session of an installed Oasis, or a visitor's pass (then worldId is set). */
+interface SessionEntry {
+  readonly ownerHash: string
+  readonly ip: string
+  readonly at: number
+  exp: number
+  /** sha256 hex of the token it is known by. */
+  hash: string
+  /** A renewal that was answered but not used yet: it extends nothing until its token is used. */
+  pending: { hash: string; exp: number } | null
+  readonly worldId: string | null
+  /** The world's access_rev when the pass was made: any change of its doors ends it. */
+  readonly accessRev: number
+  /** A pass from an invite: the live room it opened, and it ends with that room. */
+  readonly room: object | null
+  ended: boolean
+}
+/** Why a pass ended, as its page is told. */
+export type VisitEnd = 'expired' | 'signed-out' | 'replaced' | 'doors' | 'kicked' | 'room' | 'deleted'
+/** A visitor's pass: one key, one world, at most one seat. It lives in memory only. */
+export type Visit = Readonly<Omit<SessionEntry, 'worldId'>> & { readonly worldId: string }
+const isVisit = (e: SessionEntry): e is SessionEntry & { worldId: string } => e.worldId !== null
 
+/**
+ * Sessions and passes, in one book because they share their limits: 4 a key, 20 an address, 10,000 in all. Where one is
+ * full the oldest visitor goes first; a visitor never pushes out an installed session.
+ */
 export class SessionBook {
+  /** By token hash; a pass with an unused renewal stands here twice. */
   private sessions = new Map<string, SessionEntry>()
   private order = 0
+  /** A pass ended, whatever the reason: its seat goes with it. */
+  onVisitEnd: (visit: Visit, why: VisitEnd) => void = () => {}
 
-  constructor(private readonly now: () => number = Date.now, readonly perKey = 4, readonly perIp = 20) {}
+  constructor(private readonly now: () => number = Date.now, readonly perKey = 4, readonly perIp = 20, readonly total = 10_000) {}
 
-  private sweep(): void {
+  private entries(): SessionEntry[] { return [...new Set(this.sessions.values())] }
+
+  sweep(): void {
     const now = this.now()
-    for (const [key, entry] of this.sessions) if (entry.exp <= now) this.sessions.delete(key)
+    for (const entry of this.entries()) if (entry.exp <= now) this.drop(entry, 'expired')
   }
 
-  private evict(match: (entry: SessionEntry) => boolean, keep: number): void {
-    const mine = [...this.sessions].filter(([, e]) => match(e)).sort((a, b) => a[1].at - b[1].at)
-    for (let i = 0; i < mine.length - keep; i++) this.sessions.delete(mine[i][0])
+  private drop(entry: SessionEntry, why: VisitEnd): void {
+    if (entry.ended) return
+    entry.ended = true
+    this.sessions.delete(entry.hash)
+    if (entry.pending) this.sessions.delete(entry.pending.hash)
+    if (isVisit(entry)) this.onVisitEnd(entry, why)
   }
 
-  issue(ownerHash: string, ip: string): { session: string; exp: number } {
+  /** Room for one more, or false (then nobody was sent away). */
+  private makeRoom(ownerHash: string, bucket: string, visitor: boolean): boolean {
+    const scopes: [match: (e: SessionEntry) => boolean, max: number][] = [
+      [e => e.ownerHash === ownerHash, this.perKey], [e => e.ip === bucket, this.perIp], [() => true, this.total],
+    ]
+    if (visitor) for (const [match, max] of scopes) if (this.entries().filter(e => match(e) && !isVisit(e)).length >= max) return false
+    for (const [match, max] of scopes) {
+      const inIt = this.entries().filter(match).sort((a, b) => Number(isVisit(b)) - Number(isVisit(a)) || a.at - b.at)
+      for (let i = 0; i <= inIt.length - max; i++) this.drop(inIt[i], 'replaced')
+    }
+    return true
+  }
+
+  private add(of: Pick<SessionEntry, 'ownerHash' | 'ip' | 'worldId' | 'accessRev' | 'room'>): { session: string; exp: number } | null {
     this.sweep()
-    const bucket = ipBucket(ip)
-    // Room for one more: the oldest of this key's (then this address's) go first.
-    this.evict(e => e.ownerHash === ownerHash, this.perKey - 1)
-    this.evict(e => e.ip === bucket, this.perIp - 1)
+    if (!this.makeRoom(of.ownerHash, of.ip, of.worldId !== null)) return null
     const session = randomBytes(16).toString('base64url')
     const exp = this.now() + SESSION_TTL_MS
-    this.sessions.set(sha256hex(session), { ownerHash, ip: bucket, exp, at: ++this.order })
+    const hash = sha256hex(session)
+    this.sessions.set(hash, { ...of, exp, hash, at: ++this.order, pending: null, ended: false })
     return { session, exp }
   }
 
-  /** The key behind a live session, or null. */
-  get(token: unknown): { ownerHash: string } | null {
+  issue(ownerHash: string, ip: string): { session: string; exp: number } {
+    return this.add({ ownerHash, ip: ipBucket(ip), worldId: null, accessRev: 0, room: null })!
+  }
+
+  /** A pass for one world, or null when a limit is full of installed sessions. */
+  issueVisit(v: { ownerHash: string; ip: string; worldId: string; accessRev: number; room: object | null }): { session: string; exp: number } | null {
+    return this.add({ ...v, ip: ipBucket(v.ip) })
+  }
+
+  private live(token: unknown): { entry: SessionEntry; hash: string } | null {
     if (typeof token !== 'string' || !SESSION.test(token)) return null
-    const key = sha256hex(token)
-    const entry = this.sessions.get(key)
+    const hash = sha256hex(token)
+    const entry = this.sessions.get(hash)
     if (!entry) return null
-    if (entry.exp <= this.now()) { this.sessions.delete(key); return null }
-    return { ownerHash: entry.ownerHash }
+    if (entry.exp <= this.now()) { this.drop(entry, 'expired'); return null }
+    return { entry, hash }
+  }
+
+  /** The key behind a live session, or null. A visitor's pass is no session. */
+  get(token: unknown): { ownerHash: string } | null {
+    const got = this.live(token)
+    return got && !isVisit(got.entry) ? { ownerHash: got.entry.ownerHash } : null
+  }
+
+  /** The live pass behind a token, or null. The first use of a renewal's token confirms it: the token before dies. */
+  visit(token: unknown): Visit | null {
+    const got = this.live(token)
+    if (!got || !isVisit(got.entry)) return null
+    const { entry, hash } = got
+    if (entry.pending?.hash === hash) {
+      this.sessions.delete(entry.hash)
+      entry.hash = hash
+      entry.exp = entry.pending.exp
+      entry.pending = null
+    }
+    return entry
+  }
+
+  isLive(visit: Visit): boolean { return !visit.ended && visit.exp > this.now() }
+
+  /** A new token for a live pass, waiting to be used. The one before it that was never used dies. */
+  renew(visit: Visit): { session: string; exp: number } | null {
+    const entry = this.sessions.get(visit.hash)
+    if (!entry || entry !== visit || !this.isLive(visit)) return null
+    if (entry.pending) this.sessions.delete(entry.pending.hash)
+    const session = randomBytes(16).toString('base64url')
+    entry.pending = { hash: sha256hex(session), exp: this.now() + SESSION_TTL_MS }
+    this.sessions.set(entry.pending.hash, entry)
+    return { session, exp: entry.pending.exp }
+  }
+
+  endVisits(match: (visit: Visit) => boolean, why: VisitEnd): void {
+    for (const entry of this.entries()) if (isVisit(entry) && match(entry)) this.drop(entry, why)
+  }
+
+  /** The hashed identifier of a live session token (never stores or exposes the raw token), or null. */
+  hashOf(token: unknown): string | null {
+    const got = this.live(token)
+    return got && !isVisit(got.entry) ? got.hash : null
+  }
+
+  /** True iff the session identified by `sessionHash` is still live and unexpired. */
+  hasHash(sessionHash: string): boolean {
+    const entry = this.sessions.get(sessionHash)
+    if (!entry || isVisit(entry)) return false
+    if (entry.exp <= this.now()) { this.drop(entry, 'expired'); return false }
+    return true
   }
 
   revoke(token: unknown): boolean {
-    if (typeof token !== 'string' || !SESSION.test(token)) return false
-    return this.sessions.delete(sha256hex(token))
+    const got = this.live(token)
+    if (got) this.drop(got.entry, 'signed-out')
+    return got !== null
   }
 
-  size(): number { this.sweep(); return this.sessions.size }
+  size(): number { this.sweep(); return this.entries().length }
 }
 
 function hashesFrom(text: string): string[] {
@@ -197,6 +301,9 @@ export class CreatorList {
     if (!this.options.file) return
     try { this.fromFile = new Set(hashesFrom(fs.readFileSync(this.options.file, 'utf8'))) } catch { this.fromFile = new Set() }
   }
+
+  /** Every key may create (never on the live server: the release check asks). */
+  get open(): boolean { return this.options.open === true }
 
   isAdmin(ownerHash: string): boolean { return this.admins.has(ownerHash) }
 

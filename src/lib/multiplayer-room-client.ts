@@ -35,6 +35,8 @@ export interface MultiplayerRoomPlayer {
   yaw: number
   animState: string
   updatedAt: number
+  /** In an Online World, from the server: came by a link, or with their own Oasis. */
+  role?: 'visitor' | 'installed'
 }
 
 export interface MultiplayerRoomJoinOptions {

@@ -20,6 +20,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tokenHeaders } from '../src/token.js';
+import { commandForms } from '../src/shell-arg.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..', '..');
@@ -101,7 +102,7 @@ async function alarm(label, used, given = null, telegram = true) {
   const prompt = path.join(os.tmpdir(), `fuel-alarm-${process.pid}.txt`);
   // A planned all-out outside its once-a-day Telegram slot: Anorak is told, and does not walk to him either (7 Dec).
   fs.writeFileSync(prompt, telegram
-    ? `FUEL ALARM (no reply needed to anyone else): ${line}. Walk to the owner now with this, the exclamation-mark way: node C:/af_oasis/packages/oasis-agent-engine/scripts/me.mjs come "${line}". He asked for exactly this (3 Dec).`
+    ? `FUEL ALARM (no reply needed to anyone else): ${line}. Walk to the owner now with this, the exclamation-mark way: ${commandForms((q) => `node ${q(path.join(HERE, 'me.mjs').split(path.sep).join('/'))} come "${line}"`).map((f) => `${f.label}${f.line}`).join('  or  ')} . He asked for exactly this (3 Dec).`
     : `FUEL ALARM, for you only (no walk to the owner, no Telegram: every account out is planned until 8 Dec and he gets it at most once a day, 09-23): ${line}`);
   const env = { ...process.env }; delete env.OASIS_AGENT_SECRET; delete env.OASIS_AGENT_ID; delete env.OASIS_SENDER;
   const w = spawnSync(process.execPath, [path.join(HERE, 'wake.mjs'), WAKE, '--as', 'Fuel alarm', '--keep-thread', '--prompt-file', prompt, '--note', given ? 'outage' : `fuel ${pct}%`], { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });

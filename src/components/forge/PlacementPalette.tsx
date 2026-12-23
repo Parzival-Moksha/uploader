@@ -5,19 +5,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useConjure } from '@/hooks/useConjure'
 import { useCatalogThumbnailGenerator, useCraftedThumbnailGenerator, usePortalThumbnailGenerator } from '@/hooks/useThumbnailGenerator'
 import type { ConjuredAsset, CraftedScene } from '@/lib/conjure/types'
-import { createSpatialWebObjectFromTemplate, SPATIAL_WEB_ASSET_TEMPLATES } from '@/lib/spatial-web-presets'
 import { PORTAL_GATE_VARIANT_DEFS, type PortalAction, type PortalGateVariant } from '@/lib/portal-gates'
 import { portalThumbPath } from '@/lib/portal-thumbnails'
 import { useOasisStore } from '@/store/oasisStore'
-import { ASSET_CATALOG } from '@/components/scene-lib/constants'
 import type { AssetDefinition } from '@/components/scene-lib/types'
-import { functionalThumbnail, catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
+import { catalogFallbackThumbnail } from '@/lib/catalog-thumbnail-fallbacks'
 import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
 import { buildAudioPlacementPending } from '@/lib/forge/placement-builders'
 
 import { KitChip, KitSelectField, KitTabs, KitTextField } from '@/components/ui-kit'
 
 import { AssetCard } from './AssetCard'
+import { FunctionalCards, FUNCTIONAL_COUNT, MODEL_CATALOG } from './FunctionalCards'
 import { showNotice } from './GlobalNotice'
 import { CraftedPreviewPanel, ModelPreviewPanel } from './ModelPreview'
 
@@ -58,8 +57,8 @@ function CategoryChip({
 }) {
   const [imageFailed, setImageFailed] = useState(false)
   const coverAsset = category === 'all'
-    ? ASSET_CATALOG[0]
-    : ASSET_CATALOG.find(asset => asset.category === category)
+    ? MODEL_CATALOG[0]
+    : MODEL_CATALOG.find(asset => asset.category === category)
   const label = category.replace(/-/g, ' ')
   // The category's first object, by its own picture (the owner, 28 Nov: a stylized tree on every Create thumbnail).
   const thumbnailUrl = coverAsset ? catalogThumbUrl(coverAsset.id) : (catalogFallbackThumbnail(category) || '')
@@ -121,9 +120,9 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
     [conjuredAssets],
   )
   const availableTabs = useMemo(() => ([
-    { key: 'catalog' as const, label: 'Catalog', count: ASSET_CATALOG.length },
+    { key: 'catalog' as const, label: 'Catalog', count: MODEL_CATALOG.length },
     { key: 'portal' as const, label: 'Portal', count: PORTAL_GATE_VARIANT_DEFS.length },
-    { key: 'spatial' as const, label: 'Functional', count: SPATIAL_WEB_ASSET_TEMPLATES.length },
+    { key: 'spatial' as const, label: 'Functional', count: FUNCTIONAL_COUNT },
     ...(showConjured ? [{ key: 'conjured' as const, label: 'Conjured', count: readyConjured.length }] : []),
     { key: 'crafted' as const, label: 'Crafted', count: sceneLibrary.length },
     { key: 'media' as const, label: 'Media', count: mediaItems.length },
@@ -315,7 +314,7 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
               // builds with. The base catalog's `nature` / `fantasy` also
               // exist (Kenney packs) but get pushed back. ─═̷─
               const PREFERRED = ['stylized-nature', 'fantasy-props', 'platforms']
-              const present = Array.from(new Set(ASSET_CATALOG.map(asset => asset.category)))
+              const present = Array.from(new Set(MODEL_CATALOG.map(asset => asset.category)))
               const preferred = PREFERRED.filter(c => present.includes(c))
               const rest = present.filter(c => !PREFERRED.includes(c))
               return [...preferred, ...rest, 'all']
@@ -334,7 +333,7 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
             )}
           </div>
           <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-            {ASSET_CATALOG
+            {MODEL_CATALOG
               .filter(asset => category === 'all' || asset.category === category)
               .map(asset => (
                 <AssetCard
@@ -427,31 +426,9 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
       )}
 
       {tab === 'spatial' && (
-        <>
-          <div className="text-[11px] opacity-70">Functional controls: buttons, sliders, fields, selectors, output panels.</div>
-          <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
-            {SPATIAL_WEB_ASSET_TEMPLATES.map(template => (
-              <AssetCard
-                key={template.id}
-                id={template.id}
-                name={template.label}
-                type="spatial"
-                thumbnailUrl={functionalThumbnail({ id: template.id, type: template.type, visualStyle: template.visualStyle })}
-                subtitle={template.subtitle}
-                accentColor={template.accentColor}
-                compact
-                onClick={() => {
-                  enterPlacementMode({
-                    type: 'spatialWeb',
-                    name: template.label,
-                    spatialWebObject: createSpatialWebObjectFromTemplate(template),
-                  })
-                  finishPlacement()
-                }}
-              />
-            ))}
-          </div>
-        </>
+        <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+          <FunctionalCards compact onPlace={finishPlacement} />
+        </div>
       )}
 
       {tab === 'conjured' && showConjured && (

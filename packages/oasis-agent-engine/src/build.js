@@ -17,6 +17,7 @@
 
 import { nameSkeleton } from './origin.js';
 import { cleanAllowRules } from './allow-rules.js';
+import { ONLINE_MISSION_DENY } from './online-mission.js';
 
 const RULE = /^[A-Za-z][\w-]*(\(.{1,380}\))?$/;
 const MODEL = /^[a-z0-9][a-z0-9.\[\]-]{1,60}$/i;
@@ -440,6 +441,31 @@ export function restsAfterBuild(entry, { midTurn = false, waiting = 0, held = fa
 /** The running build as kept in the roster, or null. */
 export function cleanBuilding(b) {
   if (!b || typeof b !== 'object' || typeof b.title !== 'string' || !b.title.trim()) return null;
+  if (b.onlineMission === true) {
+    const cwd = cleanCwd(b.cwd);
+    if (!cwd) return null;
+    // Hard-lock online-mission builders across restarts: never full, zero CLI allowlist, mandatory deny list,
+    // no commands/world tools, strictly readUnder/writeUnder its own folder.
+    const extraDeny = cleanRules(b.deny);
+    const deny = [...new Set([...ONLINE_MISSION_DENY, ...extraDeny])];
+    return {
+      title: clip(b.title, 80),
+      by: b.by ? clip(b.by, 60) : 'the owner',
+      startedAt: Number.isFinite(b.startedAt) ? b.startedAt : Date.now(),
+      ownSessionId: null,
+      model: typeof b.model === 'string' && MODEL.test(b.model.trim()) ? b.model.trim() : null,
+      allow: [],
+      cwd,
+      rules: { commands: [], read: [], write: [], readUnder: [cwd], writeUnder: [cwd], tools: [] },
+      deny,
+      lowPriority: true,
+      onlineMission: true,
+      ...(typeof b.job === 'string' && BUILD_JOB.test(b.job) ? { job: b.job } : {}),
+      endedAt: Number.isFinite(b.endedAt) ? b.endedAt : null,
+      state: b.state === 'built' || b.state === 'failed' ? b.state : null,
+      line: b.line ? clip(b.line, 600) : null,
+    };
+  }
   const p = cleanBuildProfile({ model: b.model, allow: b.allow, cwd: b.cwd, rules: b.rules, full: b.full, deny: b.deny, env: b.env, lowPriority: b.lowPriority }) || { model: null, allow: [], cwd: null };
   return {
     title: clip(b.title, 80),

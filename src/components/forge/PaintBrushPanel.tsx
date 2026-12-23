@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 
 import { KitChip, KitStyleOverride } from '@/components/ui-kit'
 import { useOasisStore } from '@/store/oasisStore'
+import { useSpellWindow } from './use-spell-window'
 
 const PANEL_WIDTH = 310
 const PANEL_MARGIN = 12
@@ -66,7 +67,6 @@ export function PaintBrushPanel() {
   const [panelPosition, setPanelPosition] = useState<PanelPosition>(getInitialPanelPosition)
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
   const bringPanelToFront = useOasisStore(s => s.bringPanelToFront)
-  const panelZIndex = useOasisStore(s => s.getPanelZIndex('paint-brush-panel', 9996))
 
   // Recompute the default on rotation. Only an intentional drag pins a position.
   useEffect(() => {
@@ -92,6 +92,7 @@ export function PaintBrushPanel() {
   }, [isOpen, setPaintHeldActive])
 
   const close = useCallback(() => setOpen(false), [setOpen])
+  const panelZIndex = useSpellWindow('paint-brush-panel', 'panel', isOpen, close)
 
   const persistPanelPosition = useCallback((position: PanelPosition) => {
     try { localStorage.setItem(PANEL_POSITION_KEY, JSON.stringify(position)) } catch {}

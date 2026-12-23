@@ -34,6 +34,30 @@ export function drawReady(i: { loading: boolean; sinceLoadedMs: number; warmWait
   return i.steady ? 'ready' : null
 }
 
+// The first picture has its own clock. Never reset a portal trip or wait for its
+// 1.2 s settle period on startup. Only look at live programs of the current frame.
+type Shader = { program: unknown; isReady?: () => boolean }
+export let introFrame: ((now: number, loading: boolean, programs: readonly Shader[] | null) => void) | null = null
+
+export function watchIntroDraw(reveal: (at: number) => void) {
+  const steady = new SteadyFrames(3, 60)
+  let last: number | null = null
+  const frame: NonNullable<typeof introFrame> = (now, loading, programs) => {
+    const elapsed = last === null ? 0 : now - last
+    last = now
+    // Three r162 runs synchronous program checks on first draw, even when
+    // parallel compilation is unavailable. Count completed frames as well.
+    if (loading || programs?.some(p => p.program && p.isReady?.() === false)) {
+      steady.reset()
+    } else if (steady.push(elapsed)) {
+      introFrame = null
+      reveal(now)
+    }
+  }
+  introFrame = frame
+  return () => { if (introFrame === frame) introFrame = null }
+}
+
 // ── The page's flag: false from a travel's start until the driver says the world draws steadily ──
 let ready = true
 let reason = ''

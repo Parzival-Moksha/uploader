@@ -42,6 +42,7 @@ import { normalizeSchedule } from './schedule.js';
 import { CLI, limitFrom } from './accounts.js';
 import { networkFailureFrom } from './network.js';
 import { buildEndLine, buildRefusedLine, buildWorldCallProblem, cleanBuilding, cleanBuildProfile } from './build.js';
+import { ONLINE_MISSION_TOOLS, onlineMissionToolRefusal } from './online-mission.js';
 import { compactResult } from './warm-compact.js';
 import { authFailureFrom, SIGN_IN_SENTENCE } from './signin.js';
 import { authSentence, EXPIRED_WITH_KEY_SENTENCE, hasApiKey } from './api-key.js';
@@ -352,6 +353,9 @@ export class Agent {
     // A build in its body: the same, its build list is the whole limit.
     if (this.allowedOnly || b) args.push('--permission-mode', 'default', '--setting-sources', '');
     else if (this.permissionMode) args.push('--permission-mode', this.permissionMode);
+    // Online-mission builders (Hacker #2, 22 Dec): restrict the CLI's built-in tool set to EXACTLY the 5 file tools
+    // and strict MCP config so ListAgents, SendMessage, CronCreate, EnterPlanMode, Bash, WebFetch, etc. never load.
+    if (b?.onlineMission) args.push('--tools', ONLINE_MISSION_TOOLS.join(','), '--strict-mcp-config');
     // One --settings for the session: with no mode of its own, on an account with a Claude folder of its own, the
     // owner's main permission settings (accounts.js inheritedPermissions: his written default mode and rules, never
     // bypassPermissions); and always the installed Oasis plugin off (worldtools.js engineSettingsArgs: its world server
@@ -441,8 +445,8 @@ export class Agent {
     const env = this.childEnv(account);
     // A build's fixed variables (build.js cleanBuildEnv: never PATH, the agent's identity or its account).
     if (this.building?.env) for (const [k, v] of Object.entries(this.building.env)) if (!(k in env)) env[k] = v;
-    // Scratch agents live inside a git repository: keep them off the owner's auto-memory.
-    if (path.resolve(this.cwd).toLowerCase().startsWith(SANDBOX_ROOT.toLowerCase())) env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
+    // Scratch agents and online-mission builders stay completely off the owner's auto-memory.
+    if (this.building?.onlineMission || path.resolve(this.cwd).toLowerCase().startsWith(SANDBOX_ROOT.toLowerCase())) env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
     this.hub.log(`[${this.name}] spawn claude ${args.join(' ')} (cwd ${this.cwd})`);
     // A build runs in its profile's folder when it names one (the video desk: its rules are relative to it).
     // Who pays for this process (api-key.js; cleanEnv decides the same way): its sign-in failure names the way out.
@@ -663,16 +667,24 @@ export class Agent {
     if (req.subtype === 'can_use_tool') {
       // An agent kept to its allowed list asks nobody: whatever reaches here is outside the list. Refused at once, the
       // agent told why, and one plain line in its thread (never a card a newcomer can't read, never a silent stall).
-      if ((this.allowedOnly || this.keptBuild) && req.tool_name !== 'AskUserQuestion' && req.tool_name !== 'ExitPlanMode') {
+      if ((this.allowedOnly || this.keptBuild) && req.tool_name !== 'AskUserQuestion' && (this.building?.onlineMission || req.tool_name !== 'ExitPlanMode')) {
         // A build's thread: only its build list (passed as --allowedTools); nothing else, no card, and the build stops.
         // Its own rules, if the profile has any (folders, world tools on its ids): allowed at once; the rest is refused.
         if (this.keptBuild) {
           const b = this.building;
+          if (b.onlineMission) {
+            const missionProblem = onlineMissionToolRefusal(req.tool_name, req.input, b.cwd || this.cwd);
+            if (missionProblem) {
+              this.hub.log(`[${this.name}] online mission "${b.title}": refused ${req.tool_name} (${missionProblem})`);
+              return this.refuseInBuild(msg, req);
+            }
+          }
           // ... and nothing it places may act when pressed or reach outside (build.js buildWorldCallProblem).
           const problem = b.rules ? buildWorldCallProblem(b.rules, req.tool_name, req.input, objectIdsOf) : null;
           if (problem) this.hub.log(`[${this.name}] build "${b.title}": ${problem}`);
           // A file into its own thread from a folder it may read (sendFilesAllowed), as for any agent kept to a list.
-          const sends = req.tool_name === 'SendUserFile' && sendFilesAllowed(b.rules, b.allow, req.input, b.cwd || this.cwd);
+          // Online-mission builders never send files out via SendUserFile.
+          const sends = !b.onlineMission && req.tool_name === 'SendUserFile' && sendFilesAllowed(b.rules, b.allow, req.input, b.cwd || this.cwd);
           if (!problem && (sends || (b.rules && allowedByRules(b.rules, req.tool_name, req.input, b.cwd || this.cwd)))) {
             try { this.write({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id, response: { behavior: 'allow', updatedInput: req.input || {} } } }); } catch { /* the process is gone */ }
             return;

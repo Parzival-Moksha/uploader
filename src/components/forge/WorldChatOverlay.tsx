@@ -7,12 +7,16 @@ import { type ClipboardEvent, FormEvent, useEffect, useMemo, useRef, useState } 
 
 import { useAudioManager } from '@/lib/audio-manager'
 import { useUILayer } from '@/lib/input-manager'
-import { removeWorldChatImagesOf, sendWorldChatImage, sendWorldChatMessage, useWorldChat } from '@/lib/world-chat'
-import { useCollabSession } from '@/lib/collab/collab-session'
+import { removeWorldChatImagesOf, sanitizeChatDisplayName, sanitizeChatDisplayText, sendWorldChatImage, sendWorldChatMessage, useWorldChat } from '@/lib/world-chat'
+import { useCollabSession, type CollabRole } from '@/lib/collab/collab-session'
+import { chatClosedLine } from '@/lib/collab/speak'
+import type { CollabTalk } from '../../../packages/oasis-room-server/src/collab-sanitize'
 import { resolveVisitorDisplayName } from '@/lib/multiplayer-identity'
 import { useWizardDockVersion, wizardDockInset } from '@/lib/forge/wizard-dock'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
 import { GameMenuButton } from '@/components/forge/GameMenuButton'
+import { PrivateNotice, RoomPersonCard } from './RoomPersonCard'
+import { seatLabel, selectPerson, useRoomPeople } from '@/lib/collab/room-people'
 import { useKeyboardInset } from '@/lib/keyboard-inset'
 
 /** The chat box in the kit's looks. Forged: the gold plate frame of the Three spells bars (public/ui/rail/plate-gold.png), a dark field with gold lettering. */
@@ -31,15 +35,25 @@ const CHAT_CSS = `
 :root[data-world-chat-open] [data-mobile-joystick], :root[data-world-chat-open] [data-mobile-stack] { visibility: hidden !important; pointer-events: none !important; }
 `
 
-function isTypingTarget(target: EventTarget | null): boolean {
+export function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null
   if (!el) return false
   const tag = el.tagName
+  // A focused control owns Enter even if the kit renders it outside the panel.
   return tag === 'INPUT'
+    || tag === 'BUTTON'
     || tag === 'TEXTAREA'
     || tag === 'SELECT'
     || el.isContentEditable
     || Boolean(el.closest('[data-ui-panel]'))
+}
+
+/** Notice inside the chat composer when the user's own "Chat and voice" switch blocks incoming messages. */
+export function chatTalkNotice(role: CollabRole | null, talk: CollabTalk): string | null {
+  if (role !== 'host' && role !== 'guest' && role !== 'online') return null
+  if (talk === 'none') return 'You hear nobody. Messages to you do not arrive.'
+  if (talk === 'host') return 'You hear only the host. Messages from other guests do not arrive.'
+  return null
 }
 
 export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
@@ -48,6 +62,7 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   const connected = useWorldChat(state => state.connected)
   const canSendImages = useWorldChat(state => state.canSendImages)
   const imageEpoch = useWorldChat(state => state.imageEpoch)
+  const roomEpoch = useWorldChat(state => state.roomEpoch)
   // A pasted picture's progress or refusal (8B), shown under the box for a few seconds.
   const [imageNote, setImageNote] = useState<string | null>(null)
   const imageNoteTimer = useRef<number | null>(null)
@@ -56,6 +71,17 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   const localSessionId = useWorldChat(state => state.localSessionId)
   const canRemoveImages = useWorldChat(state => state.canRemoveImages)
   const roomSeats = useCollabSession(state => state.seats)
+  const person = useRoomPeople(state => state.selected)
+  const threads = useRoomPeople(state => state.threads)
+  const onlineHost = useCollabSession(s => s.onlineIsHost)
+  const visiting = useCollabSession(s => s.visitor)
+  const collabRole = useCollabSession(state => state.role)
+  const collabTalk = useCollabSession(state => state.switches.talk)
+  const canSpeak = useCollabSession(state => state.canSpeak)
+  const speak = useCollabSession(state => state.onlineWorld?.speak)
+  const closedLine = chatClosedLine(canSpeak, speak)
+  const refused = useWorldChat(state => state.refused)
+  const talkNotice = closedLine ?? chatTalkNotice(collabRole, collabTalk)
   const talkTarget = useWorldChat(state => state.talkTarget)
   // The docked Wizard console covers the right edge: the chat sits left of it while it is open.
   useWizardDockVersion()
@@ -138,9 +164,9 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   }, [localSessionId, messages])
 
   const visibleMessages = useMemo(() => {
-    const recent = messages.filter(message => open || now - message.createdAt < 18_000)
+    const recent = messages.filter(message => !threads.get(message.sessionId)?.muted && (open || now - message.createdAt < 18_000))
     return recent.slice(-10)
-  }, [messages, now, open])
+  }, [messages, now, open, threads])
 
   useEffect(() => () => { if (imageNoteTimer.current !== null) window.clearTimeout(imageNoteTimer.current) }, [])
   const showImageNote = (text: string | null, forMs = 0) => {
@@ -151,6 +177,20 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   }
   // A new room or world: an older paste's note is not this room's (its answer is dropped as stale too).
   useEffect(() => { showImageNote(null) }, [imageEpoch]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Another room: what stands in the box was meant for the last one. A reconnect to the same room keeps it.
+  const boxRoom = useRef(roomEpoch)
+  useEffect(() => {
+    if (boxRoom.current === roomEpoch) return
+    boxRoom.current = roomEpoch
+    setDraft('')
+    showImageNote(null)
+  }, [roomEpoch]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A line the room did not take comes back into the box, with the reason.
+  useEffect(() => {
+    if (!refused) return
+    setDraft(typed => typed || refused.text)
+    showImageNote(refused.line, 5000)
+  }, [refused]) // eslint-disable-line react-hooks/exhaustive-deps
   /** 8B: a picture pasted into the box goes to the room re-encoded (collab-image-client.ts); text pastes as before. */
   const onPaste = (event: ClipboardEvent<HTMLInputElement>) => {
     if (!useWorldChat.getState().canSendImages) return
@@ -182,8 +222,13 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   return (
     <>
       <div className="pointer-events-none fixed right-4 top-20 z-[calc(var(--z-hud)_+_15)] flex w-[min(360px,calc(100vw-2rem))] flex-col items-end gap-1 font-mono max-[700px]:left-[112px] max-[700px]:right-2 max-[700px]:top-[226px] max-[700px]:w-auto" style={rightOfDock}>
+        {!person && <PrivateNotice />}
         {visibleMessages.map(message => {
           const own = message.sessionId === localSessionId
+          const seat = roomSeats.find(p => p.sid === message.sessionId && !p.ghost && p.role)
+          const badge = own && (collabRole === 'online' || visiting)
+            ? seatLabel({ role: visiting ? 'visitor' : 'installed', host: onlineHost })
+            : seat ? seatLabel(seat) : ''
           // The host may take away the pictures of someone who has left (one still here is removed with Kick).
           const departed = canRemoveImages && !own && !!message.image && !!message.sessionId && !roomSeats.some(seat => seat.sid === message.sessionId)
           return (
@@ -192,9 +237,13 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
               className={`max-w-full rounded-md border px-2 py-1 text-[11px] leading-snug shadow-lg backdrop-blur-md ${own ? 'border-cyan-200/30 bg-cyan-950/70 text-cyan-50' : 'border-white/10 bg-black/70 text-white'}`}
             >
               <span className="font-black" style={{ color: message.color || '#67e8f9' }}>
-                {own ? 'You' : resolveVisitorDisplayName(message.playerId || message.sessionId, { profileName: message.displayName })}
+                {own ? 'You' : (sanitizeChatDisplayName(resolveVisitorDisplayName(message.playerId || message.sessionId, { profileName: message.displayName }), 40) || 'Visitor')}
               </span>
-              <span className="ml-2 whitespace-pre-wrap break-words">{message.text}</span>
+              {badge && (seat && !own && !person ? (
+                <button type="button" className="pointer-events-auto ml-2 underline underline-offset-2" data-ui-panel
+                  onClick={() => selectPerson(seat.sid)}>{badge}</button>
+              ) : <span className="ml-2 opacity-80">{badge}</span>)}
+              <span className="ml-2 whitespace-pre-wrap break-words">{sanitizeChatDisplayText(message.text)}</span>
               {message.image && message.image.url.startsWith('blob:') ? (
                 // Only a blob: URL this page made from the checked bytes (lib/world-chat.ts takes no other); not a link.
                 <img
@@ -228,7 +277,14 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
         </div>
       )}
 
-      {open ? (
+      {open && person ? (
+        <>
+          <style>{CHAT_CSS}</style>
+          <RoomPersonCard key={roomEpoch + '-' + person} sid={person} style={touch
+            ? { left: 8, right: 8, width: 'auto', bottom: keyboard.inset + 8, maxHeight: keyboard.visibleHeight ? keyboard.visibleHeight - 16 : 'calc(100dvh - 16px)' }
+            : { ...rightOfDock, maxHeight: 'calc(100dvh - 2rem)' }} />
+        </>
+      ) : open ? (
         <form
           data-ui-panel
           data-world-chat-form=""
@@ -246,14 +302,17 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
             maxLength={280}
             onChange={event => setDraft(event.target.value)}
             onPaste={onPaste}
-            placeholder={connected ? (canSendImages ? 'Message this room (paste a picture)' : 'Message this world') : 'Connecting chat...'}
-            disabled={!connected}
+            placeholder={closedLine ? 'You can read along' : connected ? (canSendImages ? 'Message this room (paste a picture)' : 'Message this world') : 'Connecting chat...'}
+            disabled={!connected || closedLine !== null}
             enterKeyHint="send"
             className="disabled:opacity-45"
           />
-          <KitButton type="submit" variant="primary" disabled={!connected || !draft.trim()} className="shrink-0">Send</KitButton>
+          <KitButton type="submit" variant="primary" disabled={!connected || closedLine !== null || !draft.trim()} className="shrink-0">Send</KitButton>
+          {talkNotice ? (
+            <div className="absolute -top-7 left-2 right-2 truncate rounded bg-amber-950/90 px-2 py-1 text-[11px] text-amber-100" data-world-chat-talk-note="" role="status">{talkNotice}</div>
+          ) : null}
           {imageNote ? (
-            <div className="absolute -top-7 left-2 right-2 truncate rounded bg-black/80 px-2 py-1 text-[11px] text-amber-50" data-world-chat-image-note role="status">{imageNote}</div>
+            <div className={`absolute ${talkNotice ? '-top-14' : '-top-7'} left-2 right-2 truncate rounded bg-black/80 px-2 py-1 text-[11px] text-amber-50`} data-world-chat-image-note role="status">{imageNote}</div>
           ) : null}
         </form>
       ) : null}

@@ -1,5 +1,5 @@
 import { SPRINT_MULT } from './forge/move-speeds'
-import { floorAt, moveWithSolids, type SolidQuery } from './forge/solids'
+import { walkSurfaceAt, moveWithSolids, type SolidQuery } from './forge/solids'
 
 /** WebXR standard gamepad layout: trigger, squeeze, touchpad, stick, A/X, B/Y. */
 export function vrStick(axes: readonly number[]): [number, number] {
@@ -137,12 +137,11 @@ export function vrStepAgainstSolids(
 }
 
 /** Feet under the new spot, looked up from the sweep height: a floor above the ground, otherwise the ground. A ledge steps down. */
-export function vrFeetOnSpot(solids: SolidQuery | null, feetY: number, x: number, z: number, groundY: number): number {
+export function vrFeetOnSpot(solids: SolidQuery | null, feetY: number, x: number, z: number, groundY: number, landing = false): number {
   const ground = Number.isFinite(groundY) ? groundY : 0
   const from = Number.isFinite(feetY) ? feetY : ground
   if (!solids || !Number.isFinite(x) || !Number.isFinite(z)) return ground
-  const floor = floorAt(solids, x, z, from)
-  return floor !== null && floor > ground ? floor : ground
+  return walkSurfaceAt(solids, x, z, from, ground, landing)
 }
 
 /**

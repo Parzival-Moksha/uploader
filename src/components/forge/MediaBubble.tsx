@@ -1,7 +1,7 @@
 'use client'
 
 import { createPortal } from 'react-dom'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   DEFAULT_LIP_SYNC_TUNING,
@@ -51,6 +51,9 @@ interface GalleryState {
   entries: GalleryEntry[]
   index: number
 }
+
+/** A thread can open resolved inline pictures in its own viewer. Other surfaces keep their gallery. */
+export const MediaImageViewerContext = createContext<((url: string, name: string) => void) | null>(null)
 
 interface MediaBubbleProps {
   url: string
@@ -252,6 +255,7 @@ export function MediaBubble({
   avatarLipSyncTargetId = null,
   galleryScopeId,
 }: MediaBubbleProps) {
+  const viewImage = useContext(MediaImageViewerContext)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [retryCount, setRetryCount] = useState(0)
@@ -434,6 +438,7 @@ export function MediaBubble({
 
   const openGallery = () => {
     if (!resolved || !isGalleryMediaType(mediaType)) return
+    if (mediaType === 'image' && viewImage) return viewImage(resolved, normalizedPrompt || 'picture')
     setGallery(buildGalleryState({
       url: resolved,
       mediaType,

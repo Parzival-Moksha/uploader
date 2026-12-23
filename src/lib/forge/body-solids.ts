@@ -38,5 +38,8 @@ export function bodySolids(world: string, anchors: Iterable<Feet> = []): Solid[]
 
 /** Test both lists in each substep, so a slide round a body still meets the wall beside it. */
 export function withBodySolids(world: SolidQuery, moving: readonly Solid[]): SolidQuery {
-  return moving.length ? { at: (x, z) => [...world.at(x, z), ...moving] } : world
+  return moving.length ? {
+    at: (x, z) => [...world.at(x, z), ...moving],
+    surfaces: world.surfaces, groundless: world.groundless, loading: world.loading,
+  } : world
 }

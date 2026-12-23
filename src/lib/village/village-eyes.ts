@@ -7,9 +7,20 @@ import type { Vec3 } from './village-layout'
 /** The picture: wide, small enough to cost a few hundred tokens (800 x 450 is about 480). */
 export const EYES_PICTURE = { width: 800, height: 450, fov: 100, quality: 0.72 }
 
-const EYE_HEIGHT = 1.6
-/** In front of the face and past the desk monitor, so neither its own head nor the monitor's back fills the picture. */
-const EYE_FORWARD = 0.85
+export const EYE_HEIGHT = 1.6
+/**
+ * Just ahead of the head centre, inside the 0.25 m radius the avatar's body keeps clear of walls and exhibits.
+ * VillageEyes hides the agent's own body, name tag, and selection effect during the off-screen shot, so the lens
+ * does not need to reach out past the body (nor past the desk monitor, which is off by default, off to one side,
+ * and tops out at 1.57 m below eye height).
+ */
+export const EYE_FORWARD = 0.1
+/** Same head-inside-body offset for the four "around" pictures. */
+export const EYE_AROUND_FORWARD = 0.1
+/** Tight near plane so the wide 100° frustum's corners stay inside the 0.25 m clear body cylinder (0.10 + 2.6 * 0.04 = 0.204 m). */
+export const EYE_CAMERA_NEAR = 0.04
+/** Unchanged near plane for the third-person "look" picture from 3.4 m away. */
+export const LOOK_CAMERA_NEAR = 0.1
 /** How far the head turns toward the owner. With the wide lens the owner stays in frame well past this. */
 const MAX_TURN = (75 * Math.PI) / 180
 const MAX_LOOK_UP = 0.35
@@ -89,14 +100,14 @@ export function computeLookPose(station: { anchor: Vec3; rotationY: number }): E
 
 export const AROUND_LABELS = ['ahead', 'right', 'behind', 'left'] as const
 
-/** Four cameras at the avatar's head, each a step out in its own direction so its body is never in the picture. */
+/** Four cameras at the avatar's head, inside the clear body cylinder while VillageEyes hides its own body/tag/selection. */
 export function computeAroundPoses(station: { anchor: Vec3; rotationY: number }): Array<EyesPose & { label: (typeof AROUND_LABELS)[number] }> {
   return AROUND_LABELS.map((label, index) => {
     // The avatar faces +Z at rotationY 0 and its right hand is -X: each quarter turn to the right subtracts 90°.
     const yaw = station.rotationY - index * (Math.PI / 2)
     const dx = Math.sin(yaw)
     const dz = Math.cos(yaw)
-    const position: Vec3 = [station.anchor[0] + dx * 0.6, station.anchor[1] + EYE_HEIGHT, station.anchor[2] + dz * 0.6]
+    const position: Vec3 = [station.anchor[0] + dx * EYE_AROUND_FORWARD, station.anchor[1] + EYE_HEIGHT, station.anchor[2] + dz * EYE_AROUND_FORWARD]
     return { label, position, target: [position[0] + dx * 5, position[1] - 0.5, position[2] + dz * 5] }
   })
 }

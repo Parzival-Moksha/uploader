@@ -1,5 +1,7 @@
 'use client'
 
+import { isTouchInput } from '@/lib/touch-look'
+
 import { matchesControl } from '@/lib/controls/keybindings'
 
 // ░▒▓ BROWSER WINDOW FOCUS — E opens a browser window in the world, Esc leaves it on the first press ▓▒░
@@ -520,7 +522,7 @@ export function BrowserWindowFocus() {
   useEffect(() => {
     let swallowUntil = 0
     const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) return
+      if (event.button !== 0 || isTouchInput(event)) return
       const button = panelButtonUnderCrosshair()
       if (!button) return
       event.preventDefault()
@@ -529,7 +531,11 @@ export function BrowserWindowFocus() {
       button.click()
     }
     // The mouse events that follow the press belong to it.
-    const swallow = (event: Event) => { if (performance.now() < swallowUntil) { event.preventDefault(); event.stopImmediatePropagation() } }
+    const swallow = (event: MouseEvent) => {
+      if (performance.now() >= swallowUntil || isTouchInput(event)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
     window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('mousedown', swallow, true)
     window.addEventListener('mouseup', swallow, true)

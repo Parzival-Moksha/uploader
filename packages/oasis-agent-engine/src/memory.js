@@ -5,6 +5,7 @@
 // folder is a link to the main one, accounts.js linkProjects), no permission question for it, no clobbered index, and
 // never a key or a token in it.
 // Everything here works on files only: no engine, no network (a sandboxed runtime can still keep a fact).
+import { scriptSpellings } from './shell-arg.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mainProjectsDir } from './accounts.js';
@@ -132,7 +133,7 @@ export function folderRulePath(dir, platform = process.platform) {
 export function rememberAllowRules(meScript) {
   const p = String(meScript || '').split('\\').join('/');
   if (!p) return [];
-  return [...shellRules(`node "${p}" remember`), ...shellRules(`node ${p} remember`)];
+  return scriptSpellings(p).flatMap((spelled) => shellRules(`node ${spelled} remember`));
 }
 
 /**
@@ -158,7 +159,7 @@ export function shellRules(prefix) {
 export function meAllowRules(meScript) {
   const p = String(meScript || '').split('\\').join('/');
   if (!p) return [];
-  return [...shellRules(`node "${p}"`), ...shellRules(`node ${p}`)];
+  return scriptSpellings(p).flatMap((spelled) => shellRules(`node ${spelled}`));
 }
 
 /** Read and write a memory folder without being asked (the engine's own spawn arguments; never the owner's files). */

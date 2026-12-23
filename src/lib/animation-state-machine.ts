@@ -20,7 +20,7 @@ import type { VRM } from '@pixiv/three-vrm'
 import { loadAnimationClip, retargetClipForVRM, retargetUALClipForVRM, isUALAnimation, getClipTravel } from './forge/animation-library'
 import { buildAuthoredClip, isAuthoredClip } from './forge/authored-clips'
 import { locomotionClipId } from './forge/locomotion-set'
-import { measureStrideSpeed, pickGait, strideContacts, strideTimeScale } from './forge/stride-speed'
+import { measureStrideSpeed, pickGait, strideContacts, strideTimeScale, type Gait } from './forge/stride-speed'
 import { MOVE_CLIPS, MOVE_CLIP_IDS, type MoveSide } from './forge/move-side'
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -470,15 +470,16 @@ export class AnimationController {
 
   // ── VELOCITY-BASED AUTO-TRANSITION ───────────────────────────────────
 
-  /** Call every frame with the character's velocity magnitude.
-   *  Automatically transitions between idle/walk/run. */
-  updateFromVelocity(speed: number): void {
+  /** Speed controls stops and step timing. Only infer the gait when no player input or room gait is available. */
+  updateFromVelocity(speed: number, requested?: Gait): void {
     // Movement cancels custom animations (e.g., dance interrupted by WASD)
     if (this.currentState === 'custom' && speed < this.config.walkSpeedThreshold) return
 
     let targetState: AnimState
     if (speed < this.config.walkSpeedThreshold) {
       targetState = 'idle'
+    } else if (requested) {
+      targetState = requested
     } else {
       // From the clips' measured stride speeds when known (stride-speed.ts), else the configured thresholds.
       const current = this.currentState === 'walk' || this.currentState === 'run' || this.currentState === 'sprint' ? this.currentState : null
@@ -491,7 +492,8 @@ export class AnimationController {
       targetState = this.clips.has('run') ? 'run' : this.clips.has('walk') ? 'walk' : 'idle'
     }
     if (targetState === 'walk' && !this.clips.has('walk')) {
-      targetState = speed > 1.5 ? (this.clips.has('run') ? 'run' : 'idle') : 'idle'
+      // A late walk clip must not flash a jog on a levelled-up player.
+      targetState = !requested && speed > 1.5 && this.clips.has('run') ? 'run' : 'idle'
     }
     if (targetState === 'run' && !this.clips.has('run')) {
       targetState = this.clips.has('walk') ? 'walk' : 'idle'

@@ -75,11 +75,12 @@ import { canFocusAgentWindowForViewer } from '@/lib/agent-window-types'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
 import { openSpelltabSoon } from '@/lib/open-spelltab-soon'
 import { isCollabGuest, isCollabSite, useCollabSession } from '@/lib/collab/collab-session'
+import { CollabPlayback } from './collab/CollabPlayback'
 import { CollabJoiningOverlay } from './collab/CollabJoiningOverlay'
 import { CollabMindcraftButtons } from './collab/CollabMindcraftButtons'
-import { EDIT_TOOL_SPELLS, editSpellRetry, editVisitKey, visitCanWrite, watchActiveSpell, watchEditSpellWait, type WaitingEditSpell } from '@/lib/spell-exclusive'
+import { EDIT_TOOL_SPELLS, editSpellRetry, editVisitKey, pickPutsAway, putAwaySurface, surfacesOf, visitCanWrite, watchActiveSpell, watchEditSpellWait, type WaitingEditSpell } from '@/lib/spell-exclusive'
 import { FREE_MOUSE_ADOPTED_KEY, adoptFreeMouseDefault, baseCameraOf, cameraKeyAction, isFreeMouseMode, nextWalkingView, noclipToggle, type ControlMode } from '@/lib/camera-modes'
-import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
+import { getPlayerAvatarPose, markPlayerWorldPlayable, requestPlayerAvatarWorldSpawn, type PlayerAvatarPose } from '@/lib/player-avatar-runtime'
 import { thirdPersonAimNear } from '@/lib/aim-near'
 import { QUEST_ZERO_WORLD_ID, ROOKIE_WIZARD_WORLD_ID, WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { preloadPortalRevealRoll } from '@/lib/portal-transition-settings'
@@ -140,6 +141,7 @@ import { PortalCraftSpellTab } from './forge/spelltabs/PortalCraftSpellTab'
 import { MediaSpellTab } from './forge/spelltabs/MediaSpellTab'
 import { ConjureSpellTab } from './forge/spelltabs/ConjureSpellTab'
 import { RoomChip } from './forge/RoomChip'
+import { OnlineSign } from './online/OnlineSign'
 import { WorldMenu } from './forge/WorldMenu'
 import { WorldPreviewCapture } from './forge/WorldPreviewCapture'
 import { PlaceMenu } from './forge/PlaceMenu'
@@ -321,6 +323,7 @@ function ScenePlayableSignal({ worldReady, worldId }: { worldReady: boolean; wor
     readyFrameCountRef.current += 1
     if (readyFrameCountRef.current < 2) return
     dispatchedKeyRef.current = worldId
+    markPlayerWorldPlayable(worldId)
     window.dispatchEvent(new CustomEvent('oasis:world-playable', {
       detail: { worldId },
     }))
@@ -1055,7 +1058,7 @@ function OnboardingSpawnPrimer({ controlMode }: { controlMode: OasisSettings['co
         ONBOARDING_PLAYER_SPAWN.forward[2],
       ],
     }
-    requestPlayerAvatarTeleport(pose)
+    requestPlayerAvatarWorldSpawn(activeWorldId, pose)
     if (baseCameraOf(controlMode) !== 'third-person') return
 
     frameOnboardingSpawnCamera(camera, terrainHeights, pose)
@@ -1232,9 +1235,9 @@ export default function Scene() {
   // Room play (PvP, world chat): always on the deployed Oasis; on a local one while a Collab Room is joined (grill 1A).
   const collabRole = useCollabSession(s => s.role)
   const roomPlay = !villageProfile || Boolean(collabRole)
-  // Chat in a local Oasis only for the roles whose room carries it: a host and its guests. A peer stays in its own
-  // world and the hub sends it no chat, so it gets no chat box (Merge Kid, 19 Dec: it sat on "Connecting chat").
-  const roomChat = !villageProfile || collabRole === 'host' || collabRole === 'guest'
+  // Chat in a local Oasis for every room role whose hub carries chat: host, guest, and Online World ('online').
+  // A peer stays in its own world and the hub sends it no chat, so it gets no chat box (Merge Kid, 19 Dec).
+  const roomChat = !villageProfile || collabRole === 'host' || collabRole === 'guest' || collabRole === 'online'
   const capabilities = useOasisCapabilities()
   const mobileOasis = useIsMobileOasis()
   const isAdmin = capabilities.admin
@@ -1671,11 +1674,12 @@ export default function Scene() {
 
   // One active spell (lib/spell-exclusive.ts): the moment another spell, or the hand, is picked, the old one is put away: its tool off, its
   // window shut. Runs on the store change itself, so every way of picking (dock, book, cards, keys, VR) obeys it, local and hosted.
-  useEffect(() => watchActiveSpell(useOasisStore, {
+  const [spellClosers] = useState(() => ({
     closeSky: () => setSkyPanelOpen(false),
     closeLights: () => setLightsPanelOpen(false),
     closeSpelltabs: () => window.dispatchEvent(new Event('oasis:close-spelltabs')),
-  }), [])
+  }))
+  useEffect(() => watchActiveSpell(useOasisStore, spellClosers), [spellClosers])
 
   // An edit-tool spell picked before this page knows whether the world is writable (the world list is still coming): its window cannot
   // mount yet. Ask for the list and cast again once it has answered (or say so), instead of setting a window 'open' that nothing shows.
@@ -1850,6 +1854,16 @@ export default function Scene() {
       default:
         return
     }
+  }
+
+  // A pick in the dock or the book. A spell whose window is up already is put away by its own tile, as by the X and Esc (the owner, 22 Dec);
+  // any other pick is the cast. (A cast from elsewhere, oasis:cast-spell, always opens.)
+  const pickSpell = (spellId: SpellId) => {
+    if (!pickPutsAway(spellId, isLayerOpen)) { handleSpellbookCast(spellId); return }
+    deferredSpell.cancel()
+    setSpellbookOpen(false)
+    for (const surface of surfacesOf(spellId)) putAwaySurface(surface, useOasisStore.getState(), spellClosers)
+    useOasisStore.getState().setSelectedSpellId(null)
   }
 
   // oasis:cast-spell { spellId }: a spell cast through the book's own path from elsewhere (three spells' cards).
@@ -2260,6 +2274,7 @@ export default function Scene() {
     ((settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person') && (pointerLocked || mobileOasis)) ||
     inputState === 'paint'
   )
+  const touchLookEnabled = !presenting && (settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person')
 
   return (
     <SettingsContext.Provider value={{ settings, effectiveRp1Mode, rp1Locked: readOnlyForcesRp1, updateSetting }}>
@@ -2272,7 +2287,8 @@ export default function Scene() {
         {CanvasContent}
       </KeyboardControls>
       <MobileOasisControls
-        enabled={mobileOasis && !presenting && (settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person')}
+        enabled={mobileOasis && touchLookEnabled}
+        lookEnabled={touchLookEnabled}
         spellControlsEnabled={effectiveRp1Mode && !activeWorldIsGoogleForm && !slideDeck}
       />
       {/* HP / mana / XP. In the village only while a combat spell is armed. */}
@@ -2280,7 +2296,7 @@ export default function Scene() {
         visible={effectiveRp1Mode && !isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
         combatOnly={villageProfile}
         dockVisible={!isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
-        onCastSpell={handleSpellbookCast}
+        onCastSpell={pickSpell}
         // The hand: a Real-time key check still pending must not arm Real-time after it (the check answers later; cancel() makes it stale).
         onDisarmSpell={() => { deferredSpell.cancel(); useOasisStore.getState().setSelectedSpellId(null) }}
         readOnly={readOnlyForcesRp1}
@@ -2317,7 +2333,7 @@ export default function Scene() {
         visible={!activeWorldIsGoogleForm && !slideDeck}
         isOpen={spellbookOpen && !slideDeck}
         onOpenChange={setSpellbookOpen}
-        onCastSpell={handleSpellbookCast}
+        onCastSpell={pickSpell}
         readOnly={readOnlyForcesRp1}
         lockedSpellIds={!canUseFullWizard ? HOSTED_USER_LOCKED_SPELL_IDS : []}
         notInBuild={hostedMode ? hostedRefusals : undefined}
@@ -2494,6 +2510,8 @@ export default function Scene() {
       {/* Which room of this world, and a way to a friend's (only while a room server is connected). */}
       {/* A slide deck is a presentation: the room chip would sit behind its Present button, and its rooms mean nothing there (the owner, 15 Dec). */}
       {!slideDeck && <RoomChip />}
+      {/* In an online world: its name, who is there, and Go Local. */}
+      <OnlineSign />
 
       {/* ⏪ Action Log */}
       {canUseLocalPanels && (
@@ -2542,6 +2560,7 @@ export default function Scene() {
       {!collabPage && <WelcomeConnections />}
       {!activeWorldIsGoogleForm && !collabPage && <QuestTracker />}
       {/* A guest on the collab site: "Joining..." until the host's world is in, then the room's two Mindcraft buttons. */}
+      {collabRole && <CollabPlayback />}
       {collabPage && collabGuest && <CollabJoiningOverlay />}
       {collabPage && collabGuest && <CollabMindcraftButtons />}
       {/* The reward moment: a bolt, +XP and a level line when a quest's XP is booked. */}

@@ -5,7 +5,7 @@ import { startLiveStroke, appendLiveStrokePoint, endLiveStroke } from '@/lib/for
 import { PAINT_MAX_POINTS, distanceBetween, makeStrokeId, type PaintStroke } from '@/lib/forge/paint-stroke'
 import { worldMutationBus } from '@/lib/world-mutation-bus'
 import { brushStrokeStarted, brushStrokeMoved, brushStrokeEnded } from '@/lib/sound-moments'
-import { isCollabGuest } from '@/lib/collab/collab-session'
+import { collabOnlineWorldCanEdit, isCollabGuest, isCollabOnlineWorld } from '@/lib/collab/collab-session'
 
 type Point = [number, number, number]
 type State = ReturnType<typeof useOasisStore.getState>
@@ -14,6 +14,12 @@ type State = ReturnType<typeof useOasisStore.getState>
 export function vrEditWorld(s: State): string | null {
   // A Collab Room guest only watches the host's world: no VR edit (wand, shelves, grab) whatever its registry says.
   if (isCollabGuest()) return null
+  // Online World: allow VR edits only when the server granted edit rights, returning the runtime world id that
+  // OasisVR / vr-object-grab / vr-spell-shelf compare against (local oasis.db saves remain fenced).
+  if (isCollabOnlineWorld()) {
+    if (!collabOnlineWorldCanEdit() || !s._worldReady) return null
+    return s.viewingWorldId || s.activeWorldId || null
+  }
   if (!s._worldReady) return null
   if (s.isViewMode) return s.isViewModeEditable ? s.viewingWorldId : null
   return s.worldRegistry.some(w => w.id === s.activeWorldId && w.canWrite === true) ? s.activeWorldId : null

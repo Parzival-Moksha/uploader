@@ -115,6 +115,7 @@ export const OASIS_MCP_INSTRUCTIONS = [
   'Use screenshot_viewport and avatar screenshot tools for visual grounding when a live Oasis browser is connected.',
   'Avatar and world mutations may execute as embodied sequences rather than instantaneous teleports, so allow time for completion.',
   'Use text_to_pic, text_to_video, text_to_music, generate_voice, conjure_framed_picture, text_to_pic_building, and place_media when media or placed media would help the conversation.',
+  'For custom 3D models in a local Oasis, call get_craft_guide, script a self-contained GLB with the geometry, textures and animations you need, then call import_model. Use self_craft_scene for quick primitives.',
   'For Hermes, Merlin, and OpenClaw, self-crafted objects are the default. Call get_craft_guide for the schema and use self_craft_scene with explicit primitive objects in hosted 04515 mode. Use create_spatial_web_object for 3D form controls and website primitives. Use place_browser_window for live 3D browser surfaces with a predefined URL. Use craft_scene strategy:"sculptor" only in trusted local/full-tool contexts when you intentionally want fallback prompt crafting.',
 ].join(' ')
 
@@ -374,6 +375,23 @@ export const OASIS_MCP_TOOL_SPECS = [
     injectActorAgentType: true,
   },
   {
+    name: 'import_model',
+    description: 'Local agent only. Run your own script to write one self-contained GLB into the inbox in get_craft_guide. Import it as a catalog model. Returns dimensions in metres, file bytes, triangle count and clip names.',
+    inputSchema: z.object({
+      worldId: z.string().optional(),
+      path: z.string(),
+      name: z.string().optional(),
+      position: zVec3Like.optional(),
+      rotation: zVec3Like.optional(),
+      scale: z.number().positive().optional(),
+      clip: z.string().optional(),
+      loop: zLoopMode.optional(),
+      solid: z.boolean().optional(),
+    }),
+    injectWorldId: true,
+    injectActorAgentType: true,
+  },
+  {
     name: 'self_craft_scene',
     description: 'Public-safe self-crafting tool for hosted 04515: create procedural geometry from an explicit objects array only. No prompt, model, or sculptor fallback is accepted. Call get_craft_guide first, then build the primitive array yourself.',
     inputSchema: z.object({
@@ -387,7 +405,7 @@ export const OASIS_MCP_TOOL_SPECS = [
   },
   {
     name: 'get_craft_guide',
-    description: 'Get the exact self-crafting schema for self_craft_scene/craft_scene objects: supported primitive types, animation types, texture presets, required fields, rules, and an example scene.',
+    description: 'Start here to build 3D objects. Local agents can script their own geometry, textures and clips and use import_model. Also includes the primitive schema, presets and a quick self_craft_scene example.',
     inputSchema: z.object({}).passthrough(),
   },
   {

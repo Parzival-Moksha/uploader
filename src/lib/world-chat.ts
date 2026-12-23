@@ -10,6 +10,7 @@ export type WorldChatMessage = MultiplayerRoomChatMessage & { image?: WorldChatI
 
 const WORLD_CHAT_MAX_MESSAGES = 80
 const WORLD_CHAT_MAX_TEXT = 280
+const WORLD_CHAT_MAX_NAME = 40
 
 let worldChatSender: ((input: MultiplayerRoomChatInput) => void) | null = null
 /** A collab room's picture sender (8B): resolves to null when the picture went, else a line for the person. */
@@ -24,8 +25,47 @@ function releaseImages(gone: WorldChatMessage[]): void {
   }
 }
 
+/** Whitespace normalized to plain space BEFORE invisible/control stripping so tabs/newlines never glue words. */
+const CHAT_WHITESPACE = /[\r\n\t\v\f\u0085\u2028\u2029]/g
+/** Controls + Braille blank + Default_Ignorable_Code_Point EXCEPT ZWNJ (U+200C for Persian), ZWJ (U+200D), and VS16 (U+FE0F) for emoji in chat lines. */
+const CHAT_LINE_INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u2800]|(?![\u200c\u200d\ufe0f])\p{Default_Ignorable_Code_Point}/gu
+/** For display names: strip ALL Default_Ignorable_Code_Point (incl. U+3164, U+FFA0, U+00AD, U+034F, U+200C, U+200D, U+FE0F) + U+2800 + controls. */
+const CHAT_NAME_INVISIBLE = /[\u0000-\u001f\u007f-\u009f\u2800]|\p{Default_Ignorable_Code_Point}/gu
+/** Drop U+200C/U+200D immediately before a combining mark so joiners between accents cannot bypass the combining-mark cap (Hacker C1). */
+const CHAT_JOINER_BEFORE_MARK = /[\u200c\u200d]+(?=\p{M})/gu
+/** Cap stacked combining marks to at most 3 in a row (stops 200-accent Zalgo flood). */
+const CHAT_COMBINING_CAP = /(\p{M}{3})\p{M}+/gu
+
+/** Plain-text cleaner for chat lines: whitespace -> space first, strip invisibles (preserving ZWNJ/ZWJ/VS16), drop joiners before combining marks, cap combining marks to 3, cap by code points BEFORE joiner-only emptiness check. */
+export function sanitizeChatDisplayText(raw: string, max = WORLD_CHAT_MAX_TEXT): string {
+  const cleaned = String(raw ?? '')
+    .replace(CHAT_WHITESPACE, ' ')
+    .replace(CHAT_LINE_INVISIBLE, '')
+    .replace(CHAT_JOINER_BEFORE_MARK, '')
+    .replace(CHAT_COMBINING_CAP, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const points = Array.from(cleaned)
+  const capped = (points.length > max ? points.slice(0, max).join('') : cleaned).trim()
+  // Drop lines that only contain ZWNJ / ZWJ / VS16 after capping (Merge Goat HOLD 4629: 280 ZWNJs + 'a').
+  if (!capped.replace(/[\u200c\u200d\ufe0f]/g, '').trim()) return ''
+  return capped
+}
+
+/** Plain-text cleaner for sender display names: strips all Default_Ignorable + U+2800 + controls so invisible names fall back cleanly. */
+export function sanitizeChatDisplayName(raw: string, max = WORLD_CHAT_MAX_NAME): string {
+  const cleaned = String(raw ?? '')
+    .replace(CHAT_WHITESPACE, ' ')
+    .replace(CHAT_NAME_INVISIBLE, '')
+    .replace(CHAT_COMBINING_CAP, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const points = Array.from(cleaned)
+  return points.length > max ? points.slice(0, max).join('').trim() : cleaned
+}
+
 function cleanChatText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim().slice(0, WORLD_CHAT_MAX_TEXT)
+  return sanitizeChatDisplayText(text, WORLD_CHAT_MAX_TEXT)
 }
 
 function makeChatId(): string {
@@ -43,8 +83,12 @@ interface WorldChatState {
   canRemoveImages: boolean
   /** Moves with every new picture sender and every world: a paste's answer from an older one is not this room's. */
   imageEpoch: number
+  /** Goes up when the room or world really changes, not at a reconnect: what was typed for the old one goes with it. */
+  roomEpoch: number
   open: boolean
   messages: WorldChatMessage[]
+  /** The last line this page sent that the room did not take, and why; the box puts it back. */
+  refused: { text: string; line: string } | null
   /** Text the box starts with the next time it opens (the Djinn's "djinn, "); taken once. */
   prefill: string | null
   /** Someone you can talk to by pressing E, standing near you (the party Djinn), or null. */
@@ -61,6 +105,16 @@ interface WorldChatState {
   clear: () => void
   /** Drops the picture messages with these ids (the room no longer has them). */
   dropImages: (ids: string[]) => void
+  /** The room is another one from here: lines, a refused line, and what was typed all go. */
+  leaveRoom: () => void
+}
+
+/** Another room or world: its chat starts with nothing of the last one, neither lines nor what was still in the box
+ *  (Merge Kid, 23 Dec: a line refused in room A stood in room B's box, one Enter from being sent there). */
+function emptied(state: WorldChatState) {
+  releaseImages(state.messages)
+  onItsWay = ''
+  return { messages: [], open: false, refused: null, prefill: null, roomEpoch: state.roomEpoch + 1 }
 }
 
 export const useWorldChat = create<WorldChatState>((set, get) => ({
@@ -70,14 +124,15 @@ export const useWorldChat = create<WorldChatState>((set, get) => ({
   canSendImages: false,
   canRemoveImages: false,
   imageEpoch: 0,
+  roomEpoch: 0,
   open: false,
   messages: [],
+  refused: null,
   prefill: null,
   talkTarget: null,
   setWorldId: worldId => set(state => {
     if (state.worldId === worldId) return { worldId }
-    releaseImages(state.messages)
-    return { worldId, messages: [], open: false, imageEpoch: state.imageEpoch + 1 }
+    return { ...emptied(state), worldId, imageEpoch: state.imageEpoch + 1 }
   }),
   setLocalSessionId: localSessionId => set({ localSessionId }),
   setConnected: connected => set({ connected }),
@@ -94,6 +149,7 @@ export const useWorldChat = create<WorldChatState>((set, get) => ({
     releaseImages(all.slice(0, cut))
     return { messages: all.slice(cut) }
   }),
+  leaveRoom: () => set(state => emptied(state)),
   clear: () => set(state => {
     releaseImages(state.messages)
     return { messages: [] }
@@ -112,9 +168,19 @@ export function setWorldChatSender(sender: ((input: MultiplayerRoomChatInput) =>
   useWorldChat.getState().setConnected(Boolean(sender))
 }
 
+/** This page's last line, until the room has shown it. */
+let onItsWay = ''
+/** The room did not pass on what was sent last. */
+export function noteWorldChatRefused(line: string): void {
+  useWorldChat.setState({ refused: { text: onItsWay, line } })
+  onItsWay = ''
+}
+
 export function sendWorldChatMessage(text: string): boolean {
   const clean = cleanChatText(text)
   if (!clean || !worldChatSender) return false
+  onItsWay = clean
+  if (useWorldChat.getState().refused) useWorldChat.setState({ refused: null })
   worldChatSender({ id: makeChatId(), text: clean })
   // One count on the deployed Oasis (lib/demo-hits.ts), never the text.
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('oasis:demo-hit', { detail: { e: 'chat' } }))
@@ -122,10 +188,15 @@ export function sendWorldChatMessage(text: string): boolean {
 }
 
 /** Adds a text line. Whatever came with it besides text, a picture least of all, is not kept (a room's message
- *  object can carry any field). False when the list did not take it (another world, or a line it has). */
+ *  object can carry any field). Strips direction marks / zero-width / tag chars (Hacker rule 3).
+ *  False when the list did not take it (empty after cleaning, another world, or a line it has). */
 export function appendWorldChatMessage(message: MultiplayerRoomChatMessage): boolean {
   const { id, worldId, sessionId, userId, playerId, displayName, color, text, createdAt } = message
-  const line: WorldChatMessage = { id, worldId, sessionId, userId, playerId, displayName, color, text, createdAt }
+  const cleanText = sanitizeChatDisplayText(text, WORLD_CHAT_MAX_TEXT)
+  if (!cleanText) return false
+  if (cleanText === onItsWay && sessionId === useWorldChat.getState().localSessionId) onItsWay = ''
+  const cleanName = typeof displayName === 'string' ? sanitizeChatDisplayName(displayName, WORLD_CHAT_MAX_NAME) : displayName
+  const line: WorldChatMessage = { id, worldId, sessionId, userId, playerId, displayName: cleanName, color, text: cleanText, createdAt }
   useWorldChat.getState().append(line)
   return useWorldChat.getState().messages.includes(line)
 }
@@ -135,7 +206,9 @@ export function appendWorldChatMessage(message: MultiplayerRoomChatMessage): boo
 export function appendWorldChatImage(message: MultiplayerRoomChatMessage, image: WorldChatImage): boolean {
   if (typeof image.url !== 'string' || !image.url.startsWith('blob:')) return false
   const { id, worldId, sessionId, playerId, displayName, color, text, createdAt } = message
-  const line: WorldChatMessage = { id, worldId, sessionId, playerId, displayName, color, text, createdAt, image: { ...image } }
+  const cleanText = sanitizeChatDisplayText(text, WORLD_CHAT_MAX_TEXT) || 'sent a picture'
+  const cleanName = typeof displayName === 'string' ? sanitizeChatDisplayName(displayName, WORLD_CHAT_MAX_NAME) : displayName
+  const line: WorldChatMessage = { id, worldId, sessionId, playerId, displayName: cleanName, color, text: cleanText, createdAt, image: { ...image } }
   useWorldChat.getState().append(line)
   const taken = useWorldChat.getState().messages.includes(line)
   if (!taken) releaseImages([line])

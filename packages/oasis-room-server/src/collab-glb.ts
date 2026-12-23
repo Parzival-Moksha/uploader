@@ -45,6 +45,13 @@ export const COLLAB_AVATAR_LIMITS = Object.freeze({
   maxMorphTextureBytes: 128 * 1024 * 1024,
   maxImageSide: 4096,
   maxImagePixelBytes: 160 * 1024 * 1024,
+  /**
+   * Hacker's rule, 22 Dec, with Goat's addition: three keeps one GPU copy of a picture for every different set of
+   * sampler settings and for each use (colour or data), so the pictures are summed again per copy against
+   * maxImagePixelBytes. These two cap the lists.
+   */
+  maxTextures: 256,
+  maxSamplers: 256,
   keepMs: 2 * 60 * 60 * 1000,
   /** Uploads: one a seat every 60 s, 3 a seat in its room, 10 an hour an address. */
   seatGapMs: 60_000,
@@ -68,6 +75,14 @@ const JPEG_MAGIC = [0xff, 0xd8, 0xff]
 const ACCESSOR_TYPE_SIZE: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 }
 const COMPONENT_BYTES: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }
 const SPARSE_INDEX_BYTES: Record<number, number> = { 5121: 1, 5123: 2, 5125: 4 }
+
+/**
+ * The texture slots GLTFLoader (r162) and three-vrm (3.5) load as colour (sRGB); every other slot is data. The VRM 0
+ * names are the keys of materialProperties[].textureProperties.
+ */
+const COLOUR_SLOTS = new Set(['baseColorTexture', 'emissiveTexture', 'sheenColorTexture', 'specularColorTexture',
+  'shadeMultiplyTexture', 'shadingShiftTexture', 'matcapTexture', 'rimMultiplyTexture',
+  '_MainTex', '_EmissionMap', '_ShadeTexture', '_SphereAdd', '_RimTexture'])
 
 function fail(step: number, why: string): CollabGlbCheck { return { ok: false, step, why } }
 
@@ -148,8 +163,68 @@ function startsWith(bytes: Uint8Array, at: number, magic: number[]): boolean {
   return true
 }
 
+/** Which textures the materials use as colour and which as data (one can be both); null for an index that is not a whole number. */
+function textureUses(gltf: Record<string, unknown>): { colour: Set<number>; data: Set<number> } | null {
+  const uses = { colour: new Set<number>(), data: new Set<number>() }
+  let bad = false
+  // The loader also follows an index written as text ("0"), so anything but a whole number is refused (Goat, 22 Dec).
+  const mark = (slot: string, index: unknown) => {
+    if (isIndex(index)) (COLOUR_SLOTS.has(slot) ? uses.colour : uses.data).add(index)
+    else bad = true
+  }
+  // A texture slot is an object with an index, in the material itself or in any of its extensions.
+  const walk = (value: Record<string, unknown>) => {
+    for (const [key, inner] of Object.entries(value)) {
+      if (!isObject(inner)) continue
+      if ('index' in inner) mark(key, inner.index)
+      walk(inner)
+    }
+  }
+  for (const material of list(gltf.materials) || []) if (isObject(material)) walk(material)
+  const vrm0 = isObject(gltf.extensions) ? gltf.extensions.VRM : undefined
+  for (const material of (isObject(vrm0) && list(vrm0.materialProperties)) || []) {
+    if (!isObject(material) || !isObject(material.textureProperties)) continue
+    for (const [slot, index] of Object.entries(material.textureProperties)) mark(slot, index)
+  }
+  return bad ? null : uses
+}
+
+/** Every GPU copy three makes of the pictures, summed (three's getTextureCacheKey); why the file is refused, or null. */
+function textureCopiesRefusal(gltf: Record<string, unknown>, imageBytes: number[], maxBytes: number): string | null {
+  const samplers = list(gltf.samplers) || []
+  const uses = textureUses(gltf)
+  if (!uses) return 'a material with a texture index that is not a whole number'
+  const copies = new Set<string>()
+  let sum = 0
+  for (const [index, texture] of (list(gltf.textures) || []).entries()) {
+    if (!isObject(texture)) return 'a texture is not an object'
+    if (!isIndex(texture.source) || texture.source >= imageBytes.length) return 'a texture without a valid source'
+    // EXT_texture_webp and _avif name another source, and GLTFLoader follows it even when extensionsUsed leaves them out.
+    if (texture.extensions !== undefined && (!isObject(texture.extensions) || !Object.keys(texture.extensions).every(extensionAllowed))) return 'a texture with an extension that is not allowed'
+    const sampler = texture.sampler === undefined ? {} : isIndex(texture.sampler) ? samplers[texture.sampler] : undefined
+    if (!isObject(sampler)) return 'a texture with a bad sampler'
+    const { wrapS = 10497, wrapT = 10497, magFilter = 9729, minFilter = 9987 } = sampler
+    const settings = [wrapS, wrapT, magFilter, minFilter]
+    if (!settings.every(isIndex)) return 'a sampler with a bad setting'
+    const data = uses.data.has(index)
+    const colour = uses.colour.has(index) || !data // used by nothing: once
+    for (const use of [colour && 'colour', data && 'data']) {
+      if (!use) continue
+      const key = [texture.source, ...settings, use].join()
+      if (copies.has(key)) continue
+      copies.add(key)
+      sum += imageBytes[texture.source]
+      if (sum > maxBytes) return `the textures make over ${maxBytes / 1048576} MiB of picture copies`
+    }
+  }
+  return null
+}
+
 /** The spec's checks 1-7, in order. bytes is the whole upload. */
-export function validateCollabGlb(bytes: Uint8Array, limits = COLLAB_AVATAR_LIMITS): CollabGlbCheck {
+export function validateCollabGlb(
+  bytes: Uint8Array,
+  limits: Readonly<Record<keyof typeof COLLAB_AVATAR_LIMITS, number>> = COLLAB_AVATAR_LIMITS,
+): CollabGlbCheck {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   // 1. The header: magic glTF, version 2, its length the bytes received.
   if (bytes.length < 12) return fail(1, 'shorter than a GLB header')
@@ -161,7 +236,7 @@ export function validateCollabGlb(bytes: Uint8Array, limits = COLLAB_AVATAR_LIMI
   if (bytes.length < 20) return fail(2, 'no JSON chunk')
   const jsonLength = view.getUint32(12, true)
   if (view.getUint32(16, true) !== CHUNK_JSON) return fail(2, 'chunk 0 is not JSON')
-  if (jsonLength > limits.maxJsonChunkBytes) return fail(2, 'the JSON chunk is over 2 MiB')
+  if (jsonLength > limits.maxJsonChunkBytes) return fail(2, `the JSON chunk is over ${limits.maxJsonChunkBytes / 1048576} MiB`)
   const binHeader = 20 + jsonLength
   if (binHeader + 8 > bytes.length) return fail(2, 'no BIN chunk')
   const binLength = view.getUint32(binHeader, true)
@@ -198,6 +273,7 @@ export function validateCollabGlb(bytes: Uint8Array, limits = COLLAB_AVATAR_LIMI
     if (offset + bv.byteLength > binLength) return fail(5, 'a bufferView past the end of the BIN chunk')
   }
   let pixelBytes = 0
+  const imageBytes: number[] = []
   for (const image of images) {
     if (!isObject(image)) return fail(4, 'an image is not an object')
     if (!isIndex(image.bufferView) || image.bufferView >= bufferViews.length) return fail(4, 'an image without a bufferView')
@@ -210,6 +286,7 @@ export function validateCollabGlb(bytes: Uint8Array, limits = COLLAB_AVATAR_LIMI
     const size = declaredImageSize(bytes.subarray(at, at + bv.byteLength), image.mimeType === 'image/png')
     if (!size) return fail(4, 'an image whose size cannot be read from its header')
     if (size.w > limits.maxImageSide || size.h > limits.maxImageSide) return fail(4, `an image over ${limits.maxImageSide} pixels a side`)
+    imageBytes.push(size.w * size.h * 4)
     pixelBytes += size.w * size.h * 4
     if (pixelBytes > limits.maxImagePixelBytes) return fail(4, 'the images decode to over 160 MiB')
   }
@@ -224,12 +301,15 @@ export function validateCollabGlb(bytes: Uint8Array, limits = COLLAB_AVATAR_LIMI
 
   // 7. Counts.
   const counted: Array<[string, number]> = [['nodes', limits.maxNodes], ['meshes', limits.maxMeshes], ['materials', limits.maxMaterials],
-    ['images', limits.maxImages], ['skins', limits.maxSkins], ['accessors', limits.maxAccessors]]
+    ['images', limits.maxImages], ['skins', limits.maxSkins], ['accessors', limits.maxAccessors],
+    ['textures', limits.maxTextures], ['samplers', limits.maxSamplers]]
   for (const [key, max] of counted) {
     const items = list(gltf[key])
     if (!items) return fail(7, `${key} is not a list`)
     if (items.length > max) return fail(7, `${key}: ${items.length} over ${max}`)
   }
+  const copiesRefusal = textureCopiesRefusal(gltf, imageBytes, limits.maxImagePixelBytes)
+  if (copiesRefusal) return fail(7, copiesRefusal)
   for (const skin of list(gltf.skins) || []) {
     if (!isObject(skin)) return fail(7, 'a skin is not an object')
     const joints = list(skin.joints)
@@ -273,7 +353,7 @@ export function validateCollabGlb(bytes: Uint8Array, limits = COLLAB_AVATAR_LIMI
       // three copies a sparse accessor's base before it writes the values in: count it again.
       if (accessor.bufferView !== undefined) decoded += count * elementBytes
     }
-    if (decoded > limits.maxDecodedAccessorBytes) return fail(7, 'the accessors decode to over 64 MiB')
+    if (decoded > limits.maxDecodedAccessorBytes) return fail(7, `the accessors decode to over ${limits.maxDecodedAccessorBytes / 1048576} MiB`)
   }
   const countOf = (index: unknown): number | null => {
     if (!isIndex(index) || index >= accessors.length) return null

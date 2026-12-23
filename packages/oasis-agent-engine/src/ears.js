@@ -10,12 +10,14 @@
 // ears/.cache, else Tyler's (C:/7f_Tyler, or OASIS_TYLER_DIR), which already has the helper's packages and the models.
 // With none of them, the first press of the mic creates ears/.venv and installs ears/requirements.txt (about 50 MB).
 import { saveSetting, setting } from './settings.js';
+import { privatePython } from './voice-python.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { EventEmitter } from 'node:events';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -57,10 +59,11 @@ export function messageModelDefault(opts) {
 }
 const IDLE_MS = 20 * 60_000;
 const SETUP_OK = path.join(OWN_VENV, 'oasis-ears.ok');
+const MODEL_OK = path.join(OWN_MODELS, 'oasis-moonshine.ok');
 
 export function earsPaths() {
   const python = process.env.OASIS_EARS_PYTHON
-    || (fs.existsSync(SETUP_OK) ? venvPython(OWN_VENV) : null)
+    || (fs.existsSync(SETUP_OK) && fs.existsSync(venvPython(OWN_VENV)) ? venvPython(OWN_VENV) : null)
     || (TYLER_PYTHON && fs.existsSync(TYLER_PYTHON) ? TYLER_PYTHON : null);
   const models = process.env.OASIS_EARS_MODELS
     || (fs.existsSync(OWN_MODELS) ? OWN_MODELS : null)
@@ -69,17 +72,23 @@ export function earsPaths() {
 }
 
 // --- first-use setup: our own Python folder ------------------------------------------------------------------------------
-function findSystemPython() {
-  // The Microsoft Store stub (WindowsApps\python.exe) only opens the Store, so check that it really runs.
+async function findSystemPython() {
+  // Skip Store aliases entirely. Probing a WindowsApps stub can open a window.
   // A Mac without Apple's command-line tools has a /usr/bin/python3 stub that opens an install window: only real
   // Pythons there (Homebrew, python.org), and the plain python3 only when xcode-select says the tools are in place.
   const candidates = process.platform === 'darwin'
     ? [['/opt/homebrew/bin/python3', []], ['/usr/local/bin/python3', []], ['/Library/Frameworks/Python.framework/Versions/Current/bin/python3', []],
        ...(spawnSync('xcode-select', ['-p'], { stdio: 'ignore' }).status === 0 ? [['python3', []]] : [])]
     : [['py', ['-3']], ['python', []], ['python3', []]];
-  for (const [cmd, pre] of candidates) {
-    const r = spawnSync(cmd, [...pre, '-c', 'import sys; print(sys.version_info[0])'], { encoding: 'utf8', windowsHide: true });
-    if (r.status === 0 && String(r.stdout).trim() === '3') return [cmd, pre];
+  for (const [name, pre] of candidates) {
+    const cmd = isWin ? (process.env.PATH || '').split(path.delimiter)
+      .filter(dir => path.isAbsolute(dir) && !/WindowsApps/i.test(dir))
+      .map(dir => path.join(dir, name + '.exe')).find(file => fs.existsSync(file)) : name;
+    if (!cmd) continue;
+    try {
+      const { stdout } = await promisify(execFile)(cmd, [...pre, '-c', 'import sys, venv, ensurepip; print(310 <= sys.version_info.major * 100 + sys.version_info.minor <= 313)'], { windowsHide: true, timeout: 5000 });
+      if (stdout.trim() === 'True') return [cmd, pre];
+    } catch { /* missing, incompatible, or unusable */ }
   }
   return null;
 }
@@ -101,8 +110,8 @@ let setupPromise = null;
 let earsAskedAt = 0;
 const EARS_ASK_MS = 10 * 60_000;
 /** What the first press of the mic answers in the packaged Oasis. */
-export const EARS_ASK = 'Voice typing needs a local helper that is not installed yet. Press the mic again to install it: it uses your Python 3, downloads about 50 MB of packages and one speech model (once, about a minute), and runs on this machine only.';
-async function ensurePython(status, { asked = false } = {}) {
+export const EARS_ASK = 'Press the mic again to install local voice. It downloads Python if needed, about 50 MB of packages and a speech model. Audio stays on this computer.';
+export async function ensurePython(status, { asked = false } = {}) {
   const found = earsPaths().python;
   if (found) return found;
   // The packaged Oasis installs nothing unasked: the helper is a Python folder of about 50 MB plus a speech model
@@ -118,11 +127,13 @@ async function ensurePython(status, { asked = false } = {}) {
     saveSetting('earsInstall', 'yes');
   }
   setupPromise ||= (async () => {
-    const py = findSystemPython();
-    if (!py) throw new Error('No Python 3 found: install it from python.org (tick "Add to PATH"), then press the mic again');
+    const py = await findSystemPython();
     status?.('Setting up the voice helper (one time, about a minute)…');
-    await run(py[0], [...py[1], '-m', 'venv', OWN_VENV], status);
+    const makePrivate = async () => run(await privatePython(OWN_VENV, status), ['-m', 'venv', OWN_VENV], status);
+    if (py) await run(py[0], [...py[1], '-m', 'venv', OWN_VENV], status).catch(makePrivate);
+    else await makePrivate();
     await run(venvPython(OWN_VENV), ['-m', 'pip', 'install', '--disable-pip-version-check', '-q', '-r', path.join(EARS_DIR, 'requirements.txt')], status);
+    await run(venvPython(OWN_VENV), ['-c', 'import moonshine_voice, numpy, sherpa_onnx'], status);
     fs.writeFileSync(SETUP_OK, new Date().toISOString());
     return venvPython(OWN_VENV);
   })().finally(() => { setupPromise = null; });
@@ -150,7 +161,8 @@ let install = { state: 'idle', step: '', text: '', error: '', startedAt: 0, auto
 export function earsSetupState() {
   const where = earsPlatform();
   if (!where.ok) return { state: 'unsupported', error: where.why };
-  if (install.state === 'idle' && earsPaths().python && helper?.ready) return { state: 'ready' };
+  if (process.env.OASIS_EARS_INSTALL === '0' && !earsPaths().python) return { state: 'off' };
+  if (install.state === 'idle' && earsPaths().python && (helper?.ready || fs.existsSync(MODEL_OK))) return { state: 'ready' };
   return { ...install };
 }
 
@@ -169,13 +181,28 @@ export function startEarsInstall(log, { auto = false } = {}) {
       install.text = 'Loading the speech model…';
       const h = getHelper(python, earsPaths().models, log);
       sleepLater();
-      if (h.ready) { install = { ...install, state: 'ready', text: '' }; return; }
+      const ready = () => {
+        install = { ...install, state: 'ready', text: '' };
+        if (h.model === 'moonshine-medium' && earsPaths().models === OWN_MODELS) {
+          try { fs.writeFileSync(MODEL_OK, new Date().toISOString()); } catch { /* a read-only cache can still work */ }
+        }
+      };
+      if (h.ready) { ready(); return; }
+      const stopped = () => {
+        h.off('msg', onMsg);
+        failed(new Error('The voice model stopped before setup finished. Retry in Settings → Sound.'));
+      };
       const onMsg = (m) => {
         if (m.t === 'status' && m.text) install.text = m.text;
-        else if (m.t === 'ready') { h.off('msg', onMsg); install = { ...install, state: 'ready', text: '' }; log?.(`ears: set up ${auto ? 'by itself' : 'from Settings'} in ${Math.round((Date.now() - install.startedAt) / 1000)} s`); }
-        else if (m.t === 'error') { h.off('msg', onMsg); failed(new Error(m.text || 'the voice helper stopped')); }
+        if (m.t !== 'ready' && m.t !== 'error') return;
+        h.off('msg', onMsg);
+        h.off('exit', stopped);
+        if (m.t === 'error') return failed(new Error(m.text || 'the voice helper stopped'));
+        ready();
+        log?.(`ears: set up ${auto ? 'by itself' : 'from Settings'} in ${Math.round((Date.now() - install.startedAt) / 1000)} s`);
       };
       h.on('msg', onMsg);
+      h.once('exit', stopped);
     })
     .catch(failed);
   return { ...install };
@@ -189,7 +216,9 @@ export function startEarsInstall(log, { auto = false } = {}) {
  */
 export function autoInstallEars(log, { hasKey = false } = {}) {
   if (process.env.OASIS_EDITION !== 'slim' || process.env.OASIS_EARS_INSTALL === '0' || hasKey) return null;
-  if (!earsPlatform().ok || earsPaths().python) return null;
+  if (!earsPlatform().ok) return null;
+  const { python, models } = earsPaths();
+  if (python && (python !== venvPython(OWN_VENV) || models !== OWN_MODELS || EARS_MODEL !== 'moonshine-medium' || fs.existsSync(MODEL_OK))) return null;
   log?.('ears: setting itself up in the background (packages about 50 MB, speech model about 260 MB)');
   return startEarsInstall(log, { auto: true });
 }
@@ -387,10 +416,6 @@ export function headsetStreaming({ lockDir = vrLockDir(), alive = pidAlive, lift
   }
   return false;
 }
-/** Where one voice message is heard: the processor while the headset streams, else this machine's device. */
-export function cohereRunDevice(opts) {
-  return headsetStreaming() ? 'cpu' : cohereDevice(opts);
-}
 /** Threads on the processor: 4 to 6 (17x real time with 6 on the owner's i7), never more than a third of the machine. */
 export function cohereThreads(cpus = os.availableParallelism?.() || os.cpus().length) {
   return Math.max(2, Math.min(6, Math.floor(cpus / 3)));
@@ -403,6 +428,11 @@ function cohereMarker(python) {
 export function cohereInstalled() {
   const { python } = earsPaths();
   return Boolean(python && cohereMarker(python));
+}
+/** Installed for the processor only (its torch has no CUDA): asking for the card would only end up there anyway. */
+export function cohereCpuOnly() {
+  const { python } = earsPaths();
+  return Boolean(python && cohereMarker(python)?.device === 'cpu');
 }
 const cohereAddon = { state: 'idle', text: '' };
 /** The Cohere add-on: installed for this machine's device (ready), being installed, failed, or not yet (idle). */

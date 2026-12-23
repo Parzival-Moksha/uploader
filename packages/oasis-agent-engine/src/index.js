@@ -23,6 +23,7 @@ import { HermesAgent, ACP_RUNTIMES, resolveHermesHome, runtimeModeFor, grokEvent
 import { modelKeyValues, modelKeysView, modelPairFor, resolveEndpointAddress, setModelKey } from './modelkeys.js';
 import { Observer } from './observe.js';
 import { buildView, buildsView, readAllBuilds } from './builds.js';
+import { ONLINE_MISSION_AGENTS_MAX, createCleanMissionCopy, formatOnlineMissionPrompt, makeOnlineMissionBuilding, removeCleanMissionCopy } from './online-mission.js';
 import { HookObserver } from './hooks.js';
 import { listSessions, isTranscriptPath, readLiveRegistry, readLiveEntries, pidAlive, findSessionFile } from './sessions.js';
 import { orphanVerdict, processChain, readProcess } from './orphan.js';
@@ -30,7 +31,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { checkIn, isBridged, queueForBridge, aliveBridges, dumpInboxes, restoreInboxes } from './bridge.js';
 import { Journal, journalFileFor } from './journal.js';
 import { restartLine, transcriptTurnOpen, wasMidTurn } from './resume.js';
-import { Characters, QUESTIONS_DIR, characterNote, cardStamp, charactersDirFor } from './character.js';
+import { Characters, QUESTIONS_DIR, characterNote, remoteCharacterNote, cardStamp, charactersDirFor } from './character.js';
 import { allowedByRules } from './allow-rules.js';
 import { Looks } from './looks.js';
 import { Accounts, CACHE_COLD_MS, CLI, accountsFilesFor, inheritedPermissions, inheritedSettingsArgs, paceLine, readAuthStatus } from './accounts.js';
@@ -44,7 +45,8 @@ import { startQuestionsWatch } from './questions-watch.js';
 import { HERMES_PAID_KEYS, hermesModel, hermesPaidKeys, missionFileStatus, paysPerToken, startMissionWake, WAKE_ORIGIN } from './mission-wake.js';
 import { keptNames } from './child-env.js';
 import { memoryDirFor, memoryNote } from './memory.js';
-import { sayLine, startAllowRules, todayLine } from './start-rules.js';
+import { remoteSayLine, sayLine, startAllowRules, todayLine } from './start-rules.js';
+import { remoteGateTools } from './gate-tools.js';
 import { modelFitsHarness } from './models.js';
 import { ScratchKeeper, ensureDefaultMarker } from './scratch.js';
 import { BROWSER_CHECK_EVERY_MS, checkBrowsers } from './browsers.js';
@@ -55,8 +57,9 @@ import { threadLogDirFor, threadLogFile, threadLogStep, appendToLog, logHasEvent
 import { loadRoster, saveRoster, saveRosterNow } from './roster.js';
 import { RestoreStarts, RESTORE_START_GAP_MS, RESTORE_IDENTITY_CHECK_MS, stillHoldsRestoreSession } from './restore-starts.js';
 import { loadWatched, saveWatched, watchedEntries, watchedToRestore } from './watched.js';
-import { keepVoiceTyping, openVoiceFolder, takeVoiceMessage, voiceKeptStats, messageEngineDefault, messageIsLocal } from './scribe.js';
+import { keepVoiceTyping, openVoiceFolder, takeVoiceMessage, voiceKeptStats, messageEngineDefault, messageIsLocal, stopMessageEars, warmMessageEars } from './scribe.js';
 import { handleVoiceSettings } from './voice-settings.js';
+import { conversation } from './conversation.js';
 import { takePictures } from './pictures.js';
 import { resolveClaude } from './claude.js';
 import { poolKeyFor } from './pi-pool.js';
@@ -121,7 +124,7 @@ const portProbe = await (async () => {
 })();
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(HERE, '..', '..', '..'); // af_oasis
+const ROOT = path.resolve(HERE, '..', '..', '..'); // the install's own folder
 const ROSTER_FILE = process.env.OASIS_ROSTER || path.join(ROOT, 'data', 'agent-engine.local.json');
 // Watched agents, kept beside the roster so they come back after a restart (watched.js; the first guest, 6 Dec).
 const WATCHED_FILE = process.env.OASIS_WATCHED || path.join(path.dirname(ROSTER_FILE), 'agent-engine.watched.local.json');
@@ -506,6 +509,14 @@ const hub = {
   requestWidening: ({ what, lines, apply, key }) => (strictOn() ? confirmations.request({ what, lines, apply, key }) : (apply(), { via: 'none' })),
   /** What a Claude villager knows by itself and another runtime is never told: who else is here, how to write to them, the village's notes. */
   village: (agent) => villageFor(agent),
+  /** The tools an agent on another machine gets at its world gate (gate-tools.js). */
+  gateTools: (agent) => remoteGateTools(agent, {
+    agents: () => [...agents.values()].filter((a) => a.kind === 'owned').map((a) => ({ id: a.id, name: a.name })),
+    // Sent as this agent's own secret proves it: an agent's message, never the owner's (origin.js).
+    send: (toId, text) => commands.send({ agentId: toId, text }, null, { via: 'http', agentSecret: agent.secret }),
+    card: () => characterFor(agent)?.note || '',
+    look: async () => usablePictures(await captureViews(agent.id, 'around')),
+  }),
   /** What its start note tells it to do, allowed in its spawn (start-rules.js; Anorak 6 Dec: the class, not one card per gate). */
   startRules: (agent) => { const key = cardKey(agent); return startAllowRules({ cardFile: key ? characters.fileFor(key) : '', todayFile: oasisTodayFile() || '', questionsDir: QUESTIONS_DIR, sayScript: SAY_SCRIPT, viewsDir: VIEW_DIR }); },
   /** Where this engine listens: agents get it as OASIS_ENGINE_URL. */
@@ -617,6 +628,8 @@ function characterFor(agent) {
   const key = cardKey(agent);
   if (!key || !characters.fileFor(key)) return null;
   const card = characters.setFacts(key, { name: agent.name || undefined });
+  // On another machine: no file, script or memory folder of this PC exists for it.
+  if (agent.remote) return { note: remoteCharacterNote(card), stamp: cardStamp(card), card };
   const mode = threadFileMode(agent, ACP_RUNTIMES);
   const showFiles = mode === 'shell' ? 'shell' : mode === 'native';
   // A kept agent's card offers only what its list allows (characterNote `allows`; Anorak 8 Dec).
@@ -646,7 +659,7 @@ function villageFor(agent) {
   const lines = [
     "[Oasis village: you are one of the owner's agents in his village; each is its own session he walks up to and talks to.",
     others.length ? `Here now: ${others.join('; ')}.` : 'No other agents are here now.',
-    sayLine(SAY_SCRIPT),
+    agent.remote ? remoteSayLine() : sayLine(SAY_SCRIPT),
   ];
   // The folder's memory is not here: since the owner's yes of 2 Dec 06:44 ("they will need to be part of the exocortex")
   // every villager gets it in its card (characterFor -> memory.js memoryNote), and an ACP agent that takes extra folders
@@ -680,6 +693,11 @@ function captureViews(agentId, view) {
     const ask = JSON.stringify({ type: 'view.request', requestId, agentId, view });
     for (const ws of pages) ws.send(ask);
   });
+}
+
+/** A page's pictures that are what they say, small enough, at most six. */
+function usablePictures(pictures) {
+  return (pictures || []).filter((p) => p && typeof p.data === 'string' && p.data.length <= EYES_MAX && /^image\/(jpeg|png|webp)$/.test(p.mediaType || '')).slice(0, 6);
 }
 
 function saveViews(agent, view, pictures) {
@@ -1016,7 +1034,15 @@ async function runBooked(a) {
 // 11 Dec): Claude when it is signed in and an account has fuel, else Codex when it is set up; only for a wait over 30
 // minutes. Its mode keeps what he gave it (changeRuntime); nothing to move to, or a refused move, leaves it waiting,
 // with the reason in its thread. No automatic way back.
+// One that came from a Claude account (agyHomeDue, 22 Dec) goes back there as soon as the Claude quota is out, on the
+// model and effort it had there; when no account can take it, it carries on with Gemini here (agyStayHere), not Codex.
 async function moveOffAntigravity(a) {
+  if (a.movingOff) return;
+  a.movingOff = true;
+  try { await moveOffNow(a); } finally { a.movingOff = false; }
+  if (agents.get(a.id) === a && !a.switchingNow && !hub.stopping?.() && a.isIdle() && a.agyHeld && a.queue.length && a.agyHomeHold) a.agyStayHere();
+}
+async function moveOffNow(a) {
   const waits = () => agents.get(a.id) === a && !a.switchingNow && a.agyHeld - Date.now() > MOVE_MS && a.queue.length > 0;
   if (!waits() || !hub.agyFallbackOn() || hub.stopping?.()) return;
   // A send still being handed over (or a decision open): ask again in a moment, not "could not move".
@@ -1025,12 +1051,13 @@ async function moveOffAntigravity(a) {
   // Antigravity's 'claude-opus-5-5-medium' is Claude Code's claude-opus-5-5 at medium effort (5.6 alike). With no
   // Claude model of its own: Sonnet 5.6 (21 Dec; was Sonnet 5.5).
   const same = /^(claude-[a-z]+(?:-\d+)+)-(low|medium|high|xhigh|max)$/i.exec(own);
-  const claude = { runtime: 'claude', ...(same ? { model: same[1], effort: same[2] } : a.keptClaude?.model ? {} : { model: 'claude-sonnet-5-6' }) };
+  const home = Boolean(a.agyHomeHold);
+  const claude = { runtime: 'claude', ...(home && a.keptClaude?.model ? {} : same ? { model: same[1], effort: same[2] } : a.keptClaude?.model ? {} : { model: 'claude-sonnet-5-6' }) };
   // Only to what can run here (a newcomer may have Antigravity alone). Codex's `ready`: signed in AND its adapter is
   // already downloaded, so no 540 MB download starts unasked. A stand-in claude (OASIS_CLAUDE_BIN) decides its own sign-in.
   const claudeProblem = process.env.OASIS_CLAUDE_BIN ? null : claudeSignInProblem({ installed: !/not found/.test(resolveClaude().how), loggedIn: claudeLoggedInNow(), accounts: accounts.tokens.length });
   const codexReady = (await runtimesView().catch(() => null))?.codex?.ready === true;
-  const { targets, why } = moveTargets({ claudeProblem, claudeOut: accounts.allExhausted(), codexReady });
+  const { targets, why } = moveTargets({ claudeProblem, claudeOut: accounts.allExhausted(), codexReady: codexReady && !home });
   for (const to of targets.map((t) => (t === 'claude' ? claude : { runtime: 'codex' }))) {
     if (!waits()) return;
     try {
@@ -1042,6 +1069,11 @@ async function moveOffAntigravity(a) {
     } catch (e) { why.push(`${runtimeLabel(to.runtime)}: ${e.message}`); }
   }
   if (!why.length || !waits()) return;
+  if (home) {
+    hub.emit(a.id, 'notice', { subtype: 'move-booked', text: `It could not go back to its Claude account (${why.join('; ').slice(0, 240)}): it carries on here.` });
+    hub.log(`[${a.name}] could not go back to its Claude account (${why.join('; ').slice(0, 240)}): it stays on Antigravity`);
+    return;
+  }
   hub.emit(a.id, 'notice', { subtype: 'move-booked', text: `Antigravity's usage limit, and it could not move (${why.join('; ').slice(0, 240)}): its messages wait until ${clockOf(a.agyHeld)}.` });
 }
 
@@ -1330,7 +1362,11 @@ const commands = {
   /** Settings > Sound: install the local voice-typing helper now (ears.js startEarsInstall); asked again, its progress. */
   installEars() { return startEarsInstall((m) => hub.log(m)); },
   /** The helper's setup as it stands (read-only: the page's line while it sets itself up, Settings > Sound). */
-  earsSetup() { return earsSetupState(); },
+  earsSetup() { return { ...earsSetupState(), cloudReady: hasLiveScribe() }; },
+  conversation(request, ws, ctx) {
+    if (!ws || !fromOwnersPage(ctx)) throw new Error('Only your Oasis page can transcribe a conversation.');
+    return conversation(request);
+  },
   /** Settings > Sound > Voice messages: Whisper Turbo picked: install the graphics-card add-on now (once); asked again, its progress. */
   earsGpuAddon({ install }) { return install ? startGpuAddonInstall((m) => hub.log(m)) : gpuAddonState(); },
   /** Cohere Nano for voice messages, local: its add-on's state, or install it (once). */
@@ -1346,6 +1382,18 @@ const commands = {
   warmEars({ engine, model } = {}) {
     if (engine === 'elevenlabs' && hasLiveScribe()) return { warming: false, ready: true, model: `elevenlabs ${LIVE_SCRIBE_MODEL}` };
     return warmEars((m) => hub.log(m), model);
+  },
+  /**
+   * He started recording a voice message or note (VoiceMessage.tsx says so, and again every few minutes while he
+   * records): when this computer will hear it, its model loads now instead of after he presses send. His page only: it
+   * costs memory and a moment of the graphics card.
+   */
+  warmVoiceMessage({ transcriber, localModel } = {}, ws, ctx) {
+    const client = ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage) } : null);
+    const o = voiceOrigin({ ctx: client, agents: ownedAgents(), senders: readSenders() });
+    if (o.kind !== 'owner') throw new Error(`only his page starts the voice message model, not ${originWords(o)}`);
+    if (!messageIsLocal(transcriber)) return { warming: false, ready: false };
+    return warmMessageEars({ model: typeof localModel === 'string' ? localModel : null, log: (m) => hub.log(m) });
   },
   listAgents: () => snapshots(),
   /** The Summon circle: which agents this machine can run (Claude Code, Codex, Hermes, Grok, Gemini), signed in or not, and the line to install what is missing (runtimes.js). */
@@ -1669,6 +1717,7 @@ ${you.note}` : text);
    */
   setPermissionMode({ agentId, mode, restart }, ws, ctx) {
     const a = getAgent(agentId, { owned: true });
+    if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and stays in default mode`);
     lockGuard(a, ws, ctx, 'permission mode');
     // A raise (to acceptEdits or bypass) of an existing agent applies only after the owner's YES on Telegram or in the
     // engine's dialog, whoever asks, a stopped agent's next start included (confirm.js; Merge Goat's MEDIUM-HIGH).
@@ -1720,6 +1769,7 @@ ${you.note}` : text);
   setAllowedOnly({ agentId, agent, on }, ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned' || typeof a.setAllowedOnly !== 'function') throw new Error(a ? `${a.name}: allowed-only is for Claude agents the Oasis runs` : `unknown agent ${agentId ?? agent ?? ''}`);
+    if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and cannot be widened`);
     const next = on === true;
     if (next === Boolean(a.allowedOnly)) return { ok: true, data: { allowedOnly: next, applied: 'unchanged' } };
     const o = whoAsks(ws, ctx);
@@ -1783,6 +1833,7 @@ ${you.note}` : text);
   /** Claude in Chrome for an agent (chrome.js): restarts its process with the same session. */
   setChrome({ agentId, chrome }, ws, ctx) {
     const a = getAgent(agentId, { owned: true });
+    if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and cannot use Chrome`);
     lockGuard(a, ws, ctx, 'Chrome switch');
     // Under Strict permissions, Chrome on is a raise like a wider mode (Anorak 2 Dec 10:23): only after his YES.
     if (strictOn() && chrome === true && !a.chrome) {
@@ -1837,8 +1888,11 @@ ${you.note}` : text);
   },
   contextUsage({ agentId }) { return getAgent(agentId, { owned: true }).refreshContext(); },
 
-  kill({ agentId, keep = false, now = false }) {
+  kill({ agentId, keep = false, now = false, deleteCopy = false }, ws, ctx) {
     const a = getAgent(agentId);
+    const copyToDelete = !keep && deleteCopy === true && a.kind === 'owned' && a.building?.onlineMission && fromOwnersPage(ctx || wsContext(ws))
+      ? (a.building.cwd || a.cwd)
+      : null;
     if (a.kind === 'owned') {
       a.kill({ now });
       if (a.sessionId) {
@@ -1853,6 +1907,9 @@ ${you.note}` : text);
       hub.emit(agentId, 'status', { status: 'idle', reason: 'removed' });
       hub.emit(agentId, 'removed', {});
       hub.persist();
+      if (copyToDelete) {
+        setTimeout(() => { removeCleanMissionCopy(copyToDelete); }, 250).unref();
+      }
     }
     scheduleSnapshot();
     return { ok: true };
@@ -1903,6 +1960,7 @@ ${you.note}` : text);
   async changeRuntime({ agentId, agent, runtime, model, effort, sessionId, endpoint, mode: pickedMode, book, askedBy } = {}, _ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} runs in another window: only agents the Oasis runs change runtime` : `unknown agent ${agentId ?? agent ?? ''}`);
+    if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and stays on Claude`);
     const to = String(runtime || '').toLowerCase();
     if (to !== 'claude' && !ACP_RUNTIMES[to]) throw new Error(`unknown runtime ${runtime ?? ''} (claude, ${Object.keys(ACP_RUNTIMES).join(', ')})`);
     if (a.switchingNow) throw new Error(`${a.name} is moving now: ask again when it has moved`);
@@ -1967,7 +2025,7 @@ ${you.note}` : text);
     // come back with it, so there and back gives back what it had.
     const claudeSide = from === 'claude'
       ? { model: a.model || null, effort: a.effort || null, allowedTools: a.allowedTools || null, allowRules: a.allowRules || null, account: a.accountPin || null }
-      : (a.keptClaude || null);
+      : a.keptClaude ? { ...a.keptClaude, agyStays: undefined } : null; // a new move decides anew where it lives
     const spec = {
       id: a.id, name: a.name, cwd: a.cwd, identity, model: piEndpoint ? piEndpoint.model : (model || null), permissionMode: nextMode || null,
       effort: effort || null, worldTools: a.worldTools !== false, eyes: a.eyes === true, speak: a.speak, speakSet: true,
@@ -2076,6 +2134,7 @@ ${you.note}` : text);
   setBuildProfile({ agentId, agent, profile }, ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned' || typeof a.setBuildProfile !== 'function') throw new Error(a ? `${a.name}: a build profile is for Claude agents the Oasis runs` : `unknown agent ${agentId ?? agent ?? ''}`);
+    if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and cannot change its sandbox`);
     if (hasUnseen(profile)) throw new Error('the profile holds characters nobody can see (text turned around, zero-width, a blank that is no plain space, a line break): write it without them');
     const next = profile == null ? null : cleanBuildProfile(profile);
     if (profile != null && !next) throw new Error('a build profile is { model, allow: [Claude Code rules] }');
@@ -2162,10 +2221,67 @@ ${you.note}` : text);
     scheduleSnapshot();
     return { ok: true, data: { agentId: a.id, name, buildFor: show.id } };
   },
+  /**
+   * Spawn a fresh, isolated Claude keptBuild agent for one Online Mission (Hacker rules 1-4 & CLI audit, 22 Dec).
+   * Owner's Oasis page WebSocket ONLY (fromOwnersPage). Creates a fresh temporary `git archive` copy of OASIS_ROOT
+   * HEAD outside every agent's workspace (never edits a live folder, zero .env/data/keys/db), exposes only the 5
+   * file tools (`--tools Read,Write,Edit,Glob,Grep --strict-mcp-config`), and stamps the cleaned prompt with
+   * origin `{ kind: 'online-mission', author }` (never owner).
+   */
+  async runOnlineMission({ num, title, notes, author, confirmedPrompt } = {}, ws, ctx) {
+    if (!fromOwnersPage(ctx || wsContext(ws))) {
+      throw new Error("online missions can only be started from the owner's Oasis page");
+    }
+    const formatted = formatOnlineMissionPrompt({ num, title, notes, author });
+    if (!formatted.ok) throw new Error(formatted.error);
+    const origin = { kind: 'online-mission', author: formatted.author };
+    const finalStamped = stampText(formatted.prompt, origin);
+    if (typeof confirmedPrompt !== 'string' || confirmedPrompt !== finalStamped) {
+      throw new Error('confirmed mission prompt does not match the formatted message; review and try again');
+    }
+    const active = ownedAgents().filter((x) => x.building?.onlineMission && !x.building?.endedAt && Boolean(x.proc));
+    if (active.length + onlineMissionLaunching >= ONLINE_MISSION_AGENTS_MAX) {
+      throw new Error(`at most ${ONLINE_MISSION_AGENTS_MAX} isolated mission builders may run at once`);
+    }
+
+    onlineMissionLaunching += 1;
+    let copy;
+    try {
+      copy = await createCleanMissionCopy({ repoRoot: OASIS_ROOT, num: formatted.num });
+    } finally {
+      onlineMissionLaunching -= 1;
+    }
+
+    const baseName = `Mission #${formatted.num}`;
+    const existingNames = new Set([...agents.values()].map((x) => String(x.name || '').toLowerCase()));
+    let name = baseName;
+    for (let i = 2; existingNames.has(name.toLowerCase()); i++) name = `${baseName} (${i})`;
+    refreshKnownNames();
+    const why = agentNameRefusal(name);
+    if (why) throw new Error(why);
+
+    const building = makeOnlineMissionBuilding({ title: name, cwd: copy.cwd, num: formatted.num, now: now() });
+    const a = new Agent({
+      id: newId('agent'),
+      name,
+      cwd: copy.cwd,
+      worldTools: false,
+      chrome: false,
+      building,
+    }, hub);
+    addAgent(a);
+    hub.log(`[${name}] isolated online-mission builder in clean copy ${copy.cwd} (${copy.commit.slice(0, 8)}, mission #${formatted.num}, author "${formatted.author}")`);
+    a.start();
+    hub.persist();
+    a.send(formatted.prompt, { source: 'online-mission', origin, from: originFrom(origin) })
+      .catch((e) => hub.log(`[${name}] online mission prompt: ${e.message}`));
+    scheduleSnapshot();
+    return { ok: true, data: { agentId: a.id, name, cwd: copy.cwd, commit: copy.commit } };
+  },
   /** A build agent's build is over (its watcher, or the owner): its status says built (or where it stopped); it stays until he dismisses it. */
   async buildEnd({ agentId, agent, file, minutes, gates, failing }, ws, ctx) {
     const a = findAgent(agentId ?? agent);
-    if (!a || a.kind !== 'owned' || !a.buildFor) throw new Error(a ? `${a.name} is not a build agent` : `unknown agent ${agentId ?? agent ?? ''}`);
+    if (!a || a.kind !== 'owned' || (!a.buildFor && !a.building?.onlineMission)) throw new Error(a ? `${a.name} is not a build agent` : `unknown agent ${agentId ?? agent ?? ''}`);
     const o = whoAsks(ws, ctx);
     if (!(o.kind === 'owner' || o.kind === 'sender')) throw new Error(`a build is ended by the owner or a named sender, not by ${originWords(o)}`);
     const r = await a.endBuild({ file, minutes, gates, failing });
@@ -2180,7 +2296,7 @@ ${you.note}` : text);
    */
   async buildStop({ agentId, agent, why, minutes }, ws, ctx) {
     const a = findAgent(agentId ?? agent);
-    if (!a || a.kind !== 'owned' || !a.buildFor) throw new Error(a ? `${a.name} is not a build agent` : `unknown agent ${agentId ?? agent ?? ''}`);
+    if (!a || a.kind !== 'owned' || (!a.buildFor && !a.building?.onlineMission)) throw new Error(a ? `${a.name} is not a build agent` : `unknown agent ${agentId ?? agent ?? ''}`);
     const o = whoAsks(ws, ctx);
     if (!(o.kind === 'owner' || o.kind === 'sender')) throw new Error(`a build is stopped by the owner or a named sender, not by ${originWords(o)}`);
     const failing = buildStopLine(why);
@@ -2238,6 +2354,7 @@ ${you.note}` : text);
   setAllowedTools({ agentId, agent, tools }, ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned' || typeof a.setAllowedTools !== 'function') throw new Error(a ? `${a.name}: allowed tools are for Claude agents the Oasis runs` : `unknown agent ${agentId ?? agent ?? ''}`);
+    if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and cannot be widened`);
     lockGuard(a, ws, ctx, 'allowed tools');
     const next = cleanAllowedTools(tools);
     const now = a.allowedTools || [];
@@ -2454,7 +2571,7 @@ ${you.note}` : text);
     const a = findAgent(agentId ?? agent);
     if (!a) throw new Error(`unknown agent ${agentId ?? agent ?? ''}`);
     if (view !== 'look' && view !== 'around') throw new Error('view: look or around');
-    const pictures = (await captureViews(a.id, view) || []).filter((p) => p && typeof p.data === 'string' && p.data.length <= EYES_MAX && /^image\/(jpeg|png|webp)$/.test(p.mediaType || '')).slice(0, 6);
+    const pictures = usablePictures(await captureViews(a.id, view));
     if (pictures.length) return { ok: true, data: { pictures: saveViews(a, view, pictures), live: true } };
     if (view === 'look') {
       const card = cardKey(a) ? characters.read(cardKey(a)) : null;
@@ -3012,6 +3129,7 @@ const BUILDS_PER_AGENT = 8;
 const buildMirrors = new Map(); // '<villager id>|<build id>' -> { observer, path, agentId }
 /** At most this many build agents alive at once (one agent per video; Anorak 5 Dec 18:51: the Oasis must stay fast). */
 const BUILD_AGENTS_MAX = 4;
+let onlineMissionLaunching = 0;
 let buildsBusy = false;
 /** The build's transcript: a sessionPath under the Claude projects folders, else its session id's file; null until it exists. */
 function buildTranscript(b) {
@@ -3507,6 +3625,7 @@ function shutdown(sig) {
   journal.stop({ planned: true, reason: sig });
   scheduler.stop();
   stopEars();
+  stopMessageEars();
   stopClipWatchdog();
   telegram?.stop();
   for (const a of agents.values()) { if (a.kind === 'owned') a.kill(); else a.stop?.(); }

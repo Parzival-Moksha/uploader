@@ -31,7 +31,7 @@ sidebar_position: 1
 | Delete | Dismiss the open or selected agent (asks first) |
 | Click an agent | Select it; click again to open it |
 | Right click on the ground | With an agent selected: it walks there |
-| E in the circle on the plaza | Summon an agent |
+| E inside a Summoning Circle | Open the [summon menu](./agents.md#summon) when no agent is nearby |
 
 ## Menus
 

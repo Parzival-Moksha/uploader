@@ -8,31 +8,52 @@
 // when the engine has no ears) always hears the system default: a page cannot choose its microphone.
 
 import { collabRoomInView, useCollabSession } from '../collab/collab-session'
+import { collabVoiceCallUp } from '../collab/collab-voice'
 
 // ░▒▓ THE AGENT MIC FENCE (Hacker's 8B spec, 19 Dec) ▓▒░
 // In a Collab Room other people's voices are in the room: no agent path hears them. Every agent-path capture (voice
 // typing, voice messages, realtime calls, dictation, the VR mic, mic takes, the Gemini/OpenClaw/Realtime panels, the
-// Settings mic test) opens through agentGetUserMedia, which refuses while a room is in view. Entering a room stops
-// every capture it opened and tells its owner (onFenced), and fires 'oasis:agent-mic-fenced' so calls and dictation
-// end; leaving does NOT restart them. Only the collab voice module opens a mic in a room, with its own getUserMedia
-// (agent-mic-fence.test.ts fails on any other caller).
+// Settings mic test) opens through agentGetUserMedia, which refuses while a room is in view. A capture that becomes
+// forbidden is stopped and its owner told (onFenced), and 'oasis:agent-mic-fenced' fires; nothing restarts. Only the
+// collab voice module opens a mic for a room, with a call of its own (agent-mic-fence.test.ts fails on any other).
+//
+// One narrow opening (Anorakdev, 23 Dec; contract item 9): voice typing and voice messages to the owner's own agents
+// (`ownWords`) work in a welcomed, stable Online World while this page is not in room voice at all. Live calls, the
+// browser's own recognizer, the camera and every other capture stay shut in any room.
 
-export const AGENT_MIC_FENCED_LINE = 'Not while you are in a Collab Room: its people can be heard, so no agent listens.'
+export const AGENT_MIC_FENCED_LINE = 'Not now: in a shared world agents only get voice typing and voice messages, in an online world with room voice off.'
+export const AGENT_CAMERA_FENCED_LINE = 'Not while you are in a Collab Room: its people are in your view.'
 export const AGENT_MIC_FENCED_EVENT = 'oasis:agent-mic-fenced'
 
 export class AgentMicFencedError extends Error {
-  constructor() {
-    super(AGENT_MIC_FENCED_LINE)
+  constructor(line: string = AGENT_MIC_FENCED_LINE) {
+    super(line)
     this.name = 'AgentMicFencedError'
   }
 }
 
-/** May an agent path open the microphone (or camera) now? Never while a Collab Room is in view. */
-export function agentMicAllowed(): boolean {
-  return !collabRoomInView()
+/** A welcomed Online World, its snapshot in, and no room voice here: not joining, on or failed, and no call still up. */
+function quietOnlineVisit(): boolean {
+  const s = useCollabSession.getState()
+  return s.role === 'online' && s.status === 'live' && s.onlineWorldIn && !s.restoringLocal && !s.missionsVisible && s.voice === 'off'
 }
 
-const liveCaptures = new Map<MediaStream, (() => void) | undefined>()
+/** May an agent path open the microphone now? `ownWords`: voice typing or a voice message to the owner's own agent. */
+export function agentMicAllowed(ownWords = false): boolean {
+  // The session can say voice is off a moment before the old call is torn down (Merge Kid 5080): ask the call too.
+  if (collabVoiceCallUp()) return false
+  return !collabRoomInView() || (ownWords && quietOnlineVisit())
+}
+
+interface Capture { video: boolean; ownWords: boolean; onFenced?: () => void }
+
+/** The refusal for this capture, or null when it may be open. */
+function refusal(capture: Capture): AgentMicFencedError | null {
+  if (capture.video && collabRoomInView()) return new AgentMicFencedError(AGENT_CAMERA_FENCED_LINE)
+  return agentMicAllowed(capture.ownWords && !capture.video) ? null : new AgentMicFencedError()
+}
+
+const liveCaptures = new Map<MediaStream, Capture>()
 
 function stopStream(stream: MediaStream): void {
   for (const track of stream.getTracks()) {
@@ -50,32 +71,37 @@ export function agentCaptureCount(): number {
 
 export interface AgentCaptureOptions {
   devices?: Pick<MediaDevices, 'getUserMedia'>
-  /** Called once if a room comes into view while this capture is open (its tracks are already stopped). */
+  /** Called once if the fence shuts while this capture is open (its tracks are already stopped). */
   onFenced?: () => void
+  /** Voice typing or a voice message to the owner's own agent (see the narrow opening above). */
+  ownWords?: boolean
 }
 
 /**
- * The one way an agent path opens a mic or camera. Refused (AgentMicFencedError) while a room is in view, checked
- * before the browser asks and again when the grant lands (a room may have opened while the prompt was up).
+ * The one way an agent path opens a mic or camera. Refused (AgentMicFencedError) while the fence is shut, checked
+ * before the browser asks and again when the grant lands (a room or voice may have come while the prompt was up).
  */
 export async function agentGetUserMedia(constraints: MediaStreamConstraints, options: AgentCaptureOptions = {}): Promise<MediaStream> {
-  if (!agentMicAllowed()) throw new AgentMicFencedError()
+  const capture: Capture = { video: Boolean(constraints.video), ownWords: options.ownWords === true, onFenced: options.onFenced }
+  const before = refusal(capture)
+  if (before) throw before
   const devices = options.devices ?? navigator.mediaDevices
   const stream = await devices.getUserMedia(constraints)
-  if (!agentMicAllowed()) {
+  const after = refusal(capture)
+  if (after) {
     stopStream(stream)
-    throw new AgentMicFencedError()
+    throw after
   }
-  liveCaptures.set(stream, options.onFenced)
-  watchRoomEntry()
+  liveCaptures.set(stream, capture)
+  watchFence()
   return stream
 }
 
-/** Stops every open agent capture and tells its owner. Returns how many were stopped. */
-export function fenceAgentCaptures(): number {
-  const open = [...liveCaptures.entries()]
-  liveCaptures.clear()
-  for (const [stream, onFenced] of open) {
+/** Stops the open agent captures (all, or those picked) and tells their owners. Returns how many were stopped. */
+export function fenceAgentCaptures(picked: (capture: Capture) => boolean = () => true): number {
+  const open = [...liveCaptures.entries()].filter(([, capture]) => picked(capture))
+  for (const [stream] of open) liveCaptures.delete(stream)
+  for (const [stream, { onFenced }] of open) {
     stopStream(stream)
     try { onFenced?.() } catch { /* the owner's cleanup failing must not keep another mic open */ }
   }
@@ -85,15 +111,14 @@ export function fenceAgentCaptures(): number {
   return open.length
 }
 
-let watchingRoom = false
-/** Once per page: a room or Online Missions coming into view fences every agent capture. Leaving restarts nothing. */
-function watchRoomEntry(): void {
-  if (watchingRoom) return
-  watchingRoom = true
-  useCollabSession.subscribe((state, prev) => {
-    const fencedNow = state.role !== null || state.missionsVisible
-    const fencedBefore = prev.role !== null || prev.missionsVisible
-    if (fencedNow && !fencedBefore) fenceAgentCaptures()
+let watching = false
+/** Once per page: a capture that the session now forbids is stopped (a room comes, a visit wavers, voice is joined). */
+function watchFence(): void {
+  if (watching) return
+  watching = true
+  const forbidden = (capture: Capture) => refusal(capture) !== null
+  useCollabSession.subscribe(() => {
+    if ([...liveCaptures.values()].some(forbidden)) fenceAgentCaptures(forbidden)
   })
 }
 
@@ -166,6 +191,7 @@ export interface OpenMicOptions {
   choice?: MicChoice | null
   notice?: (text: string) => void
   onFenced?: () => void
+  ownWords?: boolean
 }
 
 /**
@@ -174,7 +200,7 @@ export interface OpenMicOptions {
  */
 export async function openMicrophone(audio: MediaTrackConstraints, options: OpenMicOptions = {}): Promise<MediaStream> {
   const devices = options.devices ?? navigator.mediaDevices
-  const open = (constraints: MediaTrackConstraints) => agentGetUserMedia({ audio: constraints }, { devices, onFenced: options.onFenced })
+  const open = (constraints: MediaTrackConstraints) => agentGetUserMedia({ audio: constraints }, { devices, onFenced: options.onFenced, ownWords: options.ownWords })
   const choice = options.choice !== undefined ? options.choice : getMicChoice()
   if (!choice) return open(audio)
   try {

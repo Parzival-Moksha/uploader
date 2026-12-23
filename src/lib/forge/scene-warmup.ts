@@ -24,6 +24,8 @@ export const WARM_CHUNK_VERTICES = 60_000
 export const WARM_CHUNK_OBJECTS = 4
 /** How often to look for new things once everything is warm. */
 export const WARM_IDLE_MS = 1000
+/** The arrival keeps its placeholder while shaders compile, with a bound on how long visuals can wait. */
+const ARRIVAL_SHADER_WAIT_MS = 500
 
 type Drawable = Object3D & { geometry: BufferGeometry; material: Material | Material[] }
 
@@ -103,15 +105,20 @@ export class SceneWarmer {
    * compiles its shaders under the scene's lights and the real frame's target, waits for the browser to
    * finish them, then uploads its textures one per frame. Resolves when done (at once when warming is off).
    */
-  precompile(object: Object3D): Promise<void> {
+  precompile(object: Object3D, shadersOnly = false): Promise<void> {
     const camera = this.lastCamera
     if (!this.stats.enabled || !camera || this.target === undefined) return Promise.resolve()
+    if (shadersOnly && !this.renderer.extensions.has('KHR_parallel_shader_compile')) return Promise.resolve()
     const drawables: Drawable[] = []
     object.traverse(o => { if (isDrawable(o)) drawables.push(o) })
     if (!drawables.length) return Promise.resolve()
     const lights: Light[] = []
     this.scene.traverseVisible(o => { if ((o as Light).isLight && o.layers.test(camera.layers)) lights.push(o as Light) })
     for (const d of drawables) for (const m of materialsOf(d)) if (!this.compiled.has(m)) { this.compiled.add(m); this.stats.compiledMaterials++ }
+    if (shadersOnly) {
+      try { return this.compile(drawables, camera, lights, undefined, ARRIVAL_SHADER_WAIT_MS).then(() => undefined, () => undefined) }
+      catch { return Promise.resolve() }
+    }
     const textures: Texture[] = []
     for (const d of drawables) for (const m of materialsOf(d)) for (const t of texturesOf(m)) textures.push(t)
     return this.compile(drawables, camera, lights).then(() => new Promise<void>(resolve => {
@@ -246,7 +253,7 @@ export class SceneWarmer {
   /** Compiles a few objects' shaders under the same lights, fog, environment and target as the real frame;
    *  resolves once the browser has finished them (not three's compileAsync: that throws inside a timer when a
    *  material is disposed before its shader is ready, and never resolves). */
-  private compile(batch: Drawable[], camera: Camera, lights: Light[], environment?: Texture | null): Promise<unknown> {
+  private compile(batch: Drawable[], camera: Camera, lights: Light[], environment?: Texture | null, waitMs?: number): Promise<unknown> {
     const scene = this.scene
     // compile() walks `group` for its materials and (as it is not the target) for lights too: the lights come from `lit`.
     const group = { traverse: (visit: (o: Object3D) => void) => batch.forEach(visit), traverseVisible: () => {} } as unknown as Object3D
@@ -262,7 +269,7 @@ export class SceneWarmer {
     renderer.setRenderTarget(this.target ?? null)
     try {
       const materials = renderer.compile(group, camera, lit)
-      return waitReady(renderer, materials)
+      return waitReady(renderer, materials, waitMs)
     } finally {
       renderer.setRenderTarget(before)
     }
@@ -308,7 +315,7 @@ export class SceneWarmer {
 /** Longest wait for the browser to finish a batch of shaders. */
 const READY_TIMEOUT_MS = 10_000
 
-function waitReady(renderer: WebGLRenderer, materials: Set<Material>): Promise<void> {
+function waitReady(renderer: WebGLRenderer, materials: Set<Material>, timeoutMs = READY_TIMEOUT_MS): Promise<void> {
   const started = performance.now()
   return new Promise(resolve => {
     const check = () => {
@@ -317,7 +324,7 @@ function waitReady(renderer: WebGLRenderer, materials: Set<Material>): Promise<v
         const program = (renderer.properties.get(material) as { currentProgram?: { isReady?: () => boolean } }).currentProgram
         if (program?.isReady && !program.isReady()) { pending = true; break }
       }
-      if (!pending || performance.now() - started > READY_TIMEOUT_MS) resolve()
+      if (!pending || performance.now() - started > timeoutMs) resolve()
       else window.setTimeout(check, 10)
     }
     check()
@@ -339,4 +346,9 @@ export function warmWaiting(): number {
 /** Compiles an object's shaders and uploads its textures before it is shown; resolves at once without a warmer. */
 export function precompileObject(object: Object3D): Promise<void> {
   return activeWarmer ? activeWarmer.precompile(object) : Promise.resolve()
+}
+
+/** Prepare first-view shaders in parallel with body setup, without synchronously uploading any textures. */
+export function precompileArrivalShaders(object: Object3D): Promise<void> {
+  return activeWarmer ? activeWarmer.precompile(object, true) : Promise.resolve()
 }

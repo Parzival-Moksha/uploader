@@ -11,6 +11,7 @@ import { useOasisStore } from '@/store/oasisStore'
 import { collectActorTargets, meleeBlocker } from './bolts/aim'
 import type { Vec3 } from './bolts/flight'
 import { canCastBolt, isTypingTarget } from './bolts/shared'
+import { isTouchInput } from '@/lib/touch-look'
 import { getPlayerAvatarHeight, REFERENCE_AVATAR_HEIGHT } from './combat-stance'
 import { MELEE, meleeContact, type MeleeSpell } from './melee'
 
@@ -70,7 +71,7 @@ export function MeleeLayer({ enabled }: { enabled: boolean }) {
       if (action) swing(action)
     }
     const onPress = (event: MouseEvent) => {
-      if (event.button !== 0 || event.target !== gl.domElement || isTypingTarget(event.target) || !available()) return
+      if (event.button !== 0 || isTouchInput(event) || event.target !== gl.domElement || isTypingTarget(event.target) || !available()) return
       event.preventDefault()
       event.stopImmediatePropagation()
       swing({ spell: selected })

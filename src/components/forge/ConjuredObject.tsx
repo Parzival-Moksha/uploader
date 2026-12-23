@@ -20,6 +20,7 @@ import React, { useRef, useState, useMemo, useEffect, useCallback } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { useGLTF, Html } from '@react-three/drei'
 import * as THREE from 'three'
+import { registerWalkModel } from '../../lib/forge/walk-model'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import type { ConjuredAsset } from '../../lib/conjure/types'
 import { useOasisStore } from '../../store/oasisStore'
@@ -133,6 +134,7 @@ export function ConjuredObject({ asset }: ConjuredObjectProps) {
     // Plain scene.clone() breaks skinned meshes — bones detach, mesh collapses.
     // This was the root cause of rigged models being unselectable.
     const clone = SkeletonUtils.clone(scene) as THREE.Group
+    registerWalkModel(clone, scene, animations)
     // ░▒▓ Sanitize + kill raycasting on every child mesh ▓▒░
     // Meshy/Tripo GLBs can have broken materials: alphaTest with bad depth config,
     // DoubleSide faces that corrupt the depth buffer, transparent=true on opaque geo.

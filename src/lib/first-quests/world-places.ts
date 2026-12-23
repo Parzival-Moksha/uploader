@@ -5,7 +5,7 @@
 // first agent will stand (village seat 0), so summoning makes someone appear inside it.
 // The ring stands ON the line a newcomer walks when he presses W: 7 m straight ahead, 1.8 m wide, so plain W ticks
 // quest 1 even with the facing up to about 15 degrees off (Anorak 3 Dec 12:42: Hustler's plain-W walk ticked it in one
-// try of three when it stood 2.5 m aside with 1.4 m). Behind it the summon circle (faint while quest 1 is current), the
+// try of three when it stood 2.5 m aside with 1.4 m). Behind it the summon marker (only during that quest), the
 // dummy a little to the left on screen. All are in the landing camera's view without turning, and none overlaps another
 // on the ground. (Facing +z the avatar camera's right is -x: +x is on screen-left. Hustler, 2 Dec.) Pure numbers.
 

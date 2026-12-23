@@ -16,11 +16,17 @@
  * Rejoin token (the hold of d899ce30): a guest's or peer's welcome carries a single-use token for its own seat; a
  * dropped link (and, for a guest, a reload) comes back on it, not on a newer room id (guests never learn one). A guest
  * keeps it for the tab in sessionStorage under `oasis-collab-resume` with the room id it belongs to; a peer in memory.
+ *
+ * Visitor by link (23 Dec): `#world=`, `#code=` or `#invite=` on the collab site. The page is a guest's page in every way
+ * (the save fence, no local worlds, no tools) with `visitor` set: it enters an Online World with a pass (visitor-pass.ts)
+ * instead of joining a shared room. What the link says stays in this module's memory until the pass is given.
  */
 import { create } from 'zustand'
 import type { CollabSeat } from './collab-client'
 import type { OnlineWorldMeta } from './collab-online-types'
-import { COLLAB_SWITCHES_DEFAULT, sanitizeCollabSwitches, type CollabSwitches } from '../../../packages/oasis-room-server/src/collab-sanitize'
+import { parseVisitLink, visitorPass, type VisitLink } from './visitor-pass'
+import type { VisitQuestion } from './visit-lines'
+import { COLLAB_SWITCHES_DEFAULT, sanitizeCollabSwitches, type CollabSwitches, type CollabTalk } from '../../../packages/oasis-room-server/src/collab-sanitize'
 
 export type CollabRole = 'host' | 'guest' | 'peer' | 'online'
 export type CollabStatus = 'idle' | 'connecting' | 'live' | 'ended' | 'error'
@@ -31,18 +37,22 @@ export const COLLAB_VOICE_STOPPED_LINE = 'Voice stopped with the connection.'
 
 const HOST_KEY = 'oasis-collab-host'
 const GUEST_KEY = 'oasis-collab-join'
-/** This tab's 6A switches (Ghost, who can talk, cards): kept for the tab so a reload does not show a ghost. */
+/** This tab's 6A switches (Ghost, who can talk, cards) for legacy Collab Rooms. Online World talk stays in its own slot. */
 const SWITCH_KEY = 'oasis-collab-switches'
+/** Online World visit-scoped talk choice: survives reload/drop for the same world; cleared on Go Local, kick, or a different world. */
+const ONLINE_VISIT_TALK_KEY = 'oasis-collab-online-talk'
 /** A guest's rejoin token for this tab, with the room id it was given under. */
 const RESUME_KEY = 'oasis-collab-resume'
 const ROOM_ID = /^[A-Za-z0-9_-]{22}$/
 const TOKEN = /^[A-Za-z0-9_-]{22}$/
 const JOIN_CODE = /^[A-Za-z0-9]{6}$/
 
-/** What a person pastes into Online Join: an invite link (`…#join=<room>`), a bare 22-char invite token, or a 6-char room code. */
-export function parseOnlineJoinInput(text: string): { code: string } | { invite: string } | null {
+/** What a person pastes into Online Join: an invite link (`…#join=<room>`), a visitor link, a bare 22-char invite token, or a 6-char room code. */
+export function parseOnlineJoinInput(text: string): VisitLink | null {
   const value = String(text || '').trim()
   if (!value) return null
+  const visit = value.includes('#') ? parseVisitLink(value.slice(value.indexOf('#'))) : null
+  if (visit) return visit
   const fromInvite = parseCollabJoinInput(value)
   if (fromInvite) return { invite: fromInvite }
   const normalizedCode = value.replace(/[\s-]+/g, '').toUpperCase()
@@ -60,6 +70,15 @@ export function isCollabRoomId(value: unknown): value is string {
 /** The invite: the room id in the fragment only. */
 export function collabInviteLink(room: string): string {
   return `${COLLAB_PUBLIC_ORIGIN}/#join=${room}`
+}
+
+/** What the world's owner gives somebody without an Oasis: a public world by its id, an unlisted one by its code, a private
+ *  one by the invite of the room that is open now. Null when there is nothing to give. */
+export function collabVisitorLink(world: Pick<OnlineWorldMeta, 'id' | 'visibility' | 'code'>, room: string | null): string | null {
+  const what = world.visibility === 'public' ? `world=${world.id}`
+    : world.visibility === 'unlisted' ? world.code && `code=${world.code}`
+      : room && `invite=${room}`
+  return what ? `${COLLAB_PUBLIC_ORIGIN}/#${what}` : null
 }
 
 /** `#join=<room>` (alone or among other fragment parts) -> the room id, or null. */
@@ -104,6 +123,29 @@ export function collabGuestEndpoint(): string {
 let pendingSecret: string | null = null
 let guestActive = false
 let guestSnapshotApplied = false
+
+let visitLink: VisitLink | null = null
+let visitPassword: string | undefined
+
+/** Where this visitor is going: the link they opened, the one this tab's visit came by, or the world it was in. */
+export function visitTarget(): VisitLink | null {
+  const worldId = visitorPass.worldId()
+  return visitLink ?? visitorPass.link() ?? (worldId ? { world: worldId } : null)
+}
+/** The typed password, once. */
+export function takeVisitPassword(): string | undefined {
+  const password = visitPassword
+  visitPassword = undefined
+  return password
+}
+/** That try never reached the room server: the next one says it again. */
+export function keepVisitPassword(password: string | undefined): void {
+  visitPassword = password
+}
+/** The link is kept beside the pass from here on, for this visit only. */
+export function visitAdmitted(): void {
+  visitLink = null
+}
 
 /** One-shot Online World enter payload held in module memory ONLY (passwords & invites never touch Zustand or storage). */
 export interface OnlineEnterPayload {
@@ -154,6 +196,22 @@ export function markCollabGuestSnapshot(): void {
   if (!guestActive) return
   guestSnapshotApplied = true
   if (!useCollabSession.getState().guestWorldIn) useCollabSession.setState({ guestWorldIn: true })
+}
+/** An Online World's initial snapshot has been applied into this page's store (safe for spawn/village placement). */
+export function markCollabOnlineSnapshot(): void {
+  const s = useCollabSession.getState()
+  if (s.role !== 'online' || s.restoringLocal) return
+  if (!s.onlineWorldIn) useCollabSession.setState({ onlineWorldIn: true })
+}
+/** Distinct scene/solids/village cache key: separates every Online World visit from the underlying local activeWorldId. */
+export function effectiveWorldSceneKey(
+  activeWorldId: string | null | undefined,
+  session: Pick<CollabSessionState, 'role' | 'onlineWorld' | 'epoch'> & { visitor?: boolean } = useCollabSession.getState(),
+): string {
+  if ((session.role === 'online' || (session.role === 'guest' && session.visitor)) && session.onlineWorld?.id) {
+    return `online:${session.onlineWorld.id}:${session.epoch}`
+  }
+  return String(activeWorldId || '')
 }
 export function collabGuestHoldsWorld(): boolean {
   return guestActive && guestSnapshotApplied
@@ -221,6 +279,87 @@ function readStoredGuest(): string | null {
   } catch { return null }
 }
 
+interface OnlineVisitTalk {
+  keys: string[]
+  talk: CollabTalk
+}
+
+let memoryOnlineVisitTalk: OnlineVisitTalk | null = null
+let activeOnlineVisitKeys: string[] = []
+let pendingOnlineEnterKey: string | null = null
+let pendingOnlineMatched = false
+let pendingOnlineProvisionalRestriction = false
+let pendingOnlineTalkTouched = false
+
+function onlinePayloadKey(payload: OnlineEnterPayload): string | null {
+  if (typeof payload.world === 'string' && payload.world.trim()) return `w:${payload.world.trim()}`
+  if (typeof payload.code === 'string' && payload.code.trim()) return `c:${payload.code.trim().toUpperCase()}`
+  if (typeof payload.invite === 'string' && payload.invite.trim()) return `i:${payload.invite.trim()}`
+  return null
+}
+
+function isCollabTalk(value: unknown): value is CollabTalk {
+  return value === 'all' || value === 'host' || value === 'none'
+}
+
+function readOnlineVisitTalk(): OnlineVisitTalk | null {
+  if (typeof window === 'undefined') return memoryOnlineVisitTalk
+  try {
+    const raw = window.sessionStorage.getItem(ONLINE_VISIT_TALK_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<OnlineVisitTalk>
+    if (!isCollabTalk(parsed.talk) || !Array.isArray(parsed.keys)) return null
+    const keys = parsed.keys.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 128).slice(0, 8)
+    return keys.length ? { keys, talk: parsed.talk } : null
+  } catch {
+    return memoryOnlineVisitTalk
+  }
+}
+
+function writeOnlineVisitTalk(keys: string[], talk: CollabTalk): void {
+  const unique = Array.from(new Set(keys.filter(Boolean)))
+  // Keep w:<worldId> plus the newest aliases so 7+ code rotations never crowd out the newest code (Merge Goat #4).
+  const worldKeys = unique.filter(k => k.startsWith('w:'))
+  const otherKeys = unique.filter(k => !k.startsWith('w:'))
+  const kept = [...worldKeys, ...otherKeys.slice(-Math.max(0, 8 - worldKeys.length))].slice(0, 8)
+  const record: OnlineVisitTalk = { keys: kept, talk }
+  memoryOnlineVisitTalk = record
+  if (kept.length === 0) { storage(ONLINE_VISIT_TALK_KEY, null); return }
+  storage(ONLINE_VISIT_TALK_KEY, JSON.stringify(record))
+}
+
+/** Keeps the current Online World visit's aliases (id, active 6-char code, active invite room) up to date across welcome and rotations.
+ *  When a visitor's world card omits `code` (mine:false, code:null), existing `c:` aliases are KEPT so reload with the same code preserves Nobody. */
+function mergeOnlineVisitAliases(
+  world: Pick<OnlineWorldMeta, 'id' | 'code'> | null,
+  inviteRoom: string | null | undefined,
+  talk: CollabTalk,
+  baseKeys: string[] = activeOnlineVisitKeys,
+): void {
+  const hasNewCode = typeof world?.code === 'string' && world.code.trim().length > 0
+  const hasNewInvite = Boolean(inviteRoom && isCollabRoomId(inviteRoom))
+  const nextKeys = baseKeys.filter(k => {
+    if (hasNewCode && k.startsWith('c:')) return false
+    if (hasNewInvite && k.startsWith('i:')) return false
+    return true
+  })
+  if (world?.id) nextKeys.push(`w:${world.id}`)
+  if (hasNewCode && world?.code) nextKeys.push(`c:${world.code.trim().toUpperCase()}`)
+  if (hasNewInvite && inviteRoom) nextKeys.push(`i:${inviteRoom}`)
+  activeOnlineVisitKeys = Array.from(new Set(nextKeys))
+  writeOnlineVisitTalk(activeOnlineVisitKeys, talk)
+}
+
+function clearOnlineVisitTalk(): void {
+  memoryOnlineVisitTalk = null
+  activeOnlineVisitKeys = []
+  pendingOnlineEnterKey = null
+  pendingOnlineMatched = false
+  pendingOnlineProvisionalRestriction = false
+  pendingOnlineTalkTouched = false
+  storage(ONLINE_VISIT_TALK_KEY, null)
+}
+
 function readStoredSwitches(): CollabSwitches {
   if (typeof window === 'undefined') return { ...COLLAB_SWITCHES_DEFAULT }
   try {
@@ -255,6 +394,18 @@ interface CollabSessionState {
   epoch: number
   /** Guest: the host's world is in this page (the joining screen leaves). */
   guestWorldIn: boolean
+  /** This page came through a visitor link; true until it reloads. */
+  visitor: boolean
+  /** A visitor's open question on the joining screen. */
+  visitQuestion: VisitQuestion | null
+  /** Seconds the server asked to wait, when it said so. */
+  visitWaitSec: number | null
+  /** Their answer: a password, or just try again. */
+  answerVisit: (password?: string) => void
+  /** Online World: the owner's rule lets this person write (an older server has no such rule). */
+  canSpeak: boolean
+  /** Online World (v1): initial snapshot from server is in this page (guards spawn/village until snapshot arrives). */
+  onlineWorldIn: boolean
   /** Online World (v1): active world metadata from server, live edit permission, and whether this install owns it. */
   onlineWorld: OnlineWorldMeta | null
   onlineCanEdit: boolean
@@ -285,11 +436,12 @@ interface CollabSessionState {
   /** Online Oasis v1: enter an Online World by id, 6-char code, or host invite (payload kept in module memory only). */
   startEnteringOnline: (payload: OnlineEnterPayload, returnLocalWorldId: string | null) => void
   /** Online Oasis v1: server welcome received for an Online World visit. */
-  onlineWelcomed: (world: OnlineWorldMeta, canEdit: boolean, host: boolean, inviteRoom?: string | null) => void
+  onlineWelcomed: (world: OnlineWorldMeta, canEdit: boolean, host: boolean, inviteRoom?: string | null, canSpeak?: boolean) => void
   /** Online Oasis v1: server pushed updated world settings or edit permission mid-visit. */
-  setOnlineWorldMeta: (world: OnlineWorldMeta, canEdit: boolean) => void
-  /** Online Oasis v1: hold save fence while local world reloads after leaving an Online World. */
-  beginRestoreLocal: (message?: string | null) => void
+  setOnlineWorldMeta: (world: OnlineWorldMeta, canEdit: boolean, canSpeak?: boolean) => void
+  /** Online Oasis v1: hold save fence while local world reloads after leaving an Online World.
+   *  Pass keepOnlineVisitTalk=true on a dropped connection so re-entering the same world keeps Nobody. */
+  beginRestoreLocal: (message?: string | null, options?: { keepOnlineVisitTalk?: boolean }) => void
   /** Online Oasis v1: local world finished reloading — safe to unlatch save fence. */
   finishRestoreLocal: () => void
   /** The connect learned the room (and, for the host, its token). */
@@ -300,18 +452,32 @@ interface CollabSessionState {
   stop: (message?: string | null) => void
 }
 
-type InitialState = Pick<CollabSessionState, 'role' | 'room' | 'status' | 'message' | 'hostWorldId'>
+type InitialState = Pick<CollabSessionState, 'role' | 'room' | 'status' | 'message' | 'hostWorldId' | 'visitor'>
+
+/** Takes an invite or a visitor link off the address bar. */
+export function stripCollabLink(): void {
+  const { hash, pathname, search } = window.location
+  if (!parseVisitLink(hash) && !parseCollabJoinFragment(hash)) return
+  try { window.history.replaceState(window.history.state, '', pathname + search) } catch { /* ignore */ }
+}
 
 function initialState(): InitialState {
-  const none: InitialState = { role: null, room: null, status: 'idle', message: null, hostWorldId: null }
+  const none: InitialState = { role: null, room: null, status: 'idle', message: null, hostWorldId: null, visitor: false }
   if (typeof window === 'undefined') return none
   if (isCollabSite()) {
     // A guest's invite: read once at boot, kept for this tab, stripped from the address bar. The guest fence is up
     // before the page loads any world.
-    const fromHash = parseCollabJoinFragment(window.location.hash)
-    if (fromHash) {
-      storage(GUEST_KEY, fromHash)
-      try { window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search) } catch { /* ignore */ }
+    visitLink = parseVisitLink(window.location.hash)
+    const fromHash = visitLink ? null : parseCollabJoinFragment(window.location.hash)
+    // A new link takes the place of whatever this tab was in.
+    if (visitLink) storage(GUEST_KEY, null)
+    if (visitLink || fromHash) visitorPass.forget()
+    if (visitLink) forgetCollabResume()
+    if (fromHash) storage(GUEST_KEY, fromHash)
+    stripCollabLink()
+    if (visitTarget()) {
+      latchCollabGuest()
+      return { ...none, role: 'guest', room: visitorPass.worldId(), status: 'connecting', visitor: true }
     }
     const guest = fromHash || readStoredGuest()
     if (guest) {
@@ -334,6 +500,15 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
   setSeats: (seats, hidden) => set({ seats, hiddenSeats: hidden }),
   epoch: 0,
   guestWorldIn: false,
+  visitQuestion: null,
+  visitWaitSec: null,
+  answerVisit: password => {
+    if (!get().visitor || !get().visitQuestion) return
+    visitPassword = password || undefined
+    set(state => ({ visitQuestion: null, visitWaitSec: null, status: 'connecting', message: null, epoch: state.epoch + 1 }))
+  },
+  canSpeak: true,
+  onlineWorldIn: false,
   onlineWorld: null,
   onlineCanEdit: false,
   onlineIsHost: false,
@@ -349,8 +524,26 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
   setSwitches: change => {
     const clean = sanitizeCollabSwitches(change)
     if (!clean) return
-    const next = { ...get().switches, ...clean }
-    storage(SWITCH_KEY, JSON.stringify(next))
+    const state = get()
+    const next = { ...state.switches, ...clean }
+    if (state.role === 'online') {
+      // Online visits NEVER overwrite the legacy Collab Room talk switch in SWITCH_KEY (Hacker + Merge Goat + Merge Kid).
+      if (clean.ghost !== undefined || clean.cards !== undefined) {
+        const legacy = readStoredSwitches()
+        storage(SWITCH_KEY, JSON.stringify({
+          ghost: clean.ghost !== undefined ? next.ghost : legacy.ghost,
+          talk: legacy.talk,
+          cards: clean.cards !== undefined ? next.cards : legacy.cards,
+        }))
+      }
+      if (clean.talk !== undefined) {
+        pendingOnlineProvisionalRestriction = false
+        if (!state.onlineWorld) pendingOnlineTalkTouched = true
+        else writeOnlineVisitTalk(activeOnlineVisitKeys, next.talk)
+      }
+    } else {
+      storage(SWITCH_KEY, JSON.stringify(next))
+    }
     set({ switches: next })
   },
   rotated: room => {
@@ -360,6 +553,7 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
       const stored = readStoredHost()
       if (stored && stored.room === get().room) storage(HOST_KEY, JSON.stringify({ ...stored, room }))
     } else if (role === 'guest') storage(GUEST_KEY, room)
+    else if (role === 'online') mergeOnlineVisitAliases(null, room, get().switches.talk)
     set({ room })
   },
   hostToken: () => {
@@ -371,26 +565,47 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
     pendingSecret = secret
     storage(HOST_KEY, null)
     forgetCollabResume()
-    set(state => ({ role: 'host', room: null, hostWorldId: worldId, status: 'connecting', message: null, people: 0, epoch: state.epoch + 1 }))
+    set(state => ({ role: 'host', room: null, hostWorldId: worldId, switches: readStoredSwitches(), status: 'connecting', message: null, people: 0, epoch: state.epoch + 1 }))
   },
   startJoining: room => {
     if (isCollabSite() || !isCollabRoomId(room) || get().role) return
     forgetCollabResume()
-    set(state => ({ role: 'peer', room, hostWorldId: null, status: 'connecting', message: null, people: 0, epoch: state.epoch + 1 }))
+    set(state => ({ role: 'peer', room, hostWorldId: null, switches: readStoredSwitches(), status: 'connecting', message: null, people: 0, epoch: state.epoch + 1 }))
   },
   startEnteringOnline: (payload, returnLocalWorldId) => {
     if (isCollabSite()) return
     pendingOnlineEnter = { ...payload }
     forgetCollabResume()
+    const enterKey = onlinePayloadKey(payload)
+    const stored = readOnlineVisitTalk()
+    const sameVisit = Boolean(stored && enterKey && stored.keys.includes(enterKey))
+    // Unknown code/invite after a dropped restricted visit (e.g. host rotated code while disconnected):
+    // start frame 1 with the retained restriction until welcome identifies the world, then relax if it is a different visit.
+    const unknownTarget = Boolean(enterKey && !enterKey.startsWith('w:') && !sameVisit)
+    const provisionalRestriction = Boolean(unknownTarget && stored && stored.talk !== 'all')
+    const visitTalk: CollabTalk = (sameVisit || provisionalRestriction) && stored ? stored.talk : 'all'
+    // Do NOT overwrite the stored Online visit talk slot before welcome (Hacker B + Anorakdev): a failed attempt
+    // (busy/denied/wrong code/server down) must never wipe the kept Nobody of the world the player was just in.
+    pendingOnlineEnterKey = enterKey
+    pendingOnlineMatched = sameVisit
+    pendingOnlineProvisionalRestriction = provisionalRestriction
+    pendingOnlineTalkTouched = false
+    activeOnlineVisitKeys = sameVisit && stored ? [...stored.keys] : (enterKey ? [enterKey] : [])
+    const legacy = readStoredSwitches()
     set(state => ({
       role: 'online',
       room: null,
       hostWorldId: null,
+      onlineWorldIn: false,
       onlineWorld: null,
       onlineCanEdit: false,
+      canSpeak: true,
       onlineIsHost: false,
       returnLocalWorldId: state.returnLocalWorldId || returnLocalWorldId,
       restoringLocal: false,
+      // Update switches.talk in the SAME set() as role so helloSwitches carries the exact kept choice on frame 1
+      // without ever touching the legacy Collab Room talk choice in SWITCH_KEY.
+      switches: { ghost: legacy.ghost, cards: legacy.cards, talk: visitTalk },
       status: 'connecting',
       message: null,
       people: 0,
@@ -402,30 +617,64 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
       epoch: state.epoch + 1,
     }))
   },
-  onlineWelcomed: (world, canEdit, host, inviteRoom = null) => {
+  onlineWelcomed: (world, canEdit, host, inviteRoom = null, canSpeak = true) => {
+    const stored = readOnlineVisitTalk()
+    const worldKey = `w:${world.id}`
+    const sameWorld = Boolean(
+      stored && (stored.keys.includes(worldKey) || (pendingOnlineEnterKey && stored.keys.includes(pendingOnlineEnterKey))),
+    )
+    const currentSwitches = get().switches
+    // An explicit talk change clicked while connecting always wins over stored visit talk or provisional relaxation (Hacker rd-fb55).
+    // Otherwise: same world keeps stored talk; different world after provisional unknown-code restriction relaxes to 'all'.
+    const effectiveTalk: CollabTalk = pendingOnlineTalkTouched
+      ? currentSwitches.talk
+      : sameWorld && stored && !pendingOnlineMatched
+        ? stored.talk
+        : !sameWorld && pendingOnlineProvisionalRestriction
+          ? 'all'
+          : currentSwitches.talk
+    const baseKeys = sameWorld && stored ? [...stored.keys] : []
+    if (pendingOnlineEnterKey && !baseKeys.includes(pendingOnlineEnterKey)) baseKeys.push(pendingOnlineEnterKey)
+    mergeOnlineVisitAliases(world, inviteRoom, effectiveTalk, baseKeys)
+    pendingOnlineEnterKey = null
+    pendingOnlineMatched = false
+    pendingOnlineProvisionalRestriction = false
+    pendingOnlineTalkTouched = false
     set({
       onlineWorld: world,
       onlineCanEdit: canEdit,
       onlineIsHost: host,
+      canSpeak,
       room: inviteRoom && isCollabRoomId(inviteRoom) ? inviteRoom : null,
+      ...(effectiveTalk !== currentSwitches.talk ? { switches: { ...currentSwitches, talk: effectiveTalk } } : {}),
       status: 'live',
       message: null,
     })
   },
-  setOnlineWorldMeta: (world, canEdit) => {
-    set({ onlineWorld: world, onlineCanEdit: canEdit })
+  setOnlineWorldMeta: (world, canEdit, canSpeak = true) => {
+    if (get().role === 'online') mergeOnlineVisitAliases(world, null, get().switches.talk)
+    set({ onlineWorld: world, onlineCanEdit: canEdit, canSpeak })
   },
-  beginRestoreLocal: (message = null) => {
+  beginRestoreLocal: (message = null, options = {}) => {
     pendingOnlineEnter = null
+    pendingOnlineEnterKey = null
+    pendingOnlineMatched = false
+    pendingOnlineProvisionalRestriction = false
+    pendingOnlineTalkTouched = false
     forgetCollabResume()
+    if (!options.keepOnlineVisitTalk) clearOnlineVisitTalk()
+    const legacy = readStoredSwitches()
     set(state => ({
       role: null,
       room: null,
       hostWorldId: null,
+      onlineWorldIn: false,
       onlineWorld: null,
       onlineCanEdit: false,
+      canSpeak: true,
       onlineIsHost: false,
       restoringLocal: Boolean(state.returnLocalWorldId),
+      switches: legacy,
       status: message ? 'ended' : 'idle',
       message,
       people: 0,
@@ -452,17 +701,25 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
     pendingOnlineEnter = null
     forgetCollabResume()
     const role = get().role
+    if (get().visitor) { visitorPass.forget(); visitLink = null; visitPassword = undefined }
     if (role === 'guest') storage(GUEST_KEY, null)
     else if (role === 'host') storage(HOST_KEY, null)
+    else if (role === 'online' || role === null) clearOnlineVisitTalk()
+    const legacy = readStoredSwitches()
     // Voice that was on (or already stopped by the connection's end) keeps its stopped line for the ended panel.
     set(state => ({
       role: null,
       room: null,
       hostWorldId: null,
+      visitQuestion: null,
+      visitWaitSec: null,
+      onlineWorldIn: false,
       onlineWorld: null,
       onlineCanEdit: false,
+      canSpeak: true,
       onlineIsHost: false,
       restoringLocal: role === 'online' ? Boolean(state.returnLocalWorldId) : state.restoringLocal,
+      switches: legacy,
       status: message ? 'ended' : 'idle',
       message,
       people: 0,
@@ -475,6 +732,13 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
     }))
   },
 }))
+
+// A link pasted into this tab's address bar changes only the fragment: the page starts over with it.
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && isCollabSite()) {
+  window.addEventListener('hashchange', () => {
+    if (parseVisitLink(window.location.hash) || parseCollabJoinFragment(window.location.hash)) window.location.reload()
+  })
+}
 
 let roomBodiesInScene = 0
 /** The presence layer reports, after each commit, how many of the room's people and agents it has in the scene. */

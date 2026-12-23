@@ -6,7 +6,7 @@
 //   node packages/oasis-agent-engine/scripts/hermes-remote-smoke.mjs
 //
 // 1. The line: ssh gets BatchMode, keep-alive and the reverse forward; Hermes works in the remote home folder.
-// 2. World tools through the line: only the free tools reach the remote Hermes; clear_world never reaches the Oasis.
+// 2. World tools through the line: every tool listed, one that changes worlds asks first; its own say_to_agent and my_card.
 // 3. The network drops mid-turn, the host stays off for two tries, comes back: the agent reconnects by itself, loads
 //    its session, is told to carry on and gets the cut-off message again.
 // 4. The network drops while idle: no retries; the next message brings the line back.
@@ -31,6 +31,9 @@ const SSH_DIR = path.join(tmp, 'ssh');
 const FAKE_DIR = path.join(tmp, 'pi');
 fs.mkdirSync(SSH_DIR, { recursive: true });
 fs.mkdirSync(FAKE_DIR, { recursive: true });
+// Strict permissions on for this engine, so the gate asks before a world change (off by default since 9 Dec). The
+// gate's own three tools ask nothing even so.
+fs.writeFileSync(path.join(tmp, 'agent-engine.strict.local.json'), JSON.stringify({ on: true }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = false;
 const check = (label, ok, extra = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${extra ? '  ' + extra : ''}`); if (!ok) failed = true; };
@@ -71,6 +74,8 @@ async function startEngine() {
     env: {
       ...process.env, OASIS_PORT: String(PORT), OASIS_ROSTER: ROSTER, OASIS_TELEGRAM: '0', OASIS_LOOKS: '0', OASIS_CLIP_WATCHDOG: '0', OASIS_SCHEDULE_START_MS: '3600000',
       OASIS_WEB_URL: `http://127.0.0.1:${oasis.address().port}`, OASIS_RECONNECT_S: '1,2,3', FAKE_PORT_SHIFT: '1000',
+      // What the fake ssh and the fake agent behind it read (agents start from a list of environment names, child-env.js).
+      OASIS_KEEP_ENV: 'FAKE_SSH_DIR,FAKE_SSH_REMOTE,FAKE_PORT_SHIFT',
       OASIS_SSH: JSON.stringify([process.execPath, path.join(HERE, 'fake-ssh.mjs')]), FAKE_SSH_DIR: SSH_DIR,
       FAKE_SSH_REMOTE: JSON.stringify([process.execPath, path.join(HERE, 'fake-acp.mjs'), FAKE_DIR]),
     },
@@ -137,10 +142,22 @@ try {
   await c.cmd('respond', { agentId: id, requestId: card.requestId, behavior: 'deny' });
   await c.until(m, kindOf('turn.end'), 15000, 'world turn');
   const w = reply(m);
-  check('the remote Hermes sees every tool through the line', /world tools: get_world_info,clear_world,generate_image;/.test(w), w);
+  check('the remote Hermes sees every tool through the line, and the three of its own', /world tools: get_world_info,clear_world,generate_image,say_to_agent,my_card,look_around;/.test(w), w);
   check('it reads the world through the line', /World "Fake Oasis"/.test(w));
   check('no forward warning: the line carries the world tools', !logs.join('').includes('remote port forwarding failed'));
   check('denied, clear_world never reaches the Oasis', /clear_world refused: true/.test(w) && !oasisCalls.includes('call clear_world'), oasisCalls.join(','));
+
+  // 2b. a message to another agent through the gate: under its own name, as an agent's, without a card for the owner
+  const bea = await c.cmd('spawnAgent', { name: 'Bea', runtime: 'hermes', remote: { host: 'og' } });
+  await c.until(0, (e) => e.agentId === bea.id && e.kind === 'init', 15000, 'Bea up');
+  m = c.mark();
+  await c.cmd('send', { agentId: id, text: 'SAYTO:Bea' });
+  const got = await c.until(m, (e) => e.agentId === bea.id && e.kind === 'user.sent' && !e.history, 15000, 'the message at Bea');
+  await c.until(m, kindOf('turn.end'), 15000, 'the sending turn');
+  check('say_to_agent: the other agent gets it', /hello from the other machine/.test(got.text), got.text);
+  check('it counts as that agent, never as the owner', got.from?.kind === 'agent' && got.from?.name === 'Og (fake)', JSON.stringify(got.from));
+  check('it asked for no card and the answer says delivered', !c.events.slice(m).some(kindOf('permission.request')) && /said: (?!refused)/.test(reply(m)), reply(m));
+  await c.cmd('kill', { agentId: bea.id });
 
   // 3. the network drops mid-turn; the host stays off for two tries; then it comes back
   m = c.mark();

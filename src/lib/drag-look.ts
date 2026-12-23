@@ -12,6 +12,11 @@
 export const LOCK_ANSWER_MS = 1600
 export const DRAG_START_PX = 4
 
+export function isDesktopFirefox(): boolean {
+  if (typeof navigator === 'undefined') return false
+  return /Firefox\/\d/i.test(navigator.userAgent) && !/Android|Mobile|Tablet/i.test(navigator.userAgent)
+}
+
 type PushDelta = (x: number, y: number, timeStamp?: number) => void
 type Notify = (text: string, tone?: 'info' | 'warn' | 'error') => void
 
@@ -68,8 +73,12 @@ function readRenderer(): string | null {
 }
 
 function announce(): void {
-  if (!notify) return
+  if (!notify || state.announced) return
   state.announced = true
+  if (isDesktopFirefox()) {
+    notify('Firefox could not lock the mouse. Drag to turn the camera.', 'info')
+    return
+  }
   let text = 'This browser does not give the Oasis the mouse (no pointer lock), so the camera turns by dragging: hold the right mouse button and move.'
   if (!state.softwareChecked) {
     state.softwareChecked = true
@@ -83,13 +92,13 @@ function announce(): void {
 export const FAILS_TO_SWITCH = 2
 
 /**
- * A pointer-lock request failed, was refused, or got no answer. Chrome and Brave also refuse for a moment after
- * Esc left a lock: that page held a lock before, so it never counts. Returns whether drag look is on now.
+ * Firefox's first failed canvas lock can switch on drag look. Chrome and Brave also refuse for a moment after
+ * Esc left a lock. Their existing heuristic waits for two failures on a page that has never locked.
  */
-export function noteLockFailed(reason: string): boolean {
-  if (state.on || state.everLocked) return state.on
+export function noteLockFailed(reason: string, immediate = false): boolean {
+  if (state.on || (state.everLocked && !immediate)) return state.on
   state.failures += 1
-  if (state.failures < FAILS_TO_SWITCH) return false
+  if (!immediate && state.failures < FAILS_TO_SWITCH) return false
   state.on = true
   state.reason = reason
   listeners.forEach(listener => listener())
@@ -130,7 +139,7 @@ export function resetDragLook(): void {
  * The drag gesture itself. Pure enough to test: feed it pointer events, it says how much to turn and whether the
  * click that follows must be swallowed.
  */
-export function createDragTracker() {
+export function createDragTracker(useClientDeltas = false) {
   let active: { button: number; x: number; y: number; looking: boolean; pointerId: number } | null = null
   let swallowClick = false
   return {
@@ -144,17 +153,19 @@ export function createDragTracker() {
       if (!active || event.pointerId !== active.pointerId) return { x: 0, y: 0 }
       // No button held any more: the release happened where we could not see it (outside the window,
       // while it lost focus). End the drag instead of turning on every later move (it spun the camera).
-      if (event.buttons === 0) {
+      const mask = active.button === 2 ? 2 : 1
+      if (event.buttons === 0 || (useClientDeltas && event.buttons !== undefined && !(event.buttons & mask))) {
         active = null
         return { x: 0, y: 0 }
       }
-      if (!active.looking) {
-        if (Math.hypot(event.clientX - active.x, event.clientY - active.y) < DRAG_START_PX) return { x: 0, y: 0 }
-        active.looking = true
-        // The distance it took to start counts as turning too: no jump at the start.
-        return { x: event.clientX - active.x, y: event.clientY - active.y }
-      }
-      return { x: event.movementX, y: event.movementY }
+      const dx = event.clientX - active.x
+      const dy = event.clientY - active.y
+      if (active.looking && !useClientDeltas) return { x: event.movementX, y: event.movementY }
+      if (!active.looking && Math.hypot(dx, dy) < DRAG_START_PX) return { x: 0, y: 0 }
+      active.looking = true
+      active.x = event.clientX
+      active.y = event.clientY
+      return { x: dx, y: dy }
     },
     up(event: { pointerId: number }): void {
       if (!active || event.pointerId !== active.pointerId) return
@@ -177,25 +188,27 @@ export function createDragTracker() {
 }
 
 /** Listens on the world canvas while drag look is on. Installed once by input-manager. */
-export function installDragLook(push: PushDelta, canDrag: () => boolean): () => void {
+export function installDragLook(push: PushDelta, canDrag: () => boolean, firefox = false): () => void {
   if (typeof window === 'undefined') return () => {}
-  const tracker = createDragTracker()
+  const tracker = createDragTracker(firefox)
   const onCanvas = (event: Event) => {
+    if (firefox) return event.target === document.querySelector('#uploader-canvas canvas')
     const wrapper = document.querySelector('#uploader-canvas')
     return Boolean(wrapper && event.target instanceof Node && wrapper.contains(event.target))
   }
   const onDown = (event: PointerEvent) => {
-    if (!state.on || event.pointerType === 'touch' || !onCanvas(event) || !canDrag()) return
+    if (!state.on || event.pointerType === 'touch' || event.pointerType === 'pen' || !onCanvas(event) || !canDrag()) return
     tracker.down(event)
   }
   const onMove = (event: PointerEvent) => {
     if (!state.on) return
+    if (firefox && !canDrag()) { tracker.cancel(); return }
     const turn = tracker.move(event)
     if (turn.x || turn.y) push(turn.x, turn.y, event.timeStamp)
   }
   const onUp = (event: PointerEvent) => { tracker.up(event) }
   const onClick = (event: MouseEvent) => {
-    if (!state.on || !tracker.takeSwallowClick()) return
+    if (!state.on || !tracker.takeSwallowClick() || (firefox && !onCanvas(event))) return
     event.preventDefault()
     event.stopImmediatePropagation()
   }

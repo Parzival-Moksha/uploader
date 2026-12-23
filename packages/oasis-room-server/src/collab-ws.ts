@@ -14,6 +14,9 @@ const utf8 = new TextDecoder('utf-8', { fatal: true })
 export interface CollabSocket {
   send(text: string): boolean
   close(code?: number, reason?: string): void
+  /** Ends it now: one last text and a close if the reader has kept up, else what still waits for a slow reader is thrown
+   *  away with the connection. */
+  cut(text: string, code: number, reason: string): void
   readonly closed: boolean
   readonly ip: string
   /** Bytes written but not yet taken by the network (a slow reader's backlog). */
@@ -199,6 +202,11 @@ export function acceptUpgrade(
   const ws: CollabSocket = {
     send: text => write(encodeFrame(0x1, Buffer.from(text, 'utf8'))),
     close: (code, reason) => shut(code, reason),
+    cut: (text, code, reason) => {
+      if ((socket as Duplex & { writableLength?: number }).writableLength) { finish(); return }
+      write(encodeFrame(0x1, Buffer.from(text, 'utf8')))
+      shut(code, reason)
+    },
     get closed() { return closed },
     get buffered() { return (socket as Duplex & { writableLength?: number }).writableLength ?? 0 },
     ip: options.ip,
