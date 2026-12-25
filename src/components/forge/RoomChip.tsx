@@ -12,12 +12,15 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { KitChip } from '@/components/ui-kit'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { roomHttpBase } from '@/lib/multiplayer-room-client'
 import { copyChipLabel, fetchCopies, roomChipLabel, useRoomChip, type CommonsCopyInfo, type WorldRoomInfo } from '@/lib/room-chip'
 
 const REFRESH_MS = 15_000
 
 export function RoomChip() {
+  // On the hosted demo, welcome worlds and head counts live inside the single World menu — no top-middle chip.
+  const hosted = useIsHostedOasis()
   const worldId = useRoomChip(s => s.worldId)
   const roomId = useRoomChip(s => s.roomId)
   const sessionId = useRoomChip(s => s.sessionId)
@@ -30,7 +33,7 @@ export function RoomChip() {
   const [open, setOpen] = useState(false)
 
   const refresh = useCallback(async () => {
-    if (!worldId) return
+    if (hosted || !worldId) return
     if (notCopyRef.current !== worldId) {
       const list = await fetchCopies()
       if (list && list.some(copy => copy.worldId === worldId)) { setCopies(list); return }
@@ -49,11 +52,13 @@ export function RoomChip() {
   }, [worldId, sessionId])
 
   useEffect(() => {
-    if (!worldId || !roomId) { setRooms([]); setCopies(null); setOpen(false); return }
+    if (hosted || !worldId || !roomId) { setRooms([]); setCopies(null); setOpen(false); return }
     void refresh()
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void refresh() }, REFRESH_MS)
     return () => window.clearInterval(timer)
-  }, [worldId, roomId, refresh])
+  }, [hosted, worldId, roomId, refresh])
+
+  if (hosted) return null
 
   const label = copies ? copyChipLabel(copies, worldId) : roomChipLabel(rooms, roomId)
   if (!roomId || !label) return null

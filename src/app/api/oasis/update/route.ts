@@ -16,6 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
 import { guardAgentRoute } from '@/lib/local-request-guard'
+import { engineHttpBase } from '@/lib/agent-engine-http'
 import { villageView, type VillageStatus } from '@/lib/oasis-village-update'
 
 export const dynamic = 'force-dynamic'
@@ -26,7 +27,8 @@ const SCRIPT = path.join(ROOT, 'scripts', 'oasis-village-build.mjs')
 function script(args: string[]): Promise<{ code: number; out: string; err: string }> {
   return new Promise(resolve => {
     // His Upgrade button: the build script lets this through (whoMayBuild: OASIS_BUILD_BY=owner-page).
-    execFile(process.execPath, [SCRIPT, ...args], { cwd: ROOT, timeout: 20_000, windowsHide: true, env: { ...process.env, OASIS_BUILD_BY: 'owner-page' } }, (error, stdout, stderr) => {
+    const env = { ...process.env, OASIS_BUILD_BY: 'owner-page', OASIS_BUILD_NOTIFY_URL: engineHttpBase('management') ?? 'off' }
+    execFile(process.execPath, [SCRIPT, ...args], { cwd: ROOT, timeout: 20_000, windowsHide: true, env }, (error, stdout, stderr) => {
       resolve({ code: error ? (typeof error.code === 'number' ? error.code : 1) : 0, out: String(stdout), err: String(stderr) })
     })
   })
@@ -36,8 +38,6 @@ function isVillage(): boolean {
   // The proof of a new copy runs it from a copy of the folder without .git (OASIS_VILLAGE_UPDATE=1): it must answer there too.
   return process.env.OASIS_UPDATE_KIND !== 'package' && fs.existsSync(SCRIPT) && (fs.existsSync(path.join(ROOT, '.git')) || process.env.OASIS_VILLAGE_UPDATE === '1')
 }
-
-const ENGINE = `http://127.0.0.1:${Number(process.env.OASIS_PORT || 4530)}`
 
 function git(args: string[]): Promise<{ code: number; out: string }> {
   return new Promise(resolve => {
@@ -53,8 +53,10 @@ function git(args: string[]): Promise<{ code: number; out: string }> {
  * and Settings said nothing to restart). HEAD is never older than the copy, so a Switch's case is still counted. idleRestart: a "restart when everyone is idle" waiting, with what it waits for.
  */
 async function engineView() {
+  const base = engineHttpBase('management')
+  if (!base) return null
   let health: { commit?: string | null; idleRestart?: { askedAt: number; waitingFor: Record<string, string[]>; line?: string; helperGraceMin?: number } | null } | null = null
-  try { health = await (await fetch(`${ENGINE}/health`, { signal: AbortSignal.timeout(3000), cache: 'no-store' })).json() } catch { return null }
+  try { health = await (await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000), cache: 'no-store' })).json() } catch { return null }
   // Only a hash goes into git's args, so a value starting with '-' can never be read as an option (Merge Goat, 8 Dec).
   const commit = typeof health?.commit === 'string' && /^[0-9a-f]{7,40}$/.test(health.commit) ? health.commit : null
   let behind: number | null = null
@@ -95,9 +97,11 @@ async function current() {
 
 /** Ask the engine (with this machine's key) to restart when everyone is idle, or to stop waiting. */
 async function engineWhenIdle(cancel: boolean) {
+  const base = engineHttpBase('management')
+  if (!base) throw new Error('Agent engine offline')
   const tokenFile = process.env.OASIS_TOKEN_FILE || path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'token')
   const token = (() => { try { return fs.readFileSync(tokenFile, 'utf8').trim() } catch { return '' } })()
-  const res = await fetch(`${ENGINE}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { 'x-oasis-token': token } : {}) }, body: JSON.stringify({ cmd: 'restartWhenIdle', ...(cancel ? { cancel: true } : {}) }), signal: AbortSignal.timeout(5000) })
+  const res = await fetch(`${base}/api/cmd`, { redirect: 'error', method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { 'x-oasis-token': token } : {}) }, body: JSON.stringify({ cmd: 'restartWhenIdle', ...(cancel ? { cancel: true } : {}) }), signal: AbortSignal.timeout(5000) })
   const answer = await res.json().catch(() => ({})) as { ok?: boolean; error?: string }
   if (!res.ok || answer.ok === false) {
     const old = /unknown command/i.test(answer.error || '')

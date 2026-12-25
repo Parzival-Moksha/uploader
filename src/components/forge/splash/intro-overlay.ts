@@ -24,19 +24,58 @@ export const INTRO_VARIANTS: IntroVariant[] = [
   { id: 'emblem', label: 'Forged emblem', blurb: 'Forged iron numbers with glowing cyan runes and embers: a painted title, see-through around it.' },
 ]
 
-export const DEFAULT_INTRO_CHOICE: IntroChoice = 'pixels'
+export const DEFAULT_INTRO_CHOICE: IntroChoice = 'emblem'
 /**
- * The Forged emblem: generated 2026-11-23 (Gemini 3 Pro Image through OpenRouter, $0.14) on pure black, then keyed by
- * brightness to real transparency (black clear, glow tails fading, the metal solid), 1600x852 WebP.
+ * The Forged emblem: generated 2026-11-23 (Gemini 3 Pro Image through OpenRouter, $0.14) on pure black, keyed by
+ * brightness to real transparency, then alpha-cleaned and compressed into three WebP files: laptop (1024x545, ~74 kB),
+ * phone (640x341, ~37 kB) and wide screens (1600x852, ~154 kB: at 1920x1080 the 1024 one loses the grain of the metal).
  */
 export const INTRO_EMBLEM_URL = '/ui/intro/forged-emblem.webp'
-export const INTRO_EMBLEM_SIZE = { width: 1600, height: 852 }
+export const INTRO_EMBLEM_MOBILE_URL = '/ui/intro/forged-emblem-mobile.webp'
+export const INTRO_EMBLEM_WIDE_URL = '/ui/intro/forged-emblem-wide.webp'
+export const INTRO_EMBLEM_SIZE = { width: 1024, height: 545 }
+export const INTRO_EMBLEM_MOBILE_MAX_PX = 768
+/** The emblem's width inside INTRO_VIEW. */
+export const INTRO_EMBLEM_DRAWN_WIDTH = 1360
+/** Drawn wider than this many real screen pixels, the 1024 px file is stretched by more than a quarter: take the wide one. */
+export const INTRO_EMBLEM_WIDE_FROM_PX = 1280
+
+/** The lightest emblem that stays sharp: phones (upright and sideways) the small one, big or dense screens the wide one. */
+export function selectEmblemUrl(viewportWidth?: number, viewportHeight?: number, pixelRatio = 1): string {
+  if (viewportWidth == null || viewportWidth <= 0) return INTRO_EMBLEM_URL
+  const shortSide = viewportHeight != null && viewportHeight > 0
+    ? Math.min(viewportWidth, viewportHeight)
+    : viewportWidth
+  if (viewportWidth <= INTRO_EMBLEM_MOBILE_MAX_PX || shortSide <= 500) return INTRO_EMBLEM_MOBILE_URL
+  // The intro's SVG is fitted whole into the window (xMidYMid meet).
+  const scale = Math.min(viewportWidth / INTRO_VIEW.width, (viewportHeight || viewportWidth) / INTRO_VIEW.height)
+  return INTRO_EMBLEM_DRAWN_WIDTH * scale * pixelRatio > INTRO_EMBLEM_WIDE_FROM_PX ? INTRO_EMBLEM_WIDE_URL : INTRO_EMBLEM_URL
+}
+
+let emblemUrlOnPage: string | null = null
+/** The file the intro loaded on this page. */
+export function rememberEmblemUrl(url: string): void { emblemUrlOnPage = url }
+/** The emblem for the main menu: the file the intro already loaded, so opening the menu downloads nothing. */
+export function menuEmblemUrl(): string {
+  return emblemUrlOnPage ?? selectEmblemUrl(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1)
+}
 
 export type EmblemStatus = 'idle' | 'loading' | 'ready' | 'failed'
+export type EmblemRenderMode = 'waiting' | 'emblem' | 'pixels'
 
 /**
- * Loads the emblem picture once and says how it went. 'failed' (a package without the file, offline) means the intro
- * keeps Pixels: never a broken image. `load` is the browser's image decode, passed in so this is testable.
+ * Only fall back to Pixels when the picture actually failed to load. While idle or loading, wait quietly on the
+ * backdrop so there is never a flash of Pixels before the Forged emblem arrives.
+ */
+export function emblemRenderMode(status: EmblemStatus): EmblemRenderMode {
+  if (status === 'ready') return 'emblem'
+  if (status === 'failed') return 'pixels'
+  return 'waiting'
+}
+
+/**
+ * Loads the emblem picture once and says how it went. 'failed' (a package without the file, offline) falls back to
+ * Pixels so the intro is never a broken image. `load` is the browser's image decode, passed in so this is testable.
  */
 export function createEmblemLoader(load: () => Promise<unknown>) {
   let status: EmblemStatus = 'idle'

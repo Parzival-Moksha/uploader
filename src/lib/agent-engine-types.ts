@@ -29,6 +29,8 @@ export interface EngineContextUsage {
   maxTokens: number | null
   percent: number | null
   model?: string | null
+  /** Counted by the engine, not reported by the app: an agent that just moved, before its first model call. */
+  estimate?: boolean
 }
 
 export interface EngineQuestionOption {
@@ -240,6 +242,8 @@ export interface EngineAgentSnapshot {
   offline?: { since: number } | null
   /** A runtime move booked while it worked: it moves at its next pause (engine booked-move.js). */
   bookedMove?: { runtime: string; mode?: string; at: number } | null
+  /** It moved here because its own app's plan ran out, and goes back to `runtime` when that refills (about `until`, ms). */
+  planHome?: { runtime: string; until: number } | null
   /** On Gemini by his standing pick: the mode before it, which a move away starts from. */
   beforeStanding?: { mode: string | null } | null
   /** When it wakes up on its own (engine schedule.js); null: off. Missing on engines older than schedules. */
@@ -344,6 +348,8 @@ export type EngineTextEvent = EngineEventEnvelope<'text'> & {
   text: string
   parentToolUseId?: string | null
   model?: string
+  /** Files the text's Markdown points at, keyed by the trimmed link target, registered by the engine. */
+  fileLinks?: Record<string, EngineAttachment>
 }
 export type EngineToolStartEvent = EngineEventEnvelope<'tool.start'> & {
   toolUseId?: string | null
@@ -696,6 +702,10 @@ export type EngineServerMessage =
   | { type: 'view.request'; requestId: string; agentId: string; view: 'look' | 'around' }
   /** A step of the Council's scene for this page to do (engine stage.js); answer with the stageResult command. */
   | { type: 'stage.request'; requestId: string; request: { action: string } & Record<string, unknown> }
+  /** Online Worlds travel request bound to this installed tab and agent (engine online-travel.js); answer with onlineTravelResult. */
+  | { type: 'onlineTravel.request'; requestId: string; agentId: string; tabId?: string; request: { action: 'enter' | 'list'; worldId?: string; query?: string; newest?: boolean } }
+  /** Cancel an in-flight online travel request on this tab (e.g. engine timeout before arrival). */
+  | { type: 'onlineTravel.cancel'; requestId: string; agentId?: string; tabId?: string }
   | { type: 'reply'; id: number | string | null; cmd?: string; ok: boolean; data?: unknown; error?: string }
 
 // ─── commands (browser → engine) ────────────────────────────────────────────
@@ -713,6 +723,24 @@ export interface EarsSetupState {
 
 /** Any model: an OpenAI-style (or Anthropic-style) address, the model as it names it, and the key's name if it needs one. */
 export interface AnyModelEndpoint { baseUrl: string; model: string; api: 'openai' | 'anthropic'; keyName?: string }
+export type PlanMoveMode = 'most' | 'app' | 'wait'
+export type PlanMoveApp = 'claude' | 'codex' | 'gemini' | 'grok' | 'hermes'
+export type NewAgentRuntime = PlanMoveApp | 'opencode'
+export interface PlanMoveView {
+  mode: PlanMoveMode
+  app: PlanMoveApp
+  model: string | null
+  /** problem: why it cannot take an agent now, in words to show (null: it can). left: 0..1 of its plan, null: it does not say. perToken: it bills by use, so 'most' never picks it. */
+  apps: Array<{ id: PlanMoveApp; label: string; problem: string | null; left: number | null; perToken: boolean }>
+}
+export interface NewAgentDefaultView {
+  runtime: NewAgentRuntime
+  model: string | null
+  /** True once the owner explicitly saved a default in Settings; false when unset so Summon keeps its last used harness. */
+  chosen: boolean
+  runtimes: Array<{ id: NewAgentRuntime; label: string }>
+}
+
 export interface SpawnAgentArgs {
   name?: string
   cwd: string
@@ -730,7 +758,8 @@ export interface SpawnAgentArgs {
   /** Start with Claude in Chrome (off by default). */
   chrome?: boolean
   /** 'hermes': a Hermes agent (engine hermes.js) instead of a Claude Code session. */
-  runtime?: EngineRuntime
+  /** 'default': his choice in Settings > Agents (newAgentDefault); not for a resumed session. */
+  runtime?: EngineRuntime | 'default'
   /** Any model (runtime pi): where its model answers; the key itself is kept by setModelKey, the agent holds only its name. */
   endpoint?: AnyModelEndpoint
   /** Hermes here: its home folder (a profile), HERMES_HOME. Without it, Hermes's own default profile. */
@@ -764,7 +793,8 @@ export interface EngineCommandMap {
   listSessions: { args: { limit?: number }; result: EngineSessionMeta[] }
   /** Load the dictation model ahead of the first mic press (never installs or downloads). */
   warmEars: { args: { engine?: 'elevenlabs' | 'local'; model?: string }; result: { warming: boolean; ready?: boolean; model?: string } }
-  warmVoiceMessage: { args: { transcriber?: 'elevenlabs' | 'local'; localModel?: string }; result: { warming: boolean; ready: boolean } }
+  warmVoiceMessage: { args: { transcriber?: 'elevenlabs' | 'local'; localModel?: string }; result: { warming: boolean; ready: boolean; early?: boolean } }
+  voicePiece: { args: { take: string; seq?: number; audio?: string; cancelled?: boolean; transcriber?: 'elevenlabs' | 'local'; localModel?: string }; result: { early: boolean } }
   /** Whisper on the graphics card (voice messages, local): its add-on's state, or install it (once). */
   earsGpuAddon: { args: { install: boolean }; result: { state: 'ready' | 'installing' | 'failed' | 'idle' | 'unavailable'; text: string } }
   /** Cohere Nano (voice messages, local): its add-on's state, or install it (once). */
@@ -813,6 +843,8 @@ export interface EngineCommandMap {
   answerAsk: { args: { askId: string; yes: boolean }; result: { yes: boolean } }
   /** A sent .html opens in his default browser from where it is (files.js sentPageOpener); his page only. */
   openSentPage: { args: { fileId: string }; result: { ok: boolean; path?: string } }
+  /** Opens an http(s) address in the default system browser; the owner's page only. */
+  openExternalUrl: { args: { url: string }; result: { ok: boolean; url?: string } }
   /** His log, newest first (Citizens' owner-log.js, 51171984): entries {id, at, kind, agentId, agentName, text, ref}. */
   ownerLog: { args: { limit?: number; since?: number }; result: unknown[] }
   openBuild: { args: { agentId: string; sessionId: string }; result: { ok?: boolean; agentId?: string; id?: string; observerId?: string; error?: string } }
@@ -838,6 +870,23 @@ export interface EngineCommandMap {
   canStage: { args: { on: boolean }; result: { ok: boolean } }
   /** The answer to a stage.request. */
   stageResult: { args: { requestId: string; ok: boolean; data?: unknown; error?: string }; result: { ok: boolean } }
+  /** This installed Oasis tab can handle online travel requests bound to the owner's conversation. */
+  canOnlineTravel: { args: { on: boolean; tabId?: string }; result: { ok: boolean; tabId?: string | null } }
+  /** Bound answer to an onlineTravel.request (strictly sanitized outcomes + own-world labels only). */
+  onlineTravelResult: {
+    args: {
+      requestId: string
+      agentId: string
+      tabId?: string
+      ok: boolean
+      outcome: string
+      world?: { id: string; name: string; visibility: 'private' | 'unlisted' | 'public'; createdAt: number }
+      candidates?: Array<{ id: string; name: string; visibility: 'private' | 'unlisted' | 'public'; createdAt: number }>
+      visitEpoch?: number
+      brought?: { arrived: string[]; stayedHome: string[] }
+    }
+    result: { ok: boolean; late?: boolean }
+  }
   /** A recorded voice message (base64 audio): kept, transcribed by ElevenLabs Scribe, the transcript sent to the agent. */
   rename: { args: { agentId: string; name: string }; result: EngineAgentSnapshot }
   readFile: { args: { fileId: string }; result: { name: string; text: string; mtimeMs: number; size: number } }
@@ -866,7 +915,7 @@ export interface EngineCommandMap {
   /** Schedules (engine schedule.js). */
   setSchedule: { args: { agentId: string; every?: EngineScheduleEvery; at?: string; day?: number; prompt?: string }; result: { ok: boolean; data: EngineScheduleView } }
   addAppointment: { args: { agentId: string; at: string | number; repeat?: 'daily' | 'weekly'; note?: string; prompt?: string; by?: string }; result: { ok: boolean; data: EngineScheduleView & { appointment: EngineAppointment } } }
-  removeAppointment: { args: { agentId: string; id: string }; result: { ok: boolean; data: EngineScheduleView } }
+  removeAppointment: { args: { agentId: string; appointmentId: string }; result: { ok: boolean; data: EngineScheduleView } }
   wakeNow: { args: { agentId: string; by?: string }; result: { ok: boolean; data: EngineScheduleView & { result: string } } }
   listSchedules: { args: Record<string, never>; result: { ok: boolean; data: { settings: EngineScheduleSettings; defaultPrompt: string; now: number; agents: EngineScheduleView[] } } }
   scheduleSettings: { args: { quiet?: EngineScheduleSettings['quiet']; dailyCap?: number }; result: { ok: boolean; data: { settings: EngineScheduleSettings; defaultPrompt: string } } }
@@ -877,6 +926,14 @@ export interface EngineCommandMap {
   braveLink: { args: { on?: boolean; again?: boolean }; result: { ok: boolean; data: { on: boolean; restored?: boolean } } }
   /** What pays for Claude agents (engine api-key.js): read by anyone (whether a key is there, never the key); chosen only on his page. */
   claudePays: { args: { choice?: ClaudePaysChoice; retryAgentId?: string }; result: { ok: boolean; data: ClaudePaysView & { retried?: boolean } } }
+  /**
+   * When a plan runs out (engine plan-move.js), agents with work waiting carry on in another app and go back after the
+   * refill. 'most': the app with the most usage left; 'app': the chosen one, on `model` (null: its own default); 'wait':
+   * nobody moves. Read by anyone; changed only on his page. Changing `app` without `model` clears the model.
+   */
+  planMove: { args: { mode?: PlanMoveMode; app?: PlanMoveApp; model?: string | null }; result: { ok: boolean; data: PlanMoveView } }
+  /** What a summon with runtime 'default' starts. Read by anyone; changed only on his page. */
+  newAgentDefault: { args: { runtime?: NewAgentRuntime; model?: string | null }; result: { ok: boolean; data: NewAgentDefaultView } }
   /** The answer to an eyes.request: the picture, or no data when this page has no view of that agent. */
   eyesFrame: { args: { requestId: string; data?: string; mediaType?: string }; result: { ok: boolean } }
   respond: { args: RespondArgs; result: { ok: boolean } }

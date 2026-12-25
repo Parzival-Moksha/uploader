@@ -4,6 +4,7 @@
 // (pnpm dev:relay, the Hermes / OpenClaw bridges). Pure: ConnectionWarning.tsx feeds it what it sees.
 
 import type { EngineConnectionStatus } from '../store/slices/agentEngineSlice'
+import { INVALID_ENGINE_URL } from './agent-engine-url'
 
 /** The engine may take this long to connect (first load, a restart) before it counts as down. */
 export const ENGINE_GRACE_MS = 8_000
@@ -79,7 +80,9 @@ export function connectionWarnings(input: WatchInput): ConnectionWarningLine[] {
   // A public site has no agent engine or relay of the visitor's to start: only the server line.
   if (input.hosted || input.online === 'visitor') return out
   const engine = input.engine
-  if (engine && engine.status !== 'disabled' && engine.status !== 'open' && input.now - engine.since >= ENGINE_GRACE_MS) {
+  if (engine?.status === 'offline' && engine.error === INVALID_ENGINE_URL) {
+    out.push({ id: 'engine', title: 'Agent engine offline', detail: INVALID_ENGINE_URL })
+  } else if (engine && engine.status !== 'disabled' && engine.status !== 'open' && input.now - engine.since >= ENGINE_GRACE_MS) {
     const retryIn = engine.nextRetryAt ? Math.max(0, Math.ceil((engine.nextRetryAt - input.now) / 1000)) : null
     out.push({
       id: 'engine',

@@ -111,7 +111,7 @@ export async function POST(request: NextRequest) {
     if ('response' in done) return done.response
     const next = done.next
     const mission = parseCarbonMission(path.basename(file), next)
-    const [told, board] = await Promise.all([tellAgent(mission.by, formatUnclearNote(mission)), rewriteBoard()])
+    const [told, board] = await Promise.all([tellAgent(mission.by, formatUnclearNote(mission), mission.file), rewriteBoard()])
     return NextResponse.json({ ok: true, mission, told, board })
   }
   if (!file || typeof body?.answer !== 'string' || !body.answer.trim() || typeof body.expected !== 'string') {
@@ -127,7 +127,7 @@ export async function POST(request: NextRequest) {
     if ('response' in done) return done.response
     const next = done.next
     const mission = parseCarbonMission(path.basename(file), next)
-    const [told, board] = await Promise.all([tellAgent(mission.by, formatAttachmentFailedNote(mission, body.answer, failed)), rewriteBoard()])
+    const [told, board] = await Promise.all([tellAgent(mission.by, formatAttachmentFailedNote(mission, body.answer, failed), mission.file), rewriteBoard()])
     return NextResponse.json({ ok: true, counted: false, mission, told, board })
   }
   if (body.answer.length > ANSWER_MAX) return NextResponse.json({ error: `the answer is ${body.answer.length.toLocaleString('en-GB')} characters; the most is ${ANSWER_MAX.toLocaleString('en-GB')}` }, { status: 413 })

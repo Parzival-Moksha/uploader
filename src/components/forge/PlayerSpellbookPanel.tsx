@@ -107,19 +107,23 @@ export function PlayerSpellbookPanel({
   notInBuild,
   canOpenWizard = false,
 }: PlayerSpellbookPanelProps) {
+  const hosted = useIsHostedOasis()
+  const visiblePages = useMemo(
+    () => (hosted ? SPELLBOOK_PAGE_IDS.filter(p => p !== 'agent') : SPELLBOOK_PAGE_IDS),
+    [hosted],
+  )
   const [activePage, setActivePage] = useState<SpellbookPageId>(SPELLBOOK_PAGE_IDS[0])
   // oasis:open-spellbook can name the page to open on (the first-minute prototype opens it on Combat).
   useEffect(() => {
     const onOpen = (event: Event) => {
       const page = (event as CustomEvent<{ page?: string }>).detail?.page
-      if (page && (SPELLBOOK_PAGE_IDS as readonly string[]).includes(page)) setActivePage(page as SpellbookPageId)
+      if (page && (visiblePages as readonly string[]).includes(page)) setActivePage(page as SpellbookPageId)
     }
     window.addEventListener('oasis:open-spellbook', onOpen)
     return () => window.removeEventListener('oasis:open-spellbook', onOpen)
-  }, [])
+  }, [visiblePages])
   const [highlightSpellId, setHighlightSpellId] = useState<SpellId | null>(null)
   const featureKeys = useFeatureKeys(Boolean(visible && isOpen))
-  const hosted = useIsHostedOasis()
   const selectedSpellId = useOasisStore(s => s.selectedSpellId)
   const { settings } = useContext(SettingsContext)
   const spellbookFont = resolveFontFamily(settings.uiFont)
@@ -152,9 +156,12 @@ export function PlayerSpellbookPanel({
     const onOpen = (event: Event) => {
       const detail = (event as CustomEvent<SpellbookOpenDetail>).detail
       if (detail?.spellId && isSpellId(detail.spellId)) {
-        setActivePage(SPELL_DEFS[detail.spellId].category)
-        setHighlightSpellId(detail.spellId)
-        window.setTimeout(() => setHighlightSpellId(null), 2600)
+        const category = SPELL_DEFS[detail.spellId].category
+        if (!(hosted && category === 'agent')) {
+          setActivePage(category)
+          setHighlightSpellId(detail.spellId)
+          window.setTimeout(() => setHighlightSpellId(null), 2600)
+        }
       }
       onOpenChange(true)
     }
@@ -162,7 +169,7 @@ export function PlayerSpellbookPanel({
     return () => {
       window.removeEventListener('oasis:spellbook-open', onOpen)
     }
-  }, [onOpenChange])
+  }, [hosted, onOpenChange])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -190,10 +197,11 @@ export function PlayerSpellbookPanel({
 
   if (!visible || !isOpen) return null
 
-  const activeSpells = spellsByPage.get(activePage) || []
+  const effectivePage: SpellbookPageId = hosted && activePage === 'agent' ? visiblePages[0] : activePage
+  const activeSpells = spellsByPage.get(effectivePage) || []
   // A chapter with sections shows each under its own small heading (Media: Your Media, then Generate).
-  const sections: { title: string | null; spells: readonly SpellDefinition[] }[] = SPELLBOOK_PAGE_SECTIONS[activePage]
-    ? SPELLBOOK_PAGE_SECTIONS[activePage]!.map(section => ({ title: section.title, spells: section.spells.map(id => SPELL_DEFS[id]) }))
+  const sections: { title: string | null; spells: readonly SpellDefinition[] }[] = SPELLBOOK_PAGE_SECTIONS[effectivePage]
+    ? SPELLBOOK_PAGE_SECTIONS[effectivePage]!.map(section => ({ title: section.title, spells: section.spells.map(id => SPELL_DEFS[id]) }))
     : [{ title: null, spells: activeSpells }]
 
   return (
@@ -203,7 +211,7 @@ export function PlayerSpellbookPanel({
       // A column: the header and the chapters take what they need and the spells scroll in what is left, to the last one
       // (the owner, 28 Nov, on his phone: "I cannot scroll all the way down to where I would see the ice bolt"). On a
       // phone the book reaches the bottom of the visible screen (100dvh, above the browser's bar).
-      className="fixed left-[10.25rem] top-4 z-[var(--z-place)] flex w-[min(760px,calc(100vw-11.5rem))] max-h-[calc(100dvh-2rem)] flex-col overflow-hidden bg-[#050403]/82 text-white max-[700px]:bottom-[calc(env(safe-area-inset-bottom,0px)+8px)] max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto max-[700px]:max-h-none"
+      className="fixed left-[10.25rem] top-4 z-[var(--z-place)] flex w-[min(760px,calc(100vw-11.5rem))] max-h-[calc(100dvh-2rem)] flex-col overflow-hidden bg-[#050403]/82 text-white max-[700px]:bottom-[calc(env(safe-area-inset-bottom,0px)+8px)] max-[700px]:left-[118px] max-[700px]:right-2 max-[700px]:top-[82px] max-[700px]:w-auto max-[700px]:max-h-none [@media(max-height:500px)_and_(orientation:landscape)]:bottom-[102px] [@media(max-height:500px)_and_(orientation:landscape)]:left-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:right-[132px] [@media(max-height:500px)_and_(orientation:landscape)]:top-2 [@media(max-height:500px)_and_(orientation:landscape)]:w-auto [@media(max-height:500px)_and_(orientation:landscape)]:max-h-none"
       style={{
         fontFamily: spellbookFont,
         // No border (the owner, 2026-11-19 and 20): the page fades into the world over its last 16 px.
@@ -329,12 +337,12 @@ export function PlayerSpellbookPanel({
       `}</style>
       {/* The chapter's background: the kept picture itself (no request on a chapter change). */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" data-spellbook-bg="">
-        <PooledImage url={`/ui/spellbook/frame/page-bg-${activePage}.jpg`} className="h-full w-full object-cover" />
+        <PooledImage url={`/ui/spellbook/frame/page-bg-${effectivePage}.jpg`} className="h-full w-full object-cover" />
       </div>
       <div className="pointer-events-none absolute inset-0 bg-black/50" />
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/16 via-transparent to-black/24" />
       <div
-        className="relative flex items-center justify-between gap-3 border-b border-[#6b4a1e]/50 bg-black/18 px-4 py-3"
+        className="relative flex items-center justify-between gap-3 border-b border-[#6b4a1e]/50 bg-black/18 px-4 py-3 max-[700px]:px-2.5 max-[700px]:py-2 [@media(max-height:500px)_and_(orientation:landscape)]:px-3 [@media(max-height:500px)_and_(orientation:landscape)]:py-1.5"
         style={{
           // ─═̷─ Match the page texture so the header doesn't look like
           // dead chrome above a richly textured page. Same bg as the
@@ -386,10 +394,10 @@ export function PlayerSpellbookPanel({
       {/* The chapters as icons (the owner, 28 Nov: "turn those seven categories into icons... aligned center", six since 12 Dec):
           each a round crop of one of its spells' paintings with its name; one row on a wide screen, two centred rows of
           three on a phone, and never scrolling sideways. */}
-      <div className="relative grid grid-cols-3 justify-items-center gap-2 min-[701px]:flex min-[701px]:flex-nowrap min-[701px]:justify-center border-b border-[#6b4a1e]/50 bg-black/22 px-2 py-2.5" role="tablist" data-spellbook-chapters>
-        {SPELLBOOK_PAGE_IDS.map(pageId => {
+      <div className="relative grid grid-cols-3 justify-items-center gap-2 max-[700px]:gap-1.5 min-[701px]:flex min-[701px]:flex-nowrap min-[701px]:justify-center border-b border-[#6b4a1e]/50 bg-black/22 px-2 py-2.5 [@media(max-height:500px)_and_(orientation:landscape)]:py-1.5" role="tablist" data-spellbook-chapters>
+        {visiblePages.map(pageId => {
           const page = SPELLBOOK_PAGES[pageId]
-          const selected = pageId === activePage
+          const selected = pageId === effectivePage
           return (
             <button
               key={pageId}
@@ -397,7 +405,7 @@ export function PlayerSpellbookPanel({
               role="tab"
               aria-selected={selected}
               className={[
-                'flex w-full max-w-[104px] min-w-0 min-[701px]:w-auto min-[701px]:min-w-0 min-[701px]:flex-1 flex-col items-center gap-1 rounded-lg border px-1 pb-1.5 pt-2 transition',
+                'flex w-full max-w-[104px] min-w-0 min-[701px]:w-auto min-[701px]:min-w-0 min-[701px]:flex-1 flex-col items-center gap-1 rounded-lg border px-1 pb-1.5 pt-2 [@media(max-height:500px)_and_(orientation:landscape)]:py-1 transition',
                 selected
                   ? 'border-amber-200/60 bg-amber-200/14 text-white shadow-[0_0_20px_rgba(251,191,36,0.18)]'
                   : 'border-white/10 bg-black/24 text-white/75 hover:border-white/30 hover:text-white',
@@ -408,12 +416,12 @@ export function PlayerSpellbookPanel({
               onClick={() => handlePageClick(pageId)}
             >
               <span
-                className="block h-14 w-14 overflow-hidden rounded-full max-[380px]:h-12 max-[380px]:w-12 [@media(max-height:700px)]:h-10 [@media(max-height:700px)]:w-10"
+                className="block h-14 w-14 overflow-hidden rounded-full max-[700px]:h-10 max-[700px]:w-10 max-[380px]:h-9 max-[380px]:w-9 [@media(max-height:700px)]:h-10 [@media(max-height:700px)]:w-10 [@media(max-height:500px)_and_(orientation:landscape)]:h-7 [@media(max-height:500px)_and_(orientation:landscape)]:w-7"
                 style={{ boxShadow: selected ? '0 0 0 2px #f5c96a, 0 0 14px rgba(245,201,106,0.55)' : '0 0 0 1px rgba(201,162,86,0.55)' }}
               >
                 <PooledImage url={spellTileSrc(SPELLBOOK_PAGE_ICON[pageId])} alt="" className="h-full w-full object-cover object-[50%_35%]" />
               </span>
-              <span className="text-[11px] font-black uppercase leading-tight tracking-[0.08em]">{page.shortName}</span>
+              <span className="text-[11px] font-black uppercase leading-tight tracking-[0.08em] max-[700px]:text-[9.5px] [@media(max-height:500px)_and_(orientation:landscape)]:text-[9.5px]">{page.shortName}</span>
             </button>
           )
         })}

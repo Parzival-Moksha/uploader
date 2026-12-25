@@ -13,9 +13,9 @@ const SPELLS: Record<'meshy-object' | 'pic-to-3d', { title: string; source: Conj
   'pic-to-3d': { title: 'Pic to 3D', source: 'image', accent: '#F472B6' },
 }
 
-export function ConjureSpellTab({ spellId }: { spellId: 'meshy-object' | 'pic-to-3d' }) {
+export function ConjureSpellTab({ spellId, initialOpen = false }: { spellId: 'meshy-object' | 'pic-to-3d'; initialOpen?: boolean }) {
   const spell = SPELLS[spellId]
-  const [isOpen, setIsOpen] = useState(false)
+  const [isOpen, setIsOpen] = useState(initialOpen)
 
   useEffect(() => {
     const onOpen = (event: Event) => {

@@ -1,5 +1,6 @@
 import type { OasisSettings } from '@/components/scene-lib/types'
 import { SPELL_CAST_DURATION_MS } from '@/lib/spell-casting'
+import { clamp } from './math'
 
 export interface EmbodiedAgentSettings {
   agentActionMode: 'embodied' | 'instant'
@@ -13,10 +14,6 @@ export const DEFAULT_EMBODIED_AGENT_SETTINGS: EmbodiedAgentSettings = {
   agentWalkSpeed: 3,
   agentConjureDurationMs: SPELL_CAST_DURATION_MS,
   agentScreenshotSettleMs: 220,
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value))
 }
 
 function finiteNumber(value: unknown, fallback: number) {

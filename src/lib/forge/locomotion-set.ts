@@ -1,5 +1,6 @@
 import { freeUalClips } from './ual-catalog'
 import { packagedView } from '../only-what-ships'
+import { isHostedBuild } from '../hosted-build'
 
 // Which clips walk, run and sprint use: the free Quaternius loops (CC0, may be shipped; the default since
 // 2026-11-20, so what the owner sees is what a stranger gets) or the Mixamo ones (stay on this PC). Picked in
@@ -19,7 +20,7 @@ const QUATERNIUS: Record<string, string> = { walk: 'Walk_Loop', run: 'Jog_Fwd_Lo
  * the live demo public/animations/Running.fbx is missing, and a phone's sprint stood in a T-pose).
  */
 export function mixamoGaitsAvailable(): boolean {
-  if (process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') return false
+  if (isHostedBuild()) return false
   return !packagedView()
 }
 

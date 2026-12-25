@@ -69,9 +69,9 @@ export const REBINDABLE: Record<ControlId, ControlDef> = {
   // (the owner, 3 Dec 2026: lib/camera-modes.ts).
   'camera-mode': { id: 'camera-mode', group: 'look', label: 'Camera: Shift cycles free mouse, mouse-look, noclip; Ctrl+Shift flies (noclip) and back', code: 'KeyC' },
   use: { id: 'use', group: 'select', label: "Use: the nearest agent's panel, a window, a reading table (again to close)", code: 'KeyE' },
-  // G picks up a small crafted thing and sets it down again, in this world or another (the owner, 18 Dec 2026;
-  // components/forge/CarryObject.tsx). A video or music in reach keeps G for its 15 s forward.
-  carry: { id: 'carry', group: 'select', label: 'Pick up the small thing next to you, carry it (even into another world), set it down', code: 'KeyG' },
+  // G grabs a thing of any size with a beam (components/forge/Ultrahand.tsx, 24 Dec 2026). Shift+G picks up a small
+  // crafted thing and G sets it down again, in this world or another (the owner, 18 Dec; components/forge/CarryObject.tsx). A video or music in reach keeps G for its 15 s forward.
+  carry: { id: 'carry', group: 'select', label: 'Grab what you point at, any size; again lets go. With Shift: take a small thing along, even into another world', code: 'KeyG' },
   focus: { id: 'focus', group: 'select', label: "Full screen: an agent's view or a reading table (again to close); talk to Merlin", code: 'KeyF' },
   'room-talk': { id: 'room-talk', group: 'talk', label: 'Hold to talk in the room, double tap to lock', code: 'KeyR' },
   read: { id: 'read', group: 'select', label: 'Read the Pill Deck card next to you, full screen (again to close)', code: 'KeyR' },
@@ -106,6 +106,7 @@ export const FIXED_CONTROLS: ControlDef[] = [
   { id: 'zoom', group: 'look', label: 'Camera nearer / farther', fixed: 'Mouse wheel (third person, free mouse: all the way in is first person)' },
   { id: 'select-object', group: 'select', label: 'Select an object and open its fields', fixed: 'Double click' },
   { id: 'agent-walk-to', group: 'select', label: 'The selected agent walks there', fixed: 'Right click on the ground' },
+  { id: 'grabbed', group: 'build', label: 'While you hold a thing', fixed: 'Q / E turn it, wheel nearer or farther, Ctrl + wheel its size, Shift onto the ground, Esc puts it back' },
   { id: 'undo', group: 'build', label: 'Undo / redo', fixed: 'Ctrl+Z / Ctrl+Y' },
   { id: 'copy-paste', group: 'build', label: 'Copy / paste (click where it goes)', fixed: 'Ctrl+C / Ctrl+V' },
   { id: 'dictate', group: 'talk', label: "Dictate into the open agent's box", fixed: 'Ctrl+Space' },
@@ -139,7 +140,7 @@ const RESERVED: Record<string, string> = {
 const KEY = 'oasis-keybindings'
 /** An override is the action's new main key, or '' (no main key: another action took it). */
 type Overrides = Partial<Record<ControlId, string>>
-interface Store { overrides: Overrides | null; listeners: Set<() => void>; hooked: boolean }
+interface Store { overrides: Overrides | null; listeners: Set<() => void>; hooked: boolean; claimed?: string[] }
 const STORE_KEY = '__oasisKeybindings'
 const store: Store = ((globalThis as Record<string, unknown>)[STORE_KEY] as Store | undefined)
   ?? ((globalThis as Record<string, unknown>)[STORE_KEY] = { overrides: null, listeners: new Set(), hooked: false } as Store)
@@ -205,9 +206,15 @@ export function controlCodes(id: ControlId): string[] {
   return [...(main ? [main] : []), ...(REBINDABLE[id].alt ?? []).filter(c => c !== main)]
 }
 
+/**
+ * Keys that belong to one thing for now, whatever they do otherwise (Q and E while a thing is held at the beam: E would
+ * open the agent he walks past). None of the actions here answers to them until they are given back with [].
+ */
+export function claimKeys(codes: string[]): void { store.claimed = codes }
+
 /** Does this KeyboardEvent.code do this action? (What handlers call instead of comparing with a fixed key.) */
 export function matchesControl(code: string | undefined | null, id: ControlId): boolean {
-  return Boolean(code) && controlCodes(id).includes(code as string)
+  return Boolean(code) && !store.claimed?.includes(code as string) && controlCodes(id).includes(code as string)
 }
 
 function save(next: Overrides) {
@@ -250,7 +257,8 @@ export function resetAllControls(): void { save({}) }
 export function conflictsFor(id: ControlId, code: string): string[] {
   const label = keyLabel(code)
   const hits: string[] = []
-  for (const f of FIXED_CONTROLS) if (f.fixed && new RegExp(`(^|[ /,(+])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[ /,)+])`).test(f.fixed)) hits.push(f.label)
+  // What a held thing listens to is no clash: the other actions step aside for it (claimKeys).
+  for (const f of FIXED_CONTROLS) if (f.fixed && f.id !== 'grabbed' && new RegExp(`(^|[ /,(+])${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[ /,)+])`).test(f.fixed)) hits.push(f.label)
   return hits
 }
 

@@ -22,6 +22,7 @@ import type { AssetDefinition } from '../scene-lib/types'
 import type { ModelStats, CraftedScene, CraftedPrimitive } from '../../lib/conjure/types'
 import { CraftedPrimitiveMesh } from './CraftedSceneRenderer'
 import { ModelLoadBoundary } from './ModelLoadBoundary'
+import { formatBytes } from '@/lib/format-bytes'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -453,11 +454,7 @@ export function formatNumber(n: number): string {
   return n.toString()
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes >= 1_048_576) return (bytes / 1_048_576).toFixed(1) + ' MB'
-  if (bytes >= 1024) return (bytes / 1024).toFixed(0) + ' KB'
-  return bytes + ' B'
-}
+export { formatBytes }
 
 function StatsPanel({ stats, fileSize }: { stats: ModelStats; fileSize: number | null; accentColor?: string }) {
   const statRows: { label: string; value: string; icon: string }[] = [

@@ -4,6 +4,8 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { getPlayerAvatarPose, requestPlayerAvatarTeleport, type PlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { readWorldSpawn } from '../../lib/world-spawn'
+import { LANDING_TPS_CAMERA_ELEVATION } from '../../lib/landing-camera'
 import { suspendFallReturn } from '../../lib/forge/fall-return'
 import { holdKeysFor, openTravelExit } from '../../lib/world-travel-exit'
 import { getVrPortalTravel } from '../../lib/vr/vr-world-travel'
@@ -46,6 +48,7 @@ import { precompileArrivalShaders } from '../../lib/forge/scene-warmup'
 import { SelectableWrapper } from './WorldObjects'
 import { kitAlert, kitConfirm, kitPrompt } from '@/components/ui-kit'
 
+const NO_GATES: PortalGate[] = []
 const PORTAL_COOLDOWN_MS = 2500
 const PORTAL_WORLD_SWITCH_TUNNEL_FRACTION = 0.56
 const PORTAL_ARRIVAL_CAMERA_DISTANCE = 4.2
@@ -276,8 +279,9 @@ function framePortalArrivalCamera(camera: THREE.Camera, pose: PlayerAvatarPose):
   }
   forward.normalize()
 
-  const horizontalDistance = Math.cos(PORTAL_ARRIVAL_CAMERA_ELEVATION) * PORTAL_ARRIVAL_CAMERA_DISTANCE
-  const cameraHeight = Math.sin(PORTAL_ARRIVAL_CAMERA_ELEVATION) * PORTAL_ARRIVAL_CAMERA_DISTANCE + PORTAL_ARRIVAL_CAMERA_HEIGHT_OFFSET
+  const elevation = pose.landing ? LANDING_TPS_CAMERA_ELEVATION : PORTAL_ARRIVAL_CAMERA_ELEVATION
+  const horizontalDistance = Math.cos(elevation) * PORTAL_ARRIVAL_CAMERA_DISTANCE
+  const cameraHeight = Math.sin(elevation) * PORTAL_ARRIVAL_CAMERA_DISTANCE + PORTAL_ARRIVAL_CAMERA_HEIGHT_OFFSET
   const cameraPosition = avatarPosition.clone()
     .addScaledVector(forward, -horizontalDistance)
     .add(new THREE.Vector3(0, cameraHeight, 0))
@@ -331,6 +335,13 @@ function findReturnGate(targetGates: PortalGate[], sourceGate: PortalGate, sourc
   )
 }
 
+// A world with a landing spot of its own was composed for the landing camera: out of a gate you look ahead there too,
+// not down at the floor (Anorakdev, 24 Dec; the World menu's trips do the same, lib/world-travel.ts).
+function arrivalAt(gate: PortalGate, world: NonNullable<Awaited<ReturnType<typeof loadWorld>>>): PlayerAvatarPose {
+  const arrival = derivePortalArrivalPose(gate, world.transforms)
+  return readWorldSpawn(world.spawn) ? { ...arrival, landing: true } : arrival
+}
+
 async function ensureReturnPortalForArrival(args: {
   sourceGate: PortalGate
   sourceWorldId: string
@@ -346,7 +357,7 @@ async function ensureReturnPortalForArrival(args: {
   const existingReturnGate = findReturnGate(targetGates, sourceGate, sourceWorldId, targetWorldId)
 
   if (existingReturnGate) {
-    return derivePortalArrivalPose(existingReturnGate, targetState.transforms)
+    return arrivalAt(existingReturnGate, targetState)
   }
 
   if (sourceWorldId === WELCOME_HUB_WORLD_ID && targetWorldId !== WELCOME_HUB_WORLD_ID) {
@@ -361,7 +372,7 @@ async function ensureReturnPortalForArrival(args: {
         portalGates: nextPortalGates,
       }, targetWorldId, targetState.savedAt ? { clientLoadedAt: targetState.savedAt } : {}).catch(() => null)
     }
-    return returnGate ? derivePortalArrivalPose(returnGate, targetState.transforms) : null
+    return returnGate ? arrivalAt(returnGate, targetState) : null
   }
 
   if (sourceGate.direction !== 'two-way') return null
@@ -392,7 +403,7 @@ async function ensureReturnPortalForArrival(args: {
     portalGates: nextPortalGates,
   }, targetWorldId, targetState.savedAt ? { clientLoadedAt: targetState.savedAt } : {})
 
-  return derivePortalArrivalPose(savedReturnGate, targetState.transforms)
+  return arrivalAt(savedReturnGate, targetState)
 }
 
 async function ensurePortalZeroReturnGateForNewWorld(worldId: string): Promise<PlayerAvatarPose | null> {
@@ -491,7 +502,10 @@ export function PortalGateLayer() {
   const { camera } = useThree()
   const activeWorldId = useOasisStore(s => s.viewingWorldId || s.activeWorldId)
   const persistentPortalGates = useOasisStore(s => s.portalGates)
-  const localPortalGates = useOasisStore(s => s.localPortalGates)
+  const personalGates = useOasisStore(s => s.localPortalGates)
+  const roomWorld = useOasisStore(s => s._worldFromRoom)
+  // A personal portal belongs to the local world it was made in, not to the room's world that stands here now.
+  const localPortalGates = roomWorld ? NO_GATES : personalGates
   const worldRegistry = useOasisStore(s => s.worldRegistry)
   const transforms = useOasisStore(s => s.transforms)
   const selectedObjectId = useOasisStore(s => s.selectedObjectId)

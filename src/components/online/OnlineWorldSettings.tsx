@@ -1,11 +1,22 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { KitButton, KitCard, KitChip, KitTextField, KitToggle } from '@/components/ui-kit'
 import type { OnlineControls, OnlineWorld, Visibility, WorldOptions } from './online-ui'
 import { ONLINE_SPEAK, type OnlineSpeak } from '@/lib/collab/collab-online-types'
-import { cleanText, passwordHint, roomPassword, worldCommand } from './online-forms'
+import {
+  cleanText,
+  deleteConfirmInputLabel,
+  deleteConfirmationSpec,
+  passwordHint,
+  roomPassword,
+  worldCommand,
+  type DeleteConfirmationSpec,
+} from './online-forms'
 import { ModelChoice, useModelChoice } from './ModelChoice'
+import { useCollabSession } from '@/lib/collab/collab-session'
+import { withoutModel } from '@/lib/collab/online-world-upload'
+import { useOasisStore } from '@/store/oasisStore'
 
 const visibilityHint: Record<Visibility, string> = {
   private: 'Only you and guests you invite can enter.',
@@ -20,10 +31,12 @@ const speakHint: Record<OnlineSpeak, string> = {
   nobody: 'Nobody can write or speak here, including you.',
 }
 
-export function OnlineWorldSettings({ world, controls, close }: {
+export function OnlineWorldSettings({ world, worlds = [], controls, close, focusDelete }: {
   world?: OnlineWorld
+  worlds?: readonly OnlineWorld[]
   controls: OnlineControls
   close: () => void
+  focusDelete?: number
 }) {
   const [name, setName] = useState(cleanText(world?.name ?? '', 64))
   const [visibility, setVisibility] = useState<Visibility>(world?.visibility ?? 'private')
@@ -107,21 +120,41 @@ export function OnlineWorldSettings({ world, controls, close }: {
         </fieldset>
       </form>
       {world && <OwnerTools world={world} controls={controls} close={close} />}
+      {world && <DeleteOnlineWorld world={world} worlds={worlds} controls={controls} close={close} focusDelete={focusDelete} />}
     </section>
   )
 }
 
-export function ChooseModels({ world, controls, close }: { world: OnlineWorld; controls: OnlineControls; close: () => void }) {
+/**
+ * Models of the world the owner stands in that are not online, and only then. Whether one is missing shows in the world
+ * itself: its object stands there without a model. One that was removed online, or came into the local world later, is
+ * not missing. The line opens the list; the button under the list is the one that sends.
+ */
+export function MissingModels({ world, controls }: { world: OnlineWorld; controls: OnlineControls }) {
+  const inside = useCollabSession(s => s.role === 'online' && s.onlineWorldIn === true && s.onlineWorld?.id === world.id)
+  const placed = useOasisStore(s => s.placedCatalogAssets)
+  const bare = useMemo(() => inside ? withoutModel(placed) : [], [inside, placed])
+  // Read once for as long as something is missing: every object that is moved makes a new list of them.
+  return bare.length ? <MissingList world={world} controls={controls} bare={bare} /> : null
+}
+
+function MissingList({ world, controls, bare }: { world: OnlineWorld; controls: OnlineControls; bare: readonly string[] }) {
   const { models, chosen, tick } = useModelChoice(controls, 'worldId', world.id)
+  const [open, show] = useState(false)
+  const lost = models?.filter(m => !m.missing && m.placementIds.some(id => bare.includes(id))) ?? []
+  if (!lost.length) return null
+  const going = lost.map(m => m.path).filter(path => chosen.includes(path))
   return (
-    <div className="space-y-2">
-      <ModelChoice models={models} tick={tick} disabled={controls.busy} />
-      <p className="kit-hint">Only what is ticked goes. A model that is online already stays there.</p>
-      <div className="online-actions">
-        <KitButton variant="primary" disabled={!models?.length || controls.busy}
-          onClick={async () => { if (await controls.send({ type: 'send-models', id: world.id, models: chosen })) close() }}>Send the ticked models</KitButton>
-        <KitChip disabled={controls.busy} onClick={close}>Close</KitChip>
+    <div className="space-y-2" data-online-missing-models={lost.length}>
+      <div className="online-row">
+        <span className="online-description">{lost.length === 1 ? 'One model of this world is not online.' : `${lost.length} models of this world are not online.`}</span>
+        <KitChip disabled={controls.busy} pressed={open} onClick={() => show(!open)}>{lost.length === 1 ? 'Send it' : 'Send them'}</KitChip>
       </div>
+      {open && <>
+        <ModelChoice models={lost} tick={tick} disabled={controls.busy} />
+        <KitButton variant="primary" disabled={!going.length || controls.busy}
+          onClick={() => controls.send({ type: 'send-models', id: world.id, models: going, missing: bare })}>Send the ticked models</KitButton>
+      </>}
     </div>
   )
 }
@@ -129,7 +162,6 @@ export function ChooseModels({ world, controls, close }: { world: OnlineWorld; c
 function OwnerTools({ world, controls, close }: { world: OnlineWorld; controls: OnlineControls; close: () => void }) {
   const [confirm, select] = useState<number | 'rotate' | null>(null)
   const [show, setShow] = useState(false)
-  const [choosing, choose] = useState(false)
   const revisions = world.revisions?.slice(0, 5)
   const selected = revisions?.find(r => r.rev === confirm)
   if (!world.owned) return null
@@ -147,11 +179,8 @@ function OwnerTools({ world, controls, close }: { world: OnlineWorld; controls: 
           if (show) setShow(false)
           else if (await controls.send({ type: 'list-revisions', id: world.id })) setShow(true)
         }}>History</KitChip>
-        {/* It only opens the list; the button under the list is the one that sends. */}
-        {world.canSendModels && <KitChip disabled={controls.busy} pressed={choosing} title="Shows the models of the local world this one came from"
-          onClick={() => choose(!choosing)}>Send models</KitChip>}
       </div>
-      {world.canSendModels && choosing && <ChooseModels world={world} controls={controls} close={() => choose(false)} />}
+      {world.canSendModels && <MissingModels world={world} controls={controls} />}
       {show && <div className="space-y-1">
         <div className="kit-label">Recent versions</div>
         {!revisions?.length && <span className="kit-hint">No saved versions yet.</span>}
@@ -174,6 +203,154 @@ function OwnerTools({ world, controls, close }: { world: OnlineWorld; controls: 
           <KitChip disabled={controls.busy} onClick={() => select(null)}>Keep current</KitChip>
         </div>
       </div>}
+    </div>
+  )
+}
+
+/** Delete an owned Online World. Kept outside the settings form and apart from Save and Leave (Hacker rules 1-3). */
+function DeleteOnlineWorld({ world, worlds, controls, close, focusDelete }: {
+  world: OnlineWorld
+  worlds: readonly OnlineWorld[]
+  controls: OnlineControls
+  close: () => void
+  focusDelete?: number
+}) {
+  const [pinned, setPinned] = useState<DeleteConfirmationSpec | null>(null)
+  const [typed, setTyped] = useState('')
+  const [pending, setPending] = useState(false)
+  const [statusNote, setStatusNote] = useState('')
+  const submitting = useRef(false)
+  const sectionRef = useRef<HTMLDivElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  const liveSpec = deleteConfirmationSpec(world, worlds)
+
+  // When opened from the card's "Delete…" link, scroll straight to this section and focus its button.
+  useEffect(() => {
+    if (!focusDelete) return
+    const el = sectionRef.current
+    if (!el) return
+    el.scrollIntoView?.({ block: 'nearest' })
+    const target = el.querySelector<HTMLButtonElement>('[data-online-delete-cancel]')
+      ?? el.querySelector<HTMLButtonElement>('[data-online-delete-open]')
+    target?.focus()
+  }, [focusDelete])
+
+  // Pinned to the chosen id: if ownership, id, name, or duplicate-name status changes, cancel and ask again.
+  useEffect(() => {
+    if (!pinned) return
+    if (
+      !world.owned
+      || world.id !== pinned.id
+      || liveSpec.name !== pinned.name
+      || liveSpec.required !== pinned.required
+    ) {
+      setPinned(null)
+      setTyped('')
+      setStatusNote('This world or the world list changed. Review it and open Delete again to confirm.')
+    }
+  }, [pinned, world.owned, world.id, liveSpec.name, liveSpec.required])
+
+  // Cancel is the default action when the confirmation opens.
+  useEffect(() => {
+    if (!pinned) return
+    boxRef.current?.querySelector<HTMLButtonElement>('[data-online-delete-cancel]')?.focus()
+  }, [pinned])
+
+  if (!world.owned) return null
+
+  function openConfirm() {
+    if (controls.busy || pending) return
+    setStatusNote('')
+    setTyped('')
+    setPinned(deleteConfirmationSpec(world, worlds))
+  }
+
+  function cancelConfirm() {
+    if (pending) return
+    setPinned(null)
+    setTyped('')
+  }
+
+  async function confirmDelete() {
+    if (!pinned || controls.busy || pending || submitting.current) return
+    if (!pinned.required || typed !== pinned.required) return
+    submitting.current = true
+    setPending(true)
+    setStatusNote('')
+    try {
+      const ok = await controls.send({
+        type: 'delete-world',
+        id: pinned.id,
+        expectedName: pinned.name,
+        expectedNeedsSuffix: pinned.needsSuffix,
+      })
+      if (ok) {
+        setPinned(null)
+        setTyped('')
+        close()
+      } else {
+        setPinned(null)
+        setTyped('')
+      }
+    } finally {
+      submitting.current = false
+      setPending(false)
+    }
+  }
+
+  const canDelete = Boolean(pinned && pinned.required && typed === pinned.required && !controls.busy && !pending)
+
+  return (
+    <div ref={sectionRef} className="online-section space-y-2" data-online-delete={world.id}>
+      <h4 className="kit-label">Delete online world</h4>
+      {statusNote && <div role="status" className="kit-hint">{statusNote}</div>}
+      {!pinned ? (
+        <div className="space-y-2">
+          <p className="kit-hint">
+            Remove “{liveSpec.name}” (<span dir="ltr">#{liveSpec.suffix}</span>) from Online Oasis permanently.
+          </p>
+          <div className="online-actions">
+            <KitButton variant="danger" data-online-delete-open="" disabled={controls.busy} onClick={openConfirm}>
+              Delete online world…
+            </KitButton>
+          </div>
+        </div>
+      ) : (
+        <div ref={boxRef} role="group" aria-label={'Confirm delete ' + pinned.name} className="space-y-2" data-online-delete-confirm-box="">
+          <p className="online-warning">
+            Delete “{pinned.name}” (<strong dir="ltr">#{pinned.suffix}</strong>)?
+          </p>
+          <ul className="online-description list-disc space-y-1 pl-5">
+            <li>Everyone currently in this world is disconnected right away.</li>
+            <li>Its invite links, codes, saved versions, and models used only by this world go away permanently. There is no Undo.</li>
+            <li>The original world on this PC and your other worlds stay untouched; this online copy is gone for good.</li>
+          </ul>
+          <p className="online-description">
+            Type <strong dir="ltr" className="select-all">{pinned.required}</strong> to confirm
+            {pinned.needsSuffix ? ' (another world shares this name, so the ID suffix is required).' : '.'}
+          </p>
+          <KitTextField
+            label={deleteConfirmInputLabel(pinned.needsSuffix)}
+            value={typed}
+            onChange={e => setTyped(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }}
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            disabled={controls.busy || pending}
+            data-online-delete-input=""
+          />
+          <div className="online-actions">
+            <KitButton variant="primary" data-online-delete-cancel="" disabled={pending} onClick={cancelConfirm}>
+              Cancel
+            </KitButton>
+            <KitButton variant="danger" data-online-delete-confirm="" disabled={!canDelete} onClick={confirmDelete}>
+              {pending ? 'Deleting…' : 'Delete online world'}
+            </KitButton>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

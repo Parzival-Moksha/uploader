@@ -52,6 +52,7 @@ export interface LiveDictation {
 
 export function dictationUrl(lang = 'en', typing: VoiceTypingEngine = getVoiceTypingEngine()): string {
   const engine = resolveAgentEngineUrl()
+  if (!engine) throw new Error('Agent engine offline')
   const url = new URL(engine.replace(/^ws/i, 'http'))
   url.pathname = '/listen'
   // Local: the model picked under the switch (Moonshine or Parakeet v3; lib/voice/local-voice-models.ts).

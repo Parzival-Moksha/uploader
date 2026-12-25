@@ -1,3 +1,5 @@
+import { isHostedBuild } from './hosted-build'
+
 export type OasisMode = 'local' | 'hosted'
 /**
  * WHERE the Oasis runs, decided by the server's env at build/start time, never by a URL or a menu: a local PC
@@ -40,25 +42,25 @@ export function isHostedOasis(env: EnvLike = process.env): boolean {
 // Every local page is the unified Oasis (what was `?profile=village`); no URL flag or stored choice turns it off, and
 // none turns a hosted page local: a hosted session or a 04515.xyz hostname always wins.
 
-export interface VillageProfileInput {
+export interface LocalOasisPageInput {
   /** Client mode from the session (local | hosted). */
   mode?: OasisMode | null
   /** window.location.hostname */
   hostname?: string | null
 }
 
-export function resolveVillageProfile({ mode, hostname }: VillageProfileInput): boolean {
+export function resolveLocalOasisPage({ mode, hostname }: LocalOasisPageInput): boolean {
   if (mode === 'hosted') return false
   return !/(?:^|\.)04515\.xyz$/i.test(hostname || '')
 }
 
-let cachedClientVillage: boolean | null = null
+let cachedLocalPage: boolean | null = null
 
 /** Browser-only: true on every local page (the One Oasis), false on a hosted one. Read once per page load. */
-export function isVillageProfileClient(): boolean {
-  if (typeof window === 'undefined') return false
-  if (cachedClientVillage !== null) return cachedClientVillage
+export function isLocalOasisPage(): boolean {
+  if (typeof window === 'undefined' || isHostedBuild()) return false
+  if (cachedLocalPage !== null) return cachedLocalPage
   const mode = (window as typeof window & { __oasisModeFallback?: OasisMode }).__oasisModeFallback
-  cachedClientVillage = resolveVillageProfile({ mode: mode || 'local', hostname: window.location.hostname })
-  return cachedClientVillage
+  cachedLocalPage = resolveLocalOasisPage({ mode: mode || 'local', hostname: window.location.hostname })
+  return cachedLocalPage
 }

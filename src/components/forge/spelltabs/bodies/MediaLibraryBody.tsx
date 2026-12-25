@@ -21,6 +21,7 @@ import {
   buildOwnPicturePlacementPending,
   buildVideoPlacementPending,
 } from '../../../../lib/forge/placement-builders'
+import { isHostedBuild } from '../../../../lib/hosted-build'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -123,7 +124,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
     try {
       // The deployed Oasis: the doorman keeps a visitor's file (lib/media/visitor-upload.ts; never listed to anyone),
       // so it goes straight to placing, like an entry picked here; one at a time.
-      if (process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') {
+      if (isHostedBuild()) {
         const file = files[0]
         const up = await uploadMediaFile(file, { kind: kind === 'image' ? 'picture' : kind === 'video' ? 'video' : 'sound', worldId: useOasisStore.getState().activeWorldId })
         if (!up.ok) setError(`${file.name}: ${up.line}`)
@@ -186,7 +187,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
   const place = (entry: LibraryEntry) => {
     const name = entry.name.replace(/\.[^.]+$/, '').slice(0, 40) || info.title
     if (kind === 'image') {
-      enterPlacementMode(entry.uploaded || process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+      enterPlacementMode(entry.uploaded || isHostedBuild()
         ? buildOwnPicturePlacementPending(name, entry.url)
         : buildImagePlacementPending({ name, imageUrl: entry.url }))
     } else if (kind === 'video') {
@@ -280,7 +281,7 @@ export function MediaLibraryBody({ kind }: { kind: MediaKind }) {
                 deleteTitle={`Delete ${entry.name}`}
                 onViewFullscreen={kind === 'image' ? () => setLightbox(entry.url) : undefined}
                 onUseAsTile={kind === 'image' ? () => useAsTile(entry) : undefined}
-                onPlaceWithFrame={kind === 'image' && !entry.uploaded && process.env.NEXT_PUBLIC_OASIS_MODE !== 'hosted' ? () => {
+                onPlaceWithFrame={kind === 'image' && !entry.uploaded && !isHostedBuild() ? () => {
                   enterPlacementMode(buildImagePlacementPending({ name: entry.name.slice(0, 40), imageUrl: entry.url, frameStyle: 'gilded' }))
                   window.dispatchEvent(new CustomEvent('oasis:close-spelltabs'))
                 } : undefined}

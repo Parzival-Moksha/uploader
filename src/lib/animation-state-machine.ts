@@ -444,6 +444,11 @@ export class AnimationController {
     return this.hipsOffset()
   }
 
+  /** The clip as it is played on this body, or null while it is not loaded. */
+  getClip(animId: string): THREE.AnimationClip | null {
+    return this.clips.get(animId) ?? null
+  }
+
   getClipDuration(animId: string): number | null {
     return this.clips.get(animId)?.duration ?? null
   }

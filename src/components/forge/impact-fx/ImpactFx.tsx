@@ -509,6 +509,15 @@ class Layer {
  * One hit effect at `position`. Plays once and calls onDone. `scale` sizes it (1 = the Godot sizes, in metres).
  * `hold` freezes it at that time (s) and never ends it: the shader warm-up keeps one of each.
  */
+function isHiddenByAncestor(object: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = object
+  while (cur) {
+    if (!cur.visible) return true
+    cur = cur.parent
+  }
+  return false
+}
+
 export function ImpactFx({ kind, position, scale = 1, hold, onDone }: {
   kind: ImpactFxKind
   position: [number, number, number]
@@ -539,6 +548,7 @@ export function ImpactFx({ kind, position, scale = 1, hold, onDone }: {
   useFrame((_, rawDelta) => {
     if (done.current) return
     if (hold !== undefined) {
+      if (isHiddenByAncestor(group)) return
       for (const layer of layers) layer.update(hold, 0, camera, scale)
       return
     }

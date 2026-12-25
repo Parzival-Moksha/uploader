@@ -21,6 +21,7 @@ export class Observer {
     this.id = spec.id;
     this.sessionPath = path.resolve(spec.sessionPath);
     this.sessionId = path.basename(this.sessionPath, '.jsonl');
+    this.identity = spec.identity || null; // an agent the engine let go of stays who it was (kept-agents.js)
     this.name = spec.name || `observe ${this.sessionId.slice(0, 8)}`;
     this.hub = hub;
     this.offset = 0;
@@ -38,7 +39,7 @@ export class Observer {
   snapshot() {
     return {
       id: this.id, kind: this.kind, name: this.name, title: this.title, cwd: this.cwd || this.norm.cwd || null,
-      sessionId: this.sessionId, sessionPath: this.sessionPath, model: this.norm.model, resolvedModel: this.norm.model,
+      sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), sessionPath: this.sessionPath, model: this.norm.model, resolvedModel: this.norm.model,
       status: this.status, statusReason: this.statusReason, alive: true, readOnly: true,
       context: this.norm.contextTokens ? { usedTokens: this.norm.contextTokens, maxTokens: this.norm.contextWindow, percent: this.norm.contextWindow ? Math.round((100 * this.norm.contextTokens) / this.norm.contextWindow) : null } : null,
       lastWriteAt: this.lastWriteAt, live: this.live || null,

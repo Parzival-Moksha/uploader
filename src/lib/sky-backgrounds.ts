@@ -5,6 +5,9 @@ export const SKY_BACKGROUNDS = [
   { id: 'oasis_dusk', name: 'Oasis Dusk', path: '/skies/oasis_dusk.jpg', envPath: '/skies/oasis_dusk_env.hdr' },
   { id: 'aurora_night', name: 'Aurora Night', path: '/skies/aurora_night.jpg', envPath: '/skies/aurora_night_env.hdr' },
   { id: 'pastel_dawn', name: 'Pastel Dawn', path: '/skies/pastel_dawn.jpg', envPath: '/skies/pastel_dawn_env.hdr' },
+  // Pastel Dawn's light with its 1 KB preview for a picture: for a world whose own sky dome hides the picture (The Sun's
+  // Keyhole, 23 Dec: 0.26 MB fetched before the first step and never seen). Bodies are lit exactly as under Pastel Dawn.
+  { id: 'pastel_dawn_soft', name: 'Pastel Dawn (soft)', path: '/skies/pastel_dawn_preview.jpg', envPath: '/skies/pastel_dawn_env.hdr' },
   { id: 'cyber_dusk', name: 'Cyber Dusk', path: '/skies/cyber_dusk.jpg', envPath: '/skies/cyber_dusk_env.hdr' },
   { id: 'clear_day', name: 'Clear Day', path: '/skies/clear_day.jpg', envPath: '/skies/clear_day_env.hdr' },
   // sky-only variants: no land below the horizon, for floating worlds without a ground plane
@@ -41,6 +44,7 @@ export const SKY_BACKGROUNDS = [
 /** A generated sky's tiny preview (128x64, ~1 KB; scripts/make-sky-previews.mjs), painted until its full picture is in. */
 export function skyPreviewPath(backgroundId: string | null | undefined): string | null {
   const sky = SKY_BACKGROUNDS.find(entry => entry.id === backgroundId) as { path?: string | null } | undefined
+  if (sky?.path?.endsWith('_preview.jpg')) return sky.path
   return sky?.path && sky.path.endsWith('.jpg') ? sky.path.replace(/.jpg$/, '_preview.jpg') : null
 }
 
@@ -49,7 +53,10 @@ export function skyThumbPath(backgroundId: string): string {
   return `/sky-thumbs/${backgroundId}.webp`
 }
 
-/** The picker's sections, in order. Every id in SKY_BACKGROUNDS is in exactly one (pinned by sky-backgrounds.test.ts). */
+/** Skies a world brings with it and nobody picks: their picture is a tiny stand-in behind the world's own sky dome (Merge Kid, 24 Dec). */
+export function isWorldOnlySky(id: string): boolean { return id === 'pastel_dawn_soft' }
+
+/** The picker's sections, in order. Every id in SKY_BACKGROUNDS that can be picked is in exactly one (pinned by sky-backgrounds.test.ts). */
 export const SKY_GROUPS: ReadonlyArray<{ title: string; ids: readonly string[] }> = [
   { title: 'Painted skies', ids: ['stars', 'oasis_dusk', 'aurora_night', 'pastel_dawn', 'cyber_dusk', 'clear_day', 'aurora_night_sky', 'clear_day_sky'] },
   { title: 'Night', ids: ['night001', 'night004', 'night007', 'night008', 'night_preset'] },

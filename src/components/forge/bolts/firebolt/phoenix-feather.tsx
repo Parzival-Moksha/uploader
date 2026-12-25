@@ -233,6 +233,8 @@ function getWingGeometry(): THREE.BufferGeometry {
   return wingGeomCache
 }
 
+const _phoenixLookAt = new THREE.Vector3()
+
 function PhoenixWingBillboard({ t, scale, upDir }: { t: number; scale: number; upDir: THREE.Vector3 }) {
   const ref = useRef<THREE.Mesh>(null)
   const wingGeom = getWingGeometry()
@@ -240,9 +242,8 @@ function PhoenixWingBillboard({ t, scale, upDir }: { t: number; scale: number; u
   useFrame(({ camera }) => {
     if (!ref.current) return
     // Face camera (billboard) but tilt by upDir cue.
-    const lookAt = new THREE.Vector3()
-    camera.getWorldPosition(lookAt)
-    ref.current.lookAt(lookAt)
+    camera.getWorldPosition(_phoenixLookAt)
+    ref.current.lookAt(_phoenixLookAt)
     // small rotation about local Z driven by upDir.y so impact angle reads
     ref.current.rotation.z += upDir.y * 0.3
   })

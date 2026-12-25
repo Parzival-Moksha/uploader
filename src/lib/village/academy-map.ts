@@ -220,6 +220,76 @@ export function fitMapView(radius: number): AcademyMapView {
   return { x: 0, y: 0, span: Math.max(ACADEMY_MAP_ZOOM.min, radius * 2.1) }
 }
 
+export interface AcademyMapInsets {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+/** Frame a set of nodes cleanly inside the unobstructed part of the canvas (e.g. right of the agent list). */
+export function frameMapNodes(
+  layout: Pick<AcademyMapLayout, 'nodes' | 'radius'>,
+  nodeIds: readonly string[] | null,
+  canvas: { width: number; height: number },
+  insets: Partial<AcademyMapInsets> = {},
+  options: { pad?: number; maxSpan?: number; minSpan?: number } = {},
+): AcademyMapView {
+  const width = Math.max(1, canvas.width)
+  const height = Math.max(1, canvas.height)
+  const left = Math.max(0, insets.left || 0)
+  const top = Math.max(0, insets.top || 0)
+  const right = Math.max(0, insets.right || 0)
+  const bottom = Math.max(0, insets.bottom || 0)
+  const freeW = Math.max(120, width - left - right)
+  const freeH = Math.max(120, height - top - bottom)
+
+  const wanted = nodeIds && nodeIds.length ? new Set(nodeIds) : null
+  const picked = wanted ? layout.nodes.filter(node => wanted.has(node.id)) : layout.nodes
+  const pool = picked.length ? picked : layout.nodes
+  if (!pool.length) return fitMapView(layout.radius)
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const node of pool) {
+    if (node.x < minX) minX = node.x
+    if (node.x > maxX) maxX = node.x
+    if (node.y < minY) minY = node.y
+    if (node.y > maxY) maxY = node.y
+  }
+  const pad = options.pad ?? 2.4
+  const fx = (minX + maxX) / 2
+  const fy = (minY + maxY) / 2
+  const boxW = Math.max(4, maxX - minX + pad * 2)
+  const boxH = Math.max(4, maxY - minY + pad * 2)
+
+  let span = Math.max(options.minSpan ?? ACADEMY_MAP_ZOOM.min, boxW * (height / freeW), boxH * (height / freeH))
+  if (typeof options.maxSpan === 'number') span = Math.min(span, options.maxSpan)
+
+  const shiftPxX = left + freeW / 2 - width / 2
+  const shiftPxY = top + freeH / 2 - height / 2
+  const unitsPerPx = span / height
+  return clampMapView(
+    {
+      x: fx - shiftPxX * unitsPerPx,
+      y: fy + shiftPxY * unitsPerPx,
+      span,
+    },
+    layout.radius,
+  )
+}
+
+/** Frame the whole wheel cleanly inside the unobstructed part of the canvas. */
+export function fitMapViewInRect(
+  layout: Pick<AcademyMapLayout, 'nodes' | 'radius'>,
+  canvas: { width: number; height: number },
+  insets: Partial<AcademyMapInsets> = {},
+): AcademyMapView {
+  return frameMapNodes(layout, null, canvas, insets, { pad: 3.2 })
+}
+
 /** Keep the view on the board: zoom between "a handful of nodes" and "everything", the centre within the wheel. */
 export function clampMapView(view: AcademyMapView, radius: number): AcademyMapView {
   const span = Math.min(Math.max(view.span, ACADEMY_MAP_ZOOM.min), Math.max(ACADEMY_MAP_ZOOM.min, radius * 2.6))

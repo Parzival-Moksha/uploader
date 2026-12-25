@@ -1,5 +1,5 @@
 import type { useOasisStore } from '@/store/oasisStore'
-import { SKY_BACKGROUNDS } from '@/lib/sky-backgrounds'
+import { SKY_BACKGROUNDS, isWorldOnlySky } from '@/lib/sky-backgrounds'
 import { GROUND_PRESETS } from '@/lib/forge/ground-textures'
 import { PORTAL_GATE_VARIANT_DEFS, type PortalGateVariant } from '@/lib/portal-gates'
 import { libraryTools, type LibraryPage, type vrSpellLibrary } from './vr-spell-library'
@@ -31,7 +31,7 @@ export function spellShelf(page: Shelf, s: State, world: string | null, hosted: 
   if (page === 'words') return words?.() ?? { title, notice: 'Voice typing unavailable.', rows: [] }
   if (page === 'sky') return {
     title, notice: 'Choose the sky for this world.',
-    rows: SKY_BACKGROUNDS.map(sky => ({
+    rows: SKY_BACKGROUNDS.filter(sky => !isWorldOnlySky(sky.id)).map(sky => ({
       name: sky.name, icon: '☼', hit: 'pick:sky:' + sky.id, current: s.worldSkyBackground === sky.id,
       apply: () => s.setWorldSkyBackground(sky.id),
     })),

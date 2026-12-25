@@ -33,6 +33,13 @@ export function MissionReopened({ markdown }: { markdown: string }) {
   return reason ? <div data-mindcraft="mission-reopened" className="shrink-0 break-words rounded border border-amber-300/35 bg-amber-300/10 px-3 py-2 text-[15px] text-amber-100"><strong>Reopened</strong> · {reason}</div> : null
 }
 
+/** What Done will do, on its button. `takesWords` comes from the server, which decides it by the check Done itself makes. */
+export function doneHint({ finished, draft, takesWords }: { finished: boolean; draft: string; takesWords: boolean }): string {
+  if (finished) return 'Already finished'
+  if (draft.trim()) return 'Send these words and finish the mission'
+  return takesWords ? 'Finish, and take your last message as the answer' : 'Finish without sending an answer'
+}
+
 /** Enter and Send talk. Done finishes with the words in the box. X only leaves. */
 export function MissionThread({ lane, mission, valor = 1, onSent, onClose, beforeDone }: {
   lane: MissionLane
@@ -54,6 +61,7 @@ export function MissionThread({ lane, mission, valor = 1, onSent, onClose, befor
   useEffect(() => (inMindcraftWindow ? openMissionVoice(voiceKey) : undefined), [inMindcraftWindow, voiceKey])
   const [thread, setThread] = useState<MissionThreadEntry[]>([])
   const [holder, setHolder] = useState('')
+  const [takesWords, setTakesWords] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const request = useRef(0)
@@ -76,10 +84,10 @@ export function MissionThread({ lane, mission, valor = 1, onSent, onClose, befor
     try {
       const response = await fetch(`/api/village/mission-thread?lane=${lane}&file=${encodeURIComponent(mission.file)}`, { cache: 'no-store' })
       const data = await response.json()
-      if (response.ok && active.current === identity && request.current === version) { setThread(data.thread || []); setHolder(data.holder || '') }
+      if (response.ok && active.current === identity && request.current === version) { setThread(data.thread || []); setHolder(data.holder || ''); setTakesWords(data.takesWords === true) }
     } catch { /* the Send retains a visible error if the route is unavailable */ }
   }, [lane, mission.file, identity])
-  useEffect(() => { request.current++; handledByMount.current = false; atBottom.current = true; setError(''); setNotice(''); setThread([]); setHolder('') }, [load])
+  useEffect(() => { request.current++; handledByMount.current = false; atBottom.current = true; setError(''); setNotice(''); setThread([]); setHolder(''); setTakesWords(false) }, [load])
   useEffect(() => { void load() }, [mission.markdown, load])
   useEffect(() => {
     if (prevBusy.current && !busy && !handledByMount.current) void load()
@@ -102,6 +110,7 @@ export function MissionThread({ lane, mission, valor = 1, onSent, onClose, befor
       atBottom.current = true
       setThread(result.thread || [])
       setHolder(result.holder || '')
+      setTakesWords(result.takesWords === true)
       setNotice(result.told || 'Sent')
     } else if (result.error) {
       setError(result.error)
@@ -150,7 +159,7 @@ export function MissionThread({ lane, mission, valor = 1, onSent, onClose, befor
       <VoiceMessageButton agentId={voiceKey} />
       <div className="ml-auto flex flex-wrap items-center gap-1">
         <button type="button" disabled={busy || !voice.text.trim()} onClick={() => void send()} className="mc-btn shrink-0 disabled:opacity-60" style={{ width: 'auto', padding: '10px 14px' }} data-mindcraft="mission-send">{busy && !finishing ? 'Sending…' : 'Send'}</button>
-        <button type="button" data-mindcraft="mission-done" data-tone="go" disabled={busy || finished} onClick={() => void done()} className="mc-btn shrink-0 disabled:opacity-60" style={{ width: 'auto', padding: '10px 14px' }} title={finished ? 'Already finished' : voice.text.trim() ? 'Send these words and finish the mission' : 'Finish without sending an answer'}>{finished ? '✓ Done' : finishing ? 'Saving…' : 'Done'}</button>
+        <button type="button" data-mindcraft="mission-done" data-tone="go" disabled={busy || finished} onClick={() => void done()} className="mc-btn shrink-0 disabled:opacity-60" style={{ width: 'auto', padding: '10px 14px' }} title={doneHint({ finished, draft: voice.text, takesWords })}>{finished ? '✓ Done' : finishing ? 'Saving…' : 'Done'}</button>
         {onClose && <MissionClose onClose={onClose} />}
       </div>
     </div>

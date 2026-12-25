@@ -1,6 +1,7 @@
 'use client'
 
 import { isTouchInput } from '@/lib/touch-look'
+import { KitButton } from '../ui-kit'
 
 import { matchesControl } from '@/lib/controls/keybindings'
 
@@ -28,7 +29,7 @@ import { canFocusAgentWindowForViewer, type AgentWindow } from '../../lib/agent-
 import { getViewerUserIdClient } from '../../lib/viewer-identity-client'
 import { SPATIAL_WEB_INTERACTION_RADIUS, findNearestSpatialWebObject, resolveSpatialWebObjectPosition } from '../../lib/spatial-web'
 import {
-  aimedWindow, aimedWindowHit, browserWindowForE, enterLeavesFocus, facedWindow, focusedWindowKey, pageKeyLeaves, nearWindow, scrollFor, setBrowserWindowUnderE, wheelPixels, windowBeatsAgent,
+  aimedWindow, aimedWindowHit, browserPageKeys, browserWindowForE, enterLeavesFocus, facedWindow, focusedWindowKey, pageKeyLeaves, nearWindow, scrollFor, setBrowserWindowUnderE, wheelPixels, windowBeatsAgent,
   type BrowserWindowShape, type Vec3,
 } from '../../lib/browser-window-focus'
 import { addVillageProximityRival, awayAgentHoldsKeys, getVillageAnchors, isInVillagePlaza } from '../village/village-actions'
@@ -168,9 +169,9 @@ function interactionHere(): boolean {
 }
 
 /** F at the Portal Zero export button. Hosted mode has no button. */
-function exportButtonHere(): boolean {
+export function exportButtonHere(): boolean {
   const state = useOasisStore.getState()
-  if (!state._worldReady || state.activeWorldId !== WELCOME_HUB_WORLD_ID) return false
+  if (!state._worldReady || state.activeWorldId !== WELCOME_HUB_WORLD_ID || state._worldFromRoom) return false
   if (typeof window !== 'undefined' && window.__oasisModeFallback === 'hosted') return false
   return portalZeroExportInRange(bodyNow())
 }
@@ -685,30 +686,25 @@ export function BrowserWindowFocus() {
 
   useEffect(() => {
     if (!focusedId) return
-    let stopped = false
-    let frame: HTMLIFrameElement | null = null
-    let page: Window | null = null
-    const onPageKey = (event: KeyboardEvent) => {
+    const attach = browserPageKeys(event => {
       if (!pageKeyLeaves({ code: event.code, typing: isTypingTarget(event.target), ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey, repeat: event.repeat })) return
       event.preventDefault()
       event.stopPropagation()
       leaveBrowserWindow()
+    })
+    // Capture load on the parent so this also follows a replacement iframe (reload or new URL).
+    const onLoad = (event: Event) => {
+      const frame = event.target
+      if (frame instanceof HTMLIFrameElement && frame.dataset.browserWindow === focusedId) attach(frame)
     }
-    // A page of this Oasis: hear its Esc, give it the keyboard. Again after every navigation inside it.
-    const attach = () => {
-      page?.removeEventListener('keydown', onPageKey, true)
-      page = samePage(frame)
-      if (!page) return
-      page.addEventListener('keydown', onPageKey, true)
-      page.focus()
-    }
-    const onLoad = () => attach()
     // Another site's page keeps its keys while it has focus: the mouse off the page gives them back to the Oasis.
     const onParentMove = () => {
-      if (frame && !page && document.activeElement === frame) frame.blur()
+      const frame = document.activeElement
+      if (frame instanceof HTMLIFrameElement && frame.dataset.browserWindow === focusedId && !frame.contentDocument) frame.blur()
     }
     // The wheel anywhere but another panel scrolls the page (not the camera).
     const onWheel = (event: WheelEvent) => {
+      const frame = frameFor(focusedId)
       const target = event.target as HTMLElement | null
       const own = frame?.closest('[data-ui-panel]') || null
       const panel = target?.closest?.('[data-ui-panel]') || null
@@ -718,25 +714,29 @@ export function BrowserWindowFocus() {
       const p = samePage(frame)
       if (p) p.scrollBy({ top: wheelPixels(event.deltaY, event.deltaMode, p.innerHeight) })
     }
-    const find = () => {
-      if (stopped) return
-      frame = frameFor(focusedId)
-      if (!frame) { timer = setTimeout(find, 100); return }
-      frame.addEventListener('load', onLoad)
-      if (frame.contentDocument?.readyState === 'complete' || samePage(frame)?.document.readyState === 'complete') attach()
-    }
-    let timer: ReturnType<typeof setTimeout> = setTimeout(find, 0)
+    document.addEventListener('load', onLoad, true)
+    attach(frameFor(focusedId))
     window.addEventListener('wheel', onWheel, { capture: true, passive: false })
     document.addEventListener('mousemove', onParentMove)
     return () => {
-      stopped = true
-      clearTimeout(timer)
-      frame?.removeEventListener('load', onLoad)
-      page?.removeEventListener('keydown', onPageKey, true)
+      document.removeEventListener('load', onLoad, true)
+      attach(null)
       window.removeEventListener('wheel', onWheel, { capture: true })
       document.removeEventListener('mousemove', onParentMove)
     }
   }, [focusedId])
+
+  // A foreign page owns the keyboard while clicked. Keep an exit on our side of the
+  // frame, even when the 3D toolbar is clipped or the page has not finished loading.
+  if (focusedId) return (
+    <KitButton
+      data-ui-panel=""
+      className="fixed right-24 top-2 z-[calc(var(--z-hud)_+_20)]"
+      onClick={leaveBrowserWindow}
+    >
+      Exit browser
+    </KitButton>
+  )
 
   // With one mode on, the action bar shows these keys (Hipster's OneModeActionBar).
   if (!videoHint || oneMode) return null

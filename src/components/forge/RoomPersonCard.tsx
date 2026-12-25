@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { KitButton, KitCloseButton, useKitStyle } from '@/components/ui-kit'
 import { DIRECT_REFUSALS } from '@/lib/collab/collab-client'
 import { useCollabSession } from '@/lib/collab/collab-session'
-import { actOnPerson, canWriteFirst, seatLabel, selectPerson, useRoomPeople, type PersonAction } from '@/lib/collab/room-people'
+import { actOnPerson, canWriteFirst, seatLabel, selectPerson, useRoomPeople, type PersonAction, type SelectedRemoteAgent } from '@/lib/collab/room-people'
 import { sanitizeChatDisplayName, sanitizeChatDisplayText, useWorldChat } from '@/lib/world-chat'
 
 /** Only a name in the collapsed chat. A private line is read inside its own conversation. */
@@ -21,6 +21,30 @@ export function PrivateNotice() {
       onClick={() => selectPerson(first.sid)}>
       <span className="block truncate">{label} · <bdi>{sanitizeChatDisplayName(first.name) || 'Player'}</bdi>{unread.length > 1 && ' +' + (unread.length - 1)}</span>
     </KitButton>
+  )
+}
+
+/** Read-only card shown when clicking another player's agent: name and whose it is, nothing to press. */
+export function RoomAgentCard({ agent, style }: { agent: SelectedRemoteAgent; style?: CSSProperties }) {
+  const kit = useKitStyle()
+  const close = () => useWorldChat.getState().setOpen(false)
+  const name = sanitizeChatDisplayName(agent.name) || 'Agent'
+  const ownerName = agent.ownerName ? sanitizeChatDisplayName(agent.ownerName) : ''
+  const subtitle = ownerName ? `Agent of ${ownerName}` : 'Agent'
+  return (
+    <section data-ui-panel data-world-chat-form="" data-room-agent="" data-kit-style={kit}
+      aria-label={ownerName ? `${name} · Agent of ${ownerName}` : name} style={style}
+      className="fixed bottom-4 right-4 z-[calc(var(--z-hud)_+_40)] flex w-[min(320px,calc(100vw-2rem))] flex-col gap-2 p-4 shadow-2xl">
+      <header className="flex shrink-0 items-center gap-3">
+        <span aria-hidden className="grid h-10 w-10 shrink-0 place-items-center rounded-full border text-xl font-bold"
+          style={{ borderColor: agent.color, background: agent.color + '25' }}>{Array.from(name)[0]}</span>
+        <div className="min-w-0 flex-1">
+          <h3 className="truncate text-lg font-bold leading-tight" title={name}><bdi>{name}</bdi></h3>
+          <div className="truncate text-[11px] font-semibold uppercase tracking-widest opacity-80" title={subtitle}><bdi>{subtitle}</bdi></div>
+        </div>
+        <KitCloseButton title="Close agent card" onClick={close} />
+      </header>
+    </section>
   )
 }
 

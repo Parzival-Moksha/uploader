@@ -8,8 +8,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ASCII_CELL,
   INTRO_CHANGED_EVENT,
+  INTRO_EMBLEM_DRAWN_WIDTH,
   INTRO_EMBLEM_SIZE,
-  INTRO_EMBLEM_URL,
   INTRO_FADE_IN_MS,
   INTRO_FADE_OUT_MS,
   INTRO_PREVIEW_EVENT,
@@ -22,13 +22,17 @@ import {
   createEmblemLoader,
   cellsPath,
   canWaitForLocalDraw,
+  emblemRenderMode,
   introLayout,
   introFadeAt,
   introPhase,
   isIntroChoice,
   readIntroChoice,
+  rememberEmblemUrl,
+  selectEmblemUrl,
   textCells,
   type CellShape,
+  type EmblemStatus,
   type IntroChoice,
   type IntroPhase,
   type IntroVariantId,
@@ -38,6 +42,7 @@ import {
 } from './intro-overlay'
 import { watchIntroDraw } from '../../../lib/travel-ready'
 import { isProbablyMobileDevice } from '../../../lib/mobile-controls'
+import { isHostedBuild } from '../../../lib/hosted-build'
 
 const L = introLayout()
 
@@ -175,37 +180,74 @@ function Ascii({ subtitle }: { subtitle: string }) {
   )
 }
 
-// The emblem picture is loaded once per page and kept: started as soon as the overlay mounts with it chosen (before
-// the world's assets fill the browser's connections), so later showings are instant.
-const emblem = createEmblemLoader(() => {
+// The emblem picture is loaded once per URL and kept: no high fetchPriority so it never competes with critical
+// world-boot requests, and while it decodes we stay on the backdrop (zero Pixels flash; Pixels only on real failure).
+type EmblemLoader = ReturnType<typeof createEmblemLoader>
+const emblemLoaders = new Map<string, EmblemLoader>()
+
+function currentEmblemUrl(): string {
+  if (typeof window === 'undefined') return selectEmblemUrl()
+  return selectEmblemUrl(window.innerWidth, window.innerHeight, window.devicePixelRatio || 1)
+}
+
+function loadEmblemImage(url: string): Promise<unknown> {
   const img = new Image()
   img.decoding = 'async'
-  // Ahead of the world's textures and models in the browser's queue (on HTTP/1.1 they hold every connection).
-  ;(img as HTMLImageElement & { fetchPriority?: string }).fetchPriority = 'high'
-  img.src = INTRO_EMBLEM_URL
-  return img.decode()
-})
-function preloadEmblem(): void {
-  if (typeof window !== 'undefined') emblem.start()
+  img.src = url
+  if (typeof img.decode === 'function') {
+    return img.decode().catch(() => new Promise<void>((resolve, reject) => {
+      if (img.complete && img.naturalWidth > 0) resolve()
+      else reject(new Error('emblem decode failed'))
+    }))
+  }
+  return new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve()
+    img.onerror = () => reject(new Error('emblem load failed'))
+  })
+}
+
+function getEmblemLoader(url: string): EmblemLoader {
+  let loader = emblemLoaders.get(url)
+  if (!loader) {
+    loader = createEmblemLoader(() => loadEmblemImage(url))
+    emblemLoaders.set(url, loader)
+  }
+  return loader
+}
+
+export function preloadEmblem(url = currentEmblemUrl()): void {
+  if (typeof window === 'undefined') return
+  rememberEmblemUrl(url)
+  getEmblemLoader(url).start()
+}
+
+export function resetEmblemLoadersForTests(): void {
+  emblemLoaders.clear()
 }
 
 /**
  * The generated picture, centred where the title stands; it settles in from slightly larger, a flash on the runes.
- * Until the picture is there (a slow first load), Pixels stands in, so the intro is never an empty frame.
+ * While it downloads/decodes, render nothing so Pixels never flashes; fall back to Pixels only if the picture fails.
  */
 function Emblem({ title, subtitle }: { title: string[]; subtitle: string }) {
-  const width = 1360
+  const width = INTRO_EMBLEM_DRAWN_WIDTH
   const height = Math.round(width * INTRO_EMBLEM_SIZE.height / INTRO_EMBLEM_SIZE.width)
-  const [ready, setReady] = useState(emblem.status() === 'ready')
+  // Settled once per showing: a window resized meanwhile does not swap the file and blank the picture.
+  const [url] = useState(currentEmblemUrl)
+  const [status, setStatus] = useState<EmblemStatus>(() => getEmblemLoader(url).status())
   useEffect(() => {
-    preloadEmblem()
-    return emblem.onSettled(() => setReady(emblem.status() === 'ready'))
-  }, [])
-  if (!ready) return <Pixels title={title} subtitle={subtitle} />
+    const loader = getEmblemLoader(url)
+    preloadEmblem(url)
+    setStatus(loader.status())
+    return loader.onSettled(() => setStatus(loader.status()))
+  }, [url])
+  const mode = emblemRenderMode(status)
+  if (mode === 'pixels') return <Pixels title={title} subtitle={subtitle} />
+  if (mode !== 'emblem') return null
   return (
     <image
       className="oasis-intro-emblem"
-      href={INTRO_EMBLEM_URL}
+      href={url}
       x={(INTRO_VIEW.width - width) / 2}
       y={Math.round((INTRO_VIEW.height - height) / 2) - 10}
       width={width}
@@ -241,7 +283,8 @@ const INTRO_CSS = `
   opacity: 1;
   transition: opacity ${INTRO_FADE_OUT_MS}ms ease-in;
 }
-.oasis-intro > svg { animation: oasisIntroIn ${INTRO_FADE_IN_MS}ms ease-out; }
+/* While the first question is open, QuestTracker makes this drawing shorter, so the runes move up and clear of it. */
+.oasis-intro > svg { display: block; animation: oasisIntroIn ${INTRO_FADE_IN_MS}ms ease-out; transition: height 420ms cubic-bezier(0.2, 0.85, 0.25, 1); }
 .oasis-intro[data-cover]::before {
   content: ""; position: absolute; inset: 0; z-index: -1;
   background: radial-gradient(ellipse at 50% 55%, #172f42, #070e1b 72%);
@@ -251,8 +294,15 @@ const INTRO_CSS = `
 .oasis-intro[data-phase="leaving"] { opacity: 0; }
 .oasis-intro-eta {
   position: absolute; left: 0; right: 0; bottom: 9vh; text-align: center;
+  padding: 0 16px;
   font: 600 15px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.08em;
   color: rgba(226, 232, 240, 0.78); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6);
+}
+@media (max-width: 700px) {
+  .oasis-intro-eta { bottom: max(22vh, 178px); font-size: 13.5px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .oasis-intro-eta { bottom: 118px; font-size: 13px; }
 }
 @keyframes oasisIntroIn { from { opacity: 0; } to { opacity: 1; } }
 .oasis-intro-glyph { animation: oasisIntroGlyph 520ms cubic-bezier(0.2, 0.9, 0.25, 1.15) both; }
@@ -268,6 +318,7 @@ const INTRO_CSS = `
 .oasis-intro-rise { animation: oasisIntroRise 900ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 @keyframes oasisIntroRise { from { opacity: 0; transform: translateY(60px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
+  .oasis-intro > svg { transition: none; }
   .oasis-intro-glyph, .oasis-intro-late, .oasis-intro-row, .oasis-intro-cursor, .oasis-intro-rise, .oasis-intro-emblem { animation: none; }
 }
 `
@@ -275,7 +326,7 @@ const INTRO_CSS = `
 interface Run { key: number; variant: IntroVariantId; phase: IntroPhase; preview?: boolean; drawn?: boolean }
 
 /** The deployed Oasis (a stranger's first load): the intro ends at the walkable world. */
-const HOSTED = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+const HOSTED = isHostedBuild()
 
 function canvasOnScreen(): boolean {
   return typeof document !== 'undefined' && document.querySelector('canvas') !== null

@@ -7,7 +7,6 @@
 
 import { type ControlId } from '@/lib/controls/keybindings'
 import { useControlKey } from '@/lib/controls/use-keybindings'
-import { useOneMode } from '@/lib/one-mode/use-one-mode'
 import { useSyncExternalStore, type ReactNode } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { isInVillagePlaza, subscribeVillagePlaza } from './village-actions'
@@ -18,7 +17,6 @@ import { VillageWatch } from './VillageWatch'
 import { StudioConversation } from './ConversationButton'
 import { VillageAcademyReader } from './VillageAcademyReader'
 import { GAME_HUD_TEXT, GameKeycap } from '../forge/GameKeycap'
-import { getTagSettings, subscribeTagSettings } from '../../lib/village/tag-style'
 
 /** Bottom-centre game prompt: a chamfered banner, a title, and key prompts in a row. */
 export function PromptBanner({ accent, title, children }: { accent: string; title: string; children: ReactNode }) {
@@ -54,13 +52,7 @@ export function KeyPrompt({ k, control, label, accent, primary = false, classNam
 export function VillageHud() {
   const focusedId = useOasisStore(s => s.agentEngine.focusedAgentId)
   const nearbyId = useOasisStore(s => s.agentEngine.nearbyAgentId)
-  const nearbyName = useOasisStore(s => (s.agentEngine.nearbyAgentId ? s.agentEngine.agents[s.agentEngine.nearbyAgentId]?.name : null))
   const inPlaza = useSyncExternalStore(subscribeVillagePlaza, isInVillagePlaza, () => false)
-  // The T / E / F keys show over the agent in the world (VillageTags.tsx); this banner only when asked for
-  // (Settings > Agents > Name tags).
-  const keysAtBottom = useSyncExternalStore(subscribeTagSettings, () => getTagSettings().keysAtBottom, () => false)
-  // With one mode on, the action bar names the agent in reach and its keys (OneModeActionBar).
-  const oneMode = useOneMode()
 
   return (
     <>
@@ -76,14 +68,6 @@ export function VillageHud() {
       <StudioConversation />
       {/* The Academy: the prompt at a node of the skill tree, and the node's sheet. */}
       <VillageAcademyReader />
-
-      {nearbyId && !focusedId && keysAtBottom && !oneMode && (
-        <PromptBanner accent="#34d399" title={nearbyName || 'agent'}>
-          <KeyPrompt control="talk" label="Talk" accent="#34d399" primary />
-          <KeyPrompt control="use" label="Write" accent="#38bdf8" className="max-[700px]:hidden" />
-          <KeyPrompt control="focus" label="Fullscreen" accent="#c084fc" className="max-[700px]:hidden" />
-        </PromptBanner>
-      )}
 
       {inPlaza && !nearbyId && !focusedId && (
         <PromptBanner accent="#fbbf24" title="Summoning circle">

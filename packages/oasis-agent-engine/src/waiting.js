@@ -5,6 +5,7 @@
 // cleared the box and the thread showed nothing. Now sendNow says `user.waiting` with the message as the thread shows it;
 // the `user.sent` that follows when it goes out (same uuid) turns that same entry into a sent message.
 
+import { randomUUID } from 'node:crypto';
 import { fromWords, readOriginLine } from './origin.js';
 
 /** Why a message waits: fuel, internet, engine restart or an agent session coming back. */
@@ -18,8 +19,8 @@ export const WAIT_WHY = Object.freeze({ fuel: 'fuel', offline: 'offline', restar
 export function waitingPayload(text, opts = {}, why, until = null) {
   if (!opts.uuid || opts.resume) return null;
   const raw = String(text || '');
-  const stamped = readOriginLine(raw);
   const scheduled = opts.scheduled || null;
+  const stamped = scheduled ? null : readOriginLine(raw); // a wake-up's words name nobody
   const from = scheduled ? { kind: 'schedule', name: scheduled.label || 'scheduled' } : opts.from || (stamped ? fromWords(stamped.words) : { kind: 'owner', via: 'page' });
   const images = Array.isArray(opts.images) ? opts.images.filter((p) => p && p.fileId).map((p) => ({ fileId: p.fileId, name: p.name, mediaType: p.mediaType })) : [];
   return {
@@ -46,4 +47,26 @@ export function sayWaiting(agent, text, opts, why, until) {
   agent.waitingSaid.add(key);
   if (agent.waitingSaid.size > 500) agent.waitingSaid.delete(agent.waitingSaid.values().next().value);
   agent.emit('user.waiting', payload);
+}
+
+/** Said after a move to an agent whose turn on the old harness was cut off. */
+export const MOVED_RESUME_TEXT = 'Your last turn was cut off before you were moved here. Carry on from where you stopped: the note about your move shows the latest messages.';
+/** The line in its thread when that goes out, and what its sign says: nothing restarted, it was moved. */
+export const MOVED_RESUME_LINE = 'It was moved while its turn was cut off: it was told to carry on.';
+export const MOVED_REASON = 'moved, told to carry on';
+
+/**
+ * A move takes the messages still waiting with it, whatever kept them (a used-up plan or quota, every Claude account
+ * out, no internet). transcript: the end of the old Claude transcript; what it took in after all is crossed off, the new
+ * harness cannot see that for itself. cutOff: a turn was cut off and is still owed its carry-on note.
+ * -> how many the new one has to deliver
+ */
+export function waitingForMove(journal, id, { transcript = '', cutOff = false } = {}) {
+  if (!journal) return 0;
+  for (const e of journal.queuedFor(id)) if (transcript.includes(`"uuid":"${e.uuid}"`)) journal.done(id, e.uuid);
+  // One carry-on note, in the words of a move: an older one still waiting speaks of the harness it has left.
+  const notes = journal.queuedFor(id).filter((e) => e.resume);
+  for (const e of notes) journal.done(id, e.uuid);
+  if (cutOff || notes.length) journal.queue(id, { uuid: randomUUID(), text: MOVED_RESUME_TEXT, resume: true }, { first: true });
+  return journal.queuedFor(id).length;
 }

@@ -188,17 +188,18 @@ if (!toTell.answered && mine(toTell) && (toTell.state === 'done' || toTell.state
   const fallback = `${spec.args.includes('--thumbs') ? 'STUDIO THUMBS' : 'STUDIO JOB'} ${end.state === 'done' ? 'DONE' : 'FAILED'} ${path.basename(spec.runFile).split('.')[0]}${notPlaced}\n${end.error ? `error: ${end.error}` : `result: ${JSON.stringify(end.result ?? {})}`}`;
   let told = false;
   try {
+    if (!spec.engine) throw new Error('Agent engine offline');
     const dir = process.env.OASIS_SENDERS_DIR || path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'senders');
     if (!fs.existsSync(path.join(dir, `${SENDER}.secret`))) execFileSync(process.execPath, [path.join(ENGINE_DIR, 'scripts', 'sender-secret.mjs'), SENDER], { windowsHide: true, timeout: 30_000, stdio: 'ignore' });
     const { agentHeaders } = await import(new URL(`file:///${path.join(ENGINE_DIR, 'src', 'token.js').replace(/\\/g, '/')}`).href);
     const headers = { 'content-type': 'application/json', ...agentHeaders(SENDER, process.env, spec.engine) };
     for (let i = 0; i < 20 && !told; i++) {
       try {
-        const list = await (await fetch(`${spec.engine}/api/agents`, { headers, signal: AbortSignal.timeout(5000) })).json();
+        const list = await (await fetch(`${spec.engine}/api/agents`, { redirect: 'error', headers, signal: AbortSignal.timeout(5000) })).json();
         const want = String(spec.agent || '').trim().toLowerCase();
         const a = (Array.isArray(list) ? list : []).find((x) => x.kind === 'owned' && String(x.name || '').trim().toLowerCase() === want);
         if (!a) { update({ tellError: `no agent named ${spec.agent} on the engine` }); break; }
-        const r = await fetch(`${spec.engine}/api/cmd`, { method: 'POST', headers, body: JSON.stringify({ cmd: 'send', agentId: a.id, text: message || fallback }), signal: AbortSignal.timeout(30_000) });
+        const r = await fetch(`${spec.engine}/api/cmd`, { redirect: 'error', method: 'POST', headers, body: JSON.stringify({ cmd: 'send', agentId: a.id, text: message || fallback }), signal: AbortSignal.timeout(30_000) });
         const j = await r.json().catch(() => ({}));
         if (r.ok && j.ok !== false) told = true; else update({ tellError: j.error || `the engine answered ${r.status}` });
       } catch { /* the engine restarts: again */ }

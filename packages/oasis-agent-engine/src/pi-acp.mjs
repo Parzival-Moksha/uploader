@@ -84,7 +84,11 @@ function startPi(sessionId, cwd, mcpServers) {
   const proc = spawn(process.env.OASIS_PI_NODE || process.execPath, [PI_CLI, '--mode', 'rpc', '--no-session', '--provider', 'oasis', '--model', model.id], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const s = { proc, prompt: null, compacting: null, tools: new Map(), model: model.id, contextWindow: model.contextWindow || DEFAULT_PI_CONTEXT_WINDOW, used: 0, dir, buf: '' };
   proc.stderr.on('data', (d) => log(String(d).trim().slice(0, 400)));
-  proc.on('exit', (code) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* left for the OS */ } if (s.compacting) { fail(s.compacting.id, `Pi stopped during compaction (code ${code})`); s.compacting = null; } if (s.prompt) { reply(s.prompt.id, { stopReason: 'end_turn' }); update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, code ${code})` } }); s.prompt = null; } sessions.delete(sessionId); });
+  const gone = (why) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* left for the OS */ } if (s.compacting) { fail(s.compacting.id, `Pi stopped during compaction (${why})`); s.compacting = null; } if (s.prompt) { reply(s.prompt.id, { stopReason: 'end_turn' }); update(sessionId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n(Pi stopped, ${why})` } }); s.prompt = null; } sessions.delete(sessionId); };
+  proc.on('exit', (code) => gone(`code ${code}`));
+  // Not started at all, or ended before it read a long message: without a listener either would end this process too (Hacker 2049).
+  proc.on('error', (e) => { log(`Pi: ${e.message}`); if (!proc.pid) gone(`it did not start: ${e.code || e.message}`); });
+  proc.stdin.on('error', (e) => log(`Pi no longer reads (${e.code || e.message})`));
   proc.stdout.on('data', (d) => {
     s.buf += d; let i;
     while ((i = s.buf.indexOf('\n')) >= 0) {

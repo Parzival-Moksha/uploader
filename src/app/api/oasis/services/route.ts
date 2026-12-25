@@ -10,15 +10,17 @@ import net from 'node:net'
 import path from 'node:path'
 import { NextRequest, NextResponse } from 'next/server'
 import { guardAgentRoute } from '@/lib/local-request-guard'
+import { engineHttpBase } from '@/lib/agent-engine-http'
 
 export const dynamic = 'force-dynamic'
 
 const KEY_FILE = process.env.OASIS_SUPERVISOR_KEY_FILE || path.join(process.cwd(), 'data', 'oasis-supervisor.local.json')
 const SUPERVISOR = `http://127.0.0.1:${Number(process.env.OASIS_SUPERVISOR_PORT || 4531)}`
 
-function up(port: number): Promise<boolean> {
+function up(url: URL): Promise<boolean> {
   return new Promise(resolve => {
-    const s = net.connect({ host: '127.0.0.1', port })
+    const port = Number(url.port || (url.protocol === 'https:' ? 443 : 80))
+    const s = net.connect({ host: url.hostname === '[::1]' ? '::1' : url.hostname, port })
     s.once('connect', () => { s.destroy(); resolve(true) })
     s.once('error', () => resolve(false))
     s.setTimeout(1000, () => { s.destroy(); resolve(false) })
@@ -28,32 +30,33 @@ function up(port: number): Promise<boolean> {
 export async function GET(request: NextRequest) {
   const denied = guardAgentRoute(request)
   if (denied) return denied
+  const base = engineHttpBase('management')
   // ?helpers=1: what runs under each agent that an engine restart would stop (the engine's /health; 27 Nov: Tyler's
   // final encode died with a restart). The Restart button names them before it asks.
   if (request.nextUrl.searchParams.get('helpers') === '1') {
+    if (!base) return NextResponse.json({ helpers: null })
     try {
-      const res = await fetch(`http://127.0.0.1:${Number(process.env.OASIS_PORT || 4530)}/health`, { signal: AbortSignal.timeout(3000), cache: 'no-store' })
+      const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000), cache: 'no-store' })
       const body = await res.json() as { helpers?: Record<string, string[]> }
       return NextResponse.json({ helpers: body.helpers || {} })
     } catch {
       return NextResponse.json({ helpers: null })
     }
   }
+  // The supervisor also manages the page server, independently of the engine URL.
   try {
-    const res = await fetch(`${SUPERVISOR}/status`, { signal: AbortSignal.timeout(2000), cache: 'no-store' })
+    const res = await fetch(`${SUPERVISOR}/status`, { redirect: 'error', signal: AbortSignal.timeout(2000), cache: 'no-store' })
     const body = await res.json()
     return NextResponse.json({ supervisor: true, services: body.services || [] })
-  } catch {
-    // No supervisor: the servers run in windows of their own (the old launcher). Only whether they answer is known.
-    const engine = await up(Number(process.env.OASIS_PORT || 4530))
-    return NextResponse.json({
-      supervisor: false,
-      services: [
-        { name: 'engine', label: 'Agent engine', state: engine ? 'running' : 'down', managed: false },
-        { name: 'world', label: 'Page server', state: 'running', managed: false },
-      ],
-    })
-  }
+  } catch { /* No supervisor (old launcher). Only whether the server answers is known. */ }
+  const engine = base && await up(new URL(base))
+  return NextResponse.json({
+    supervisor: false,
+    services: [
+      { name: 'engine', label: 'Agent engine', state: engine ? 'running' : 'down', managed: false },
+      { name: 'world', label: 'Page server', state: 'running', managed: false },
+    ],
+  })
 }
 
 export async function POST(request: NextRequest) {
@@ -62,6 +65,7 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null) as { service?: unknown } | null
   const service = body?.service
   if (service !== 'engine' && service !== 'world') return NextResponse.json({ error: 'service: engine or world' }, { status: 400 })
+  if (service === 'engine' && !engineHttpBase('management')) return NextResponse.json({ error: 'Agent engine offline' }, { status: 409 })
   let key: string | null = null
   try { key = JSON.parse(fs.readFileSync(KEY_FILE, 'utf8')).key || null } catch { key = null }
   if (!key) return NextResponse.json({ error: 'The supervisor is not running: the servers run in windows of their own. Start the Oasis from the "Oasis app" desktop icon to restart them from here.' }, { status: 409 })

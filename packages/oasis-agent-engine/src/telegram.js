@@ -898,7 +898,7 @@ export class TelegramLine {
       case 'turn.end':
         // Refused for usage: not the answer. The engine moves the agent to another account and the turn runs again;
         // that one answers here (the agent stays armed).
-        if (e.limit) { t.finalText = ''; t.files = []; return; }
+        if (e.limit) { t.finalText = ''; t.files = []; if (t.armed && e.limitNote) this.say(`${t.name}: ${e.limitNote}`); return; }
         if (t.armed) this.reply(id, e, t);
         return;
       case 'exit':

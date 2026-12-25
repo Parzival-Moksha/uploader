@@ -44,3 +44,4 @@ With the plugin: `/oasis update` in Claude Code. In a clone: `node scripts/oasis
 - The agents you summon run as ordinary `claude` processes under your own plan. Their permission questions come to you.
 - Voice typing that stays on your machine sets itself up on the first start when a Python 3 is there (about 300 MB, once).
 - Nothing is sent to the authors: no account, no telemetry.
+- To know whether this computer is online, the agent engine asks `api.anthropic.com` every few minutes. Only when that stays silent, it also opens a connection to `1.1.1.1` (Cloudflare) and asks `connectivitycheck.gstatic.com` (Google) for an empty page. Nothing but your internet address goes along.

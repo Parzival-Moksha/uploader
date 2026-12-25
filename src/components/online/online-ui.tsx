@@ -24,7 +24,7 @@ export interface OnlineWorld extends WorldOptions {
   owned: boolean
   hasPassword: boolean
   guessingLocked?: boolean
-  /** Imported from a world on this PC: its models can be sent from here. */
+  /** Imported from a world on this PC: models missing in it can be sent from here. */
   canSendModels?: boolean
   code?: string | null
   revisions?: readonly { rev: number; at: number; bytes: number }[]
@@ -53,7 +53,7 @@ export interface OnlineMission {
 /** Commands go straight to the adapter. Never persist, log or echo a password or pasted invite.
  * An omitted password keeps the existing one. Only the explicit remove switch sends null. */
 export type OnlineAction =
-  /** 'go-online' signs in and loads the lists; 'go-there' also takes the player in when there is one place to go. */
+  /** 'go-online' signs in and loads the lists; 'go-there' also takes the player in: the last world, else one of their own. */
   | { type: 'go-online' | 'go-there' | 'go-local' }
   | { type: 'join'; invite: string; password?: string }
   | { type: 'enter'; id: string; password?: string }
@@ -61,9 +61,11 @@ export type OnlineAction =
   | { type: 'settings'; id: string; options: WorldOptions; password?: string | null }
   | { type: 'list-revisions' | 'rotate-code'; id: string }
   | { type: 'restore-revision'; id: string; rev: number }
+  | { type: 'delete-world'; id: string; expectedName?: string; expectedNeedsSuffix?: boolean }
   /** models: the files of this PC that may go, as the owner ticked them just now. Nothing else is sent, on neither. */
   | { type: 'import'; localId: string; visibility: 'private'; models?: readonly string[] }
-  | { type: 'send-models'; id: string; models: readonly string[] }
+  /** missing: the placements that stand there without their model, when the list was of those only. */
+  | { type: 'send-models'; id: string; models: readonly string[]; missing?: readonly string[] }
   | { type: 'add-mission'; title: string; notes: string }
   | { type: 'claim'; id: string }
   | { type: 'status'; id: string; status: MissionStatus }
@@ -94,6 +96,10 @@ export interface OnlineUI {
   notice?: string
   /** Where the player is on the way to, until the world is in. */
   going?: string
+  /** Where the Go Online button leads. */
+  to?: string
+  /** What the last press of it still needs from the player: a password, or a world to put online. A new object each time. */
+  asks?: { password: string } | { putOnline: true }
   /** The world made or imported last from this page. */
   fresh?: string
   /** The last one they were in comes first. */

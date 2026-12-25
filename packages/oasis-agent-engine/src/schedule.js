@@ -23,6 +23,7 @@
 // shows a "scheduled" tag instead), and the turn it starts is marked so the page does not treat it as the owner's.
 // Pure helpers and the Scheduler (with an injectable clock) are unit-tested (src/lib/__tests__/agent-engine-schedule.test.ts).
 import { setting } from './settings.js';
+import { isLead, neutralizeTags, oneLineWords, originWords } from './origin.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -254,30 +255,76 @@ export function dueFor({ schedule, appointments = [], wake = {} }, settings, now
   return { recurring, appointments: due, stale };
 }
 
+/**
+ * May this caller (origin.js resolveOrigin) set, stop or fire this agent's wake-ups? -> null, or why not. The owner, a
+ * named sender, the agent itself and Anorak. A program that shows no secret may not, nor one agent for another: the
+ * words of a wake-up reach the agent as its own schedule's, with nobody's name on them (Hacker, 24 Dec: any program on
+ * this PC could plant one for any agent; Anorakdev decided who may).
+ */
+export function wakeSetterRefusal(o, agent) {
+  if (o?.kind === 'owner' || o?.kind === 'sender') return null;
+  if (o?.kind === 'agent' && o.id && (o.id === agent.id || isLead(o))) return null;
+  const how = o?.kind === 'agent' ? `write to ${agent.name} with say.mjs, and it sets its own` : 'from a shell or a script, sign as a named sender: node sender-secret.mjs "<name>" once, then OASIS_SENDER="<name>"';
+  return `the schedule of ${agent.name} is changed by ${originWords(o)}: only ${agent.name} itself, the owner, Anorak or a named sender may; ${how}`;
+}
+/** The same for the quiet hours and the daily cap: they hold back every agent's wake-ups, so no agent sets them but Anorak. */
+export function wakeSettingsRefusal(o) {
+  if (o?.kind === 'owner' || o?.kind === 'sender' || isLead(o)) return null;
+  return `quiet hours and the daily cap are changed by ${originWords(o)}: only the owner, Anorak or a named sender may`;
+}
+/** Who set an appointment, for "(Set by ...)": who the engine knows asked; the caller's own word only inside the engine. */
+export function wakeSetBy(o, by = null) {
+  if (o?.kind === 'agent' || o?.kind === 'sender') return o.name;
+  return o?.kind === 'owner' ? 'the owner' : by;
+}
+
+/**
+ * Marks an appointment that another agent or a named sender set: they showed their secret, so the note may name them.
+ * Not the owner's page: a local program can forge that connection, and the engine must not vouch for it (Merge Goat, 24
+ * Dec; index.js confirmAsker says the same). One stored before the engine checked who asked has no mark.
+ */
+export function setByOther(o, agent) {
+  return (o?.kind === 'agent' || o?.kind === 'sender') && o.id !== agent.id ? { setByOther: true } : {};
+}
+
 /** The message a wake-up sends: [{note, text}] -> what the agent reads. `tell`: the path of scripts/tell.mjs. */
 export function wakeMessage({ schedule, recurring, appointments }, now, { tell = '' } = {}) {
   const parts = [];
   const labels = [];
   for (const a of appointments) {
     labels.push(appointmentLabel(a));
-    parts.push(a.prompt || `It is time for your appointment: ${a.note}.${a.by ? ` (Set by ${a.by}.)` : ''}`);
+    // Whoever stored it, and whenever: no tag of the engine's in a wake-up's words, so no "[Oasis from: the owner".
+    parts.push(a.prompt ? neutralizeTags(a.prompt) : `It is time for your appointment: ${neutralizeTags(a.note)}.${a.by ? ` (Set by ${oneLineWords(a.by)}.)` : ''}`);
   }
   if (recurring !== null && recurring !== undefined) {
     labels.push(`${describeSchedule(schedule)} wake-up`);
     // With an appointment at the same time, the appointment says what to do; the standing prompt only joins alone.
-    if (!appointments.length) parts.push(schedule.prompt || DEFAULT_PROMPT);
+    if (!appointments.length) parts.push(schedule.prompt ? neutralizeTags(schedule.prompt) : DEFAULT_PROMPT);
   }
   const due = [...appointments.map((a) => a.at), ...(recurring !== null && recurring !== undefined ? [recurring] : [])];
   const dueAt = due.length ? Math.min(...due) : now;
   const late = now - dueAt > 10 * 60_000 ? `, due ${localDate(dueAt) === localDate(now) ? hhmm(dueAt) : `${localDate(dueAt)} ${hhmm(dueAt)}`} (sent ${hhmm(now)}: the engine was off or you were busy)` : `, ${hhmm(now)}`;
-  const label = labels.join(' + ');
+  const label = oneLineWords(labels.join(' + '));
+  // Its own prompt says what to do, not who asked: the note does, when another agent or a sender set it (setByOther).
+  const others = [...new Set(appointments.filter((a) => a.prompt && a.setByOther && a.by).map((a) => oneLineWords(a.by)))];
+  const setBy = others.length ? ` It was set by ${others.join(' and ')}.` : '';
   const how = tell ? ` To tell the owner on Telegram: node "${tell}" "<a few lines>".` : '';
-  const note = `[Oasis schedule: ${label}${late}. This message comes from your schedule, not from the owner.${how}]`.replace(/\](?=.)/g, ')');
+  const note = `[Oasis schedule: ${label}${late}. This message comes from your schedule, not from the owner.${setBy}${how}]`.replace(/\](?=.)/g, ')');
   return { note, text: parts.join('\n\n'), label };
 }
 
 /** A note block that is the schedule's: its label, else null. */
 export const SCHEDULE_NOTE = /^\[Oasis schedule: ([^\]]*)\]$/;
+/** The wake-up's label in such a note's words: without when it was due and the rest. */
+export const labelOfNote = (words) => String(words).split(/, (?:due |\d\d:\d\d)/)[0];
+/**
+ * A replayed prompt block of a runtime other than Claude (hermes.js) that starts with the schedule's note:
+ * { label, text: what follows it in the same block ('' when the note came alone) }, else null.
+ */
+export function readScheduleNote(block) {
+  const m = /^\s*(?:\[Oasis inbox: [^\]\n]*\]\s*)?\[Oasis schedule: ([^\]\n]*)\]\s*/.exec(String(block ?? ''));
+  return m ? { label: labelOfNote(m[1]) || 'scheduled', text: String(block).slice(m[0].length) } : null;
+}
 
 // ------------------------------------------------------------------ the scheduler
 /**
@@ -369,7 +416,7 @@ export class Scheduler {
       if (!due.appointments.length) return 'capped';
     }
     // Busy, or its last scheduled message is not taken in yet: wait (the next check, or the idle poke, sends it).
-    if (!agent.isIdle() || agent.scheduledPending || this.blocked()) return 'waiting';
+    if (!agent.isIdle() || agent.scheduledPending || this.blocked(agent)) return 'waiting';
     // The Telegram line only for an agent that may run tell.mjs (a kept agent has no shell; Anorak 8 Dec, the sweep).
     const tell = this.tell && (typeof agent.mayRun !== 'function' || agent.mayRun(`node "${this.tell}" "x"`)) ? this.tell : '';
     const message = wakeMessage({ schedule: agent.schedule, recurring, appointments: due.appointments }, now, { tell });
@@ -423,14 +470,14 @@ export function keptSchedulesFileFor(rosterFile) {
   return path.join(dir, /\.local\.json$/i.test(base) ? base.replace(/\.local\.json$/i, '.kept-schedules.local.json') : base.replace(/(\.json)?$/i, '.kept-schedules.json'));
 }
 
-function readKept(file, now) {
+export function readKept(file, now) {
   let all = {};
   try { all = Object.assign(Object.create(null), JSON.parse(fs.readFileSync(file, 'utf8')) || {}); } catch { all = Object.create(null); }
   for (const [k, v] of Object.entries(all)) if (!v || typeof v.keptAt !== 'number' || now - v.keptAt > KEPT_MS) delete all[k];
   return all;
 }
 
-function writeKept(file, all) {
+export function writeKept(file, all) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(all, null, 2));
   fs.renameSync(tmp, file);

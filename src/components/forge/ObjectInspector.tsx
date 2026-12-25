@@ -25,7 +25,7 @@ import { offeredObjectClips } from '../../lib/forge/offered-clips'
 import { FRAME_STYLES, getAudioElement } from './WorldObjects'
 import { resolveFrameId } from '@/lib/frames/frame-registry.js'
 import { useUILayer } from '@/lib/input-manager'
-import { KitButton, KitChip, KitPanel, KitSlider, useKitStyle } from '@/components/ui-kit'
+import { KitButton, KitCard, KitChip, KitPanel, KitSlider, useKitStyle } from '@/components/ui-kit'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { createSectionSlider } from '@/lib/ui-kit/section-slide'
 import { createUploadFence, withAudioHookUrl } from '@/lib/forge/interaction-audio'
@@ -1107,7 +1107,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
            that marked "on" with a colour class (sky, cyan, fuchsia, green, violet, yellow) show the kit's pressed look. */
         [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section) { border: 1px solid #6b4a1e; border-radius: 3px; background: linear-gradient(180deg, #2b2a2e 0%, #17161a 55%, #0e0d10 100%); color: #e9cf8f; font-family: var(--font-cinzel), 'Palatino Linotype', Georgia, serif; letter-spacing: 0.05em; }
         [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section):hover { border-color: #b98a3a; color: #fff3cf; filter: brightness(1.15); }
-        [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section):is([class~="bg-sky-500/20"], [class~="bg-sky-500/15"], [class~="bg-cyan-500/18"], [class~="bg-fuchsia-500/18"], [class~="bg-fuchsia-500/20"], [class~="bg-fuchsia-500/25"], [class~="bg-green-500/18"], [class~="bg-violet-500/18"], [class~="bg-yellow-500/30"]) { border-color: #ecc978; background: linear-gradient(180deg, #4a3a1c 0%, #2a1f0e 60%, #1a1309 100%); color: #fff3cf; box-shadow: inset 0 1px 0 rgba(255,236,190,0.3), 0 0 10px rgba(236,201,120,0.35); }
+        [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section):is([data-active="1"], [class~="bg-sky-500/20"], [class~="bg-sky-500/15"], [class~="bg-fuchsia-500/18"], [class~="bg-fuchsia-500/20"], [class~="bg-fuchsia-500/25"], [class~="bg-green-500/18"], [class~="bg-violet-500/18"], [class~="bg-yellow-500/30"]) { border-color: #ecc978; background: linear-gradient(180deg, #4a3a1c 0%, #2a1f0e 60%, #1a1309 100%); color: #fff3cf; box-shadow: inset 0 1px 0 rgba(255,236,190,0.3), 0 0 10px rgba(236,201,120,0.35); }
         [data-menu-portal="object-inspector"] button:not(.kit-chip):not(.kit-close):not(.oi-section)[class*="text-red-"] { border-color: #6b2c1f; background: linear-gradient(180deg, #3a1c18 0%, #200e0b 100%); color: #ffb4a4; }
         /* The few plain range inputs left (expressions, audio seek) take the kit's gold too. */
         [data-menu-portal="object-inspector"] input[type="range"] { accent-color: #ecc978; }
@@ -2002,16 +2002,17 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                       })}
                       className="min-w-0 border-0 bg-transparent px-2 py-1 text-[10px] text-gray-200 outline-none"
                     />
-                    <span className="grid place-items-center border-l border-gray-700/30 text-[8px] font-black uppercase text-cyan-200/70">m</span>
+                    <span className="grid place-items-center border-l border-gray-700/30 text-[8px] font-black uppercase opacity-70">m</span>
                   </label>
                 </div>
                 <div className="grid grid-cols-[64px_1fr] items-center gap-1.5">
-                  <button
+                  <KitChip
+                    pressed={Boolean(overlayAction)}
                     onClick={() => overlayAction ? removeAction('html_overlay') : upsertAction('html_overlay', { type: 'html_overlay', title: resolved.name, url: '', opacity: 0.8 })}
-                    className={`rounded border px-2 py-1 text-[9px] font-black uppercase tracking-[0.08em] ${overlayAction ? 'border-cyan-400/45 bg-cyan-500/18 text-cyan-200' : 'border-gray-700/40 bg-black/30 text-gray-500'}`}
+                    className="w-full justify-center"
                   >
                     Overlay
-                  </button>
+                  </KitChip>
                   <input
                     type="text"
                     disabled={!overlayAction}
@@ -2022,12 +2023,13 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                   />
                 </div>
                 <div className="grid grid-cols-[64px_1fr] items-center gap-1.5">
-                  <button
+                  <KitChip
+                    pressed={Boolean(vfxAction)}
                     onClick={() => vfxAction ? removeAction('spawn_vfx') : upsertAction('spawn_vfx', { type: 'spawn_vfx', vfxType: 'groundslam' })}
-                    className={`rounded border px-2 py-1 text-[9px] font-black uppercase tracking-[0.08em] ${vfxAction ? 'border-fuchsia-400/45 bg-fuchsia-500/18 text-fuchsia-200' : 'border-gray-700/40 bg-black/30 text-gray-500'}`}
+                    className="w-full justify-center"
                   >
                     VFX
-                  </button>
+                  </KitChip>
                   <input
                     type="text"
                     disabled={!vfxAction}
@@ -2038,12 +2040,13 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                   />
                 </div>
                 <div className="grid grid-cols-[64px_1fr] items-center gap-1.5">
-                  <button
+                  <KitChip
+                    pressed={Boolean(audioAction)}
                     onClick={() => audioAction ? removeAction('audio_toggle') : upsertAction('audio_toggle', { type: 'audio_toggle', audioUrl: '', loop: true })}
-                    className={`rounded border px-2 py-1 text-[9px] font-black uppercase tracking-[0.08em] ${audioAction ? 'border-green-400/45 bg-green-500/18 text-green-200' : 'border-gray-700/40 bg-black/30 text-gray-500'}`}
+                    className="w-full justify-center"
                   >
                     MP3
-                  </button>
+                  </KitChip>
                   {audioAction?.audioUrl ? (
                     <div className="flex min-w-0 items-center gap-1.5">
                       <span className="min-w-0 flex-1 truncate text-[10px] text-gray-300" title={audioAction.audioUrl}>{audioFileName(audioAction.audioUrl)}</span>
@@ -2060,12 +2063,13 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                   )}
                 </div>
                 <div className="grid grid-cols-[64px_1fr] items-center gap-1.5">
-                  <button
+                  <KitChip
+                    pressed={Boolean(spellAction)}
                     onClick={() => spellAction ? removeAction('spell') : upsertAction('spell', { type: 'spell', spellId: 'text-to-3d' })}
-                    className={`rounded border px-2 py-1 text-[9px] font-black uppercase tracking-[0.08em] ${spellAction ? 'border-violet-400/45 bg-violet-500/18 text-violet-200' : 'border-gray-700/40 bg-black/30 text-gray-500'}`}
+                    className="w-full justify-center"
                   >
                     Spell
-                  </button>
+                  </KitChip>
                   <input
                     type="text"
                     disabled={!spellAction}
@@ -2099,13 +2103,13 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
           return (
             <>
               <SectionHeader>Portal Action</SectionHeader>
-              <div className="rounded-lg border border-white/5 p-2 space-y-1.5" style={{ background: 'rgba(20, 20, 20, 0.6)' }}>
+              <KitCard className="space-y-1.5 !p-2">
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">variant</span>
-                  <span className="text-[10px] text-cyan-300 font-mono">{portal.variant}</span>
+                  <span className="kit-hint !mt-0 font-mono w-16 shrink-0">variant</span>
+                  <span className="text-[10px] font-mono font-semibold">{portal.variant}</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">action</span>
+                  <span className="kit-hint !mt-0 font-mono w-16 shrink-0">action</span>
                   <select
                     value={action.type}
                     onChange={event => {
@@ -2123,7 +2127,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                         setPortalAction({ type: 'locked_message', message: 'This portal is not open yet.' })
                       }
                     }}
-                    className="min-w-0 flex-1 rounded border border-cyan-500/20 bg-black/40 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none focus:border-cyan-400/40"
+                    className="min-w-0 flex-1 rounded px-2 py-1 text-[10px] font-mono outline-none"
                   >
                     <option value="load_world">load_world</option>
                     <option value="create_world">create_world</option>
@@ -2133,7 +2137,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                 </div>
                 {action.type === 'load_world' && (
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">target</span>
+                  <span className="kit-hint !mt-0 font-mono w-16 shrink-0">target</span>
                   <select
                     value={action.worldId || portal.targetWorldId || ''}
                     onChange={event => {
@@ -2146,7 +2150,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                         inert: !world,
                       })
                     }}
-                    className="min-w-0 flex-1 rounded border border-cyan-500/20 bg-black/40 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none focus:border-cyan-400/40"
+                    className="min-w-0 flex-1 rounded px-2 py-1 text-[10px] font-mono outline-none"
                     title={portal.targetWorldId}
                   >
                     <option value="">No target</option>
@@ -2159,11 +2163,11 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                 {action.type === 'create_world' && (
                   <>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">visibility</span>
+                      <span className="kit-hint !mt-0 font-mono w-16 shrink-0">visibility</span>
                       <select
                         value={action.visibility || 'private'}
                         onChange={event => setPortalAction({ ...action, visibility: event.target.value as NonNullable<Extract<PortalAction, { type: 'create_world' }>['visibility']> })}
-                        className="min-w-0 flex-1 rounded border border-cyan-500/20 bg-black/40 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none focus:border-cyan-400/40"
+                        className="min-w-0 flex-1 rounded px-2 py-1 text-[10px] font-mono outline-none"
                       >
                         <option value="private">private</option>
                         <option value="public">public</option>
@@ -2173,11 +2177,11 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                       </select>
                     </div>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">name</span>
+                      <span className="kit-hint !mt-0 font-mono w-16 shrink-0">name</span>
                       <input
                         value={action.name || ''}
                         onChange={event => setPortalAction({ ...action, name: event.target.value })}
-                        className="min-w-0 flex-1 rounded border border-cyan-500/20 bg-black/40 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none focus:border-cyan-400/40"
+                        className="min-w-0 flex-1 rounded px-2 py-1 text-[10px] font-mono outline-none"
                         placeholder="New Oasis World"
                       />
                     </div>
@@ -2185,32 +2189,32 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                 )}
                 {action.type === 'external_url' && (
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">url</span>
+                    <span className="kit-hint !mt-0 font-mono w-16 shrink-0">url</span>
                     <input
                       value={action.url}
                       onChange={event => setPortalAction({ ...action, url: event.target.value })}
-                      className="min-w-0 flex-1 rounded border border-cyan-500/20 bg-black/40 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none focus:border-cyan-400/40"
+                      className="min-w-0 flex-1 rounded px-2 py-1 text-[10px] font-mono outline-none"
                       placeholder="https://conjure.04515.xyz/"
                     />
                   </div>
                 )}
                 {action.type === 'locked_message' && (
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">message</span>
+                    <span className="kit-hint !mt-0 font-mono w-16 shrink-0">message</span>
                     <input
                       value={action.message}
                       onChange={event => setPortalAction({ ...action, message: event.target.value })}
-                      className="min-w-0 flex-1 rounded border border-cyan-500/20 bg-black/40 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none focus:border-cyan-400/40"
+                      className="min-w-0 flex-1 rounded px-2 py-1 text-[10px] font-mono outline-none"
                       placeholder="This portal is not open yet."
                     />
                   </div>
                 )}
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">direction</span>
+                  <span className="kit-hint !mt-0 font-mono w-16 shrink-0">direction</span>
                   <select
                     value={portal.direction || 'one-way'}
                     onChange={event => updatePortalGate(inspectedObjectId!, { direction: event.target.value as 'one-way' | 'two-way' })}
-                    className="min-w-0 flex-1 rounded border border-cyan-500/20 bg-black/40 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none focus:border-cyan-400/40"
+                    className="min-w-0 flex-1 rounded px-2 py-1 text-[10px] font-mono outline-none"
                   >
                     <option value="one-way">one-way</option>
                     <option value="two-way">two-way</option>
@@ -2218,41 +2222,41 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                 </div>
                 {portal.linkedPortalId && (
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-gray-500 font-mono w-16 shrink-0">linked</span>
-                    <span className="text-[9px] text-gray-500 font-mono truncate" title={portal.linkedPortalId}>
+                    <span className="kit-hint !mt-0 font-mono w-16 shrink-0">linked</span>
+                    <span className="text-[9px] opacity-65 font-mono truncate" title={portal.linkedPortalId}>
                       {portal.linkedPortalId}
                     </span>
                   </div>
                 )}
-              </div>
+              </KitCard>
               <SectionHeader>Portal Style</SectionHeader>
-              <div className="rounded-lg border border-white/5 p-2" style={{ background: 'rgba(20, 20, 20, 0.6)' }}>
+              <KitCard className="!p-2">
                 <div className="grid grid-cols-2 gap-1.5">
                   {PORTAL_GATE_VARIANT_DEFS.map(style => {
                     const isActive = portal.variant === style.id
                     return (
                       <button
                         key={style.id}
+                        type="button"
+                        data-active={isActive ? '1' : undefined}
+                        aria-pressed={isActive}
                         onClick={() => updatePortalGate(inspectedObjectId!, { variant: style.id as PortalGateVariant })}
-                        className={`group flex items-center gap-2 rounded p-1.5 text-left transition-colors ${
-                          isActive
-                            ? 'border border-cyan-400/50 bg-cyan-500/15'
-                            : 'border border-gray-700/30 hover:border-cyan-400/35 hover:bg-cyan-500/10'
-                        }`}
+                        className="group flex items-center gap-2 rounded p-1.5 text-left transition-colors"
                         title={style.desc}
                       >
                         <span
-                          className="h-10 w-7 shrink-0 rounded-full border shadow-[0_0_18px_rgba(34,211,238,0.45)]"
+                          className="h-10 w-7 shrink-0 rounded-full border"
                           style={{
                             borderColor: style.accent,
+                            boxShadow: `0 0 14px ${style.accent}66`,
                             background: `linear-gradient(180deg, ${style.preview.from}, ${style.preview.via}, ${style.preview.to})`,
                           }}
                         />
                         <span className="min-w-0">
-                          <span className={`block truncate text-[9px] font-mono ${isActive ? 'text-cyan-200' : 'text-gray-300'}`}>
+                          <span className={`block truncate text-[9px] font-mono ${isActive ? 'font-bold' : 'opacity-80'}`}>
                             {style.label}
                           </span>
-                          <span className="block truncate text-[8px] text-gray-500">
+                          <span className="block truncate text-[8px] opacity-55">
                             {style.id}
                           </span>
                         </span>
@@ -2260,7 +2264,7 @@ export function ObjectInspector({ isOpen, onClose }: ObjectInspectorProps) {
                     )
                   })}
                 </div>
-              </div>
+              </KitCard>
             </>
           )
         })()}

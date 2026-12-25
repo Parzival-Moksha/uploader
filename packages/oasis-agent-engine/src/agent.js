@@ -27,7 +27,10 @@ const ME_SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url))
 import { modelFitsHarness, withNewerClaude } from './models.js';
 import { allowedByRules, askByRules, cleanAllowRules, idAsk, objectIdsOf, rulesText, sendFilesAllowed } from './allow-rules.js';
 import { fromWords, newSecret, readOriginLine, stampText } from './origin.js';
-import { sayWaiting, WAIT_WHY } from './waiting.js';
+import { contextWithNote } from './thread-brief.js';
+import { lateFields, lateForRoster, takeLateNote } from './late-summary.js';
+import { MOVED_REASON, MOVED_RESUME_LINE, MOVED_RESUME_TEXT, sayWaiting, WAIT_WHY } from './waiting.js';
+import { seenNote } from './inbox.js';
 import { clearTurn, closeTurn, noteWords, takeIntoTurn } from './turn-origin.js';
 import { permissionHeadline } from './permission-reason.js';
 import { findSessionFile } from './sessions.js';
@@ -40,7 +43,7 @@ import { outcomeForRoster, restoreOutcome, restoreParked, statusForOutcome } fro
 import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
 import { normalizeSchedule } from './schedule.js';
 import { CLI, limitFrom } from './accounts.js';
-import { networkFailureFrom } from './network.js';
+import { networkFailureFrom, waitWords } from './network.js';
 import { buildEndLine, buildRefusedLine, buildWorldCallProblem, cleanBuilding, cleanBuildProfile } from './build.js';
 import { ONLINE_MISSION_TOOLS, onlineMissionToolRefusal } from './online-mission.js';
 import { compactResult } from './warm-compact.js';
@@ -83,6 +86,7 @@ export function exitStatus({ killing = false, code = null, signal = null, idle =
 }
 import { registerAttachment } from './files.js';
 import { cleanBooking } from './booked-move.js';
+import { cleanPlanHome, homeView } from './plan-move.js';
 
 const SANDBOX_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'sandbox');
 /** The helper an agent runs to pick its own voice. */
@@ -146,7 +150,9 @@ export class Agent {
     this.name = spec.name;
     // A move to this runtime (runtime-note.js): said once, with the next message.
     this.moveNote = typeof spec.moveNote === 'string' ? spec.moveNote : null;
+    Object.assign(this, lateFields(spec)); // the summary that was missing at its move (late-summary.js)
     this.bookedMove = cleanBooking(spec.bookedMove); // a runtime move the owner booked while it worked (booked-move.js)
+    this.planHome = cleanPlanHome(spec.planHome); // where it goes back to when that app's plan refills (plan-move.js)
     // The stretches this agent ran on other runtimes before this one (stretches.js): one thread on his page across moves.
     this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-12) : [];
     this.lastMoveNote = typeof spec.lastMoveNote === 'string' ? spec.lastMoveNote : null; // the brief it was given at its last move: the next move carries it on
@@ -266,9 +272,15 @@ export class Agent {
     this.reqN = 0;
     this.stderrTail = [];
     this.meta = {}; // from initialize: models, account, version
-    this.lastContext = null;
+    this.lastContext = this.withNote(null);
     this.killing = false;
     this.norm = new Normalizer(this.id, (kind, payload) => this.onEvent(kind, payload), { mode: 'live' });
+    // The first model call after a move, a new thread or a start says how full it is; the rest of the turn is left to refreshContext.
+    this.norm.onContext = (usedTokens) => {
+      if (this.moveNote || (this.lastContext && !this.lastContext.estimate)) return;
+      const maxTokens = this.lastContext?.maxTokens || null;
+      this.setContext({ usedTokens, maxTokens, percent: maxTokens ? Math.round((usedTokens / maxTokens) * 1000) / 10 : null, model: this.norm.model || null });
+    };
     this.norm.ownerCtx = () => ({
       interrupted: interruptApplies(this.interruptTurn, this.turnIndex || 0),
       pendingPermissions: [...this.permissions.values()].filter((r) => !r.synthetic).length,
@@ -307,13 +319,14 @@ export class Agent {
       locked: this.locked,
       allowRules: this.allowRules,
       parked: this.parked ? { until: this.parked.until } : null,
-      offline: this.offline ? { since: this.offline.since } : null,
+      offline: this.offline && !this.offline.unsure ? { since: this.offline.since, reason: this.offline.reason } : null,
       bookedMove: this.bookedMove || null,
+      planHome: homeView(this.planHome),
     };
   }
 
   rosterEntry() {
-    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}), ...(this.parked ? { parked: this.parked } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.stretches.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}) };
+    return { id: this.id, name: this.name, cwd: this.cwd, sessionId: this.sessionId, ...(this.identity ? { identity: this.identity } : {}), ...(this.allowedTools ? { allowedTools: this.allowedTools } : {}), ...(this.allowedOnly ? { allowedOnly: true } : {}), ...(this.autocompact ? { autocompact: this.autocompact } : {}), ...(this.warmCompact ? { warmCompact: true } : {}), ...(this.locked ? { locked: true } : {}), ...(this.allowRules ? { allowRules: this.allowRules } : {}), model: this.model, permissionMode: this.permissionMode, effort: this.effort, eyes: this.eyes, speak: this.speak, ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}), ...(this.worldTools ? {} : { worldTools: false }), ...(this.chrome ? { chrome: true } : {}), ...(this.buildProfile ? { buildProfile: this.buildProfile } : {}), ...(this.building ? { building: this.building } : {}), ...(this.buildFor ? { buildFor: this.buildFor } : {}), ...(this.pastBuilds.length ? { pastBuilds: this.pastBuilds } : {}), ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}), ...(this.parked ? { parked: this.parked } : {}), ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}), ...(this.accountPin ? { account: this.accountPin } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...lateForRoster(this), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.planHome ? { planHome: this.planHome } : {}), ...(this.stretches.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}) };
   }
 
   /** Nothing running, nothing queued, no decision open: a scheduled wake-up may go out now. */
@@ -366,7 +379,7 @@ export class Agent {
     if (this.effort) args.push('--effort', this.effort);
     if (this.autocompact) args.push('--autocompact', String(this.autocompact));
     // Its own engine's world server, always (the plugin is off for this session).
-    if (this.worldTools && !b) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false}));
+    if (this.worldTools && !b) args.push(...worldToolsArgs({ cwd: this.cwd, configDir, viaPlugin: false, agentId: this.id, agentSecret: this.secret }));
     // A build whose rules name world tools (the Studio's video agent: read the stations, place its result): the engine's
     // world server, but none of its tools pre-allowed; each call comes to the engine and is judged by the build's rules
     // (onControlRequest), so a tool limited to some ids is held to them.
@@ -416,7 +429,7 @@ export class Agent {
   }
 
   start() {
-    if (this.proc || this.hub.stopping?.() || this.hub.restoreSessionHeld?.(this.id)) return;
+    if (this.proc || this.hub.stopping?.() || this.hub.restoreSessionHeld?.(this.id) || this.isGone()) return;
     if (!fs.existsSync(this.cwd)) {
       this.setStatus(STATUS.ERROR, `cwd does not exist: ${this.cwd}`);
       this.emit('error', { message: `cwd does not exist: ${this.cwd}` });
@@ -476,6 +489,7 @@ export class Agent {
     proc.on('error', (err) => {
       this.emit('error', { message: `spawn failed: ${err.message}` });
     });
+    proc.stdin.on('error', (err) => this.hub.log(`[${this.name}] its process no longer reads (${err.code || err.message})`)); // caught in spawnClaude; the exit ends the turn
     proc.on('exit', (code, signal) => this.onExit(code, signal));
     // Back from a restart: show what the last turn came to (waiting / needs you / cut off), not "ready".
     this.recomputeStatus();
@@ -499,6 +513,7 @@ export class Agent {
         if (!this.permissionMode && d.current_permission_mode) this.effectivePermissionMode = d.current_permission_mode;
         await this.readEffort();
         this.emit('meta', { models: this.meta.models, subscription: this.meta.subscription, claudeCodeVersion: this.meta.version, permissionMode: d.current_permission_mode, resolvedEffort: this.resolvedEffort });
+        if (this.moveNote) await this.refreshContext(); // it just moved here: its own start is known before its first message, at no cost
       }
     });
   }
@@ -582,6 +597,7 @@ export class Agent {
     let msg;
     try { msg = JSON.parse(line); } catch { this.hub.log(`[${this.name}] non-JSON stdout: ${line.slice(0, 200)}`); return; }
     this.hub.turnActivity?.(this.id); // the stuck-turn watchdog: anything on the stream is a sign of life
+    if (msg.type === 'stream_event') this.hub.heardLine?.(true); // an answer comes in: the line works (network.js)
     switch (msg.type) {
       case 'control_response': return this.onControlResponse(msg.response || {});
       case 'control_request': return this.onControlRequest(msg);
@@ -792,6 +808,10 @@ export class Agent {
   takeMessage(p, { creditAt = Date.now(), creditLater = null } = {}) {
     const was = this.ownerOpen;
     takeIntoTurn(this, p.from, { command: p.command });
+    if (!creditLater) {
+      const newTurn = !p.turnWasRunning || p.turnIndex !== this.turnIndex;
+      this.hub.takeOwnerTab?.(this.id, { from: p.from, ownerTab: p.ownerTab || null, newTurn });
+    }
     if (this.ownerOpen !== was) this.persist();
     if (p.credit && !p.creditTaken) {
       p.creditTaken = true;
@@ -857,6 +877,7 @@ export class Agent {
     this.hostDenied.clear();
     // Not signed in: its status and one line in its thread say what to do (a newcomer has no terminal open, and the
     // CLI's own words name a command of a program he never ran). Nothing is retried: the next message tries again.
+    const hadAuth = Boolean(this.authHit);
     if (this.authHit) {
       this.hub.log(`[${this.name}] not signed in (${this.authHit.text || 'authentication_failed'})`);
       // The login it ran on is marked, so the next agents are not sent there one by one (Anorak 6 Dec 19:08). Not when
@@ -879,16 +900,22 @@ export class Agent {
     // Zero-cost context meter after each turn.
     this.refreshContext();
     this.recomputeStatus();
+    const wasTrial = this.lineTrial;
     // Chrome was switched during the turn: restart now that it is over (unless more messages wait).
     if (this.restartPending && !this.pendingUser.size) this.kill();
     // Refused for usage: the engine marks the account out and moves this agent on (accounts.js, index.js).
     else if (this.limitHit?.kind) { const limit = this.limitHit; this.limitHit = null; this.hub.onLimit?.(this, limit); }
     // Died on the network: the engine checks the line; offline, this agent waits and is carried on when it is back.
     else if (this.netHit && this.hub.onNetworkFailure) { const net = this.netHit; this.netHit = null; this.hub.onNetworkFailure(this, net); }
+    // A trial only sent one queued item; once it succeeded, flush anything else still waiting in the journal.
+    else if (wasTrial && !hadAuth && !this.offline && !this.parked && this.hub.journal?.queuedFor(this.id).length) {
+      this.sendChain = this.sendChain.then(() => this.flushLeftovers()).catch(() => {});
+    }
     // A wake-up that came due while it worked goes out now (schedule.js).
     else if (this.hub.scheduleCheck) setTimeout(() => this.hub.scheduleCheck(this), 1500).unref?.();
     this.limitHit = null;
     this.netHit = null;
+    this.lineTrial = false;
   }
 
   onEvent(kind, payload) {
@@ -1014,7 +1041,14 @@ export class Agent {
     const r = await this.request('get_context_usage', {}, 10000);
     if (!r.ok) return null;
     const d = r.data;
-    this.lastContext = { usedTokens: d.totalTokens, maxTokens: d.maxTokens, percent: d.percentage, model: d.model };
+    return this.setContext({ usedTokens: d.totalTokens, maxTokens: d.maxTokens, percent: d.percentage, model: d.model });
+  }
+
+  /** While the note of a move has not gone out, it counts on top of what Claude Code reports (thread-brief.js contextWithNote). */
+  withNote(c) { return this.moveNote ? contextWithNote(c, this.moveNote, this.model) : c; }
+
+  setContext(c) {
+    this.lastContext = this.withNote(c);
     this.emit('context', this.lastContext);
     return this.lastContext;
   }
@@ -1054,7 +1088,7 @@ export class Agent {
    */
   /** scheduled: { note, label } for a wake-up from the schedule (wakeUp): not the owner speaking. */
   /** credit: what the message means for the mission credit (mission-credit.js creditIntent), taken when it is taken in. */
-  send(text, { priority, voice, images, source, scheduled, origin, from, credit } = {}) {
+  send(text, { priority, voice, images, source, scheduled, origin, from, credit, ownerTab = null } = {}) {
     const pictures = Array.isArray(images) ? images : [];
     if ((!text || !text.trim()) && !pictures.length) return Promise.reject(new Error('empty message'));
     // Kept for one retry after a failed sign-in ('Use my API key', retryWithKey); text only, before its origin stamp.
@@ -1072,7 +1106,7 @@ export class Agent {
       return Promise.resolve({ uuid, parked: true });
     }
     this.inFlight.add(uuid);
-    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from, ...(credit ? { credit } : {}) }));
+    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from, ownerTab, ...(credit ? { credit } : {}) }));
     this.sendChain = run.then(() => { this.inFlight.delete(uuid); }, () => {
       this.inFlight.delete(uuid);
       // The sender was told it failed: it is theirs to send again, not ours. Unless the engine is closing: then
@@ -1088,6 +1122,8 @@ export class Agent {
       sayWaiting(this, text, opts, stopping ? WAIT_WHY.restart : WAIT_WHY.restore);
       return { uuid: opts.uuid, parked: true };
     }
+    // Moving: the message is in the journal, and the harness it moves to sends it.
+    if (this.isGone()) return { uuid: opts.uuid, parked: true };
     // Every account out (accounts.js): the message waits in the journal; the engine delivers it when one comes back.
     if (this.hub.allAccountsOut?.()) {
       this.park(this.hub.firstAccountReset?.() || null, false);
@@ -1109,7 +1145,7 @@ export class Agent {
       return { uuid: opts.uuid, parked: true };
     }
     if (this.hub.isOffline?.()) {
-      this.goOffline(this.hub.offlineSince?.() || Date.now(), false);
+      this.goOffline(this.hub.offlineSince?.() || Date.now(), false, this.hub.offlineReason?.());
       sayWaiting(this, text, opts, WAIT_WHY.offline, null);
       this.hub.checkNetworkNow?.();
       return { uuid: opts.uuid, parked: true };
@@ -1147,6 +1183,7 @@ export class Agent {
         }
       }
     }
+    if (this.isGone()) return { uuid: opts.uuid, parked: true }; // moved while it waited for its helpers
     if (!this.proc) {
       this.start();
       if (!this.proc) throw new Error(this.statusReason);
@@ -1394,6 +1431,15 @@ export class Agent {
     }
   }
 
+  /** Moving to another harness, or no longer the one in the village: this object starts nothing and sends nothing. */
+  isGone() { return Boolean(this.switchingNow) || this.hub.isCurrent?.(this) === false; }
+
+  /** The carry-on note into the journal, once: before a restart, so a move made meanwhile takes it along. */
+  oweCarryOn(text) {
+    const journal = this.hub.journal;
+    if (journal && !journal.queuedFor(this.id).some((e) => e.resume)) journal.queue(this.id, { uuid: randomUUID(), text, resume: true }, { first: true });
+  }
+
   /** Every account is out: wait (status error with the time), and go on when the engine says one is back. */
   park(until, resume) {
     const was = this.parked;
@@ -1403,22 +1449,31 @@ export class Agent {
     this.setStatus(STATUS.ERROR, `every account is out of usage until ${when}`);
   }
 
-  /** The internet is down: wait, saying since when, and go on when the engine says the line is back (network.js). */
-  goOffline(since, resume) {
-    const was = this.offline;
-    this.offline = { since: was?.since ?? since, resume: Boolean(resume || was?.resume) };
-    const when = new Date(this.offline.since).toTimeString().slice(0, 5);
-    if (!was) this.emit('notice', { subtype: 'network', text: `This PC has no internet since ${when}: this agent waits and goes on by itself when the line is back. The engine checks every minute; messages you send now wait and go out then.` });
-    this.setStatus(STATUS.ERROR, `offline since ${when}`);
+  /** Its turn died on the network and the line is being checked: carried on after that, whatever comes out. Nobody is told yet. */
+  netUnsure(since) {
+    if (!this.offline) this.offline = { since, resume: true, unsure: true };
+    else this.offline.resume = true;
   }
 
-  /** The line is back: carry on if a turn died on it, deliver what waited. -> { resumed, delivered } */
-  async backOnline() {
+  /** Turns cannot run (network.js says why): wait, saying since when, and go on when the engine says the line is back. */
+  goOffline(since, resume, reason = 'offline') {
+    const was = this.offline;
+    const quiet = this.lineTrial;
+    this.lineTrial = false;
+    this.offline = { since: was && !was.unsure ? was.since : since, resume: Boolean(resume || was?.resume), reason };
+    const words = waitWords(reason, this.offline.since);
+    if ((!was || was.unsure) && !quiet) this.emit('notice', { subtype: 'network', text: words.text }); // a trial that died: said already
+    this.setStatus(STATUS.ERROR, words.status);
+  }
+
+  /** The line is back: carry on if a turn died on it, deliver what waited. trial: not sure yet (network.js). -> { resumed, delivered } */
+  async backOnline({ trial = false } = {}) {
     const offline = this.offline;
-    if (!offline) return { resumed: false, delivered: 0 };
+    if (!offline || this.isGone()) { this.lineTrial = false; return { resumed: false, delivered: 0 }; }
+    this.lineTrial = trial;
     this.offline = null;
     if (!this.proc) this.start();
-    const out = await this.flushLeftovers({ resume: offline.resume, resumeText: NET_RESUME_TEXT });
+    const out = await this.flushLeftovers({ resume: offline.resume, resumeText: NET_RESUME_TEXT, limit: trial ? 1 : Infinity });
     this.recomputeStatus();
     return out;
   }
@@ -1426,8 +1481,9 @@ export class Agent {
   /** An account is back: resume on it, carry on if a turn was cut off, deliver what waited. */
   async unpark() {
     const parked = this.parked;
-    if (!parked) return { resumed: false, delivered: 0 };
+    if (!parked || this.isGone()) return { resumed: false, delivered: 0 };
     this.parked = null;
+    if (parked.resume) this.oweCarryOn(LIMIT_RESUME_TEXT);
     await this.switchAccount('an account is back');
     return this.flushLeftovers({ resume: parked.resume, resumeText: LIMIT_RESUME_TEXT });
   }
@@ -1439,9 +1495,9 @@ export class Agent {
    * like any other, so a second restart before it is taken in sends that same one, not another).
    * -> { resumed, delivered }
    */
-  async flushLeftovers({ resume = false, resumeText = RESUME_TEXT } = {}) {
+  async flushLeftovers({ resume = false, resumeText = RESUME_TEXT, limit = Infinity } = {}) {
     const journal = this.hub.journal;
-    if (!journal) return { resumed: false, delivered: 0 };
+    if (!journal || this.isGone()) return { resumed: false, delivered: 0 };
     // What the CLI took in after all (its uuid is in the transcript) is crossed off first. That goes for an earlier
     // carry-on note too: taken in and then cut off again, the agent gets a new one.
     const waiting = journal.queuedFor(this.id);
@@ -1449,21 +1505,20 @@ export class Agent {
       const tail = this.transcriptTail();
       for (const e of waiting) if (tail.includes(`"uuid":"${e.uuid}"`)) journal.done(this.id, e.uuid);
     }
-    if (resume && !journal.queuedFor(this.id).some((e) => e.resume)) {
-      journal.queue(this.id, { uuid: randomUUID(), text: resumeText, resume: true }, { first: true });
-    }
-    const left = journal.queuedFor(this.id).filter((e) => !this.inFlight.has(e.uuid) && !this.pendingUser.has(e.uuid));
+    if (resume) this.oweCarryOn(resumeText);
+    const left = journal.queuedFor(this.id).filter((e) => !this.inFlight.has(e.uuid) && !this.pendingUser.has(e.uuid)).slice(0, limit);
     let resumed = false;
     let delivered = 0;
     let wrote = 0;
     const turnBeforeReplay = this.turnIndex;
     for (const e of left) {
+      if (this.isGone() || this.offline) break; // a move began or the line went down again: the rest waits
       try {
         // The second one waits until the first has started its turn: written to an idle CLI together, the later
         // ones would count as "sent before this turn" and be given up on when that turn ends (pending.js).
         if (wrote === 1) await this.untilTurnRuns(turnBeforeReplay);
         if (e.scheduled) this.scheduledPending = e.uuid;
-        await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, voice: e.voice, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null, credit: e.credit || null });
+        await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, voice: e.voice, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null, credit: e.credit || null, seenAt: e.seenAt ?? null });
         wrote += 1;
         if (e.resume) resumed = true; else delivered += 1;
       } catch (err) {
@@ -1497,7 +1552,7 @@ export class Agent {
     } catch { return ''; }
   }
 
-  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null, credit = null } = {}) {
+  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null, credit = null, ownerTab = null, seenAt = null } = {}) {
     if (!this.proc) throw new Error(this.statusReason || 'agent process not running');
     let picture = null;
     // A slash command (/compact, /clear): the CLI only takes those as plain text, so nothing of ours rides along.
@@ -1523,16 +1578,21 @@ export class Agent {
     let content = blocks.length === 1 && blocks[0].type === 'text' ? text : blocks;
     // A wake-up says first that it comes from the schedule (schedule.js); the thread hides the note and shows a tag.
     if (scheduled?.note) content = [{ type: 'text', text: scheduled.note }, ...(Array.isArray(content) ? content : [{ type: 'text', text }])];
+    // Read with me.mjs inbox on the harness it was moved from (inbox.js): said in front, so it is not done twice.
+    if (typeof seenAt === 'number' && !command && !resume) content = [{ type: 'text', text: seenNote(seenAt) }, ...(Array.isArray(content) ? content : [{ type: 'text', text }])];
     // Voice on: the note that asks for a <spoken> line rides along (voice.js); the thread never shows it.
     // Not on a slash command.
     // Who it is from (origin.js fromWords, the engine's own stamp; Anorak 3 Dec 11:28): the owner's turns are read aloud
     // to him; anyone else's are village talk, not spoken unless the agent marks its reply for him.
-    const stampedFrom = readOriginLine(text);
+    const stampedFrom = scheduled ? null : readOriginLine(text); // a wake-up's words name nobody
     // The channel's own answer when the engine gave one (index.js send: originFrom), else the stamp (a redelivery from an
     // older journal). Never a name anything supplied (Anorak 3 Dec 11:52).
     const from = resume ? { kind: 'resume' } : scheduled ? { kind: 'schedule', name: scheduled.label || 'scheduled' } : given || (stampedFrom ? fromWords(stampedFrom.words) : { kind: 'owner', via: 'page' });
     const forOwner = from.kind === 'owner';
-    Object.assign(this.pendingUser.get(uuid) || {}, { from, command });
+    Object.assign(this.pendingUser.get(uuid) || {}, { from, command, ownerTab });
+    if (!turnWasRunning && !command && !resume) {
+      this.hub.takeOwnerTab?.(this.id, { from, ownerTab, newTurn: true });
+    }
     // His message is still to be answered: taken and unanswered, or on its way in. The note for another's must say so.
     const ownerWaits = this.ownerOpen || [...this.pendingUser.values()].some((p) => p.from?.kind === 'owner' && !p.command);
     // Say.mjs only for an agent that may run it: not one kept to its list without it, not a build agent (Tyler, 6 Dec).
@@ -1561,11 +1621,13 @@ export class Agent {
       this.processNote = null;
     }
     // It moved here from another runtime (runtime-note.js): who it talks to, his last words, what was in work. Once.
-    if (!command && !resume && this.moveNote) {
+    if (!command && (!resume || text === MOVED_RESUME_TEXT) && this.moveNote) {
       content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: this.moveNote }];
       this.moveNote = null;
       this.persist();
     }
+    const late = !command && !resume ? takeLateNote(this) : null;
+    if (late) content = [...(Array.isArray(content) ? content : [{ type: 'text', text }]), { type: 'text', text: late }];
     // Once: a voiced agent that has no voice of its own yet learns how to pick one. Not a kept agent whose list refuses
     // voice.mjs (Hustler on d183c573, the ninth's test: the summoned Tyler, who has no shell, was told to run it; the
     // same kind as say.mjs and MEMORY.md): it speaks with the voice it was dealt, and the owner can still change it.
@@ -1583,12 +1645,13 @@ export class Agent {
     this.emit('user.sent', { uuid, text: stamped ? stamped.text : text, ...(stamped ? { origin: stamped.words } : {}), from, midTurn: turnWasRunning, priority: msg.priority || 'next', ...(picture?.data ? { eyes: true } : {}), ...(voice ? { voice } : {}), ...(shown.length ? { images: shown } : {}), ...(resume ? { auto: 'resume' } : {}), ...(scheduled ? { auto: 'schedule', scheduled: scheduled.label || 'scheduled' } : {}) });
     if (resume) {
       this.resumedAt = Date.now();
+      this.resumedReason = text === MOVED_RESUME_TEXT ? MOVED_REASON : RESUMED_REASON;
       const label = this.hub.accountLabel ? this.hub.accountLabel(this.accountId) : this.accountId;
-      this.emit('notice', { subtype: 'resumed', text: text === LIMIT_RESUME_TEXT ? `Its Claude account ran out of usage: it goes on on ${label || 'another account'}, told to carry on.` : text === NET_RESUME_TEXT ? 'The internet is back: it was told to carry on.' : 'The engine restarted while this agent was working: it was told to carry on.' });
+      this.emit('notice', { subtype: 'resumed', text: text === LIMIT_RESUME_TEXT ? `Its Claude account ran out of usage: it goes on on ${label || 'another account'}, told to carry on.` : text === NET_RESUME_TEXT ? 'The internet is back: it was told to carry on.' : text === MOVED_RESUME_TEXT ? MOVED_RESUME_LINE : 'The engine restarted while this agent was working: it was told to carry on.' });
     }
     // An open permission / question / plan still blocks the CLI: talking to it doesn't resolve that.
     if (this.permissions.size) this.recomputeStatus();
-    else this.setStatus(STATUS.WORKING, resume || this.resumedAt ? RESUMED_REASON : scheduled ? 'woke up on its schedule' : turnWasRunning ? 'message queued mid-turn' : 'message sent');
+    else this.setStatus(STATUS.WORKING, resume || this.resumedAt ? this.resumedReason || RESUMED_REASON : scheduled ? 'woke up on its schedule' : turnWasRunning ? 'message queued mid-turn' : 'message sent');
     return { uuid, midTurn: turnWasRunning };
   }
 

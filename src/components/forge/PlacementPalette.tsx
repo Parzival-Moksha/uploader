@@ -19,6 +19,7 @@ import { AssetCard } from './AssetCard'
 import { FunctionalCards, FUNCTIONAL_COUNT, MODEL_CATALOG } from './FunctionalCards'
 import { showNotice } from './GlobalNotice'
 import { CraftedPreviewPanel, ModelPreviewPanel } from './ModelPreview'
+import { CONJURE_PORTAL_URL } from '@/lib/oasis-origins'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const DEMO_ROUTER_PATH = `${OASIS_BASE}/ab12`.replace(/\/{2,}/g, '/')
@@ -91,7 +92,7 @@ export function PlacementPalette({ showConjured = true, columns = 3, initialTab 
   const [category, setCategory] = useState('stylized-nature')
   const [portalActionPreset, setPortalActionPreset] = useState<'load_world' | 'demo_router' | 'create_private' | 'create_public' | 'create_ffa' | 'external_url' | 'locked_message'>('load_world')
   const [portalTargetWorldId, setPortalTargetWorldId] = useState('')
-  const [portalExternalUrl, setPortalExternalUrl] = useState('https://conjure.04515.xyz/?portal=true&from=oasis')
+  const [portalExternalUrl, setPortalExternalUrl] = useState(CONJURE_PORTAL_URL)
   const [portalLockedMessage, setPortalLockedMessage] = useState('This portal is not open yet.')
   const [previewAsset, setPreviewAsset] = useState<AssetDefinition | null>(null)
   const [previewConjured, setPreviewConjured] = useState<ConjuredAsset | null>(null)

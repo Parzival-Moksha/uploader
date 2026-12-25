@@ -7,20 +7,23 @@
 
 import type { EngineAgentState } from '@/store/slices/agentEngineSlice'
 import { attentionRank } from '@/store/slices/agentEngineSlice'
+import { workingWords } from '@/lib/village/message-read'
 import { loadForgedKit } from '@/lib/ui-kit/forged-canvas'
 import { drawVrListPage, vrListScroll, type VrListRow } from '@/lib/vr/vr-list-page-draw'
 
 export type VrAgentsHitId = 'menu-back' | 'exit-vr' | 'agent-panel' | 'agents-up' | 'agents-down' | `agent:${string}`
 export interface VrAgentsHit { id: VrAgentsHitId; x: number; y: number; w: number; h: number }
 
-type AgentFields = Pick<EngineAgentState, 'id' | 'name' | 'status' | 'statusReason' | 'unseen' | 'decisions' | 'todos' | 'subagents' | 'parked' | 'offline'>
+/** What its waiting messages are known by (workingWords). */
+type WaitFields = Partial<Pick<EngineAgentState, 'log' | 'pendingUser' | 'runtime'>>
+type AgentFields = Pick<EngineAgentState, 'id' | 'name' | 'status' | 'statusReason' | 'unseen' | 'decisions' | 'todos' | 'subagents' | 'parked' | 'offline'> & WaitFields
 
 /** What it is doing, in a line: a helper at work between turns, else its task in hand, else why it works. */
-export function vrAgentDoing(agent: Pick<AgentFields, 'status' | 'statusReason' | 'todos' | 'subagents'>): string {
+export function vrAgentDoing(agent: Pick<AgentFields, 'status' | 'statusReason' | 'todos' | 'subagents'> & WaitFields): string {
   const helper = agent.status !== 'working' ? agent.subagents?.find(h => h.status === 'running') : undefined
   if (helper) return `helper: ${helper.description || 'working'}`
   const todo = agent.todos?.find(t => t.status === 'in_progress')
-  return todo?.activeForm || todo?.content || agent.statusReason || (agent.status === 'idle' || agent.status === 'waiting' ? 'resting' : '')
+  return todo?.activeForm || todo?.content || workingWords(agent) || (agent.status === 'idle' || agent.status === 'waiting' ? 'resting' : '')
 }
 
 /**

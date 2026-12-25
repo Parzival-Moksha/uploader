@@ -11,6 +11,7 @@
 import { create } from 'zustand'
 import { useOasisVR } from '@/lib/vr-state'
 import { noteVrReenter } from '@/lib/vr-reenter'
+import { isHostedBuild } from './hosted-build'
 
 export type UpdatePhase = 'idle' | 'building' | 'proving' | 'ready' | 'swapping' | 'failed'
 
@@ -145,7 +146,7 @@ function tick(): void {
 
 /** Keep the shared status fresh while a component that shows it is mounted. Returns the stop function. */
 export function startUpdatePolling(): () => void {
-  if (process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') return () => {}
+  if (isHostedBuild()) return () => {}
   polling++
   if (polling === 1) tick()
   return () => {

@@ -3,6 +3,7 @@
 // agent a message, and the engine attaches the picture to that message (packages/oasis-agent-engine, agent.js).
 
 import type { Vec3 } from './village-layout'
+import { clamp } from '../math'
 
 /** The picture: wide, small enough to cost a few hundred tokens (800 x 450 is about 480). */
 export const EYES_PICTURE = { width: 800, height: 450, fov: 100, quality: 0.72 }
@@ -35,7 +36,6 @@ export interface EyesPose {
   target: Vec3
 }
 
-const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
 /** Angle difference folded into -PI .. PI. */
 const wrap = (angle: number) => Math.atan2(Math.sin(angle), Math.cos(angle))
 

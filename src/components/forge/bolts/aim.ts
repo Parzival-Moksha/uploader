@@ -49,7 +49,8 @@ export function collectActorTargets(excludeLocal = true): ActorTarget[] {
     const localId = excludeLocal ? getLocalSessionId() : null
     for (const player of getLatestPlayers()) {
       if (!player.alive || player.sessionId === localId) continue
-      actors.push({ id: `pvp:${player.sessionId}`, center: [player.position[0], player.position[1] + 0.7, player.position[2]], radius: 0.7 })
+      // The same body as an agent's: at 0.7 the head of somebody standing was out of it, and a shot at it flew through.
+      actors.push({ id: `pvp:${player.sessionId}`, center: [player.position[0], player.position[1] + VILLAGE_TARGET_HEIGHT, player.position[2]], radius: VILLAGE_TARGET_RADIUS })
     }
   }
   const now = Date.now()

@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { readScribeKey } from './telegram.js';
 import { registerAttachment } from './files.js';
+import { openProgram } from './open-program.js';
 import { COHERE_MODEL, GPU_MODELS, MESSAGE_MODELS, cohereAddonState, cohereCpuOnly, cohereDevice, cohereInstalled, cohereThreads, earsCudaDirs, earsPaths, gpuAddonState, headsetStreaming, messageModelDefault, pickModel, startCohereAddonInstall } from './ears.js';
 import { createMessageEars } from './warm-ears.js';
 import { setting } from './settings.js';
@@ -87,9 +88,9 @@ export function cohereFallback() {
  * A whole recording on this computer: the page's pick for voice messages (Settings > Sound: Moonshine, Parakeet v3 or
  * Cohere Nano), else this machine's default (ears.js messageModelDefault). Cohere Nano that is not installed, or fails,
  * hands the recording silently to cohereFallback() and says so in the engine's log (Anorak, 9 Dec).
- * Resolves { text, audioS, seconds, model, fellBack }.
+ * audio: the recording's bytes, to find what was already heard while he talked. Resolves { text, audioS, seconds, model, fellBack }.
  */
-export async function localTranscribe(file, { timeoutMs = 3_600_000, model: asked, log } = {}) {
+export async function localTranscribe(file, { timeoutMs = 3_600_000, model: asked, audio = null, log } = {}) {
   const model = pickModel(asked, MESSAGE_MODELS, messageModelDefault());
   if (model !== COHERE_MODEL) return { ...(await hear(file, model, { timeoutMs, log })), model, fellBack: null };
   let why = '';
@@ -100,7 +101,7 @@ export async function localTranscribe(file, { timeoutMs = 3_600_000, model: aske
   }
   if (!why) {
     try {
-      return { ...(await hear(file, model, { timeoutMs, log })), model, fellBack: null };
+      return { ...(await hear(file, model, { timeoutMs, audio, log })), model, fellBack: null };
     } catch (e) {
       why = e.message;
     }
@@ -123,6 +124,22 @@ const decoder = (file) => (level) => {
   return { pcm: ff.stdout, stop: () => { try { ff.kill(); } catch { /* done */ } } };
 };
 
+/** The same for a recording that is still being made: its pieces go in as they come. */
+function openDecoder() {
+  const ff = spawn(ffmpegPath(), ['-loglevel', 'error', '-i', 'pipe:0', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  // Did it get through all of it? One that broke off gives the beginning only, and those words must not pass for the message.
+  const whole = new Promise((resolve) => { ff.on('error', () => resolve(false)); ff.on('close', (code) => resolve(code === 0)); });
+  ff.stdin.on('error', () => { /* it is gone */ });
+  lower(ff);
+  return {
+    pcm: ff.stdout,
+    whole,
+    write: (data) => { try { ff.stdin.write(data); } catch { /* gone */ } },
+    end: () => { try { ff.stdin.end(); } catch { /* gone */ } },
+    stop: () => { try { ff.kill(); } catch { /* done */ } },
+  };
+}
+
 const messageEars = createMessageEars({ spawnHelper, inHeadset: headsetStreaming });
 /** The engine is stopping: the loaded model goes too. */
 export function stopMessageEars() { messageEars.stop(); }
@@ -140,7 +157,8 @@ function helperSpec(model, { headset = false } = {}) {
 /**
  * He started recording a voice message that this computer will hear: its model loads while he talks (the owner, 22 Dec:
  * nothing happened for 20 to 30 seconds after he pressed send). Said again every few minutes while he records. Nothing
- * is ever installed or downloaded from here, and it never throws. -> { warming, ready }
+ * is ever installed or downloaded from here, and it never throws. -> { warming, ready, early }; early: send the pieces too
+ * (earlyVoicePiece), this machine hears them while he talks.
  */
 export function warmMessageEars({ model: asked, log } = {}) {
   try {
@@ -149,8 +167,27 @@ export function warmMessageEars({ model: asked, log } = {}) {
     const headset = headsetStreaming();
     const spec = helperSpec(model, { headset });
     if (!fs.existsSync(spec.python)) return { warming: false, ready: false };
-    return messageEars.prepare(spec, { headset: spec.device === 'cuda' ? { ...spec, device: 'cpu' } : null, log });
+    return { ...messageEars.prepare(spec, { headset: spec.device === 'cuda' ? { ...spec, device: 'cpu' } : null, log }), early: spec.device === 'cuda' };
   } catch { return { warming: false, ready: false }; }
+}
+
+/**
+ * A second of the recording he is making, heard on the graphics card while he talks (a minute of talk is about two
+ * seconds of listening, so a long message had all of them after he pressed send). On the processor it stays one go at
+ * the end. cancelled: he threw it away. -> { early }: false, and the page need not send the rest.
+ */
+export function earlyVoicePiece({ take, seq, data, cancelled = false, model: asked } = {}) {
+  if (typeof take !== 'string' || !take) return { early: false };
+  if (cancelled) { messageEars.earlyCancel(take); return { early: false }; }
+  try {
+    const model = pickModel(asked, MESSAGE_MODELS, messageModelDefault());
+    const piece = Buffer.from(String(data || ''), 'base64');
+    if (model !== COHERE_MODEL || !cohereInstalled() || !Number.isInteger(seq) || !piece.length) return { early: false };
+    // Is the headset on? Asked at the first piece; after that the message ears look themselves.
+    const spec = helperSpec(model, { headset: seq === 0 && headsetStreaming() });
+    if (spec.device !== 'cuda') return { early: false };
+    return { early: messageEars.earlyPiece(spec, { take, seq, data: piece, open: openDecoder }) };
+  } catch { return { early: false }; }
 }
 
 /**
@@ -159,12 +196,19 @@ export function warmMessageEars({ model: asked, log } = {}) {
  * he is waiting for his own words, but below normal in the headset, whose picture must not stutter.
  * Resolves { text, audioS, seconds }.
  */
-async function hear(file, model, { timeoutMs, keepWarm = true, log = null }) {
+async function hear(file, model, { timeoutMs, keepWarm = true, audio = null, log = null }) {
   const headset = headsetStreaming();
   const spec = helperSpec(model, { headset });
   const t0 = Date.now();
-  const { text, audioS, waitedMs } = await messageEars.hear(spec, decoder(file), { timeoutMs, level: headset ? 'below' : 'normal', keepWarm, log });
-  const seconds = Math.round((Date.now() - t0) / 100) / 10;
+  const level = headset ? 'below' : 'normal';
+  const took = () => Math.round((Date.now() - t0) / 100) / 10;
+  const early = await messageEars.takeover(spec, audio, { timeoutMs, level });
+  if (early) {
+    log?.(`voice message: ${Math.round(early.audioS || 0)} s heard by ${LOCAL_MODEL_NAMES[model] || model} while he talked, the end in ${took()} s`);
+    return { text: early.text, audioS: early.audioS, seconds: took() };
+  }
+  const { text, audioS, waitedMs } = await messageEars.hear(spec, decoder(file), { timeoutMs, level, keepWarm, log });
+  const seconds = took();
   log?.(`voice message: ${Math.round(audioS || 0)} s heard in ${seconds} s by ${LOCAL_MODEL_NAMES[model] || model} (${waitedMs < 100 ? 'its model was loaded' : `${(waitedMs / 1000).toFixed(1)} s of it waiting for the model`})`);
   return { text, audioS, seconds };
 }
@@ -207,7 +251,7 @@ export async function takeVoiceMessage({ audioBase64, mime, keyterms = [], local
   if (local) {
     // Measured 27 Nov on three of his 23-29 minute messages: 0.34-0.48 of the recording's length on one thread (a busy
     // PC), so an hour, or one and a half times the recording when it is longer.
-    const heard = await localTranscribe(file, { timeoutMs: Math.max(3_600_000, (Number(durationMs) || 0) * 1.5), model: localModel, log });
+    const heard = await localTranscribe(file, { timeoutMs: Math.max(3_600_000, (Number(durationMs) || 0) * 1.5), model: localModel, audio, log });
     transcript = heard.text;
     heardBy = `local (${LOCAL_MODEL_NAMES[heard.model] || heard.model})`;
     fellBack = heard.fellBack;
@@ -259,10 +303,10 @@ export function voiceKeptStats() {
 }
 
 /** Open the voice folder in the file browser of this computer (his click in Settings; nothing leaves the PC). */
-export function openVoiceFolder() {
+export async function openVoiceFolder() {
   const root = path.dirname(voiceDir('messages'));
   fs.mkdirSync(root, { recursive: true });
   const [cmd, args] = process.platform === 'win32' ? ['explorer.exe', [root]] : process.platform === 'darwin' ? ['open', [root]] : ['xdg-open', [root]];
-  try { spawn(cmd, args, { detached: true, stdio: 'ignore' }).unref(); } catch (e) { return { ok: false, error: e.message }; }
+  try { await openProgram(cmd, args); } catch (e) { return { ok: false, error: e.message }; }
   return { ok: true, dir: root };
 }

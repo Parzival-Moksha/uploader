@@ -2,9 +2,10 @@
 
 // ░▒▓ THE OASIS UI KIT ▓▒░  (owner: Hipster; the how-to is this header)
 //
-// Every menu in the Oasis is built from these, so one setting restyles all of them:
-//   Settings (top right): the menu style (Glass, Forged, Parchment, Rune) and, for Glass, see-through, blur, colour.
-// Use the components; don't style menus yourself. Each element carries data-kit-style; its look lives in kit-css.ts.
+// Every menu, popup, bubble, and window in the Oasis is built from these (standing rule, owner 23 Dec), so one setting
+// restyles all of them: Settings (top right) switches Glass, Forged, Parchment, and Rune (plus Glass see-through, blur,
+// and colour). Never ship hardcoded slate/black default bubbles or panels — always use the kit or `useKitStyle()` +
+// `data-kit-style` with rules for all four themes. Each element carries data-kit-style; its look lives in kit-css.ts.
 //
 //   <KitPanel title="Summon" onClose={…}>…</KitPanel>        a menu panel (the frame, the background, a ✕)
 //   <KitButton variant="primary|plain|danger">Go</KitButton>  a button

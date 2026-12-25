@@ -283,12 +283,42 @@ export async function startRecording(agentId: string, priority?: 'now' | 'later'
 const WARM_AGAIN_MS = 4 * 60_000
 
 /** The engine loads this computer's voice model while he talks, not after he presses send (the owner, 22 Dec: 20 to 30
- *  seconds of nothing). An older engine, or none: the message is heard as before. */
-async function warmForMessage() {
+ *  seconds of nothing). An older engine, or none: the message is heard as before. True: it hears the pieces too. */
+async function warmForMessage(): Promise<boolean> {
   try {
     await voiceMessagePicksReady()
-    await getAgentEngineClient().warmVoiceMessage(getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined)
-  } catch { /* it loads when the message arrives */ }
+    const got = await getAgentEngineClient().warmVoiceMessage(getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined)
+    return got?.early === true
+  } catch { return false /* it loads when the message arrives */ }
+}
+
+/**
+ * The recorder's pieces on their way to the engine, which hears them while he talks, so that only the end is left when
+ * he sends. One after the other; the first no (the cloud, the processor, an older engine) ends it. The message brings
+ * the whole recording anyway, so nothing here can lose a word.
+ */
+function earlyPieces(take: string, wanted: Promise<boolean>) {
+  let on = true
+  let sent = 0
+  let line: Promise<void> = wanted.then(yes => { on = on && yes })
+  const say = (piece: Parameters<ReturnType<typeof getAgentEngineClient>['voicePiece']>[0]) =>
+    getAgentEngineClient().voicePiece(piece, getSavedVoiceMessageEngine() ?? undefined, getSavedLocalModel('messages') ?? undefined)
+  return {
+    push(data: Blob) {
+      if (!on) return
+      line = line.then(async () => {
+        if (!on) return
+        const seq = sent++
+        on = (await say({ take, seq, audio: await blobToBase64(data) })).early && on
+      }).catch(() => { on = false })
+    },
+    /** Sent: the message itself brings the rest. Thrown away: the engine may forget it. */
+    end(cancelled: boolean) {
+      const tell = cancelled && on
+      on = false
+      if (tell) line = line.then(async () => { if (sent) await say({ take, cancelled: true }) }).catch(quiet)
+    },
+  }
 }
 
 async function startCapture(slot: string, agentId: string, owner: TakeOwner, priority?: 'now' | 'later', carry?: { previous: Recording }, opts: { keepId?: string; aborted?: () => boolean } = {}): Promise<StartResult> {
@@ -347,9 +377,15 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
   void keepBegin({ id: keepId, agentId, startedAt: r.startedAt, lastChunkAt: r.startedAt, mime: recorder.mimeType || r.mime || 'audio/webm', priority, state: 'recording', durationMs: 0, owner, ...(previous ? { continues: previous.keepId } : {}), ...(r.mic ? { mic: r.mic } : {}) })
     .catch(() => showNotice('This browser would not keep the recording on disk: a reload while you record would lose it.', 'warn'))
   void navigator.locks?.request(LOCK_PREFIX + keepId, () => new Promise<void>(resolve => { r.releaseLock = resolve })).catch(quiet)
+  // Its model loads now, and hears it meanwhile; a take recorded on from another is sent joined, so heard at the end.
+  // In the headset (xr-grip, xr-panel) the model loads but hears it at the end, as before (Merge Kid's PAGE HOLD on
+  // d0b62bd2): no pieces go while he talks there, whatever the engine answers.
+  const wanted = warmForMessage()
+  const early = parts || owner !== 'desktop' ? null : earlyPieces(keepId, wanted)
   recorder.ondataavailable = event => {
     if (!event.data.size) return
     r.chunks.push(event.data)
+    early?.push(event.data)
     void keepChunk(keepId, r.seq++, event.data, Date.now()).catch(quiet)
     // The engine takes 70 MB a message (about 72 minutes at this quality): a notice past an hour, and before the limit
     // the take stops and is kept, so it can still be sent (Merge Goat on 250ab907).
@@ -364,6 +400,7 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     }
   }
   recorder.onstop = () => {
+    early?.end(r.cancelled)
     freeMic(r)
     markStopped()
     r.durationMs = Date.now() - r.startedAt
@@ -387,7 +424,6 @@ async function startCapture(slot: string, agentId: string, owner: TakeOwner, pri
     void sendRecording(agentId, r)
   }
   recorder.start(1000)
-  void warmForMessage()
   let warmedAt = Date.now()
   tel(take, 'starting', 'recording', 'mic')
   // A voice message begun on a mission counts toward it, and keeps counting while he walks and changes world.

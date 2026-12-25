@@ -8,7 +8,8 @@
 // supervisor's status as the engine relays it, at once, not a probe of the busy dev server.
 
 import { useEffect, useState } from 'react'
-import { kitChoose, kitConfirm } from '@/components/ui-kit'
+import { KitChip, kitChoose, kitConfirm } from '@/components/ui-kit'
+import { INVALID_ENGINE_URL, resolveAgentEngineUrl } from '@/lib/agent-engine-url'
 import { idleWaitText, pokeUpdatePolling, startUpdatePolling, useOasisUpdate } from '@/lib/oasis-update-client'
 import { ageText, useServicesView, type ServiceView } from './services-view'
 
@@ -47,6 +48,8 @@ export function Light({ color, title }: { color: string; title?: string }) {
 
 export function ServicesSettings() {
   const { data, slow, error: readError, unreachable } = useServicesView()
+  // The supervisor (or its cached status) can report a running engine this page cannot use.
+  const invalidEngineUrl = !resolveAgentEngineUrl()
   const [restartError, setError] = useState<string | null>(null)
   const error = restartError || readError
   const [asked, setAsked] = useState<string | null>(null)
@@ -111,41 +114,46 @@ export function ServicesSettings() {
       {/* Nothing answers (the owner's install film, 4 Dec 22:06: both servers had died with the installing agent's
           session, the lights stayed green and Restart could reach nobody). A page cannot start a program: say who can. */}
       {unreachable && <div className="flex items-start gap-2 text-[11px] text-amber-300 mb-1" data-services-unreachable><Light color={GREY} /><span>{UNREACHABLE_TEXT}</span></div>}
-      {data && data.services.map(service => (
-        <div key={service.name} className="flex items-center justify-between gap-2 py-1" data-service={service.name} data-service-state={service.state}>
-          <div className="flex min-w-0 items-center gap-2">
-            <Light color={unreachable ? GREY : lightColor(service.state)} />
-            <div className="min-w-0">
-            <div className="text-sm text-gray-300">{service.label}</div>
-            <div className={`text-[10px] ${service.state === 'running' ? 'text-gray-500' : 'text-amber-300'}`} title={service.log ? `Log: ${service.log}` : undefined}>
-              {STATE_TEXT[service.state] || service.state}
-              {service.state === 'running' && (service.startedAt || service.since) ? ` since ${sinceText((service.startedAt || service.since)!)}` : ''}
-              {service.bytes ? ` · ${(service.bytes / 1024 ** 3).toFixed(1)} GB` : ''}
-              {data.supervisor ? (service.managed ? ' · no window' : ' · in its own window') : ''}
-              {service.restarts ? ` · restarted ${service.restarts}×` : ''}
-            </div>
-            {service.name === 'engine' && idleLine && (
-              <div className="text-[10px] text-amber-200" data-service-idle-wait>
-                Restarts by itself when everyone is idle: {idleLine}
-                {idleRestart?.helperGraceMin ? ` (helper programs hold it ${idleRestart.helperGraceMin} min at most)` : ''}.
-                <button type="button" className="ml-1 underline" data-service-idle-cancel onClick={() => { void engineWhenIdle(true).then(pokeUpdatePolling) }}>Cancel</button>
+      {data && data.services.map(service => {
+        const offline = service.name === 'engine' && invalidEngineUrl
+        const state = offline ? 'offline' : service.state
+        return (
+          <div key={service.name} className="flex items-center justify-between gap-2 py-1" data-service={service.name} data-service-state={state}>
+            <div className="flex min-w-0 items-center gap-2">
+              <Light color={unreachable ? GREY : lightColor(state)} />
+              <div className="min-w-0">
+                <div className="text-sm text-gray-300">{service.label}</div>
+                {offline ? <div className="text-[10px] text-amber-300">Offline. {INVALID_ENGINE_URL}</div> : <>
+                  <div className={`text-[10px] ${service.state === 'running' ? 'text-gray-500' : 'text-amber-300'}`} title={service.log ? `Log: ${service.log}` : undefined}>
+                    {STATE_TEXT[service.state] || service.state}
+                    {service.state === 'running' && (service.startedAt || service.since) ? ` since ${sinceText((service.startedAt || service.since)!)}` : ''}
+                    {service.bytes ? ` · ${(service.bytes / 1024 ** 3).toFixed(1)} GB` : ''}
+                    {data.supervisor ? (service.managed ? ' · no window' : ' · in its own window') : ''}
+                    {service.restarts ? ` · restarted ${service.restarts}×` : ''}
+                  </div>
+                  {service.name === 'engine' && idleLine && (
+                    <div className="text-[10px] text-amber-200" data-service-idle-wait>
+                      Restarts by itself when everyone is idle: {idleLine}
+                      {idleRestart?.helperGraceMin ? ` (helper programs hold it ${idleRestart.helperGraceMin} min at most)` : ''}.
+                      <button type="button" className="ml-1 underline" data-service-idle-cancel onClick={() => { void engineWhenIdle(true).then(pokeUpdatePolling) }}>Cancel</button>
+                    </div>
+                  )}
+                  {service.name === 'engine' && engineBlocked && <div className="text-[10px] text-red-200" data-service-engine-blocked>It can&apos;t restart yet: {engineBlocked}.</div>}
+                  {service.tired && <div className="text-[10px] text-amber-300" data-service-tired>restart me: {service.tired}. A restart takes about half a minute; a page open on it reloads by itself.</div>}
+                </>}
               </div>
-            )}
-            {service.name === 'engine' && engineBlocked && <div className="text-[10px] text-red-200" data-service-engine-blocked>It can't restart yet: {engineBlocked}.</div>}
-            {service.tired && <div className="text-[10px] text-amber-300" data-service-tired>restart me: {service.tired}. A restart takes about half a minute; a page open on it reloads by itself.</div>}
             </div>
+            <KitChip
+              disabled={offline || unreachable || !data.supervisor || asked === service.name || service.state === 'stopping'}
+              onClick={() => restart(service)}
+              data-service-restart={service.name}
+              className="shrink-0"
+            >
+              {asked === service.name ? 'Restarting…' : 'Restart'}
+            </KitChip>
           </div>
-          <button
-            type="button"
-            disabled={unreachable || !data.supervisor || asked === service.name || service.state === 'stopping'}
-            onClick={() => restart(service)}
-            data-service-restart={service.name}
-            className="shrink-0 rounded border border-cyan-300/40 bg-cyan-500/15 px-2 py-1 text-xs font-bold text-cyan-50 transition hover:bg-cyan-500/30 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {asked === service.name ? 'Restarting…' : 'Restart'}
-          </button>
-        </div>
-      ))}
+        )
+      })}
       {/* The third one: this tab itself (the owner, 27 Nov: "what do we call the page itself? The restart would be
           equivalent to hitting F5"; F5 cured a one-to-two-second freeze on E and F that evening). */}
       <div className="flex items-center justify-between gap-2 py-1" data-service="page">
@@ -156,14 +164,13 @@ export function ServicesSettings() {
             <div className="text-[10px] text-gray-500">the view in this tab; reload it if it feels slow or stale (the same as F5)</div>
           </div>
         </div>
-        <button
-          type="button"
+        <KitChip
           onClick={() => window.location.reload()}
           data-service-restart="page"
-          className="shrink-0 rounded border border-cyan-300/40 bg-cyan-500/15 px-2 py-1 text-xs font-bold text-cyan-50 transition hover:bg-cyan-500/30"
+          className="shrink-0"
         >
           Reload
-        </button>
+        </KitChip>
       </div>
       {data && data.source === 'cache' && <div className="text-[10px] text-gray-500" data-services-age>as last seen, {ageText(data.at)}{slow ? ' · slow to answer' : ''}</div>}
       {!data && !error && <div className="text-[11px] text-gray-500" data-services-waiting>{slow ? 'slow to answer…' : 'reading…'}</div>}

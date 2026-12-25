@@ -7,9 +7,10 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { FRAME_FENCE_MESSAGE, refusedInFrame } from '@/lib/frame-fence'
 import { LOCAL_TOKEN_COOKIE, localGate, localhostRedirect } from '@/lib/local-token'
 import { gateVerdict, isGatedPath, prepareGate, type GateList, type PreparedGate } from '@/lib/only-what-ships-gate'
+import { isHostedBuild } from './lib/hosted-build'
 
 // Nothing to switch in the package or the hosted Oasis (they serve all they have); the route says so too.
-const GATE_POSSIBLE = process.env.NEXT_PUBLIC_OASIS_MODE !== 'hosted' && process.env.NEXT_PUBLIC_OASIS_EDITION !== 'slim'
+const GATE_POSSIBLE = !isHostedBuild() && process.env.NEXT_PUBLIC_OASIS_EDITION !== 'slim'
 const GATE_TTL_MS = 3000
 const gateCache = new Map<string, { at: number; gate: Promise<PreparedGate> }>()
 /** A page being opened or reloaded, not something a page asks for. */

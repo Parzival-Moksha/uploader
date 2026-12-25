@@ -18,6 +18,7 @@ import { useOasisVR } from '@/lib/vr-state'
 import { restNow } from '@/lib/away-mode'
 import type { ViewDistance } from '@/lib/forge/camera-range'
 import { KitButton, KitSelectField, KitToggle } from '@/components/ui-kit'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import type { FrameCap } from '@/lib/frame-cap'
 import { htmlInCanvasSupported } from '@/components/forge/HtmlInScene'
 
@@ -156,6 +157,7 @@ function Slider({
 }
 
 export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps) {
+  const hosted = useIsHostedOasis()
   const { settings, updateSetting } = useContext(SettingsContext)
   // After mount only (the page's first render runs on the server, which has no canvas to ask).
   const [panelsDrawable, setPanelsDrawable] = useState(false)
@@ -194,7 +196,6 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
               setFullscreenActive(isFullscreenActive())
             })
           }}
-          accent="bg-cyan-600"
         />
         {!fullscreenAvailable && (
           <div className="px-1 pb-1 text-[10px] text-gray-500">This browser may already be in standalone app mode.</div>
@@ -206,7 +207,7 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
             onChange={e => updateSetting('controlMode', e.target.value as 'orbit' | 'noclip' | 'third-person' | 'third-person-free')}
             className="w-full bg-gray-900 border border-gray-700 rounded px-2 py-1.5 text-sm text-gray-300 hover:border-emerald-500 focus:border-emerald-500 focus:outline-none transition-colors"
           >
-            <option value="third-person-free">Third Person, free mouse (hold right button to turn)</option>
+            <option value="third-person-free">Third Person, free mouse (RMB to turn)</option>
             <option value="third-person">Third Person, mouse-look</option>
             <option value="orbit">Orbit (Classic)</option>
             <option value="noclip">Noclip (fly)</option>
@@ -227,11 +228,13 @@ export function GraphicsTab({ menuOpacity, onMenuOpacityChange }: SharedTabProps
         <div data-flop-status className={`mb-1.5 rounded-md border px-2 py-1 text-[11px] leading-snug ${flop.level > 0 ? 'border-amber-400/30 bg-amber-400/10 text-amber-200' : 'border-white/10 bg-white/5 text-gray-400'}`}>
           {flopStatusLine(flop.level, held)}
         </div>
-        <div className="flex items-end gap-2 py-1.5">
-          <div className="flex-1">
+        <div className="flex flex-wrap items-end gap-2 py-1.5">
+          <div className="min-w-[180px] flex-1">
             <KitSelectField
               label="Rest when away"
-              hint="With no mouse or key for this long, or with the window hidden or covered, the 3D world stops drawing (no graphics card or processor spent on it). Sounds, replies and the chime keep going. Any move wakes it."
+              hint={hosted
+                ? 'With no mouse or key for this long, or with the window hidden or covered, the 3D world stops drawing (no graphics card or processor spent on it). World audio keeps going. Any move wakes it.'
+                : 'With no mouse or key for this long, or with the window hidden or covered, the 3D world stops drawing (no graphics card or processor spent on it). Sounds, replies and the chime keep going. Any move wakes it.'}
               value={String(graphics.restAfter)}
               options={[
                 { value: '1', label: 'After 1 minute' }, { value: '3', label: 'After 3 minutes' }, { value: '5', label: 'After 5 minutes' },

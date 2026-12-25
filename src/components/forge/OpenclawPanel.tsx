@@ -30,6 +30,7 @@ import { AvatarGallery } from './AvatarGallery'
 import { MediaBubble } from './MediaBubble'
 import { readProfile } from '@/lib/profile-client'
 import { AGENT_MIC_FENCED_LINE, agentGetUserMedia } from '@/lib/voice/mic-device'
+import { HOSTED_RELAY_COMMAND_ORIGIN } from '@/lib/oasis-origins'
 
 interface PanelSettings {
   bgColor: string
@@ -205,7 +206,6 @@ const OPENCLAW_AGENT_TYPE = 'openclaw'
 const OPENCLAW_AGENT_SLOT = 'openclaw:primary'
 const OPENCLAW_AGENT_LABEL = 'OpenClaw'
 export { OPENCLAW_CONNECTED_KEY }
-const HOSTED_RELAY_COMMAND_ORIGIN = 'https://openclaw.04515.xyz'
 const HOSTED_WELCOME_AUDIO_URL = '/audio/04515/welcome-sam.mp3'
 const HOSTED_WELCOME_TEXT = 'Welcome, traveler. Send this code to your OpenClaw, and the lobster steps into the avatar beside you. Then the world is yours to shape.'
 const OPENCLAW_RELAY_TOOLS: readonly string[] = Object.freeze([
@@ -886,7 +886,7 @@ function buildOpenclawRelayPairingMessage(pairing: RelayPairingResult | null, or
     /^openclaw 04515 connect /,
     'npx -y @04515xyz/oasis-bridge@latest openclaw ',
   )
-  const normalizedOrigin = normalizeCommandOrigin(origin) || 'https://openclaw.04515.xyz'
+  const normalizedOrigin = normalizeCommandOrigin(origin) || HOSTED_RELAY_COMMAND_ORIGIN
   return [
     'Connect this OpenClaw to the hosted Oasis.',
     '',

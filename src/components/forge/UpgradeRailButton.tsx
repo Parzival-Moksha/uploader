@@ -1,12 +1,12 @@
 'use client'
 
-// The rail's Upgrade button (the owner, 27 Nov: "flashing on my main screen... Something the same size as the build
-// button on the top left. And when I hit it, that's when it all reloads."). Always the way in when there is something
-// to do (Anorak, 27 Nov 15:46: he stood in Settings > Misc and could not find it):
-//   commits wait            "Upgrade · 10 newer: build"   a press starts the build beside the running copy
+// The rail's Build / Update button (the owner, 27 Nov & 23 Dec: "it should be build. and when its built, update"):
+//   commits wait            "Build · 39 newer"            a press starts the build beside the running copy
 //   building / proving      "Building · ..."              not pulsing; nothing to press
-//   a proven copy waits     "Upgrade · new version ready" pulsing; a press swaps and reloads
-//   it failed               "Upgrade failed · ..."        red; the title says why; a press tries the build again
+//   a proven copy waits     "Update · ready"              pulsing; a press swaps and reloads
+//   swapping                "Updating · back in seconds"  disabled while the new copy takes over
+//   it failed               "Build failed · ..."          red; the title says why; a press tries the build again
+//   same copy ready         "Restart · same version"      reloads on the same version
 // Nothing waiting (up to date) or no update route (the hosted Oasis, an older copy): no button.
 
 import { useEffect } from 'react'
@@ -58,13 +58,14 @@ export function upgradeIsRestart(status: OasisUpdateStatus): boolean {
 export function upgradeTooltip(status: OasisUpdateStatus, state: 'ready' | 'switching' | 'building' | 'failed' | 'newer'): string {
   const run = hhmm(status.running?.at)
   const lines = [run ? `Running: build from ${run}` : 'Running: the build you started']
-  if (state === 'switching') lines.push('Switching now: back in about 15 s')
-  else if (state === 'ready') { const at = hhmm(status.ready?.at); lines.push(`Ready: build from ${at ?? 'just now'}, press to switch (~15 s)`) }
+  if (state === 'switching') lines.push('Updating now: back in about 15 s')
+  else if (state === 'ready') { const at = hhmm(status.ready?.at); lines.push(`Ready: build from ${at ?? 'just now'}, press Update (~15 s)`) }
   else if (state === 'building') {
     const at = hhmm(status.startedAt)
     lines.push(status.stage === 'waiting' ? `Waiting for another job${status.step && /cool/.test(status.step) ? ' (the laptop cools first)' : ''}` : `${status.stage === 'checking' ? 'Checking the new build' : 'Building now'}${at ? `, started ${at}` : ''}`)
   }
   else if (state === 'failed') lines.push('Last build failed: Settings > Misc says why')
+  else if (state === 'newer') lines.push('Press Build to build beside the running copy')
   const n = status.unbuilt ?? status.newer?.count ?? 0
   if (n > 0 && state !== 'switching') lines.push(`${n} newer change${n === 1 ? '' : 's'}, not built yet`)
   return lines.join(NL)
@@ -104,12 +105,12 @@ export function UpgradeRailButton() {
   if (ready || switching) {
     return (
       <GameMenuButton
-        label={switching ? 'Upgrading' : 'Upgrade'}
-        sublabel={switching ? 'back in seconds' : 'new version ready'}
+        label={switching ? 'Updating' : 'Update'}
+        sublabel={switching ? 'back in seconds' : 'ready'}
         accent="#34D399"
         active={!switching}
         disabled={switching}
-        aria-label="A new version of the Oasis is ready: switch to it"
+        aria-label={switching ? 'Updating to the new version' : 'Update ready: switch to the new version'}
         title={upgradeTooltip(status, switching ? 'switching' : 'ready')}
         data-rail-button="upgrade"
         data-upgrade-state={switching ? 'switching' : 'ready'}
@@ -135,10 +136,10 @@ export function UpgradeRailButton() {
   if (failed) {
     return (
       <GameMenuButton
-        label="Upgrade failed"
+        label="Build failed"
         sublabel={count ? 'press to try again' : 'see Settings'}
         accent="#F87171"
-        aria-label="The upgrade failed"
+        aria-label="The build failed"
         title={`${upgradeTooltip(status, 'failed')}${NL}${failed}`}
         data-rail-button="upgrade"
         data-upgrade-state="failed"
@@ -149,10 +150,10 @@ export function UpgradeRailButton() {
   if (count > 0 && !status.busy) {
     return (
       <GameMenuButton
-        label="Upgrade"
-        sublabel={`${count} newer: build`}
+        label="Build"
+        sublabel={`${count} newer`}
         accent="#7DD3FC"
-        aria-label={`${count} newer commits: build the new version`}
+        aria-label={`Build: ${count} newer ${count === 1 ? 'commit' : 'commits'}`}
         title={upgradeTooltip(status, 'newer')}
         data-rail-button="upgrade"
         data-upgrade-state="newer"

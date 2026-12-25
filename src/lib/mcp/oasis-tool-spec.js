@@ -162,13 +162,22 @@ export const OASIS_MCP_TOOL_SPECS = [
   },
   {
     name: 'list_worlds',
-    description: 'List all saved Oasis worlds.',
-    inputSchema: z.object({}).passthrough(),
+    description: 'List saved local Oasis worlds, or set online: true to refresh and list the owner\'s own Online Worlds (Mine) sorted by creation time via the installed tab where they asked.',
+    inputSchema: z.object({
+      online: z.boolean().optional(),
+      query: z.string().optional(),
+      limit: z.number().optional(),
+    }).passthrough(),
   },
   {
     name: 'load_world',
-    description: 'Load a specific world by ID. In stateless transports, pass worldId on subsequent tool calls too.',
-    inputSchema: z.object({ worldId: z.string() }).passthrough(),
+    description: 'Load a local world by worldId, OR set online: true to travel to an Online World on the installed Oasis tab where the owner asked (newest: true for the world they just made, query for a name among Mine, or worldId for a specific own online world; followers come along; never falls back to the local gallery).',
+    inputSchema: z.object({
+      worldId: z.string().optional(),
+      online: z.boolean().optional(),
+      newest: z.boolean().optional(),
+      query: z.string().optional(),
+    }).passthrough(),
   },
   {
     name: 'create_world',

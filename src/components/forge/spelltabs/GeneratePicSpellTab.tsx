@@ -12,9 +12,9 @@ import { GeneratePicBody } from './bodies/GeneratePicBody'
 
 const SPELL_ID = 'text-to-pic'
 
-export function GeneratePicSpellTab() {
+export function GeneratePicSpellTab({ initialOpen = false }: { initialOpen?: boolean } = {}) {
   const accent = '#EC4899'
-  const [isOpen, setIsOpen] = useState(false)
+  const [isOpen, setIsOpen] = useState(initialOpen)
 
   useEffect(() => {
     const onOpen = (event: Event) => {

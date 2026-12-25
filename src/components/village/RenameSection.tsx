@@ -9,8 +9,9 @@ import { useEffect, useState } from 'react'
 
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { showNotice } from '../forge/GlobalNotice'
+import { KitChip, KitTextField } from '../ui-kit'
 
-const HEADING = 'mb-1 truncate text-[10px] font-bold uppercase tracking-[0.14em] text-white/55'
+const HEADING = 'mb-1 truncate text-[10px] font-bold uppercase tracking-[0.14em] opacity-60'
 export const RENAME_MAX = 40
 
 export function RenameSection({ agentId, name }: { agentId: string; name: string }) {
@@ -41,30 +42,31 @@ export function RenameSection({ agentId, name }: { agentId: string; name: string
     <div className="mb-3" data-agent-rename>
       <div className={HEADING}>Name</div>
       <div className="flex items-center gap-1.5">
-        <input
-          value={draft}
-          maxLength={RENAME_MAX}
-          aria-label="Agent name"
-          data-agent-rename-input
-          onChange={event => { setDraft(event.target.value); setError(null) }}
-          onKeyDown={event => {
-            if (event.key === 'Enter') { event.preventDefault(); void save() }
-            if (event.key === 'Escape' && changed) { event.preventDefault(); event.stopPropagation(); setDraft(name) }
-          }}
-          className="min-w-0 flex-1 rounded-md border border-white/15 bg-black/40 px-2 py-1 text-[12px] text-white outline-none focus:border-cyan-300/60"
-        />
-        <button
-          type="button"
+        <div className="min-w-0 flex-1">
+          <KitTextField
+            value={draft}
+            maxLength={RENAME_MAX}
+            aria-label="Agent name"
+            data-agent-rename-input
+            onChange={event => { setDraft(event.target.value); setError(null) }}
+            onKeyDown={event => {
+              if (event.key === 'Enter') { event.preventDefault(); void save() }
+              if (event.key === 'Escape' && changed) { event.preventDefault(); event.stopPropagation(); setDraft(name) }
+            }}
+            className="!px-2 !py-1 !text-[12px]"
+          />
+        </div>
+        <KitChip
           data-agent-rename-save
           disabled={!changed || saving}
           onClick={() => void save()}
-          className="shrink-0 rounded-md border border-cyan-300/40 bg-cyan-400/15 px-2 py-1 text-[11px] font-bold text-cyan-50 transition hover:bg-cyan-400/30 disabled:opacity-40"
+          className="shrink-0"
           title="Give this agent the new name: its session, desk, voice, look and history stay"
         >
           {saving ? '…' : 'Rename'}
-        </button>
+        </KitChip>
       </div>
-      {error && <div data-agent-rename-error className="mt-1 text-[10.5px] text-red-200">{error}</div>}
+      {error && <div data-agent-rename-error className="mt-1 text-[10.5px] text-red-400">{error}</div>}
     </div>
   )
 }

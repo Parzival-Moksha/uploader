@@ -5,6 +5,8 @@
 
 import { useEffect } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
+import { useCollabSession } from '../../lib/collab/collab-session'
+import { isOnlineVillageWorld, onlineVillageWorldId, onlineWorldIdFromVillageKey } from '../../lib/village/online-agents'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import { isStageWorldName } from '../../lib/village/village-stage'
 import { EMPTY_HOMES, homeOf, parseHomesFile, withHome, yawToward, type HomeRequest, type HomesFile, type VillageHome } from '../../lib/village/village-homes'
@@ -156,8 +158,10 @@ function recordServerHomes(saved: HomesFile | null): void {
   flushServerHomes()
 }
 
-/** The world the owner is in (the one the village shows). */
+/** The world the owner is in (the one the village shows). Online Worlds use a stable `online:<id>` key. */
 export function currentVillageWorld(): string | null {
+  const collab = useCollabSession.getState()
+  if (collab.role === 'online' && collab.onlineWorld?.id) return onlineVillageWorldId(collab.onlineWorld.id)
   const state = useOasisStore.getState()
   return state.viewingWorldId || state.activeWorldId || null
 }
@@ -247,7 +251,10 @@ async function answerRequests(): Promise<void> {
   const world = currentVillageWorld()
   if (!world) return
   const state = useOasisStore.getState()
-  const worldName = state.worldRegistry.find(entry => entry.id === world)?.name || world
+  const onlineWorld = useCollabSession.getState().onlineWorld
+  const onlineId = onlineWorldIdFromVillageKey(world)
+  const worldName = (onlineId && onlineWorld?.id === onlineId ? onlineWorld.name : null)
+    || (isOnlineVillageWorld(world) ? 'Online world' : state.worldRegistry.find(entry => entry.id === world)?.name || world)
   for (const request of file.requests) {
     if (answering.has(request.id)) continue
     const agentId = agentFor(request)

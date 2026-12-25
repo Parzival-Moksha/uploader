@@ -57,7 +57,7 @@ export const VISITOR_STARTER_AVATARS = [
   '/avatars/gallery/Dracula.vrm',
   '/avatars/gallery/Witch.vrm',
   '/avatars/gallery/EYEWizard.vrm',
-  '/avatars/gallery/The_Worm.vrm',
+  '/avatars/gallery/David.vrm',
   '/avatars/gallery/CuteMoth.vrm',
   '/avatars/gallery/CoolCow.vrm',
   '/avatars/gallery/CoolGuitar.vrm',

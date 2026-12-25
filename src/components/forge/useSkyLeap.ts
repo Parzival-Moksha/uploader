@@ -9,7 +9,8 @@ import { SKY_LEAP_MANA, SKY_LEAP_SPELL_ID, skyLeapBody, skyLeapVerdict } from '@
 import { playSkyLeapSound } from '@/lib/forge/sky-leap-sound'
 import type { Body } from '@/lib/forge/jump'
 
-export interface SkyLeapEvent { x: number; y: number; z: number; fizzle: boolean }
+export interface SkyLeapEvent { x: number; y: number; z: number; fizzle: boolean; sourceId?: string; remote?: boolean }
+export interface SkyLeapLandEvent { x: number; y: number; z: number; impactSpeed: number; sourceId?: string; remote?: boolean }
 export interface SkyLeapPress { pressed: boolean; body: Body; ground: number; x: number; z: number }
 
 export function createSkyLeap() {
@@ -25,7 +26,7 @@ export function createSkyLeap() {
       pressed: true, body: o.body, ground: o.ground, mana: known,
     })
     if (verdict === 'none') return null
-    const detail: SkyLeapEvent = { x: o.x, y: o.body.y, z: o.z, fizzle: verdict === 'fizzle' }
+    const detail: SkyLeapEvent = { x: o.x, y: o.body.y, z: o.z, fizzle: verdict === 'fizzle', sourceId: 'local' }
     window.dispatchEvent(new CustomEvent('oasis:sky-leap', { detail }))
     playSkyLeapSound(detail.fizzle)
     if (detail.fizzle) {

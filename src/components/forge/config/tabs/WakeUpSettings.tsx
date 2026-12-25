@@ -5,10 +5,12 @@
 // because it is the one that wakes the agents, with the page open or not.
 
 import { useEffect, useState } from 'react'
+import { KitTextField, KitToggle, useKitStyle } from '@/components/ui-kit'
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
 import type { EngineScheduleSettings } from '@/lib/agent-engine-types'
 
 export function WakeUpSettings() {
+  const kit = useKitStyle()
   const [settings, setSettings] = useState<EngineScheduleSettings | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -24,50 +26,60 @@ export function WakeUpSettings() {
       .catch(e => setError(e instanceof Error ? e.message : String(e)))
   }
 
+  const warnClass = kit === 'parchment' ? 'text-[#8b2500] font-semibold' : 'text-amber-300'
+
   return (
-    <section data-wake-settings>
-      <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Wake-ups</div>
-      <div className="text-[10px] text-gray-500 mb-2">
-        Agents with a schedule (their settings menu: Schedule) wake up on their own and look at what is theirs to do.
-        Every wake-up spends the plan&apos;s tokens. Appointments (the Council at 16:20) always happen at their time.
+    <section data-wake-settings className="space-y-2.5">
+      <div className="kit-label">Wake-ups</div>
+      <div className="kit-hint">
+        Scheduled agents wake up on their own and spend plan tokens. Appointments (such as the Council) always run on time.
       </div>
-      {error && <div className="text-[11px] text-amber-300 mb-2">{error}</div>}
+      {error && <div className={`text-[11px] ${warnClass}`}>{error}</div>}
       {settings && (
-        <>
-          <label className="flex items-center justify-between gap-3 py-1.5">
-            <span className="text-sm text-gray-300">Quiet hours</span>
-            <span className="flex items-center gap-1.5 text-xs text-gray-400">
-              <input
-                type="checkbox"
-                checked={settings.quiet !== null}
-                onChange={event => save({ quiet: event.target.checked ? { from: '01:00', to: '08:00' } : null })}
-                aria-label="Quiet hours on"
-                data-wake-quiet-on
+        <div className="space-y-2.5">
+          <KitToggle
+            checked={settings.quiet !== null}
+            onChange={checked => save({ quiet: checked ? { from: '01:00', to: '08:00' } : null })}
+            label="Quiet hours"
+            hint="Hold scheduled wake-ups during these hours; due wake-ups go out when quiet hours end."
+            data-wake-quiet-on={settings.quiet !== null ? 'on' : 'off'}
+          />
+          {settings.quiet && (
+            <div className="grid grid-cols-2 gap-2">
+              <KitTextField
+                label="Quiet from"
+                type="time"
+                value={settings.quiet.from}
+                style={{ colorScheme: kit === 'parchment' ? 'light' : 'dark' }}
+                onChange={event => event.target.value && save({ quiet: { from: event.target.value, to: settings.quiet!.to } })}
+                aria-label="Quiet from"
+                data-wake-quiet-from
               />
-              {settings.quiet && (
-                <>
-                  <input type="time" value={settings.quiet.from} onChange={event => event.target.value && save({ quiet: { from: event.target.value, to: settings.quiet!.to } })} className="rounded border border-white/15 bg-black/40 px-1 py-0.5 text-white" aria-label="Quiet from" data-wake-quiet-from />
-                  to
-                  <input type="time" value={settings.quiet.to} onChange={event => event.target.value && save({ quiet: { from: settings.quiet!.from, to: event.target.value } })} className="rounded border border-white/15 bg-black/40 px-1 py-0.5 text-white" aria-label="Quiet until" data-wake-quiet-to />
-                </>
-              )}
-            </span>
-          </label>
-          <div className="text-[10px] text-gray-500 -mt-1 mb-1">No scheduled wake-ups in these hours; one that was due goes out when they end.</div>
-          <label className="flex items-center justify-between gap-3 py-1.5">
-            <span className="text-sm text-gray-300">Wake-ups per agent per day, at most</span>
-            <input
-              type="number"
-              min={0}
-              max={200}
-              value={settings.dailyCap}
-              onChange={event => { const n = Math.round(Number(event.target.value)); if (Number.isFinite(n) && n >= 0 && n <= 200) save({ dailyCap: n }) }}
-              className="w-16 rounded border border-white/15 bg-black/40 px-1.5 py-0.5 text-right text-white"
-              data-wake-cap
-            />
-          </label>
-          <div className="text-[10px] text-gray-500 -mt-1">Counts recurring wake-ups and appointments; only the recurring ones are held back by it.</div>
-        </>
+              <KitTextField
+                label="Quiet until"
+                type="time"
+                value={settings.quiet.to}
+                style={{ colorScheme: kit === 'parchment' ? 'light' : 'dark' }}
+                onChange={event => event.target.value && save({ quiet: { from: settings.quiet!.from, to: event.target.value } })}
+                aria-label="Quiet until"
+                data-wake-quiet-to
+              />
+            </div>
+          )}
+          <KitTextField
+            label="Max wake-ups per agent / day"
+            type="number"
+            min={0}
+            max={200}
+            value={settings.dailyCap}
+            onChange={event => {
+              const n = Math.round(Number(event.target.value))
+              if (Number.isFinite(n) && n >= 0 && n <= 200) save({ dailyCap: n })
+            }}
+            hint="Counts recurring wake-ups and appointments; only recurring ones are held back by this cap."
+            data-wake-cap
+          />
+        </div>
       )}
     </section>
   )

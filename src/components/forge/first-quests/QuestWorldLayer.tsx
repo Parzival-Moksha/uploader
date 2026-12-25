@@ -10,7 +10,7 @@
 // saved into the world; when the chain ends all three go (the dummy too, unless the first-minute prototype is on).
 // Cheap: a few flat-shaded meshes and one pulse per visible thing.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { Billboard, Text } from '@react-three/drei'
@@ -23,6 +23,9 @@ import { questWorldIdOf } from '@/lib/first-quests/quiet-worlds'
 import { useOasisStore } from '@/store/oasisStore'
 import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
 import { TargetDummyFontWarmup } from '../first-minute/TargetDummy'
+
+// Our own file: a Text with no font asks cdn.jsdelivr.net which one to use, and waits for the answer.
+const KEY_FONT = `${process.env.NEXT_PUBLIC_BASE_PATH || ''}/fonts/inter-latin-700.woff`
 
 function useFirstQuests(): FirstQuests {
   const [state, setState] = useState(() => getFirstQuests())
@@ -40,7 +43,8 @@ export function questStage(state: Pick<FirstQuests, 'active' | 'current' | 'done
 
 export function QuestWorldLayer() {
   const state = useFirstQuests()
-  const places = useMemo(() => firstQuestPlaces(), [])
+  const worldSpawn = useOasisStore(s => s.worldSpawn)
+  const places = useMemo(() => firstQuestPlaces(worldSpawn), [worldSpawn])
   const walkable = useWorldWalkable()
   const ring = questStage(state, 'walk-to-light')
   const dummy = questStage(state, 'cast-dummy')
@@ -148,10 +152,13 @@ function SummonCircle({ position, radius }: { position: [number, number, number]
           <planeGeometry args={[0.5, 0.42]} />
           <meshBasicMaterial color="#0b1220" transparent opacity={0.85} toneMapped={false} />
         </mesh>
-        <Text fontSize={0.28} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#05050a">
-          {keyShort(controlCode('use'))}
-          <meshBasicMaterial color="#e0f2fe" toneMapped={false} />
-        </Text>
+        {/* Its own boundary: while the letter's font loads only the letter waits, never the circle or the whole scene. */}
+        <Suspense fallback={null}>
+          <Text font={KEY_FONT} fontSize={0.28} anchorX="center" anchorY="middle" outlineWidth={0.012} outlineColor="#05050a">
+            {keyShort(controlCode('use'))}
+            <meshBasicMaterial color="#e0f2fe" toneMapped={false} />
+          </Text>
+        </Suspense>
       </Billboard>
     </group>
   )

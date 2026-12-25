@@ -23,7 +23,7 @@ export function SceneWarmup() {
   const camera = useThree(s => s.camera)
 
   useEffect(() => {
-    const warmer = new SceneWarmer(gl, scene)
+    const warmer = new SceneWarmer(gl, scene, camera)
     const unwatch = warmer.watchTarget()
     const unwatchEnvironment = warmer.watchEnvironment()
     setActiveWarmer(warmer)

@@ -72,11 +72,24 @@ export function sentAsUserRow(event) {
  * the engine (an in-memory table), so after a restart every picture an ACP agent had sent was a dead link (Gina, 9 Dec).
  * The pictures sent TO it (`images`, under `fileId`) the same.
  */
+const FORBIDDEN_LINK_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function withAttachmentFiles(event, recordOf = attachmentRecord) {
   let e = event;
   for (const [list, id] of FILE_LISTS) {
     if (!Array.isArray(e?.[list]) || !e[list].length) continue;
     e = { ...e, [list]: e[list].map((a) => { const file = a?.[id] ? recordOf(a[id]) : null; return file ? { ...a, file } : a; }) };
+  }
+  if (e?.fileLinks && typeof e.fileLinks === 'object' && !Array.isArray(e.fileLinks)) {
+    const kept = Object.create(null);
+    let any = false;
+    for (const [k, a] of Object.entries(e.fileLinks)) {
+      if (FORBIDDEN_LINK_KEYS.has(k)) continue;
+      const file = a?.id ? recordOf(a.id) : null;
+      kept[k] = file ? { ...a, file } : a;
+      if (file) any = true;
+    }
+    if (any) e = { ...e, fileLinks: { ...kept } };
   }
   return e;
 }
@@ -89,6 +102,20 @@ export function restoreAttachmentFiles(event, restore = restoreAttachment) {
   for (const [list, id] of FILE_LISTS) {
     if (!Array.isArray(e?.[list]) || !e[list].some((a) => a?.file)) continue;
     e = { ...e, [list]: e[list].map((a) => { if (!a?.file) return a; const { file, ...shown } = a; restore(a[id], file); return shown; }) };
+  }
+  if (e?.fileLinks && typeof e.fileLinks === 'object' && !Array.isArray(e.fileLinks)) {
+    const entries = Object.entries(e.fileLinks);
+    if (entries.some(([, a]) => a?.file)) {
+      const clean = Object.create(null);
+      for (const [k, a] of entries) {
+        if (FORBIDDEN_LINK_KEYS.has(k)) continue;
+        if (!a?.file) { clean[k] = a; continue; }
+        const { file, ...shown } = a;
+        restore(a.id, file);
+        clean[k] = shown;
+      }
+      e = { ...e, fileLinks: { ...clean } };
+    }
   }
   return e;
 }

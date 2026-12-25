@@ -13,7 +13,7 @@ import { ACP_MODE_LABEL, GROK_MODES, HERMES_MODES, MODE_LABEL, MODE_MEANING, PER
 import { CUSTOM_MODEL_VALUE, cleanModelId, harnessModelOptions, type ModelOption } from '../../lib/village/village-models'
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
-import { effectiveStatus, type EngineAgentState } from '../../store/slices/agentEngineSlice'
+import { effectiveStatus, isClaudeParked, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { beginCancel, beginMove, moveView, movePhase, runtimeMoves, type MovePhase } from '../../lib/village/runtime-move'
 import { showNotice } from '../forge/GlobalNotice'
@@ -38,7 +38,6 @@ import { AccountSelect } from './AccountSelect'
 import { EyesToggle } from './EyesToggle'
 import { ChromeToggle } from './ChromeToggle'
 import { AutoSpeakKitToggle, FollowKitToggle, VoiceKitToggle } from './CompanionToggles'
-import { FollowWorldsToggle } from './FollowWorldsToggle'
 import { AgentSettingsSections } from './AgentSettingsMenu'
 import { usePanelLook } from './PanelLook'
 import { dismissVillageAgent } from './village-leave'
@@ -111,7 +110,7 @@ function ObservedFooter({ agentId }: { agentId: string }) {
     }
   }
   return (
-    <div className="flex shrink-0 flex-col gap-1.5 border-t border-white/10 pt-2 text-[11.5px] leading-snug text-cyan-100/90">
+    <div className="flex shrink-0 flex-col gap-1.5 border-t border-white/10 pt-2 text-[11.5px] leading-snug opacity-90">
       <div>
         One of your Claude Code sessions, as it was last. You can read it here; to carry it on, talk to it here (on your own plan, in its own folder).
       </div>
@@ -227,7 +226,7 @@ export function AgentSessionPanel() {
             <span className="min-w-0 break-words text-[17px] font-bold leading-tight tracking-wide" style={{ fontFamily: VILLAGE_FONT_BODY }}>{agentDisplayName(agent)}</span>
             <StatusPill
               status={shownStatus}
-              label={`${statusLabel({ status: shownStatus, unseen: agent.unseen, parked: agent.parked, offline: agent.offline })}${shownStatus === 'waiting' && agent.unseen && !agent.parked && !agent.offline ? ' · new reply' : ''}${agent.bridged ? ' · desktop app' : agent.readOnly ? ' · read-only' : ''}`}
+              label={`${statusLabel({ status: shownStatus, unseen: agent.unseen, parked: agent.parked, offline: agent.offline, runtime: agent.runtime })}${shownStatus === 'waiting' && agent.unseen && !isClaudeParked(agent) && !agent.offline ? ' · new reply' : ''}${agent.bridged ? ' · desktop app' : agent.readOnly ? ' · read-only' : ''}`}
             />
           </div>
           {/* The repo it works in. Its session id is on the Settings page (with Copy); the engine's status word and the
@@ -346,14 +345,12 @@ function SessionIdLine({ sessionId }: { sessionId: string | null }) {
 }
 
 /**
- * Follow me and Follow across worlds, at the top of every agent's Settings (2026-11-22: on the Hacker's he could not
- * find them; they were deep in the Walking section, under its name, character, schedule and voice).
+ * Unified Follow toggle at the top of every agent's Settings (walks beside you here and travels across local & online worlds).
  */
 function FollowPair({ agent }: { agent: EngineAgentState }) {
   return (
     <div data-agent-follow-pair className="flex flex-col gap-1">
       <FollowKitToggle agent={agent} />
-      <FollowWorldsToggle agentKey={agent.identity || agent.sessionId || agent.id} name={agent.name} kit />
     </div>
   )
 }
@@ -577,6 +574,11 @@ export function RuntimeChoice({ agent }: { agent: EngineAgentState }) {
         {!PANEL_RUNTIMES.some(([id]) => id === current) && <option value={current}>{RUNTIME_LABEL[current]}</option>}
         {PANEL_RUNTIMES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
       </KitSelectField>
+      {can && !switching && (
+        <div data-runtime-asks className="text-[12px] opacity-80">
+          {current !== 'gemini' && (savedMoveMode('gemini') || 'bypassPermissions') === 'bypassPermissions' ? 'On Gemini this agent asks nothing before it runs commands, unless Strict permissions is on. ' : ''}Pi never asks, and OpenCode asks only if its own settings say so.
+        </div>
+      )}
       {switching && (
         <div data-runtime-switching={switching.runtime} role="status" aria-live="polite" className="flex items-center gap-2 text-[12px] text-sky-100">
           <span aria-hidden className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-sky-300/40 border-t-sky-200" />

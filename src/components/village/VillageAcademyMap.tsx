@@ -10,9 +10,11 @@
 // around the board; the skills themselves are never DOM or React.
 
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { academyAgentsIn, academyLaneColor, inAgentPath, nodeLook, type AcademyKeyKind } from '../../lib/village/village-academy'
 import { academyLaneLook, layoutAcademyMap } from '../../lib/village/academy-map'
 import { AcademyMapEngine, type MapNodeSpec } from './academy-map-engine'
+import { HostedAcademyPanel } from './HostedAcademyPanel'
 import { getKeychainState, keyStates, subscribeKeychain, watchKeychainFromMap } from './keychain-store'
 import {
   getAcademyState,
@@ -51,8 +53,8 @@ export function AcademyMapButton() {
   )
 }
 
-/** The board with its bar, filling the box it is put in (the Character menu's Skills tab). */
-export function SkillMapBoard() {
+/** The local board with its bar, filling the box it is put in (the Character menu's Skills tab). */
+function LocalSkillMapBoard() {
   const content = useSyncExternalStore(subscribeAcademy, () => mapContent(), () => null)
   const trainee = useSyncExternalStore(subscribeAcademy, () => mapTrainee(), () => null)
   const { sets, trainees, reader, readerMap, agent } = useSyncExternalStore(subscribeAcademy, getAcademyState, getAcademyState)
@@ -235,4 +237,10 @@ export function SkillMapBoard() {
       </div>
     </div>
   )
+}
+
+/** Hosted visitors get the browser-only real skill map; local API polling and engine reads never mount there. */
+export function SkillMapBoard() {
+  const hosted = useIsHostedOasis()
+  return hosted ? <HostedAcademyPanel /> : <LocalSkillMapBoard />
 }

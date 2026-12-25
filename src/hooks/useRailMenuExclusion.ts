@@ -21,6 +21,8 @@ export type RailMenuId =
   | 'profile'
   | 'wizard'
   | 'character'
+  | 'chat'
+  | 'emote'
 
 const EVENT_NAME = 'oasis:rail-menu-open'
 

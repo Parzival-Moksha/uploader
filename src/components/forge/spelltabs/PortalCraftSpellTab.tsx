@@ -17,8 +17,8 @@ import { PortalCraftBody, type PortalCraftChoice } from './bodies/PortalCraftBod
 
 const SPELL_ID = 'portal-create'
 
-export function PortalCraftSpellTab() {
-  const [isOpen, setIsOpen] = useState(false)
+export function PortalCraftSpellTab({ initialOpen = false }: { initialOpen?: boolean } = {}) {
+  const [isOpen, setIsOpen] = useState(initialOpen)
   const worldRegistry = useOasisStore(s => s.worldRegistry)
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const enterPlacementMode = useOasisStore(s => s.enterPlacementMode)

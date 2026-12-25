@@ -40,9 +40,6 @@ const nextConfig = {
     ...(Number(process.env.OASIS_NEXT_CPUS) > 0 ? { cpus: Number(process.env.OASIS_NEXT_CPUS) } : {}),
   },
 
-  // Transpile Three.js packages
-  transpilePackages: ['three'],
-
   // Allow loading models from external sources if needed
   images: {
     unoptimized: true,
@@ -102,6 +99,8 @@ const nextConfig = {
       { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
       // Allow first-party mic/camera features on Oasis itself while keeping geolocation off.
       { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), geolocation=()' },
+      // The deployed Oasis only (Hacker, 24 Dec): no plugin content, no page that turns our addresses round, no frame elsewhere.
+      ...(process.env.OASIS_MODE === 'hosted' ? [{ key: 'Content-Security-Policy', value: "object-src 'none'; base-uri 'self'; frame-ancestors 'self'" }] : []),
     ]
     const immutableAssetHeaders = [
       { key: 'Cache-Control', value: 'public, max-age=31536000, immutable' },

@@ -7,6 +7,7 @@
 // Settings (unset: no copies, local and party unchanged):
 //   OASIS_COMMONS_BASE=world-demo-commons   copy 1 is the base id, copy n is <base>-n
 //   OASIS_COMMONS_COPIES=16                 how many copies (1..64)
+//   OASIS_COMMONS_MAX_CLIENTS=8             seat cap for welcome copies only (1..256; other worlds keep OASIS_ROOM_MAX_CLIENTS)
 
 export const COPY_FULL = 'copyFull'
 export const COPY_FULL_CODE = 4409
@@ -21,6 +22,25 @@ export function readCommonsCopies(env: Record<string, string | undefined> = proc
   const count = Math.floor(Number(env.OASIS_COMMONS_COPIES))
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(base) || !Number.isFinite(count) || count < 1) return null
   return { base, count: Math.min(count, 64) }
+}
+
+export function readCommonsMaxClients(env: Record<string, string | undefined> = process.env): number | null {
+  const raw = (env.OASIS_COMMONS_MAX_CLIENTS || '').trim()
+  if (!raw) return null
+  const n = Math.floor(Number(raw))
+  if (!Number.isFinite(n) || n < 1) return null
+  return Math.min(n, 256)
+}
+
+/** Welcome copies can carry a tighter seat cap than every other world (so friends behind a gate stay at 16). */
+export function maxClientsForWorld(
+  worldId: string,
+  defaultMax: number,
+  copies: CommonsCopies | null,
+  commonsMax: number | null,
+): number {
+  if (commonsMax !== null && copyNumberOf(worldId, copies) > 0) return commonsMax
+  return defaultMax
 }
 
 /** Which copy this world is (1..count), or 0 when it is not a copy. */

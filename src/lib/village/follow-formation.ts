@@ -5,11 +5,48 @@ const PITCH = 1.6
 const BACK = FOLLOW.stopDistance + 0.3
 export const BODY_GAP = VISIT.clearance
 
-/** Try the ordinary queue first. On a cramped deck only the called visitor
- * may come closer. Keep this choice with that goal until the next pick. */
+/** Match crowdStep's vertical clearance for live feet and reserved destinations. */
+export function sharesFloor(y: number | undefined, otherY: number | undefined) {
+  return y === undefined || otherY === undefined || Math.abs(y - otherY) <= HEAD
+}
+
+export function deckNeighbors(id: string, y: number | undefined, anchors: Record<string, Anchor>,
+  reservations: readonly (VisitSpot & { y?: number })[]): VisitSpot[] {
+  const peers: VisitSpot[] = reservations.filter(p => sharesFloor(y, p.y))
+  for (const other in anchors) {
+    const [x, feet, z] = anchors[other]
+    if (other !== id && sharesFloor(y, feet)) peers.push({ x, z })
+  }
+  return peers
+}
+
+/** A checked teleport is already a safe stop. A glance must not send a follower
+ * back across a narrow deck. Compare against the original owner position so
+ * many small steps also release the hold. */
+export function holdLanding(landed: VisitSpot & { y: number }, owner: VisitSpot, y: number, feet: VisitSpot) {
+  if (Math.hypot(owner.x - landed.x, owner.z - landed.z) > 0.02 || Math.abs(y - landed.y) > STEP) return null
+  return { goal: feet, ownerGap: BODY_GAP }
+}
+
+/** On a shared deck, visitors already around the player should not have to
+ * cross one another to form a queue. Keep each on its side of the player. */
+export function deckVisitTarget(owner: VisitSpot, visitor: VisitSpot, peers: readonly VisitSpot[], queue: VisitSpot, gap: number) {
+  const dx = visitor.x - owner.x, dz = visitor.z - owner.z
+  const d = Math.hypot(dx, dz)
+  const nearby = FOLLOW.stopDistance + VISIT.comeAlong
+  if (d < BODY_GAP || d > nearby || !peers.some(p => Math.hypot(p.x - owner.x, p.z - owner.z) <= nearby)) return queue
+  // Leave a little rounding room for the hard clearance check on diagonal rays.
+  const scale = (gap + 1e-5) / d
+  return { x: owner.x + dx * scale, z: owner.z + dz * scale }
+}
+
+/** Search inwards only when the previous ring has no supported, clear place.
+ * The owner gap belongs to that goal. The gap between agents never shrinks. */
 export function chooseVisitPlace<T extends { found: boolean }>(search: (ownerGap: number) => T) {
-  const normal = search(FOLLOW.stopDistance)
-  if (normal.found) return { place: normal, ownerGap: FOLLOW.stopDistance }
+  for (const ownerGap of [FOLLOW.stopDistance, 2, 1.5]) {
+    const place = search(ownerGap)
+    if (place.found) return { place, ownerGap }
+  }
   return { place: search(BODY_GAP), ownerGap: BODY_GAP }
 }
 

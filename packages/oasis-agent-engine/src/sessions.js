@@ -155,7 +155,7 @@ export function readLiveEntries() {
     try {
       const r = JSON.parse(fs.readFileSync(path.join(LIVE_DIR, f), 'utf8'));
       if (!r.sessionId || !pidAlive(r.pid)) continue;
-      out.push({ sessionId: r.sessionId, pid: r.pid, status: r.status, kind: r.kind, entrypoint: r.entrypoint, name: r.name, cwd: r.cwd, statusUpdatedAt: r.statusUpdatedAt || r.updatedAt || 0 });
+      out.push({ sessionId: r.sessionId, pid: r.pid, status: r.status, kind: r.kind, entrypoint: r.entrypoint, name: r.name, cwd: r.cwd, startedAt: r.startedAt || 0, statusUpdatedAt: r.statusUpdatedAt || r.updatedAt || 0 });
     } catch { /* partial write; skip */ }
   }
   return out;

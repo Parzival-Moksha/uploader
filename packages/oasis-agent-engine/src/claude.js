@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import { claudeKnownDirs, isDesktopAppClaude } from './signin.js';
 import { claudePayer, hasApiKey, hasLogin, paysChoice } from './api-key.js';
 import { envFor } from './child-env.js';
+import { ownProcesses } from './session-holders.js';
 
 const KEEP = new Set([
   'CLAUDE_CONFIG_DIR',
@@ -109,7 +110,9 @@ export function resolveClaude() {
 }
 
 /**
- * Spawn `claude` with stdio pipes.
+ * Spawn `claude` with stdio pipes. One that quits before it has read what was written to it breaks that pipe, and a broken
+ * pipe nobody listens to is an uncaught error, which ends the whole engine (Hacker 2047): it is caught here for every
+ * caller; the exit says what happened.
  * @param {string[]} args
  * @param {{cwd: string, env?: Record<string,string>}} opts
  */
@@ -118,13 +121,16 @@ export function spawnClaude(args, { cwd, env = {} }) {
   // Through cmd.exe (the claude.cmd fallback) an empty argument would vanish (--setting-sources '' then eats the next
   // flag): there it is written as "" for the shell to pass on as empty.
   const argv = r.shell ? args.map((a) => (a === '' ? '""' : a)) : args;
-  return spawn(r.command, [...r.prefixArgs, ...argv], {
+  const child = spawn(r.command, [...r.prefixArgs, ...argv], {
     cwd,
     env: cleanEnv(env),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
     shell: !!r.shell,
   });
+  child.stdin?.on('error', () => { /* it ended without reading */ });
+  ownProcesses.started(child); // never a stranger on its own session (session-holders.js)
+  return child;
 }
 
 /** Line splitter for NDJSON streams. */

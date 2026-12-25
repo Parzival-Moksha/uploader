@@ -1,13 +1,22 @@
-// Lip sync engine: amplitude-to-viseme mapping via Web Audio AnalyserNode.
-// Pure client-side FFT analysis. No model-provided viseme stream required.
+// Lip sync engine: sample-rate-aware FFT amplitude-to-viseme mapping via Web Audio AnalyserNode.
+// Pure client-side analysis with adaptive speech-level tracking, soft-knee dynamic compression,
+// asymmetric attack/release smoothing, and silence-gate hysteresis.
 
 export interface LipSyncState {
-  aa: number  // jaw drop / fundamental (86-344Hz)
-  ih: number  // sibilants / fricatives (2068-3448Hz)
-  ou: number  // "oo" second formant low centroid
-  ee: number  // "eh" second formant high centroid
-  oh: number  // first formant (344-1034Hz)
+  aa: number  // jaw drop / fundamental (85-320 Hz)
+  ih: number  // sibilants / fricatives (2600-6500 Hz)
+  ou: number  // "oo" second formant low centroid (1000-2600 Hz)
+  ee: number  // "eh" second formant high centroid (1000-2600 Hz)
+  oh: number  // first formant (320-1000 Hz)
 }
+
+/** True speech frequency bands in Hz, mapped dynamically via the active AudioContext sampleRate. */
+export const SPEECH_BAND_HZ = {
+  fundamental: [85, 320] as const,
+  formant1: [320, 1000] as const,
+  formant2: [1000, 2600] as const,
+  sibilant: [2600, 6500] as const,
+} as const
 
 /** Richer ARKit mouth morphs layered on top of the 5 VRM vowels when present on an avatar. */
 export const ARKIT_MOUTH_LAYER_NAMES = [
@@ -182,21 +191,32 @@ const _connectedElements = new WeakSet<HTMLMediaElement>()
 
 const ZERO_STATE: LipSyncState = { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 }
 const FFT_SIZES = [128, 256, 512, 1024, 2048] as const
+const DEFAULT_SAMPLE_RATE = 48000
+const NOMINAL_SPEECH_LEVEL = 0.55
+const AGC_FLOOR = 0.22
+const AGC_CEILING = 0.95
+const AGC_MIN_GAIN = 0.9
+const AGC_MAX_GAIN = 1.45
+const AGC_RISE_ALPHA = 0.14
+const AGC_DECAY_ALPHA = 0.012
+const AGC_IDLE_RELAX = 0.004
+const SILENCE_CLOSE_RATIO = 0.6
+const SILENCE_SNAP_EPS = 0.004
 
 export const DEFAULT_LIP_SYNC_TUNING: LipSyncTuning = {
-  fftSize: 256,
-  analyserSmoothing: 0.4,
-  silenceGate: 0.08,
-  smoothFactor: 0.3,
-  mouthOpenCap: 0.65,
-  aaGain: 0.8,
-  ohGain: 0.7,
-  eeGain: 0.9,
-  ouGain: 0.9,
-  ihGain: 1.4,
+  fftSize: 1024,
+  analyserSmoothing: 0.32,
+  silenceGate: 0.07,
+  smoothFactor: 0.36,
+  mouthOpenCap: 0.84,
+  aaGain: 0.92,
+  ohGain: 0.88,
+  eeGain: 1.0,
+  ouGain: 1.0,
+  ihGain: 1.15,
   eeOuSplit: 0.5,
-  eeLowBias: 0.3,
-  ouHighBias: 0.3,
+  eeLowBias: 0.25,
+  ouHighBias: 0.25,
 }
 
 function nearestFftSize(value: number): LipSyncTuning['fftSize'] {
@@ -218,6 +238,35 @@ function clampRange(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value
 }
 
+/** Map a speech frequency band `[minHz, maxHz]` into `[fromBin, toBin)` for the active sample rate and FFT size. */
+export function hzToBinRange(
+  minHz: number,
+  maxHz: number,
+  sampleRate: number,
+  fftSize: number,
+  binCount: number,
+): [number, number] {
+  if (binCount <= 1) return [0, Math.max(0, binCount)]
+  const sr = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : DEFAULT_SAMPLE_RATE
+  const size = Number.isFinite(fftSize) && fftSize > 0 ? fftSize : binCount * 2
+  const binWidth = sr / size
+  if (binWidth <= 0) return [1, binCount]
+  const from = Math.max(1, Math.min(binCount - 1, Math.round(minHz / binWidth)))
+  const to = Math.max(from + 1, Math.min(binCount, Math.round(maxHz / binWidth)))
+  return [from, to]
+}
+
+/**
+ * Soft-knee dynamic compressor (`tanh`) bounded strictly by `cap`.
+ * Keeps quiet speech responsive, places conversational speech naturally in the mid-range,
+ * and smoothly compresses loud shouts into the cap without flat-topping normal speech.
+ */
+export function softKneeCompress(value: number, cap: number): number {
+  if (!Number.isFinite(value) || value <= 0 || !Number.isFinite(cap) || cap <= 0) return 0
+  const knee = Math.max(0.15, cap * 0.7)
+  return Math.min(cap, cap * Math.tanh(value / knee))
+}
+
 function normalizeLipSyncTuning(next?: Partial<LipSyncTuning>): LipSyncTuning {
   return {
     fftSize: nearestFftSize(next?.fftSize ?? DEFAULT_LIP_SYNC_TUNING.fftSize),
@@ -236,21 +285,133 @@ function normalizeLipSyncTuning(next?: Partial<LipSyncTuning>): LipSyncTuning {
   }
 }
 
+export interface LipSyncSpectrumProcessor {
+  process(freqData: Uint8Array, sampleRate?: number, fftSize?: number): LipSyncState
+  configure(nextTuning: Partial<LipSyncTuning>): void
+  getTuning(): LipSyncTuning
+  reset(): void
+}
+
+/**
+ * Stateful pure-DSP spectrum-to-viseme processor used by `createLipSyncController`.
+ * Sample-rate-aware band mapping, gentle adaptive speech-level tracking, soft-knee compression,
+ * asymmetric attack/release smoothing, and silence-gate hysteresis.
+ */
+export function createLipSyncSpectrumProcessor(initialTuning?: Partial<LipSyncTuning>): LipSyncSpectrumProcessor {
+  let tuning = normalizeLipSyncTuning(initialTuning)
+  let prev: LipSyncState = { ...ZERO_STATE }
+  let runningPeak = NOMINAL_SPEECH_LEVEL
+  let gateOpen = false
+
+  return {
+    configure(nextTuning) {
+      tuning = normalizeLipSyncTuning({
+        ...tuning,
+        ...nextTuning,
+      })
+    },
+
+    getTuning() {
+      return { ...tuning }
+    },
+
+    reset() {
+      prev = { ...ZERO_STATE }
+      runningPeak = NOMINAL_SPEECH_LEVEL
+      gateOpen = false
+    },
+
+    process(freqData: Uint8Array, sampleRate = DEFAULT_SAMPLE_RATE, fftSize?: number): LipSyncState {
+      const binCount = freqData.length
+      if (binCount <= 1) {
+        prev = { ...ZERO_STATE }
+        return { ...ZERO_STATE }
+      }
+      const effectiveFft = fftSize && fftSize > 0 ? fftSize : binCount * 2
+
+      const [f0From, f0To] = hzToBinRange(SPEECH_BAND_HZ.fundamental[0], SPEECH_BAND_HZ.fundamental[1], sampleRate, effectiveFft, binCount)
+      const [f1From, f1To] = hzToBinRange(SPEECH_BAND_HZ.formant1[0], SPEECH_BAND_HZ.formant1[1], sampleRate, effectiveFft, binCount)
+      const [f2From, f2To] = hzToBinRange(SPEECH_BAND_HZ.formant2[0], SPEECH_BAND_HZ.formant2[1], sampleRate, effectiveFft, binCount)
+      const [sibFrom, sibTo] = hzToBinRange(SPEECH_BAND_HZ.sibilant[0], SPEECH_BAND_HZ.sibilant[1], sampleRate, effectiveFft, binCount)
+
+      const band0 = bandEnergy(freqData, f0From, f0To)
+      const band1 = bandEnergy(freqData, f1From, f1To)
+      const band2 = bandEnergy(freqData, f2From, f2To)
+      const band3 = bandEnergy(freqData, sibFrom, sibTo)
+
+      const totalEnergy = band0 + band1 + band2 + band3
+      const openGate = tuning.silenceGate
+      const closeGate = openGate * SILENCE_CLOSE_RATIO
+      if (!gateOpen) {
+        gateOpen = openGate <= 0 ? totalEnergy > 0 : totalEnergy >= openGate
+      } else {
+        gateOpen = openGate <= 0 ? totalEnergy > 0 : totalEnergy >= closeGate
+      }
+
+      let raw: LipSyncState
+      if (!gateOpen) {
+        runningPeak += (NOMINAL_SPEECH_LEVEL - runningPeak) * AGC_IDLE_RELAX
+        raw = { ...ZERO_STATE }
+      } else {
+        const frameLevel = 0.65 * Math.max(band0, band1, band2, band3) + 0.35 * (totalEnergy * 0.25)
+        if (frameLevel > runningPeak) {
+          runningPeak += (frameLevel - runningPeak) * AGC_RISE_ALPHA
+        } else {
+          runningPeak += (frameLevel - runningPeak) * AGC_DECAY_ALPHA
+        }
+        runningPeak = clampRange(runningPeak, AGC_FLOOR, AGC_CEILING)
+        const agcGain = clampRange(Math.pow(NOMINAL_SPEECH_LEVEL / runningPeak, 0.45), AGC_MIN_GAIN, AGC_MAX_GAIN)
+
+        const centroid = spectralCentroid(freqData, f2From, f2To)
+        const eeWeight = centroid > tuning.eeOuSplit ? band2 * centroid : band2 * tuning.eeLowBias
+        const ouWeight = centroid <= tuning.eeOuSplit ? band2 * (1 - centroid) : band2 * tuning.ouHighBias
+
+        raw = {
+          aa: softKneeCompress(band0 * tuning.aaGain * agcGain, tuning.mouthOpenCap),
+          oh: softKneeCompress(band1 * tuning.ohGain * agcGain, tuning.mouthOpenCap),
+          ee: softKneeCompress(eeWeight * tuning.eeGain * agcGain, tuning.mouthOpenCap),
+          ou: softKneeCompress(ouWeight * tuning.ouGain * agcGain, tuning.mouthOpenCap),
+          ih: softKneeCompress(band3 * tuning.ihGain * agcGain, tuning.mouthOpenCap),
+        }
+      }
+
+      const attackAlpha = tuning.smoothFactor <= 0 || tuning.smoothFactor >= 1
+        ? tuning.smoothFactor
+        : clampRange(tuning.smoothFactor * 1.45, 0.05, 0.95)
+      const releaseAlpha = tuning.smoothFactor <= 0 || tuning.smoothFactor >= 1
+        ? tuning.smoothFactor
+        : clampRange(tuning.smoothFactor * 0.68, 0.05, 0.95)
+
+      prev = {
+        aa: smoothChannel(prev.aa, raw.aa, attackAlpha, releaseAlpha),
+        ih: smoothChannel(prev.ih, raw.ih, attackAlpha, releaseAlpha),
+        ou: smoothChannel(prev.ou, raw.ou, attackAlpha, releaseAlpha),
+        ee: smoothChannel(prev.ee, raw.ee, attackAlpha, releaseAlpha),
+        oh: smoothChannel(prev.oh, raw.oh, attackAlpha, releaseAlpha),
+      }
+
+      return { ...prev }
+    },
+  }
+}
+
 export function createLipSyncController(initialTuning?: Partial<LipSyncTuning>): LipSyncController {
   let analyser: AnalyserNode | null = null
   let source: AudioNode | null = null
   let freqData: Uint8Array<ArrayBuffer> | null = null
+  let activeSampleRate = DEFAULT_SAMPLE_RATE
   let active = false
   let currentElement: HTMLMediaElement | null = null
   let currentStream: MediaStream | null = null
-  let prev: LipSyncState = { ...ZERO_STATE }
-  let tuning = normalizeLipSyncTuning(initialTuning)
+  const processor = createLipSyncSpectrumProcessor(initialTuning)
 
   const applyAnalyserTuning = () => {
     if (!analyser) return
+    const tuning = processor.getTuning()
     analyser.fftSize = tuning.fftSize
     analyser.smoothingTimeConstant = tuning.analyserSmoothing
-    freqData = new Uint8Array(analyser.frequencyBinCount)
+    const binCount = analyser.frequencyBinCount > 0 ? analyser.frequencyBinCount : (tuning.fftSize >> 1)
+    freqData = new Uint8Array(binCount)
   }
 
   const resetGraph = () => {
@@ -263,19 +424,25 @@ export function createLipSyncController(initialTuning?: Partial<LipSyncTuning>):
     analyser = null
     source = null
     freqData = null
+    activeSampleRate = DEFAULT_SAMPLE_RATE
     active = false
-    prev = { ...ZERO_STATE }
+    processor.reset()
   }
 
   const prepareAnalyser = () => {
     const ctx = getLipSyncCtx()
-    if (!ctx) return null
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+    if (!ctx || typeof ctx.createAnalyser !== 'function') return null
+    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') ctx.resume().catch(() => {})
 
-    analyser = ctx.createAnalyser()
-    applyAnalyserTuning()
-
-    return ctx
+    try {
+      analyser = ctx.createAnalyser()
+      activeSampleRate = typeof ctx.sampleRate === 'number' && ctx.sampleRate > 0 ? ctx.sampleRate : DEFAULT_SAMPLE_RATE
+      applyAnalyserTuning()
+      return ctx
+    } catch {
+      resetGraph()
+      return null
+    }
   }
 
   const controller: LipSyncController = {
@@ -323,6 +490,7 @@ export function createLipSyncController(initialTuning?: Partial<LipSyncTuning>):
       if (!ctx || !analyser) return
 
       try {
+        // Read-only tap: source -> analyser ONLY (never ctx.destination, so suspended AudioContext never mutes playback).
         source = ctx.createMediaStreamSource(stream)
         source.connect(analyser)
         active = true
@@ -332,61 +500,22 @@ export function createLipSyncController(initialTuning?: Partial<LipSyncTuning>):
     },
 
     configure(nextTuning) {
-      tuning = normalizeLipSyncTuning({
-        ...tuning,
-        ...nextTuning,
-      })
+      processor.configure(nextTuning)
       applyAnalyserTuning()
     },
 
     getTuning() {
-      return { ...tuning }
+      return processor.getTuning()
     },
 
     update(): LipSyncState {
       if (!active || !analyser || !freqData) return { ...ZERO_STATE }
 
       analyser.getByteFrequencyData(freqData)
-
-      // 128 bins, sample rate about 44100Hz, bin width about 172Hz.
-      // Bin groups:
-      // 1-4   => aa
-      // 4-12  => oh
-      // 12-24 => ee/ou split by centroid
-      // 24-40 => ih
-      const band0 = bandEnergy(freqData, 1, 4)
-      const band1 = bandEnergy(freqData, 4, 12)
-      const band2 = bandEnergy(freqData, 12, 24)
-      const band3 = bandEnergy(freqData, 24, 40)
-
-      const totalEnergy = band0 + band1 + band2 + band3
-
-      let raw: LipSyncState
-      if (totalEnergy < tuning.silenceGate) {
-        raw = { ...ZERO_STATE }
-      } else {
-        const centroid = spectralCentroid(freqData, 12, 24)
-        const eeWeight = centroid > tuning.eeOuSplit ? band2 * centroid : band2 * tuning.eeLowBias
-        const ouWeight = centroid <= tuning.eeOuSplit ? band2 * (1 - centroid) : band2 * tuning.ouHighBias
-
-        raw = {
-          aa: Math.min(tuning.mouthOpenCap, clamp01(band0 * tuning.aaGain)),
-          oh: Math.min(tuning.mouthOpenCap, clamp01(band1 * tuning.ohGain)),
-          ee: clamp01(eeWeight * tuning.eeGain),
-          ou: clamp01(ouWeight * tuning.ouGain),
-          ih: clamp01(band3 * tuning.ihGain),
-        }
-      }
-
-      prev = {
-        aa: lerp(prev.aa, raw.aa, tuning.smoothFactor),
-        ih: lerp(prev.ih, raw.ih, tuning.smoothFactor),
-        ou: lerp(prev.ou, raw.ou, tuning.smoothFactor),
-        ee: lerp(prev.ee, raw.ee, tuning.smoothFactor),
-        oh: lerp(prev.oh, raw.oh, tuning.smoothFactor),
-      }
-
-      return { ...prev }
+      const analyserRate = (analyser as { context?: { sampleRate?: number } }).context?.sampleRate
+      const sampleRate = typeof analyserRate === 'number' && analyserRate > 0 ? analyserRate : activeSampleRate
+      const fftSize = analyser.fftSize > 0 ? analyser.fftSize : freqData.length * 2
+      return processor.process(freqData, sampleRate, fftSize)
     },
 
     detach() {
@@ -400,20 +529,40 @@ export function createLipSyncController(initialTuning?: Partial<LipSyncTuning>):
 }
 
 function bandEnergy(data: Uint8Array, from: number, to: number): number {
-  let sum = 0
-  for (let i = from; i < to && i < data.length; i += 1) sum += data[i]
-  return sum / ((to - from) * 255)
+  const end = Math.min(to, data.length)
+  if (end <= from) return 0
+  let sumSq = 0
+  let peak = 0
+  let count = 0
+  for (let i = from; i < end; i += 1) {
+    const norm = data[i] / 255
+    sumSq += norm * norm
+    if (norm > peak) peak = norm
+    count += 1
+  }
+  if (count === 0) return 0
+  const rms = Math.sqrt(sumSq / count)
+  return 0.65 * rms + 0.35 * peak
 }
 
 function spectralCentroid(data: Uint8Array, from: number, to: number): number {
+  const end = Math.min(to, data.length)
+  const span = end - from
+  if (span <= 1) return 0.5
   let weightedSum = 0
   let totalWeight = 0
-  for (let i = from; i < to && i < data.length; i += 1) {
+  for (let i = from; i < end; i += 1) {
     weightedSum += (i - from) * data[i]
     totalWeight += data[i]
   }
   if (totalWeight === 0) return 0.5
-  return weightedSum / (totalWeight * (to - from - 1))
+  return weightedSum / (totalWeight * (span - 1))
+}
+
+function smoothChannel(current: number, target: number, attackAlpha: number, releaseAlpha: number): number {
+  if (target > current) return lerp(current, target, attackAlpha)
+  const next = lerp(current, target, releaseAlpha)
+  return target === 0 && next < SILENCE_SNAP_EPS ? 0 : next
 }
 
 function lerp(a: number, b: number, t: number): number {

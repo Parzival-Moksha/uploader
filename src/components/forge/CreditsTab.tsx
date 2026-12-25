@@ -122,7 +122,7 @@ function CreditRow({ entry }: { entry: CreditEntry }) {
               href={entry.sourceUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="text-cyan-300 hover:underline"
+              className="underline underline-offset-2 opacity-95 hover:opacity-75"
             >
               {entry.title}
             </a>

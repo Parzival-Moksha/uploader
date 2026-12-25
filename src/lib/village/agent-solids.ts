@@ -418,6 +418,58 @@ function isClearOfOccupied(
 }
 
 /**
+ * Maximum deviation from the bare y = 0 starter grid plane for an empty groundless world.
+ * Hidden lowered terrain (e.g. y = -12 under The Kintsugi Moon) is never a starter grid floor.
+ */
+const STARTER_PLANE_EPS = 1e-3
+
+function isEmptyGroundlessIndex(solids: SolidQuery | null | undefined): boolean {
+  if (!solids || !solids.groundless || solids.loading || solids.surfaces || solids.hasAuthoredFloors) return false
+  if ('solids' in solids && Array.isArray((solids as SolidIndex).solids)) {
+    return (solids as SolidIndex).solids.every(s => Boolean(s.blockingOnly))
+  }
+  return false
+}
+
+/**
+ * True when a `groundPresetId === 'none'` world has finished loading, contains no walkable
+ * solid geometry at all, AND the candidate terrain height is the bare y = 0 starter grid plane
+ * within the normal vertical step/drop of `refY`. Hidden lowered terrain (e.g. y = -12) and
+ * elevated sky-world references (e.g. saved at y = 3 or y = 14.5) return false.
+ */
+export function isEmptyGroundlessStarterPlane(
+  solids: SolidQuery | null | undefined,
+  terrainY: number,
+  refY?: number,
+  maxRise = AGENT_SPOT_MAX_RISE,
+  maxDrop = AGENT_SPOT_MAX_DROP,
+): boolean {
+  if (!isEmptyGroundlessIndex(solids)) return false
+  if (!Number.isFinite(terrainY) || Math.abs(terrainY) > STARTER_PLANE_EPS) return false
+  if (refY !== undefined) {
+    if (!Number.isFinite(refY)) return false
+    const allowedDrop = Math.min(maxDrop, AGENT_SPOT_MAX_DROP)
+    if (terrainY > refY + maxRise || terrainY < refY - allowedDrop) return false
+  }
+  return true
+}
+
+/**
+ * True when a groundless standing/arrival/destination check must require an indexed solid floor
+ * under the agent (always true when `solids.groundless` unless the spot is on an eligible empty
+ * y = 0 starter plane within the vertical allowance of `refY`).
+ */
+export function requiresGroundlessSolidFloor(
+  solids: SolidQuery | null | undefined,
+  terrainY: number,
+  refY?: number,
+  maxRise = AGENT_SPOT_MAX_RISE,
+  maxDrop = AGENT_SPOT_MAX_DROP,
+): boolean {
+  return Boolean(solids?.groundless) && !isEmptyGroundlessStarterPlane(solids, terrainY, refY, maxRise, maxDrop)
+}
+
+/**
  * Evaluate whether `(x, z)` has an unobstructed, supported standing height within
  * `[refY - maxDrop, refY + maxRise]`. Never climbs onto roofs (> refY + maxRise or
  * > terrainY + maxRise on ground worlds when refY is at ground level).
@@ -435,12 +487,13 @@ export function evaluateStandingFloor(
   radius = RADIUS,
 ): { y: number; lifted: boolean } | null {
   const groundRoofCap = !solids.groundless && refY <= terrainY + 0.5 ? terrainY + maxRise : Infinity
+  const needSolidFloor = requiresGroundlessSolidFloor(solids, terrainY, refY, maxRise, maxDrop)
 
   const accept = (candY: number): number | null => {
     if (!Number.isFinite(candY)) return null
     if (candY > refY + maxRise || candY < refY - maxDrop) return null
     if (candY > groundRoofCap) return null
-    if (solids.groundless) {
+    if (needSolidFloor) {
       const sup = floorAt(solids, x, z, candY)
       if (sup === null || Math.abs(sup - candY) > 0.25) return null
     }
@@ -509,8 +562,10 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
     return { x, y, z, relocated: false, found: false }
   }
 
+  const effMaxDrop = anchor ? maxDrop : Math.max(maxDrop, 2.5)
+  const needSolidFloor = requiresGroundlessSolidFloor(solids, targetTerrainY, refY, maxRise, effMaxDrop)
   const baseTargetY = walkSurfaceAt(solids, x, z, refY, targetTerrainY, true)
-  const targetHasSupport = !solids.groundless || (
+  const targetHasSupport = !needSolidFloor || (
     floorAt(solids, x, z, baseTargetY) !== null
     && Math.abs((floorAt(solids, x, z, baseTargetY) as number) - baseTargetY) <= 0.25
   )
@@ -520,7 +575,6 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
   const prefY = anchor && typeof anchor.y === 'number' && Number.isFinite(anchor.y)
     ? anchor.y
     : (targetHasSupport ? baseTargetY : refY)
-  const effMaxDrop = anchor ? maxDrop : Math.max(maxDrop, 2.5)
 
   // Fast path: preferred spot is already clear, supported, un-lifted, and unoccupied.
   const targetUnoccupied = isClearOfOccupied(x, z, occupied, minGap)
@@ -726,7 +780,7 @@ export function findFreeStandingSpot(input: FreeStandingSpotInput): FreeStanding
     const anchorEv = evalSpotCached(anchor.x, anchor.z, maxRise, Math.max(effMaxDrop, 2.5))
     if (anchorEv) best = { x: anchor.x, y: anchorEv.y, z: anchor.z, score: 0 }
   }
-  if (!best && solids.groundless && fallbackAnchor) {
+  if (!best && solids.groundless && !isEmptyGroundlessIndex(solids) && fallbackAnchor) {
     const fbY = typeof fallbackAnchor.y === 'number' && Number.isFinite(fallbackAnchor.y) ? fallbackAnchor.y : refY
     for (const r of [0, ...ANCHOR_RINGS]) {
       const steps = r === 0 ? 1 : 12
@@ -812,7 +866,8 @@ export function resolveAgentDestinationOnRay(args: {
     maxDistance,
   )
   if (!hit) return null
-  if (solids && solids.groundless && floorAt(solids, hit.x, hit.z, hit.y) === null) {
+  const hitTerrainY = sampleTerrain(hit.x, hit.z)
+  if (solids && requiresGroundlessSolidFloor(solids, hitTerrainY, startY) && floorAt(solids, hit.x, hit.z, hit.y) === null) {
     return null
   }
   return hit

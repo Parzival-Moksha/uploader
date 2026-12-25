@@ -14,7 +14,7 @@ import { SettingsContext } from '@/components/scene-lib'
 import { isFreeMouseMode } from '@/lib/camera-modes'
 import { GameKeycap } from '@/components/forge/GameKeycap'
 import { useIsMobileOasis } from '@/components/forge/MobileOasisControls'
-import { openCharacter, useCharacterState } from '@/components/village/character-store'
+import { openCharacter } from '@/components/village/character-store'
 import { freePlay, getThreeSpells, restartThreeSpells } from '@/lib/three-spells'
 import { controlCodes, keyShort } from '@/lib/controls/keybindings'
 import { useControlCodes } from '@/lib/controls/use-keybindings'
@@ -29,12 +29,13 @@ import {
   chooseWelcome,
   closeFirstQuests,
   getFirstQuests,
-  skipAllQuests,
   skipQuest,
   subscribeFirstQuests,
   welcomeConnectionsApply,
   type QuestId,
 } from '@/lib/first-quests/state'
+import { startFreePlay } from '@/lib/first-quests/free-play'
+import { watchOutsidePress } from '@/lib/first-quests/outside-press'
 import { WELCOME, welcomeChooserShows } from '@/lib/first-quests/welcome'
 import { basicStepLabel, basicStepsFor, spotlitStep, stepKeyName, type BasicStep, type StepContext } from '@/lib/first-quests/basics'
 import { connectionsHandedOff, subscribeConnections } from '@/lib/welcome/connections-store'
@@ -57,6 +58,44 @@ const TRACKER_CSS = `@keyframes oasisQuestRays{0%{transform:scale(.3) rotate(0de
 @keyframes oasisButtonRipple{0%{transform:scale(1);opacity:.75}100%{transform:scale(1.35,1.6);opacity:0}}
 @keyframes oasisChipWait{0%,100%{box-shadow:0 0 0 0 rgba(245,201,106,0)}50%{box-shadow:0 0 0 3px rgba(245,201,106,.45),0 0 12px rgba(245,201,106,.5)}}
 @media (prefers-reduced-motion: reduce){[data-quest-pop]{animation:none!important;opacity:0!important}[data-step-waiting]{animation:none!important}}`
+
+/**
+ * Where the first question stands: low in the middle, one row of four, from its first moment (while the world loads: the
+ * owner, 13 Dec, "coming before one enters the Oasis") until the answer, so nothing jumps under a mouse. The runes stand
+ * above it and never under it: they get the height the question leaves, the question keeps its size (Anorakdev, 24 Dec).
+ * An upright phone: two by two at the bottom, below the body; its runes have room as they are, on a short one they move up too.
+ */
+const WELCOME_CSS = `
+/* This sheet is on the page only while the question is: a phone's stick and buttons stood half covered under it, and a
+   touch meant for the stick answered "Build" (Perf's phone visit, 24 Dec). They come back with the answer. */
+[data-mobile-joystick], [data-mobile-stack] { visibility: hidden !important; }
+.kq-welcome { align-items: flex-end; justify-content: center; padding: 0 16px 84px; }
+.kq-welcome-card { width: min(92vw, 660px); animation: kqWelcomeIn 200ms ease-out 220ms backwards; }
+/* The runes move up first (IntroOverlay's transition), then the question shows: never on their lower edge. */
+@keyframes kqWelcomeIn { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .kq-welcome-card { animation: none; } }
+.kq-welcome-answers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 10px; }
+.kq-welcome-answers > button { min-height: 104px; }
+.kq-welcome-answers .kit-tile-pic::after { background: linear-gradient(180deg, transparent 22%, rgba(0,0,0,0.86) 88%); }
+@media not all and (max-width: 700px) and (orientation: portrait) {
+  .oasis-intro > svg { height: calc(100% - 260px); }
+  .oasis-intro .oasis-intro-eta { bottom: 44px; }
+}
+@media (max-height: 720px) and (min-height: 501px) { .kq-welcome-answers > button { min-height: 76px; } .oasis-intro > svg { height: calc(100% - 232px); } }
+@media (max-height: 500px) and (orientation: landscape) {
+  .kq-welcome { padding-bottom: 32px; }
+  .kq-welcome-answers { margin-top: 4px; }
+  .kq-welcome-answers > button { min-height: 60px; }
+  .oasis-intro > svg { height: calc(100% - 160px); }
+  .oasis-intro .oasis-intro-eta { bottom: 7px; }
+}
+@media (max-width: 700px) and (orientation: portrait) {
+  .kq-welcome { padding-bottom: calc(env(safe-area-inset-bottom) + 59px); }
+  .oasis-intro .oasis-intro-eta { bottom: calc(env(safe-area-inset-bottom) + 24px); }
+  .kq-welcome-answers { grid-template-columns: 1fr 1fr; gap: 5px; margin-top: 3px; }
+  .kq-welcome-answers > button { min-height: 44px; }
+  .kq-welcome-answers .kit-tile-pic::after { background: linear-gradient(180deg, rgba(0,0,0,0.2) 0%, rgba(0,0,0,0.78) 70%); }
+}`
 
 /** Rays of light bursting out from the middle of its parent, once, in half a second. Never clickable. */
 function RayPop({ color, size = 72 }: { color: string; size?: number }) {
@@ -184,7 +223,7 @@ function JoystickSpotlight() {
 }
 
 /** A button that never keeps the focus, so Space / Enter go on walking and casting in the world. */
-function QuietButton({ onClick, className, children, ...data }: { onClick: () => void; className: string; children: ReactNode; [attr: `data-${string}`]: string | undefined }) {
+function QuietButton({ onClick, className, children, ...data }: { onClick: () => void; className: string; children: ReactNode; title?: string; [attr: `data-${string}`]: string | undefined }) {
   return (
     <button
       type="button"
@@ -217,6 +256,7 @@ const KQ_CSS = `
 .kq-card[data-kit-style="forged"] { border-width: 24px 18px 18px 18px; border-image-width: 24px 18px 18px 18px; }
 .kq-card .kit-panel-body { padding: 0 2px 0; overflow: visible; }
 .kq-choice { border: 0; cursor: pointer; text-align: left; padding: 15px 30px 14px; color: #efe6d2; background: url(/ui/rail/plate-silver.png) center / 100% 100% no-repeat; filter: drop-shadow(0 3px 4px rgba(0,0,0,0.5)); transition: filter 140ms; }
+.kq-choice.kq-choice-low { padding: 10px 8px 9px; text-align: center; white-space: nowrap; }
 .kq-choice:hover { filter: brightness(1.2) drop-shadow(0 0 7px rgba(245,201,106,0.7)); }
 @media (max-width: 700px) { .kq-choice { padding: 14px 26px 13px; } }
 @media (max-height: 480px) and (pointer: coarse) { .kq-choice { padding: 9px 24px 8px; } .kq-choice > div + div { display: none; } .kq-card .mt-2 { margin-top: 4px; } }
@@ -337,7 +377,8 @@ export function QuestTracker() {
   }, [state.current, body])
 
   const handedOff = useSyncExternalStore(subscribeConnections, connectionsHandedOff, () => true)
-  const characterOpen = useCharacterState().open
+  // Any menu or panel: each one registers here while it is open (useUILayer; the main menu in menu-store).
+  const menuOpen = useInputManager(s => s._uiLayerStack.length > 0)
   const shown = justDone ?? state.current
 
   // Desktop: top right, left of the key hints column (Scene's DesktopKeyHints, ~140 px wide at the very edge; the
@@ -349,42 +390,48 @@ export function QuestTracker() {
     + ' max-[700px]:right-2 max-[700px]:left-[116px] max-[700px]:top-[60px] max-[700px]:w-auto [@media(max-height:480px)_and_(pointer:coarse)]:top-[60px]'
   const card = 'kq-card max-[700px]:[&_*]:!leading-snug'
 
+  // The world stands and somebody presses into it, past the question: they want to play, so that is Free Play, and a phone's stick
+  // and buttons come at once (Anorakdev, 25 Dec: Perf's phone visitor could not walk while it was open).
+  const asking = state.welcoming && !(welcomeConnectionsApply() && !handedOff) && welcomeChooserShows(state.welcoming, menuOpen)
+  useEffect(() => (asking && walkable ? watchOutsidePress(startFreePlay) : undefined), [asking, walkable])
+
   // The first arrival, before any quest: three answers. Buttons never keep focus, so W still walks.
   if (state.welcoming && welcomeConnectionsApply() && !handedOff) return null
-  // The chooser waits under an open Character menu (it covered the Keys cards on the demo): nothing is drawn, and the
-  // answer is still owed, so it comes back when the menu closes.
-  if (state.welcoming && !welcomeChooserShows(state.welcoming, characterOpen)) return null
+  // The chooser waits under any open menu (it covered Character's Keys cards on the demo, and the main menu's lower
+  // tiles on the stage): nothing is drawn, and the answer is still owed, so it comes back when the menu closes.
+  if (state.welcoming && !welcomeChooserShows(state.welcoming, menuOpen)) return null
 
-  // The first arrival: three painted answers in the middle of the screen, above the intro, so they can be answered
-  // while the world is still coming in (the owner, 13 Dec: "concise textured buttons, no verbose text", shown while the
-  // textures stream). Only the card takes clicks; the buttons never keep the focus, so W still walks.
+  // The first arrival: four painted answers above the intro, so they can be answered while the world is still coming in
+  // (the owner, 13 Dec: "concise textured buttons, no verbose text", shown while the textures stream; 24 Dec: Free Play
+  // as big as the others). Only the card takes clicks; the buttons never keep the focus, so W still walks. Where it
+  // stands is WELCOME_CSS: low in the middle, clear of the runes.
   if (state.welcoming) {
+    const answers = [
+      ...WELCOME.choices.map(choice => ({ ...choice, picture: WELCOME.pictures[choice.id], accent: choice.id === 'shoot' ? '#ff8a3d' : choice.id === 'build' ? CYAN : GOLD, take: () => chooseWelcome(choice.id) })),
+      { id: 'free' as const, ...WELCOME.free, picture: WELCOME.pictures.free, accent: GREEN, take: startFreePlay },
+    ]
     return (
-      <div className="pointer-events-none fixed inset-0 flex select-none items-center justify-center p-4 text-white" style={{ zIndex: 'calc(var(--z-splash) + 1)' }} role="status" aria-live="polite">
+      <div className="kq-welcome pointer-events-none fixed inset-0 flex select-none text-white" style={{ zIndex: 'calc(var(--z-splash) + 1)' }} role="status" aria-live="polite">
         <style>{KQ_CSS}</style>
+        <style>{WELCOME_CSS}</style>
         {/* data-first-quests on the card itself: the phone's corner controls measure it and must not see a full screen. */}
-        <div className="pointer-events-auto w-[min(92vw,540px)]" data-first-quests="welcome">
+        <div className="kq-welcome-card pointer-events-auto" data-first-quests="welcome">
           <KitPanel className={card}>
             <div className="text-center text-[19px] font-black tracking-wide max-[700px]:text-[16px]" style={{ color: GOLD }}>{WELCOME.title}</div>
-            <div className="mt-3 grid grid-cols-3 gap-2.5 max-[700px]:gap-1.5">
-              {WELCOME.choices.map(choice => (
+            <div className="kq-welcome-answers">
+              {answers.map(answer => (
                 <KitTileButton
-                  key={choice.id}
-                  picture={WELCOME.pictures[choice.id]}
-                  label={<span className="text-[15px] font-black max-[700px]:text-[13px]">{choice.label}</span>}
-                  accent={choice.id === 'shoot' ? '#ff8a3d' : choice.id === 'build' ? CYAN : GOLD}
+                  key={answer.id}
+                  picture={answer.picture}
+                  label={<span className="text-[15px] font-black max-[700px]:text-[13px]">{answer.label}</span>}
+                  accent={answer.accent}
                   tabIndex={-1}
-                  title={choice.note}
+                  title={answer.note}
                   onMouseDown={event => event.preventDefault()}
-                  onClick={event => { event.stopPropagation(); chooseWelcome(choice.id); (event.currentTarget as HTMLButtonElement).blur() }}
-                  data-welcome-choice={choice.id}
-                  style={{ minHeight: 124 }}
-                  className="max-[700px]:!min-h-[96px]"
+                  onClick={event => { event.stopPropagation(); answer.take(); (event.currentTarget as HTMLButtonElement).blur() }}
+                  data-welcome-choice={answer.id}
                 />
               ))}
-            </div>
-            <div className="mt-2 text-center">
-              <QuietButton onClick={() => skipAllQuests()} className="text-[10.5px] text-white/45 hover:text-white/80" data-first-quests-skip-all="">{TRACKER_WORDS.skipAll}</QuietButton>
             </div>
           </KitPanel>
         </div>
@@ -400,29 +447,25 @@ export function QuestTracker() {
     const stepsLeft = popped !== null || paidPop !== null || basicStepsFor(touch).some(step => !state.basics.includes(step))
     const closingSpotlit = stepsLeft ? spotlitStep(state.basics, touch, stepCtx) : null
     return (
-      <div className={frame} data-first-quests="closing" role="status">
+      <div className={`${frame} !w-[350px] max-[700px]:!w-auto`} data-first-quests="closing" role="status">
         <style>{KQ_CSS}</style>
         <style>{TRACKER_CSS}</style>
         {touch && closingSpotlit && <ButtonSpotlight key={closingSpotlit} step={closingSpotlit} />}
         <KitPanel className={card}>
-          <div className="relative text-[15px] font-black tracking-wide" style={{ color: GOLD }}>
-            <span className="relative inline-block">{CLOSING.title}<RayPop color={GOLD} size={120} /></span>
-          </div>
-          <div className="mt-0.5 text-[11.5px] text-white/80">{CLOSING.body}</div>
-          {stepsLeft && <div className="mt-1 text-[11.5px] text-white/82 max-[700px]:text-[10px]"><StepChips done={state.basics} popped={popped} paid={paidPop} touch={touch} freeMouse={freeMouse} ctx={stepCtx} /></div>}
-          <div className="mt-2 flex flex-col gap-1.5">
-            <QuietButton onClick={() => go(chooseASpell)} className="kq-choice" data-first-quests-next="spell">
-              <div className="text-[12px] font-bold">{CLOSING.spell.label}</div>
-              <div className="text-[10.5px] text-white/60">{CLOSING.spell.sub}</div>
-            </QuietButton>
-            <QuietButton onClick={() => go(() => openCharacter('character'))} className="kq-choice" data-first-quests-next="body">
-              <div className="text-[12px] font-bold">{CLOSING.body2.label}</div>
-              <div className="text-[10.5px] text-white/60">{CLOSING.body2.sub}</div>
-            </QuietButton>
-          </div>
-          <div className="mt-1.5 text-right">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="relative inline-block text-[15px] font-black tracking-wide" style={{ color: GOLD }} title={CLOSING.body}>{CLOSING.title}<RayPop color={GOLD} size={120} /></span>
             {/* Free play ends the guided round too: cards still waiting for the chain must not come after it (Merge Kid, 14 Dec). */}
             <QuietButton onClick={() => go(freePlay)} className="text-[11px] font-bold text-white/70 underline-offset-2 hover:underline" data-first-quests-close="">{CLOSING.close}</QuietButton>
+          </div>
+          {stepsLeft && <div className="mt-1 text-[11.5px] text-white/82 max-[700px]:text-[10px]"><StepChips done={state.basics} popped={popped} paid={paidPop} touch={touch} freeMouse={freeMouse} ctx={stepCtx} /></div>}
+          {/* One low row: the card must not hide what stands in the world behind it (a gate of the demo's first world; Anorakdev, 24 Dec). */}
+          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+            <QuietButton onClick={() => go(chooseASpell)} className="kq-choice kq-choice-low" title={CLOSING.spell.sub} data-first-quests-next="spell">
+              <div className="text-[12px] font-bold">{CLOSING.spell.label}</div>
+            </QuietButton>
+            <QuietButton onClick={() => go(() => openCharacter('character'))} className="kq-choice kq-choice-low" title={CLOSING.body2.sub} data-first-quests-next="body">
+              <div className="text-[12px] font-bold">{CLOSING.body2.label}</div>
+            </QuietButton>
           </div>
         </KitPanel>
       </div>
@@ -451,7 +494,7 @@ export function QuestTracker() {
           {!done && (
             <span className="flex items-center gap-2">
               <QuietButton onClick={() => skipQuest(shown)} className="text-[10.5px] font-bold text-white/60 hover:text-white" data-first-quests-skip="">{TRACKER_WORDS.skip}</QuietButton>
-              <QuietButton onClick={() => skipAllQuests()} className="text-[9.5px] text-white/40 hover:text-white/80" data-first-quests-skip-all="">{TRACKER_WORDS.skipAll}</QuietButton>
+              <QuietButton onClick={startFreePlay} className="text-[9.5px] text-white/40 hover:text-white/80" data-first-quests-skip-all="">{TRACKER_WORDS.skipAll}</QuietButton>
             </span>
           )}
         </div>

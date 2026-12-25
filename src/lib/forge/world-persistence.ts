@@ -289,10 +289,14 @@ export interface SaveWorldResponse {
   conflict?: boolean
   serverUpdatedAt?: string
   savedAt?: string
+  /** The server would not store this empty state over a world that holds something. */
+  refusedEmpty?: boolean
 }
 
 export interface SaveWorldOptions {
   clientLoadedAt?: string | null
+  /** The empty state being saved is a real clear: the last thing in the world was deleted by hand. */
+  clearsWorld?: boolean
 }
 
 export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, worldId?: string, options: SaveWorldOptions = {}): Promise<SaveWorldResponse | null> {
@@ -302,6 +306,7 @@ export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, 
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' }
     if (options.clientLoadedAt) headers['x-oasis-client-loaded-at'] = options.clientLoadedAt
+    if (options.clearsWorld) headers['x-oasis-world-cleared'] = '1'
     const res = await fetch(`${API_BASE}/${id}`, {
       method: 'PUT',
       headers,
@@ -310,6 +315,10 @@ export async function saveWorld(state: Omit<WorldState, 'version' | 'savedAt'>, 
     if (!res.ok) {
       failedWorlds.add(id)
       const detail = await res.text().catch(() => '')
+      if (res.status === 409 && detail.includes('world_empty_save_blocked')) {
+        console.error('[WorldPersistence] The server refused to empty the world:', detail.slice(0, 500))
+        return { saved: false, refusedEmpty: true }
+      }
       throw new Error(`HTTP ${res.status}${detail ? ` ${detail.slice(0, 500)}` : ''}`)
     }
     const result = typeof res.json === 'function'
@@ -589,14 +598,27 @@ export async function waitForWorldSaves(worldId?: string, timeoutMs = 8000): Pro
   }
 }
 
+// Loads whose screen the server refused as an emptied world (Merge Goat 5313, Hacker 1911). Whatever such a load still has
+// waiting was taken from that screen: sent after the refusal it would pass as a world with something in it, and write
+// over everything the server had just kept. None of it goes out; the store reads the world again and starts a new load.
+const refusedLines = new Set<number>()
+const isRefusedLine = (line: number | undefined) => line !== undefined && refusedLines.has(line)
+function noteRefusedLine(line: number | undefined, result: SaveWorldResponse | null) {
+  if (result?.refusedEmpty && line !== undefined) refusedLines.add(line)
+}
+
 function sendInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string | undefined, options: DebouncedSaveOptions | null): Promise<SaveWorldResponse | null> {
   // Root fence: never enqueue a local world save while a Collab guest or Online World visit is fenced.
   if (isCollabWorldFenced()) return Promise.resolve(null)
   const generation = saveGeneration
   const send = async (): Promise<SaveWorldResponse | null> => {
-    if (generation !== saveGeneration || isCollabWorldFenced()) return null
+    if (generation !== saveGeneration || isCollabWorldFenced() || isRefusedLine(options?.line)) return null
     const clientLoadedAt = options?.getClientLoadedAt ? options.getClientLoadedAt() : options?.clientLoadedAt
-    const result = await saveWorld(state, worldId, clientLoadedAt ? { clientLoadedAt } : {})
+    const result = await saveWorld(state, worldId, {
+      ...(clientLoadedAt ? { clientLoadedAt } : {}),
+      ...(options?.clearsWorld ? { clearsWorld: true } : {}),
+    })
+    noteRefusedLine(options?.line, result)
     if (worldId) noteWorldAcknowledged(worldId, result, options?.line)
     options?.onResult?.(result)
     return result
@@ -638,15 +660,19 @@ function trackWorldSave(worldId: string, tracked: Promise<void>) {
 }
 /** Saves to the world it names, after that world's save on its way, with the time that save's answer gave when that
  * save holds the same load's content (line), else the loaded time given. */
-export function saveWorldInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string, clientLoadedAt: string | null | undefined, line?: number): Promise<SaveWorldResponse | null> {
+export function saveWorldInOrder(state: Omit<WorldState, 'version' | 'savedAt'>, worldId: string, clientLoadedAt: string | null | undefined, line?: number, clearsWorld = false): Promise<SaveWorldResponse | null> {
   // Root fence: never queue an online/guest snapshot behind an in-flight local save (prevents delayed overwrite after Go Local).
   if (isCollabWorldFenced()) return Promise.resolve(null)
   const known = worldAcknowledged.get(worldId)?.seq ?? 0
   const send = async (): Promise<SaveWorldResponse | null> => {
-    if (isCollabWorldFenced()) return null
+    if (isCollabWorldFenced() || isRefusedLine(line)) return null
     const answered = worldAcknowledged.get(worldId)
     const loadedAt = answered && answered.seq > known && answered.line === line ? answered.savedAt : clientLoadedAt
-    const result = await saveWorld(state, worldId, loadedAt ? { clientLoadedAt: loadedAt } : {})
+    const result = await saveWorld(state, worldId, {
+      ...(loadedAt ? { clientLoadedAt: loadedAt } : {}),
+      ...(clearsWorld ? { clearsWorld } : {}),
+    })
+    noteRefusedLine(line, result)
     noteWorldAcknowledged(worldId, result, line)
     return result
   }

@@ -77,8 +77,9 @@ export interface PvpPlayerSnapshot {
   displayName: string
   hp: number
   maxHp: number
-  mana: number
-  maxMana: number
+  /** Absent where the room does not keep mana (Online Worlds): it is the page's own. */
+  mana?: number
+  maxMana?: number
   alive: boolean
   respawnAt: number
   lastKilledBy: string
@@ -112,7 +113,7 @@ export interface PvpHitAwardEvent {
   spell: string
 }
 
-interface PvpSender {
+export interface PvpSender {
   sendCast(payload: PvpCastPayload): void
   sendReportHit(payload: PvpReportHitPayload): void
   sendVitals(payload: PvpVitalsPayload): void
@@ -143,11 +144,19 @@ let latestPlayers: PvpPlayerSnapshot[] = []
 // ─═̷─ Sender registration (called by MultiplayerPresenceLayer) ─═̷─
 
 export function setPvpSender(sender: PvpSender | null): void {
-  activeSender = sender
-  if (!sender) {
-    latestPlayers = []
-    notifyPlayerState([])
+  const before = activeSender
+  if (before && before !== sender) {
+    // The room it happened in is gone, and only it could say they are up again: whoever lay on the ground gets up here.
+    const me = latestPlayers.find(player => player.sessionId === before.localSessionId)
+    if (me && !me.alive) notifyRespawn({ playerId: me.playerId, sessionId: me.sessionId, displayName: me.displayName, soft: true })
   }
+  activeSender = sender
+  if (!sender || (before && before !== sender)) notifyPlayerState([])
+}
+
+/** Takes away this sender, unless another has been set since. */
+export function clearPvpSender(sender: PvpSender): void {
+  if (activeSender === sender) setPvpSender(null)
 }
 
 export function isPvpConnected(): boolean {

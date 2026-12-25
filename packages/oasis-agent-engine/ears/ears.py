@@ -767,6 +767,8 @@ def serve(name, models_dir, threads):
                 compute_s += time.perf_counter() - t
                 active = False
                 say(t="stopped", sid=sid, audio_s=round(audio_s, 2), compute_s=round(compute_s, 3), rtf=round(compute_s / audio_s, 3) if audio_s else None, **where(engine))
+            elif kind == "cancel":
+                active = False  # nobody wants this recording's words any more: the next start begins afresh
             elif kind == "quit":
                 os._exit(0)  # skip the slow tidy-up of the model's threads
         except Exception as e:

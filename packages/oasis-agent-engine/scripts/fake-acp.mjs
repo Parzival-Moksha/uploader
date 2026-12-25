@@ -11,10 +11,14 @@
 // real (lists its tools, calls get_world_info, tries clear_world); SAYTO:<name> calls the gate's say_to_agent and my_card;
 // AGY_LIMIT answers as agy does over its usage limit;
 // HANG starts a command it never ends, says its reply, and holds the turn open until session/cancel (Pirate, 21 Dec);
-// anything else is echoed.
+// INBOX_AFTER <ms> waits, then runs me.mjs inbox and says what it printed; SAY_TO <name>: <text> runs say.mjs and says
+// what it printed (inbox-smoke.mjs); SCHEDULE_CLI <JSON list> runs schedule.mjs with those arguments, as the agent
+// (schedule-who-smoke.mjs); anything else is echoed.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const dir = process.argv[2];
 const failOpen = process.argv.includes('--fail-open');
@@ -28,7 +32,7 @@ let authed = false;
 const SESSIONS = path.join(dir, 'sessions.json');
 const PROMPTS = path.join(dir, 'prompts.jsonl');
 // What model settings this agent was started with (the any-model runtime hands them to one process only).
-fs.writeFileSync(path.join(dir, 'env.json'), JSON.stringify({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('OASIS_MODEL_'))), _marker: Boolean(process.env.OASIS_TEST_SECRET_MARKER), _count: Object.keys(process.env).length }));
+fs.writeFileSync(path.join(dir, 'env.json'), JSON.stringify({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k.startsWith('OASIS_MODEL_'))), _marker: Boolean(process.env.OASIS_TEST_SECRET_MARKER), _count: Object.keys(process.env).length, _args: process.argv.slice(3) }));
 const load = () => { try { return JSON.parse(fs.readFileSync(SESSIONS, 'utf8')); } catch { return {}; } };
 const save = (s) => fs.writeFileSync(SESSIONS, JSON.stringify(s, null, 2));
 const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
@@ -59,11 +63,22 @@ const ask = (method, params) => new Promise((resolve) => { const id = `fake-${++
 const state = { models: { availableModels: [{ modelId: 'fake:1', name: 'fake one' }, { modelId: 'fake:2', name: 'fake two' }], currentModelId: 'fake:1' }, modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }, { id: 'accept_edits', name: 'Accept Edits' }] } };
 // --agy-models: Antigravity's list, a Claude model first (AGY_CLAUDE_LIMIT refuses as agy does when that quota is empty).
 if (process.argv.includes('--agy-models')) state.models = { availableModels: ['claude-opus-5-5-high', 'gemini-4-neon-high'].map((modelId) => ({ modelId, name: modelId })), currentModelId: 'claude-opus-5-5-high' };
+// --codex-modes: the modes of codex-acp, which starts in its own 'agent'. REFUSE_MODE in the folder: it takes no other mode.
+if (process.argv.includes('--codex-modes')) state.modes = { currentModeId: 'agent', availableModes: ['read-only', 'agent', 'agent-full-access'].map((id) => ({ id, name: id })) };
 if (kindsOnly) state.modes = { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto-edit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' }] };
+
+/** One of the engine's own agent scripts (me.mjs, say.mjs), run as the agent would, with the env the engine gave it.
+ *  Only against the test engine that started this fake: never the real one on 4530. */
+function engineScript(name, args) {
+  const url = process.env.OASIS_ENGINE_URL || '';
+  if (!url || /:4530\b/.test(url)) return Promise.resolve(`refused: no test engine url (${url || 'none'})`);
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), name);
+  return new Promise((resolve) => execFile(process.execPath, [file, ...args], { windowsHide: true, timeout: 20_000 }, (err, stdout, stderr) => resolve(`${stdout}${stderr}`.trim() || String(err?.message || ''))));
+}
 
 async function prompt(id, { sessionId, prompt: blocks }) {
   const text = (blocks || []).filter((b) => b.type === 'text').map((b) => b.text).join('\n');
-  fs.appendFileSync(PROMPTS, JSON.stringify({ sessionId, text, images: (blocks || []).filter((b) => b.type === 'image').length }) + '\n');
+  fs.appendFileSync(PROMPTS, JSON.stringify({ sessionId, text, mode: state.modes.currentModeId, args: process.argv.slice(3), images: (blocks || []).filter((b) => b.type === 'image').length }) + '\n');
   // The engine's own first line ([Oasis from: <who>], origin.js) is not part of what was said: the echo leaves it out
   // (prompts.jsonl keeps it, for the tests that check it).
   const first = ((blocks || []).find((b) => b.type === 'text')?.text || '').replace(/^\[Oasis from: [^\]\n]*\]\n?/, '');
@@ -77,6 +92,16 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     await sleep(100);
     return send({ id, error: { code: -32603, message: 'Internal error' } });
   }
+  // No line: NET_DOWN in the folder, until it is gone. Its text is said as an answer; empty, the prompt fails.
+  if (fs.existsSync(path.join(dir, 'NET_DOWN'))) {
+    const words = fs.readFileSync(path.join(dir, 'NET_DOWN'), 'utf8');
+    if (words) { say(words); return send({ id, result: { stopReason: 'end_turn' } }); }
+    return send({ id, error: { code: -32603, message: 'stream disconnected before completion: error sending request' } });
+  }
+  // An app whose plan is used up refuses the prompt (Codex's own shape). PLAN_OUT in the folder: every prompt, until it is gone.
+  if (fs.existsSync(path.join(dir, 'PLAN_OUT'))) {
+    return send({ id, error: { code: -32603, message: 'Internal error', data: { message: "You've hit your usage limit. Try again in 3 hours.", codexErrorInfo: 'usageLimitExceeded' } } });
+  }
   if (/AGY_CLAUDE_LIMIT/.test(text) && /^claude/.test(state.models.currentModelId)) {
     say('\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 19h36m33s.\n');
   } else if (/AGY_LIMIT/.test(text)) {
@@ -86,6 +111,15 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     say('Done, here it is.');
     while (!cancelled.has(sessionId)) await sleep(100);
     return send({ id, result: { stopReason: 'cancelled' } });
+  } else if (/^INBOX_AFTER \d+/.test(first)) {
+    // A long turn that looks into its inbox as an agent does (inbox.js): me.mjs inbox, with the secret the engine gave it.
+    await sleep(Number(/^INBOX_AFTER (\d+)/.exec(first)[1]));
+    say(await engineScript('me.mjs', ['inbox']));
+  } else if (/^SAY_TO [^:]+: /.test(first)) {
+    const [, to, words] = /^SAY_TO ([^:]+): ([\s\S]+)/.exec(first);
+    say(await engineScript('say.mjs', [to.trim(), words.trim()]));
+  } else if (/^SCHEDULE_CLI \[/.test(first)) {
+    say(await engineScript('schedule.mjs', JSON.parse(first.slice('SCHEDULE_CLI '.length))));
   } else if (/SLOW/.test(text)) {
     for (let i = 1; i <= 20; i++) {
       if (cancelled.has(sessionId)) return send({ id, result: { stopReason: 'cancelled' } }); // nothing saved, like Hermes
@@ -167,7 +201,9 @@ function onMessage(m) {
     case 'session/prompt': return void prompt(id, params);
     case 'session/cancel': cancelled.add(params.sessionId); return undefined;
     case 'session/set_model': state.models.currentModelId = params.modelId; return send({ id, result: {} });
-    case 'session/set_mode': state.modes.currentModeId = params.modeId; return send({ id, result: {} });
+    case 'session/set_mode':
+      if (fs.existsSync(path.join(dir, 'REFUSE_MODE'))) return send({ id, error: { code: -32602, message: 'unknown mode id' } });
+      state.modes.currentModeId = params.modeId; return send({ id, result: {} });
     default: if (id != null) send({ id, error: { code: -32601, message: `Method not found: ${method}` } });
   }
   return undefined;

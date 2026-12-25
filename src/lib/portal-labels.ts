@@ -1,7 +1,20 @@
 import type { Object3D } from 'three'
+import type { PortalGateVariant } from './portal-gates'
 
 /** Maximum width of a centred, extruded portal sign in metres. */
 export const PORTAL_LABEL_WIDTH = 2.45
+/** Default base height of an extruded portal sign in metres, clearing lower arches (~3.05..3.7 m). */
+export const PORTAL_LABEL_HEIGHT = 4
+/** Taller variants whose stone/pediment crowns rise above 4 m (exact mesh maxY + half-line + margin). */
+export const PORTAL_LABEL_HEIGHT_BY_VARIANT: Partial<Record<PortalGateVariant, number>> = {
+  'hologram-gate': 4.4,  // GreekTempleGate acroterion maxY 4.08 m
+  'mirror-pool': 4.5,    // MoonCavernPool cave mouth maxY 4.17 m
+  'crystal-cavern': 4.9, // CrystalCavern rock crown maxY 4.60 m
+}
+
+export function portalLabelHeight(variant?: PortalGateVariant): number {
+  return (variant && PORTAL_LABEL_HEIGHT_BY_VARIANT[variant]) ?? PORTAL_LABEL_HEIGHT
+}
 type FontMetrics = { resolution: number; glyphs: Record<string, { ha: number }> }
 type PortalLine = { text: string; size: number }
 

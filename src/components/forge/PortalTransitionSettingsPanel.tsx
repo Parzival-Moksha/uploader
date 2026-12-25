@@ -1,6 +1,6 @@
 'use client'
 
-import { KitToggle } from '@/components/ui-kit'
+import { KitButton, KitCard, KitSelectField, KitSlider, KitToggle } from '@/components/ui-kit'
 import { useEffect, useState } from 'react'
 import {
   DEFAULT_PORTAL_TRANSITION_SETTINGS,
@@ -13,6 +13,8 @@ import {
   type PortalTransitionEffect,
   type PortalTransitionSettings,
 } from '../../lib/portal-transition-settings'
+
+const EFFECT_OPTIONS = PORTAL_TRANSITION_EFFECTS.map(effect => ({ value: effect.id, label: effect.label }))
 
 function SliderRow({
   label,
@@ -32,19 +34,15 @@ function SliderRow({
   onChange: (value: number) => void
 }) {
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-[10px] text-gray-400 font-mono w-20">{label}</span>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={event => onChange(Number(event.target.value))}
-        className="flex-1 h-1 accent-cyan-400 cursor-pointer"
-      />
-      <span className="text-[10px] text-gray-500 font-mono w-12 text-right">{value.toFixed(step < 1 ? 2 : 0)}{suffix}</span>
-    </div>
+    <KitSlider
+      label={<span className="text-[10px] font-mono">{label}</span>}
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      onChange={onChange}
+      format={v => <span className="text-[10px] font-mono">{v.toFixed(step < 1 ? 2 : 0)}{suffix}</span>}
+    />
   )
 }
 
@@ -58,20 +56,13 @@ function EffectSelect({
   onChange: (value: PortalTransitionEffect) => void
 }) {
   return (
-    <label className="block">
-      <span className="text-[9px] text-gray-500 uppercase tracking-wider font-mono">{label}</span>
-      <select
-        value={value}
-        onChange={event => onChange(event.target.value as PortalTransitionEffect)}
-        className="mt-1 w-full rounded-md border border-cyan-500/20 bg-black/60 px-2 py-1 text-[10px] text-cyan-100 outline-none focus:border-cyan-300/50"
-      >
-        {PORTAL_TRANSITION_EFFECTS.map(effect => (
-          <option key={effect.id} value={effect.id}>
-            {effect.label}
-          </option>
-        ))}
-      </select>
-    </label>
+    <KitSelectField
+      label={label}
+      value={value}
+      onChange={event => onChange(event.target.value as PortalTransitionEffect)}
+      options={EFFECT_OPTIONS}
+      className="!px-2 !py-1 !text-[11px]"
+    />
   )
 }
 
@@ -110,26 +101,26 @@ export function PortalTransitionSettingsPanel() {
   }
 
   return (
-    <div className="rounded-lg border border-cyan-500/20 bg-cyan-950/10 p-2.5 space-y-2.5">
+    <KitCard className="p-2.5 space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <div className="text-[10px] text-cyan-300 uppercase tracking-wider font-mono">Portal Transition Lab</div>
-          <div className="text-[9px] text-gray-500">Swallow, tunnel, reveal</div>
+          <div className="text-[10px] font-bold uppercase tracking-wider font-mono opacity-90">Portal Transition Lab</div>
+          <div className="text-[9px] opacity-60">Swallow, tunnel, reveal</div>
         </div>
         <KitToggle checked={settings.enabled} onChange={next => patch({ enabled: next })} label="Enabled" data-setting="portal-transition" />
       </div>
 
-      <div className="flex items-center justify-between gap-2 rounded-md border border-cyan-500/15 bg-black/20 px-2 py-1.5">
+      <KitCard className="flex items-center justify-between gap-2 px-2 py-1.5">
         <div>
-          <div className="text-[10px] text-gray-200">Change worlds through a portal</div>
-          <div className="text-[9px] text-gray-500">
+          <div className="text-[10px] opacity-90">Change worlds through a portal</div>
+          <div className="text-[9px] opacity-60">
             {settings.walkThroughPortal
               ? 'World menu: a portal opens a step ahead, you walk in, roll out in the new world. Escape skips.'
               : 'World menu: a plain cut to the new world.'}
           </div>
         </div>
         <KitToggle checked={settings.walkThroughPortal} onChange={next => patch({ walkThroughPortal: next })} label="Walk through" data-setting="portal-walk-through" />
-      </div>
+      </KitCard>
 
       <div className="grid grid-cols-3 gap-1.5">
         <EffectSelect label="Swallow" value={settings.swallowEffect} onChange={value => patch({ swallowEffect: value })} />
@@ -137,7 +128,7 @@ export function PortalTransitionSettingsPanel() {
         <EffectSelect label="Reveal" value={settings.revealEffect} onChange={value => patch({ revealEffect: value })} />
       </div>
 
-      <div className="space-y-1.5">
+      <div className="space-y-1">
         <SliderRow label="Swallow" value={settings.swallowSeconds} min={0.15} max={1.5} step={0.05} suffix="s" onChange={value => patch({ swallowSeconds: value })} />
         <SliderRow label="Tunnel" value={settings.tunnelSeconds} min={0.4} max={4.5} step={0.05} suffix="s" onChange={value => patch({ tunnelSeconds: value })} />
         <SliderRow label="Reveal" value={settings.revealSeconds} min={0.15} max={1.75} step={0.05} suffix="s" onChange={value => patch({ revealSeconds: value })} />
@@ -150,8 +141,8 @@ export function PortalTransitionSettingsPanel() {
 
       {/* WebGL wormhole tuning — affects bobbyroe / infinite-tubes /
           wormhole-extreme / tsl-vortex. Ignored by CSS variants. */}
-      <div className="space-y-1.5 pt-1.5 border-t border-cyan-500/15">
-        <div className="text-[9px] text-cyan-400/70 uppercase tracking-wider font-mono pb-0.5">WebGL wormhole knobs</div>
+      <div className="space-y-1 pt-1.5 border-t border-[color-mix(in_srgb,currentColor_15%,transparent)]">
+        <div className="text-[9px] font-bold uppercase tracking-wider font-mono opacity-70 pb-0.5">WebGL wormhole knobs</div>
         <SliderRow label="WH hue" value={settings.wormholeHue} min={0} max={1} step={0.01} onChange={value => patch({ wormholeHue: value })} />
         <SliderRow label="WH noise" value={settings.wormholeNoiseAmp} min={0} max={1.5} step={0.02} onChange={value => patch({ wormholeNoiseAmp: value })} />
         <SliderRow label="WH radius" value={settings.wormholeRadius} min={1} max={6} step={0.1} onChange={value => patch({ wormholeRadius: value })} />
@@ -159,23 +150,15 @@ export function PortalTransitionSettingsPanel() {
       </div>
 
       <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={preview}
-          className="rounded-md border border-cyan-400/40 bg-cyan-400/10 px-2 py-1 text-[10px] text-cyan-100 hover:bg-cyan-400/20"
-        >
+        <KitButton variant="primary" onClick={preview} className="!py-1 !px-2.5 !text-[10px]">
           Preview
-        </button>
-        <button
-          type="button"
-          onClick={reset}
-          className="rounded-md border border-gray-600/40 bg-black/40 px-2 py-1 text-[10px] text-gray-300 hover:border-gray-400/50"
-        >
+        </KitButton>
+        <KitButton onClick={reset} className="!py-1 !px-2.5 !text-[10px]">
           Reset
-        </button>
+        </KitButton>
         <span className="ml-auto"><KitToggle checked={settings.rollReveal} onChange={next => patch({ rollReveal: next })} label="Roll reveal" data-setting="portal-roll-reveal" /></span>
-        <span className="text-[9px] text-gray-500 font-mono">{settings.rollReveal ? (rollReady ? 'ready' : 'loading') : 'off'}</span>
+        <span className="text-[9px] opacity-60 font-mono">{settings.rollReveal ? (rollReady ? 'ready' : 'loading') : 'off'}</span>
       </div>
-    </div>
+    </KitCard>
   )
 }

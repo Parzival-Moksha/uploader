@@ -77,12 +77,20 @@ export const GROUND_SIT = {
 
 /**
  * Chair sit: the free UAL1 sitting clips (hips stay up, on a seat). Lengths read from UAL1_Standard.glb, seconds.
- * Sitting_Exit has no library id of its own until freeUalClips() lists it. The chair under the body is sit-chair.ts.
+ * Sitting_Exit has no library id of its own until freeUalClips() lists it. The chair under the body is SitChair.tsx.
  */
 export const CHAIR_SIT = {
   enter: 'ual-sit-enter', loop: 'ual-sit-idle', exit: 'ualfree-1-Sitting_Exit',
   enterS: 1.3, exitS: 31 / 30,
 } as const
+
+/** Which sit a clip belongs to: on a chair, on the floor, or neither. */
+export function sitKindOfClip(clip: string | null | undefined): 'chair' | 'floor' | null {
+  if (!clip) return null
+  if (clip === CHAIR_SIT.enter || clip === CHAIR_SIT.loop || clip === CHAIR_SIT.exit) return 'chair'
+  if (clip === GROUND_SIT.enter || clip === GROUND_SIT.loop || clip === GROUND_SIT.exit) return 'floor'
+  return null
+}
 
 /** What it does when it has nothing to do. Weight: how often, relative to the others. */
 export const REST_STYLES = {

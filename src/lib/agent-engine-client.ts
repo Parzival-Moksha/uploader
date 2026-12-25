@@ -7,6 +7,7 @@
 // Oasis depends on it.
 
 import { withLocalToken } from './local-token'
+import { INVALID_ENGINE_URL, resolveAgentEngineUrl } from './agent-engine-url'
 import type {
   EngineScheduleEvery,
   EngineScheduleSettings,
@@ -32,7 +33,7 @@ export function onEngineEvent(tap: EngineEventTap): () => void {
   return () => { engineEventTaps.delete(tap) }
 }
 
-export const DEFAULT_AGENT_ENGINE_URL = 'ws://127.0.0.1:4530/ws'
+export { DEFAULT_AGENT_ENGINE_URL, resolveAgentEngineUrl } from './agent-engine-url'
 
 /**
  * What the owner reads when the page asks the engine for a command it doesn't know: the page was updated (hot
@@ -42,7 +43,7 @@ export const DEFAULT_AGENT_ENGINE_URL = 'ws://127.0.0.1:4530/ws'
 export const ENGINE_OLDER_THAN_PAGE = 'The agent engine is older than this page: restart it in Menu > Settings > Misc (Restart next to Agent engine).'
 export const ENGINE_OUTDATED_EVENT = 'oasis:engine-outdated'
 /** Only a head start: everything works without them, so an older engine that lacks them announces nothing. */
-const OPTIONAL_COMMANDS: ReadonlySet<string> = new Set<EngineCommandName>(['warmVoiceMessage'])
+const OPTIONAL_COMMANDS: ReadonlySet<string> = new Set<EngineCommandName>(['warmVoiceMessage', 'canOnlineTravel', 'voicePiece'])
 /** Widened permissions the engine tells the page about when there is no Telegram (confirm.js): { lines } (SecurityNotices). */
 export const ENGINE_SECURITY_EVENT = 'oasis:engine-security'
 /** A new line of his log (detail: { entry }); OwnerLogList.tsx keeps the list. */
@@ -56,14 +57,11 @@ export function isUnknownCommandError(text: string | null | undefined): boolean 
   return /^unknown command\b/i.test(String(text || '').trim())
 }
 
-export function resolveAgentEngineUrl(value: string | undefined = process.env.NEXT_PUBLIC_AGENT_ENGINE_URL): string {
-  const url = typeof value === 'string' ? value.trim() : ''
-  return /^wss?:\/\//i.test(url) ? url : DEFAULT_AGENT_ENGINE_URL
-}
-
 /** HTTP link to a file an agent sent with SendUserFile (the engine's GET /file/<id>). */
-export function agentEngineFileUrl(id: string, engineUrl: string = resolveAgentEngineUrl()): string {
-  const base = new URL(engineUrl)
+export function agentEngineFileUrl(id: string, engineUrl?: string | null): string {
+  const socket = engineUrl === null ? null : resolveAgentEngineUrl(engineUrl)
+  if (!socket) return 'about:blank'
+  const base = new URL(socket)
   base.protocol = base.protocol === 'wss:' ? 'https:' : 'http:'
   base.pathname = `/file/${encodeURIComponent(id)}`
   base.search = ''
@@ -140,11 +138,29 @@ export type ViewCapturer = (agentId: string, view: 'look' | 'around') => ViewPic
 export type EyesCapturer = (agentId: string) => EyesPicture | null
 /** Does one step of the Council's scene and resolves with what to tell the moderator (rejects with why not). */
 export type StageHandler = (request: { action: string } & Record<string, unknown>) => Promise<unknown>
+/** Handles a bound Online Worlds travel request on the installed Oasis tab where the owner asked. */
+export type OnlineTravelHandler = (request: {
+  requestId: string
+  agentId: string
+  tabId?: string
+  action: 'enter' | 'list'
+  worldId?: string
+  query?: string
+  newest?: boolean
+}) => Promise<{
+  ok: boolean
+  outcome: string
+  world?: { id: string; name: string; visibility: 'private' | 'unlisted' | 'public'; createdAt: number }
+  candidates?: Array<{ id: string; name: string; visibility: 'private' | 'unlisted' | 'public'; createdAt: number }>
+  visitEpoch?: number
+  brought?: { arrived: string[]; stayedHome: string[] }
+}>
 
 const LONG_COMMANDS: Partial<Record<EngineCommandName, number>> = { listSessions: 60000, spawnAgent: 45000, observe: 45000, changeRuntime: 90000, runOnlineMission: 90000 }
 
 export class AgentEngineClient {
-  readonly url: string
+  readonly url: string | null
+  private warnedInvalidUrl = false
   private readonly dispatch: (action: AgentEngineAction) => void
   private readonly createSocket: (url: string) => WebSocketLike
   private readonly backoff: Partial<BackoffOptions>
@@ -166,10 +182,13 @@ export class AgentEngineClient {
   private eyesCapturer: EyesCapturer | null = null
   private viewCapturer: ViewCapturer | null = null
   private stageHandler: StageHandler | null = null
+  private onlineTravelHandler: OnlineTravelHandler | null = null
+  private onlineTravelCancelHandler: ((requestId: string) => void) | null = null
+  private onlineTravelTabId: string | undefined = undefined
   private showListeners = new Set<(agentId: string) => void>()
 
   constructor(options: AgentEngineClientOptions) {
-    this.url = options.url || resolveAgentEngineUrl()
+    this.url = resolveAgentEngineUrl(options.url)
     this.dispatch = options.dispatch
     this.createSocket = options.createSocket || ((url) => new WebSocket(url) as unknown as WebSocketLike)
     this.backoff = options.backoff || {}
@@ -193,6 +212,14 @@ export class AgentEngineClient {
     if (this.running) return
     this.running = true
     this.attempts = 0
+    if (!this.url) {
+      if (!this.warnedInvalidUrl) {
+        this.warnedInvalidUrl = true
+        console.warn(INVALID_ENGINE_URL)
+      }
+      this.dispatch({ type: 'connection', status: 'offline', error: INVALID_ENGINE_URL, attempts: 0, nextRetryAt: null, at: this.now() })
+      return
+    }
     this.dispatch({ type: 'connection', status: 'connecting', at: this.now() })
     this.open()
   }
@@ -214,7 +241,7 @@ export class AgentEngineClient {
 
   /** Skip the backoff wait (e.g. a "retry now" button). */
   retryNow(): void {
-    if (!this.running || this.socket) return
+    if (!this.url || !this.running || this.socket) return
     this.cancelRetry()
     this.dispatch({ type: 'connection', status: 'connecting', at: this.now() })
     this.open()
@@ -225,6 +252,7 @@ export class AgentEngineClient {
     args: EngineCommandMap[K]['args'],
     options: { timeoutMs?: number } = {},
   ): Promise<EngineCommandMap[K]['result']> {
+    if (!this.url) return Promise.reject(new Error('Agent engine offline. ' + INVALID_ENGINE_URL))
     const socket = this.socket
     if (!socket || socket.readyState !== WS_OPEN) {
       return Promise.reject(new Error('Agent engine is offline. Start it with `pnpm dev:engine`.'))
@@ -271,6 +299,11 @@ export class AgentEngineClient {
   /** A voice message is being recorded: this computer's model for it loads now (his page only; nothing for the cloud). */
   warmVoiceMessage(transcriber?: 'elevenlabs' | 'local', localModel?: string) {
     return this.cmd('warmVoiceMessage', { ...(transcriber ? { transcriber } : {}), ...(transcriber !== 'elevenlabs' && localModel ? { localModel } : {}) })
+  }
+
+  /** The next second of the recording, or that it was thrown away: the engine hears it while he talks. */
+  voicePiece(piece: { take: string; seq: number; audio: string } | { take: string; cancelled: true }, transcriber?: 'elevenlabs' | 'local', localModel?: string) {
+    return this.cmd('voicePiece', { ...piece, ...(transcriber ? { transcriber } : {}), ...(localModel ? { localModel } : {}) })
   }
 
   /** Whisper on the graphics card for voice messages: its add-on's state, or (install) install it now, once. */
@@ -429,6 +462,69 @@ export class AgentEngineClient {
     this.cmd('canStage', { on: Boolean(this.stageHandler) }).catch(() => {})
   }
 
+  /**
+   * Local installed Oasis pages register their Online Worlds travel handler here (LocalOnlineUIProvider /
+   * useOnlineUIAdapter). Never registered on hosted or visitor pages. Returns the unregister function.
+   */
+  setOnlineTravelHandler(handler: OnlineTravelHandler, tabId?: string, onCancel?: (requestId: string) => void): () => void {
+    this.onlineTravelHandler = handler
+    this.onlineTravelCancelHandler = onCancel ?? null
+    this.onlineTravelTabId = tabId
+    this.announceOnlineTravel()
+    return () => {
+      if (this.onlineTravelHandler !== handler) return
+      this.onlineTravelHandler = null
+      this.onlineTravelCancelHandler = null
+      this.onlineTravelTabId = undefined
+      this.announceOnlineTravel()
+    }
+  }
+
+  private announceOnlineTravel(): void {
+    if (!this.isOpen) return
+    const on = Boolean(this.onlineTravelHandler)
+    this.cmd('canOnlineTravel', { on, ...(on && this.onlineTravelTabId ? { tabId: this.onlineTravelTabId } : {}) }).catch(() => {})
+  }
+
+  private answerOnlineTravel(
+    requestId: string,
+    agentId: string,
+    tabId: string | undefined,
+    request: { action: 'enter' | 'list'; worldId?: string; query?: string; newest?: boolean },
+  ): void {
+    const handler = this.onlineTravelHandler
+    const replyTabId = this.onlineTravelTabId || tabId
+    const done = (payload: {
+      ok: boolean
+      outcome: string
+      world?: { id: string; name: string; visibility: 'private' | 'unlisted' | 'public'; createdAt: number }
+      candidates?: Array<{ id: string; name: string; visibility: 'private' | 'unlisted' | 'public'; createdAt: number }>
+      visitEpoch?: number
+      brought?: { arrived: string[]; stayedHome: string[] }
+    }) => {
+      this.cmd('onlineTravelResult', {
+        requestId,
+        agentId,
+        ...(replyTabId ? { tabId: replyTabId } : {}),
+        ...payload,
+      }).catch(() => {})
+    }
+    if (!handler) {
+      done({ ok: false, outcome: 'no-tab' })
+      return
+    }
+    if (tabId && this.onlineTravelTabId && tabId !== this.onlineTravelTabId) {
+      done({ ok: false, outcome: 'no-tab' })
+      return
+    }
+    Promise.resolve()
+      .then(() => handler({ requestId, agentId, ...(replyTabId ? { tabId: replyTabId } : {}), ...request }))
+      .then(
+        res => done(res),
+        () => done({ ok: false, outcome: 'failed' }),
+      )
+  }
+
   private answerStage(requestId: string, request: { action: string } & Record<string, unknown>): void {
     const handler = this.stageHandler
     const done = (ok: boolean, data?: unknown, error?: string) => { this.cmd('stageResult', { requestId, ok, ...(ok ? { data } : { error }) }).catch(() => {}) }
@@ -490,7 +586,7 @@ export class AgentEngineClient {
   }
 
   removeAppointment(agentId: string, id: string) {
-    return this.cmd('removeAppointment', { agentId, id })
+    return this.cmd('removeAppointment', { agentId, appointmentId: id }) // `id` is the message's own number (cmd)
   }
 
   wakeNow(agentId: string) {
@@ -598,6 +694,7 @@ export class AgentEngineClient {
   // ─── socket lifecycle ─────────────────────────────────────────────────────
 
   private open(): void {
+    if (!this.url) return
     let socket: WebSocketLike
     try {
       socket = this.createSocket(withLocalToken(this.url))
@@ -666,6 +763,7 @@ export class AgentEngineClient {
         this.dispatch({ type: 'hello', agents: message.agents || [], backlog: message.backlog || {}, server: message.server, at: this.now() })
         if (this.eyesCapturer) this.announceEyes()
         if (this.stageHandler) this.announceStage()
+        if (this.onlineTravelHandler) this.announceOnlineTravel()
         if (typeof message.show === 'string') this.emitShow(message.show)
         if (Array.isArray(message.security)) this.emitSecurity(message.security)
         return
@@ -683,6 +781,23 @@ export class AgentEngineClient {
         return
       case 'stage.request':
         if (typeof message.requestId === 'string' && message.request && typeof message.request.action === 'string') this.answerStage(message.requestId, message.request)
+        return
+      case 'onlineTravel.request':
+        if (
+          typeof message.requestId === 'string'
+          && typeof message.agentId === 'string'
+          && message.request
+          && (message.request.action === 'enter' || message.request.action === 'list')
+        ) {
+          this.answerOnlineTravel(message.requestId, message.agentId, typeof message.tabId === 'string' ? message.tabId : undefined, message.request)
+        }
+        return
+      case 'onlineTravel.cancel':
+        if (typeof message.requestId === 'string') {
+          if (!message.tabId || !this.onlineTravelTabId || message.tabId === this.onlineTravelTabId) {
+            try { this.onlineTravelCancelHandler?.(message.requestId) } catch { /* ignore */ }
+          }
+        }
         return
       case 'view.request':
         if (typeof message.requestId === 'string' && typeof message.agentId === 'string') this.answerView(message.requestId, message.agentId, message.view === 'around' ? 'around' : 'look')

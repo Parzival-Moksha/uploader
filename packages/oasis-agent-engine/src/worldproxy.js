@@ -24,6 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { WORLD_TOOLS_ALLOWED, WORLD_SERVER } from './worldtools.js';
 import { tokenHeaders } from './token.js';
 import { screenshotOwn } from './gate-tools.js';
+import { isOnlineTravelCall, onlineTravelRequestFromTool, sanitizeOnlineTravelReply } from './online-travel.js';
 
 const PREFIX = `mcp__${WORLD_SERVER}__`;
 export const FREE_WORLD_TOOLS = new Set(WORLD_TOOLS_ALLOWED.filter((t) => t.startsWith(PREFIX)).map((t) => t.slice(PREFIX.length)));
@@ -34,10 +35,11 @@ const BODY_MAX = 4 * 1024 * 1024;
 const fail = (id, message, code = -32000) => ({ jsonrpc: '2.0', id, error: { code, message } });
 const refusedTool = (id, name, why = 'it spends credits or changes the owner\'s world, and this agent cannot ask him first') => ({ jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `${name} is not offered here: ${why}.` }] } });
 
-/** A tools list keeps only the free tools, whatever request it answers (unless the gate can ask: then all of them). */
-function filtered(msg, all = false) {
+/** A tools list keeps only the free tools, whatever request it answers (unless the gate can ask: then all of them).
+ *  When `hasTravel` is true on a free-tools-only gate, `load_world` stays listed for `online: true` travel only. */
+function filtered(msg, all = false, hasTravel = false) {
   if (!all && msg && typeof msg === 'object' && Array.isArray(msg.result?.tools)) {
-    msg.result.tools = msg.result.tools.filter((t) => FREE_WORLD_TOOLS.has(t?.name));
+    msg.result.tools = msg.result.tools.filter((t) => FREE_WORLD_TOOLS.has(t?.name) || (hasTravel && t?.name === 'load_world'));
   }
   return msg;
 }
@@ -82,7 +84,11 @@ async function messagesOf(res, id) {
  * (never sent to the Oasis); adjust(name, args) may change what goes to the Oasis and answer(name, sent, result) what
  * comes back.
  */
-export function createWorldGate(url, { headers: extraHeaders = () => tokenHeaders(process.env, url), ask = null, own = null } = {}) {
+/**
+ * @param {string} url
+ * @param {{ headers?: () => Record<string, string>, ask?: ((name: string, args: any) => Promise<boolean>) | null, own?: any, travel?: ((req: Record<string, any>) => Promise<any>) | null }} [options]
+ */
+export function createWorldGate(url, { headers: extraHeaders = () => tokenHeaders(process.env, url), ask = null, own = null, travel = null } = {}) {
   const ownNames = new Set((own?.tools || []).map((t) => t.name));
   let session = null;
   let protocol = null;
@@ -100,7 +106,7 @@ export function createWorldGate(url, { headers: extraHeaders = () => tokenHeader
     return res;
   }
 
-  const seen = (m) => { if (m?.result?.protocolVersion) protocol = m.result.protocolVersion; return filtered(m, !!ask); };
+  const seen = (m) => { if (m?.result?.protocolVersion) protocol = m.result.protocolVersion; return filtered(m, !!ask, !!travel); };
 
   function reopen() {
     if (!reopening) {
@@ -154,6 +160,39 @@ export function createWorldGate(url, { headers: extraHeaders = () => tokenHeader
     if (msg.method === 'tools/call' && ownNames.has(msg.params?.name)) {
       if (!isRequest) return [];
       try { return [{ jsonrpc: '2.0', id: msg.id, result: await own.call(msg.params.name, msg.params.arguments || {}) }]; } catch (e) { return [fail(msg.id, e.message)]; }
+    }
+    if (msg.method === 'tools/call' && travel && isOnlineTravelCall(msg.params?.name, msg.params?.arguments || {})) {
+      if (!isRequest) return [];
+      const name = typeof msg.params?.name === 'string' ? msg.params.name : '';
+      const args = msg.params?.arguments || {};
+      if (ask && !FREE_WORLD_TOOLS.has(name)) {
+        let ok = false;
+        try { ok = !!name && await ask(name, args); } catch { ok = false; }
+        if (!ok) return [refusedTool(msg.id, name || 'that tool', 'the owner did not allow it (or did not answer in time)')];
+      }
+      try {
+        const reply = sanitizeOnlineTravelReply(await travel(onlineTravelRequestFromTool(name, args)));
+        return [{
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(reply, null, 2) }],
+            structuredContent: reply,
+            isError: !reply.ok,
+          },
+        }];
+      } catch {
+        const reply = sanitizeOnlineTravelReply({ ok: false, outcome: 'failed' });
+        return [{
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(reply, null, 2) }],
+            structuredContent: reply,
+            isError: true,
+          },
+        }];
+      }
     }
     if (msg.method === 'tools/call' && !FREE_WORLD_TOOLS.has(msg.params?.name)) {
       if (!ask) return isRequest ? [refusedTool(msg.id, msg.params?.name)] : [];
@@ -214,8 +253,8 @@ function refusal(req, port, secretPath) {
   return 0;
 }
 
-export function startWorldGateServer(url, { port = 0, host = '127.0.0.1', ask = null, own = null } = {}) {
-  const gate = createWorldGate(url, { ask, own });
+export function startWorldGateServer(url, { port = 0, host = '127.0.0.1', ask = null, own = null, travel = null } = {}) {
+  const gate = createWorldGate(url, { ask, own, travel });
   const sessionId = randomUUID();
   const secretPath = `/mcp/${randomBytes(24).toString('hex')}`;
   const server = http.createServer((req, res) => {
@@ -251,7 +290,23 @@ if (process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLTo
   const url = process.argv[2];
   if (!url) { process.stderr.write('usage: node worldproxy.js <oasis mcp url>\n'); process.exit(2); }
   const me = { id: process.env.OASIS_AGENT_ID || '', name: process.env.OASIS_AGENT_NAME || '' };
-  const gate = createWorldGate(url, { own: me.id ? screenshotOwn(me) : null });
+  const engineUrl = (process.env.OASIS_ENGINE_URL || '').replace(/\/+$/, '');
+  const travel = engineUrl && process.env.OASIS_AGENT_SECRET
+    ? async (req) => {
+        const target = `${engineUrl}/api/cmd`;
+        const headers = { 'content-type': 'application/json', ...tokenHeaders(process.env, target) };
+        if (!headers['x-oasis-agent-secret']) return sanitizeOnlineTravelReply({ ok: false, outcome: 'no-tab' });
+        const res = await fetch(target, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ cmd: 'onlineTravel', ...req }),
+          signal: AbortSignal.timeout(35_000),
+        });
+        const body = await res.json().catch(() => null);
+        return sanitizeOnlineTravelReply(body?.data || body || { ok: false, outcome: 'failed' });
+      }
+    : null;
+  const gate = createWorldGate(url, { own: me.id ? screenshotOwn(me) : null, travel });
   const out = (m) => process.stdout.write(JSON.stringify(m) + '\n');
   let buf = '';
   process.stdin.setEncoding('utf8');

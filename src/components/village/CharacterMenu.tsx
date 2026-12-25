@@ -16,10 +16,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
 import { useInputManager, useUILayer } from '../../lib/input-manager'
-import { isVillageProfileClient } from '../../lib/oasis-profile'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { matchesControl } from '@/lib/controls/keybindings'
 import { CHARACTER_TABS, characterKeyAction, levelProgressNumbers, type CharacterTab } from '../../lib/village/character-menu'
+import { closeHostedSkillSheet, isHostedSkillSheetOpen } from '@/lib/village/hosted-academy-sheet'
 import { KitButton, KitCard, KitPanel, KitProgress, KitTabs, KitTextField } from '../ui-kit'
 import {
   CHARACTER_MENU_LAYER,
@@ -37,7 +37,6 @@ import {
   readerContent,
   readerTrainee,
   setAcademyMapShown,
-  startAcademyRefresh,
   subscribeAcademy,
   useAcademyEnabled,
 } from './academy-store'
@@ -195,10 +194,10 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
 
   return (
     <KitCard>
-      <div className="flex flex-col items-center gap-3">
-        <button type="button" title="Change your picture" data-character-picture onClick={() => setChoosing(value => !value)} className="group relative h-36 w-36 overflow-hidden rounded-full" style={{ boxShadow: '0 0 0 2px var(--kit-accent, rgba(201,162,86,0.7)), 0 0 26px rgba(245,201,106,0.3)' }}>
+      <div className="flex flex-col items-center gap-3 [@media(max-height:500px)]:gap-2">
+        <button type="button" title="Change your picture" data-character-picture onClick={() => setChoosing(value => !value)} className="group relative h-36 w-36 overflow-hidden rounded-full [@media(max-height:500px)]:h-16 [@media(max-height:500px)]:w-16" style={{ boxShadow: '0 0 0 2px var(--kit-accent, rgba(201,162,86,0.7)), 0 0 26px rgba(245,201,106,0.3)' }}>
           {/* The first letter underneath; the picture over it, or gone if it does not load. */}
-          <span className={`${TEXT.title} absolute inset-0 flex items-center justify-center text-[56px]`}>{badgeInitialsForName(shownName)}</span>
+          <span className={`${TEXT.title} absolute inset-0 flex items-center justify-center text-[56px] [@media(max-height:500px)]:text-[28px]`}>{badgeInitialsForName(shownName)}</span>
           {picture && (
             // eslint-disable-next-line @next/next/no-img-element
             <img key={picture} src={picture} alt="" className="relative h-full w-full object-cover" onError={event => { event.currentTarget.style.display = 'none' }} />
@@ -224,14 +223,14 @@ function WhoYouAre({ profile, onPickAvatar }: { profile: Profile; onPickAvatar: 
           </div>
         ) : (
           <div className="text-center">
-            <div className={`${TEXT.title} text-[24px] leading-tight`} data-character-name>{shownName}</div>
+            <div className={`${TEXT.title} text-[24px] leading-tight [@media(max-height:500px)]:text-[18px]`} data-character-name>{shownName}</div>
             {/* No level title (the owner, 26 Nov: drop them for now): Level 5 and nothing else. */}
-            <div className={`${TEXT.label} mt-1`}>Level {profile.level}</div>
-            {profile.bio && <div className={`${TEXT.note} mt-1`}>{profile.bio}</div>}
+            <div className={`${TEXT.label} mt-1 [@media(max-height:500px)]:mt-0.5`}>Level {profile.level}</div>
+            {profile.bio && <div className={`${TEXT.note} mt-1 [@media(max-height:500px)]:mt-0.5 [@media(max-height:500px)]:text-[12px]`}>{profile.bio}</div>}
           </div>
         )}
         {error && <div className={`${TEXT.note} text-center`} role="alert">{error}</div>}
-        <div className="flex flex-wrap justify-center gap-2">
+        <div className="flex flex-wrap justify-center gap-2 [@media(max-height:500px)]:gap-1.5">
           {!editing && <KitButton data-character-edit-name onClick={() => { setName(shownName); setBio(profile.bio || ''); setEditing(true) }}>Edit name and bio</KitButton>}
           <KitButton variant="primary" data-character-avatar onClick={onPickAvatar}>
             {profile.avatar_3d_url ? 'Change body' : 'Choose a body'}
@@ -287,10 +286,9 @@ function WizardStats({ profile }: { profile: Profile }) {
 }
 
 /**
- * The Academy's live map, its polling and this machine's accounts belong to the local Oasis. The deployed demo shows
- * the Skills and Keys tabs too (the owner, 15 Dec, for the workshop), but as browser-only panels: the public skill
- * catalog and a key checklist ticked in the visitor's own browser (HostedAcademyPanel; KeychainPanel routes itself),
- * never a local API.
+ * The Academy's live local polling and this machine's accounts belong to the local Oasis. The deployed demo shows the
+ * real interactive skill map and the workshop key checklist in the browser alone: fed from the public skill catalog
+ * and browser progress (HostedAcademyPanel; SkillMapBoard and KeychainPanel also fail closed), never a local API.
  */
 function useAcademyHere(): { academy: boolean; hosted: boolean } {
   const academy = useAcademyEnabled()
@@ -325,7 +323,7 @@ function CharacterTabView({ profile, onPickAvatar, onWearBody, focusSection }: {
   const body = worn || profile.avatar_3d_url || DEFAULT_PROFILE_AVATAR_3D_URL
 
   return (
-    <div className="grid h-full min-h-0 grid-cols-1 gap-4 overflow-y-auto pr-1 md:grid-cols-[minmax(240px,300px)_1fr]" data-character-tab="character">
+    <div className="grid h-full min-h-0 grid-cols-1 gap-4 overflow-y-auto pb-4 pr-1 md:grid-cols-[minmax(240px,300px)_1fr] [@media(max-height:500px)]:gap-2.5" data-character-tab="character">
       {/* Who you are */}
       <div className="flex flex-col gap-3">
         <WhoYouAre profile={profile} onPickAvatar={onPickAvatar} />
@@ -444,8 +442,6 @@ function Menu() {
     [],
   )
 
-  // The Academy's data: the village polls it already; elsewhere the menu does while it is open.
-  useEffect(() => (isVillageProfileClient() || hosted ? undefined : startAcademyRefresh()), [hosted])
   // The map and the keychain run only while their tab is on screen.
   useEffect(() => {
     setAcademyMapShown(academy && tab === 'skills')
@@ -462,8 +458,8 @@ function Menu() {
 
   return (
     <div
-      // Clear of the HUD rail (Menu, World, Spells, Agents) down the left edge.
-      className="fixed inset-0 flex items-center justify-center p-[3vh] md:pl-[180px] md:pr-[4vw]"
+      // Clear of the HUD rail (Menu, World, Spells, Agents) down the left edge, and clear of right FULLSCREEN/FPS on landscape phones.
+      className="fixed inset-0 flex items-center justify-center p-[3vh] max-[700px]:px-2 max-[700px]:pb-2 max-[700px]:pt-[108px] md:pl-[180px] md:pr-[4vw] [@media(max-height:500px)_and_(orientation:landscape)]:py-2 [@media(max-height:500px)_and_(orientation:landscape)]:pl-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:pr-[132px]"
       style={{ zIndex: 'var(--z-place)', background: 'radial-gradient(ellipse at center, rgba(5,8,18,0.5) 0%, rgba(2,4,10,0.8) 100%)', backdropFilter: 'blur(9px) saturate(0.8)', WebkitBackdropFilter: 'blur(9px) saturate(0.8)', animation: 'characterMenuIn 220ms ease-out' }}
       onMouseDown={event => { if (event.target === event.currentTarget) closeCharacter() }}
       onContextMenu={event => event.preventDefault()}
@@ -473,10 +469,10 @@ function Menu() {
         data-ui-panel="character-menu"
         title={profile ? `${resolveVisitorDisplayName(getOrCreatePresencePlayerId(), { profileName: profile.displayName, storedName: readStoredPresenceName() })} · Level ${profile.level}` : 'Character'}
         onClose={closeCharacter}
-        headerExtra={<div className="min-w-[280px]" role="tablist"><KitTabs tabs={tabs.map(item => ({ id: item.id, label: item.label, title: item.hint }))} active={shownTab} onChange={setCharacterTab} /></div>}
+        headerExtra={<div className="min-w-0 max-w-full sm:min-w-[220px]" role="tablist"><KitTabs tabs={tabs.map(item => ({ id: item.id, label: item.label, title: item.hint }))} active={shownTab} onChange={setCharacterTab} /></div>}
         className="h-full max-h-[940px] w-full max-w-[2000px]"
       >
-        <div className="relative h-full min-h-[60vh]">
+        <div className="relative h-full min-h-0 [@media(min-height:501px)]:min-h-[60vh]">
           <ProfileChangeToast />
           {shownTab === 'character' && <CharacterTabView profile={profile} onPickAvatar={() => setPicking(true)} onWearBody={avatarUrl => { void wearBody(avatarUrl) }} focusSection={focusSection} />}
           {shownTab === 'skills' && (
@@ -512,6 +508,10 @@ function railMenuOnTop(): boolean {
   return Boolean(top && ['spellbook', 'settings', 'world-menu'].includes(top.id))
 }
 
+export function CharacterMenuContent() {
+  return <Menu />
+}
+
 export function CharacterMenu() {
   const { open } = useCharacterState()
   const { academy } = useAcademyHere()
@@ -521,9 +521,12 @@ export function CharacterMenu() {
   // One of the rail's menus: opening it (K) closes the spell book, Settings or World, as they close each other.
   useRailMenuExclusion('character', open, closeCharacter)
   useLayer('character-menu', 'place', open, () => {
-    const reader = getAcademyState()
-    if (reader.reader && reader.readerMap) closeAcademyReader()
-    else closeCharacter()
+    if (isHostedSkillSheetOpen()) closeHostedSkillSheet()
+    else {
+      const reader = getAcademyState()
+      if (reader.reader && reader.readerMap) closeAcademyReader()
+      else closeCharacter()
+    }
   })
 
   // The menu needs a free mouse.
@@ -545,6 +548,7 @@ export function CharacterMenu() {
       if (!matchesControl(event.code, 'character') && event.code !== 'Escape') return
       const character = getCharacterState()
       const reader = getAcademyState()
+      const readerOpen = Boolean(reader.reader && reader.readerMap) || isHostedSkillSheetOpen()
       const action = characterKeyAction({
         code: event.code,
         ctrl: event.ctrlKey,
@@ -554,14 +558,15 @@ export function CharacterMenu() {
         typing: isTypingTarget(event.target),
         open: character.open,
         tab: character.tab,
-        readerOpen: Boolean(reader.reader && reader.readerMap),
+        readerOpen,
         agentOpen: Boolean(useOasisStore.getState().agentEngine.focusedAgentId),
         // K also works over another rail menu (the spell book, Settings, World): it replaces it (Hustler, 23 Nov).
         worldKeysFree: useInputManager.getState().can().enterFocuses || railMenuOnTop(),
       })
       // Esc with a sheet from the map open: the sheet goes (the village's reader does this too; elsewhere it is us).
-      if (!action && event.code === 'Escape' && character.open && reader.reader && reader.readerMap && !isTypingTarget(event.target)) {
-        closeAcademyReader()
+      if (!action && event.code === 'Escape' && character.open && readerOpen && !isTypingTarget(event.target)) {
+        if (isHostedSkillSheetOpen()) closeHostedSkillSheet()
+        else closeAcademyReader()
         event.preventDefault()
         event.stopImmediatePropagation()
         return

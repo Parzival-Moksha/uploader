@@ -9,7 +9,7 @@
 import { attachmentsFromResult, attachmentForReadImage } from './files.js';
 import { ENGINE_NOTE } from './voice.js';
 import { fromWords, readOriginLine } from './origin.js';
-import { SCHEDULE_NOTE } from './schedule.js';
+import { SCHEDULE_NOTE, labelOfNote } from './schedule.js';
 
 /**
  * The short line an agent wrote for the owner inside a turn another agent started (Anorak 5 Dec 18:28, the owner: 'only
@@ -91,11 +91,11 @@ export function toolResultText(content) {
 const EYES_NOTE = ENGINE_NOTE;
 /** The who-you-are note inside a text (a message that went to another window through the bridge carries it inline). */
 const YOU_NOTE_INLINE = /\s*\[Oasis you: [^\]]*\]/g;
-function textOfUserContent(content) {
+function textOfUserContent(content, uncut = false) {
   const text = typeof content === 'string' ? content
     : Array.isArray(content) ? content.filter((b) => b?.type === 'text' && !EYES_NOTE.test(b.text || '')).map((b) => b.text).join('\n')
       : '';
-  return text.includes('[Oasis you: ') ? text.replace(YOU_NOTE_INLINE, '') : text;
+  return !uncut && text.includes('[Oasis you: ') ? text.replace(YOU_NOTE_INLINE, '') : text;
 }
 
 function contextFromUsage(u) {
@@ -131,12 +131,13 @@ export class Normalizer {
   /**
    * @param {string} agentId
    * @param {(kind: string, payload?: object) => void} emit
-   * @param {{mode: 'live'|'observe'}} opts
+   * @param {{mode?: 'live'|'observe', uncut?: boolean}} opts
    */
-  constructor(agentId, emit, { mode = 'live' } = {}) {
+  constructor(agentId, emit, { mode = 'live', uncut = false } = {}) {
     this.agentId = agentId;
     this.emit = emit;
     this.mode = mode;
+    this.uncut = uncut; // a user's words whole, for a thread that moves along word for word (thread-brief.js); the page gets 4000 characters
     this.lastInitKey = '';
     this.turn = this.freshTurn();
     this.agentCalls = new Map(); // toolUseId -> {taskId, background, ended}
@@ -146,6 +147,8 @@ export class Normalizer {
     this.readPaths = new Map(); // toolUseId -> file_path of a Read (an image Read shows the picture)
     this.model = null;
     this.contextTokens = null;
+    /** Told the context of each model call as it starts (agent.js), or null. */
+    this.onContext = null;
     this.contextWindow = null;
     this.sessionId = null;
   }
@@ -247,6 +250,7 @@ export class Normalizer {
     if (!msg.parent_tool_use_id) {
       if (e?.type === 'message_start' && e.message?.usage) {
         const u = e.message.usage;
+        if (contextFromUsage(u)) this.onContext?.(contextFromUsage(u));
         this.turn.callOpen = { in: u.input_tokens ?? 0, out: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0 };
       } else if (e?.type === 'message_delta' && this.turn.callOpen) {
         const call = this.turn.callOpen;
@@ -273,7 +277,7 @@ export class Normalizer {
     if (!parentToolUseId) {
       if (message.model && message.model !== '<synthetic>') this.model = message.model;
       const ctx = contextFromUsage(message.usage);
-      if (ctx) this.contextTokens = ctx;
+      if (ctx) { this.contextTokens = ctx; this.onContext?.(ctx); }
     }
     for (const b of blocks) {
       if (b.type === 'text' && b.text) {
@@ -406,6 +410,8 @@ export class Normalizer {
     }
   }
 
+  userText(text) { return this.uncut ? text : clip(text, 4000); }
+
   onUser(msg) {
     const content = msg.message?.content;
     const parentToolUseId = msg.parent_tool_use_id || null;
@@ -415,7 +421,7 @@ export class Normalizer {
       return;
     }
     if (parentToolUseId) return; // subagent's own prompt; already in subagent.start
-    const text = textOfUserContent(content);
+    const text = textOfUserContent(content, this.uncut);
     if (!text) return;
     // A background subagent finished (or a resumed one stopped again): the CLI tells the model with a
     // user-role <task-notification>. Not the owner talking: it ends the subagent, and the model takes a turn on it.
@@ -425,7 +431,7 @@ export class Normalizer {
       if (toolUseId && this.agentCalls.has(toolUseId)) this.endSubagent(toolUseId, { status: note.status, summary: note.summary || note.result });
       this.openTurn();
       // Still in the thread: the Oasis folds it into a closed "Subagent finished" pill (village-thread.ts).
-      this.emit('user', { text: clip(text, 4000), uuid: msg.uuid || null, replay: !!msg.isReplay });
+      this.emit('user', { text: this.userText(text), uuid: msg.uuid || null, replay: !!msg.isReplay });
       return;
     }
     if (/^\[Request interrupted by user/.test(text)) return this.emit('notice', { subtype: 'interrupted', text });
@@ -435,12 +441,13 @@ export class Normalizer {
     // A wake-up from the agent's schedule (schedule.js): the note is hidden, the thread tags the message instead.
     const scheduled = Array.isArray(content) ? content.map((b) => (b?.type === 'text' ? SCHEDULE_NOTE.exec(b.text || '') : null)).find(Boolean)?.[1] : null;
     // Who it came from, as the engine wrote it (origin.js): read back from the transcript, the line itself not shown.
-    const stamped = readOriginLine(text);
+    // A wake-up is the schedule's, whatever its words start with (one planted before they were cleaned; Hacker, 24 Dec).
+    const stamped = scheduled ? null : readOriginLine(text);
     // Who it is from, as a field (origin.js fromWords; Anorak 3 Dec 11:28): yesterday's threads fold too. The engine's
     // carry-on notes after a restart, a limit or a lost line are not stamped: known by their fixed words.
-    const label = scheduled ? scheduled.split(/, (?:due |\d\d:\d\d)/)[0] : null;
-    const from = scheduled ? { kind: 'schedule', name: label } : stamped ? fromWords(stamped.words) : /^(The engine restarted while you were working|Your last turn was cut off: )/.test(text) ? { kind: 'resume' } : { kind: 'owner', via: 'page' };
-    this.emit('user', { text: clip(stamped ? stamped.text : text, 4000), uuid: msg.uuid || null, replay: !!msg.isReplay, ...(stamped ? { origin: stamped.words } : {}), from, ...(label ? { scheduled: label } : {}) });
+    const label = scheduled ? labelOfNote(scheduled) : null;
+    const from = scheduled ? { kind: 'schedule', name: label } : stamped ? fromWords(stamped.words) : /^(The engine restarted while you were working|Your last turn was cut off(: | before you were moved here))/.test(text) ? { kind: 'resume' } : { kind: 'owner', via: 'page' };
+    this.emit('user', { text: this.userText(stamped ? stamped.text : text), uuid: msg.uuid || null, replay: !!msg.isReplay, ...(stamped ? { origin: stamped.words } : {}), from, ...(label ? { scheduled: label } : {}) });
   }
 
   onToolResult(b, toolUseResult, parentToolUseId) {

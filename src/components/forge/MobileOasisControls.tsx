@@ -24,6 +24,7 @@ import { bindTouchLook, selectAtTouchPoint } from '@/lib/touch-look'
 import { EmoteDanceButton } from './EmoteDanceButton'
 import { ACTION_BUTTON_CSS } from './action-button-css'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
+import { clamp } from '@/lib/math'
 
 const PAD_RADIUS = 48
 
@@ -44,10 +45,6 @@ function spatialActionLabel(object: SpatialWebObject): { label: string; disabled
   if (object.type === 'text') return { label: 'Edit', disabled: false }
   if (object.type === 'slider') return { label: 'Adjust', disabled: false }
   return { label: 'Interact', disabled: false }
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value))
 }
 
 function finiteNumber(value: unknown, fallback: number): number {
@@ -909,7 +906,7 @@ function MobileRoomTalk() {
   if (!offered) return null
   return <button type="button" aria-pressed={locked} data-mobile-talk="" data-mab="blue"
     aria-label={locked ? 'Stop talking' : 'Hold to talk, slide up to lock'}
-    className="mab pointer-events-auto !absolute bottom-[calc(9rem+var(--oasis-dock-h,0px))] left-4 [@media(min-width:480px)_and_(max-height:540px)]:left-36 [@media(min-width:480px)_and_(max-height:540px)]:bottom-[calc(3rem+var(--oasis-dock-h,0px))] h-12 w-24 touch-none select-none"
+    className="mab pointer-events-auto !absolute bottom-[calc(9rem+var(--oasis-dock-h,0px))] left-4 [@media(min-width:480px)_and_(max-height:540px)]:left-36 [@media(min-width:480px)_and_(max-height:540px)]:bottom-[calc(3rem+var(--oasis-dock-h,0px))] h-12 min-w-[116px] w-auto whitespace-nowrap px-[18px] text-[10px] tracking-[0.06em] touch-none select-none"
     onContextMenu={e => e.preventDefault()}
     onPointerDown={e => {
       if (e.button !== 0) return

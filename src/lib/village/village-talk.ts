@@ -154,7 +154,7 @@ function writtenAfterTake(entries: readonly AgentLogEntry[], index: number, mess
 }
 
 /** Taken after this turn's end: it stands in the thread where it was written, but a later turn answers it. */
-const takenAfter = (entry: AgentLogEntry, end: Moment) => entry.type === 'user' && isTaken(entry) && typeof entry.takenAt === 'number' && isLater(takeOf(entry), end) === true
+export const takenAfter = (entry: AgentLogEntry, end: Moment) => entry.type === 'user' && isTaken(entry) && typeof entry.takenAt === 'number' && isLater(takeOf(entry), end) === true
 
 /**
  * The log cut at each turn's end; a message taken after that end moves to the turn that took it: sent while the turn ran,

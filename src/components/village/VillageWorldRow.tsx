@@ -1,14 +1,9 @@
 'use client'
 
-// ░▒▓ VILLAGE WORLD ROW — Settings > Agents: do agents live in one world, or come with the owner? ▓▒░
-// The owner (2026-11-20): "I just kinda wanna have it A/B… for most people, including me, it will make more sense for
-// agents to chill in one world… one agent only could exist in one world, except if I specifically request it."
-//   Agents live in one world (default): each agent is in its own world (village-worlds.ts): its own home, else the
-//   village's world. Agents set to "Follow across worlds" (Anorak) still come along.
-//   Agents come with me: everyone appears wherever he is (as before 2026-11-20).
-// 27 Nov: choosing "one world" set the village's world to the world he stood in (a brand-new private world), and the
-// whole village moved there. Now choosing it takes the world the agents' homes are in; the village's world is shown
-// by name, and moving it to the world he is in is its own button.
+// ░▒▓ ONLINE COMPANIONS DEFAULT — Settings > Agents: default companion rule across local & online worlds ▓▒░
+// Unifies the old "Agents live in one world / Agents come with me" and "Follow across worlds" rule into one clear
+// default: either only agents with "Follow me" on travel with you across local and online worlds (default), or
+// everyone comes along (subject to online room caps: 8 in your own online world, 4 as a guest).
 
 import { useState } from 'react'
 import { KitButton, KitTabs } from '@/components/ui-kit'
@@ -26,7 +21,7 @@ export function VillageWorldRow() {
   const [busy, setBusy] = useState(false)
   const worldName = useOasisStore(s => s.worldRegistry.find(entry => entry.id === (s.viewingWorldId || s.activeWorldId))?.name || '')
   const village = getVillageHomesFile().villageWorld
-  // Unset is one world too (the page sets it to the world the agents' homes are in); "with" is a choice.
+  // Unset is followers-only too (each agent stays in its home world); "with" brings everyone along.
   const mode: Mode = village === VILLAGE_EVERYWHERE ? 'with' : 'one'
   const here = currentVillageWorld()
   const hereIsStage = !here || isStageWorldName(worldName)
@@ -39,34 +34,33 @@ export function VillageWorldRow() {
   const choose = (next: Mode) => {
     if (busy || next === mode) return
     if (next === 'with') { save(VILLAGE_EVERYWHERE); return }
-    // One world: where their homes are, not where he happens to stand (only a fresh Oasis takes this world).
     const world = villageHomeWorld() ?? (hereIsStage ? null : here)
     if (!world) { showNotice('Go to the world they should live in first.', 'warn', { hint: true }); return }
     save(world)
   }
   const elsewhere = mode === 'one' && village && village !== here && !hereIsStage
   return (
-    <div className="py-1.5" data-village-world={village === VILLAGE_EVERYWHERE ? 'with-me' : village || 'one'}>
+    <div className="py-1" data-online-companions-default={mode} data-village-world={village === VILLAGE_EVERYWHERE ? 'with-me' : village || 'one'}>
       <KitTabs<Mode>
         tabs={[
-          { id: 'one', label: 'Agents live in one world', title: 'Each agent stays in its world; the Agents menu reaches it from anywhere' },
-          { id: 'with', label: 'Agents come with me', title: 'Everyone appears wherever you are' },
+          { id: 'one', label: 'Followers only', title: 'Each agent stays in its home world; agents with Follow me on join you across local and online worlds' },
+          { id: 'with', label: 'Bring everyone', title: 'Everyone follows you across local worlds and joins online worlds up to the room cap' },
         ]}
         active={mode}
         onChange={choose}
       />
-      <div className="kit-hint mt-1">
+      <div className="kit-hint mt-1.5">
         {mode === 'with'
-          ? 'Everyone appears wherever you are.'
-          : `They live in ${village ? villageWorldName(village) : 'the world their homes are in'}: each agent in its own home world if it has one, the others there. Only agents with "Follow across worlds" on (Anorak) come along when you change worlds. From any world the Agents menu reaches the others: Call here or Go there.`}
+          ? 'Everyone appears wherever you go locally; online worlds bring up to 8 companions in your own world (4 as a guest), followers first.'
+          : `Agents live in ${village ? villageWorldName(village) : 'their home world'}. Those set to follow across worlds join you in other local and online worlds (up to 8 in your own online world, 4 as a guest); turning Follow me on in an agent's panel includes it.`}
       </div>
       {elsewhere && (
-        <div className="mt-1.5">
+        <div className="mt-2">
           <KitButton
             onClick={() => { if (!busy && here) save(here) }}
-            title={`The agents without a home of their own move from ${villageWorldName(village)} to ${worldName || 'this world'}`}
+            title={`Move agents without a home of their own from ${villageWorldName(village)} to ${worldName || 'this world'}`}
           >
-            Move them to {worldName || 'this world'}
+            Move village home to {worldName || 'this world'}
           </KitButton>
         </div>
       )}

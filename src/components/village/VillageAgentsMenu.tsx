@@ -6,13 +6,16 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { GameMenuButton } from '@/components/forge/GameMenuButton'
-import { KitButton, KitPanel, useKitStyle } from '../ui-kit'
-import { AgentMenuRow, VoiceMenuRows, useVoiceWindows } from './AgentMenuRow'
+import { KitButton, KitChip, KitPanel, useKitStyle } from '../ui-kit'
+import { AgentMenuRow, VoiceMenuRows, useFilteredVoiceWindows, useVoiceWindows } from './AgentMenuRow'
+import { AgentSearchBar } from './AgentSearchBar'
+import { runtimeWord } from '../../lib/agent-engine-types'
+import { matchesAgentSearch, normalizeSearchQuery } from '../../lib/village/agents-search'
 import { useOasisStore } from '../../store/oasisStore'
 import { selectAttentionQueue, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { formatElapsed, subagentLook, visibleSubagents, type SubagentLook } from '../../lib/village/village-subagents'
-import { focusVillageAgent, focusVillageSubagent, getSessionPanelGeometry, getVillageScreen, openVillagePicker, subscribeVillageScreen } from './village-actions'
+import { focusVillageAgent, focusVillageSubagent, focusVillageVoiceWindow, getSessionPanelGeometry, getVillageScreen, openVillagePicker, subscribeVillageScreen } from './village-actions'
 import { VILLAGE_HELPERS_COLOR, cwdLabel, missionsNote, villageAgentLook } from './village-status'
 import { wakeLine } from '../../lib/village/village-schedule'
 import { CUT_NAME_LENGTH, agentModelLine, fullAgentName, sessionTitles } from './village-agent-labels'
@@ -65,6 +68,8 @@ interface Row {
   helpers: HelperRow[]
   /** "wakes 14:00" (engine schedule.js), or '' when nothing wakes it. */
   wake: string
+  /** Search-only extra terms (title, role, runtime/harness, raw status, build title, full cwd). */
+  searchMeta: string
 }
 
 function rowKey(agent: EngineAgentState, titles: Map<string, string>, now: number): string {
@@ -72,14 +77,28 @@ function rowKey(agent: EngineAgentState, titles: Map<string, string>, now: numbe
   const helpers = visibleSubagents(agent, now).map(sub => [sub.key, subagentLook(sub), sub.description, sub.startedAt].join('\u0003')).join('\u0004')
   const note = missionsNote(agent)
   const label = note && look.label.endsWith(note) ? look.label.slice(0, -note.length) : look.label
+  const role = (agent as { role?: string | null }).role || ''
+  const searchMeta = [
+    agent.title || '',
+    role,
+    agent.runtime || '',
+    runtimeWord(agent.runtime),
+    agent.model || '',
+    agent.resolvedModel || '',
+    agent.status || '',
+    agent.statusReason || '',
+    agent.cwd || '',
+    agent.buildBody?.title || '',
+    agent.building?.title || '',
+  ].filter(Boolean).join(' ')
   return [agent.id, fullAgentName(agent, titles), look.color, label, agent.owned ? '' : '1', cwdLabel(agent.cwd), helpers,
-    wakeLine(agent.nextWake, now) || '', agent.openMissions, agentModelLine(agent)].join('\u0001')
+    wakeLine(agent.nextWake, now) || '', agent.openMissions, agentModelLine(agent), searchMeta].join('\u0001')
 }
 
 function parseRow(item: string): Row {
-  const [id, name, color, label, observed, repo, helpers, wake, missions, model] = item.split('\u0001')
+  const [id, name, color, label, observed, repo, helpers, wake, missions, model, searchMeta = ''] = item.split('\u0001')
   return {
-    id, name, color, label, repo, observed: observed === '1', wake, missions: Number(missions), model,
+    id, name, color, label, repo, observed: observed === '1', wake, missions: Number(missions), model, searchMeta,
     helpers: helpers ? helpers.split('\u0004').map(part => {
       const [key, subLook, description, startedAt] = part.split('\u0003')
       return { key, look: subLook as SubagentLook, description, startedAt: Number(startedAt) }
@@ -219,7 +238,7 @@ function HelperLine({ agentId, helper, now, focused, onPicked }: { agentId: stri
       type="button"
       onClick={() => { if (focusVillageSubagent(agentId, helper.key)) onPicked() }}
       title={`${helper.description}: ${running ? 'working' : helper.look}. Click to see its work.`}
-      className={`flex w-full items-start gap-1.5 rounded px-1.5 py-1 text-left transition hover:bg-current/10 ${focused ? 'underline' : ''}`}
+      className={`flex w-full items-start gap-1.5 rounded px-1.5 py-1 text-left transition hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)] ${focused ? 'underline' : ''}`}
     >
       <span className="mt-[5px] text-[9px] leading-none opacity-50">↳</span>
       <span className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${running ? 'animate-pulse' : ''}`} style={{ background: color, boxShadow: `0 0 6px ${color}` }} />
@@ -283,6 +302,8 @@ export function VillageAgentsMenu() {
   const activeWorldId = useOasisStore(s => s.activeWorldId)
   const selfFolded = useSelfOpenedFold(!chosen && !savedCollapsed, activeWorldId)
   const collapsed = savedCollapsed || (!chosen && selfFolded)
+  const [searchQuery, setSearchQuery] = useState('')
+  const visibleVoices = useFilteredVoiceWindows(voices, searchQuery)
   // What the quest hints read (lib/village/agents-list-state.ts): is the list standing open, and is the village empty.
   useEffect(() => { setAgentsListState({ open: !collapsed && !screenAgentId, empty: villageEmpty }) }, [collapsed, screenAgentId, villageEmpty])
   useEffect(() => () => setAgentsListState({ open: false, empty: false }), [])
@@ -312,8 +333,10 @@ export function VillageAgentsMenu() {
 
   const rows = rowsKey ? rowsKey.split('\u0002').map(parseRow) : []
   const worldGroups = groupAgentsByWorld(rows.map(row => row.id), villageAgentWorld, currentVillageWorld(), world => villageWorldName(world))
-  const groupHeading = new Map<string, string>()
-  if (worldGroups.length > 1) worldGroups.forEach(group => groupHeading.set(group.ids[0], group.here ? `Here · ${group.name}` : group.name))
+  const worldNameByAgent = new Map<string, string>()
+  for (const group of worldGroups) {
+    for (const id of group.ids) worldNameByAgent.set(id, group.here ? `Here ${group.name}` : group.name)
+  }
   const worldOrder = new Map(worldGroups.flatMap(group => group.ids).map((id, index) => [id, index]))
   const attention = new Set(attentionKey ? attentionKey.split(',') : [])
   // Who needs you comes first (the owner, 2026-11-21), in the attention queue's order, each with its reason
@@ -321,18 +344,53 @@ export function VillageAgentsMenu() {
   const queueOrder = new Map((attentionKey ? attentionKey.split(',') : []).map((id, index) => [id, index]))
   const rank = (id: string) => queueOrder.get(id) ?? Number.MAX_SAFE_INTEGER
   rows.sort((a, b) => rank(a.id) - rank(b.id) || (worldOrder.get(a.id) ?? 0) - (worldOrder.get(b.id) ?? 0))
+
+  const searching = normalizeSearchQuery(searchQuery).length > 0
+  const visibleRows = searching
+    ? rows.filter(row => {
+        const needs = attention.has(row.id)
+        return matchesAgentSearch([
+          row.name,
+          row.model,
+          row.label,
+          row.repo,
+          row.searchMeta,
+          row.observed ? 'watched' : '',
+          needs ? 'needs you attention' : '',
+          worldNameByAgent.get(row.id),
+          ...row.helpers.map(h => h.description),
+        ], searchQuery)
+      })
+    : rows
+
+  const groupHeading = new Map<string, string>()
+  if (worldGroups.length > 1) {
+    for (const group of worldGroups) {
+      const first = visibleRows.find(row => group.ids.includes(row.id))
+      if (first) groupHeading.set(first.id, group.here ? `Here · ${group.name}` : group.name)
+    }
+  }
   if (attention.size) {
-    const firstNeeding = rows.find(row => attention.has(row.id))
+    const firstNeeding = visibleRows.find(row => attention.has(row.id))
     if (firstNeeding) {
       // The world headings move to the first row of each world that is not in "Needs you".
       groupHeading.clear()
       groupHeading.set(firstNeeding.id, 'Needs you')
       for (const group of worldGroups) {
-        const first = rows.find(row => !attention.has(row.id) && group.ids.includes(row.id))
+        const first = visibleRows.find(row => !attention.has(row.id) && group.ids.includes(row.id))
         if (first) groupHeading.set(first.id, worldGroups.length > 1 ? (group.here ? `Here · ${group.name}` : group.name) : 'The others')
       }
     }
   }
+  const totalAgentCount = rows.length + voices.length
+  const visibleCount = visibleRows.length + visibleVoices.length
+  const stickySearchBg = kit === 'parchment'
+    ? '#e6d3a7'
+    : kit === 'rune'
+      ? '#24190f'
+      : kit === 'forged'
+        ? 'rgba(14,15,20,0.96)'
+        : 'rgba(14,16,24,0.92)'
   const helpersWorking = rows.reduce((sum, row) => sum + row.helpers.filter(helper => helper.look === 'running').length, 0)
   const geometry = getSessionPanelGeometry(viewport.width, viewport.height)
   const top = railBottom + 12
@@ -427,6 +485,31 @@ export function VillageAgentsMenu() {
           style={{ width: listWidth, maxHeight: listMaxHeight, marginTop: lift ? -lift : undefined, flex: phone ? undefined : '0 0 auto' }}
         >
           <div ref={contentRef} className="flow-root">
+          {/* Sticky live-filter Search bar when the village has agents so 60+ lists never require scrolling. */}
+          {totalAgentCount > 0 && (
+            <div
+              data-agents-search
+              className="sticky top-0 z-10 -mx-1 mb-2 px-1 pb-2 pt-0.5"
+              style={{ background: stickySearchBg, borderBottom: '1px solid color-mix(in srgb, currentColor 14%, transparent)' }}
+            >
+              <AgentSearchBar
+                value={searchQuery}
+                onChange={setSearchQuery}
+                ariaLabel="Filter agents by name, role, model, or status"
+                placeholder="Search name, role, model, status…"
+                countLabel={searching ? `Showing ${visibleCount} of ${totalAgentCount}` : undefined}
+                stopEscapeWhenEmpty
+                onSubmit={() => {
+                  if (visibleCount !== 1) return
+                  if (visibleRows.length === 1) {
+                    if (focusVillageAgent(visibleRows[0].id)) setCollapsed(true)
+                  } else if (visibleVoices.length === 1) {
+                    if (focusVillageVoiceWindow(visibleVoices[0].id)) setCollapsed(true)
+                  }
+                }}
+              />
+            </div>
+          )}
           {/* An empty village: one invitation, the guide (GuideInvite.tsx). */}
           {villageEmpty && <GuideInvite />}
           {rows.length === 0 && !voices.length && !villageEmpty && (
@@ -440,7 +523,13 @@ export function VillageAgentsMenu() {
               </KitButton>
             </div>
           )}
-          {rows.map(row => {
+          {searching && visibleCount === 0 && (
+            <div className="flex flex-col items-start gap-2 px-2 py-3 text-[12px]" data-agents-search-empty>
+              <div className="opacity-80">No agents match &ldquo;{searchQuery.trim()}&rdquo;.</div>
+              <KitChip type="button" onClick={() => setSearchQuery('')}>Clear search</KitChip>
+            </div>
+          )}
+          {visibleRows.map(row => {
             const focused = row.id === focusedId
             const needs = attention.has(row.id)
             return (
@@ -464,18 +553,22 @@ export function VillageAgentsMenu() {
               </div>
             )
           })}
-          <VoiceMenuRows voices={voices} onPicked={() => setCollapsed(true)} />
-          {(rows.length > 0 || (voices.length > 0 && !villageEmpty)) && <SummonMoreLine />}
-          {/* His log (mission agents-log, 5 Dec): what concerns him, from every agent, newest first: needs you / done / broke. */}
-          <div className="mt-2 border-t border-current/20 px-1.5 pt-2" data-agents-owner-log>
-            <div className="kit-label">For you</div>
-            <div className="max-h-[320px] overflow-y-auto [scrollbar-width:thin]"><OwnerLogList onOpened={() => setCollapsed(true)} /></div>
-          </div>
-          {/* Notices: what happened (a microphone fell back, an agent failed, a build is ready), newest first. */}
-          <div className="mt-2 border-t border-current/20 px-1.5 pt-2" data-agents-notices>
-            <div className="kit-label">Notices</div>
-            <div className="max-h-[240px] overflow-y-auto [scrollbar-width:thin]"><NoticeLogList /></div>
-          </div>
+          <VoiceMenuRows voices={visibleVoices} onPicked={() => setCollapsed(true)} />
+          {!searching && (rows.length > 0 || (voices.length > 0 && !villageEmpty)) && <SummonMoreLine />}
+          {!searching && (
+            <>
+              {/* His log (mission agents-log, 5 Dec): what concerns him, from every agent, newest first: needs you / done / broke. */}
+              <div className="mt-2 border-t border-[color-mix(in_srgb,currentColor_20%,transparent)] px-1.5 pt-2" data-agents-owner-log>
+                <div className="kit-label">For you</div>
+                <div className="max-h-[320px] overflow-y-auto [scrollbar-width:thin]"><OwnerLogList onOpened={() => setCollapsed(true)} /></div>
+              </div>
+              {/* Notices: what happened (a microphone fell back, an agent failed, a build is ready), newest first. */}
+              <div className="mt-2 border-t border-[color-mix(in_srgb,currentColor_20%,transparent)] px-1.5 pt-2" data-agents-notices>
+                <div className="kit-label">Notices</div>
+                <div className="max-h-[240px] overflow-y-auto [scrollbar-width:thin]"><NoticeLogList /></div>
+              </div>
+            </>
+          )}
           </div>
         </KitPanel>
       )}

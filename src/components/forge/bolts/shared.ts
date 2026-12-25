@@ -114,7 +114,6 @@ export function recordQuestTargetHit(
   reported: Set<string>,
 ) {
   const activeWorldId = useOasisStore.getState().activeWorldId
-  window.dispatchEvent(new CustomEvent('oasis:firebolt-hit', { detail: { targetId, position, worldId: activeWorldId } }))
   if (activeWorldId !== QUEST_ZERO_WORLD_ID || !isQuestFireboltTarget(targetId)) return
   if (reported.has(targetId)) return
   reported.add(targetId)

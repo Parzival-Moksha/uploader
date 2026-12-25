@@ -10,7 +10,7 @@ import { getRequiredOasisUserId } from '@/lib/session'
 import { levelFromXp, levelProgress, xpToNextLevel, getLevelTitle } from '@/lib/xp'
 import { profileXp } from '@/lib/profile-xp'
 import { FREE_CREDITS } from '@/lib/conjure/types'
-import { DEFAULT_PROFILE_AVATAR_3D_URL, DEFAULT_PROFILE_DISPLAY_NAME, starterAvatar3dUrl, starterDisplayName } from '@/lib/profile-defaults'
+import { DEFAULT_PROFILE_AVATAR_3D_URL, DEFAULT_PROFILE_DISPLAY_NAME, isHostedProfileDefaults, starterAvatar3dUrl, starterDisplayName } from '@/lib/profile-defaults'
 import { DEFAULT_PLAYER_SKILLS, buildPlayerProgression, withPassiveMana } from '@/lib/player-progression'
 import { getPlayerProgressionState } from '@/lib/player-progression-server'
 import { normalizeProfileAvatarUrl } from '@/lib/profile-avatar-url'
@@ -61,6 +61,8 @@ async function serializeProfile(p: Awaited<ReturnType<typeof ensureProfile>>) {
     xpToNext: toNext,
     needsOnboarding: totalXp === 0,
     displayName: p.displayName,
+    // Hosted only: this name or body was dealt, not chosen, so signing in never puts it over a person's own (local-claim.ts).
+    ...(isHostedProfileDefaults() ? { starterName: p.displayName === starterDisplayName(p.userId), starterAvatar: p.avatar3dUrl === starterAvatar3dUrl(p.userId) } : {}),
     bio: p.bio,
     avatar_url: normalizeProfileAvatarUrl(p.avatarUrl),
     avatar_3d_url: p.avatar3dUrl,

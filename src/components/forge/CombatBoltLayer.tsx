@@ -31,6 +31,7 @@ import { preloadSpellSoundManifest, spellSoundFor, spellSoundUrlsFor } from '@/l
 import { useWorldWalkable } from '@/lib/ui-kit/image-pool'
 import { loadAnimationClip } from '@/lib/forge/animation-library'
 import { scheduleIdleWork } from '@/lib/schedule-idle-work'
+import { precompileArrivalShaders } from '@/lib/forge/scene-warmup'
 import { questWorldLoaded } from '@/lib/first-quests/quiet-worlds'
 import { castGestureFor } from './combat-stance'
 import { useOasisStore } from '@/store/oasisStore'
@@ -643,32 +644,63 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
   }, [castBolt, enabled, gl])
 
   // Firebolt and the armed spell get their programs first. Keep the warm materials mounted
-  // so Three can reuse them. The other existing warmups run in idle periods after entry.
+  // so Three can reuse them. The remaining warmups run one small batch at a time in idle
+  // periods after entry, compiling asynchronously via KHR_parallel_shader_compile before drawing.
   const [warmGroups, setWarmGroups] = useState<WarmupGroup[]>([])
+  const mountedWarmGroupsRef = useRef<Set<WarmupGroup>>(new Set())
+  const activeIdleGroupRef = useRef<WarmupGroup | null>(null)
+  const advanceIdleRef = useRef<(() => void) | null>(null)
+
+  const mountWarmGroup = useCallback((group: WarmupGroup) => {
+    if (mountedWarmGroupsRef.current.has(group)) return false
+    mountedWarmGroupsRef.current.add(group)
+    setWarmGroups(current => current.includes(group) ? current : [...current, group])
+    return true
+  }, [])
+
+  const handleWarmGroupDone = useCallback((group: WarmupGroup) => {
+    if (activeIdleGroupRef.current === group) {
+      activeIdleGroupRef.current = null
+      advanceIdleRef.current?.()
+    }
+  }, [])
+
   useEffect(() => {
     if (!worldReady || !walkable || !warmOnLoad) return
-    setWarmGroups(current => {
-      const next = new Set(current).add('firebolt')
-      if (selectedBolt) next.add(selectedBolt)
-      return next.size === current.length ? current : [...next]
-    })
-  }, [worldReady, walkable, warmOnLoad, selectedBolt])
+    mountWarmGroup('firebolt')
+    if (selectedBolt) mountWarmGroup(selectedBolt)
+  }, [worldReady, walkable, warmOnLoad, selectedBolt, mountWarmGroup])
 
   useEffect(() => {
     if (!worldReady || !walkable || !warmOnLoad || !enabled) return
-    const groups: WarmupGroup[] = ['lightning-bolt', 'ice-bolt', 'placement']
+    let idx = 0
+    let cancelled = false
     let cancelIdle = () => {}
-    const next = () => {
-      const group = groups.shift()
-      if (!group) return
+    const scheduleNext = () => {
+      if (cancelled || activeIdleGroupRef.current !== null) return
+      while (idx < IDLE_WARMUP_QUEUE.length && mountedWarmGroupsRef.current.has(IDLE_WARMUP_QUEUE[idx])) {
+        idx += 1
+      }
+      if (idx >= IDLE_WARMUP_QUEUE.length) return
+      const group = IDLE_WARMUP_QUEUE[idx++]
       cancelIdle = scheduleIdleWork(() => {
-        setWarmGroups(current => current.includes(group) ? current : [...current, group])
-        next()
+        if (cancelled) return
+        if (!mountWarmGroup(group)) {
+          scheduleNext()
+          return
+        }
+        activeIdleGroupRef.current = group
       })
     }
-    next()
-    return () => cancelIdle()
-  }, [worldReady, walkable, warmOnLoad, enabled])
+    advanceIdleRef.current = scheduleNext
+    scheduleNext()
+    return () => {
+      cancelled = true
+      cancelIdle()
+      if (advanceIdleRef.current === scheduleNext) advanceIdleRef.current = null
+      activeIdleGroupRef.current = null
+    }
+  }, [worldReady, walkable, warmOnLoad, enabled, mountWarmGroup])
 
   // ─═̷─ Thunder flash: one DOM div, its opacity set from the frame loop (no React state) ─═̷─
   useEffect(() => {
@@ -775,7 +807,7 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
   const fx = fxRef.current
   return (
     <group name="combat-bolt-layer">
-      {warmGroups.map(group => <BoltWarmup key={group} group={group} />)}
+      {warmGroups.map(group => <BoltWarmup key={group} group={group} onDone={handleWarmGroupDone} />)}
       <BoltSmoke enabled={settings.boltSmoke !== false} />
       {fx.trails.map(t => <TrailView key={t.id} fx={t} />)}
       {fx.bolts.map(b => <BoltView key={b.id} bolt={b} />)}
@@ -792,11 +824,26 @@ export function CombatBoltLayer({ enabled, settings, warmOnLoad = true }: {
 
 // ─═̷─═̷─🔥 WARM-UP SET ─═̷─═̷─🔥
 const WARM_Y = -1000
-type WarmupGroup = CombatSpellId | 'placement'
-const WARM_IMPACTS: Record<WarmupGroup, readonly ImpactFxKind[]> = {
-  firebolt: ['critical'], 'lightning-bolt': ['energy'], 'ice-bolt': [],
-  placement: ['groundslam', 'stonespikes', 'tidalnova', 'tornado', 'waterimpact',
-    'skypillar', 'prismshatter', 'inkbloom', 'fireflies', 'confettipop'],
+const WARM_SHADER_WAIT_MS = 4000
+const PLACEMENT_WARM_KINDS: readonly ImpactFxKind[] = [
+  'groundslam', 'stonespikes', 'tidalnova', 'tornado', 'waterimpact',
+  'skypillar', 'prismshatter', 'inkbloom', 'fireflies', 'confettipop',
+]
+type PlacementWarmupGroup = `placement:${ImpactFxKind}`
+type WarmupGroup = CombatSpellId | PlacementWarmupGroup
+const IDLE_WARMUP_QUEUE: readonly WarmupGroup[] = [
+  'lightning-bolt',
+  'ice-bolt',
+  ...PLACEMENT_WARM_KINDS.map((kind): PlacementWarmupGroup => `placement:${kind}`),
+]
+const SPELL_WARM_IMPACTS: Record<CombatSpellId, readonly ImpactFxKind[]> = {
+  firebolt: ['critical'],
+  'lightning-bolt': ['energy'],
+  'ice-bolt': [],
+}
+function impactsForWarmupGroup(group: WarmupGroup): readonly ImpactFxKind[] {
+  if (group.startsWith('placement:')) return [group.slice('placement:'.length) as ImpactFxKind]
+  return SPELL_WARM_IMPACTS[group as CombatSpellId]
 }
 const KIND_SPELL: Record<FlightKind, [CombatSpellId, string]> = {
   comet: ['firebolt', 'A'], solar: ['firebolt', 'B'], phoenix: ['firebolt', 'C'],
@@ -804,8 +851,9 @@ const KIND_SPELL: Record<FlightKind, [CombatSpellId, string]> = {
   crystal: ['ice-bolt', 'A'], frozen: ['ice-bolt', 'B'], boreal: ['ice-bolt', 'C'],
 }
 
-/** One of every look, frozen mid-life, out of sight (frustum-culled, never drawn). Mounted once, never re-rendered. */
-const BoltWarmup = memo(function BoltWarmup({ group }: { group: WarmupGroup }) {
+/** One of every look, frozen mid-life, out of sight. Compiles shaders asynchronously via
+ *  KHR_parallel_shader_compile while hidden, then draws for three frames and hides for good. */
+const BoltWarmup = memo(function BoltWarmup({ group, onDone }: { group: WarmupGroup; onDone?: (group: WarmupGroup) => void }) {
   const set = useMemo(() => {
     const p: Vec3 = [0, 0, 0]
     const kinds = (Object.keys(KIND_SPELL) as FlightKind[]).filter(kind => KIND_SPELL[kind][0] === group)
@@ -824,29 +872,45 @@ const BoltWarmup = memo(function BoltWarmup({ group }: { group: WarmupGroup }) {
     const strike: ThunderboltStrike = { id: 'warm-strike', groundPoint: p, age: 0.5, ttl: 1, damage: 0, seed: 1, segments: buildThunderbolt(zero, 1), target: null }
     return { bolts, trails, impacts, plasma, strike }
   }, [group])
+  const warmImpacts = useMemo(() => impactsForWarmupGroup(group), [group])
   const groupRef = useRef<THREE.Group>(null)
+  const onDoneRef = useRef(onDone)
+  onDoneRef.current = onDone
   useEffect(() => {
-    const group = groupRef.current
-    if (!group) return
-    // Drawn (not culled) for three frames, through the same render target and post-processing
-    // as everything else, so the programs match the real ones; then hidden for good.
-    group.traverse(object => { object.frustumCulled = false })
-    let frames = 0
-    let raf = requestAnimationFrame(function tick() {
-      frames += 1
-      if (frames < 4) { raf = requestAnimationFrame(tick); return }
-      group.visible = false
+    const g = groupRef.current
+    if (!g) { onDoneRef.current?.(group); return }
+    let cancelled = false
+    let raf = 0
+    g.visible = false
+    g.traverse(object => { object.frustumCulled = false })
+    void precompileArrivalShaders(g, WARM_SHADER_WAIT_MS).then(() => {
+      if (cancelled) return
+      // Drawn (not culled) for three frames, through the same render target and post-processing
+      // as everything else, so the programs match the real ones; then hidden for good.
+      g.visible = true
+      let frames = 0
+      raf = requestAnimationFrame(function tick() {
+        if (cancelled) return
+        frames += 1
+        if (frames < 4) { raf = requestAnimationFrame(tick); return }
+        g.visible = false
+        onDoneRef.current?.(group)
+      })
     })
-    return () => cancelAnimationFrame(raf)
-  }, [])
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf)
+      g.visible = false
+    }
+  }, [group])
   return (
-    <group ref={groupRef} name="combat-bolt-warmup" position={[0, WARM_Y, 0]}>
+    <group ref={groupRef} visible={false} name="combat-bolt-warmup" position={[0, WARM_Y, 0]}>
       {set.trails.map(t => <TrailView key={t.id} fx={t} />)}
       {set.bolts.map(b => <BoltView key={b.id} bolt={b} />)}
       {set.impacts.map(i => <ImpactView key={i.id} fx={i} />)}
       {set.plasma && <PlasmaFilamentMesh bolt={set.plasma} />}
       {set.strike && <ThunderboltMesh strike={set.strike} />}
-      {WARM_IMPACTS[group].map(kind => <ImpactFx key={kind} kind={kind} position={[0, 0, 0]} hold={0.1} />)}
+      {warmImpacts.map(kind => <ImpactFx key={kind} kind={kind} position={[0, 0, 0]} hold={0.1} />)}
     </group>
   )
 })

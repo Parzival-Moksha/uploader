@@ -7,7 +7,7 @@
 
 import { Billboard, Text } from '@react-three/drei'
 import { useThree } from '@react-three/fiber'
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { videoForKeys } from './BrowserWindowFocus'
 import { useInputManager } from '@/lib/input-manager'
 import { mediaSpotsNow, videoPlayState } from '@/lib/media-spots-now'
@@ -49,20 +49,23 @@ export function MediaKeysPrompt() {
   if (!prompt) return null
   return (
     <Billboard position={[prompt.position[0], prompt.position[1] + prompt.height, prompt.position[2]]} renderOrder={1000}>
-      <Text
-        font={FONT}
-        fontSize={0.17}
-        color={CREAM}
-        anchorX="center"
-        anchorY="middle"
-        outlineWidth={0.012}
-        outlineColor="#0b1a1c"
-        material-depthTest={false}
-        material-toneMapped={false}
-        renderOrder={1000}
-      >
-        {prompt.text}
-      </Text>
+      {/* Its own boundary: while the font loads only these words wait, never the scene. */}
+      <Suspense fallback={null}>
+        <Text
+          font={FONT}
+          fontSize={0.17}
+          color={CREAM}
+          anchorX="center"
+          anchorY="middle"
+          outlineWidth={0.012}
+          outlineColor="#0b1a1c"
+          material-depthTest={false}
+          material-toneMapped={false}
+          renderOrder={1000}
+        >
+          {prompt.text}
+        </Text>
+      </Suspense>
     </Billboard>
   )
 }

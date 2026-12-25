@@ -2,8 +2,9 @@
 
 import { PartyTile } from './PartyTile'
 import { isCollabSite, isCollabWorldFenced, useCollabSession } from '@/lib/collab/collab-session'
-import { useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
-import { KitButton, KitChip, KitToggle, useKitStyle } from '@/components/ui-kit'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
+import { KitButton, KitCard, KitChip, KitTabs, KitToggle, useKitStyle } from '@/components/ui-kit'
+import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { useMindcraftLook } from '@/components/village/mindcraft-look'
 
 import { useOasisStore } from '@/store/oasisStore'
@@ -14,7 +15,7 @@ import { newestWorldsFirst } from '@/lib/forge/world-list-order'
 import { SettingsContext } from '@/components/scene-lib'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { ensureViewerCookie, VIEWER_IDENTITY_EVENT } from '@/lib/viewer-identity-bootstrap'
-import { useClientOasisMode, useOasisCapabilities } from '@/lib/oasis-mode-client'
+import { useClientOasisMode, useIsHostedOasis, useOasisCapabilities } from '@/lib/oasis-mode-client'
 import { WELCOME_HUB_WORLD_ID } from '@/lib/portal-gates'
 import { travelToWorld } from '@/lib/world-travel-exit'
 
@@ -23,6 +24,9 @@ import { GoOnlinePanel } from './GoOnlinePanel'
 import { ONLINE_WORLDS_EVENT, useOnlineUI } from '../online/online-ui'
 import { WorldMenuContents } from '../online/OnlineWorlds'
 import { WorldGrid, WorldThumbnail, WORLD_MENU_CSS } from './WorldCard'
+import { WelcomeWorldsSection, orderPublicWorldsWithHomeFirst, pickNonEmptyWorldFilter } from './WelcomeWorldsSection'
+import { fetchCopies, useRoomChip, type CommonsCopyInfo, type WorldRoomInfo } from '@/lib/room-chip'
+import { roomHttpBase } from '@/lib/multiplayer-room-client'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { Roll } from '@/components/ui-kit/Roll'
 
@@ -182,10 +186,20 @@ function formatWizardSeenAt(updatedAt: number): string {
  * him). Multiplayer (the deployed Oasis, the Innkeeper's): two tabs, World info (what This World showed) and Worlds
  * (Public, Free for all, Unlisted, Mine). One component; `variant` forces one, else the Oasis mode decides.
  */
-export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: ReactNode; variant?: 'local' | 'multiplayer' }) {
+export function WorldMenu({
+  actionLogControl,
+  variant,
+  initialOpen = false,
+  initialOnline = false,
+}: {
+  actionLogControl?: ReactNode
+  variant?: 'local' | 'multiplayer'
+  initialOpen?: boolean
+  initialOnline?: boolean
+}) {
   useMindcraftLook() // the frame's stylesheet
   const menuStyle = useKitStyle()
-  const [isOpen, setIsOpen] = useState(false)
+  const [isOpen, setIsOpen] = useState(initialOpen)
   const [copied, setCopied] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
   const [editName, setEditName] = useState('')
@@ -205,6 +219,12 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const [wizardsLoading, setWizardsLoading] = useState(false)
   const [wizardsError, setWizardsError] = useState<string | null>(null)
   const [expandedWizardSessionId, setExpandedWizardSessionId] = useState<string | null>(null)
+  const [demoCopies, setDemoCopies] = useState<CommonsCopyInfo[] | null>(null)
+  const [worldRooms, setWorldRooms] = useState<WorldRoomInfo[]>([])
+  const roomChipWorldId = useRoomChip(s => s.worldId)
+  const roomChipRoomId = useRoomChip(s => s.roomId)
+  const roomChipSessionId = useRoomChip(s => s.sessionId)
+  const requestRoomMove = useRoomChip(s => s.requestMove)
   const [shortCodeOverride, setShortCodeOverride] = useState<{ worldId: string; shortCode: string } | null>(null)
   const [qrExpanded, setQrExpanded] = useState(false)
   // ░▒▓ 3-tab world menu: This World / My Worlds / Public Worlds ▓▒░
@@ -212,18 +232,24 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const [worldTab, setWorldTab] = useState<'this' | 'my' | 'public'>('public')
   // Within Public Worlds, filter pills for visibility tier.
   const [publicFilter, setPublicFilter] = useState<'public' | 'sandbox' | 'unlisted' | 'mine'>('sandbox')
+  const userPickedFilterRef = useRef(false)
+  const choosePublicFilter = useCallback((next: 'public' | 'sandbox' | 'unlisted' | 'mine') => {
+    userPickedFilterRef.current = true
+    setPublicFilter(next)
+  }, [])
   // Viewer identity may be corrected by /api/viewer/me after mount.
   // In local mode, stale viewer-* cookies collapse back to local-user.
   const [viewerUserId, setViewerUserId] = useState(() => getViewerUserIdClient())
   const oasisMode = useClientOasisMode()
-  const multiplayer = variant ? variant === 'multiplayer' : oasisMode !== 'local'
+  const hostedOasis = useIsHostedOasis()
+  const multiplayer = variant ? variant === 'multiplayer' : hostedOasis
   const collabSite = isCollabSite()
   const roomRole = useCollabSession(s => s.role)
   /** Came by a visitor link: the registry only knows the site's empty lobby, the room box below names the world. */
   const visitor = useCollabSession(s => s.visitor)
   const adapter = useOnlineUI()
-  const onlineUI = !multiplayer && !collabSite && oasisMode === 'local' ? adapter : null
-  const [online, chooseOnline] = useState(false)
+  const onlineUI = !multiplayer && !collabSite && !hostedOasis ? adapter : null
+  const [online, chooseOnline] = useState(initialOnline)
   const canOpenOnline = Boolean(onlineUI)
   useEffect(() => {
     if (!canOpenOnline) return
@@ -240,8 +266,10 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   const menuRef = useRef<HTMLDivElement>(null)
   const importInputRef = useRef<HTMLInputElement>(null)
   useUILayer('world-menu', isOpen)
+  const closeWorldMenu = useCallback(() => setIsOpen(false), [])
+  useRailMenuExclusion('world', isOpen, closeWorldMenu)
   // The place layer (src/lib/ui-kit/layers.ts): Esc closes World when it is the topmost thing.
-  useLayer('world-menu', 'place', isOpen, () => setIsOpen(false))
+  useLayer('world-menu', 'place', isOpen, closeWorldMenu)
   const { settings, updateSetting, rp1Locked } = useContext(SettingsContext)
   const playClick = () => useAudioManager.getState().play('buttonClick')
 
@@ -266,6 +294,58 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
   }))
 
   const worldId = isViewMode && viewingWorldId ? viewingWorldId : activeWorldId
+  const activeCopy = useMemo(
+    () => (demoCopies && worldId ? demoCopies.find(copy => copy.worldId === worldId) ?? null : null),
+    [demoCopies, worldId],
+  )
+
+  // Welcome worlds & live head counts inside the World menu (replaces top-middle RoomChip on the hosted demo).
+  useEffect(() => {
+    if (!multiplayer || collabSite || !isOpen) return
+    let cancelled = false
+    const loadCopies = async () => {
+      const list = await fetchCopies()
+      if (!cancelled) setDemoCopies(list && list.length > 0 ? list : null)
+    }
+    void loadCopies()
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void loadCopies()
+    }, 15_000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [multiplayer, collabSite, isOpen])
+
+  // If Free for all is empty, default the Worlds list to the first tab that has worlds (until the user picks a pill).
+  useEffect(() => {
+    if (!multiplayer || collabSite || !isOpen || userPickedFilterRef.current || worldRegistry.length === 0) return
+    const next = pickNonEmptyWorldFilter(worldRegistry, viewerUserId, demoCopies)
+    setPublicFilter(prev => (prev === next ? prev : next))
+  }, [multiplayer, collabSite, isOpen, worldRegistry, viewerUserId, demoCopies])
+
+  // Extra rooms for a non-copy world (only shown when > 1 room exists; cleared immediately on world change).
+  useEffect(() => {
+    setWorldRooms([])
+    if (!multiplayer || collabSite || !isOpen || activeCopy) return
+    if (!worldId || roomChipWorldId !== worldId || !roomChipRoomId || !roomChipSessionId) return
+    const base = roomHttpBase()
+    if (!base) return
+    let cancelled = false
+    const loadRooms = async () => {
+      try {
+        const res = await fetch(
+          `${base}/world-rooms?worldId=${encodeURIComponent(worldId)}&sessionId=${encodeURIComponent(roomChipSessionId)}`,
+          { cache: 'no-store' },
+        )
+        if (!res.ok || cancelled) return
+        const data = await res.json() as { rooms?: WorldRoomInfo[] }
+        if (!cancelled && Array.isArray(data.rooms)) setWorldRooms(data.rooms)
+      } catch { /* keep empty on transient error */ }
+    }
+    void loadRooms()
+    return () => { cancelled = true }
+  }, [multiplayer, collabSite, isOpen, activeCopy, worldId, roomChipWorldId, roomChipRoomId, roomChipSessionId])
   const ownedMeta = worldRegistry.find(world => world.id === activeWorldId)
   const meta = isViewMode && viewingWorldMeta ? viewingWorldMeta : ownedMeta
   const worldName = meta?.name || 'Current world'
@@ -686,10 +766,10 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               50% { box-shadow: 0 0 24px rgba(244,114,182,0.72), inset 0 0 10px rgba(244,114,182,0.20); }
             }
           `}</style>
-          {/* Keep the mobile exit outside the one scrolling surface. */}
-          <div className="hidden shrink-0 items-center justify-between gap-2 px-2 py-1 max-[700px]:flex">
+          {/* Keep the mobile exit outside the one scrolling surface (both portrait and short landscape phones). */}
+          <div className="hidden shrink-0 items-center justify-between gap-2 px-2 py-1 max-[700px]:flex [@media(max-height:500px)_and_(orientation:landscape)]:flex [@media(max-height:500px)_and_(pointer:coarse)]:flex" data-world-mobile-header="">
             <div className="kit-panel-title">World</div>
-            <KitButton onClick={() => setIsOpen(false)} aria-label="Close the world menu" className="!min-h-[44px] !px-5">
+            <KitButton onClick={closeWorldMenu} aria-label="Close the world menu" className="!min-h-[44px] !px-5 [@media(max-height:500px)]:!min-h-[34px] [@media(max-height:500px)]:!px-3">
               Close ✕
             </KitButton>
           </div>
@@ -702,7 +782,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               aria-label={canEditSettings ? 'Edit world name' : worldName}
               className="w-[100px] shrink-0 rounded transition hover:brightness-110 disabled:cursor-default max-[700px]:hidden [&_.world-picture]:w-full"
               title={canEditSettings ? 'Edit world name' : undefined}>
-              <WorldThumbnail id={worldId} icon={worldIcon} thumbnailUrl={meta?.thumbnailUrl} viewer={viewerUserId} hosted={oasisMode === 'hosted'} />
+              <WorldThumbnail id={worldId} icon={worldIcon} thumbnailUrl={meta?.thumbnailUrl} viewer={viewerUserId} hosted={hostedOasis} />
             </button>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
@@ -716,7 +796,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                       Edit
                     </KitChip>
                   )}
-                  {!collabSite && <div className={rp1Locked ? 'opacity-55' : undefined} title={rp1Locked ? undefined : settings.rp1Mode ? 'Play mode: switch to build' : 'Build mode: switch to play'}>
+                  {!collabSite && !multiplayer && <div className={rp1Locked ? 'opacity-55' : undefined} title={rp1Locked ? undefined : settings.rp1Mode ? 'Play mode: switch to build' : 'Build mode: switch to play'}>
                     <KitToggle
                       checked={settings.rp1Mode}
                       onChange={next => updateSetting('rp1Mode', next)}
@@ -730,19 +810,24 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                   </div>}
                 </div>
               </div>
-              {multiplayer && <div className="mt-1 text-[10px] uppercase tracking-[0.14em] text-cyan-100/60">{visibilityLabel}</div>}
-              {multiplayer && <div className="mt-2 flex items-center gap-2 text-[11px] text-white/75">
+              {multiplayer && (
+                <div className="kit-hint !mt-1 uppercase tracking-[0.14em]">
+                  {visibilityLabel}
+                  {activeCopy ? <span data-world-current-copy={String(activeCopy.n)}> · Oasis {activeCopy.n} · {activeCopy.here}/{activeCopy.seats} here</span> : null}
+                </div>
+              )}
+              {multiplayer && <div className="mt-2 flex items-center gap-2 text-[11px] opacity-85">
                 {ownerAvatar ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={ownerAvatar} alt="" className="h-6 w-6 rounded-full object-cover" referrerPolicy="no-referrer" />
                 ) : (
-                  <span className="flex h-6 w-6 items-center justify-center rounded-full border border-white/10 bg-white/10 text-[10px]">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full border border-[color-mix(in_srgb,currentColor_20%,transparent)] bg-[color-mix(in_srgb,currentColor_10%,transparent)] text-[10px]">
                     {(ownerName[0] || '?').toUpperCase()}
                   </span>
                 )}
-                <span className="shrink-0 text-white/45">Author:</span>
+                <span className="shrink-0 opacity-60">Author:</span>
                 <span className="min-w-0 truncate">{ownerName}</span>
-                <span className="shrink-0 text-cyan-200/75">Lv {ownerLevel}</span>
+                <span className="shrink-0 font-semibold opacity-80">Lv {ownerLevel}</span>
               </div>}
             </div>
           </div>}
@@ -753,103 +838,95 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
           {!collabSite && (<>
 
           {editOpen && canEditSettings && (
-            <div className="mt-3 rounded-md border border-white/10 bg-white/5 p-2">
-              <div className="flex gap-2">
-                <input
-                  value={editIcon}
-                  onChange={event => setEditIcon(event.target.value.slice(0, 4))}
-                  className="w-12 rounded border border-white/10 bg-black/40 px-2 py-2 text-center text-sm text-white outline-none focus:border-cyan-300/50"
-                  aria-label="World icon"
-                />
-                <input
-                  value={editName}
-                  onChange={event => setEditName(event.target.value)}
-                  className="min-w-0 flex-1 rounded border border-white/10 bg-black/40 px-2 py-2 text-[11px] text-white outline-none focus:border-cyan-300/50"
-                  aria-label="World name"
-                />
-                <button
+            <KitCard className="mt-3 !p-2">
+              <div className="flex items-center gap-2">
+                <div className="kit-field w-12 shrink-0" data-kit-style={menuStyle}>
+                  <input
+                    value={editIcon}
+                    onChange={event => setEditIcon(event.target.value.slice(0, 4))}
+                    className="!px-1 !py-1.5 text-center text-sm"
+                    aria-label="World icon"
+                  />
+                </div>
+                <div className="kit-field min-w-0 flex-1" data-kit-style={menuStyle}>
+                  <input
+                    value={editName}
+                    onChange={event => setEditName(event.target.value)}
+                    className="!py-1.5 text-[12px]"
+                    aria-label="World name"
+                  />
+                </div>
+                <KitButton
+                  variant="primary"
                   onClick={handleSaveMetadata}
                   disabled={Boolean(busyLabel) || !editName.trim()}
-                  className="rounded border border-cyan-300/25 bg-cyan-300/10 px-3 py-2 text-[10px] font-black uppercase tracking-[0.12em] text-cyan-100 transition hover:bg-cyan-300/20 disabled:opacity-40"
                 >
                   Save
-                </button>
+                </KitButton>
               </div>
-            </div>
+            </KitCard>
           )}
 
           {/* ░▒▓ TAB BAR — multiplayer only: World info / Worlds ▓▒░ */}
-          {multiplayer && <div className="mt-3 flex gap-1 border-b border-white/10 pb-2 text-[10px] font-black uppercase tracking-[0.12em]">
-            {([
-              { key: 'public' as const, label: 'Worlds' },
-              { key: 'this' as const, label: 'World info' },
-            ]).map(tab => {
-              const active = worldTab === tab.key || (tab.key === 'public' && worldTab === 'my')
-              return (
-                <button
-                  key={tab.key}
-                  onClick={() => setWorldTab(tab.key)}
-                  className="flex-1 rounded-t-md border-b px-2 py-1.5 transition-colors"
-                  style={{
-                    borderColor: active ? 'rgba(103,232,249,0.7)' : 'transparent',
-                    color: active ? 'rgba(207,250,254,0.95)' : 'rgba(255,255,255,0.45)',
-                    background: active ? 'rgba(34,211,238,0.10)' : 'transparent',
-                  }}
-                >
-                  {tab.label}
-                </button>
-              )
-            })}
+          {multiplayer && <div className="mt-3">
+            <KitTabs<'public' | 'this'>
+              tabs={[
+                { id: 'public', label: 'Worlds' },
+                { id: 'this', label: 'World info' },
+              ]}
+              active={worldTab === 'this' ? 'this' : 'public'}
+              onChange={next => setWorldTab(next)}
+            />
           </div>}
 
           {tab === 'this' && (
           <div className="grid grid-cols-4 gap-2 py-3 text-center">
-            <div className="rounded-md border border-white/10 bg-white/5 px-2 py-2">
-              <div className="text-sm font-black text-cyan-100">{objectCount}</div>
-              <div className="mt-0.5 text-[9px] uppercase tracking-[0.12em] text-white/45">objects</div>
-            </div>
-            <div className="rounded-md border border-white/10 bg-white/5 px-2 py-2">
-              <div className="text-sm font-black text-cyan-100">{visitCount}</div>
-              <div className="mt-0.5 text-[9px] uppercase tracking-[0.12em] text-white/45">visits</div>
-            </div>
-            <div className="rounded-md border border-white/10 bg-white/5 px-2 py-2">
-              <div className="text-sm font-black text-cyan-100">{ownerAura}</div>
-              <div className="mt-0.5 text-[9px] uppercase tracking-[0.12em] text-white/45">aura</div>
-            </div>
+            <KitCard className="!px-2 !py-2">
+              <div className="text-sm font-black">{objectCount}</div>
+              <div className="kit-hint !mt-0.5 text-[9px] uppercase tracking-[0.12em]">objects</div>
+            </KitCard>
+            <KitCard className="!px-2 !py-2">
+              <div className="text-sm font-black">{visitCount}</div>
+              <div className="kit-hint !mt-0.5 text-[9px] uppercase tracking-[0.12em]">visits</div>
+            </KitCard>
+            <KitCard className="!px-2 !py-2">
+              <div className="text-sm font-black">{ownerAura}</div>
+              <div className="kit-hint !mt-0.5 text-[9px] uppercase tracking-[0.12em]">aura</div>
+            </KitCard>
             <button
               type="button"
               onClick={handleLikeToggle}
               disabled={!worldId || Boolean(busyLabel)}
-              className="rounded-md border px-2 py-2 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-45"
+              data-kit-style={menuStyle}
+              className="kit-card !px-2 !py-2 text-center transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
               style={{
-                borderColor: likedByViewer ? 'rgba(244,114,182,0.62)' : 'rgba(255,255,255,0.10)',
-                background: likedByViewer ? 'rgba(219,39,119,0.16)' : 'rgba(255,255,255,0.05)',
+                borderColor: likedByViewer ? 'rgba(244,114,182,0.72)' : undefined,
                 animation: likedByViewer ? undefined : 'oasisLikedButtonPulse 1.6s ease-in-out infinite',
               }}
             >
-              <div className="text-sm font-black text-cyan-100">{likeCount}</div>
-              <div className="mt-0.5 text-[9px] uppercase tracking-[0.12em] text-white/45">{likedByViewer ? 'liked' : 'likes'}</div>
+              <div className="text-sm font-black">{likeCount}</div>
+              <div className="kit-hint !mt-0.5 text-[9px] uppercase tracking-[0.12em]">{likedByViewer ? 'liked' : 'likes'}</div>
             </button>
           </div>
           )}
 
           {/* ░▒▓ WIZARDS — live room roster for the current world ▓▒░ */}
           {tab === 'this' && (
-            <div className="mb-3 rounded-md border border-white/10 bg-white/5 p-2">
+            <KitCard className="mb-3 !p-2">
               <div className="mb-2 flex items-center gap-2">
-                <div className="min-w-0 flex-1 text-[10px] font-black uppercase tracking-[0.14em] text-white/55">
+                <div className="kit-label !mb-0 min-w-0 flex-1">
                   Wizards
                 </div>
-                <div className="rounded border border-cyan-300/20 bg-cyan-300/10 px-2 py-0.5 text-[9px] font-black text-cyan-100">
+                <KitChip disabled className="!opacity-90">
                   {wizardsLoading ? '...' : worldWizards.length}
-                </div>
+                </KitChip>
               </div>
               {wizardsError === 'offline' ? (
-                <div className="rounded border border-white/10 bg-black/25 px-2 py-2 text-[10px] text-white/40">
+                <div className="kit-hint px-2 py-2">
                   Room roster appears when multiplayer is connected.
                 </div>
               ) : worldWizards.length === 0 ? (
-                <div className="rounded border border-white/10 bg-black/25 px-2 py-2 text-[10px] text-white/40">
+                <div className="kit-hint px-2 py-2">
                   {wizardsLoading ? 'Loading roster...' : 'No other wizards visible yet.'}
                 </div>
               ) : (
@@ -862,12 +939,12 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                         key={wizard.sessionId}
                         type="button"
                         onClick={() => setExpandedWizardSessionId(expanded ? null : wizard.sessionId)}
-                        className="w-full rounded-md border border-white/10 bg-black/25 px-2 py-1.5 text-left transition hover:bg-white/10"
+                        className="w-full rounded-md border border-[color-mix(in_srgb,currentColor_15%,transparent)] bg-black/15 px-2 py-1.5 text-left transition hover:bg-black/25"
                       >
                         <span className="flex items-center gap-2">
                           <span
-                            className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded border border-white/10 bg-white/10 text-[10px] font-black uppercase text-white"
-                            style={{ borderColor: wizard.color || 'rgba(255,255,255,0.10)' }}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded border border-[color-mix(in_srgb,currentColor_15%,transparent)] bg-black/15 text-[10px] font-black uppercase"
+                            style={{ borderColor: wizard.color || undefined }}
                           >
                             {avatar ? (
                               // eslint-disable-next-line @next/next/no-img-element
@@ -877,14 +954,14 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                             )}
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate text-[11px] font-black text-white/80">{wizard.displayName}</span>
-                            <span className="block text-[9px] uppercase tracking-[0.1em] text-white/35">
+                            <span className="block truncate text-[11px] font-black">{wizard.displayName}</span>
+                            <span className="kit-hint !mt-0 block text-[9px] uppercase tracking-[0.1em]">
                               {wizard.animState || 'idle'} - {formatWizardSeenAt(wizard.updatedAt)}
                             </span>
                           </span>
                         </span>
                         <Roll open={expanded}>{() => (
-                          <span className="mt-2 block rounded border border-cyan-300/10 bg-cyan-300/5 px-2 py-1.5 text-[9px] leading-4 text-cyan-50/65">
+                          <span className="mt-2 block rounded border border-[color-mix(in_srgb,currentColor_15%,transparent)] bg-black/15 px-2 py-1.5 font-mono text-[9px] leading-4 opacity-80">
                             <span className="block truncate">player {wizard.playerId}</span>
                             <span className="block truncate">session {wizard.sessionId}</span>
                             {wizard.position && (
@@ -897,6 +974,30 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                   })}
                 </div>
               )}
+            </KitCard>
+          )}
+
+          {/* ░▒▓ WELCOME WORLDS — first thing in Worlds on the hosted demo (replaces top-middle RoomChip) ▓▒░ */}
+          {multiplayer && tab === 'public' && (
+            <div className="mt-3">
+              <WelcomeWorldsSection
+                copies={demoCopies}
+                currentWorldId={worldId || null}
+                rooms={worldRooms}
+                roomWorldId={roomChipWorldId}
+                currentRoomId={roomChipRoomId}
+                look={menuStyle}
+                onVisitCopy={copy => {
+                  playClick()
+                  setIsOpen(false)
+                  window.location.assign(`/w/${encodeURIComponent(copy.worldId)}`)
+                }}
+                onMoveRoom={nextRoomId => {
+                  playClick()
+                  requestRoomMove(nextRoomId)
+                  setIsOpen(false)
+                }}
+              />
             </div>
           )}
 
@@ -916,7 +1017,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               <div className="mb-3 mt-3">
                 {multiplayer && publicFilter === 'mine' && (
                   <div className="mb-2 flex flex-wrap gap-1">
-                    {WORLD_PILLS.map(p => <KitChip key={p.key} pressed={publicFilter === p.key} title={p.tip} onClick={() => setPublicFilter(p.key)}>{p.label}</KitChip>)}
+                    {WORLD_PILLS.map(p => <KitChip key={p.key} pressed={publicFilter === p.key} title={p.tip} onClick={() => choosePublicFilter(p.key)}>{p.label}</KitChip>)}
                   </div>
                 )}
                 <input ref={importInputRef} type="file" accept=".json,application/json" className="hidden" onChange={handleImportWorldFile} />
@@ -941,30 +1042,34 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                     {snapshotsLoading ? <div className="kit-hint">Loading snapshots…</div>
                       : snapshots.length === 0 ? <div className="kit-hint">No snapshots yet.</div>
                       : snapshots.map(snapshot => (
-                        <div key={snapshot.id} className="flex items-center gap-2 rounded border border-white/10 bg-black/30 px-2 py-1.5">
+                        <KitCard key={snapshot.id} className="!flex items-center gap-2 !px-2 !py-1.5">
                           <div className="min-w-0 flex-1 text-[11px]">{new Date(snapshot.created_at).toLocaleString()} · {snapshot.object_count} objects</div>
                           <KitChip onClick={() => handleRestoreSnapshot(snapshot.id)} disabled={Boolean(busyLabel)}>Restore</KitChip>
-                        </div>
+                        </KitCard>
                       ))}
                   </div>
                 )}
                 {newWorldOpen && (
-                  <div className="mt-2 flex gap-2">
-                    <input
-                      value={newWorldIcon}
-                      onChange={event => setNewWorldIcon(event.target.value.slice(0, 4))}
-                      className="w-12 rounded border border-white/10 bg-black/40 px-2 py-2 text-center text-sm text-white outline-none focus:border-cyan-300/50"
-                      aria-label="New world icon"
-                    />
-                    <input
-                      value={newWorldName}
-                      autoFocus
-                      onChange={event => setNewWorldName(event.target.value)}
-                      onKeyDown={event => { if (event.key === 'Enter') handleCreateWorld() }}
-                      className="min-w-0 flex-1 rounded border border-white/10 bg-black/40 px-2 py-2 text-[12px] text-white outline-none focus:border-cyan-300/50"
-                      aria-label="New world name"
-                      placeholder="Name your world"
-                    />
+                  <div className="mt-2 flex items-center gap-2">
+                    <div className="kit-field w-12 shrink-0" data-kit-style={menuStyle}>
+                      <input
+                        value={newWorldIcon}
+                        onChange={event => setNewWorldIcon(event.target.value.slice(0, 4))}
+                        className="!px-1 !py-1.5 text-center text-sm"
+                        aria-label="New world icon"
+                      />
+                    </div>
+                    <div className="kit-field min-w-0 flex-1" data-kit-style={menuStyle}>
+                      <input
+                        value={newWorldName}
+                        autoFocus
+                        onChange={event => setNewWorldName(event.target.value)}
+                        onKeyDown={event => { if (event.key === 'Enter') handleCreateWorld() }}
+                        className="!py-1.5 text-[12px]"
+                        aria-label="New world name"
+                        placeholder="Name your world"
+                      />
+                    </div>
                     <KitButton variant="primary" onClick={handleCreateWorld} disabled={!newWorldName.trim()}>Create</KitButton>
                   </div>
                 )}
@@ -972,7 +1077,7 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                 {myWorlds.length === 0 ? (
                   <div className="kit-hint py-4 text-center">No worlds yet. Press New World to start one.</div>
                 ) : (
-                  <WorldGrid worlds={myWorlds} current={worldId} viewer={viewerUserId} hosted={oasisMode === 'hosted'}
+                  <WorldGrid worlds={myWorlds} current={worldId} viewer={viewerUserId} hosted={hostedOasis}
                     look={menuStyle} onVisit={handleSwitchWorld}
                     details={world => multiplayer || world.objectCount == null ? formatVisibility(world.visibility)
                         : world.objectCount + (world.objectCount === 1 ? ' object' : ' objects')} />
@@ -993,17 +1098,18 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               return false
             }
             const publicWorlds = newestWorldsFirst(worldRegistry.filter(w => filterVis(w)))
+            const orderedPublicWorlds = orderPublicWorldsWithHomeFirst(publicWorlds, demoCopies)
             const PILL = WORLD_PILLS
             return (
               <div className="mb-3 rounded-md border border-white/10 bg-white/5 p-2">
                 <div className="mb-2 flex flex-wrap gap-1">
-                  {PILL.map(p => <KitChip key={p.key} pressed={publicFilter === p.key} title={p.tip} onClick={() => setPublicFilter(p.key)}>{p.label}</KitChip>)}
-                  <div className="ml-auto text-[9px] uppercase tracking-[0.12em] text-white/40">{publicWorlds.length}</div>
+                  {PILL.map(p => <KitChip key={p.key} pressed={publicFilter === p.key} title={p.tip} onClick={() => choosePublicFilter(p.key)}>{p.label}</KitChip>)}
+                  <div className="ml-auto text-[9px] uppercase tracking-[0.12em] text-white/40">{orderedPublicWorlds.length}</div>
                 </div>
-                {publicWorlds.length === 0 ? (
+                {orderedPublicWorlds.length === 0 ? (
                   <div className="kit-hint py-4 text-center">No {(WORLD_PILLS.find(p => p.key === publicFilter)?.label || publicFilter).toLowerCase()} worlds to show.</div>
                 ) : (
-                  <WorldGrid worlds={publicWorlds} current={worldId} viewer={viewerUserId} hosted={oasisMode === 'hosted'}
+                  <WorldGrid worlds={orderedPublicWorlds} current={worldId} viewer={viewerUserId} hosted={hostedOasis}
                     look={menuStyle} onVisit={handleSwitchWorld}
                     details={world => (world.id === WELCOME_HUB_WORLD_ID ? 'Public' : formatVisibility(world.visibility))
                       + (world.ownerName ? ' · ' + world.ownerName : '')} />
@@ -1017,7 +1123,8 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
           {/* Scene controls (Sky / Ground / Lights / Paint / 3D Text) live in
               the Spellbook now — the rail's `Spells` button or `B`. */}
 
-          <div className="mb-3 rounded-md border border-white/10 bg-white/5 p-2">
+          {canEditSettings && (
+          <div className="mb-3 rounded-md border border-white/10 bg-white/5 p-2" data-world-owner-settings="">
             <div className="mb-2 text-[10px] font-black uppercase tracking-[0.14em] text-white/55">Visibility</div>
             <div className="grid grid-cols-2 gap-1.5">
               {visibilityOptions.map(option => {
@@ -1073,14 +1180,15 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
               />
             </div>
           </div>
+          )}
 
-          <div className="rounded-md border border-cyan-300/15 bg-cyan-300/5 p-2">
+          <KitCard className="!p-2">
             <div className="flex gap-2">
               {qrCodeUrl && canCopyLink && (
                 <button
                   type="button"
                   onClick={() => setQrExpanded(true)}
-                  className="h-20 w-20 shrink-0 rounded-md border border-white/10 bg-white p-1 transition hover:scale-[1.02]"
+                  className="h-20 w-20 shrink-0 rounded-md border border-[color-mix(in_srgb,currentColor_15%,transparent)] bg-white p-1 transition hover:scale-[1.02]"
                   title="Fullscreen QR"
                 >
                   <img
@@ -1091,84 +1199,84 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
                 </button>
               )}
               <div className="min-w-0 flex-1">
-                <div className="break-all text-[10px] text-cyan-50/70">{worldUrl || 'World link unavailable'}</div>
-                <div className="mt-1 text-[9px] leading-3 text-cyan-100/42">Shareable when visibility is Unlisted, Public, or Sandbox.</div>
+                <div className="break-all font-mono text-[10px] opacity-85">{worldUrl || 'World link unavailable'}</div>
+                <div className="kit-hint mt-1 text-[9px] leading-3">Shareable when visibility is Unlisted, Public, or Sandbox.</div>
               </div>
             </div>
             <div className="mt-2 flex gap-2">
-              <button
+              <KitButton
+                variant="primary"
                 onClick={handleCopy}
                 disabled={!canCopyLink}
-                className="flex-1 rounded-md border border-cyan-300/25 bg-cyan-300/10 px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] text-cyan-100 transition hover:bg-cyan-300/20 disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex-1"
               >
                 {copied ? 'Copied' : 'Copy link'}
-              </button>
-              <button
+              </KitButton>
+              <KitButton
                 onClick={() => worldUrl && window.open(worldUrl, '_blank', 'noopener,noreferrer')}
                 disabled={!worldUrl}
-                className="rounded-md border border-white/10 bg-white/5 px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] text-white/75 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Open
-              </button>
-              <button
+              </KitButton>
+              <KitButton
                 onClick={() => setQrExpanded(true)}
                 disabled={!canCopyLink || !worldUrl}
-                className="rounded-md border border-white/10 bg-white/5 px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] text-white/75 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 QR
-              </button>
+              </KitButton>
             </div>
-          </div>
+          </KitCard>
 
-          <div className="mt-3 rounded-md border border-white/10 bg-white/5 p-2">
+          {canEditSettings && (
+          <KitCard className="mt-3 !p-2" data-world-owner-snapshots="">
             <div className="flex items-center gap-2">
-              <button
+              <KitChip
+                pressed={snapshotsOpen}
                 onClick={() => {
                   const next = !snapshotsOpen
                   setSnapshotsOpen(next)
                   if (next) void fetchSnapshots()
                 }}
                 disabled={!canEditSettings}
-                className="flex-1 rounded border border-white/10 bg-white/5 px-3 py-2 text-left text-[10px] font-black uppercase tracking-[0.14em] text-white/70 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-45"
+                className="flex-1 justify-start"
               >
                 Snapshots
-              </button>
-              <button
+              </KitChip>
+              <KitChip
                 onClick={handleCreateSnapshot}
                 disabled={!canEditSettings || Boolean(busyLabel)}
-                className="rounded border border-emerald-300/25 bg-emerald-300/10 px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] text-emerald-100 transition hover:bg-emerald-300/20 disabled:opacity-40"
               >
                 Save
-              </button>
+              </KitChip>
             </div>
             {snapshotsOpen && (
               <div className="mt-2 space-y-1">
                 {snapshotsLoading ? (
-                  <div className="text-[10px] text-white/45">Loading snapshots...</div>
+                  <div className="kit-hint">Loading snapshots...</div>
                 ) : snapshots.length === 0 ? (
-                  <div className="text-[10px] text-white/45">No snapshots yet.</div>
+                  <div className="kit-hint">No snapshots yet.</div>
                 ) : snapshots.map(snapshot => (
-                  <div key={snapshot.id} className="flex items-center gap-2 rounded border border-white/10 bg-black/30 px-2 py-1.5">
+                  <KitCard key={snapshot.id} className="!flex items-center gap-2 !px-2 !py-1.5">
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[10px] text-white/70">
+                      <div className="truncate text-[10px] opacity-85">
                         {new Date(snapshot.created_at).toLocaleString()}
                       </div>
-                      <div className="text-[9px] uppercase tracking-[0.1em] text-white/35">
+                      <div className="kit-hint !mt-0 text-[9px] uppercase tracking-[0.1em]">
                         {snapshot.source} / {snapshot.object_count} obj
                       </div>
                     </div>
-                    <button
+                    <KitChip
                       onClick={() => handleRestoreSnapshot(snapshot.id)}
                       disabled={Boolean(busyLabel)}
-                      className="rounded border border-cyan-300/20 bg-cyan-300/10 px-2 py-1 text-[9px] font-black uppercase tracking-[0.1em] text-cyan-100 disabled:opacity-40"
                     >
                       Restore
-                    </button>
-                  </div>
+                    </KitChip>
+                  </KitCard>
                 ))}
               </div>
             )}
-          </div>
+          </KitCard>
+          )}
 
           {actionLogControl && (
             <div className="mt-3 rounded-md border border-amber-300/15 bg-amber-300/5 p-2">
@@ -1176,20 +1284,24 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
             </div>
           )}
 
+          {(canEditSettings || menuMessage || busyLabel) && (
           <div className="mt-3 flex items-center gap-2">
-            <button
-              onClick={() => setDeleteTarget(worldId)}
-              disabled={!canEditSettings}
-              className="rounded border border-red-400/25 bg-red-500/10 px-3 py-2 text-[10px] font-black uppercase tracking-[0.14em] text-red-200 transition hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Delete world
-            </button>
-            {menuMessage && <div className="min-w-0 flex-1 truncate text-[10px] text-cyan-100/65">{menuMessage}</div>}
-            {busyLabel && <div className="text-[10px] uppercase tracking-[0.12em] text-white/35">{busyLabel}...</div>}
+            {canEditSettings && (
+              <KitChip
+                tone="danger"
+                onClick={() => setDeleteTarget(worldId)}
+                disabled={!canEditSettings}
+              >
+                Delete world
+              </KitChip>
+            )}
+            {menuMessage && <div className="kit-hint !mt-0 min-w-0 flex-1 truncate">{menuMessage}</div>}
+            {busyLabel && <div className="kit-hint !mt-0 uppercase tracking-[0.12em]">{busyLabel}...</div>}
           </div>
+          )}
 
           {!canCopyLink && (
-            <div className="mt-2 text-[10px] leading-relaxed text-amber-200/75">
+            <div className="kit-hint mt-2 leading-relaxed">
               Private worlds need owner access. Public, Sandbox, and Unlisted worlds can be copied by visitors.
             </div>
           )}
@@ -1210,42 +1322,43 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
           onClick={() => setQrExpanded(false)}
         >
           <div
-            className="relative flex w-full max-w-[min(92vw,780px)] flex-col items-center rounded-lg border border-cyan-200/30 bg-slate-950 p-4 shadow-2xl"
+            data-kit-style={menuStyle}
+            className="kit-panel relative flex w-full max-w-[min(92vw,780px)] flex-col items-center p-4 shadow-2xl"
             onClick={event => event.stopPropagation()}
           >
             <button
               type="button"
+              data-kit-style={menuStyle}
               onClick={() => setQrExpanded(false)}
-              className="absolute right-3 top-3 flex h-10 w-10 items-center justify-center rounded-md border border-white/15 bg-white/10 text-lg font-black text-white transition hover:bg-white/20"
+              className="kit-close absolute right-3 top-3 flex h-10 w-10 items-center justify-center"
               aria-label="Close QR"
             >
-              X
+              ✕
             </button>
             {qrCodeLargeUrl && (
               <img
                 src={qrCodeLargeUrl}
                 alt="World link QR code"
-                className="mt-10 aspect-square w-full max-w-[min(68vh,640px)] rounded-lg border border-white/15 bg-white p-3"
+                className="mt-10 aspect-square w-full max-w-[min(68vh,640px)] rounded-lg border border-[color-mix(in_srgb,currentColor_15%,transparent)] bg-white p-3"
               />
             )}
-            <div className="mt-4 w-full break-all rounded-md border border-cyan-300/20 bg-cyan-300/10 px-3 py-2 text-center font-mono text-2xl font-black leading-tight text-cyan-50 sm:text-4xl">
+            <KitCard className="mt-4 w-full break-all text-center font-mono text-2xl font-black leading-tight sm:text-4xl">
               {worldUrl}
-            </div>
+            </KitCard>
             <div className="mt-3 flex w-full max-w-md gap-2">
-              <button
-                type="button"
+              <KitButton
+                variant="primary"
                 onClick={() => { void handleCopy() }}
-                className="flex-1 rounded-md border border-cyan-300/25 bg-cyan-300/10 px-3 py-3 text-[11px] font-black uppercase tracking-[0.14em] text-cyan-100 transition hover:bg-cyan-300/20"
+                className="flex-1 !py-3"
               >
                 {copied ? 'Copied' : 'Copy'}
-              </button>
-              <button
-                type="button"
+              </KitButton>
+              <KitButton
                 onClick={() => window.open(worldUrl, '_blank', 'noopener,noreferrer')}
-                className="flex-1 rounded-md border border-white/10 bg-white/5 px-3 py-3 text-[11px] font-black uppercase tracking-[0.14em] text-white/75 transition hover:bg-white/10"
+                className="flex-1 !py-3"
               >
                 Open
-              </button>
+              </KitButton>
             </div>
           </div>
         </div>
@@ -1253,26 +1366,27 @@ export function WorldMenu({ actionLogControl, variant }: { actionLogControl?: Re
 
       {deleteTarget && deleteTarget === worldId && (
         <div className="fixed inset-0 z-[var(--z-dialog)] flex items-center justify-center bg-black/70 backdrop-blur-sm">
-          <div className="w-full max-w-sm rounded-lg border border-red-400/30 bg-gray-950 p-5 font-mono text-white shadow-2xl">
-            <div className="text-sm font-black uppercase tracking-[0.12em] text-red-100">Delete {worldName}?</div>
-            <p className="mt-2 text-xs leading-relaxed text-white/55">
+          <div data-kit-style={menuStyle} className="kit-panel w-full max-w-sm p-5 shadow-2xl">
+            <div className="kit-panel-title text-sm">Delete {worldName}?</div>
+            <p className="kit-hint mt-2 text-xs leading-relaxed">
               Are you sure you wanna delete this world? This removes its saved state and snapshots from this Oasis.
             </p>
             <div className="mt-4 flex gap-2">
-              <button
+              <KitButton
                 disabled={deleting}
                 onClick={() => setDeleteTarget(null)}
-                className="flex-1 rounded border border-white/10 bg-white/5 px-3 py-2 text-xs text-white/70 transition hover:bg-white/10"
+                className="flex-1"
               >
                 Cancel
-              </button>
-              <button
+              </KitButton>
+              <KitButton
+                variant="danger"
                 disabled={deleting}
                 onClick={handleDeleteWorld}
-                className="flex-1 rounded border border-red-400/35 bg-red-500/20 px-3 py-2 text-xs font-bold text-red-100 transition hover:bg-red-500/30"
+                className="flex-1"
               >
                 {deleting ? 'Deleting…' : 'Delete'}
-              </button>
+              </KitButton>
             </div>
           </div>
         </div>

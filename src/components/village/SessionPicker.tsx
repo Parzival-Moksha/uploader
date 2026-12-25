@@ -12,8 +12,11 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useOasisStore } from '../../store/oasisStore'
 import { useUILayer } from '../../lib/input-manager'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
-import type { EngineAgentSnapshot, EngineHermesProfileState, EngineSessionMeta, SpawnAgentArgs } from '../../lib/agent-engine-types'
+import type { EngineAgentSnapshot, EngineHermesProfileState, EngineSessionMeta, NewAgentDefaultView, SpawnAgentArgs } from '../../lib/agent-engine-types'
 import { filterSessions, pickSuggestions } from '../../lib/village/village-sessions'
+import { filterCodexSessions, matchesAgentSearch } from '../../lib/village/agents-search'
+import { resolveSummonPreselection, supportsContinueTab } from '../../lib/village/plans-failover'
+import { AgentSearchBar } from './AgentSearchBar'
 import { useVillageSettings } from '../../lib/village/village-settings-client'
 import { accountChoices, shownAccounts } from '../../lib/village/village-accounts'
 import { FOLDER_SOURCE_WORD, pickDefaultFolder, type HermesProfile } from '../../lib/village/summon-defaults'
@@ -375,7 +378,7 @@ function OutOfUsage() {
   )
 }
 
-function NewClaude({ folder, folderNote, onBrowse, choices, setChoices, models, onDone, onError, extras }: {
+function NewClaude({ folder, folderNote, onBrowse, choices, setChoices, models, onDone, onError, onEdit, extras }: {
   /** The avatar and the "who it is" line (the menu keeps them, summon-arrival.ts applies them). */
   extras?: ReactNode
   folder: { path: string; create: boolean }
@@ -386,12 +389,14 @@ function NewClaude({ folder, folderNote, onBrowse, choices, setChoices, models, 
   models: ModelOption[]
   onDone: (agentId: string, cwd: string) => void
   onError: ErrorSink
+  onEdit?: () => void
 }) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const submit = (createCwd = folder.create) => {
     const cwd = folder.path.trim()
     if (!cwd) return
+    onEdit?.()
     const args: SpawnAgentArgs = { name: name.trim() || cwdLabel(cwd), cwd }
     if (createCwd) args.createCwd = true
     if (choices.model) args.model = choices.model
@@ -412,7 +417,7 @@ function NewClaude({ folder, folderNote, onBrowse, choices, setChoices, models, 
   }
   return (
     <form className="flex flex-col gap-4" data-summon-new="claude" onSubmit={event => { event.preventDefault(); submit() }}>
-      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder={folder.path ? cwdLabel(folder.path) : 'a name'} />
+      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => { onEdit?.(); setName(event.target.value) }} onKeyDown={stopKeys} placeholder={folder.path ? cwdLabel(folder.path) : 'a name'} />
       <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
         <ModelSelect value={choices.model} models={models} onChange={model => setChoices({ model })} />
         <ModeSelect value={choices.permissionMode} modes={CLAUDE_MODES} onChange={permissionMode => setChoices({ permissionMode })} />
@@ -428,7 +433,7 @@ function NewClaude({ folder, folderNote, onBrowse, choices, setChoices, models, 
   )
 }
 
-function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states, choices, setChoices, onDone, onError, extras }: {
+function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states, choices, setChoices, onDone, onError, onEdit, extras }: {
   extras?: ReactNode
   /** Which homes can start (engine runtimes.hermes.profiles); [] until known. */
   states: EngineHermesProfileState[]
@@ -441,6 +446,7 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states,
   setChoices: (patch: Partial<SpawnChoices>) => void
   onDone: (agentId: string, cwd: string) => void
   onError: ErrorSink
+  onEdit?: () => void
 }) {
   const [name, setName] = useState('')
   const [form, setForm] = useState<HermesRemote>(readHermesForm)
@@ -457,12 +463,14 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states,
   const ready = ssh ? Boolean(form.host.trim()) : Boolean(folder.path.trim())
   const submit = (createCwd = folder.create) => {
     if (!ready) return
+    onEdit?.()
     const cwd = ssh ? '' : folder.path.trim()
     const host = form.host.trim()
     const args: SpawnAgentArgs = ssh
       ? { runtime: 'hermes', name: name.trim() || host, cwd, remote: { host, ...(form.address.trim() ? { address: form.address.trim() } : {}) } }
       : { runtime: 'hermes', name: name.trim() || (profile ? (profiles || []).find(p => p.path === profile)?.name : '') || 'Hermes', cwd, ...(profile ? { hermesHome: profile } : {}) }
     if (createCwd && !ssh) args.createCwd = true
+    if (choices.model.trim()) args.model = choices.model.trim()
     if (choices.permissionMode) args.permissionMode = choices.permissionMode
     try { window.localStorage.setItem(HERMES_FORM_KEY, JSON.stringify({ ...form, profile })) } catch { /* private mode */ }
     setBusy(true)
@@ -481,7 +489,7 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states,
   }
   return (
     <form className="flex flex-col gap-4" data-summon-new="hermes" onSubmit={event => { event.preventDefault(); submit() }}>
-      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
+      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => { onEdit?.(); setName(event.target.value) }} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
       <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
           <KitSelectField
             size="large"
@@ -489,6 +497,7 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states,
             value={ssh ? '__ssh' : profile}
             onChange={event => {
               const value = event.target.value
+              onEdit?.()
               setPicked(true)
               if (value === '__ssh') set({ where: 'ssh' })
               else set({ where: 'here', profile: value })
@@ -505,10 +514,18 @@ function NewHermes({ folder, folderNote, onBrowse, profiles, hermesHome, states,
       {extras}
       {ssh && (
         <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
-          <KitTextField size="large" label="ssh host" value={form.host} onChange={event => set({ host: event.target.value })} onKeyDown={stopKeys} placeholder="e.g. og" />
-          <KitTextField size="large" label="Address (if its name does not resolve)" value={form.address} onChange={event => set({ address: event.target.value })} onKeyDown={stopKeys} placeholder="e.g. 192.168.1.149" />
+          <KitTextField size="large" label="ssh host" value={form.host} onChange={event => { onEdit?.(); set({ host: event.target.value }) }} onKeyDown={stopKeys} placeholder="e.g. og" />
+          <KitTextField size="large" label="Address (if its name does not resolve)" value={form.address} onChange={event => { onEdit?.(); set({ address: event.target.value }) }} onKeyDown={stopKeys} placeholder="e.g. 192.168.1.149" />
         </div>
       )}
+      <KitTextField
+        size="large"
+        label="Model (optional)"
+        value={choices.model}
+        onChange={event => setChoices({ model: event.target.value })}
+        onKeyDown={stopKeys}
+        placeholder="Profile default"
+      />
       <div className="text-[12px] opacity-55">
         {ssh
           ? 'Needs `ssh <host>` to work from this PC with a key, and Hermes installed there. It works in its home folder there; world tools: free ones only.'
@@ -548,7 +565,7 @@ const RUNTIME_WORD: Record<'codex' | 'grok' | 'gemini' | 'opencode', string> = {
 const CODEX_MODE_CHOICES: Array<[string, string]> = CODEX_MODES.map(mode => [mode, ACP_MODE_LABEL[mode] || mode])
 
 /** A new Codex or Grok agent (both driven over ACP): name, model, its own modes, the avatar and who it is, the folder. */
-function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode, model, onMode, onModel, onDone, onError, extras }: {
+function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode, model, onMode, onModel, onDone, onError, onEdit, extras }: {
   runtime?: 'codex' | 'grok' | 'gemini' | 'opencode'
   extras?: ReactNode
   folder: { path: string; create: boolean }
@@ -561,12 +578,14 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
   onModel: (model: string) => void
   onDone: (agentId: string, cwd: string) => void
   onError: ErrorSink
+  onEdit?: () => void
 }) {
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const ready = Boolean(folder.path.trim())
   const submit = (createCwd = folder.create) => {
     if (!ready) return
+    onEdit?.()
     const cwd = folder.path.trim()
     const label = RUNTIME_WORD[runtime]
     // OpenCode always summons in "Don't ask": a plain launch never asks, and saying otherwise would be a lie (M3).
@@ -590,11 +609,12 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
   }
   return (
     <form className="flex flex-col gap-4" data-summon-new={runtime} onSubmit={event => { event.preventDefault(); submit() }}>
-      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
+      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => { onEdit?.(); setName(event.target.value) }} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
       <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
         <KitSelectField size="large" label="Model" value={model} onChange={event => onModel(event.target.value)} onKeyDown={stopKeys} title={`${RUNTIME_WORD[runtime]}'s own models, as it named them.`}>
           <option value="">{`${RUNTIME_WORD[runtime]}'s default`}</option>
           {state.models.map(option => <option key={option.value} value={option.value}>{option.displayName || option.value}</option>)}
+          {model && !state.models.some(option => option.value === model) && <option value={model}>{model}</option>}
         </KitSelectField>
         {runtime !== 'opencode' && (runtime === 'codex' || state.modes.length > 0) && <ModeSelect value={mode || state.defaultMode || (runtime === 'codex' ? 'agent' : '')} modes={state.modes.length ? state.modes : CODEX_MODE_CHOICES} onChange={onMode} />}
       </div>
@@ -616,18 +636,20 @@ function NewCodex({ runtime = 'codex', folder, folderNote, onBrowse, state, mode
  * panel as the other agents. Summoning registers them here and stands them in front of him. The call starts when
  * he opens that panel.
  */
-function NewMazed({ state, avatar, role, onDone, onError, extras }: {
+function NewMazed({ state, avatar, role, onDone, onError, onEdit, extras }: {
   state: KindState
   avatar: string
   role: string
   onDone: () => void
   onError: ErrorSink
+  onEdit?: () => void
   extras?: ReactNode
 }) {
   const [name, setName] = useState('')
   const [voice, setVoice] = useState<typeof MAZED_VOICES[number]['id']>('sophie')
   const [busy, setBusy] = useState(false)
   const submit = () => {
+    onEdit?.()
     const label = name.trim() || 'Mazed'
     setBusy(true)
     onError(null)
@@ -646,8 +668,8 @@ function NewMazed({ state, avatar, role, onDone, onError, extras }: {
   return (
     <form className="flex flex-col gap-4" data-summon-new="mazed" onSubmit={event => { event.preventDefault(); submit() }}>
       <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
-        <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Mira" />
-        <KitSelectField size="large" label="Voice" value={voice} onChange={event => setVoice(event.target.value === 'derek' ? 'derek' : 'sophie')} onKeyDown={stopKeys} title="Mazed Percept's voices. The voice stays the same for a whole call.">
+        <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => { onEdit?.(); setName(event.target.value) }} onKeyDown={stopKeys} placeholder="e.g. Mira" />
+        <KitSelectField size="large" label="Voice" value={voice} onChange={event => { onEdit?.(); setVoice(event.target.value === 'derek' ? 'derek' : 'sophie') }} onKeyDown={stopKeys} title="Mazed Percept's voices. The voice stays the same for a whole call.">
           {MAZED_VOICES.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
         </KitSelectField>
       </div>
@@ -669,13 +691,14 @@ function NewMazed({ state, avatar, role, onDone, onError, extras }: {
  * goes once to the engine (setModelKey, kept on this machine, never read back: only 'key kept' / 'no key'), the agent
  * holds only its name. The model list is asked through the engine, so this page never calls a foreign address.
  */
-function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, extras }: {
+function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, onEdit, extras }: {
   folder: { path: string; create: boolean }
   folderNote: string
   onBrowse: () => void
   state: KindState
   onDone: (agentId: string, cwd: string) => void
   onError: ErrorSink
+  onEdit?: () => void
   extras?: ReactNode
 }) {
   const [name, setName] = useState('')
@@ -709,6 +732,7 @@ function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, ext
     return keyKept ? keyName : undefined
   }
   const listModels = async () => {
+    onEdit?.()
     setListLine('Asking that address…')
     try {
       const usedKey = await keepKey()
@@ -724,6 +748,7 @@ function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, ext
   }
   const submit = async (createCwd = folder.create) => {
     if (!ready) return
+    onEdit?.()
     const cwd = folder.path.trim()
     setBusy(true)
     onError(null)
@@ -744,12 +769,12 @@ function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, ext
   const pick = endpointPick(address)
   return (
     <form className="flex flex-col gap-4" data-summon-new="pi" onSubmit={event => { event.preventDefault(); void submit() }}>
-      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => setName(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
+      <KitTextField size="large" label="Name" value={name} autoFocus onChange={event => { onEdit?.(); setName(event.target.value) }} onKeyDown={stopKeys} placeholder="e.g. Jerry" />
       <div className="flex flex-col gap-1.5">
-        <KitTextField size="large" label="Address" value={address} onChange={event => setAddress(event.target.value)} onKeyDown={stopKeys} placeholder="http://localhost:11434/v1" hint="http://localhost:11434/v1 for Ollama · http://localhost:1234/v1 for LM Studio · https://openrouter.ai/api/v1" />
+        <KitTextField size="large" label="Address" value={address} onChange={event => { onEdit?.(); setAddress(event.target.value) }} onKeyDown={stopKeys} placeholder="http://localhost:11434/v1" hint="http://localhost:11434/v1 for Ollama · http://localhost:1234/v1 for LM Studio · https://openrouter.ai/api/v1" />
         <div className="flex flex-wrap gap-1.5">
           {ENDPOINT_PICKS.map(p => (
-            <KitButton key={p.id} type="button" variant={pick?.id === p.id ? 'primary' : 'plain'} onClick={() => { setAddress(p.baseUrl); setApi(p.api) }} className="!px-2.5 !py-1 !text-[12px]">{p.label}</KitButton>
+            <KitButton key={p.id} type="button" variant={pick?.id === p.id ? 'primary' : 'plain'} onClick={() => { onEdit?.(); setAddress(p.baseUrl); setApi(p.api) }} className="!px-2.5 !py-1 !text-[12px]">{p.label}</KitButton>
           ))}
         </div>
         {address.trim() && <div className={`text-[12.5px] ${reach === 'internet' ? 'text-amber-100/90' : reach === 'bad' ? 'text-rose-200/90' : 'opacity-70'}`} data-any-model-reach={reach}>{endpointLine(address)}</div>}
@@ -757,11 +782,11 @@ function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, ext
       <div className="grid grid-cols-2 gap-4 max-[700px]:grid-cols-1">
         <div className="flex flex-col gap-1.5">
           {models && models.length > 0 ? (
-            <KitSelectField size="large" label="Model" value={model} onChange={event => setModel(event.target.value)} onKeyDown={stopKeys}>
+            <KitSelectField size="large" label="Model" value={model} onChange={event => { onEdit?.(); setModel(event.target.value) }} onKeyDown={stopKeys}>
               {models.map(id => <option key={id} value={id}>{id}</option>)}
             </KitSelectField>
           ) : (
-            <KitTextField size="large" label="Model" value={model} onChange={event => setModel(event.target.value)} onKeyDown={stopKeys} placeholder="e.g. qwen3:32b" hint="its name as that address knows it" />
+            <KitTextField size="large" label="Model" value={model} onChange={event => { onEdit?.(); setModel(event.target.value) }} onKeyDown={stopKeys} placeholder="e.g. qwen3:32b" hint="its name as that address knows it" />
           )}
           <div className="flex items-center gap-2 text-[12px]">
             <KitButton type="button" variant="plain" disabled={reach === 'bad'} onClick={() => { void listModels() }} className="!px-2.5 !py-1 !text-[12px]">List its models</KitButton>
@@ -769,11 +794,11 @@ function NewAnyModel({ folder, folderNote, onBrowse, state, onDone, onError, ext
           </div>
         </div>
         <div className="flex flex-col gap-1.5">
-          <KitTextField size="large" type="password" autoComplete="off" label="Key (optional)" value={key} onChange={event => setKey(event.target.value)} onKeyDown={stopKeys} placeholder={keyKept ? 'kept: type to replace' : pick && !pick.needsKey ? 'not needed here' : ''} hint="only if the address asks for one; kept in the keychain on this computer" />
+          <KitTextField size="large" type="password" autoComplete="off" label="Key (optional)" value={key} onChange={event => { onEdit?.(); setKey(event.target.value) }} onKeyDown={stopKeys} placeholder={keyKept ? 'kept: type to replace' : pick && !pick.needsKey ? 'not needed here' : ''} hint="only if the address asks for one; kept in the keychain on this computer" />
           <div className="text-[12px] opacity-70" data-any-model-key={keyKept ? 'kept' : 'none'}>{keyKept ? 'A key is kept for this address.' : 'No key kept for this address.'}</div>
         </div>
       </div>
-      <KitSelectField size="large" label="It speaks" value={api} onChange={event => setApi(event.target.value === 'anthropic' ? 'anthropic' : 'openai')} onKeyDown={stopKeys} title="Almost every address speaks the OpenAI style (Ollama, LM Studio, llama.cpp, OpenRouter).">
+      <KitSelectField size="large" label="It speaks" value={api} onChange={event => { onEdit?.(); setApi(event.target.value === 'anthropic' ? 'anthropic' : 'openai') }} onKeyDown={stopKeys} title="Almost every address speaks the OpenAI style (Ollama, LM Studio, llama.cpp, OpenRouter).">
         <option value="openai">OpenAI style (most addresses)</option>
         <option value="anthropic">Anthropic style</option>
       </KitSelectField>
@@ -897,9 +922,16 @@ function ContinueClaude({ choices, onDone, onError, loader }: { choices: SpawnCh
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <KitTextField value={query} autoFocus onChange={event => setQuery(event.target.value)} onKeyDown={stopKeys} placeholder="Find a session: title, folder, prompt, branch…" />
+          <AgentSearchBar
+            value={query}
+            onChange={setQuery}
+            autoFocus
+            ariaLabel="Find a Claude session"
+            placeholder="Find a session: title, folder, prompt, branch…"
+            dataAttr="data-summon-claude-search"
+          />
         </div>
         <KitButton onClick={loader.reload} title="Read the sessions again">↻</KitButton>
       </div>
@@ -930,6 +962,7 @@ export function codexContinueError(message: string): string {
 
 function ContinueCodex({ onDone, onError }: { onDone: (agentId: string) => void; onError: ErrorSink }) {
   const [rows, setRows] = useState<CodexSessionRow[] | null>(null)
+  const [query, setQuery] = useState('')
   const [busy, setBusy] = useState('')
   const owned = useOasisStore(s => Object.values(s.agentEngine.agents).filter(a => a && a.runtime === 'codex' && a.sessionId).map(a => [a.sessionId as string, a.id] as const))
   useEffect(() => {
@@ -940,6 +973,7 @@ function ContinueCodex({ onDone, onError }: { onDone: (agentId: string) => void;
       .catch(() => { if (live) setRows([]) })
     return () => { live = false }
   }, [])
+  const filtered = useMemo(() => filterCodexSessions(rows || [], query), [rows, query])
   const resume = (row: CodexSessionRow) => {
     setBusy(row.id)
     onError(null)
@@ -952,9 +986,20 @@ function ContinueCodex({ onDone, onError }: { onDone: (agentId: string) => void;
   if (rows === null) return <div className="px-1 py-3 text-[13px] opacity-60">Looking for your Codex sessions…</div>
   if (!rows.length) return <div className="px-1 py-3 text-[13px] opacity-70" data-summon-codex-none>No Codex sessions on this computer yet. Start one with New session, or in Codex itself.</div>
   return (
-    <div className="flex flex-col" data-summon-codex-sessions>
-      <div className="px-1 pb-1 text-[12px] opacity-60">Your Codex sessions on this computer, newest first. Continue one here and it carries on in the village, on your Codex sign-in. One still open in the Codex app or CLI has to be closed there first.</div>
-      {rows.map(row => {
+    <div className="flex flex-col gap-2" data-summon-codex-sessions>
+      <AgentSearchBar
+        value={query}
+        onChange={setQuery}
+        autoFocus
+        ariaLabel="Find a Codex session"
+        placeholder="Find a Codex session: title, folder…"
+        countLabel={query.trim() ? `Showing ${filtered.length} of ${rows.length} Codex sessions` : undefined}
+        dataAttr="data-summon-codex-search"
+      />
+      <div className="px-1 text-[12px] opacity-60">Your Codex sessions on this computer, newest first. Continue one here and it carries on in the village, on your Codex sign-in. One still open in the Codex app or CLI has to be closed there first.</div>
+      {filtered.length === 0 ? (
+        <div className="px-1 py-3 text-[12px] opacity-75">No Codex sessions match &ldquo;{query.trim()}&rdquo;.</div>
+      ) : filtered.map(row => {
         const inVillage = owned.find(([sessionId]) => sessionId === row.id)?.[1]
         return (
           <div key={row.id} className="flex items-center justify-between gap-3 px-1 py-2.5" style={{ borderBottom: HAIRLINE }} data-summon-codex-session>
@@ -975,14 +1020,40 @@ function ContinueCodex({ onDone, onError }: { onDone: (agentId: string) => void;
 }
 
 function ContinueHermes() {
-  const hermesAgents = useOasisStore(s => s.agentEngine.order.map(id => s.agentEngine.agents[id]).filter(a => a && (a as { runtime?: string }).runtime === 'hermes').map(a => ({ id: a!.id, name: a!.name })))
+  const [query, setQuery] = useState('')
+  const hermesKey = useOasisStore(s => JSON.stringify(
+    s.agentEngine.order
+      .map(id => s.agentEngine.agents[id])
+      .filter(a => a && (a as { runtime?: string }).runtime === 'hermes')
+      .map(a => ({ id: a!.id, name: a!.name, model: a!.resolvedModel || a!.model || '', status: a!.status })),
+  ))
+  const hermesAgents = useMemo(
+    () => JSON.parse(hermesKey) as Array<{ id: string; name: string; model: string; status: string }>,
+    [hermesKey],
+  )
+  const filtered = useMemo(
+    () => (query.trim() ? hermesAgents.filter(agent => matchesAgentSearch([agent.name, agent.model, agent.status, 'hermes'], query)) : hermesAgents),
+    [hermesAgents, query],
+  )
   return (
     <div className="flex flex-col gap-3 text-[13px] opacity-85">
       <div>A Hermes agent keeps its own history in Hermes: after a restart it picks its last session up again by itself. There is no list of old Hermes sessions to continue yet.</div>
-      {hermesAgents.length > 0 && (
-        <div className="flex flex-col gap-1.5">
+      {(hermesAgents.length > 0 || query.length > 0) && (
+        <div className="flex flex-col gap-2">
           <span className="kit-label">Hermes agents in the village</span>
-          {hermesAgents.map(agent => (
+          {(hermesAgents.length > 3 || query.length > 0) && (
+            <AgentSearchBar
+              value={query}
+              onChange={setQuery}
+              ariaLabel="Find a Hermes agent"
+              placeholder="Find a Hermes agent: name, model, status…"
+              countLabel={query.trim() ? `Showing ${filtered.length} of ${hermesAgents.length}` : undefined}
+              dataAttr="data-summon-hermes-search"
+            />
+          )}
+          {filtered.length === 0 && query.trim() ? (
+            <div className="text-[12px] opacity-75">No Hermes agents match &ldquo;{query.trim()}&rdquo;.</div>
+          ) : filtered.map(agent => (
             <KitButton key={agent.id} onClick={() => { openVillagePicker(false); window.setTimeout(() => focusVillageAgent(agent.id), 0) }} title="Walk to it" className="self-start">
               {agent.name} · go
             </KitButton>
@@ -1030,6 +1101,7 @@ export function SessionPicker() {
   const [half, setHalf] = useState<'new' | 'continue'>('new')
   const [claude, setClaude] = useState<SpawnChoices>({ model: '', permissionMode: '', account: 'auto' })
   const [hermesMode, setHermesMode] = useState('')
+  const [hermesModel, setHermesModel] = useState('')
   const [codexMode, setCodexMode] = useState('agent')
   const [codexModel, setCodexModel] = useState('')
   const [grokModel, setGrokModel] = useState('')
@@ -1040,6 +1112,42 @@ export function SessionPicker() {
   const [pickedCwd, setPickedCwd] = useState('')
   const [browsing, setBrowsing] = useState(false)
   const [error, setError] = useState<PickerError | null>(null)
+  const userPickedKindRef = useRef(false)
+  const userPickedAvatarRef = useRef(false)
+  const userPickedModelRef = useRef(false)
+  const userEditedFormRef = useRef(false)
+  const defaultAppliedRef = useRef(false)
+  const defaultReqIdRef = useRef(0)
+  const markFormEdited = useCallback(() => {
+    userEditedFormRef.current = true
+    defaultReqIdRef.current += 1
+  }, [])
+  const fetchNewAgentDefault = useCallback((currentKind: SummonKind, targetHalf: 'new' | 'continue', savedKind: SummonKind | null) => {
+    defaultAppliedRef.current = true
+    const reqId = ++defaultReqIdRef.current
+    getAgentEngineClient().cmd('newAgentDefault', {})
+      .then(reply => {
+        if (defaultReqIdRef.current !== reqId || userPickedKindRef.current || userPickedModelRef.current || userEditedFormRef.current) return
+        const engineDefault = ((reply as { data?: NewAgentDefaultView })?.data) ?? null
+        if (!engineDefault) return
+        const resolved = resolveSummonPreselection({ half: targetHalf, engineDefault, savedKind })
+        if (!resolved.fromEngineDefault) return
+        setHalf('new')
+        setKind(resolved.kind)
+        if (!userPickedAvatarRef.current && resolved.kind !== currentKind) {
+          if (resolved.kind === 'codex') setAvatar(CODEX_BODY)
+          else if (resolved.kind === 'grok') setAvatar(GROK_BODY)
+          else setAvatar(randomSummonAvatar())
+        }
+        if (resolved.kind === 'claude') setClaude(prev => ({ ...prev, model: resolved.model }))
+        else if (resolved.kind === 'hermes') setHermesModel(resolved.model)
+        else if (resolved.kind === 'codex') setCodexModel(resolved.model)
+        else if (resolved.kind === 'grok') setGrokModel(resolved.model)
+        else if (resolved.kind === 'gemini') setGeminiModel(resolved.model)
+        else if (resolved.kind === 'opencode') setOpencodeModel(resolved.model)
+      })
+      .catch(() => { /* older engine without newAgentDefault: keep remembered fallback */ })
+  }, [])
   useUILayer(VILLAGE_PICKER_LAYER, open)
   const loader = useSessionLoader(open)
   const close = useCallback(() => openVillagePicker(false), [])
@@ -1047,28 +1155,65 @@ export function SessionPicker() {
   // browser is open over it: that Esc is the browser's.
   useLayer('village-picker', 'panel', open, browsing ? undefined : close)
 
-  // On open: the remembered choices, and the kind a spell asked for.
+  // On open: the remembered choices, the kind a spell asked for, and Settings > Agents newAgentDefault preselection.
   useEffect(() => {
-    if (!open) { setError(null); setPickedCwd(''); return }
+    if (!open) {
+      setError(null)
+      setPickedCwd('')
+      userPickedKindRef.current = false
+      userPickedAvatarRef.current = false
+      userPickedModelRef.current = false
+      userEditedFormRef.current = false
+      defaultAppliedRef.current = false
+      defaultReqIdRef.current += 1
+      return
+    }
+    userPickedKindRef.current = false
+    userPickedAvatarRef.current = false
+    userPickedModelRef.current = false
+    userEditedFormRef.current = false
+    defaultAppliedRef.current = false
+    defaultReqIdRef.current += 1
     const saved = readRemembered()
     setLastCwd(saved.lastCwd || '')
-    setHalf(saved.half === 'continue' ? 'continue' : 'new')
     setClaude({ model: saved.model || '', permissionMode: saved.claudeMode || '', account: saved.account || 'auto' })
     setHermesMode(saved.hermesMode || '')
+    setHermesModel('')
     setCodexMode(saved.codexMode || 'agent')
     setCodexModel(saved.codexModel || '')
+    setGrokModel('')
+    setGeminiModel('')
+    setOpencodeModel('')
     const request = takeSummonRequest()
-    const startKind: SummonKind = request?.kind || (saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' || saved.kind === 'gemini' || saved.kind === 'pi' || saved.kind === 'opencode' || saved.kind === 'mazed' ? saved.kind : 'claude')
-    setKind(startKind)
+    const savedKind: SummonKind | null =
+      saved.kind === 'hermes' || saved.kind === 'codex' || saved.kind === 'grok' || saved.kind === 'gemini' || saved.kind === 'pi' || saved.kind === 'opencode' || saved.kind === 'mazed' || saved.kind === 'claude'
+        ? saved.kind
+        : null
+    const savedHalf: 'new' | 'continue' = saved.half === 'continue' && supportsContinueTab(savedKind) ? 'continue' : 'new'
+    setHalf(savedHalf)
+    const initial = resolveSummonPreselection({ requestKind: request?.kind ?? null, half: savedHalf, savedKind })
+    setKind(initial.kind)
     setHere(Boolean(request?.here))
-    setAvatar(startKind === 'codex' ? CODEX_BODY : startKind === 'grok' ? GROK_BODY : randomSummonAvatar())
+    setAvatar(initial.kind === 'codex' ? CODEX_BODY : initial.kind === 'grok' ? GROK_BODY : randomSummonAvatar())
     setRole('')
-  }, [open])
+
+    // Explicit spell request never consults newAgentDefault.
+    if (request?.kind) {
+      defaultAppliedRef.current = true
+      return
+    }
+    // Opening on a remembered Continue tab stays there; clicking New later fetches newAgentDefault once.
+    if (savedHalf === 'continue' && supportsContinueTab(savedKind)) return
+    fetchNewAgentDefault(initial.kind, savedHalf, savedKind)
+    return () => { defaultReqIdRef.current += 1 }
+  }, [open, fetchNewAgentDefault])
 
   useEffect(() => {
     if (!open) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || browsing) return
+      const target = event.target as (EventTarget & { value?: string; matches?: (selector: string) => boolean }) | null
+      if (target?.matches?.('[data-agent-search-input]') && typeof target.value === 'string' && target.value.length > 0) return
       event.preventDefault()
       event.stopImmediatePropagation()
       close()
@@ -1083,9 +1228,15 @@ export function SessionPicker() {
   const folder = pickedCwd ? { path: pickedCwd, create: false } : fallback
   const folderNote = pickedCwd ? '' : fallback.path ? FOLDER_SOURCE_WORD[fallback.source] : ''
   const hermes = kind === 'hermes'
-  const choices: SpawnChoices = hermes ? { model: '', permissionMode: hermesMode, account: 'auto' } : claude
+  const choices: SpawnChoices = hermes ? { model: hermesModel, permissionMode: hermesMode, account: 'auto' } : claude
 
+  const openBrowser = () => {
+    markFormEdited()
+    setBrowsing(true)
+  }
   const pickKind = (next: SummonKind) => {
+    userPickedKindRef.current = true
+    defaultReqIdRef.current += 1
     setKind(next)
     setError(null)
     remember({ kind: next })
@@ -1094,9 +1245,24 @@ export function SessionPicker() {
     else if (next === 'grok') setAvatar(GROK_BODY)
     else if ((kind === 'codex' && avatar === CODEX_BODY) || (kind === 'grok' && avatar === GROK_BODY)) setAvatar(randomSummonAvatar())
   }
-  const pickHalf = (next: 'new' | 'continue') => { setHalf(next); remember({ half: next }) }
+  const pickHalf = (next: 'new' | 'continue') => {
+    setHalf(next)
+    remember({ half: next })
+    if (next === 'continue') {
+      userPickedKindRef.current = true
+      defaultReqIdRef.current += 1
+      return
+    }
+    // Opened on a remembered Continue tab and switched to New: fetch Settings default once unless the user already picked a harness/form field.
+    if (!defaultAppliedRef.current && !userPickedKindRef.current && !userPickedModelRef.current && !userEditedFormRef.current) {
+      fetchNewAgentDefault(kind, 'new', kind)
+    }
+  }
   const setChoices = (patch: Partial<SpawnChoices>) => {
+    userEditedFormRef.current = true
+    if (patch.model !== undefined) userPickedModelRef.current = true
     if (hermes) {
+      if (patch.model !== undefined) setHermesModel(patch.model)
       if (patch.permissionMode !== undefined) { setHermesMode(patch.permissionMode); remember({ hermesMode: patch.permissionMode }) }
       return
     }
@@ -1118,13 +1284,13 @@ export function SessionPicker() {
   }
   const extras = (
     <>
-      <SummonAvatarPicker value={avatar} onChange={setAvatar} accent={ACCENT} />
+      <SummonAvatarPicker value={avatar} onChange={next => { userPickedAvatarRef.current = true; setAvatar(next) }} accent={ACCENT} />
       <KitTextField
         size="large"
         label="Who it is (optional)"
         value={role}
         maxLength={200}
-        onChange={event => setRole(event.target.value)}
+        onChange={event => { userEditedFormRef.current = true; setRole(event.target.value) }}
         onKeyDown={stopKeys}
         placeholder="e.g. Reviews my pull requests and keeps them small"
         title="One sentence for its card: who it is to you. It reads it with every message."
@@ -1197,14 +1363,15 @@ export function SessionPicker() {
                   runtime="grok"
                   folder={folder}
                   folderNote={folderNote}
-                  onBrowse={() => setBrowsing(true)}
+                  onBrowse={openBrowser}
                   state={states.grok}
                   mode={grokMode}
                   model={grokModel}
-                  onMode={setGrokMode}
-                  onModel={setGrokModel}
+                  onMode={mode => { markFormEdited(); setGrokMode(mode) }}
+                  onModel={model => { userPickedModelRef.current = true; defaultReqIdRef.current += 1; setGrokModel(model) }}
                   onDone={onDone}
                   onError={setError}
+                  onEdit={markFormEdited}
                   extras={extras}
                 />
               </div>
@@ -1213,14 +1380,14 @@ export function SessionPicker() {
             <>
               <ErrorBox error={error} onClear={() => setError(null)} />
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
-                <NewMazed state={states.mazed} avatar={avatar} role={role} onDone={close} onError={setError} extras={extras} />
+                <NewMazed state={states.mazed} avatar={avatar} role={role} onDone={close} onError={setError} onEdit={markFormEdited} extras={extras} />
               </div>
             </>
           ) : kind === 'pi' ? (
             <>
               <ErrorBox error={error} onClear={() => setError(null)} />
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pt-1 [scrollbar-width:thin]">
-                <NewAnyModel folder={folder} folderNote={folderNote} onBrowse={() => setBrowsing(true)} state={states.pi} onDone={onDone} onError={setError} extras={extras} />
+                <NewAnyModel folder={folder} folderNote={folderNote} onBrowse={openBrowser} state={states.pi} onDone={onDone} onError={setError} onEdit={markFormEdited} extras={extras} />
               </div>
             </>
           ) : kind === 'opencode' ? (
@@ -1231,14 +1398,15 @@ export function SessionPicker() {
                   runtime="opencode"
                   folder={folder}
                   folderNote={folderNote}
-                  onBrowse={() => setBrowsing(true)}
+                  onBrowse={openBrowser}
                   state={states.opencode}
                   mode=""
                   model={opencodeModel}
                   onMode={() => {}}
-                  onModel={setOpencodeModel}
+                  onModel={model => { userPickedModelRef.current = true; defaultReqIdRef.current += 1; setOpencodeModel(model) }}
                   onDone={onDone}
                   onError={setError}
+                  onEdit={markFormEdited}
                   extras={extras}
                 />
               </div>
@@ -1251,14 +1419,15 @@ export function SessionPicker() {
                   runtime="gemini"
                   folder={folder}
                   folderNote={folderNote}
-                  onBrowse={() => setBrowsing(true)}
+                  onBrowse={openBrowser}
                   state={states.gemini}
                   mode=""
                   model={geminiModel}
                   onMode={() => {}}
-                  onModel={setGeminiModel}
+                  onModel={model => { userPickedModelRef.current = true; defaultReqIdRef.current += 1; setGeminiModel(model) }}
                   onDone={onDone}
                   onError={setError}
+                  onEdit={markFormEdited}
                   extras={extras}
                 />
               </div>
@@ -1271,14 +1440,15 @@ export function SessionPicker() {
                 {half === 'continue' ? <ContinueCodex onDone={id => onDone(id)} onError={setError} /> : <NewCodex
                   folder={folder}
                   folderNote={folderNote}
-                  onBrowse={() => setBrowsing(true)}
+                  onBrowse={openBrowser}
                   state={states.codex}
                   mode={codexMode}
                   model={codexModel}
-                  onMode={mode => { setCodexMode(mode); remember({ codexMode: mode }) }}
-                  onModel={model => { setCodexModel(model); remember({ codexModel: model }) }}
+                  onMode={mode => { markFormEdited(); setCodexMode(mode); remember({ codexMode: mode }) }}
+                  onModel={model => { userPickedModelRef.current = true; defaultReqIdRef.current += 1; setCodexModel(model); remember({ codexModel: model }) }}
                   onDone={onDone}
                   onError={setError}
+                  onEdit={markFormEdited}
                   extras={extras}
                 />}
               </div>
@@ -1293,7 +1463,7 @@ export function SessionPicker() {
                     <NewHermes
                       folder={folder}
                       folderNote={folderNote}
-                      onBrowse={() => setBrowsing(true)}
+                      onBrowse={openBrowser}
                       profiles={summonDefaults ? summonDefaults.hermes.profiles : null}
                       hermesHome={summonDefaults?.hermes.home || ''}
                       states={states.hermes.profiles}
@@ -1301,10 +1471,11 @@ export function SessionPicker() {
                       setChoices={setChoices}
                       onDone={onDone}
                       onError={setError}
+                      onEdit={markFormEdited}
                       extras={extras}
                     />
                   ) : (
-                    <NewClaude folder={folder} folderNote={folderNote} onBrowse={() => setBrowsing(true)} choices={choices} setChoices={setChoices} models={spawnModels} onDone={onDone} onError={setError} extras={extras} />
+                    <NewClaude folder={folder} folderNote={folderNote} onBrowse={openBrowser} choices={choices} setChoices={setChoices} models={spawnModels} onDone={onDone} onError={setError} onEdit={markFormEdited} extras={extras} />
                   )
                 ) : hermes ? <ContinueHermes /> : (
                   <ContinueClaude choices={choices} onDone={id => onDone(id)} onError={setError} loader={loader} />
@@ -1318,7 +1489,7 @@ export function SessionPicker() {
         <FolderBrowser
           initialPath={folder.path}
           recent={recentFolders}
-          onPick={dir => { setPickedCwd(dir); setBrowsing(false) }}
+          onPick={dir => { userEditedFormRef.current = true; setPickedCwd(dir); setBrowsing(false) }}
           onClose={() => setBrowsing(false)}
         />
       )}

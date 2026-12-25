@@ -7,6 +7,7 @@
 // every reader; after a paid spell ends (cast, refused or failed) the page reads again.
 import { useEffect, useSyncExternalStore } from 'react'
 import { CREDIT_LOG_KEY, parseCreditLog, recordObservation, type CreditLogEntry } from './credit-log'
+import { isHostedBuild } from './hosted-build'
 
 export interface DemoCredits {
   open: boolean
@@ -17,7 +18,7 @@ export interface DemoCredits {
 }
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
-const HOSTED = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+const HOSTED = isHostedBuild()
 
 type DemoCreditsStatus = 'loading' | 'unavailable' | 'not-demo' | 'ready'
 const initialStatus: DemoCreditsStatus = HOSTED ? 'loading' : 'not-demo'

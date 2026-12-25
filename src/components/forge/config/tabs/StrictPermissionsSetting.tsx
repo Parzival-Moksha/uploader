@@ -1,14 +1,14 @@
 'use client'
 
-// Settings > Agents > Strict permissions (the owner, 1 Dec: "The Oasis should be maximally permissive"; Anorak: keep
-// the work as one setting, off by default, that nothing prompts anyone to turn on). Off: one click on a card, as
-// always. On: 'Always allow', always-allowed command lists and switching an agent up to accept edits or bypass take
-// your yes on Telegram (or a window the Oasis opens), and another program can't answer a card. The engine keeps it.
+// Settings > Agents > Advanced / Security > Strict permissions (the owner, 1 Dec: "The Oasis should be maximally
+// permissive"; Anorak: keep the work as one setting, off by default, that nothing prompts anyone to turn on).
 
 import { useEffect, useState } from 'react'
+import { KitToggle, useKitStyle } from '@/components/ui-kit'
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
 
-export function StrictPermissionsSetting() {
+export function StrictPermissionsSetting({ embedded = false }: { embedded?: boolean }) {
+  const kit = useKitStyle()
   const [on, setOn] = useState<boolean | null>(null)
   const [note, setNote] = useState<string | null>(null)
 
@@ -29,20 +29,22 @@ export function StrictPermissionsSetting() {
   }
 
   if (on === null) return null
-  return (
-    <section data-strict-permissions>
-      <div className="text-[10px] text-gray-500 uppercase tracking-wider mb-1.5 font-mono">Strict permissions</div>
-      <label className="flex items-center justify-between gap-3 py-1.5">
-        <span className="text-sm text-gray-300">Cards only you can answer</span>
-        <input type="checkbox" checked={on} onChange={event => change(event.target.checked)} aria-label="Strict permissions" data-strict-on />
-      </label>
-      <div className="text-[10px] text-gray-500 -mt-1 mb-1">
-        Off (the default): the Oasis trusts your agents, and a card is one click. On: &quot;Always allow&quot;, always-allowed
-        commands and switching an agent to accept edits or bypass wait for your yes on Telegram (or a window the Oasis
-        opens), and another program on your computer can&apos;t answer a card for you. Switching it off again asks for
-        that yes too.
-      </div>
-      {note && <div className="text-[11px] text-amber-300">{note}</div>}
-    </section>
+  const warnClass = kit === 'parchment' ? 'text-[#8b2500] font-semibold' : 'text-amber-300'
+
+  const content = (
+    <div data-strict-permissions className="space-y-1">
+      {!embedded && <div className="kit-label">Strict permissions</div>}
+      <KitToggle
+        checked={on}
+        onChange={change}
+        label="Strict permissions (cards only you can answer)"
+        hint='Off (default): the Oasis trusts your agents, and a card is one click. On: "Always allow" and switching an agent to accept edits or bypass wait for your YES on Telegram (or a local window), and other programs cannot answer cards.'
+        data-strict-on={on ? 'on' : 'off'}
+      />
+      {note && <div className={`text-[11px] ${warnClass}`}>{note}</div>}
+    </div>
   )
+
+  if (embedded) return content
+  return <section>{content}</section>
 }

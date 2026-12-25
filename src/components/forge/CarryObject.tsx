@@ -1,7 +1,10 @@
 'use client'
 
+// Since 24 Dec 2026 G alone grabs a thing of any size with a beam (Ultrahand.tsx); Shift+G is this carry. While he
+// carries something, G sets it down as before.
+//
 // Carry a thing from one world to another (the owner, 18 Dec 2026: "imagine I run up to one of these elements, press
-// G and run with it in another world to work on it"). G next to a small crafted thing picks it up: it leaves this world
+// G and run with it in another world to work on it"). Shift+G next to a small crafted thing picks it up: it leaves this world
 // and floats in front of him; he walks, takes a portal or the world map, and G again sets it down in front of him in
 // whatever world he is in. What he holds is kept in this browser (localStorage), so a page reload does not lose it.
 // Only crafted scenes small enough to hold (a card, a sign, a prop) are picked up, never a building.
@@ -32,6 +35,7 @@ import { mediaWorldNow } from '../../lib/vr/vr-media-controls'
 import { savedWorldHasCraftedScene } from '../../lib/forge/world-persistence'
 import { keyShort, controlCode, matchesControl } from '../../lib/controls/keybindings'
 import { isTypingTarget } from '../village/village-actions'
+import { toggleUltrahand } from '../../lib/forge/ultrahand-bridge'
 import { showNotice } from './GlobalNotice'
 import { CraftedSceneRenderer } from './CraftedSceneRenderer'
 
@@ -94,7 +98,7 @@ function collabRefuses(): boolean {
  */
 type Busy = 'focus' | 'busy' | null
 
-function busyNow(): Busy {
+export function busyNow(): Busy {
   const input = useInputManager.getState()
   // With a panel in focus G belongs to the panel (a portal's swallow and tunnel also hold ui focus).
   if (input.inputState === 'ui-focused' || input.inputState === 'agent-focus') return 'focus'
@@ -455,12 +459,13 @@ function HeldThing({ carried }: { carried: CarriedObject }) {
 
 /** The G key (exported for the tests, which replay this exact listener). */
 export function onCarryKey(event: KeyboardEvent) {
-  if (event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return
+  if (event.repeat || event.ctrlKey || event.altKey || event.metaKey) return
   if (!matchesControl(event.code, 'carry') || isTypingTarget(event.target)) return
   // Judged now, told later: a video or music in reach takes G first (15 s forward), so every other key handler runs
   // before this one acts, and a G another handler took says nothing.
   const pressed = busyNow()
   const visit = watchWorldVisit()
+  const along = event.shiftKey
   window.setTimeout(() => {
     const act = (): Promise<void> => {
       if (event.defaultPrevented) return Promise.resolve()
@@ -472,7 +477,11 @@ export function onCarryKey(event: KeyboardEvent) {
       // Storage is read again on every G: another tab may have set it down or picked something up meanwhile.
       const now = readHeld()
       if (now?.pending) return checkPending(now, visit)
-      return now ? setDown(now, visit) : pickUp(visit)
+      if (now) return setDown(now, visit)
+      if (along) return pickUp(visit)
+      // Only in the visit it was pressed in, as above.
+      if (!travelRefuses(busyNow(), visit)) toggleUltrahand()
+      return Promise.resolve()
     }
     let run: Promise<void>
     try { run = act() } catch (err) { run = Promise.reject(err) }

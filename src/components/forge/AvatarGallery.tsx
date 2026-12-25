@@ -48,6 +48,7 @@ import {
   resumeLipSyncContext,
   type LipSyncController,
 } from '@/lib/lip-sync'
+import { applyLivingFaceFrame } from '@/lib/forge/living-faces'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -369,17 +370,20 @@ function VRMPreview({
 
   useFrame((_, delta) => {
     mixerRef.current?.update(delta)
-    vrmRef.current?.update(delta)
 
     const expr = vrmRef.current?.expressionManager
-    if (lipSyncController && lipSyncController.isActive && expr) {
-      const { aa, ih, ou, ee, oh } = lipSyncController.update()
-      expr.setValue('aa', aa)
-      expr.setValue('ih', ih)
-      expr.setValue('ou', ou)
-      expr.setValue('ee', ee)
-      expr.setValue('oh', oh)
+    if (expr) {
+      const lipActive = Boolean(lipSyncController?.isActive)
+      const lipState = lipActive && lipSyncController ? lipSyncController.update() : null
+      const extraMouth = lipActive && lipSyncController ? (lipSyncController.getMouthWeights?.() ?? null) : null
+      applyLivingFaceFrame(expr, {
+        blink: 0,
+        lipState,
+        extraMouth,
+      })
     }
+
+    vrmRef.current?.update(delta)
   })
 
   return (

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
+import { asPage } from './smoke-page.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.resolve(HERE, '..');
@@ -77,7 +78,7 @@ try {
   const wakes = () => c.events.filter((e) => e.agentId === id && e.kind === 'user.sent' && e.auto === 'schedule');
 
   // ---- 1: hourly
-  const set = await c.cmd('setSchedule', { agentId: id, every: 'hourly', prompt: 'Reply with the word WOKE only. No tools.' });
+  const set = await asPage(PORT, 'setSchedule', { agentId: id, every: 'hourly', prompt: 'Reply with the word WOKE only. No tools.' });
   check('setSchedule hourly: the next wake-up is the next full hour', set.nextWake?.at === noon.getTime() + 3600_000, `${set.label} -> ${set.nextWake && fmt(set.nextWake.at)}`);
   await c.cmd('clock', { at: fmt(noon.getTime() + 3600_000 + 60_000) }); // 13:01
   const w1 = await c.next((e) => e.agentId === id && e.kind === 'user.sent' && e.auto === 'schedule', 15000);
@@ -107,8 +108,8 @@ try {
   check('two slots passed while it was idle between ticks: one wake-up', wakes().length === 3, `${wakes().length} wake-ups`);
 
   // ---- 3: an appointment
-  await c.cmd('setSchedule', { agentId: id, every: 'off' });
-  const ap = await c.cmd('addAppointment', { agentId: id, at: 'in 5m', note: 'The Council', prompt: 'Reply with the word COUNCIL only. No tools.', by: 'the smoke' });
+  await asPage(PORT, 'setSchedule', { agentId: id, every: 'off' });
+  const ap = await asPage(PORT, 'addAppointment', { agentId: id, at: 'in 5m', note: 'The Council', prompt: 'Reply with the word COUNCIL only. No tools.', by: 'the smoke' });
   check('addAppointment', ap.appointment?.note === 'The Council' && ap.nextWake?.label.startsWith('appointment: The Council'), ap.appointment?.label);
   await c.cmd('clock', { advanceMs: 6 * 60_000 });
   const w3 = await c.next((e) => e.agentId === id && e.kind === 'user.sent' && e.auto === 'schedule' && /Council/.test(e.scheduled || ''), 15000);
@@ -117,22 +118,22 @@ try {
   check('the appointment fires at its time, and a one-off is gone', /COUNCIL/.test(e3?.result || '') && list3.agents.find((x) => x.agentId === id)?.appointments.length === 0, JSON.stringify((e3?.result || '').slice(0, 30)));
 
   // ---- 4: quiet hours and the cap
-  await c.cmd('setSchedule', { agentId: id, every: 'hourly', prompt: 'Reply with the word WOKE only. No tools.' });
-  await c.cmd('scheduleSettings', { quiet: { from: '00:00', to: '23:59' } });
+  await asPage(PORT, 'setSchedule', { agentId: id, every: 'hourly', prompt: 'Reply with the word WOKE only. No tools.' });
+  await asPage(PORT, 'scheduleSettings', { quiet: { from: '00:00', to: '23:59' } });
   const before4 = wakes().length;
   await c.cmd('clock', { advanceMs: 3600_000 });
   await sleep(3000);
   check('quiet hours hold the recurring wake-up back', wakes().length === before4, `${wakes().length - before4} new`);
   const today = (await c.cmd('listSchedules')).agents.find((x) => x.agentId === id).wakesToday;
-  await c.cmd('scheduleSettings', { quiet: null, dailyCap: today });
+  await asPage(PORT, 'scheduleSettings', { quiet: null, dailyCap: today });
   await sleep(3000);
   check('at the cap the recurring wake-up is skipped, with a notice', wakes().length === before4 && c.events.some((e) => e.agentId === id && e.kind === 'notice' && /daily cap/.test(e.text || '')), `cap ${today}`);
-  await c.cmd('addAppointment', { agentId: id, at: 'in 1m', note: 'over the cap', prompt: 'Reply with the word STILL only. No tools.' });
+  await asPage(PORT, 'addAppointment', { agentId: id, at: 'in 1m', note: 'over the cap', prompt: 'Reply with the word STILL only. No tools.' });
   await c.cmd('clock', { advanceMs: 2 * 60_000 });
   const w4 = await c.next((e) => e.agentId === id && e.kind === 'user.sent' && e.auto === 'schedule' && /over the cap/.test(e.scheduled || ''), 15000);
   check('an appointment still fires at the cap', !!w4);
   if (w4) await c.next((e) => c.events.indexOf(e) > c.events.indexOf(w4) && e.agentId === id && e.kind === 'turn.end', 120000);
-  await c.cmd('scheduleSettings', { dailyCap: 8 });
+  await asPage(PORT, 'scheduleSettings', { dailyCap: 8 });
 
   // ---- 5: off for five hours
   const lastBefore = (await c.cmd('listSchedules')).agents.find((x) => x.agentId === id);

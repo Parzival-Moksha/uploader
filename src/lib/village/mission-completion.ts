@@ -33,12 +33,15 @@ export interface FinishRequest {
   runNote?: string
 }
 
-/** One file revision for Done, its optional words and its run. A blank question carries no decision. */
-export function finishMissionText(input: FinishRequest, current: string, receipt: string, agent: EngineAgent | null, at: string, run: RunResult | null) {
+/** One file revision for Done, its optional words and its run. A blank question carries no decision. `sent`: the words
+ * that close the thread and are his own (owner-words.ts); they answer a question he adds nothing to. */
+export function finishMissionText(input: FinishRequest, current: string, receipt: string, agent: EngineAgent | null, at: string, run: RunResult | null, sent = '') {
   const { lane, text } = input
   const head = headOf(current)
   const ownerTask = lane === 'carbon' && head.by?.toLowerCase() === 'owner' && head.kind === 'task'
-  const noAnswer = lane === 'carbon' && head.kind !== 'task' && !text
+  const question = lane === 'carbon' && head.kind !== 'task'
+  const taken = question && !text ? sent : ''
+  const noAnswer = question && !text && !taken
   const summary = noAnswer ? 'done without an answer' : 'Done'
   let next = ['reopened', 'done-outcome', 'done-for', 'done-agent'].reduce(removeHeader, current)
   if (run) {
@@ -55,16 +58,18 @@ export function finishMissionText(input: FinishRequest, current: string, receipt
     values['done-agent'] = missionWords(agent.name).replace(/\s+/g, ' ')
     values['done-delivery'] = 'pending'
   }
-  if (noAnswer) values['done-outcome'] = 'no-answer'
+  // The engine keeps every mission that needs this question waiting while this line stands (mission-wake.js). Words taken
+  // from the thread may mean later: whoever asked removes it when they decide the question.
+  if (noAnswer || taken) values['done-outcome'] = 'no-answer'
   if (lane === 'carbon') {
     next = removeHeader(next, 'answered-via')
     values.answered = at.slice(0, 10)
-    values.answer = text ? answerLine(text) : noAnswer ? summary : run?.line || summary
+    values.answer = text || taken ? answerLine(text || taken) : noAnswer ? summary : run?.line || summary
     if (run) values.took = String(Math.max(1, Math.round(run.seconds / 60)))
   }
   next = setHeader(next, values)
   next = appendMissionLog(next, { who: 'owner', at, text: noAnswer ? summary : 'Done.' })
-  return { markdown: next, noAnswer, runNote: run ? formatRunNote(run, ownNotes(next)) : '' }
+  return { markdown: next, noAnswer, taken, runNote: run ? formatRunNote(run, ownNotes(next)) : '' }
 }
 
 function reopenHow(tools: string, input: FinishRequest): string {
@@ -74,11 +79,13 @@ function reopenHow(tools: string, input: FinishRequest): string {
 }
 
 /** `at`: me.mjs and the mission file as this install has them (agent-scripts.ts), forward slashes in the note. */
-export function completionMessage(input: FinishRequest, title: string, noAnswer: boolean, runNote: string, at: { tools: string; file: string }): string {
+export function completionMessage(input: FinishRequest, title: string, noAnswer: boolean, runNote: string, at: { tools: string; file: string }, taken = ''): string {
   const result = noAnswer ? 'done without an answer. No decision or permission was given.' : 'done.'
   return [
     `[Mindcraft · Done] The owner marked “${title}” (${at.file.replace(/\\/g, '/')}) ${result}`,
     input.text && `His final message:\n${input.text}`,
+    taken && `He added nothing with Done. What he wrote last in the thread counts as his answer, word for word:\n${taken}`,
+    taken && 'Nobody has read a decision into these words: Done is not a yes. Decide from them what he means. Missions that need this question wait while its file has the line done-outcome: no-answer. Remove that line only if his words decide the question. If he means later, set state: parked and say when it comes back. If they decide nothing, ask him in the thread.',
     runNote,
     reopenHow(at.tools, input),
   ].filter(Boolean).join('\n\n')

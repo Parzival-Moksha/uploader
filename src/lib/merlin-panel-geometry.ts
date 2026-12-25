@@ -1,3 +1,5 @@
+import { clamp } from './math'
+
 export interface MerlinPanelPosition {
   x: number
   y: number
@@ -11,10 +13,6 @@ export interface MerlinPanelSize {
 export interface MerlinViewport {
   width: number
   height: number
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value))
 }
 
 function finiteNumber(value: number, fallback: number): number {

@@ -9,6 +9,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { formatClock, hourKey, localDay, localMidnight, localOffsetMinutes } from '../../lib/village/work-vow'
 import { formatLedgerInference, LEDGER_REFRESH, type SiliconNet } from '../../lib/village/ledger-stats'
 import { onLedgerPush } from '../../lib/village/ledger-push'
+import { villageAgentKey } from '../../lib/village/village-layout'
 import { useOasisStore } from '../../store/oasisStore'
 import { bookKey, type BookKind, type EndedSplit, type RunMark } from './MindcraftChart'
 import { SUBAGENT_STALE_MS } from '../../store/slices/agentEngineSlice'
@@ -110,7 +111,7 @@ export function liveHourFloor(now: number): number {
  * working, so that should count as one agent working"): `sinces` then holds each running helper's start, since every
  * helper counts in full (the book does the same when it ends). For a working agent, `sinces` is just its turn's start.
  */
-export interface WorkingAgent { id: string; name: string; since: number; sessionId: string; sinces: number[]; helpersOnly?: boolean }
+export interface WorkingAgent { id: string; name: string; since: number; sessionId: string; workKey?: string; sinces: number[]; helpersOnly?: boolean }
 
 /** Seconds one working agent has run today so far, not yet in the book. */
 export function runningAgentSeconds(w: Pick<WorkingAgent, 'sinces'>, now: number, dayStart: number): number {
@@ -200,9 +201,9 @@ export function useLiveWork(): { mine: number; agents: number; agentsRunning: nu
   // with helpers still running, when each of them began.
   const working = useOasisStore(s => s.agentEngine.order.map(id => s.agentEngine.agents[id]).flatMap(a => {
     if (!a) return []
-    if (a.status === 'working' && a.turnSince) return [`${a.id}${a.name || a.id}${a.turnSince}${a.sessionId || ''}${a.turnSince}`]
+    if (a.status === 'working' && a.turnSince) return [[a.id, a.name || a.id, a.turnSince, a.sessionId, a.turnSince, '', villageAgentKey(a)].join('\u0001')]
     const helpers = runningHelperStarts(a.subagents, Date.now())
-    return helpers.length ? [`${a.id}${a.name || a.id}${Math.min(...helpers)}${a.sessionId || ''}${helpers.join(',')}h`] : []
+    return helpers.length ? [[a.id, a.name || a.id, Math.min(...helpers), a.sessionId, helpers.join(','), 'h', villageAgentKey(a)].join('\u0001')] : []
   }).join(''))
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
@@ -217,8 +218,8 @@ export function useLiveWork(): { mine: number; agents: number; agentsRunning: nu
   }, [working])
   const snapshot = state.snapshot
   const list: WorkingAgent[] = working ? working.split('').map(item => {
-    const [id, name, since, sessionId, sinces, helpersOnly] = item.split('')
-    return { id, name, since: Number(since), sessionId, sinces: sinces.split(',').map(Number), ...(helpersOnly ? { helpersOnly: true } : {}) }
+    const [id, name, since, sessionId, sinces, helpersOnly, workKey] = item.split('\u0001')
+    return { id, name, since: Number(since), sessionId, workKey, sinces: sinces.split(',').map(Number), ...(helpersOnly ? { helpersOnly: true } : {}) }
   }) : []
   // Each run's split by hour, and those that just ended, kept for the chart until its book holds them.
   const runsRef = useRef<Record<string, LiveRun>>({})

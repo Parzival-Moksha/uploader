@@ -8,7 +8,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { parseGroundPresetId } from '@/lib/forge/painted-ground'
 import { useOasisStore } from '@/store/oasisStore'
-import { SKY_BACKGROUNDS } from '@/lib/sky-backgrounds'
+import { SKY_BACKGROUNDS, isWorldOnlySky } from '@/lib/sky-backgrounds'
 import { GROUND_PRESETS, getTextureUrls, type GroundPreset } from '@/lib/forge/ground-textures'
 import type { WorldLight, WorldLightType } from '@/lib/conjure/types'
 import { intensityToSlider, sliderToIntensity } from '@/lib/forge/light-scale'
@@ -175,7 +175,7 @@ function BackgroundSection() {
   const setSky = useOasisStore(s => s.setWorldSkyBackground)
   return (
     <div className="grid grid-cols-3 gap-1.5">
-      {SKY_BACKGROUNDS.map(sky => {
+      {SKY_BACKGROUNDS.filter(sky => !isWorldOnlySky(sky.id)).map(sky => {
         const picture = sky.path && sky.path.endsWith('.jpg') ? sky.path : skyPlaceholder('preset' in sky ? '🏙️' : sky.path ? '🌌' : '✨')
         return <KitPickTile key={sky.id} picture={picture} label={sky.name} selected={skyId === sky.id} accent="#818cf8" title={sky.name} onClick={() => setSky(sky.id)} />
       })}

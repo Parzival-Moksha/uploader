@@ -30,7 +30,6 @@ export const defaultSettings: OasisSettings = {
   vignetteEnabled: true,
   chromaticEnabled: false,
   showOrbitTarget: true,      // Show orbit pivot sphere
-  skyBackground: 'night007',
   uiOpacity: 0.3,            // Transparent UI — lets the 3D world breathe
   agentActionMode: 'embodied',
   agentWalkSpeed: 3,

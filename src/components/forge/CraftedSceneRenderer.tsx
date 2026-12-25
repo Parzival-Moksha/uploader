@@ -16,7 +16,7 @@ import { extractModelStats } from './ModelPreview'
 import { useInputManager } from '../../lib/input-manager'
 import { FlameShader, FlagShader, CrystalShader, WaterShader, ParticleEmitterShader, GlowOrbShader, AuroraShader } from './ShaderPrimitives'
 import { getCraftTexturePreset, computeAutoTiling, canHaveTexture } from '../../lib/forge/craft-textures'
-import { loadCraftAfterWalkable } from '../../lib/forge/craft-texture-startup'
+import { createCraftTextureCache, loadCraftAfterWalkable } from '../../lib/forge/craft-texture-startup'
 import { clampText3DInput } from '../../lib/forge/text-3d-object'
 import { applyCraftAnimation } from '../../lib/forge/craft-animation'
 import { useFrameWhen } from '../../lib/use-frame-when'
@@ -43,14 +43,9 @@ export function PrimitiveGeometry({ type }: { type: CraftedPrimitive['type'] }) 
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// CRAFT TEXTURE CACHE — Load once, clone per unique repeat value
-// Same battle-tested pattern as GroundPlane: shared cache, placeholder,
-// retry with exponential backoff, GPU sync before render.
+// CRAFT TEXTURE CACHE - Share each loaded image across repeat settings
 // ═══════════════════════════════════════════════════════════════════════════════
 
-const craftTextureSource = new Map<string, THREE.Texture>()
-const craftTextureClones = new Map<string, THREE.Texture>()
-const craftFailedUrls = new Set<string>()
 const CRAFT_TEX_MAX_RETRIES = 3
 const CRAFT_TEX_RETRY_MS = 800
 
@@ -70,27 +65,19 @@ function getCraftPlaceholder(): THREE.Texture {
 }
 
 async function loadCraftTextureSource(url: string): Promise<THREE.Texture | null> {
-  const cached = craftTextureSource.get(url)
-  if (cached) return cached
-  if (craftFailedUrls.has(url)) return null
-
   for (let attempt = 0; attempt < CRAFT_TEX_MAX_RETRIES; attempt++) {
     if (attempt > 0) await new Promise(r => setTimeout(r, CRAFT_TEX_RETRY_MS * Math.pow(2, attempt - 1)))
     const tex = await new Promise<THREE.Texture | null>(resolve => {
       new THREE.TextureLoader().load(url, resolve, undefined, () => resolve(null))
     })
-    if (tex) {
-      tex.colorSpace = THREE.SRGBColorSpace
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping
-      craftTextureSource.set(url, tex)
-      return tex
-    }
+    if (tex) return tex
   }
-  craftFailedUrls.add(url)
   return null
 }
 
-/** Hook: resolve preset → load source → clone with computed repeat → GPU sync */
+const craftTextures = createCraftTextureCache(loadCraftTextureSource)
+
+/** Load the preset once, retaining the UV repeat for this primitive. */
 function useCraftTexture(primitive: CraftedPrimitive): THREE.Texture | null {
   const gl = useThree(s => s.gl)
   const [texture, setTexture] = useState<THREE.Texture | null>(null)
@@ -107,19 +94,15 @@ function useCraftTexture(primitive: CraftedPrimitive): THREE.Texture | null {
   useEffect(() => {
     if (!preset || !wantsTexture) { setTexture(null); return }
 
-    const cloneKey = `${preset.texturePath}:${repeat}`
-    const existing = craftTextureClones.get(cloneKey)
+    const url = preset.texturePath
+    const existing = craftTextures.get(url, repeat)
     if (existing) { setTexture(existing); return }
 
     // Keep the existing coloured geometry on the first screen; its material picture streams after walking is ready.
-    return loadCraftAfterWalkable(() => loadCraftTextureSource(preset.texturePath), source => {
-      if (!source) return
-      const clone = source.clone()
-      clone.repeat.set(repeat, repeat)
-      clone.needsUpdate = true
-      try { gl.initTexture(clone) } catch { /* GL sync optional */ }
-      craftTextureClones.set(cloneKey, clone)
-      setTexture(clone)
+    return loadCraftAfterWalkable(() => craftTextures.load(url, repeat), loaded => {
+      if (!loaded) return
+      try { gl.initTexture(loaded) } catch { /* GL sync optional */ }
+      setTexture(loaded)
     })
 
   }, [preset, wantsTexture, repeat, gl])

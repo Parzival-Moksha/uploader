@@ -35,6 +35,8 @@ export class PlayerState extends Schema {
   @type('number') respawnAt = 0
   /** Last-known killer sessionId for the death overlay. Cleared on respawn. */
   @type('string') lastKilledBy = ''
+  /** Their place at the landing, from 1 (seat-number.ts). 0: this server numbers no seats. Last, so every field before it keeps its number. */
+  @type('uint8') seat = 0
 }
 
 /**

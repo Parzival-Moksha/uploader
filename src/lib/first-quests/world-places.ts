@@ -23,14 +23,17 @@ export interface QuestPlaces {
   summonRadius: number
 }
 
-export function firstQuestPlaces(): QuestPlaces {
-  const { x, z, yaw } = VILLAGE_SPAWN
+/** `spawn`: the world's own landing spot, when it has one (the Sun's Keyhole lands at 0,0 facing -z); the light and the
+ *  dummy then stand ahead of that. The summon circle stays on the village seat, which does not move with the landing. */
+export function firstQuestPlaces(spawn?: { position: readonly number[]; yaw: number } | null): QuestPlaces {
+  const { x, z, yaw } = spawn ? { x: spawn.position[0], z: spawn.position[2], yaw: spawn.yaw } : VILLAGE_SPAWN
+  const y = spawn ? spawn.position[1] : 0
   const fx = Math.sin(yaw)
   const fz = Math.cos(yaw)
   // The world +x side when facing +z (which is on screen-LEFT: the avatar camera's right is -x).
   const rx = fz
   const rz = -fx
-  const at = (ahead: number, right: number): Vec3 => [x + fx * ahead + rx * right, 0, z + fz * ahead + rz * right]
+  const at = (ahead: number, right: number): Vec3 => [x + fx * ahead + rx * right, y, z + fz * ahead + rz * right]
   const seat0 = villageSeatStation(0).position
   return {
     ring: at(7, 0),
@@ -44,7 +47,7 @@ export function firstQuestPlaces(): QuestPlaces {
 
 /** The dummy's spot, as startFirstMinute will put it (DUMMY_DISTANCE_M ahead of dummyFrom). */
 export function dummySpot(places: QuestPlaces, distance: number): Vec3 {
-  return [places.dummyFrom[0] + places.forward[0] * distance, 0, places.dummyFrom[2] + places.forward[2] * distance]
+  return [places.dummyFrom[0] + places.forward[0] * distance, places.dummyFrom[1], places.dummyFrom[2] + places.forward[2] * distance]
 }
 
 /**

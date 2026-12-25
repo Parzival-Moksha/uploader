@@ -35,6 +35,7 @@ import {
   markCollabOnlineSnapshot, takeCollabSecret, takeOnlineEnterPayload, useCollabSession, type OnlineEnterPayload,
 } from './collab-session'
 import { collabAgentCards, collabWorldText, type CollabAgentCard } from './collab-world'
+import { onlineSeatAgentLimit } from '../village/online-agents'
 import { visitorPass } from './visitor-pass'
 import { VISIT_LINES, type VisitQuestion } from './visit-lines'
 import { chatRefusedLine } from './speak'
@@ -222,7 +223,7 @@ useCollabSession.subscribe((next, prev) => {
 /** The store fields the shared world is built from: a push is due only when one of them changed. */
 const WORLD_FIELDS = [
   'terrainParams', 'terrainHeights', 'groundPresetId', 'groundTiles', 'craftedScenes', 'placedCatalogAssets', 'transforms',
-  'worldLights', 'worldSkyBackground', 'worldSpawn', 'paintStrokes', 'text3dObjects',
+  'worldLights', 'worldSkyBackground', 'worldSpawn', 'worldZoneStarts', 'paintStrokes', 'text3dObjects',
 ] as const
 /** Starts (and keeps up) the connection for the current session. Returns the stop. */
 export function startCollabPresence(options: CollabPresenceOptions): () => void {
@@ -250,6 +251,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   let retryTimer: number | null = null
   let worldTimer: number | null = null
   let agentsTimer: number | null = null
+  let agentsPushTimer: number | null = null
   let statsTimer: number | null = null
   let statsReadTimer: number | null = null
   let passTimer: number | null = null
@@ -265,6 +267,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
   let attempt = 0
   let lastWorldText = ''
   let lastAgentsText = ''
+  let lastAgentsAt = 0
   let endRequested = false
   let unsubscribeVisit: (() => void) | null = null
   /** Online Oasis v1: one-shot enter payload held for this connection attempt (cleared after welcome or stop). */
@@ -306,6 +309,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
     if (retryTimer !== null) window.clearTimeout(retryTimer)
     if (worldTimer !== null) window.clearTimeout(worldTimer)
     if (agentsTimer !== null) window.clearInterval(agentsTimer)
+    if (agentsPushTimer !== null) window.clearTimeout(agentsPushTimer)
     if (statsTimer !== null) window.clearTimeout(statsTimer)
     if (statsReadTimer !== null) window.clearInterval(statsReadTimer)
     if (passTimer !== null) window.clearInterval(passTimer)
@@ -314,7 +318,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
     unsubscribeStats = null
     unsubscribeSwitches?.()
     unsubscribeSwitches = null
-    retryTimer = worldTimer = agentsTimer = statsTimer = statsReadTimer = passTimer = missionsTimer = null
+    retryTimer = worldTimer = agentsTimer = agentsPushTimer = statsTimer = statsReadTimer = passTimer = missionsTimer = null
   }
 
   const detach = () => {
@@ -374,15 +378,34 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
     connection.sendWorldText(text)
   }
 
+  const scheduleAgentsPush = (delayMs: number) => {
+    if (agentsPushTimer !== null) window.clearTimeout(agentsPushTimer)
+    agentsPushTimer = window.setTimeout(() => { agentsPushTimer = null; pushAgents() }, Math.max(0, delayMs))
+  }
+
   const pushAgents = () => {
     if (!connection || (!connection.host && role !== 'peer' && role !== 'online') || !stillOurs()) return
-    const max = role === 'peer' || role === 'online' ? PEER_AGENTS_MAX : 12
+    const sess = useCollabSession.getState()
+    if (role === 'online' && !sess.onlineWorldIn) return
+    const max = role === 'online'
+      ? onlineSeatAgentLimit(sess.onlineIsHost, sess.onlineAgentsRoomCap)
+      : role === 'peer'
+        ? PEER_AGENTS_MAX
+        : 12
     const cards = options.agentCards
       ? options.agentCards(max)
       : collabAgentCards(useOasisStore.getState() as unknown as Parameters<typeof collabAgentCards>[0]).slice(0, max)
     const text = JSON.stringify(cards)
     if (text === lastAgentsText) return
+    if (role === 'online' || role === 'peer') {
+      const wait = lastAgentsAt > 0 ? lastAgentsAt + PEER_AGENTS_EVERY_MS - Date.now() : 0
+      if (wait > 0) {
+        if (agentsPushTimer === null) scheduleAgentsPush(wait)
+        return
+      }
+    }
     lastAgentsText = text
+    lastAgentsAt = Date.now()
     connection.sendAgents(cards)
   }
 
@@ -550,8 +573,10 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
       onPlayers: players => {
         if (stopped) return
         options.setPlayers(players)
-        noteRoomPlaces(players.map(p => p.position), players.filter(p => p.role !== 'visitor').map(p => p.position))
-        useCollabSession.getState().setPeople(players.filter(p => p.playerId.startsWith('collab:')).length)
+        // Keep remote agents out of player arrival occupancy and solid body recovery lists (Merge Kid 5173).
+        const people = players.filter(p => !p.isAgent)
+        noteRoomPlaces(people.map(p => p.position), people.filter(p => p.role !== 'visitor').map(p => p.position))
+        useCollabSession.getState().setPeople(people.filter(p => p.playerId.startsWith('collab:')).length)
       },
       onDirect: event => {
         if (source && source === connection && stillOurs()) receiveDirect(source, event)
@@ -668,6 +693,21 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
           }
         }
       },
+      onAgentsCap: max => {
+        if (!stopped && role === 'online' && stillOurs()) {
+          const sess = useCollabSession.getState()
+          const prevCap = sess.onlineAgentsRoomCap
+          const seatCap = onlineSeatAgentLimit(sess.onlineIsHost)
+          const nextCap = max >= seatCap ? null : max
+          const prevEff = prevCap === null ? seatCap : Math.min(seatCap, prevCap)
+          const nextEff = nextCap === null ? seatCap : Math.min(seatCap, nextCap)
+          // Allowance reopened: the server trimmed our previous send, so invalidate lastAgentsText
+          // and let pushAgents schedule/send at the normal 2 s pace even if our card list looks unchanged (Merge Kid 5176).
+          if (nextEff > prevEff) lastAgentsText = ''
+          sess.setOnlineAgentsRoomCap(nextCap)
+          if (nextEff > prevEff) pushAgents()
+        }
+      },
       onNeedWorld: () => { if (!stopped && role === 'host') pushWorld(true) },
       onStats: stats => { if (!stopped && role === 'guest') useCollabStats.getState().setGuestStats(stats) },
       onEnded: why => {
@@ -774,6 +814,19 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
       unsubscribeSwitches?.()
       unsubscribeSwitches = useCollabSession.subscribe((now, before) => {
         if (now.switches !== before.switches && stillOurs()) next.sendSwitches(now.switches)
+        if (role === 'online' && stillOurs()) {
+          if (now.onlineWorldIn && !before.onlineWorldIn) {
+            // Wait one commit tick so VillageWorld's layout effect registers the online stations first.
+            scheduleAgentsPush(50)
+          } else if (
+            now.onlineWorldIn !== before.onlineWorldIn
+            || now.onlineIsHost !== before.onlineIsHost
+            || now.onlineAgentsRoomCap !== before.onlineAgentsRoomCap
+            || now.switches.cards !== before.switches.cards
+          ) {
+            pushAgents()
+          }
+        }
         // 8B: who this page hears follows the latest seats and its own talk switch at once; a ghost leaves voice.
         if (!voiceCall) return
         if (now.switches.ghost && !before.switches.ghost) voiceCall.off('ghost')
@@ -807,6 +860,7 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
         setWorldChatSender(null)
         setWorldChatImageSender(null)
         lastAgentsText = ''
+        lastAgentsAt = 0
         pushAgents()
         agentsTimer = window.setInterval(pushAgents, PEER_AGENTS_EVERY_MS)
         return
@@ -823,16 +877,18 @@ export function startCollabPresence(options: CollabPresenceOptions): () => void 
       }
       if (role === 'online') {
         // Online Oasis v1: server holds the snapshot; page NEVER sends snap, only live muts when canEdit is true,
-        // plus up to 4 sanitized local agent cards.
+        // plus sanitized local agent cards (up to 8 for owner, 4 per guest, 24 room cap) once the world is in.
         worldMutationBus.setSender(next.canWrite ? (mutation => { if (stillOurs()) next.sendMutation(mutation) }) : null)
         lastAgentsText = ''
-        pushAgents()
+        lastAgentsAt = 0
+        if (useCollabSession.getState().onlineWorldIn) pushAgents()
         agentsTimer = window.setInterval(pushAgents, PEER_AGENTS_EVERY_MS)
       } else if (next.host) {
         // The owner's own edits go out at once; everything (his agents' too) follows in the next world push.
         worldMutationBus.setSender(mutation => { if (stillOurs()) next.sendMutation(mutation) })
         lastWorldText = ''
         lastAgentsText = ''
+        lastAgentsAt = 0
         pushWorld(true)
         pushAgents()
         agentsTimer = window.setInterval(pushAgents, AGENTS_EVERY_MS)

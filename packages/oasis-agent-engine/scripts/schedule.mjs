@@ -1,4 +1,5 @@
-// Schedules: when agents wake up on their own (the engine's schedule.js). For Anorak and for the owner's shell.
+// Schedules: when agents wake up on their own (the engine's schedule.js). For an agent's own wake-ups, for Anorak, and
+// for a shell or script that signs as a named sender (OASIS_SENDER, below); a call with no secret only lists.
 //
 //   node schedule.mjs list                                       every agent's schedule, appointments, next wake-up
 //   node schedule.mjs set <agent> <off|hourly|3h|6h|daily|weekly> [HH:MM] [weekday] [--fresh | --keep-thread]
@@ -10,8 +11,9 @@
 //   node schedule.mjs wake <agent>                               wake it now (after its turn, when it is busy)
 //   node schedule.mjs settings [--quiet 01:00-08:00|off] [--cap 8]
 //
-// <agent>: a name (or the start of one), an agent id or a session id. OASIS_SENDER=<name> asks as that named sender. OASIS_ENGINE_URL (default
-// http://127.0.0.1:4530). Appointments set here say who set them: OASIS_AGENT_ID's agent, else "the owner's shell".
+// <agent>: a name (or the start of one), an agent id or a session id. OASIS_SENDER=<name> asks as that named sender
+// (made once: node sender-secret.mjs "<name>"). OASIS_ENGINE_URL (default
+// http://127.0.0.1:4530). An appointment says who set it, as the engine knows them.
 import { agentHeaders } from '../src/token.js';
 import { leftover, leftoverLine } from '../src/cli-options.js';
 const args = process.argv.slice(2);

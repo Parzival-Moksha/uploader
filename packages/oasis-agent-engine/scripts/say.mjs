@@ -1,5 +1,7 @@
 // An agent in the village sends another agent a message (Anorak, 28 Nov: a Codex villager was told nothing about how).
-// It arrives in that agent's thread, after its current turn if it is working, as "From <you>, HH:MM: <text>".
+// It arrives in that agent's thread, after its current turn if it is working, as "From <you>, HH:MM: <text>". An agent
+// that is not on Claude reads it only when that turn ends (or with me.mjs inbox): then this says since when it is in
+// its turn and how many messages wait.
 //
 //   node say.mjs "<agent name>" "<text>"
 //   node say.mjs "<agent name>" --file <path>     the text from a file (UTF-8)
@@ -15,6 +17,7 @@ import fs from 'node:fs';
 import { agentHeaders } from '../src/token.js';
 import { leftover, leftoverLine } from '../src/cli-options.js';
 import { sayFileTarget } from '../src/say-file.js';
+import { busyLine } from '../src/inbox.js';
 
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value || null; };
@@ -56,6 +59,8 @@ try {
   if (target.id === self.id) throw new Error('that is you');
   const sent = await cmd('send', { agentId: target.id, text, ...(mission ? { mission } : {}) });
   console.log(`Sent to ${target.name}.`);
+  // Not on Claude and in a turn: it reads this when the turn ends (inbox.js); say since when and how many wait.
+  if (sent && sent.inTurnSince) console.log(busyLine(target.name, sent));
   // The engine removed secret values before delivery (secrets.js): say so to the one who wrote.
   if (sent && sent.redacted) console.log(sent.redactedLine || `${sent.redacted} secret value(s) were removed before delivery.`);
 } catch (error) {

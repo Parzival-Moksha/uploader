@@ -1,6 +1,6 @@
 {
  "schemaVersion": 2,
- "generatedAt": "2026-12-23T20:12:21+01:00",
+ "generatedAt": "2026-12-25T05:08:54+01:00",
  "summary": {
   "totalEntries": 188,
   "thirdPartyProjects": 159,
@@ -1263,6 +1263,24 @@
      "public/ui/keys-open/vps.svg"
     ],
     "notes": "32 files"
+   },
+   {
+    "id": "public-vendor-draco",
+    "title": "vendor/draco",
+    "author": "Google Draco glTF decoder",
+    "authorUrl": null,
+    "sourceUrl": null,
+    "license": "Apache-2.0",
+    "licenseUrl": null,
+    "attributionRequired": false,
+    "usedIn": [
+     "public/vendor/draco/LICENSE",
+     "public/vendor/draco/README.txt",
+     "public/vendor/draco/draco_decoder.js",
+     "public/vendor/draco/draco_decoder.wasm",
+     "public/vendor/draco/draco_wasm_wrapper.js"
+    ],
+    "notes": "Google Draco glTF decoder (unmodified, from three.js 0.162.0; its licence beside it)"
    },
    {
     "id": "public-vendor",
@@ -3004,14 +3022,14 @@
      "public/sky-thumbs/outdoor_umbrellas.webp",
      "public/sky-thumbs/park.webp",
      "public/sky-thumbs/pastel_dawn.webp",
+     "public/sky-thumbs/pastel_dawn_soft.webp",
      "public/sky-thumbs/stadium.webp",
      "public/sky-thumbs/stars.webp",
      "public/sky-thumbs/studio.webp",
      "public/sky-thumbs/sunny_vondelpark.webp",
-     "public/sky-thumbs/sunset.webp",
-     "public/sky-thumbs/umhlanga_sunrise.webp"
+     "public/sky-thumbs/sunset.webp"
     ],
-    "notes": "31 files"
+    "notes": "32 files"
    },
    {
     "id": "public-splash",
@@ -3185,7 +3203,7 @@
      "public/ui/cursors/glass/grab.png",
      "public/ui/cursors/glass/grab@2x.png"
     ],
-    "notes": "239 files"
+    "notes": "243 files"
    }
   ],
   "user-generated": [
@@ -3371,17 +3389,6 @@
     "authorUrl": null,
     "sourceUrl": null,
     "license": "MIT",
-    "licenseUrl": null,
-    "attributionRequired": false,
-    "usedIn": []
-   },
-   {
-    "id": "lib-next-auth",
-    "title": "next-auth",
-    "author": "Balázs Orbán",
-    "authorUrl": null,
-    "sourceUrl": null,
-    "license": "ISC",
     "licenseUrl": null,
     "attributionRequired": false,
     "usedIn": []

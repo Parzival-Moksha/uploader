@@ -24,8 +24,12 @@
 // `hermesHome` sets HERMES_HOME here (a profile folder or a sandbox); `remote.home` does it on the other machine.
 import { randomUUID } from 'node:crypto';
 import { fromWords, newSecret, readOriginLine } from './origin.js';
+import { contextWithNote } from './thread-brief.js';
+import { lateFields, lateForRoster, takeLateNote } from './late-summary.js';
+import { inboxEntry, seenNote, waitingEntries } from './inbox.js';
+import { CUT_OFF_MAX, looksCutOff, waitWords } from './network.js';
 import { clearTurn, closeTurn, noteWords, takeIntoTurn } from './turn-origin.js';
-import { sayWaiting, WAIT_WHY } from './waiting.js';
+import { MOVED_REASON, MOVED_RESUME_LINE, MOVED_RESUME_TEXT, sayWaiting, WAIT_WHY } from './waiting.js';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -36,7 +40,7 @@ import { STATUS, clip, clipDeep, forOwnerLineOf } from './normalize.js';
 import { VOICE_DEFAULT, VOICE_NOTE, VOICE_OFF_NOTE, isVoiceKey, villageNoteFor, voicePickNote } from './voice.js';
 import { outcomeForRoster, restoreOutcome, statusForOutcome } from './outcome.js';
 import { RESUME_TEXT, RESUMED_REASON } from './resume.js';
-import { normalizeSchedule } from './schedule.js';
+import { normalizeSchedule, readScheduleNote } from './schedule.js';
 import { worldToolsUrl } from './worldtools.js';
 import { startWorldGateServer } from './worldproxy.js';
 import { screenshotOwn } from './gate-tools.js';
@@ -53,7 +57,10 @@ import { oasisTodayFile } from './settings.js';
 import { QUESTIONS_DIR } from './character.js';
 import { modelFitsHarness } from './models.js';
 import { cleanBooking } from './booked-move.js';
+import { cleanPlanHome, homeView, worthMoving } from './plan-move.js';
 import { AGY_CONTINUE, MOVE_MS, SHORT_MS, agyPools, clockOf, outUntil, poolOf, quotaRefusal, standInFor } from './agy-quota.js';
+import { wontAsk } from './move-mode.js';
+import { PLAN_CONTINUE, failureWords, hermesFailureLine, hermesFailureReply, hermesFailureStart, planNotice, planRefusal, planUntil, providerFailure } from './plan-limit.js';
 import { isLocalEndpoint, parseContextInt, probeLlamaServerContext, resolvePiContextConfig } from './pi-context.js';
 import { POOL_WAIT_TIMEOUT_MS, evaluatePoolAfterTurn, evaluatePoolBeforeTurn, poolCompactNotice, poolKeyFor } from './pi-pool.js';
 // Our own scripts, as Claude's rules name them (start-rules.js scriptRules, memory.js meAllowRules): answered without a card (acp-allow.js).
@@ -371,6 +378,11 @@ export function raisesOwnAccess(input, depth = 0) {
   return Object.values(input).some((v) => v && typeof v === 'object' && raisesOwnAccess(v, depth + 1));
 }
 
+/** The start of a record of Hermes' logger (acp_adapter/entry.py). */
+const LOG_RECORD = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \[(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\] [\w.-]+: /;
+/** How ssh and the far shell begin what they say of a line that did not open or broke. */
+const SSH_OWN = /^(?:ssh: |kex_exchange_identification: |client_loop: |Connection (?:closed|reset) by |Connection to \S+ closed|Connection timed out|Host key verification failed|Timeout, server \S+ not responding|[\w.-]+@[\w.:-]+: Permission denied \(|(?:ba|z|da)?sh: )/;
+
 /** A tool error a runtime writes only to its stderr (Grok: "ERROR tool_error: tool_output_error ... tool_name=\"read_file\"") -> { tool, kind } or null. */
 export function toolErrorOf(line) {
   if (!/\bERROR\b.*\btool_(?:output_)?error\b/.test(String(line))) return null;
@@ -416,8 +428,11 @@ export function runtimeModeFor(runtime, mode) {
 }
 
 /** The argv for a non-Hermes ACP runtime: its env override, else where its installer puts it, else its name on PATH. */
-function presetCommand(runtime, permissionMode = null) {
-  const base = ACP_RUNTIMES[runtime];
+function presetCommand(runtime, permissionMode = null, mustAsk = false) {
+  const plain = ACP_RUNTIMES[runtime];
+  // Grok's own config.toml can say never ask, and it has no ACP mode to set: its asking mode is named in the launch, and
+  // it never joins a shared Grok, which that flag does not reach.
+  const base = mustAsk && runtime === 'grok' ? { ...plain, args: ['--permission-mode', 'default', 'agent', '--no-leader', 'stdio'] } : plain;
   const extra = runtimeModeFor(runtime, permissionMode).args || [];
   // Grok's flags go between 'agent' and 'stdio'; agy's after 'acp' (its docs: ['acp', '--sandbox']).
   const preset = extra.length && base.args[0] === 'agent' ? { ...base, args: [base.args[0], ...extra, ...base.args.slice(1)] } : extra.length ? { ...base, args: [...base.args, ...extra] } : base;
@@ -472,7 +487,7 @@ export function keptIdentity(identity, before, now) {
 
 /** The argv that starts the ACP agent (see the header). */
 export function hermesCommand(spec = {}) {
-  if (spec.runtime && spec.runtime !== 'hermes' && ACP_RUNTIMES[spec.runtime]) return presetCommand(spec.runtime, spec.permissionMode || null);
+  if (spec.runtime && spec.runtime !== 'hermes' && ACP_RUNTIMES[spec.runtime]) return presetCommand(spec.runtime, spec.permissionMode || null, spec.mustAsk === true);
   if (spec.remote) return sshCommand(spec.remote, { worldTools: spec.worldTools !== false });
   if (Array.isArray(spec.command) && spec.command.length && spec.command.every((s) => typeof s === 'string')) return spec.command;
   if (process.env.OASIS_HERMES_BIN) return [process.env.OASIS_HERMES_BIN, 'acp'];
@@ -568,9 +583,13 @@ export class HermesAgent {
     this.kind = 'owned';
     // A move to this runtime (runtime-note.js): said once, with the next message.
     this.moveNote = typeof spec.moveNote === 'string' ? spec.moveNote : null;
+    Object.assign(this, lateFields(spec)); // the summary that was missing at its move (late-summary.js)
     this.bookedMove = cleanBooking(spec.bookedMove); // a runtime move the owner booked while it worked (booked-move.js)
+    this.planHome = cleanPlanHome(spec.planHome); // where it goes back to when that app's plan refills (plan-move.js)
     // On Gemini by the standing pick: the mode it had before, which a move away starts from (index.js changeRuntime).
     this.beforeStanding = spec.beforeStanding && typeof spec.beforeStanding === 'object' ? { mode: typeof spec.beforeStanding.mode === 'string' ? spec.beforeStanding.mode : null } : null;
+    // Moved here by the Oasis itself in an asking mode (move-mode.js): no message goes out before that mode is in effect.
+    this.askingHeld = spec.askingHeld === true;
     this.stretches = Array.isArray(spec.stretches) ? spec.stretches.slice(-12) : [];
     this.lastMoveNote = typeof spec.lastMoveNote === 'string' ? spec.lastMoveNote : null;
     this.runtime = ACP_RUNTIMES[spec.runtime] ? spec.runtime : 'hermes';
@@ -628,6 +647,7 @@ export class HermesAgent {
     // until when its messages wait. A refused message is never counted as answered.
     this.agyStandIn = spec.agyStandIn && typeof spec.agyStandIn.back === 'string' ? { back: spec.agyStandIn.back } : null;
     for (const [pool, until] of Object.entries(spec.agyOut || {})) (hub.agyPools || agyPools).mark(pool, Number(until));
+    this.netHeld = null; // { since, reason }: its messages wait for the line (network.js)
     this.agyHeld = 0;
     this.agyTimer = null;
     this.agyMisses = 0;
@@ -635,6 +655,12 @@ export class HermesAgent {
     this.agyNoStandIn = 0;
     this.agyNoHome = 0;
     this.agyHomeHold = false; // its messages wait to go back to its Claude account
+    // Grok, Codex, Pi, Hermes out of plan (plan-limit.js): until when the refused and waiting messages stay.
+    this.planHeld = 0;
+    this.planTimer = null;
+    this.planMisses = 0;
+    this.planProbe = false; // the coming try was asked for by a message, not by the clock
+    this.planSaid = false; // its thread was told of this outage
     this.geminiModeRestart = false;
     this.geminiLaunchBypass = false; // actual argv, not the desired mode or ACP's reported submode
     this.hub = hub;
@@ -672,10 +698,11 @@ export class HermesAgent {
     this.models = null;
     this.resolvedModel = null;
     this.effectivePermissionMode = null;
-    this.lastContext = null;
+    this.lastContext = this.withNote(null);
     this.killing = false;
     this.replaying = false; // session/load replays the old conversation as session/update notifications
     this.replayTurn = null; // the replayed turn so far (replayUser / endReplayTurn)
+    this.replayWake = null; // the label of a replayed schedule note whose words come in the next block
     this.msg = null; // the assistant message being streamed {id, text}
     this.lastText = '';
     this.tools = new Map(); // toolCallId -> name, for tool.end
@@ -697,6 +724,8 @@ export class HermesAgent {
 
   snapshot() {
     return {
+      offline: this.netHeld && this.queue.length ? this.netHeld : null,
+      parked: null, account: null, accountPin: null, // clears Claude's parked/account state in open Oasis tabs after a move (the owner, 25 Dec 00:46)
       id: this.id, kind: this.kind, runtime: this.runtime, name: this.name, cwd: this.cwd, sessionId: this.sessionId, identity: this.identity || this.sessionId,
       model: this.model, resolvedModel: this.resolvedModel, permissionMode: this.permissionMode,
       effectivePermissionMode: this.effectivePermissionMode, effort: this.effort, resolvedEffort: this.resolvedEffort,
@@ -713,6 +742,7 @@ export class HermesAgent {
       hermesVersion: this.agentVersion,
       worldToolsMissing: this.worldToolsMissing || null,
       bookedMove: this.bookedMove || null,
+      planHome: homeView(this.planHome),
       beforeStanding: this.beforeStanding || null,
       runningSubagents: [...this.subagents.values()],
       ...(this.remote ? { remote: { host: this.remote.host }, reconnecting: !!this.reconnect.timer } : {}),
@@ -727,7 +757,7 @@ export class HermesAgent {
       ...(this.runtime === 'gemini' ? this.agyRosterFields() : {}),
       eyes: this.eyes, speak: this.speak,
       ...(this.speakSet ? { speakSet: true } : {}), ...(this.voiceChoice ? { voiceChoice: this.voiceChoice } : {}), ...(this.voiceOffered ? { voiceOffered: true } : {}),
-      ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.endpoint ? { endpoint: this.endpoint } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}), ...(this.keptClaude ? { keptClaude: this.keptClaude } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.beforeStanding ? { beforeStanding: this.beforeStanding } : {}),
+      ...lateForRoster(this), ...(this.worldTools ? {} : { worldTools: false }), ...(this.command ? { command: this.command } : {}), ...(this.remote ? { remote: this.remote } : {}), ...(this.hermesHome ? { hermesHome: this.hermesHome } : {}), ...(this.endpoint ? { endpoint: this.endpoint } : {}), ...(this.handedIn ? { handedIn: this.handedIn } : {}), ...(this.keptClaude ? { keptClaude: this.keptClaude } : {}), ...(this.moveNote ? { moveNote: this.moveNote } : {}), ...(this.bookedMove ? { bookedMove: this.bookedMove } : {}), ...(this.planHome ? { planHome: this.planHome } : {}), ...(this.beforeStanding ? { beforeStanding: this.beforeStanding } : {}), ...(this.askingHeld ? { askingHeld: true } : {}),
       ...(this.lastOutcome ? { lastOutcome: outcomeForRoster(this.lastOutcome) } : {}), ...(this.turnOpenAt ? { turnOpenAt: this.turnOpenAt } : {}), ...(this.ownerOpen ? { ownerOpen: true } : {}),
       ...(this.proc?.pid ? { pid: this.proc.pid } : {}), ...(this.stretches?.length ? { stretches: this.stretches } : {}), ...(this.lastMoveNote ? { lastMoveNote: this.lastMoveNote } : {}),
       ...(this.schedule ? { schedule: this.schedule } : {}), ...(this.appointments.length ? { appointments: this.appointments } : {}), ...(this.wake.lastAt || this.wake.count ? { wake: this.wake } : {}),
@@ -735,7 +765,7 @@ export class HermesAgent {
   }
 
   isIdle() {
-    const waits = Boolean(this.agyHeld);
+    const waits = Boolean(this.agyHeld || this.planHeld || this.netHeld);
     return !this.turnRunning && !this.piCompacting && (waits || (!this.pendingUser.size && !this.queue.length)) && !this.permissions.size && !this.inFlight.size && !this.killing && !this.restartPending && !this.geminiModeRestart;
   }
 
@@ -849,15 +879,47 @@ export class HermesAgent {
     this.agyHomeHold = false;
   }
 
-  /**
-   * The turn just ended was refused: what it carried goes back to the front of the queue and stays in the journal. After
-   * tools ran, it is not sent again as it was (that could do things twice): a carry-on note takes its place.
-   */
   agyRefused(refusal) {
     const pools = this.hub.agyPools || agyPools;
     this.agyMisses += 1;
     pools.mark(poolOf(this.resolvedModel || this.agyOwn()), outUntil(refusal, { misses: this.agyMisses }));
     this.hub.log(`[${this.name}] Antigravity refused the turn (${refusal.window} limit): ${clip(refusal.line, 200)}`);
+    this.keepRefused(AGY_CONTINUE);
+  }
+
+  // ------------------------------------------------------------------ a plan that ran out (plan-limit.js)
+  /** The turn just ended was refused for the plan. -> { text: the line for his thread, first: not said before } */
+  planRefused(refusal) {
+    if (!this.planProbe || !this.planMisses) this.planMisses += 1; // a message trying again does not lengthen the wait
+    this.planProbe = false;
+    this.keepRefused(PLAN_CONTINUE);
+    const until = planUntil(refusal, { misses: this.planMisses });
+    this.planKind = refusal.kind;
+    this.planLong = worthMoving(refusal);
+    this.planHeld = until;
+    this.hub.log(`[${this.name}] ${this.label} refused the turn (plan ${refusal.kind}); next try ${clockOf(until)}`);
+    clearTimeout(this.planTimer);
+    this.planTimer = setTimeout(() => { this.planTimer = null; this.planHeld = 0; this.pump(); this.recomputeStatus(); }, Math.min(2 ** 31 - 1, Math.max(1000, until - Date.now())));
+    this.planTimer.unref?.();
+    const first = !this.planSaid;
+    this.planSaid = true;
+    const text = planNotice({ runtime: this.runtime, kind: refusal.kind, until });
+    if (first) this.emit('notice', { subtype: 'model', text });
+    this.hub.onPlanHold?.(this, refusal);
+    return { text, first };
+  }
+
+  planUnhold() {
+    clearTimeout(this.planTimer);
+    this.planTimer = null;
+    this.planHeld = 0;
+  }
+
+  /**
+   * The turn just ended was refused: what it carried goes back to the front of the queue and stays in the journal. After
+   * tools ran, it is not sent again as it was (that could do things twice): a carry-on note takes its place.
+   */
+  keepRefused(carryOn) {
     const sent = this.turnSent;
     const items = sent?.items || [];
     const waits = (it) => this.pendingUser.set(it.uuid, { text: it.text, sentAt: Date.now(), turnWasRunning: false, turnIndex: this.turnIndex });
@@ -865,10 +927,10 @@ export class HermesAgent {
       // The note carries the ask itself, with its pictures: a session on another harness never saw it.
       const asked = items.filter((it) => !isCommand(it.text));
       const from = fromOfItem(asked[0]);
-      const ask = asked.map((it) => [it.scheduled?.note, String(it.text || '').replace(AGY_CONTINUE, '').trim()].filter(Boolean).join('\n')).join('\n\n');
+      const ask = asked.map((it) => [it.scheduled?.note, String(it.text || '').replace(AGY_CONTINUE, '').replace(PLAN_CONTINUE, '').trim()].filter(Boolean).join('\n')).join('\n\n');
       const images = asked.flatMap((it) => it.images || []);
       const kept = (this.hub.journal?.queuedFor(this.id) || []).filter((e) => asked.some((it) => it.uuid === e.uuid)).flatMap((e) => e.images || []);
-      const note = { uuid: randomUUID(), text: `${AGY_CONTINUE}\n\n${ask}`, images, picture: null, resume: false, scheduled: null, from, consumed: true };
+      const note = { uuid: randomUUID(), text: `${carryOn}\n\n${ask}`, images, picture: null, resume: false, scheduled: null, from, consumed: true };
       this.hub.journal?.queue(this.id, { uuid: note.uuid, text: note.text, from, ...(kept.length ? { images: kept } : {}) }, { first: true });
       for (const it of items) this.hub.journal?.done(this.id, it.uuid);
       this.queue.unshift(note);
@@ -876,17 +938,20 @@ export class HermesAgent {
       return;
     }
     // The notes handed in with the refused prompt go again: agy may not have kept it.
-    if (sent) { this.handedIn = sent.handedIn; this.moveNote = this.moveNote || sent.moveNote; this.youDue = this.youDue || sent.youDue; }
+    if (sent) { this.handedIn = sent.handedIn; this.moveNote = this.moveNote || sent.moveNote; this.lateNote = this.lateNote || sent.lateNote; this.youDue = this.youDue || sent.youDue; }
     for (const it of items) { it.consumed = true; waits(it); if (it.scheduled) this.scheduledPending = it.uuid; }
     this.queue.unshift(...items);
   }
+
+  /** As agent.js: moving, or no longer the one in the village. It starts nothing and sends nothing. */
+  isGone() { return Boolean(this.switchingNow) || this.hub.isCurrent?.(this) === false; }
 
   wakeUp(message) { return this.send(message.text, { scheduled: { note: message.note, label: message.label } }); }
   forkPending() { return false; }
 
   // ------------------------------------------------------------------ process
   start() {
-    if (this.hub.stopping?.() || this.hub.restoreSessionHeld?.(this.id)) return;
+    if (this.hub.stopping?.() || this.hub.restoreSessionHeld?.(this.id) || this.isGone()) return;
     if (this.proc) return;
     if (!fs.existsSync(this.cwd)) {
       this.setStatus(STATUS.ERROR, `cwd does not exist: ${this.cwd}`);
@@ -1053,6 +1118,7 @@ export class HermesAgent {
     this.sentSinceStart = false;
     this.youDue = true;
     this.stderrTail = [];
+    this.stderrFailing = false;
     this.turnRunning = false;
     this.persist();
     onLines(proc.stdout, (line) => this.onLine(line));
@@ -1067,9 +1133,9 @@ export class HermesAgent {
       // Grok ends a turn whose model wrote only reasoning (it answered with tools, say.mjs, and no text) as "Internal
       // error"; the reason is only here (endTurn).
       if (line.includes('empty response from model (reasoning_only)')) this.emptyReplyAt = Date.now();
-      this.stderrTail.push(line);
-      if (this.stderrTail.length > 20) this.stderrTail.shift();
-      if (!/\[(INFO|DEBUG)\]/.test(line)) this.hub.log(`[${this.name}] stderr: ${line}`);
+      // Hermes ends a turn its provider refused as a normal one; that it gave up is said here (plan-limit.js).
+      if (this.runtime === 'hermes' && hermesFailureLine(line)) this.planStderr = { at: Date.now(), line };
+      this.keepStderr(line);
     });
     proc.stdin.on('error', () => { /* the process went away; onExit says so */ });
     proc.on('error', (err) => {
@@ -1082,6 +1148,7 @@ export class HermesAgent {
       if (this.proc !== proc || this.killing) return false; // stopped while it opened: not an error
       this.hub.log(`[${this.name}] could not open a ${this.label} session: ${err.message}`);
       this.emit('error', { message: `${this.label} did not open a session: ${err.message}` });
+      if (err.notAsking) this.emit('notice', { subtype: 'mode', text: `It should ask you before it runs commands here, and that is not certain (${clip(err.message, 240)}). So nothing was sent to it, and its messages wait. Pick its mode in its settings and write to it again.` });
       // A process without a session can never take a message: stop it, keep the reason on the sign (onExit), and
       // the next message starts it again. What was on its way stays in the journal.
       this.failReason = `no session: ${clip(err.message, 160)}`;
@@ -1091,6 +1158,23 @@ export class HermesAgent {
     });
     // On failure keep the preservation flag until onExit has retained the queue.
     if (this.geminiModeRestart) void this.ready.then((ready) => { if (ready) this.geminiModeRestart = false; });
+  }
+
+  /** One stderr line of the app, kept for the exit event and logged. A provider failure's line can quote a secret
+   * only the provider knows: both get fixed words, and so does every line after it until the next logged record (a
+   * traceback, a many-lined message), since nothing in such a line says whose words it holds. */
+  keepStderr(line) {
+    const record = LOG_RECORD.test(line);
+    if (record) this.stderrFailing = false;
+    const failure = providerFailure(line);
+    let shown = line;
+    if (failure) shown = `a model provider failure (${failureWords(line)}); the line is not copied`;
+    else if (this.stderrFailing) shown = 'a further line of that failure: not copied';
+    // Only Hermes writes records that say where the further lines end.
+    if (record ? failure || line.includes('Agent error in session') : failure && this.runtime === 'hermes') this.stderrFailing = true;
+    this.stderrTail.push(shown);
+    if (this.stderrTail.length > 20) this.stderrTail.shift();
+    if (!/\[(INFO|DEBUG)\]/.test(line)) this.hub.log(`[${this.name}] stderr: ${shown}`);
   }
 
   /** initialize, then the old session (session/load replays it) or a new one. No model call. */
@@ -1119,6 +1203,7 @@ export class HermesAgent {
     if (this.mustLoad && this.sessionId && !this.canLoad) throw new Error(`${this.label} cannot continue a saved session here (it offers no session/load)`);
     if (this.sessionId && this.canLoad) {
       this.replaying = true;
+      this.replayWake = null;
       try {
         opened = await this.signedIn(() => this.call('session/load', { sessionId: this.sessionId, cwd, mcpServers, ...more }, 120000));
         this.flushText({ history: true });
@@ -1155,14 +1240,17 @@ export class HermesAgent {
       }
     }
     if (proc !== this.proc) return; // stopped meanwhile
+    if (this.mustAsk && this.runtime !== 'grok') this.effectivePermissionMode = null; // only what this process says counts
     this.readSessionState(opened);
     const mode = this.permissionMode ? this.modeIdFor(this.permissionMode) : null;
     if (mode && mode !== this.effectivePermissionMode) {
       await this.call('session/set_mode', { sessionId: this.sessionId, modeId: mode }).then(() => { this.effectivePermissionMode = this.reportedMode(mode); }, (e) => {
+        if (this.mustAsk) throw Object.assign(new Error(`${this.label} refused the mode that asks first: ${e.message}`), { notAsking: true });
         if (this.geminiModeRestart) throw e;
         this.hub.log(`[${this.name}] set_mode ${mode} failed: ${e.message}`);
       });
     }
+    if (this.mustAsk) this.checkItAsks(mode);
     // A saved model of another harness (a Grok model on a Codex villager) goes back to this harness's default, with a line.
     if (this.model && this.modelIds?.length) {
       const fits = modelFitsHarness(this.runtime, this.model, this.modelIds);
@@ -1229,7 +1317,8 @@ export class HermesAgent {
     // before the ones that spend credits or change worlds (askTool). One gate per process, closed with it (onExit).
     if (this.mcpHttp) {
       if (!this.gate) {
-        this.gate = await startWorldGateServer(worldToolsUrl(), { port: 0, own: screenshotOwn(this), ask: (name, args) => this.askTool(name, args) }).catch((e) => {
+        const travel = this.hub.onlineTravel ? (req) => this.hub.onlineTravel(this.id, req) : null;
+        this.gate = await startWorldGateServer(worldToolsUrl(), { port: 0, own: screenshotOwn(this), ask: (name, args) => this.askTool(name, args), travel }).catch((e) => {
           this.hub.log(`[${this.name}] world gate did not start (${e.message}): free tools only`);
           return null;
         });
@@ -1238,8 +1327,15 @@ export class HermesAgent {
     }
     // Hermes may not hand its own environment to the servers it starts: the local key (token.js) goes along by name.
     const token = requiredToken();
-    // Whose gate it is: a screenshot that names nobody takes its own avatar (gate-tools.js).
-    const env = [{ name: 'OASIS_AGENT_ID', value: this.id }, { name: 'OASIS_AGENT_NAME', value: String(this.name || '') }, ...(token ? [{ name: 'OASIS_LOCAL_TOKEN', value: token }] : [])];
+    // Whose gate it is: a screenshot that names nobody takes its own avatar (gate-tools.js), and online travel routes
+    // through this agent's engine binding (online-travel.js).
+    const env = [
+      { name: 'OASIS_AGENT_ID', value: this.id },
+      { name: 'OASIS_AGENT_NAME', value: String(this.name || '') },
+      ...(this.secret ? [{ name: 'OASIS_AGENT_SECRET', value: this.secret }] : []),
+      ...(this.hub.url ? [{ name: 'OASIS_ENGINE_URL', value: this.hub.url }] : []),
+      ...(token ? [{ name: 'OASIS_LOCAL_TOKEN', value: token }] : []),
+    ];
     return [{ name: worldServerName(this.runtime), command: process.execPath, args: [PROXY_SCRIPT, worldToolsUrl()], env }];
   }
 
@@ -1259,6 +1355,20 @@ export class HermesAgent {
       await this.call('authenticate', { methodId }, 300000);
       return fn();
     }
+  }
+
+  /** Must it ask here? Moved by the Oasis in an asking mode, and nobody has given it one that asks nothing since. */
+  get mustAsk() {
+    return this.askingHeld && !['bypassPermissions', 'agent-full-access', 'dontAsk', 'dont_ask'].includes(this.permissionMode) && !runtimeModeFor(this.runtime, this.permissionMode).args?.length;
+  }
+
+  /** Throws unless the asking mode it was moved with is in effect. mode: the app's own id of it (modeIdFor). */
+  checkItAsks(mode) {
+    const own = wontAsk(this.runtime, { cwd: this.cwd, hermesHome: this.runtime === 'hermes' ? resolveHermesHome(this.hermesHome).path : null });
+    const no = (why) => Object.assign(new Error(why), { notAsking: true });
+    if (own) throw no(own);
+    // Grok reports no mode: its launch names it (presetCommand).
+    if (this.runtime === 'grok' ? this.grokAlwaysApprove : !mode || this.effectivePermissionMode !== mode) throw no(`${this.label} did not take the mode that asks first${this.effectivePermissionMode ? ` (it says ${this.effectivePermissionMode})` : ''}`);
   }
 
   /** A mode the page asks for, as this agent names it: Hermes's (and the Claude names for them), or one the agent listed. */
@@ -1351,6 +1461,7 @@ export class HermesAgent {
     if (!keepQueued) { this.queue = []; this.pendingUser.clear(); }
     this.turnItems = [];
     this.agyUnhold();
+    this.planUnhold();
     this.agySwitching = false;
     const wasPi = this.runtime === 'pi';
     this.piCompacting = false;
@@ -1401,7 +1512,8 @@ export class HermesAgent {
    * on, and the messages go out again. Without work it waits for the next message, which starts the line again.
    */
   lineDropped(code) {
-    const said = this.stderrTail.filter((l) => !/^OASIS_CWD /.test(l)).slice(-1)[0] || `ssh exit ${code}`;
+    // The status reaches the page and Telegram: of the app's stderr only ssh's and the far shell's own lines go there.
+    const said = this.stderrTail.filter((l) => SSH_OWN.test(l)).slice(-1)[0] || `ssh exit ${code}`;
     const pending = !!this.turnOpenAt || !!this.hub.journal?.queuedFor(this.id).length;
     const n = this.reconnect.tries;
     if (!pending || n >= RECONNECT_S.length) {
@@ -1452,7 +1564,7 @@ export class HermesAgent {
       if (!c) return;
       clearTimeout(c.timer);
       this.calls.delete(m.id);
-      if (m.error) c.reject(new Error(m.error.data?.details || m.error.message || 'error'));
+      if (m.error) c.reject(Object.assign(new Error(m.error.data?.details || m.error.message || 'error'), { data: m.error.data }));
       else c.resolve(m.result);
       return;
     }
@@ -1470,17 +1582,41 @@ export class HermesAgent {
     const history = this.replaying ? { history: true } : {};
     // The stuck-turn watchdog: every live update is a sign of life (thoughts and terminal output too, which show nowhere).
     if (!this.replaying) this.hub.turnActivity?.(this.id);
+    // Its answer comes in from that app's own server: this PC is online (network.js). Pi and Hermes may ask a model on this PC.
+    // Not by a few words: some say "stream disconnected" as an answer.
+    if (!this.replaying && ['codex', 'gemini', 'grok'].includes(this.runtime) && (/^(agent_thought_chunk|tool_call)$/.test(u.sessionUpdate) || (u.sessionUpdate === 'agent_message_chunk' && this.lastText.length >= CUT_OFF_MAX))) this.hub.heardLine?.(false);
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': {
-        const text = u.content?.type === 'text' ? u.content.text : '';
+        this.replayWake = null; // it answers: the next replayed words are not that wake-up's
+        let text = u.content?.type === 'text' ? u.content.text : '';
         if (!text) return;
         // Hermes 0.23 with reasoning shown (display.show_reasoning) ends a streamed answer with one more chunk: a
         // "💭 Reasoning" block and the whole answer again (seen with Og, 2026-11-19). A chunk that only repeats what
         // was already streamed is dropped; the reasoning itself came as agent_thought_chunk, which the thread skips.
-        const sofar = this.msg?.text.trim();
+        const sofar = this.msg?.raw.trim(); // as it was sent: the thread's text may hold fixed words instead
         if (sofar && sofar.length >= 12 && text.length > sofar.length && text.trimEnd().endsWith(sofar)) return;
-        if (!this.msg) this.msg = { id: `hermes-${randomUUID().slice(0, 8)}`, text: '' };
+        if (!this.msg) this.msg = { id: `hermes-${randomUUID().slice(0, 8)}`, text: '', raw: '', starts: [], sent: 0 };
+        this.msg.raw += text; // for planRefusal only
+        // Pi's adapter puts its server's error in a chunk of its own: the thread gets fixed words in its place.
+        const own = this.runtime === 'pi' ? /^\n?\(model error: ([\s\S]*)\)$/.exec(text)?.[1] : null;
+        if (own != null) text = `\n(The model server gave an error: ${failureWords(own)}. Its own words are not shown.)`;
+        // Where a failure's heading may start: a chunk with no space before it, or one that holds a whole heading.
+        if (this.runtime === 'hermes' && (!/^[ \t]/.test(text) || hermesFailureReply(text))) this.msg.starts.push(this.msg.text.length);
+        // Hermes' adapter answers a run that raised with "Error: …", in one chunk, first thing in the message.
+        if (this.runtime === 'hermes' && !this.msg.text && /^Error: [\s\S]/.test(text)) this.msg.raised = true;
         this.msg.text += text;
+        if (this.runtime === 'hermes') {
+          // Nothing streams from where the provider's error begins, or may be beginning (flushText says it in fixed words).
+          // The search goes back over the blank space already sent: a heading may still begin inside it.
+          // A blank chunk with nothing held back begins none, so a long run of line ends is not searched at each one.
+          const idle = !text.trim() && this.msg.sent === this.msg.text.length - text.length;
+          const cut = this.msg.raised ? { at: 0 } : idle ? null : hermesFailureStart(this.msg.text, this.msg.starts, this.msg.text.slice(0, this.msg.sent).trimEnd().length);
+          text = this.msg.text.slice(this.msg.sent, cut?.at);
+          if (!text) return;
+          this.msg.sent += text.length;
+        }
+        // Words said after Hermes' failure line: it went on, so that failure was not the turn's end (endTurn).
+        if (this.planStderr && !this.replaying && text.trim()) this.planStderr.wentOn = true;
         if (!this.replaying) this.emit('text.delta', { messageId: this.msg.id, index: 0, text, parentToolUseId: null });
         return;
       }
@@ -1494,15 +1630,24 @@ export class HermesAgent {
         // Merge Goat); a block with more after a note is kept whole, even when his words end in ']' (a link, say).
         // Every engine note ([Oasis voice|you|eyes|village|memory|move …]), not only the first four (the owner, 7 Dec:
         // '[Oasis memory' and '[Oasis move' showed as his own words in Codex and Grok threads); never the origin line.
-        if (notesOnly(text)) return;
+        // A wake-up is the schedule's, as it was live: its note says so, in the block before its words or in front of
+        // them. Without this every wake-up of a Codex agent was the owner's after a restart (Hacker, 24 Dec). A turn that
+        // was cut off comes back as a carry-on line with the ask under it (keepRefused): whose it is, the ask says.
+        const carry = [AGY_CONTINUE, PLAN_CONTINUE].find((line) => text.startsWith(line));
+        const ask = carry ? text.slice(carry.length).trimStart() : text;
+        const wake = this.replayWake === null ? readScheduleNote(ask) : { label: this.replayWake, text };
+        if (wake && (!wake.text || (this.replayWake === null && notesOnly(wake.text)))) { this.replayWake = wake.label; return; }
+        this.replayWake = null;
+        if (!wake && notesOnly(text)) return;
         this.flushText(history);
-        this.replayUser(text, history);
+        this.replayUser(wake ? wake.text : readOriginLine(ask) ? ask : text, history, wake?.label ?? null);
         return;
       }
       case 'agent_thought_chunk':
         return; // reasoning text: not shown (the Claude runtime shows none either)
       case 'tool_call': {
         this.flushText(history);
+        if (this.planStderr && !this.replaying) this.planStderr.wentOn = true;
         if (this.runtime !== 'hermes') {
           // Codex, Grok, Gemini: shown as Claude's tools are (acp-tools.js); a subagent becomes a helper body.
           const t = acpTool(u, toolName(u.title));
@@ -1513,6 +1658,7 @@ export class HermesAgent {
           if (u.status === 'completed' || u.status === 'failed') this.endTool(u, history);
           return;
         }
+        if (!this.replaying) this.turnTools = (this.turnTools || 0) + 1;
         const name = toolName(u.title);
         this.tools.set(u.toolCallId, name);
         this.emit('tool.start', { toolUseId: u.toolCallId, name, input: clipDeep(u.rawInput ?? { title: u.title }), summary: clip(String(u.title || name), 200), parentToolUseId: null, ...history });
@@ -1536,7 +1682,7 @@ export class HermesAgent {
         return;
       case 'usage_update':
         if (typeof u.used === 'number' && typeof u.size === 'number' && u.size > 0) {
-          this.lastContext = { usedTokens: u.used, maxTokens: u.size, percent: Math.round((u.used / u.size) * 1000) / 10, model: this.resolvedModel };
+          this.lastContext = this.withNote({ usedTokens: u.used, maxTokens: u.size, percent: Math.round((u.used / u.size) * 1000) / 10, model: this.resolvedModel });
           if (!this.replaying) this.emit('context', this.lastContext);
         }
         return;
@@ -1597,15 +1743,15 @@ export class HermesAgent {
    * the whole history, started by its first message (the owner, 7 Dec: every Codex and Grok thread folded into
    * 'Anorakdev asked, Wizard answered', his own replies with it).
    */
-  replayUser(given, history = { history: true }) {
+  replayUser(given, history = { history: true }, wake = null) {
     const { text, images } = picturesOutOfText(given);
     // Pictures alone: they were sent with the message just before (each block of a prompt comes back on its own), so
     // they are its sender's. Taken for the owner's, every picture an agent's message carried made that turn his.
     const rode = images.length && !text && !this.replayTurn?.answered ? this.replayTurn?.said : null;
-    const stamped = rode ? null : readOriginLine(text);
+    const stamped = rode || wake !== null ? null : readOriginLine(text); // a wake-up's words name nobody
     const origin = rode ? rode.origin : stamped?.words;
-    const from = rode ? rode.from : stamped ? fromWords(stamped.words)
-      : /^(The engine restarted while you were working|Your last turn was cut off: )/.test(text) ? { kind: 'resume' } : { kind: 'owner', via: 'page' };
+    const from = wake !== null ? { kind: 'schedule', name: wake } : rode ? rode.from : stamped ? fromWords(stamped.words)
+      : /^(The engine restarted while you were working|Your last turn was cut off(: | before you were moved here))/.test(text) ? { kind: 'resume' } : { kind: 'owner', via: 'page' };
     if (this.replayTurn?.answered) this.endReplayTurn(history);
     const turn = this.replayTurn;
     if (!turn) this.replayTurn = { from, mixed: false, owner: from.kind === 'owner', answered: false, last: '', turnMarked: false, turnLine: null };
@@ -1614,7 +1760,7 @@ export class HermesAgent {
       if (from.kind === 'owner') turn.owner = true;
     }
     this.replayTurn.said = { from, origin };
-    this.emit('user', { text: stamped ? stamped.text : text, uuid: null, replay: true, ...(origin ? { origin } : {}), ...(images.length ? { images } : {}), from, ...history });
+    this.emit('user', { text: stamped ? stamped.text : text, uuid: null, replay: true, ...(origin ? { origin } : {}), ...(images.length ? { images } : {}), from, ...(wake !== null ? { scheduled: wake } : {}), ...history });
   }
 
   /** A replayed turn's end (history): whose it was and whether it was his. No line for his log: old turns are not news. */
@@ -1635,8 +1781,17 @@ export class HermesAgent {
     const msg = this.msg;
     this.msg = null;
     if (!msg || !msg.text.trim()) return;
+    this.lastRaw = msg.raw;
+    const cut = msg.raised ? { at: 0, failed: true } : this.runtime === 'hermes' ? hermesFailureStart(msg.text, msg.starts) : null;
+    if (cut?.failed) {
+      // planRefusal reads the error alone; the words before it are the agent's and stay.
+      this.lastRaw = msg.text.slice(cut.at);
+      const fixed = `The model behind Hermes gave no answer: ${failureWords(this.lastRaw.trim().split('\n')[0])}. The provider's own words are not shown.`;
+      const before = msg.text.slice(0, cut.at).trimEnd();
+      msg.text = before ? `${before}\n${fixed}` : fixed;
+    }
     this.lastText = msg.text;
-    if (!this.replaying) noteWords(this, msg.text);
+    if (!this.replaying) { noteWords(this, msg.text); }
     // Marked for him anywhere in the turn, not only in its last words (the owner, 7 Dec: a Codex agent's line for him,
     // followed by its say.mjs call and a closing line, folded inside 'Anorakdev asked, Wizard answered').
     const turn = this.replaying ? this.replayTurn : this;
@@ -1771,6 +1926,19 @@ export class HermesAgent {
     return { ok: true };
   }
 
+  // ------------------------------------------------------------------ inbox (inbox.js)
+  /** What waits for it now, outside the turn that runs, oldest first: { inTurnSince, items }. From the journal, so a
+   *  message still on its way in (sendChain, a picture) or parked for a restart is there too. */
+  inboxView() {
+    const items = waitingEntries(this.hub.journal?.queuedFor(this.id) || [], this.turnItems || []).map(inboxEntry);
+    return { inTurnSince: this.turnRunning ? this.turnSince : null, items };
+  }
+
+  /** It read these with me.mjs inbox: they still go out when the turn ends, each with a note that it was read (compose). */
+  markInboxSeen(uuids, at = Date.now()) {
+    this.hub.journal?.markSeen?.(this.id, uuids, at);
+  }
+
   // ------------------------------------------------------------------ status
   setStatus(status, reason) {
     if (status === this.status && reason === this.statusReason) return;
@@ -1784,6 +1952,8 @@ export class HermesAgent {
     if (this.permissions.size) return this.setStatus(STATUS.DECISION, 'permission');
     if (this.turnRunning) return this.setStatus(STATUS.WORKING, 'turn running');
     if (!this.isReady) return this.setStatus(STATUS.WORKING, `opening the ${this.label} session`);
+    if (this.netHeld && this.queue.length) return this.setStatus(STATUS.ERROR, waitWords(this.netHeld.reason, this.netHeld.since).status);
+    if (this.planHeld && this.queue.length) return this.setStatus(STATUS.ERROR, `${this.planKind === 'rate' ? 'rate limited' : 'plan used up'}: ${this.queue.length} wait until ${clockOf(this.planHeld)}`);
     if (this.agyHeld && this.queue.length) return this.setStatus(STATUS.ERROR, `Antigravity usage limit: ${this.queue.length} message(s) wait until ${clockOf(this.agyHeld)}`);
     if (this.pendingUser.size) return this.setStatus(STATUS.WORKING, `${this.pendingUser.size} queued message(s)`);
     const o = this.lastOutcome;
@@ -1794,7 +1964,7 @@ export class HermesAgent {
   }
 
   // ------------------------------------------------------------------ messages
-  send(text, { priority, voice, images, source, scheduled, from: given } = {}) {
+  send(text, { priority, voice, images, source, scheduled, from: given, ownerTab = null } = {}) {
     const pictures = Array.isArray(images) ? images : [];
     if ((!text || !text.trim()) && !pictures.length) return Promise.reject(new Error('empty message'));
     const uuid = randomUUID();
@@ -1807,7 +1977,7 @@ export class HermesAgent {
       return Promise.resolve({ uuid, parked: true });
     }
     this.inFlight.add(uuid);
-    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from: given }));
+    const run = this.sendChain.then(() => this.sendNow(text || '', { uuid, priority, voice, images: pictures, scheduled, from: given, ownerTab }));
     this.sendChain = run.then(() => { this.inFlight.delete(uuid); }, () => {
       this.inFlight.delete(uuid);
       if (!this.hub.stopping?.()) this.hub.journal?.done(this.id, uuid);
@@ -1824,6 +1994,7 @@ export class HermesAgent {
       sayWaiting(this, text, opts, stopping ? WAIT_WHY.restart : WAIT_WHY.restore);
       return { uuid: opts.uuid, parked: true };
     }
+    if (this.isGone()) return { uuid: opts.uuid, parked: true }; // moving: the harness it moves to sends it
     // A restart he asked for when everyone is idle: as agent.js sendNow, a new turn from anyone but him waits for it.
     if (!this.turnRunning && this.hub.drainHolds?.(this, opts)) {
       if (!this.drainHeld) this.hub.log(`[${this.name}] a message waits for the engine restart he asked for`);
@@ -1840,13 +2011,15 @@ export class HermesAgent {
       if (!this.proc) throw new Error(this.statusReason);
       await this.flushLeftovers();
     }
+    // Someone writes while the plan was out: try now, it may be back (plan-limit.js).
+    if (this.planHeld) { this.planUnhold(); this.planProbe = true; }
     return this.deliver(text, opts);
   }
 
   /** After a start: what the journal still holds for this agent goes out first, oldest first. */
   async flushLeftovers({ resume = false } = {}) {
     const journal = this.hub.journal;
-    if (!journal) return { resumed: false, delivered: 0 };
+    if (!journal || this.isGone()) return { resumed: false, delivered: 0 };
     if (resume && !journal.queuedFor(this.id).some((e) => e.resume)) {
       journal.queue(this.id, { uuid: randomUUID(), text: RESUME_TEXT, resume: true }, { first: true });
     }
@@ -1854,6 +2027,7 @@ export class HermesAgent {
     let resumed = false;
     let delivered = 0;
     for (const e of left) {
+      if (this.isGone()) break;
       try {
         if (e.scheduled) this.scheduledPending = e.uuid;
         await this.deliver(e.text, { uuid: e.uuid, priority: e.priority, voice: e.voice, images: loadPictures(e.images), resume: e.resume === true, scheduled: e.scheduled || null, from: e.from || null });
@@ -1868,7 +2042,7 @@ export class HermesAgent {
 
   /** Into the queue; it goes to Hermes when the session is open and no turn runs (pump). */
   /** priority "now" (the composer's Urgent): a running turn is cancelled and this goes out next, as Claude Code does. */
-  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null } = {}) {
+  async deliver(text, { uuid = randomUUID(), priority, voice, images = [], resume = false, scheduled = null, from: given = null, ownerTab = null } = {}) {
     if (!this.proc && !this.geminiModeRestart) throw new Error(this.statusReason || 'agent process not running');
     let picture = null;
     if (this.eyes && this.hub.eyes && !resume && !scheduled) {
@@ -1878,18 +2052,18 @@ export class HermesAgent {
     this.sentSinceStart = true;
     const turnWasRunning = this.turnRunning;
     this.pendingUser.set(uuid, { text, sentAt: Date.now(), turnWasRunning, turnIndex: this.turnIndex });
-    this.queue.push({ uuid, text, images, picture, resume, scheduled, ...(given ? { from: given } : {}) });
     const shown = images.map((p) => ({ fileId: p.fileId, name: p.name, mediaType: p.mediaType }));
     const urgent = priority === 'now' && this.turnRunning;
-    const stamped = readOriginLine(text);
+    const stamped = scheduled ? null : readOriginLine(text); // a wake-up's words name nobody
     const from = resume ? { kind: 'resume' } : scheduled ? { kind: 'schedule', name: scheduled.label || 'scheduled' } : given || (stamped ? fromWords(stamped.words) : { kind: 'owner', via: 'page' });
+    this.queue.push({ uuid, text, images, picture, resume, scheduled, from, ownerTab });
     this.emit('user.sent', { uuid, text: stamped ? stamped.text : text, ...(stamped ? { origin: stamped.words } : {}), from, midTurn: turnWasRunning, priority: urgent ? 'now' : 'next', ...(picture?.data ? { eyes: true } : {}), ...(voice ? { voice } : {}), ...(shown.length ? { images: shown } : {}), ...(resume ? { auto: 'resume' } : {}), ...(scheduled ? { auto: 'schedule', scheduled: scheduled.label || 'scheduled' } : {}) });
     if (resume) {
       this.resumedAt = Date.now();
-      this.emit('notice', { subtype: 'resumed', text: 'The engine restarted while this agent was working: it was told to carry on.' });
+      this.emit('notice', { subtype: 'resumed', text: text === MOVED_RESUME_TEXT ? MOVED_RESUME_LINE : 'The engine restarted while this agent was working: it was told to carry on.' });
     }
     if (this.permissions.size) this.recomputeStatus();
-    else this.setStatus(STATUS.WORKING, resume ? RESUMED_REASON : scheduled ? 'woke up on its schedule' : urgent ? 'urgent: stopping its turn to read this' : turnWasRunning ? 'message queued for the next turn' : 'message sent');
+    else this.setStatus(STATUS.WORKING, resume ? (text === MOVED_RESUME_TEXT ? MOVED_REASON : RESUMED_REASON) : scheduled ? 'woke up on its schedule' : urgent ? 'urgent: stopping its turn to read this' : turnWasRunning ? 'message queued for the next turn' : 'message sent');
     // Urgent: stop the running turn (the prompt resolves "cancelled", endTurn pumps the queue, this goes out next).
     if (urgent) {
       this.interrupted = true;
@@ -1903,7 +2077,10 @@ export class HermesAgent {
   /** The prompt for one turn: every queued message, with the engine's notes (voice, who you are) at the end. */
   compose(items) {
     const blocks = [];
+    // Read already with me.mjs inbox while the last turn ran (inbox.js): said in front of it, so it is not done twice.
+    const seen = new Map((this.hub.journal?.queuedFor(this.id) || []).filter((e) => typeof e.seenAt === 'number').map((e) => [e.uuid, e.seenAt]));
     for (const it of items) {
+      if (seen.has(it.uuid) && !isCommand(it.text)) blocks.push({ type: 'text', text: seenNote(seen.get(it.uuid)) });
       if (it.scheduled?.note) blocks.push({ type: 'text', text: it.scheduled.note });
       if (it.text) blocks.push({ type: 'text', text: it.text });
       for (const p of it.images || []) if (p.data) blocks.push({ type: 'image', mimeType: p.mediaType, data: p.data });
@@ -1927,6 +2104,7 @@ export class HermesAgent {
       this.moveNote = null;
       this.persist();
     }
+    if (items.some((it) => !isCommand(it.text) && !it.resume)) { const late = takeLateNote(this); if (late) blocks.push({ type: 'text', text: late }); }
     const owner = items.some((it) => !it.resume && !/^\s*\/[a-z]/i.test(it.text || ''));
     // Whose words these are (origin.js; Anorak 3 Dec 11:28): his own turn is read aloud to him; village talk is not,
     // unless the agent marks its reply <for-owner/>.
@@ -1965,16 +2143,47 @@ export class HermesAgent {
     return blocks;
   }
 
+  /** No internet, or a hotel's sign-in page (network.js): what waits in the queue goes out when the line is back. */
+  waitForLine() {
+    const held = { since: this.hub.offlineSince?.() || Date.now(), reason: this.hub.offlineReason?.() || 'offline' };
+    if (!this.netHeld) this.emit('notice', { subtype: 'network', text: waitWords(held.reason, held.since).text });
+    this.netHeld = held;
+    this.recomputeStatus();
+    this.hub.checkNetworkNow?.();
+  }
+
+  /** Its line has been held for a while: one prompt goes out all the same (network.js). Dead: endTurn keeps what it carried. */
+  tryLine() {
+    if (!this.netHeld || !this.queue.length || this.turnRunning) return;
+    this.lineTrial = true;
+    this.pump();
+    this.lineTrial = false; // something else may hold it
+  }
+
+  /** The line changed: go on if it no longer holds this agent. */
+  lineChanged() {
+    if (!this.netHeld || this.hub.lineHolds?.(this)) return;
+    this.netHeld = null;
+    this.pump();
+    this.recomputeStatus();
+  }
+
   pump() {
     if (!this.proc || !this.isReady || this.turnRunning || this.piCompacting || this.restartPending || !this.queue.length) return;
     if (this.runtime === 'gemini' && !this.agyReady()) return;
+    if (this.isGone()) return; // a plan timer that fires during a move sends nothing here
+    if (this.planHeld) return this.recomputeStatus();
+    const trial = this.lineTrial; // tryLine: this one prompt
+    this.lineTrial = false;
+    if (this.hub.lineHolds?.(this) && !trial) return this.waitForLine();
     if (this.runtime === 'pi' && !this.piPoolReady()) return;
     // Everything waiting goes as one prompt, except a slash command, which goes alone.
     const cut = isCommand(this.queue[0].text) ? 1 : this.queue.findIndex((it) => isCommand(it.text));
     const items = this.queue.splice(0, cut > 0 ? cut : this.queue.length);
-    const before = { handedIn: this.handedIn, moveNote: this.moveNote, youDue: this.youDue };
+    const before = { handedIn: this.handedIn, moveNote: this.moveNote, lateNote: this.lateNote, youDue: this.youDue };
     const prompt = this.compose(items);
     this.turnSent = { items, ...before };
+    this.turnTrial = trial;
     this.turnTools = 0;
     const proc = this.proc;
     this.turnRunning = true;
@@ -1982,6 +2191,7 @@ export class HermesAgent {
     this.turnIndex += 1;
     this.interrupted = false;
     this.lastText = '';
+    this.lastRaw = '';
     this.turnMarked = false;
     this.turnLine = null;
     this.msg = null;
@@ -1990,7 +2200,10 @@ export class HermesAgent {
     // The messages stay in the journal until the turn ends: Hermes saves a conversation only when its turn is over,
     // so a turn cut off by a crash or a restart has to be delivered again.
     this.turnItems = items.map((it) => it.uuid);
+    // Turn-scoped tab binding (Citizens' rule 1): every new turn starts clean; only owner page messages in this turn bind a tab.
+    this.hub.clearOwnerTab?.(this.id);
     for (const it of items) {
+      this.hub.takeOwnerTab?.(this.id, { from: it.from, ownerTab: it.ownerTab || null });
       const p = this.pendingUser.get(it.uuid);
       this.pendingUser.delete(it.uuid);
       if (it.uuid === this.scheduledPending) { this.scheduledPending = null; this.scheduledRun = true; }
@@ -2001,19 +2214,25 @@ export class HermesAgent {
     // A turn whose process went away is onExit's (this.proc changed): no turn.end, turnOpenAt kept.
     this.call('session/prompt', { sessionId: this.sessionId, prompt }, 0).then(
       (r) => { if (this.proc === proc) this.endTurn({ stopReason: r?.stopReason || 'end_turn', usage: r?.usage || null, startedAt }); },
-      (err) => { if (this.proc === proc) this.endTurn({ error: err.message, startedAt }); },
+      (err) => { if (this.proc === proc) this.endTurn({ error: err.message, errorData: err.data, startedAt }); },
     );
   }
 
   /** A locked agent or one on its allowed list only gets nothing new from the read-only rule (acp-allow.js; Anorak, 9 Dec). */
   readOnlyAllowed() { return !this.restricted && !this.allowedOnly && !this.locked; }
 
-  endTurn({ stopReason, usage, error, startedAt }) {
+  endTurn({ stopReason, usage, error, errorData, startedAt }) {
     this.flushText();
+    // The engine is closing, and its app answered that with "cancelled" (Grok) or an error: the turn was cut, not ended. As
+    // when the process just goes away (Gemini), turnOpenAt and the journal keep it, and the next start tells it to carry on.
+    // Elon lost a turn and the message in it this way (24 Dec, 21:58). A stop he pressed himself still ends it.
+    if (this.hub.stopping?.() && !this.interrupted && (error || stopReason === 'cancelled')) return;
+    // Refused because the plan ran out (plan-limit.js): looked for first, a Grok refusal says "Internal error" too.
+    const plan = this.interrupted || stopReason === 'cancelled' ? null : planRefusal({ runtime: this.runtime, error, data: errorData, reply: this.lastRaw, stderr: this.planStderr?.at >= startedAt ? this.planStderr.line : null, cutShort: !this.planStderr?.wentOn });
     // A turn another agent started, answered with tools and no text: Grok calls that an error, it is the reply the note
     // asks for (say.mjs, nothing in the reply). Not red (the owner, 6 Dec, via Animator: 'red, errored, then green
     // while other agents were prompting me'). His own turn with no text stays an error: he would see nothing.
-    if (error && /internal error/i.test(error) && (this.emptyReplyAt || 0) >= startedAt && this.turnFrom && !this.turnOwner) {
+    if (!plan && error && /internal error/i.test(error) && (this.emptyReplyAt || 0) >= startedAt && this.turnFrom && !this.turnOwner) {
       this.hub.log(`[${this.name}] ${this.label} ended an agent's turn with no text (reasoning only): a quiet end, not an error`);
       error = null;
       stopReason = 'end_turn';
@@ -2021,19 +2240,33 @@ export class HermesAgent {
     // Grok writes its session record as the turn ends: read it a moment later.
     if (this.runtime === 'grok') { const t = setTimeout(() => this.readGrokContext(), 1500); t.unref?.(); }
     // Antigravity refuses over its usage limit with a normal-looking turn: that message is not answered (agy-quota.js).
+    // A trial on a held line: a cloud app's answer proves the line (never Pi/Hermes, which may talk to a LAN host; Hacker 2097).
+    const cloud = ['codex', 'gemini', 'grok'].includes(this.runtime);
+    const cutOff = this.turnTrial && !plan && !this.interrupted && stopReason !== 'cancelled' && !this.turnTools && (error || looksCutOff(this.lastText));
+    if (this.turnTrial && cloud && !cutOff && (this.turnTools || !error) && stopReason !== 'cancelled') this.hub.lineProven?.();
+    const wasTrial = this.turnTrial;
+    this.turnTrial = false;
     const refusal = this.runtime === 'gemini' && !this.interrupted && stopReason !== 'cancelled' ? quotaRefusal(error || this.lastText, { fromError: !!error }) : null;
-    if (refusal) { this.agyRefused(refusal); error = null; stopReason = 'end_turn'; }
+    let held = null;
+    if (cutOff) { this.keepRefused(PLAN_CONTINUE); held = { text: '', first: false, line: true }; error = null; stopReason = 'end_turn'; }
+    else if (refusal) { this.agyRefused(refusal); error = null; stopReason = 'end_turn'; }
+    else if (plan) { held = this.planRefused(plan); error = null; stopReason = 'end_turn'; }
     else {
-      if (!error) this.agyMisses = 0;
+      if (!wasTrial && cloud && !this.interrupted && stopReason !== 'cancelled' && !this.turnTools && ((error && looksCutOff(error)) || (this.lastText.trim() && looksCutOff(this.lastText)))) {
+        this.hub.onOtherNetworkFailure?.(this, error || this.lastText);
+      }
+      if (!error) { this.agyMisses = 0; this.planMisses = 0; this.planProbe = false; this.planSaid = false; if (stopReason !== 'cancelled' && !this.interrupted) this.hub.appWorked?.(this.runtime); }
       for (const uuid of this.turnItems || []) this.hub.journal?.done(this.id, uuid);
     }
+    // Any other Pi or Hermes error that quotes the provider: said in fixed words.
+    if (error && (this.runtime === 'pi' || this.runtime === 'hermes') && providerFailure(error)) error = `Its model server did not answer: ${failureWords(error)}`;
     this.turnSent = null;
     this.turnItems = [];
     for (const [id, p] of this.permissions) { clearTimeout(p.timer); this.emit('permission.resolved', { requestId: id, behavior: 'cancelled' }); }
     this.permissions.clear();
     const interrupted = this.interrupted || stopReason === 'cancelled';
     let outcome;
-    if (refusal) outcome = { outcome: 'done-waiting', reason: 'usage-limit' };
+    if (refusal || held) outcome = { outcome: 'done-waiting', reason: held?.line ? 'offline' : 'usage-limit' };
     else if (error && !interrupted) outcome = { outcome: 'error', reason: clip(error, 200) };
     else if (interrupted) outcome = { outcome: 'done-waiting', reason: 'interrupted' };
     else if (/\?\s*(\*\*)?\s*$/.test(this.lastText.replace(/<spoken>[\s\S]*?<\/spoken>\s*$/i, '').trim())) outcome = { outcome: 'needs-decision', reason: 'question-text' };
@@ -2042,7 +2275,9 @@ export class HermesAgent {
       subtype: error && !interrupted ? 'error_during_execution' : 'success',
       isError: !!error && !interrupted,
       ...outcome,
-      result: clip(this.lastText || error || '', 2000),
+      result: clip(held ? held.text : this.lastText || error || '', 2000),
+      // Not the answer: Telegram stays armed for the turn that runs later, and says this line once (telegram.js).
+      ...(held ? { limit: true, ...(held.first ? { limitNote: held.text } : {}) } : {}),
       durationMs: Date.now() - startedAt,
       durationApiMs: null,
       numTurns: null,
@@ -2051,7 +2286,7 @@ export class HermesAgent {
       costUsd: estimateCost(this.resolvedModel || this.model, usage),
       costEstimated: true,
       totalCostUsd: (this.spentUsd = (this.spentUsd || 0) + estimateCost(this.resolvedModel || this.model, usage)),
-      contextTokens: this.lastContext?.usedTokens ?? null,
+      contextTokens: this.lastContext?.estimate ? null : this.lastContext?.usedTokens ?? null,
       contextWindow: this.lastContext?.maxTokens ?? null,
       model: this.resolvedModel,
       permissionDenials: [],
@@ -2062,7 +2297,7 @@ export class HermesAgent {
     if (this.scheduledRun && !this.scheduledMixed) ev = { ...ev, scheduled: true };
     // Whose turn it was: the page folds village talk and keeps his; a reply marked <for-owner/> is his too.
     const marked = this.turnMarked || /<for-owner\s*\/>/i.test(String(this.lastText || ''));
-    const whose = closeTurn(this, refusal ? { ...ev, isError: true } : ev, marked);
+    const whose = closeTurn(this, refusal || held ? { ...ev, isError: true } : ev, marked);
     if (whose.from) ev = { ...ev, ...whose, ...(marked ? { forOwnerMarked: true } : {}), ...(this.turnLine ? { forOwnerLine: this.turnLine } : {}) };
     this.turnMarked = false; this.turnLine = null;
     this.lastOutcome = { ...ev, at: Date.now() };
@@ -2163,7 +2398,7 @@ export class HermesAgent {
       this.hub.log(`[${this.name}] shared KV pool compaction done (${beforeActual} -> ${after ?? '?'} tokens)`);
       return true;
     } catch (e) {
-      this.hub.log(`[${this.name}] shared KV pool compaction failed: ${e.message}`);
+      this.hub.log(`[${this.name}] shared KV pool compaction failed: ${providerFailure(e.message) ? failureWords(e.message) : e.message}`);
       return false;
     } finally {
       this.piCompacting = false;
@@ -2245,6 +2480,7 @@ export class HermesAgent {
         this.emit('user.consumed', { uuid: it.uuid, folded: false, waitedMs: p ? Date.now() - p.sentAt : 0, dropped: 'cancelled' });
       }
       this.agyUnhold(); // nothing waits: the next message is offered a move again
+      this.planUnhold();
     }
     if (this.turnRunning) {
       this.interrupted = true;
@@ -2325,6 +2561,9 @@ export class HermesAgent {
     this.agyStandIn = null;
     this.agyNoStandIn = 0;
     this.agyNoHome = 0;
+    this.planUnhold(); // another model may be on another plan
+    this.planMisses = 0;
+    this.planSaid = false;
     this.persist();
     this.emit('model', { model: base, resolved: this.resolvedModel, resolvedEffort: this.resolvedEffort });
     if (this.queue.length) this.pump();
@@ -2455,17 +2694,26 @@ export class HermesAgent {
     return { ok: true, data: { eyes: this.eyes } };
   }
 
-  /** The context meter comes with Hermes's usage updates; this only repeats the last one. */
+  /** While the note of a move has not gone out, it counts on top of what the app reports (thread-brief.js contextWithNote), and so do the memory index and the Oasis-today page that go with the same message (compose). */
+  withNote(c) {
+    if (!this.moveNote) return c;
+    let start = null;
+    try { start = this.remote || (this.sessionId && this.handedIn === this.sessionId) ? null : handInNote({ memoryDir: memoryDirFor(this.cwd), todayFile: oasisTodayFile() }); } catch { /* without it */ }
+    return contextWithNote(c, start ? `${this.moveNote}\n${start}` : this.moveNote, this.resolvedModel || this.model);
+  }
+
   /** Grok only: its context from its own session record (grokContextOf), emitted when it changed. */
   readGrokContext() {
     if (this.runtime !== 'grok' || this.remote || !this.sessionId) return;
     const c = grokContextOf(this.sessionId);
     if (!c) return;
-    const changed = c.usedTokens !== this.lastContext?.usedTokens || c.maxTokens !== this.lastContext?.maxTokens;
-    this.lastContext = { ...c, model: this.resolvedModel };
+    const now = this.withNote({ ...c, model: this.resolvedModel });
+    const changed = now.usedTokens !== this.lastContext?.usedTokens || now.maxTokens !== this.lastContext?.maxTokens || now.estimate !== this.lastContext?.estimate;
+    this.lastContext = now;
     if (changed) this.emit('context', this.lastContext);
   }
 
+  /** The context meter comes with the app's usage updates; this only repeats the last one (Grok's is read from its record). */
   async refreshContext() {
     this.readGrokContext();
     if (this.lastContext) this.emit('context', this.lastContext);

@@ -27,6 +27,8 @@ import * as THREE from 'three'
 import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
+import { disposeOwnedBodyScene } from '../../lib/forge/player-body-loader'
+import { applyVrmIblMaterials } from '../../lib/forge/vrm-ibl-materials'
 import {
   applyLivingFaceFrame,
   applySoftEyeContact,
@@ -40,6 +42,8 @@ import {
   type LivingFaceMoodWeights,
 } from '../../lib/forge/living-faces'
 import { getPlayerAvatarPose } from '../../lib/player-avatar-runtime'
+import { getLipSync, type ExtraMouthWeights, type LipSyncState } from '../../lib/lip-sync'
+import { collabVoiceLipSyncId } from '../../lib/collab/collab-voice'
 import { isProbablyMobileDevice } from '../../lib/mobile-controls'
 const PHONE = typeof window !== 'undefined' && isProbablyMobileDevice()
 /** On a phone, a body further than this from the camera animates every third frame (Perf, 29 Nov: 16 bodies' mixers and
@@ -53,6 +57,7 @@ import { computeNameplateMetrics, drawRemoteNameplate, NAMEPLATE_FONT } from '..
 import { tagScale } from '../../lib/village/village-tags'
 import { VillageCorpseDrop, useVillageCombatPose } from '../village/VillageCombatHud'
 import { REMOTE_CAST_GESTURE_MS, getRemoteCast, isEventDrivenAnim } from '../../lib/remote-cast'
+import { isPowerjumpAnim } from '../../lib/forge/powerjump-signal'
 import { PLAYER_IDLE_SPEED, remoteGait } from '../../lib/forge/move-speeds'
 import { WORLD_Z_RANGE } from '@/lib/ui-kit/layers'
 import { capMaterialTextures, PHONE_OTHER_BODY_TEXTURE_MAX } from '../../lib/forge/texture-cap'
@@ -84,12 +89,38 @@ export interface RemoteVRMAvatarProps {
   chatBubble?: string
   /** Unique message id for `chatBubble` so repeated identical text still replays mouth movement. */
   chatBubbleId?: string
+  /** Phone / link visitor cap: render only the floating nameplate with no VRM or pill mesh. */
+  nameOnly?: boolean
 }
 
 // Fallback for senders without a gait or measured strides.
 const RUN_SPEED = 4.2
 const SPRINT_SPEED = 7.5
 const CROSSFADE_SECONDS = 0.15
+
+/**
+ * Choose mouth animation for a remote player: live collab voice takes priority over text-chat bubble visemes
+ * whenever the voice stream carries speech energy, falling back to chat visemes when silent.
+ */
+export function resolveRemoteAvatarLipSync(
+  voiceLip: LipSyncState | null | undefined,
+  voiceExtraMouth: ExtraMouthWeights | null | undefined,
+  chatLip: LipSyncState | null | undefined,
+): { lipState: LipSyncState | null; extraMouth: ExtraMouthWeights | null; voiceSpeaking: boolean } {
+  const voiceSpeaking = Boolean(
+    voiceLip && (
+      voiceLip.aa > 0.01
+      || voiceLip.ih > 0.01
+      || voiceLip.ou > 0.01
+      || voiceLip.ee > 0.01
+      || voiceLip.oh > 0.01
+    ),
+  )
+  if (voiceSpeaking && voiceLip) {
+    return { lipState: voiceLip, extraMouth: voiceExtraMouth ?? null, voiceSpeaking: true }
+  }
+  return { lipState: chatLip ?? null, extraMouth: null, voiceSpeaking: false }
+}
 
 // ═══════════════════════════════════════════════════════════════════════════
 // PILL FALLBACK — capsule + sphere head + ring + nametag
@@ -99,7 +130,7 @@ const CROSSFADE_SECONDS = 0.15
 
 function PillBody({ color, displayName, avatarUrl, profileAvatarUrl, bubble }: { color: string; displayName: string; avatarUrl?: string; profileAvatarUrl?: string; bubble?: string }) {
   return (
-    <>
+    <group name="remote-pill-body">
       <mesh castShadow position={[0, 0.88, 0]} raycast={() => null}>
         <cylinderGeometry args={[0.22, 0.28, 0.9, 18]} />
         <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.18} roughness={0.52} metalness={0.12} />
@@ -117,7 +148,7 @@ function PillBody({ color, displayName, avatarUrl, profileAvatarUrl, bubble }: {
         <meshBasicMaterial color={color} transparent opacity={0.54} />
       </mesh>
       <NameTag displayName={displayName} avatarUrl={avatarUrl} profileAvatarUrl={profileAvatarUrl} color={color} bubble={bubble} />
-    </>
+    </group>
   )
 }
 
@@ -322,6 +353,7 @@ function VRMBodyFrom({
   // VRMs keep the previous environment cubemap baked into their materials
   // after a sky swap.
   const appliedEnvRef = useRef<THREE.Texture | null>(null)
+  const borrowedEnvMapsRef = useRef(new WeakSet<THREE.Texture>())
   const [vrm, setVrm] = useState<VRM | null>(null)
 
   useEffect(() => {
@@ -374,6 +406,7 @@ function VRMBodyFrom({
     })
 
     vrmRef.current = loaded
+    appliedEnvRef.current = null
     eyeStateRef.current.hasPrev = false
     setVrm(loaded)
 
@@ -385,7 +418,7 @@ function VRMBodyFrom({
     return () => {
       try {
         if (createdGlbVrm) disposeHumanoidVRM(createdGlbVrm)
-        else VRMUtils.deepDispose(loaded.scene)
+        else disposeOwnedBodyScene(loaded.scene, borrowedEnvMapsRef.current)
       } catch {}
       if (vrmRef.current === loaded) vrmRef.current = null
     }
@@ -407,11 +440,16 @@ function VRMBodyFrom({
     vrm.scene.visible = false
     const reveal = window.setTimeout(() => { vrm.scene.visible = true }, 8000)
     controller.preloadClip('idle').then(ok => {
-      if (animControllerRef.current === controller && ok) {
+      if (animControllerRef.current !== controller) return
+      if (ok) {
         controller.transitionTo('idle')
         // One frame for the mixer to pose the skeleton before it is seen.
         requestAnimationFrame(() => { if (animControllerRef.current === controller) vrm.scene.visible = true })
+      } else {
+        vrm.scene.visible = true
       }
+    }).catch(() => {
+      if (animControllerRef.current === controller) vrm.scene.visible = true
     })
     return () => {
       window.clearTimeout(reveal)
@@ -431,53 +469,9 @@ function VRMBodyFrom({
     // (no R3F state in a useEffect), so without this remote players render
     // as silhouettes against a lit world.
     if (state.scene.environment && appliedEnvRef.current !== state.scene.environment) {
-      v.scene.traverse((child) => {
-        if (!(child as THREE.Mesh).isMesh) return
-        const mesh = child as THREE.Mesh
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-        const newMats = mats.map(mat => {
-          const m = mat as unknown as Record<string, unknown> & {
-            type?: string
-            isMToonMaterial?: boolean
-            map?: THREE.Texture | null
-            normalMap?: THREE.Texture | null
-            emissiveMap?: THREE.Texture | null
-            emissive?: THREE.Color
-            color?: THREE.Color
-            side?: THREE.Side
-            transparent?: boolean
-            opacity?: number
-            alphaTest?: number
-            uniforms?: Record<string, { value?: THREE.Texture | null } | undefined>
-          }
-          if (m.type === 'MToonMaterial' || m.type === 'MeshBasicMaterial' || m.isMToonMaterial) {
-            const std = new THREE.MeshStandardMaterial({
-              map: m.map || m.uniforms?.map?.value || null,
-              normalMap: m.normalMap || m.uniforms?.normalMap?.value || null,
-              emissiveMap: m.emissiveMap || m.uniforms?.emissiveMap?.value || null,
-              emissive: m.emissive || new THREE.Color(0x000000),
-              color: m.color || new THREE.Color(0xffffff),
-              roughness: 0.8,
-              metalness: 0.0,
-              envMap: state.scene.environment,
-              envMapIntensity: 1.2,
-              side: m.side ?? THREE.FrontSide,
-              transparent: m.transparent ?? false,
-              opacity: m.opacity ?? 1,
-              alphaTest: m.alphaTest ?? 0,
-            })
-            std.needsUpdate = true
-            try { (mat as THREE.Material).dispose() } catch {}
-            return std
-          }
-          if ('envMap' in m) {
-            ;(m as unknown as THREE.MeshStandardMaterial).envMap = state.scene.environment
-            ;(m as unknown as THREE.MeshStandardMaterial).envMapIntensity = isHumanoidGLBVRM(v) ? HUMANOID_GLB_ENVMAP_INTENSITY : 1.2
-            ;(m as unknown as THREE.Material).needsUpdate = true
-          }
-          return mat as THREE.Material
-        })
-        mesh.material = Array.isArray(mesh.material) ? newMats : newMats[0]
+      applyVrmIblMaterials(v, state.scene.environment, {
+        disposeReplaced: true,
+        borrowedEnvMaps: borrowedEnvMapsRef.current,
       })
       appliedEnvRef.current = state.scene.environment
     }
@@ -499,15 +493,20 @@ function VRMBodyFrom({
     if (step > 0) {
       controller?.update(step)
 
-      // Living faces for remote players: blink + chat-bubble speech lip-sync + contextual mood + soft eye contact.
+      // Living faces for remote players: blink + live collab voice lip-sync (priority) or chat-bubble speech lip-sync + contextual mood + soft eye contact.
       const t = state.clock.elapsedTime + blinkOffset
       const expr = v.expressionManager
-      let lipState = null
+      const voiceCtrl = getLipSync(collabVoiceLipSyncId(cacheKey))
+      const voiceActive = Boolean(voiceCtrl?.isActive)
+      const voiceLip = voiceActive && voiceCtrl ? voiceCtrl.update() : null
+      const voiceExtraMouth = voiceActive && voiceCtrl ? (voiceCtrl.getMouthWeights?.() ?? null) : null
+      let chatLip: LipSyncState | null = null
       if (chatSpeechRef.current.timeline) {
         const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
         const elapsedSec = (nowMs - chatSpeechRef.current.startedAt) / 1000
-        lipState = sampleTextSpeechVisemes(chatSpeechRef.current.timeline, elapsedSec)
+        chatLip = sampleTextSpeechVisemes(chatSpeechRef.current.timeline, elapsedSec)
       }
+      const { lipState, extraMouth, voiceSpeaking } = resolveRemoteAvatarLipSync(voiceLip, voiceExtraMouth, chatLip)
       if (expr) {
         const blinkPhase = t % 4
         const blink = (blinkPhase > 3.7 && blinkPhase < 3.9) ? 1 : 0
@@ -522,6 +521,7 @@ function VRMBodyFrom({
         applyLivingFaceFrame(expr, {
           blink,
           lipState,
+          extraMouth,
           mood: moodStateRef.current,
         })
       }
@@ -534,13 +534,14 @@ function VRMBodyFrom({
           state.camera.getWorldPosition(viewerEye)
         }
         applySoftEyeContact(v.lookAt, eyeStateRef.current, viewerEye, t, step, {
-          engaged: Boolean(lipState || bubbleRef.current),
+          engaged: Boolean(voiceSpeaking || lipState || bubbleRef.current),
         })
       }
 
       v.update(step)
     }
     let networkAnimState = animStateRef.current || 'idle'
+    if (isPowerjumpAnim(networkAnimState)) networkAnimState = 'custom:ual-jump-loop'
     let once = Boolean(animOnceRef?.current)
     // A cast that just arrived from this player (remote-cast.ts) plays its gesture once, unless a hit pose rules.
     if (!once && castNow && isCastingNow) {
@@ -644,13 +645,15 @@ function VRMBody(props: VRMBodyProps) {
 // ═══════════════════════════════════════════════════════════════════════════
 
 export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(function RemoteVRMAvatar(
-  { avatarUrl, collabGlb, profileAvatarUrl, cacheKey, displayName, color, speed, animState, chatBubble, chatBubbleId, combatId },
+  { avatarUrl, collabGlb, profileAvatarUrl, cacheKey, displayName, color, speed, animState, chatBubble, chatBubbleId, combatId, nameOnly },
   ref,
 ) {
   // 4B: a room seat's own body, fetched and checked from this page's room server; null until then and on any failure.
-  const loadedGlb = useCollabGlb(collabGlb)
+  const loadedGlb = useCollabGlb(nameOnly ? undefined : collabGlb)
   const [noBodyGlb, setNoBodyGlb] = useState<string | null>(null)
-  const custom = loadedGlb && noBodyGlb !== collabGlb ? loadedGlb : null
+  const [noBodyUrl, setNoBodyUrl] = useState<string | null>(null)
+  const custom = !nameOnly && loadedGlb && noBodyGlb !== collabGlb ? loadedGlb : null
+  const galleryFailed = Boolean(avatarUrl) && noBodyUrl === avatarUrl
   // Party combat: a hit on this player (decided by the room) flinches or knocks the body down.
   const combatPose = useVillageCombatPose(combatId || '')
   const animOnceRef = useRef(false)
@@ -666,6 +669,15 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
   // Hit poses come from this screen's own hit events, casts from the bolts (remote-cast.ts); the same names sent over
   // the network are ignored, so a player stuck in one on their own screen is not shown stuck here.
   animStateRef.current = combatPose ? `custom:${combatPose.animationId}` : (animState && !isEventDrivenAnim(animState) ? animState : 'idle')
+
+  // Beyond the phone / visitor nearest-8 body cap: show only the floating nameplate, loading no VRM.
+  if (nameOnly) {
+    return (
+      <group ref={ref}>
+        <NameTag displayName={displayName} color={color} height={1.65} />
+      </group>
+    )
+  }
 
   // Empty URL -> straight to pill. No Suspense, no error boundary needed.
   if (!avatarUrl && !custom) {
@@ -691,11 +703,11 @@ export const RemoteVRMAvatar = forwardRef<THREE.Group, RemoteVRMAvatarProps>(fun
     bubble: chatBubble,
     bubbleId: chatBubbleId,
   }
-  const galleryBody = avatarUrl ? (
-    <VRMErrorBoundary fallback={pillFallback} avatarUrl={avatarUrl}>
+  const galleryBody = avatarUrl && !galleryFailed ? (
+    <VRMErrorBoundary key={avatarUrl} fallback={pillFallback} avatarUrl={avatarUrl}>
       <Suspense fallback={pillFallback}>
         <VillageCorpseDrop agentId={combatId || ''}>
-          <VRMBody {...bodyProps} />
+          <VRMBody {...bodyProps} onNoBody={() => setNoBodyUrl(avatarUrl)} />
         </VillageCorpseDrop>
       </Suspense>
     </VRMErrorBoundary>

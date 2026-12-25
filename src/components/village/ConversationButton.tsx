@@ -10,14 +10,19 @@ import { addVillageKeyYield, applyVillageView } from './village-actions'
 import { setAgentPanelTab } from './AgentPanelTabs'
 import { useOasisStore } from '../../store/oasisStore'
 import { STUDIO_IDS } from '../../lib/studio/studio-ids'
-import { kitConfirm } from '../ui-kit'
+import { KitButton, KitChip, KitSelectField, KitTextField, kitConfirm, useKitStyle } from '../ui-kit'
+import type { MenuStyleId } from '../../lib/ui-kit/menu-look'
 import { voiceMessageList } from './VoiceMessage'
 import { consumePreview, discardPreview, localConversation, needsFile, preview, reassign, reconnectPreview, restorePreview, reviewedName, setAttachment,
   speakerName, startPreview, subscribePreview, timeLabel, transcript, type SpeakerNames, type Turn } from '../../lib/voice/conversation'
 
-const button = 'rounded-md border border-white/25 bg-white/5 px-3 py-1.5 hover:bg-white/15 disabled:opacity-40'
-const field = 'min-w-0 rounded-md border border-white/25 bg-slate-900 px-2 py-1.5 text-sm text-white'
-const primary = 'rounded-md bg-emerald-300 px-4 py-2 font-bold text-slate-950 disabled:opacity-40'
+/** Solid opaque theme-matched surfaces for the Conversation modal dialog across all 4 Oasis themes. */
+export const CONVERSATION_DIALOG_SURFACES: Record<MenuStyleId, { background: string; color: string; borderColor: string }> = {
+  glass: { background: '#121621', color: '#eef1f5', borderColor: 'rgba(255, 255, 255, 0.22)' },
+  forged: { background: '#181410', color: '#f4e3be', borderColor: '#b98a3a' },
+  parchment: { background: '#f5e6c4', color: '#2d1b07', borderColor: '#6e4a22' },
+  rune: { background: '#1b130b', color: '#f0d199', borderColor: '#b89358' },
+}
 type Count = 2 | 3 | 4 | -1
 
 // The seeded Studio and the owner's older Studio have different world IDs.
@@ -44,9 +49,7 @@ export function StudioConversation() {
       let id = agents[0].id
       if (agents.length > 1 && !await kitConfirm({
         title: 'Which draft should the transcript go to?', confirm: 'Open conversation',
-        body: <select aria-label="Agent" className={field} onChange={e => { id = e.target.value }}>
-          {agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-        </select>,
+        body: <KitSelectField aria-label="Agent" onChange={e => { id = e.target.value }} options={agents.map(a => ({ value: a.id, label: a.name }))} />,
       })) return
       const latest = useOasisStore.getState()
       if (!latest.agentEngine.agents[id]?.owned || !inStudioWorld(latest)) return
@@ -66,16 +69,21 @@ export function ConversationButton({ agentId, inStudio, state }: { agentId: stri
   const pending = state?.recording || state?.turns?.length || state?.cleanupId
   if (!inStudio && !pending && !open) return null
   return <>
-    <button type="button" className="rounded-md border border-cyan-300/30 px-2 py-1 text-[11px] font-bold text-cyan-100 hover:bg-cyan-400/15"
-      title={state?.status || (inStudio ? 'Transcribe a conversation and label speakers' : state?.cleanupId ? 'Retry recording cleanup' : 'Resume this transcript')} onClick={() => setOpen(true)}>
+    <KitChip
+      title={state?.status || (inStudio ? 'Transcribe a conversation and label speakers' : state?.cleanupId ? 'Retry recording cleanup' : 'Resume this transcript')}
+      onClick={() => setOpen(true)}
+    >
       {inStudio ? 'Conversation' : state?.cleanupId ? 'Finish cleanup' : 'Resume transcript'}
       {state?.status ? ' · working' : state?.cleanupId && inStudio ? ' · cleanup' : state?.turns ? ' · review' : ''}
-    </button>
+    </KitChip>
     {open && createPortal(<Conversation agentId={agentId} inStudio={inStudio} close={() => setOpen(false)} />, document.body)}
   </>
 }
 
 function Conversation({ agentId, inStudio, close }: { agentId: string; inStudio: boolean; close: () => void }) {
+  const kitStyle = useKitStyle()
+  const surface = CONVERSATION_DIALOG_SURFACES[kitStyle]
+  const warnText = kitStyle === 'parchment' ? 'text-amber-900' : 'text-amber-200'
   const dialog = useRef<HTMLDialogElement>(null)
   const recorder = useRef<MediaRecorder | null>(null)
   const state = useConversation(agentId)
@@ -227,93 +235,107 @@ function Conversation({ agentId, inStudio, close }: { agentId: string; inStudio:
     review(reassign(turns, from, to, index), names)
   }
 
-  return <dialog ref={dialog} aria-label="Conversation" onCancel={e => { e.preventDefault(); if (!adding) close() }}
+  return <dialog ref={dialog} aria-label="Conversation" data-kit-style={kitStyle} data-conversation-dialog="1"
+    onCancel={e => { e.preventDefault(); if (!adding) close() }}
     onKeyDown={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()}
-    className="pointer-events-auto m-auto max-h-[90dvh] w-[min(94vw,620px)] overflow-y-auto rounded-2xl border border-cyan-200/25 bg-slate-950 p-5 text-sm text-slate-100 shadow-2xl backdrop:bg-black/70">
+    style={{ background: surface.background, color: surface.color, borderColor: surface.borderColor }}
+    className="kit-panel pointer-events-auto m-auto max-h-[90dvh] w-[min(94vw,620px)] overflow-y-auto rounded-2xl border p-5 text-sm shadow-2xl backdrop:bg-black/70">
     <div className="mb-2 flex items-center justify-between gap-3">
-      <h2 className="text-xl font-semibold">Conversation</h2>
-      <button type="button" disabled={adding} className={button} onClick={close}>{recording ? 'Cancel recording' : 'Close'}</button>
+      <h2 className="kit-panel-title !text-lg">Conversation</h2>
+      <KitChip disabled={adding} onClick={close}>{recording ? 'Cancel recording' : 'Close'}</KitChip>
     </div>
     {local ? <>
-      <p className="mb-1 text-cyan-100">Audio and transcription stay on this computer until you send the transcript.</p>
-      <p className="mb-4 text-slate-300">Up to 3 hours or 1 GB. First use downloads the voice helper and 32 MB of speaker models. The browser keeps audio for review until you discard or add it to the draft.</p>
+      <p className="mb-1 opacity-95">Audio and transcription stay on this computer until you send the transcript.</p>
+      <p className="mb-4 opacity-70">Up to 3 hours or 1 GB. First use downloads the voice helper and 32 MB of speaker models. The browser keeps audio for review until you discard or add it to the draft.</p>
     </> : <p>Connect to the engine on this computer to transcribe a conversation.</p>}
     {state?.cleanupId && <div className="mb-3 space-y-2">
       <p>Already added to the draft. Only the recording cleanup remains.</p>
-      <button type="button" className={button} disabled={!!status} onClick={discard}>Retry cleanup</button>
+      <KitButton disabled={!!status} onClick={discard}>Retry cleanup</KitButton>
     </div>}
     <fieldset hidden={!!state?.cleanupId} disabled={!!status || !local || adding || !!state?.cleanupId} className="min-w-0 space-y-3">
       {(inStudio || recording) && <div className="flex flex-wrap items-center gap-2">
-        <label className={button + ' relative cursor-pointer focus-within:ring'}>
+        <label data-kit-style={kitStyle} className="kit-btn relative inline-flex cursor-pointer items-center focus-within:ring">
           Choose audio
           <input aria-label="Choose recording" className="absolute inset-0 w-full cursor-pointer opacity-0" type="file" accept="audio/*" disabled={recording}
             onChange={event => { const f = event.target.files?.[0]; if (f) choose(f); event.target.value = '' }} />
         </label>
-        <button type="button" className={button} onClick={() => {
+        <KitButton onClick={() => {
           if (!recording) void record()
           else if (recorder.current?.state === 'recording') recorder.current.stop()
-        }}>{recording ? 'Stop recording' : 'Record'}</button>
+        }}>{recording ? 'Stop recording' : 'Record'}</KitButton>
       </div>}
       {recording && <p>Stop recording and start transcription before closing or reloading. Closing now discards the recording.</p>}
       {audio && !state?.recording && !recording && <p>Start transcription before closing to keep this recording.</p>}
-      {audio instanceof File && !recording && <p className="truncate text-xs text-cyan-100">{audio.name}</p>}
+      {audio instanceof File && !recording && <p className="truncate text-xs opacity-85">{audio.name}</p>}
       {url && !recording && <audio ref={player} className="w-full min-w-0" src={url} controls />}
       <fieldset className="flex min-w-0 flex-wrap gap-2"><legend className="mb-2 font-medium">How many people speak?</legend>
-        {([2, 3, 4, -1] as const).map(n => <button key={n} type="button" aria-pressed={count === n} onClick={() => setCount(n)}
-          className={button + ' aria-pressed:border-cyan-200 aria-pressed:bg-cyan-300/20'}>{n === -1 ? 'I don’t know' : n}</button>)}
+        {([2, 3, 4, -1] as const).map(n => <KitChip key={n} pressed={count === n} onClick={() => setCount(n)}>
+          {n === -1 ? 'I don’t know' : n}
+        </KitChip>)}
       </fieldset>
-      {count === -1 && <p className="text-xs text-amber-200">This is a guess. Voices can get mixed together. Choose a number and try again if the labels look wrong.</p>}
-      {count >= 4 && <p className="text-xs text-amber-200">When several people share one microphone, double-check who said what.</p>}
-      <label className="flex flex-wrap items-center gap-2">Language
-        <select className={field + ' max-w-full'} value={other ? 'multi' : 'en'} onChange={e => setOther(e.target.value === 'multi')}>
-          <option value="en">English · Moonshine</option>
-          <option value="multi">Parakeet v3 · 25 languages</option>
-        </select>
-      </label>
-      {other && <p className="text-xs text-slate-300">Parakeet supports 25 European languages. First use downloads about 490 MB.</p>}
-      <button type="button" disabled={!audio || recording} className={primary} onClick={() => {
+      {count === -1 && <p className={`text-xs ${warnText}`}>This is a guess. Voices can get mixed together. Choose a number and try again if the labels look wrong.</p>}
+      {count >= 4 && <p className={`text-xs ${warnText}`}>When several people share one microphone, double-check who said what.</p>}
+      <div className="max-w-xs">
+        <KitSelectField
+          label="Language"
+          value={other ? 'multi' : 'en'}
+          onChange={e => setOther(e.target.value === 'multi')}
+          options={[
+            { value: 'en', label: 'English · Moonshine' },
+            { value: 'multi', label: 'Parakeet v3 · 25 languages' },
+          ]}
+        />
+      </div>
+      {other && <p className="text-xs opacity-75">Parakeet supports 25 European languages. First use downloads about 490 MB.</p>}
+      <KitButton variant="primary" disabled={!audio || recording} onClick={() => {
         setError('')
         if (audio) void startPreview(agentId, audio, count, other).catch(e => setError(e.message))
       }}>
         {!turns.length ? 'Transcribe locally' : count === -1 ? 'Guess again' : 'Try again with ' + count + ' speakers'}
-      </button>
+      </KitButton>
     </fieldset>
-    {status && <p role="status" className="mt-3 text-cyan-200">{status} · You can close this box and check progress later.</p>}
-    {state?.recording && !recording && <button type="button" disabled={adding || status === 'Stopping…'} className={button + ' mt-3'} onClick={discard}>
+    {status && <p role="status" className="mt-3 font-medium opacity-90">{status} · You can close this box and check progress later.</p>}
+    {state?.recording && !recording && <KitButton disabled={adding || status === 'Stopping…'} className="mt-3" onClick={discard}>
       {status ? 'Stop and discard' : 'Discard'}
-    </button>}
-    {(error || state?.error) && <p role="alert" className="mt-3 text-amber-200">{error || state?.error}</p>}
-    {turns.length > 0 && !state?.cleanupId && !status && !recording && <fieldset disabled={adding} className="mt-4 min-w-0 space-y-3 border-t border-white/20 pt-4">
+    </KitButton>}
+    {(error || state?.error) && <p role="alert" className={`mt-3 ${warnText}`}>{error || state?.error}</p>}
+    {turns.length > 0 && !state?.cleanupId && !status && !recording && <fieldset disabled={adding} className="mt-4 min-w-0 space-y-3 border-t border-[color-mix(in_srgb,currentColor_20%,transparent)] pt-4">
       <h3 className="font-bold">Review · {labels.length} {labels.length === 1 ? 'speaker' : 'speakers'} found</h3>
-      <p className="text-slate-300">{state?.recording?.count === -1 && 'This count is a guess. '}Check the labels, especially where voices overlap. Pick a time to listen or change a turn’s speaker.</p>
+      <p className="opacity-75">{state?.recording?.count === -1 && 'This count is a guess. '}Check the labels, especially where voices overlap. Pick a time to listen or change a turn’s speaker.</p>
       {labels.map(id => <div key={id} className="flex flex-wrap items-center gap-2">
-        <input className={field + ' flex-1'} aria-label={'Name speaker ' + id} placeholder={'Speaker ' + id} maxLength={50}
-          value={names[id] || ''} onChange={e => review(turns, { ...names, [id]: e.target.value })} />
-        {labels.length > 1 && <select className={field + ' max-w-[48%]'} aria-label={'Merge speaker ' + id} value="" onChange={e => move(id, Number(e.target.value))}>
-          <option value="" disabled>Merge into…</option>
-          {labels.filter(n => n !== id).map(n => <option key={n} value={n}>{speakerName(names, n)}</option>)}
-        </select>}
+        <div className="min-w-0 flex-1">
+          <KitTextField aria-label={'Name speaker ' + id} placeholder={'Speaker ' + id} maxLength={50}
+            value={names[id] || ''} onChange={e => review(turns, { ...names, [id]: e.target.value })} />
+        </div>
+        {labels.length > 1 && <div className="max-w-[48%] min-w-0">
+          <KitSelectField aria-label={'Merge speaker ' + id} value="" onChange={e => move(id, Number(e.target.value))}>
+            <option value="" disabled>Merge into…</option>
+            {labels.filter(n => n !== id).map(n => <option key={n} value={n}>{speakerName(names, n)}</option>)}
+          </KitSelectField>
+        </div>}
       </div>)}
-      {previous && <button type="button" className={button} onClick={() => { review(previous, names); setPrevious(undefined) }}>Undo last change</button>}
-      <ol className="max-h-[32dvh] divide-y divide-white/10 overflow-auto">
+      {previous && <KitButton onClick={() => { review(previous, names); setPrevious(undefined) }}>Undo last change</KitButton>}
+      <ol className="max-h-[32dvh] divide-y divide-[color-mix(in_srgb,currentColor_12%,transparent)] overflow-auto">
         {turns.map((t, i) => <li key={i} className="space-y-1 py-2">
           <div className="flex items-center gap-3">
-            <button type="button" className="text-cyan-200 underline" onClick={() => {
+            <button type="button" className="underline underline-offset-2 opacity-90 hover:opacity-100" onClick={() => {
               if (player.current) { player.current.currentTime = t.start; void player.current.play().catch(() => {}) }
             }}>{timeLabel(t.start)}</button>
-            <select className={field + ' max-w-[55%]'} aria-label={'Speaker for turn ' + (i + 1)} value={t.speaker} onChange={e => move(t.speaker, Number(e.target.value), i)}>
-              {!t.speaker && <option value={0}>Unknown</option>}
-              {labels.map(n => <option key={n} value={n}>{speakerName(names, n)}</option>)}
-              <option value={next}>New speaker</option>
-            </select>
+            <div className="max-w-[55%] min-w-0">
+              <KitSelectField aria-label={'Speaker for turn ' + (i + 1)} value={String(t.speaker)} onChange={e => move(t.speaker, Number(e.target.value), i)}>
+                {!t.speaker && <option value="0">Unknown</option>}
+                {labels.map(n => <option key={n} value={String(n)}>{speakerName(names, n)}</option>)}
+                <option value={String(next)}>New speaker</option>
+              </KitSelectField>
+            </div>
           </div>
-          {t.unsure && <button type="button" className="text-xs text-amber-200" disabled={!t.speaker}
+          {t.unsure && <button type="button" className={`text-xs ${warnText}`} disabled={!t.speaker}
             onClick={() => move(t.speaker, t.speaker, i)}>Speaker unsure{t.speaker ? ' · Confirm label' : ''}</button>}
           <p className="break-words">{t.text}</p>
         </li>)}
       </ol>
       {long && <p>The transcript is over 2,000 words. Save a local Markdown file with names and times and attach it to the draft. Removing the attachment keeps the saved file.</p>}
-      <button type="button" className={primary} disabled={adding} onClick={() => void add()}>{long ? 'Attach .md to draft' : 'Add to draft'}</button>
+      <KitButton variant="primary" disabled={adding} onClick={() => void add()}>{long ? 'Attach .md to draft' : 'Add to draft'}</KitButton>
     </fieldset>}
   </dialog>
 }

@@ -27,7 +27,8 @@ const GOLD = '#e0a526'
 
 export function PillDeckLayer({ enabled }: { enabled: boolean }) {
   const worldName = useOasisStore(s => s.worldRegistry.find(w => w.id === s.activeWorldId)?.name)
-  const date = enabled ? pillDateOfWorldName(worldName) : null
+  const roomWorld = useOasisStore(s => s._worldFromRoom)
+  const date = enabled && !roomWorld ? pillDateOfWorldName(worldName) : null
   // Keyed by the date it was asked for: on the render where the world (and so the date) changes, the old issue is
   // already not shown, before any effect runs; a late answer for an old date is dropped (Merge Kid, 12 Dec).
   const [loaded, setLoaded] = useState<{ date: string; deck: PillDeck } | null>(null)

@@ -9,6 +9,7 @@
  */
 import { useState } from 'react'
 import { useCollabSession } from '@/lib/collab/collab-session'
+import { useUILayer } from '@/lib/input-manager'
 import { OWN_OASIS_LINE, visitQuestionLine, type VisitQuestion } from '@/lib/collab/visit-lines'
 
 function Question({ question }: { question: VisitQuestion }) {
@@ -20,7 +21,13 @@ function Question({ question }: { question: VisitQuestion }) {
       autoComplete="off"
       className="mt-5 flex justify-center gap-2"
       data-collab-visit-question={question}
-      onSubmit={event => { event.preventDefault(); answer(secret ? password.normalize('NFKC') : undefined) }}
+      onSubmit={event => {
+        event.preventDefault()
+        if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur()
+        }
+        answer(secret ? password.normalize('NFKC') : undefined)
+      }}
     >
       {secret && <input
         type="password" autoFocus autoComplete="off" maxLength={256} aria-label="Password of this world" placeholder="Password" value={password}
@@ -43,7 +50,10 @@ export function CollabJoiningOverlay() {
   const question = useCollabSession(s => s.visitQuestion)
   const waitSec = useCollabSession(s => s.visitWaitSec)
   const failed = role !== 'guest'
-  if (worldIn && !(visitor && (failed || question))) return null
+  const shown = !(worldIn && !(visitor && (failed || question)))
+  // Register as an active UI layer while shown so dismissing the password/joining overlay pops back to third-person instead of leaving inputState stuck in ui-focused (ESC mode).
+  useUILayer('collab-joining', shown)
+  if (!shown) return null
   return (
     <div className="fixed inset-0 z-[9000] flex items-center justify-center bg-[#05060a] p-6 text-white" data-ui-panel="" data-collab-joining={failed ? 'failed' : question ? 'question' : status}>
       <div className="max-w-md text-center">
@@ -53,6 +63,9 @@ export function CollabJoiningOverlay() {
             : question ? visitQuestionLine(question, waitSec)
               : visitor ? 'Opening the world…' : 'Joining the host\u2019s world…'}
         </div>
+        {/* The bare address: a field for another code, and the public worlds. */}
+        {failed && visitor && <button type="button" data-collab-start="" onClick={() => window.location.replace(window.location.pathname || '/')}
+          className="mt-5 rounded-lg border border-emerald-200/40 bg-emerald-900/60 px-4 py-2 text-[15px] font-bold text-emerald-50">Go to the start page</button>}
         {!failed && question && <Question key={question} question={question} />}
         {!failed && !question && message && <div className="mt-2 text-[13px] text-white/55">{message}</div>}
         {visitor && !failed && <div className="mt-6 text-[13px] text-white/70" data-own-oasis="">{OWN_OASIS_LINE}</div>}

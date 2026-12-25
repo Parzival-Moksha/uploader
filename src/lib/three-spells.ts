@@ -8,6 +8,8 @@
 // 'Change the ground' shows a row of grounds the same way (the owner, 14 Dec: "players get offered ground-changing right away").
 // Pure state here (no React, no three): the page side draws the cue and the cards and casts the chosen spell.
 
+import { isReturningVisitor } from './first-visit'
+
 export const THREE_SPELLS_POOL = [
   'firebolt',
   'lightning-bolt',
@@ -78,6 +80,45 @@ export function drawablePool(): PoolSpellId[] {
 
 // ── the switch ──
 const SESSION_KEY = 'oasis-three-spells'
+/** Remembered in the browser so returning visitors do not get the newcomer chooser again on every visit. */
+export const THREE_SPELLS_SEEN_KEY = 'oasis-three-spells-seen-v1'
+const FIRST_QUESTS_KEY = 'oasis-first-quests-v1'
+
+function browserLocalStorage(): Storage | null {
+  try { return typeof window !== 'undefined' ? window.localStorage : null } catch { return null }
+}
+
+/** Explicit ?three-spells=1 / on forces the chooser even for a returning browser (QA / replay). */
+export function threeSpellsForced(search: string | null = typeof window !== 'undefined' ? window.location.search : null): boolean {
+  const param = search ? new URLSearchParams(search).get('three-spells') : null
+  if (param === '1' || param === 'on') return true
+  if (param === '0' || param === 'off') return false
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage?.getItem(SESSION_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** True when this browser has already met Three Spells or finished/closed onboarding on a prior visit. */
+export function hasSeenThreeSpells(storage: Pick<Storage, 'getItem'> | null = browserLocalStorage()): boolean {
+  if (!storage) return false
+  try {
+    if (storage.getItem(THREE_SPELLS_SEEN_KEY) === '1') return true
+    const rawQuests = storage.getItem(FIRST_QUESTS_KEY)
+    if (rawQuests) {
+      const parsed = JSON.parse(rawQuests) as { decided?: unknown; closed?: unknown } | null
+      if (parsed && parsed.decided === true && parsed.closed === true) return true
+    }
+  } catch { /* ignore broken storage */ }
+  return false
+}
+
+export function markThreeSpellsSeen(storage: Pick<Storage, 'setItem'> | null = browserLocalStorage()): void {
+  if (!storage) return
+  try { storage.setItem(THREE_SPELLS_SEEN_KEY, '1') } catch { /* private mode */ }
+}
+
 /**
  * Off unless NEXT_PUBLIC_OASIS_THREE_SPELLS=1 (the deployed Oasis's build) or ?three-spells=1 in the address (kept for
  * the tab; ?three-spells=0 turns it off). OasisClient reads it before the page cleans its address.
@@ -158,9 +199,15 @@ export function drawThree(avoid: readonly PoolSpellId[] = [], random: () => numb
 
 // ── the round ──
 
-/** The switch is on and the world is loading: wait for it. */
-export function armThreeSpells(): void {
+/** The switch is on and the world is loading: newcomers wait for the cue; returning browsers start in free play. */
+export function armThreeSpells(options?: { force?: boolean; storage?: Pick<Storage, 'getItem'> | null }): void {
   if (state.phase !== 'off') return
+  const force = options?.force ?? threeSpellsForced()
+  if (!force && (hasSeenThreeSpells(options?.storage) || (!options?.storage && isReturningVisitor()))) {
+    state = { ...state, phase: 'free' }
+    emit()
+    return
+  }
   state = { ...state, phase: 'waiting' }
   emit()
 }
@@ -189,6 +236,7 @@ export function startCue(): void {
 /** The cue is over: three cards. */
 export function offerCards(random: () => number = Math.random): PoolSpellId[] {
   if (state.phase !== 'cue' && state.phase !== 'casting') return state.offer
+  markThreeSpellsSeen()
   const offer = drawThree(state.offer, random)
   state = { ...state, phase: 'choosing', offer, chosen: null, endsAt: null, rounds: state.rounds + 1 }
   emit()
@@ -198,6 +246,7 @@ export function offerCards(random: () => number = Math.random): PoolSpellId[] {
 /** A card tapped. Returns false if it was not one of the cards shown. */
 export function chooseSpell(id: PoolSpellId, now = Date.now()): boolean {
   if (state.phase !== 'choosing' || !state.offer.includes(id)) return false
+  markThreeSpellsSeen()
   const seconds = SPELL_SECONDS[id]
   state = { ...state, phase: 'casting', chosen: id, endsAt: seconds === null ? null : now + seconds * 1000 }
   emit()
@@ -221,8 +270,9 @@ export function restartThreeSpells(): void {
   emit()
 }
 
-/** Free play (the cards' own button, or the spell book opened): the guided round ends for good this visit. */
+/** Free play (the cards' own button, or the spell book opened): the guided round ends and is remembered in the browser. */
 export function freePlay(): void {
+  markThreeSpellsSeen()
   if (state.phase === 'off' || state.phase === 'free') return
   state = { ...state, phase: 'free', chosen: null, endsAt: null }
   emit()
@@ -232,6 +282,8 @@ export function freePlay(): void {
 export function resetThreeSpellsForTests(): void {
   state = { phase: 'off', offer: [], chosen: null, endsAt: null, rounds: 0 }
   gatedOff.clear(); gatedOff.add('own-media'); refusedHere.clear()
+  try { browserLocalStorage()?.removeItem(THREE_SPELLS_SEEN_KEY) } catch {}
+  try { if (typeof window !== 'undefined') window.sessionStorage?.removeItem(SESSION_KEY) } catch {}
   emit()
 }
 

@@ -15,8 +15,6 @@ export interface OasisSettings {
   chromaticEnabled: boolean
   // Visual
   showOrbitTarget: boolean    // Show orbit pivot point as a sphere
-  // Background
-  skyBackground: string  // 'stars' | 'night001' | 'night004' | 'night007' | 'night008'
   // UI
   uiOpacity: number  // 0.1 to 1.0
   // Agents

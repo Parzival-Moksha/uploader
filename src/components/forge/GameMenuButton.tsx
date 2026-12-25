@@ -79,7 +79,7 @@ const RAIL_LOOK_CSS = `
 .orb[data-look="forged"] .orb-sub { font-size: 8.5px; letter-spacing: 0.14em; color: rgba(236,222,190,0.72); text-shadow: 0 1px 2px #000; }
 .orb[data-look="forged"]:hover:not(:disabled) { filter: drop-shadow(0 6px 9px rgba(0,0,0,0.6)) drop-shadow(0 0 9px var(--orb-accent)) brightness(1.22); }
 .orb[data-look="forged"][data-active="1"] { filter: drop-shadow(0 6px 9px rgba(0,0,0,0.6)) drop-shadow(0 0 12px var(--orb-accent)) brightness(1.38) saturate(1.2); }
-@media (max-width: 700px) { .orb[data-look="forged"] { height: 44px; padding: 0 12px; } .orb[data-look="forged"] .orb-label { font-size: 11px; } }
+@media (max-width: 700px) { .orb[data-look="forged"] { height: 44px; padding: 0 18px; } .orb[data-look="forged"] .orb-label { font-size: 9.5px; letter-spacing: 0.06em; } }
 
 /* Parchment: a painted plaque in a carved frame (public/ui/rail/parchment-*.png, nine-sliced so the corners keep their shape), ink lettering. */
 .orb[data-look="parchment"] { height: 52px; padding: 0 6px; justify-content: center; border: 15px solid transparent; border-image: var(--orb-plaque) 62 fill / 15px / 2px stretch; background: none; font-family: 'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', 'Iowan Old Style', Georgia, serif; color: #3b2710; filter: drop-shadow(0 4px 6px rgba(0,0,0,0.5)); }
@@ -118,13 +118,13 @@ const RAIL_LOOK_CSS = `
    wrapped in a div, and a button in a div takes its text's width (World was visibly narrower than Menu on a phone held sideways; Hipster, 14 Dec). The
    rail container (Scene.tsx, data-rail) sets --rail-w; heights come from the rules above and below. */
 [data-rail] { --rail-w: 142px; }
-@media (max-width: 700px) { [data-rail] { --rail-w: 96px; } }
-@media (max-height: 480px) and (pointer: coarse) { [data-rail] { --rail-w: 104px; } }
+@media (max-width: 700px) { [data-rail] { --rail-w: 106px; } }
+@media (max-height: 480px) and (pointer: coarse) { [data-rail] { --rail-w: 112px; } }
 [data-rail][data-rail-rows] { display: grid; grid-auto-flow: column; grid-template-rows: repeat(var(--rail-rows), auto); column-gap: 4px; align-items: start; pointer-events: none; }
 [data-rail][data-rail-rows] .orb, [data-rail][data-rail-rows] button, [data-rail][data-rail-rows] a, [data-rail][data-rail-rows] input, [data-rail][data-rail-rows] select, [data-rail][data-rail-rows] textarea, [data-rail][data-rail-rows] [role="button"], [data-rail][data-rail-rows] [data-ui-panel], [data-rail][data-rail-rows] [data-rail-menu] { pointer-events: auto; }
 [data-rail] > .orb.orb[data-look], [data-rail] > div > .orb.orb[data-look] { box-sizing: border-box; width: var(--rail-w); min-width: var(--rail-w); max-width: var(--rail-w); flex: none; }
 /* A phone on its side (short and touch): the rail is 34 px plates, no second line, so four of them end above the joystick (Hipster, 13 Dec: the 58 px plates covered it). */
-@media (max-height: 480px) and (pointer: coarse) { .orb.orb, .orb.orb[data-look] { height: var(--rail-plate-h, min(34px, max(26px, calc((100dvh - 164px) / 5)))); min-width: 92px; padding: 0 10px; gap: 4px; } .orb.orb .orb-sub { display: none; } .orb.orb[data-look="forged"] .orb-label, .orb.orb[data-look="rune"] .orb-label, .orb.orb[data-look="parchment"] .orb-label { font-size: 11px; } .orb.orb[data-look="parchment"] { border-width: 9px; } }
+@media (max-height: 480px) and (pointer: coarse) { .orb.orb, .orb.orb[data-look] { height: var(--rail-plate-h, min(34px, max(26px, calc((100dvh - 164px) / 5)))); min-width: 92px; padding: 0 10px; gap: 4px; } .orb.orb .orb-sub { display: none; } .orb.orb[data-look="forged"] { padding: 0 18px; } .orb.orb[data-look="forged"] .orb-label { font-size: 9.5px; letter-spacing: 0.06em; } .orb.orb[data-look="rune"] .orb-label, .orb.orb[data-look="parchment"] .orb-label { font-size: 11px; } .orb.orb[data-look="parchment"] { border-width: 9px; } }
 /* These buttons carry their name: the hover bubble of .oasis-tooltip (which the old cut-corner shape clipped away) stays off. */
 .orb.oasis-tooltip::before, .orb.oasis-tooltip::after { content: none; display: none; }
 .orb-line, .orb-gem { display: none; pointer-events: none; }

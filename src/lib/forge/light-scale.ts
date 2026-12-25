@@ -16,7 +16,7 @@ export const LIGHT_USABLE_MAX: Record<WorldLightType, number> = {
 }
 
 /** Bright daylight skies light the scene much more than night skies: their environment light tops out lower. */
-const BRIGHT_SKIES = new Set(['clear_day', 'clear_day_sky', 'pastel_dawn', 'alps_field', 'autumn_ground', 'sunny_vondelpark', 'outdoor_umbrellas', 'stadium', 'city', 'park', 'studio', 'dawn', 'forest', 'sunset'])
+const BRIGHT_SKIES = new Set(['clear_day', 'clear_day_sky', 'pastel_dawn', 'pastel_dawn_soft', 'alps_field', 'autumn_ground', 'sunny_vondelpark', 'outdoor_umbrellas', 'stadium', 'city', 'park', 'studio', 'dawn', 'forest', 'sunset'])
 const DARK_SKIES = new Set(['stars', 'night001', 'night004', 'night007', 'night008', 'night_preset', 'aurora_night', 'aurora_night_sky'])
 
 /** The raw maximum for this light under this sky. */

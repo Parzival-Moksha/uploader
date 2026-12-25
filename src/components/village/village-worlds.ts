@@ -5,8 +5,10 @@
 
 import { useSyncExternalStore } from 'react'
 import { useOasisStore } from '../../store/oasisStore'
+import { useCollabSession } from '../../lib/collab/collab-session'
 import { villageAgentKey } from '../../lib/village/village-layout'
 import { homeSpotWorlds } from '../../lib/village/village-homes'
+import { isOnlineVillageWorld, onlineSeatAgentLimit, onlineVillageWorldId, onlineWorldIdFromVillageKey, selectOnlineAgents, type OnlineAgentSelection } from '../../lib/village/online-agents'
 import { VILLAGE_EVERYWHERE, agentWorld, agentWorldWhy, isAgentHere, villageHomeWorldFrom, villageWorldsKey, type AgentWorldWhy } from '../../lib/village/village-worlds'
 import { isStageWorldName } from '../../lib/village/village-stage'
 import { getVillageFollowVersion, subscribeVillageFollow } from './village-companion'
@@ -78,7 +80,69 @@ export function isVillageAgentHere(agentId: string): boolean {
 /** A world's name for people ("Zen Workshop"). */
 export function villageWorldName(world: string | null): string {
   if (!world || world === VILLAGE_EVERYWHERE) return 'every world'
+  const onlineId = onlineWorldIdFromVillageKey(world)
+  if (onlineId) {
+    const active = useCollabSession.getState().onlineWorld
+    return active?.id === onlineId && active.name ? active.name : 'Online world'
+  }
   return useOasisStore.getState().worldRegistry.find(entry => entry.id === world)?.name || 'another world'
+}
+
+/**
+ * Which local agents come along into an Online World, ordered by priority (followers first, then come-when-ready,
+ * then called / homed in this online world, then global everywhere) and capped at 8 for the owner or 4 per guest.
+ */
+export function resolveOnlineAgentsForWorld(
+  onlineWorldId: string,
+  isOwner: boolean,
+  roomCap?: number | null,
+): OnlineAgentSelection {
+  const engine = useOasisStore.getState().agentEngine
+  const file = getVillageHomesFile()
+  const worldKey = onlineVillageWorldId(onlineWorldId)
+  const everywhere = file.villageWorld === VILLAGE_EVERYWHERE
+  const candidates = engine.order
+    .map(id => {
+      const agent = engine.agents[id]
+      if (!agent) return null
+      const key = villageAgentKey({ id, sessionId: agent.sessionId, identity: agent.identity })
+      const spots = homeSpotWorlds(file, key)
+      const home = homeWorldOf(key)
+      return {
+        id,
+        name: agent.name || 'Agent',
+        follows: isVillageFollowAcrossWorlds(key, agent.name),
+        coming: isVillageComing(key) || isWatchFollowing(agent),
+        called: file.calls[key] === worldKey,
+        homedHere: home === worldKey || spots.includes(worldKey),
+        everywhere,
+      }
+    })
+    .filter((c): c is NonNullable<typeof c> => c !== null)
+  return selectOnlineAgents(candidates, onlineSeatAgentLimit(isOwner, roomCap))
+}
+
+/**
+ * Arrival seam for Gina's online travel hook (`OnlineTravelArrivalHook`): omits unacknowledged arrivals because the
+ * current room protocol has no per-seat admission ack (a second owner tab can see an empty roster before the first
+ * `players` tick and an advisory `agents-cap` offer can be claimed by another seat first; Merge Kid 5185 & 5190).
+ * Still reports agents guaranteed to stay home under the seat limit or active room cap.
+ */
+export function resolveOnlineTravelArrival(info: {
+  worldId: string
+  worldName?: string
+  visitEpoch?: number
+  agentId?: string
+}): { arrived: string[]; stayedHome: string[] } {
+  const session = useCollabSession.getState()
+  if (session.role !== 'online' || !session.onlineWorldIn || session.onlineWorld?.id !== info.worldId) {
+    return { arrived: [], stayedHome: [] }
+  }
+  if (typeof info.visitEpoch === 'number' && session.epoch !== info.visitEpoch) {
+    return { arrived: [], stayedHome: [] }
+  }
+  const selection = resolveOnlineAgentsForWorld(info.worldId, session.onlineIsHost, session.onlineAgentsRoomCap)
+  return { arrived: [], stayedHome: selection.stayedHome }
 }
 
 /**
@@ -90,7 +154,13 @@ export function useVillageWorldsVersion(): string {
   const follow = useSyncExternalStore(subscribeVillageFollow, getVillageFollowVersion, () => 0)
   const identity = useSyncExternalStore(subscribeVillageIdentity, getVillageIdentityVersion, () => 0)
   const come = useSyncExternalStore(subscribeVillageCome, getVillageComeVersion, () => 0)
-  const world = useOasisStore(s => s.viewingWorldId || s.activeWorldId || '')
+  const localWorld = useOasisStore(s => s.viewingWorldId || s.activeWorldId || '')
+  const onlineKey = useCollabSession(s => (
+    s.role === 'online' && s.onlineWorld?.id
+      ? `${onlineVillageWorldId(s.onlineWorld.id)}:${s.onlineIsHost ? '1' : '0'}:${s.onlineWorldIn ? '1' : '0'}:${s.onlineAgentsRoomCap ?? ''}`
+      : ''
+  ))
+  const world = onlineKey || localWorld
   // Who follows him with a video to watch (the engine chooses): they come into his world.
   const watching = useOasisStore(s => s.agentEngine.order.filter(id => isWatchFollowing(s.agentEngine.agents[id])).join(','))
   return `${villageWorldsKey({ homes, follow, identity, come, world })}|${watching}`
@@ -98,8 +168,22 @@ export function useVillageWorldsVersion(): string {
 
 function worldIsPlain(world: string | null): world is string {
   if (!world) return false
+  if (isOnlineVillageWorld(world)) return false
   const name = useOasisStore.getState().worldRegistry.find(entry => entry.id === world)?.name || ''
   return !isStageWorldName(name)
+}
+
+function homeWorldForNewAgent(state: { viewingWorldId?: string | null; activeWorldId?: string | null }): string | null {
+  const session = useCollabSession.getState()
+  if (session.role === 'online' && session.onlineWorld?.id) {
+    // Only an online world the owner hosts can become a new agent's home; while visiting someone else's
+    // online world, keep the home in the owner's local world so returning home never orphans the agent (Merge Goat 5182).
+    if (session.onlineIsHost) return onlineVillageWorldId(session.onlineWorld.id)
+    const local = state.viewingWorldId || state.activeWorldId || null
+    return worldIsPlain(local) ? local : null
+  }
+  const here = currentVillageWorld()
+  return worldIsPlain(here) ? here : null
 }
 
 /** The world the agents' homes are in (home spots and own home worlds), null when none has a home anywhere. */
@@ -135,10 +219,11 @@ export function watchVillageHomeWorlds(): () => void {
     }
     if (engine.connection.status !== 'open') { known = null; return }
     if (known === null) { known = new Set(engine.order); return }
+    const newHome = homeWorldForNewAgent(state)
     for (const id of engine.order) {
       if (!known.has(id)) {
         known.add(id)
-        if (worldIsPlain(here)) fresh.set(id, here)
+        if (newHome) fresh.set(id, newHome)
       }
     }
     for (const [id, world] of fresh) {

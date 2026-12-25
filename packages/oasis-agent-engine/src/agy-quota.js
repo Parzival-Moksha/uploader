@@ -14,7 +14,7 @@ const ERROR_LIMIT = /RESOURCE_EXHAUSTED|\b429\b|exhausted your (capacity|quota)|
 const UNIT_MS = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
 
 /** "Resets in 51m32s", "reset after 1s", "resets in 6 days, 3 hours" -> ms, or null. */
-function resetIn(text) {
+export function resetIn(text) {
   const m = /\b(?:resets?|refresh(?:es)?|try again)\s+(?:in|after)\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[\s,]*(?:and\s+)?)+)/i.exec(text);
   if (!m) return null;
   let ms = 0;
@@ -44,21 +44,6 @@ const DEFAULT_MS = { '5-hour': 60 * 60_000, weekly: 6 * 60 * 60_000, short: 15 *
 export const SHORT_MS = 5 * 60_000;
 /** Another harness loses the Antigravity conversation: only for a limit longer than this (Anorak, 11 Dec). */
 export const MOVE_MS = 30 * 60_000;
-
-/**
- * Where an agent with no Antigravity quota can go: only to a harness that can run here, Claude first. claudeProblem:
- * signin.js's sentence, or null. -> { targets: ['claude'|'codex'], why: [what rules the others out] }
- */
-export function moveTargets({ claudeProblem = null, claudeOut = false, codexReady = false }) {
-  const targets = [];
-  const why = [];
-  if (claudeOut) why.push('Claude: every account is out of its limit');
-  else if (claudeProblem) why.push(`Claude: ${claudeProblem}`);
-  else targets.push('claude');
-  if (codexReady) targets.push('codex');
-  else why.push('Codex: not set up and signed in on this computer');
-  return { targets, why };
-}
 
 /**
  * Until when a quota is out. misses: refusals in a row without a turn that worked, so a reset time that proves wrong

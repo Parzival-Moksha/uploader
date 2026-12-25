@@ -94,7 +94,9 @@ export class SceneWarmer {
   private drawing = false
   private stats: WarmStats = { enabled: true, waiting: 0, warmedObjects: 0, compiledMaterials: 0, uploadedTextures: 0, warmDraws: 0, longestSliceMs: 0, longestStep: '' }
 
-  constructor(private renderer: WebGLRenderer, private scene: Scene) {}
+  constructor(private renderer: WebGLRenderer, private scene: Scene, initialCamera?: Camera) {
+    this.lastCamera = initialCamera ?? null
+  }
 
   private lastCamera: Camera | null = null
 
@@ -105,7 +107,7 @@ export class SceneWarmer {
    * compiles its shaders under the scene's lights and the real frame's target, waits for the browser to
    * finish them, then uploads its textures one per frame. Resolves when done (at once when warming is off).
    */
-  precompile(object: Object3D, shadersOnly = false): Promise<void> {
+  precompile(object: Object3D, shadersOnly = false, waitMs?: number): Promise<void> {
     const camera = this.lastCamera
     if (!this.stats.enabled || !camera || this.target === undefined) return Promise.resolve()
     if (shadersOnly && !this.renderer.extensions.has('KHR_parallel_shader_compile')) return Promise.resolve()
@@ -116,7 +118,7 @@ export class SceneWarmer {
     this.scene.traverseVisible(o => { if ((o as Light).isLight && o.layers.test(camera.layers)) lights.push(o as Light) })
     for (const d of drawables) for (const m of materialsOf(d)) if (!this.compiled.has(m)) { this.compiled.add(m); this.stats.compiledMaterials++ }
     if (shadersOnly) {
-      try { return this.compile(drawables, camera, lights, undefined, ARRIVAL_SHADER_WAIT_MS).then(() => undefined, () => undefined) }
+      try { return this.compile(drawables, camera, lights, undefined, waitMs ?? ARRIVAL_SHADER_WAIT_MS).then(() => undefined, () => undefined) }
       catch { return Promise.resolve() }
     }
     const textures: Texture[] = []
@@ -241,6 +243,9 @@ export class SceneWarmer {
     const chunk = planChunks(waiting.map(o => vertexCountOf(o.geometry)), WARM_CHUNK_VERTICES, WARM_CHUNK_OBJECTS)[0].map(i => waiting[i])
     if (this.target) this.drawUnseen(chunk, camera, lights)
     for (const object of chunk) { this.warmed.set(object, object.geometry); this.stats.warmedObjects++ }
+    // These wait no longer, and the next look is up to a second away. Counted until then, a gate's lightning (some five
+    // new lines a second) kept every trip waiting to its 6-second cap (Perf, 24 Dec).
+    this.stats.waiting = waiting.length - chunk.length
     this.note(start, `draw ${chunk.length} objects, ${chunk.reduce((n, o) => n + vertexCountOf(o.geometry), 0)} vertices`)
     return waiting.length > chunk.length
   }
@@ -349,6 +354,6 @@ export function precompileObject(object: Object3D): Promise<void> {
 }
 
 /** Prepare first-view shaders in parallel with body setup, without synchronously uploading any textures. */
-export function precompileArrivalShaders(object: Object3D): Promise<void> {
-  return activeWarmer ? activeWarmer.precompile(object, true) : Promise.resolve()
+export function precompileArrivalShaders(object: Object3D, waitMs?: number): Promise<void> {
+  return activeWarmer ? activeWarmer.precompile(object, true, waitMs) : Promise.resolve()
 }

@@ -3,11 +3,26 @@
 /**
  * A server wake starts listening only. Joining and retrying playback never open a device.
  * Subscription permissions stay closed until an explicit, separately authorised publication.
- * Remote microphone audio goes only to removable audio elements.
+ * Remote microphone audio plays through removable audio elements and is tapped read-only for
+ * lip-sync via lib/lip-sync.ts (analyser only, never routed to audio output).
  */
 import { followRoomVolume } from './room-voice-volume'
 import { loadLivekitClient } from '../realtime/livekit-loader'
+import {
+  createLipSyncController,
+  lipSyncContextRunning,
+  registerLipSync,
+  resumeLipSyncContext,
+  unregisterLipSync,
+} from '../lip-sync'
+import { onEachSoundGesture } from '../media/speaker-playback'
+import { PLAYER_AVATAR_LIPSYNC_ID } from '../player-avatar-runtime'
 import type { CollabTalk, CollabVoiceRefusedWhy, CollabVoiceOffWhy, CollabVoiceToken } from '../../../packages/oasis-room-server/src/collab-sanitize'
+
+/** Lip-sync registry key for a remote collab seat (matches RemoteVRMAvatar `cacheKey = player.sessionId`). */
+export function collabVoiceLipSyncId(sid: string): string {
+  return `collab-voice:${sid}`
+}
 
 /** A seat as the voice module needs it (collab-client's CollabSeat has these and more).
  *  `voiceIdentity` is `sid.nonce` while the seat is in voice, `null` when out of voice, or `undefined` on legacy M2 servers. */
@@ -64,12 +79,19 @@ export interface CollabVoiceLib {
 
 export type CollabVoiceState = 'off' | 'joining' | 'on' | 'error'
 
+export interface CollabVoiceLipTap {
+  readonly active: boolean
+  stop(): void
+}
+
 export interface CollabVoiceDeps {
   load: () => Promise<CollabVoiceLib>
   /** The one getUserMedia of this module: the mic, audio only. */
   getMic: (constraints: MediaStreamConstraints) => Promise<MediaStream>
   /** Keep each element for a direct, user-activated retry. */
   play: (track: MediaStreamTrack) => VoicePlayer
+  /** Read-only lip-sync analyser tap (never routed to audio output); safe no-op for non-audio/mock tracks. */
+  lipSync?: (registryId: string, track: MediaStreamTrack) => CollabVoiceLipTap
   probe: () => Promise<void>
   /** This page's clock, for a token's age since it came (never compared with the room server's clock). */
   now: () => number
@@ -105,7 +127,7 @@ export const COLLAB_VOICE_MIC: MediaStreamConstraints = {
   audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   video: false,
 }
-/** Room options: remote audio plays through elements, never a Web Audio graph of ours. */
+/** Room options: remote audio plays through elements with webAudioMix off (lip-sync uses a separate read-only analyser tap, never routed to output). */
 export const COLLAB_VOICE_ROOM_OPTIONS: Readonly<Record<string, unknown>> = Object.freeze({
   reconnectPolicy: { nextRetryDelayInMs: () => null },
   webAudioMix: false,
@@ -143,11 +165,46 @@ function playInElement(track: MediaStreamTrack): VoicePlayer {
   }
 }
 
+/** Read-only lip-sync tap on a live audio track (source -> analyser only, never output destination). */
+function tapTrackLipSync(registryId: string, track: MediaStreamTrack): CollabVoiceLipTap {
+  if (!registryId || !track || typeof track !== 'object' || track.kind !== 'audio' || typeof MediaStream === 'undefined') {
+    return { active: false, stop() {} }
+  }
+  let stopped = false
+  const ctrl = createLipSyncController()
+  try {
+    ctrl.attachStream(new MediaStream([track]))
+  } catch {
+    return { active: false, stop() {} }
+  }
+  if (!ctrl.isActive) return { active: false, stop() {} }
+  registerLipSync(registryId, ctrl)
+
+  const onEnded = () => { stop() }
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    try { track.removeEventListener?.('ended', onEnded) } catch { /* gone */ }
+    unregisterLipSync(registryId, ctrl)
+    if (ctrl.isActive) ctrl.detach()
+  }
+  try { track.addEventListener?.('ended', onEnded, { once: true }) } catch { /* mock track */ }
+  if (track.readyState === 'ended') {
+    stop()
+    return { active: false, stop() {} }
+  }
+  return {
+    get active() { return !stopped && ctrl.isActive },
+    stop,
+  }
+}
+
 export function defaultCollabVoiceDeps(): CollabVoiceDeps {
   return {
     load: () => loadLivekitClient() as unknown as Promise<CollabVoiceLib>,
     getMic: constraints => navigator.mediaDevices.getUserMedia(constraints),
     play: playInElement,
+    lipSync: tapTrackLipSync,
     probe: probePlayback,
     now: () => Date.now(),
   }
@@ -224,9 +281,31 @@ export function createCollabVoiceCall(options: CollabVoiceOptions, deps: CollabV
   let micStream: MediaStream | null = null
   let allowSids: string[] = []
   let receivedAllow = false
-  /** Remote mic tracks this page subscribed to, and what stops each one's element. */
+  /** Remote mic tracks this page subscribed to, and what stops each one's element and read-only lip-sync tap. */
   const subscribed = new Set<string>()
   const playing = new Map<string, VoicePlayer>()
+  const remoteLip = new Map<string, { sid: string; tap: CollabVoiceLipTap }>()
+  let localLip: CollabVoiceLipTap | null = null
+  let stopLipGestureWait: (() => void) | null = null
+  const tapLip = deps.lipSync ?? tapTrackLipSync
+  const stopLipGestureResume = () => {
+    stopLipGestureWait?.()
+    stopLipGestureWait = null
+  }
+  const hasActiveLipTap = () => {
+    if (localLip?.active) return true
+    for (const entry of remoteLip.values()) if (entry.tap.active) return true
+    return false
+  }
+  const resumeLipOnGesture = () => {
+    void resumeLipSyncContext().then(() => {
+      if (lipSyncContextRunning()) stopLipGestureResume()
+    })
+  }
+  const ensureLipGestureResume = () => {
+    if (typeof window === 'undefined' || lipSyncContextRunning() || stopLipGestureWait) return
+    stopLipGestureWait = onEachSoundGesture(window, resumeLipOnGesture)
+  }
   const pending = new Set<VoicePlayer>()
   const blocked = new Set<VoicePlayer>()
   let audio: 'checking' | 'blocked' | 'allowed' = 'checking'
@@ -332,10 +411,17 @@ export function createCollabVoiceCall(options: CollabVoiceOptions, deps: CollabV
   }
 
   const retryPlayback = () => {
+    if (hasActiveLipTap()) resumeLipOnGesture()
     if (room && !joining && audio !== 'checking') void checkAudio(room, true)
   }
 
   const stopPlaying = (trackSid: string) => {
+    const lipEntry = remoteLip.get(trackSid)
+    if (lipEntry) {
+      remoteLip.delete(trackSid)
+      lipEntry.tap.stop()
+      if (!hasActiveLipTap()) stopLipGestureResume()
+    }
     const player = playing.get(trackSid)
     if (!player) return
     playing.delete(trackSid)
@@ -388,6 +474,9 @@ export function createCollabVoiceCall(options: CollabVoiceOptions, deps: CollabV
     if (published) {
       try { room?.localParticipant.setTrackSubscriptionPermissions(false, []) } catch { /* disconnected */ }
     }
+    try { localLip?.stop() } catch { /* ignore */ }
+    localLip = null
+    if (!hasActiveLipTap()) stopLipGestureResume()
     options.onTalk?.({ phase: 'idle', locked: false, waiting: 0, line })
   }
 
@@ -421,6 +510,9 @@ export function createCollabVoiceCall(options: CollabVoiceOptions, deps: CollabV
       if (epoch !== micEpoch) return
       if (!speak || !options.canTalk() || track.readyState !== 'live') { cancel(); return }
       active = true
+      localLip?.stop()
+      localLip = tapLip(PLAYER_AVATAR_LIPSYNC_ID, track)
+      if (localLip.active) ensureLipGestureResume()
       applyAllow()
       updateTalk()
     } catch {
@@ -440,6 +532,7 @@ export function createCollabVoiceCall(options: CollabVoiceOptions, deps: CollabV
   const press = (): TalkHold | undefined => {
     if (disposed || held || locked) return
     if (!options.canTalk() || (room && !speak)) { cancel('You can listen only.'); return }
+    resumeLipOnGesture()
     const epoch = micEpoch
     held = true
     pressAt = deps.now()
@@ -476,12 +569,19 @@ export function createCollabVoiceCall(options: CollabVoiceOptions, deps: CollabV
     receivedAllow = false
     allowSids = []
     if (!keepPress) cancel()
+    else {
+      localLip?.stop()
+      localLip = null
+    }
     publishing = published = false
     try { mic?.stop() } catch { /* stopped */ }
     mic = null
     const was = room
     room = null
     for (const trackSid of [...playing.keys()]) stopPlaying(trackSid)
+    for (const entry of remoteLip.values()) entry.tap.stop()
+    remoteLip.clear()
+    stopLipGestureResume()
     // Only now is the room's sound gone: the agent microphones may open again (Hacker 1856).
     callsUp.delete(self)
     subscribed.clear()
@@ -554,6 +654,12 @@ export function createCollabVoiceCall(options: CollabVoiceOptions, deps: CollabV
         if (!playing.has(publication.trackSid)) {
           const player = deps.play(track.mediaStreamTrack)
           playing.set(publication.trackSid, player)
+          const sid = collabVoiceSidFromIdentity(participant.identity)
+          if (sid) {
+            const tap = tapLip(collabVoiceLipSyncId(sid), track.mediaStreamTrack)
+            remoteLip.set(publication.trackSid, { sid, tap })
+            if (tap.active) ensureLipGestureResume()
+          }
           void start(player)
         }
       }) as never)
@@ -574,6 +680,12 @@ export function createCollabVoiceCall(options: CollabVoiceOptions, deps: CollabV
         for (const publication of participant.trackPublications.values()) {
           subscribed.delete(publication.trackSid)
           stopPlaying(publication.trackSid)
+        }
+        const sid = collabVoiceSidFromIdentity(participant.identity)
+        if (sid) {
+          for (const [trackSid, entry] of [...remoteLip.entries()]) {
+            if (entry.sid === sid) stopPlaying(trackSid)
+          }
         }
       }) as never)
       r.on('audioPlaybackChanged', (() => {

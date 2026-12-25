@@ -6,7 +6,8 @@
 // does not show a user message that is only a note. "[Oasis from: …]" is part of a sent message and stays.
 // [Oasis memory: …] too, since 3 Dec (Citizens: every runtime's memory folder).
 // [Oasis move: …] too, since 6 Dec (runtime-note.js: the note an agent gets when it moves runtime).
-const NOTE = /^\[Oasis (eyes|voice|you|village|schedule|account|process|memory|move):/
+// [Oasis inbox: …] too, since 24 Dec (inbox.js: it read the next message already, with me.mjs inbox).
+const NOTE = /^\[Oasis (eyes|voice|you|village|schedule|account|process|memory|move|inbox):/
 
 /** A user message that is nothing but the engine's notes, each closed by its own bracket (brackets inside a note
  *  nest). Merge Goat, 7 Dec: a note followed by his words that end in ']' (a link, say) is his message. Pure: tested. */

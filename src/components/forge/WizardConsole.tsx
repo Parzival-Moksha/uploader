@@ -43,7 +43,8 @@ import { PORTAL_GATE_VARIANT_DEFS, type PortalGateVariant } from '../../lib/port
 import { portalThumbPath } from '../../lib/portal-thumbnails'
 import { EnvironmentTab } from './wizard/EnvironmentTab'
 import { CatalogCategories } from './wizard/CatalogCategories'
-import { KitButton, KitPanel, KitTabs, KitTileButton, kitConfirm } from '@/components/ui-kit'
+import { RemeshPresetMenu } from './wizard/shared'
+import { KitButton, KitCard, KitChip, KitPanel, KitSelectField, KitTabs, KitTextField, KitTileButton, kitConfirm } from '@/components/ui-kit'
 import { WIZARD_DOCK_MARGIN, getWizardDockWidth, setWizardDockOpen, setWizardDockWidth, useWizardDockVersion, wizardDockGeometry } from '@/lib/forge/wizard-dock'
 import { requestCatalogThumbnails } from '../../hooks/useUnifiedThumbnailQueue'
 import {
@@ -65,9 +66,10 @@ import { catalogThumbUrl } from '@/lib/catalog-thumb-url'
 import { CRAFT_MODEL_OPTIONS } from '../../lib/craft-models'
 import { REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HARNESSES, spellTileSrc, type SpellId } from '../../lib/spellbook'
 import { useFeatureKey } from '../../lib/feature-keys-client'
-import { isVillageProfileClient } from '../../lib/oasis-profile'
+import { isLocalOasisPage } from '../../lib/oasis-profile'
 import { isRetiredAgentWindow } from '../../lib/agent-window-types'
 import { Roll } from '@/components/ui-kit/Roll'
+import { CONJURE_PORTAL_URL } from '@/lib/oasis-origins'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const DEMO_ROUTER_PATH = `${OASIS_BASE}/ab12`.replace(/\/{2,}/g, '/')
@@ -388,32 +390,21 @@ function GalleryItem({ asset, onDelete, onRequestDelete, onPreview, isInWorld, o
             {/* Remesh button — for textured meshy assets */}
             {canRemesh && onRemesh && (
               <div className="relative">
-                <button
+                <KitChip
+                  pressed={remeshOpen}
                   onClick={(e) => { e.stopPropagation(); setRemeshOpen(!remeshOpen) }}
-                  className="text-[10px] py-0.5 px-1.5 rounded border transition-colors font-mono text-cyan-400/80 border-cyan-500/20 hover:text-cyan-300 hover:border-cyan-500/40 bg-cyan-500/5"
+                  className="!py-0.5 !px-1.5 !text-[10px]"
                   title={`Retopologize (${pricing?.post_remesh ?? 0.25} cr)`}
                 >
                   Remesh <span className="text-[8px] opacity-60">{pricing?.post_remesh ?? 0.25}cr</span> &#9660;
-                </button>
+                </KitChip>
                 {remeshOpen && (
-                  <div
-                    className="absolute bottom-full right-0 mb-1 rounded-lg border border-gray-700/50 overflow-hidden z-10"
-                    style={{ background: 'rgba(15, 15, 15, 0.95)' }}
-                  >
-                    {(Object.entries(REMESH_PRESETS) as [RemeshQuality, { polycount: number; label: string }][]).map(([quality, preset]) => (
-                      <button
-                        key={quality}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setRemeshOpen(false)
-                          onRemesh(asset.id, quality)
-                        }}
-                        className="block w-full text-left text-[10px] px-3 py-1.5 font-mono text-gray-400 hover:text-cyan-300 hover:bg-cyan-500/10 transition-colors whitespace-nowrap"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
+                  <RemeshPresetMenu
+                    onSelect={(quality) => {
+                      setRemeshOpen(false)
+                      onRemesh(asset.id, quality)
+                    }}
+                  />
                 )}
               </div>
             )}
@@ -1235,7 +1226,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
   const selectedObjectId = useOasisStore(s => s.selectedObjectId)
   const selectObject = useOasisStore(s => s.selectObject)
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
-  const setCameraLookAt = useOasisStore(s => s.setCameraLookAt)
   const transforms = useOasisStore(s => s.transforms)
 
   // ─═̷─ Catalog + placement state ─═̷─
@@ -1264,7 +1254,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
   const [assetSubTab, setAssetSubTab] = useState<WizardAssetSubTab>('catalog')
   const [portalTargetWorldId, setPortalTargetWorldId] = useState('')
   const [portalActionPreset, setPortalActionPreset] = useState<PortalActionPreset>('load_world')
-  const [portalExternalUrl, setPortalExternalUrl] = useState('https://conjure.04515.xyz/?portal=true&from=oasis')
+  const [portalExternalUrl, setPortalExternalUrl] = useState(CONJURE_PORTAL_URL)
   const [portalLockedMessage, setPortalLockedMessage] = useState('This portal is not open yet.')
   const [previewAsset, setPreviewAsset] = useState<AssetDefinition | null>(null)
   const [previewConjured, setPreviewConjured] = useState<ConjuredAsset | null>(null)
@@ -2240,55 +2230,61 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
               const portalSubtitle = portalPlacementSubtitle(portalAction, selectedTarget)
               return (
                 <>
-                  <div className="rounded-lg border border-cyan-500/15 bg-cyan-500/5 p-2 mb-2 space-y-2">
+                  <KitCard className="p-2 mb-2 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <div className="text-[10px] text-cyan-300 font-mono uppercase tracking-wider">Portal actions</div>
-                        <div className="text-[9px] text-gray-500">Place world, creation, external, or locked gates.</div>
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-bold font-mono uppercase tracking-wider opacity-90">Portal actions</div>
+                        <div className="text-[9px] opacity-60">Place world, creation, external, or locked gates.</div>
                       </div>
-                      <select
-                        value={portalActionPreset}
-                        onChange={event => setPortalActionPreset(event.target.value as typeof portalActionPreset)}
-                        className="min-w-0 max-w-[160px] rounded border border-cyan-500/25 bg-black/60 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none"
-                      >
-                        <option value="load_world">Existing world</option>
-                        <option value="demo_router">Demo router</option>
-                        <option value="create_private">Create private</option>
-                        <option value="create_public">Create public</option>
-                        <option value="create_ffa">Create FFA</option>
-                        <option value="external_url">External URL</option>
-                        <option value="locked_message">Locked message</option>
-                      </select>
+                      <div className="w-[155px] shrink-0">
+                        <KitSelectField
+                          aria-label="Portal action"
+                          value={portalActionPreset}
+                          onChange={event => setPortalActionPreset(event.target.value as typeof portalActionPreset)}
+                          className="!px-2 !py-1 !text-[11px] font-mono"
+                        >
+                          <option value="load_world">Existing world</option>
+                          <option value="demo_router">Demo router</option>
+                          <option value="create_private">Create private</option>
+                          <option value="create_public">Create public</option>
+                          <option value="create_ffa">Create FFA</option>
+                          <option value="external_url">External URL</option>
+                          <option value="locked_message">Locked message</option>
+                        </KitSelectField>
+                      </div>
                     </div>
                     {portalActionPreset === 'load_world' && (
-                      <select
+                      <KitSelectField
+                        aria-label="Target world"
                         value={selectedTarget?.id || ''}
                         onChange={event => setPortalTargetWorldId(event.target.value)}
-                        className="w-full rounded border border-cyan-500/25 bg-black/60 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none"
+                        className="!px-2 !py-1 !text-[11px] font-mono"
                       >
                         <option value="">{targetWorlds.length === 0 ? 'No target worlds' : 'Choose target world'}</option>
                         {targetWorlds.map(world => (
                           <option key={world.id} value={world.id}>{world.name}</option>
                         ))}
-                      </select>
+                      </KitSelectField>
                     )}
                     {portalActionPreset === 'external_url' && (
-                      <input
+                      <KitTextField
+                        aria-label="External URL"
                         value={portalExternalUrl}
                         onChange={event => setPortalExternalUrl(event.target.value)}
-                        className="w-full rounded border border-cyan-500/25 bg-black/60 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none"
-                        placeholder="https://conjure.04515.xyz/?portal=true&from=oasis"
+                        className="!px-2 !py-1 !text-[11px] font-mono"
+                        placeholder={CONJURE_PORTAL_URL}
                       />
                     )}
                     {portalActionPreset === 'locked_message' && (
-                      <input
+                      <KitTextField
+                        aria-label="Locked message"
                         value={portalLockedMessage}
                         onChange={event => setPortalLockedMessage(event.target.value)}
-                        className="w-full rounded border border-cyan-500/25 bg-black/60 px-2 py-1 text-[10px] text-cyan-100 font-mono outline-none"
+                        className="!px-2 !py-1 !text-[11px] font-mono"
                         placeholder="Reach level 5 to enter."
                       />
                     )}
-                  </div>
+                  </KitCard>
                   <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${colsCatalog}, minmax(0, 1fr))` }}>
                     {PORTAL_GATE_VARIANT_DEFS.map(style => (
                       <AssetCard
@@ -2316,14 +2312,14 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
 
             {assetSubTab === 'spatial' && (
               <>
-                <div className="rounded-lg border border-cyan-500/15 bg-cyan-500/5 p-2 mb-2 space-y-2">
+                <KitCard className="p-2 mb-2 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <div className="text-[10px] text-cyan-300 font-mono uppercase tracking-wider">Functional primitives</div>
-                      <div className="text-[9px] text-gray-500">Place a summoning circle or add controls for sites, menus and kiosks.</div>
+                      <div className="text-[10px] font-bold font-mono uppercase tracking-wider opacity-90">Functional primitives</div>
+                      <div className="text-[9px] opacity-60">Place a summoning circle or add controls for sites, menus and kiosks.</div>
                     </div>
                   </div>
-                </div>
+                </KitCard>
                 <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${colsCatalog}, minmax(0, 1fr))` }}>
                   <FunctionalCards />
                 </div>
@@ -2494,7 +2490,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
               <span className="text-[10px] text-gray-300 uppercase tracking-widest font-mono">
                 ── Placed Objects ──
               </span>
-              <span className="text-[10px] text-cyan-500/60 font-mono">
+              <span className="text-[10px] opacity-70 font-mono">
                 {worldConjuredAssetIds.length + placedCatalogAssets.length + craftedScenes.length + portalGates.length + spatialWebObjects.length + worldLights.length + placedAgentWindows.length} total
               </span>
             </div>
@@ -2529,8 +2525,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                               if (selectedObjectId === id) { selectObject(null); setInspectedObject(null) }
                               else {
                                 selectObject(id); setInspectedObject(id)
-                                const pos = transforms[id]?.position || asset?.position
-                                if (pos) setCameraLookAt(pos)
                               }
                             }}
                             onDelete={() => removeConjuredAssetFromWorld(id)}
@@ -2544,7 +2538,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 {/* ── CATALOG ── */}
                 {placedCatalogAssets.length > 0 && (
                   <>
-                    <div className="text-[9px] text-cyan-400/60 uppercase tracking-wider font-mono mt-2 mb-0.5">📦 Catalog ({placedCatalogAssets.length})</div>
+                    <div className="text-[9px] opacity-70 uppercase tracking-wider font-mono mt-2 mb-0.5">📦 Catalog ({placedCatalogAssets.length})</div>
                     <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${colsCatalog}, minmax(0, 1fr))` }}>
                       {placedCatalogAssets.map(ca => (
                         <AssetCard
@@ -2560,8 +2554,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                             if (selectedObjectId === ca.id) { selectObject(null); setInspectedObject(null) }
                             else {
                               selectObject(ca.id); setInspectedObject(ca.id)
-                              const pos = transforms[ca.id]?.position || ca.position
-                              if (pos) setCameraLookAt(pos)
                             }
                           }}
                           onDelete={() => removeCatalogAsset(ca.id)}
@@ -2590,8 +2582,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                             if (selectedObjectId === scene.id) { selectObject(null); setInspectedObject(null) }
                             else {
                               selectObject(scene.id); setInspectedObject(scene.id)
-                              const pos = transforms[scene.id]?.position || scene.position
-                              if (pos) setCameraLookAt(pos)
                             }
                           }}
                           onDelete={() => removeCraftedScene(scene.id)}
@@ -2604,7 +2594,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 {/* ── LIGHTS — keep as list rows (no thumbnails for lights) ── */}
                 {portalGates.length > 0 && (
                   <>
-                    <div className="text-[9px] text-cyan-300/70 uppercase tracking-wider font-mono mt-2 mb-0.5">Portals ({portalGates.length})</div>
+                    <div className="text-[9px] opacity-70 uppercase tracking-wider font-mono mt-2 mb-0.5">Portals ({portalGates.length})</div>
                     <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${colsCatalog}, minmax(0, 1fr))` }}>
                       {portalGates.map(gate => (
                         <AssetCard
@@ -2619,8 +2609,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                             if (selectedObjectId === gate.id) { selectObject(null); setInspectedObject(null) }
                             else {
                               selectObject(gate.id); setInspectedObject(gate.id)
-                              const pos = transforms[gate.id]?.position || gate.position
-                              if (pos) setCameraLookAt(pos)
                             }
                           }}
                           onDelete={() => removePortalGate(gate.id)}
@@ -2632,7 +2620,7 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
 
                 {spatialWebObjects.length > 0 && (
                   <>
-                    <div className="text-[9px] text-cyan-300/70 uppercase tracking-wider font-mono mt-2 mb-0.5">Functional ({spatialWebObjects.length})</div>
+                    <div className="text-[9px] opacity-70 uppercase tracking-wider font-mono mt-2 mb-0.5">Functional ({spatialWebObjects.length})</div>
                     <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${colsCatalog}, minmax(0, 1fr))` }}>
                       {spatialWebObjects.map(object => (
                         <AssetCard
@@ -2648,8 +2636,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                             if (selectedObjectId === object.id) { selectObject(null); setInspectedObject(null) }
                             else {
                               selectObject(object.id); setInspectedObject(object.id)
-                              const pos = transforms[object.id]?.position || object.position
-                              if (pos) setCameraLookAt(pos)
                             }
                           }}
                           onDelete={() => removeSpatialWebObject(object.id)}
@@ -2666,9 +2652,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 {paintStrokes.map(stroke => {
                   const isSelected = selectedObjectId === stroke.id
                   const pointCount = Math.floor(stroke.points.length / 3)
-                  const firstPos: [number, number, number] | null = pointCount > 0
-                    ? [stroke.points[0], stroke.points[1], stroke.points[2]]
-                    : null
                   return (
                     <div
                       key={stroke.id}
@@ -2680,7 +2663,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                         if (isSelected) { selectObject(null); setInspectedObject(null) }
                         else {
                           selectObject(stroke.id); setInspectedObject(stroke.id)
-                          if (firstPos) setCameraLookAt(firstPos)
                         }
                       }}
                     >
@@ -2723,7 +2705,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 )}
                 {text3dObjects.map(t3d => {
                   const isSelected = selectedObjectId === t3d.id
-                  const pos = transforms[t3d.id]?.position || t3d.position
                   const preview = t3d.text.replace(/\s+/g, ' ').trim().slice(0, 28) || '(empty)'
                   return (
                     <div
@@ -2736,7 +2717,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                         if (isSelected) { selectObject(null); setInspectedObject(null) }
                         else {
                           selectObject(t3d.id); setInspectedObject(t3d.id)
-                          if (pos) setCameraLookAt(pos)
                         }
                       }}
                     >
@@ -2765,14 +2745,13 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                     <LightTooltipWrap key={light.id} type={light.type} className="relative">
                       <div
                         className={`rounded-lg border p-2 flex items-center justify-between cursor-pointer transition-all duration-200 ${
-                          isSelected ? 'border-blue-500/50 bg-blue-500/10' : 'border-gray-700/20 hover:border-cyan-500/30'
+                          isSelected ? 'border-blue-500/50 bg-blue-500/10' : 'border-gray-700/20 hover:border-[color-mix(in_srgb,currentColor_30%,transparent)]'
                         }`}
                         style={{ background: isSelected ? undefined : 'rgba(15, 15, 15, 0.8)' }}
                         onClick={() => {
                           if (isSelected) { selectObject(null); setInspectedObject(null) }
                           else {
                             selectObject(light.id); setInspectedObject(light.id)
-                            if (light.position) setCameraLookAt(light.position)
                           }
                         }}
                       >
@@ -2800,10 +2779,9 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                 {placedAgentWindows.map(win => {
                   const isSelected = selectedObjectId === win.id
                   const agentIcon = win.agentType === 'anorak' ? '💻' : win.agentType === 'anorak-pro' ? '🔮' : win.agentType === 'hermes' ? '☤' : win.agentType === 'openclaw' ? '🦞' : win.agentType === 'merlin' ? '🧙' : win.agentType === 'realtime' ? '🗣️' : win.agentType === 'npc' ? 'NPC' : win.agentType === 'parzival' ? '🧿' : '⚡'
-                  const agentColor = win.agentType === 'anorak' ? 'text-sky-400' : win.agentType === 'anorak-pro' ? 'text-teal-400' : win.agentType === 'hermes' ? 'text-rose-400' : win.agentType === 'openclaw' ? 'text-cyan-300' : win.agentType === 'merlin' ? 'text-purple-400' : win.agentType === 'realtime' ? 'text-violet-300' : win.agentType === 'npc' ? 'text-orange-300' : win.agentType === 'parzival' ? 'text-violet-400' : 'text-green-400'
+                  const agentColor = win.agentType === 'anorak' ? 'text-sky-400' : win.agentType === 'anorak-pro' ? 'text-teal-400' : win.agentType === 'hermes' ? 'text-rose-400' : win.agentType === 'openclaw' ? 'text-teal-300' : win.agentType === 'merlin' ? 'text-purple-400' : win.agentType === 'realtime' ? 'text-violet-300' : win.agentType === 'npc' ? 'text-orange-300' : win.agentType === 'parzival' ? 'text-violet-400' : 'text-green-400'
                   const agentIconResolved = win.agentType === 'browser' ? 'WWW' : win.agentType === 'codex' ? '⌘' : agentIcon
                   const agentColorResolved = win.agentType === 'browser' ? 'text-orange-400' : win.agentType === 'codex' ? 'text-emerald-400' : agentColor
-                  const pos = transforms[win.id]?.position || win.position
                   return (
                     <div
                       key={win.id}
@@ -2815,7 +2793,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
                         if (isSelected) { selectObject(null); setInspectedObject(null) }
                         else {
                           selectObject(win.id); setInspectedObject(win.id)
-                          if (pos) setCameraLookAt(pos)
                         }
                       }}
                     >
@@ -2852,7 +2829,6 @@ export function WizardConsole({ isOpen, onClose, variant = 'local', initialTab }
             onCastSpell={castSpell}
             selectObject={selectObject}
             setInspectedObject={setInspectedObject}
-            setCameraLookAt={setCameraLookAt}
             selectedObjectId={selectedObjectId}
             transforms={transforms}
           />
@@ -3150,12 +3126,11 @@ const AGENT_TYPES = [
 // Retired kinds (Anorak Pro, Parzival: One Oasis, 19 Dec) are drawn by no page, so they are not offered.
 const OTHER_WINDOWS = AGENT_TYPES.filter(agent => ['openclaw', 'npc'].includes(agent.type) && !isRetiredAgentWindow({ agentType: agent.type }))
 
-function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setInspectedObject, setCameraLookAt, selectedObjectId, transforms }: {
+function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setInspectedObject, selectedObjectId, transforms }: {
   enterPlacementMode: (pending: PlacementPending) => void
   onCastSpell: (id: SpellId) => void
   selectObject: (id: string | null) => void
   setInspectedObject: (id: string | null) => void
-  setCameraLookAt: (pos: [number, number, number]) => void
   selectedObjectId: string | null
   transforms: Record<string, { position?: [number, number, number]; rotation?: [number, number, number]; scale?: [number, number, number] | number }>
 }) {
@@ -3168,7 +3143,7 @@ function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setIn
   const focusedAgentWindowId = useOasisStore(s => s.focusedAgentWindowId)
   const [avatarPickerWindowId, setAvatarPickerWindowId] = useState<string | null>(null)
   const realtimeKey = useFeatureKey(REALTIME_SPELL_ID)
-  const village = isVillageProfileClient()
+  const village = isLocalOasisPage()
 
   const activeAvatar = avatarPickerWindowId
     ? placedAgentAvatars.find(entry => entry.linkedWindowId === avatarPickerWindowId) || null
@@ -3260,7 +3235,6 @@ function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setIn
                   if (isSelected) { selectObject(null); setInspectedObject(null) }
                   else {
                     selectObject(win.id); setInspectedObject(win.id)
-                    if (pos) setCameraLookAt(pos)
                   }
                 }}
               >
@@ -3274,20 +3248,17 @@ function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setIn
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <button
+                    <KitChip
+                      pressed={Boolean(assignedAvatar)}
                       onClick={(e) => {
                         e.stopPropagation()
                         setAvatarPickerWindowId(win.id)
                       }}
-                      className="text-[9px] px-1.5 py-0.5 rounded font-mono border transition-colors hover:bg-cyan-500/10"
-                      style={{
-                        color: assignedAvatar ? '#22d3ee' : '#cbd5e1',
-                        borderColor: assignedAvatar ? 'rgba(34,211,238,0.3)' : 'rgba(255,255,255,0.12)',
-                      }}
+                      className="!text-[9px] !px-1.5 !py-0.5 font-mono"
                       title="Assign a companion avatar to this agent window"
                     >
                       avatar
-                    </button>
+                    </KitChip>
                     <button
                       onClick={(e) => {
                         e.stopPropagation()
@@ -3314,22 +3285,19 @@ function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setIn
                     {(['detached', 'next-to', 'above'] as const).map(mode => {
                       const isActive = (win.anchorMode || 'detached') === mode
                       return (
-                        <button
+                        <KitChip
                           key={mode}
+                          pressed={isActive}
+                          aria-pressed={isActive}
                           onClick={(e) => {
                             e.stopPropagation()
                             setAgentWindowAnchorMode(win.id, mode)
                           }}
-                          aria-pressed={isActive}
-                          className={`text-[8px] px-1.5 py-0.5 rounded font-mono border transition-colors ${
-                            isActive
-                              ? 'border-cyan-400/40 bg-cyan-500/10 text-cyan-200'
-                              : 'border-white/10 text-gray-500 hover:border-cyan-400/25 hover:text-cyan-100'
-                          }`}
+                          className="!text-[8px] !px-1.5 !py-0.5 font-mono"
                           title={mode === 'detached' ? 'Window keeps its own world transform' : mode === 'next-to' ? 'Window rides beside the avatar' : 'Window rides above the avatar'}
                         >
                           {mode}
-                        </button>
+                        </KitChip>
                       )
                     })}
                   </div>

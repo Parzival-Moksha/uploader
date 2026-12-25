@@ -30,7 +30,7 @@ const LINK_AGAIN = 'Open the link you were sent again.'
 export const VISIT_LINES: Readonly<Record<string, string>> = {
   'no-key': 'This browser can’t join yet. A current Chrome, Edge, Firefox or Safari (17 or newer) can: open the link there.',
   off: 'Visiting by link is switched off right now.',
-  denied: 'This link does not open a world any more. Ask for a new one.',
+  denied: 'This link or code does not open a world. Check it, or ask for a new one.',
   gone: `This visit is over. ${LINK_AGAIN}`,
   kicked: 'The owner removed you from this world.',
   removed: 'The owner removed you from this world.',

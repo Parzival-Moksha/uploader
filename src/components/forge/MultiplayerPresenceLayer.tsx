@@ -29,6 +29,7 @@ import {
   visitorAvatarForSeed,
 } from '@/lib/multiplayer-identity'
 import { isShippedGalleryAvatar } from '@/lib/collab/collab-avatar-client'
+import { ONLY_WHAT_SHIPS_CHANGED, resolvePackagedAvatarUrl } from '@/lib/only-what-ships'
 import { withProfileAvatarBust } from '@/lib/profile-avatar-url'
 import { DEFAULT_PROFILE_AVATAR_3D_URL } from '@/lib/profile-defaults'
 import { readProfile } from '@/lib/profile-client'
@@ -36,16 +37,20 @@ import { showNotice } from './GlobalNotice'
 import { hopFromFullCopy, isCopyFullError, useRoomChip } from '@/lib/room-chip'
 import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 import { useOasisStore } from '@/store/oasisStore'
+import { runWithoutQuestTracking } from '@/lib/quests'
 import { collabSessionKey, isCollabSite, setCollabBodiesInScene, useCollabSession } from '@/lib/collab/collab-session'
+import { noteWorldRoomSeat } from '@/lib/collab/arrival-spot'
 import { startCollabPresence } from '@/lib/collab/collab-presence'
-import { isVillageProfileClient } from '@/lib/oasis-profile'
+import { isLocalOasisPage } from '@/lib/oasis-profile'
 import { villageCollabCards } from '@/components/village/village-collab-cards'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 import { appendWorldChatMessage, recentChatBubbleBySession, sanitizeChatDisplayName, setWorldChatSender, useWorldChat, type RecentChatBubble } from '@/lib/world-chat'
 import { getRemoteCast } from '../../lib/remote-cast'
-import { RoomPersonPicker, type PersonBodies } from './RoomPersonPicker'
-import { useRoomPeople } from '@/lib/collab/room-people'
+import { RoomPersonPicker, type PersonBodies, type RemoteAgentBodies } from './RoomPersonPicker'
+import { syncRoomAgents, useRoomPeople } from '@/lib/collab/room-people'
 import { RemoteVRMAvatar } from './RemoteVRMAvatar'
+import { isProbablyMobileDevice } from '@/lib/mobile-controls'
+import { formatRemoteAgentLabel, PHONE_OR_VISITOR_MAX_AGENT_BODIES, pickNearestAgentBodyIds } from '@/lib/village/online-agents'
 import {
   appendLiveStrokePoint,
   clearAllLiveStrokes,
@@ -54,6 +59,8 @@ import {
 } from '@/lib/forge/live-strokes'
 import { sampleTerrainHeightAt } from '@/lib/forge/terrain-brush'
 import { useBodySolid } from '@/lib/forge/use-body-solid'
+import { createRemotePowerjumpTracker, registerPowerjumpTarget, resolveRemoteElevation } from '@/lib/forge/powerjump-signal'
+import { playSkyLeapLandSound, playSkyLeapSound } from '@/lib/forge/sky-leap-sound'
 
 // 15 a second, the room's patch rate (28 Nov: 30 a second from each of 100 visitors saturated the deployed box).
 const INPUT_SEND_INTERVAL_MS = 66
@@ -176,6 +183,16 @@ const REMOTE_SNAPSHOT_BUFFER = 6
 const REMOTE_POSITION_CATCHUP = 9
 const REMOTE_YAW_CATCHUP = 9
 
+/** Resolve the avatar URL this client should announce to peers so others see the same body this page renders. */
+export function outboundPresenceAvatarUrl(
+  avatarUrl: string | null | undefined,
+  opts: { hosted: boolean; playerId: string; packaged?: boolean; standIns?: Readonly<Record<string, string>> | null },
+): string {
+  const raw = (typeof avatarUrl === 'string' ? avatarUrl.trim() : '')
+    || (opts.hosted && opts.playerId ? visitorAvatarForSeed(opts.playerId) : DEFAULT_PROFILE_AVATAR_3D_URL)
+  return resolvePackagedAvatarUrl(raw, opts.packaged, opts.standIns)
+}
+
 function makePresenceId(): string {
   return getOrCreatePresencePlayerId()
 }
@@ -236,10 +253,22 @@ function animationStateForSpeed(speed: number): string {
 const TALKABLE_PLAYER_PREFIX = 'party-djinn'
 const TALK_RADIUS_M = 4
 
-function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: MultiplayerRoomPlayer; bodies: PersonBodies; chatBubble?: RecentChatBubble }) {
+function RemotePresenceAvatar({
+  player,
+  chatBubble,
+  bodies,
+  agents,
+  nameOnly,
+}: {
+  player: MultiplayerRoomPlayer
+  bodies: PersonBodies
+  agents: RemoteAgentBodies
+  chatBubble?: RecentChatBubble
+  nameOnly?: boolean
+}) {
   const groupRef = useRef<THREE.Group>(null)
   const hosted = useIsHostedOasis()
-  useBodySolid(groupRef, !hosted && player.role !== 'visitor')
+  useBodySolid(groupRef, !hosted && player.role !== 'visitor' && !player.isAgent)
   const bufferRef = useRef<RemoteSnapshot[]>([])
   // Server↔local time anchor. We compute serverNow as
   //   serverNow = performance.now() - firstLocalTime + firstServerTime
@@ -254,6 +283,7 @@ function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: Multipla
   // state machine between idle and walk.
   const lastPosRef = useRef<THREE.Vector3>(new THREE.Vector3(player.position[0], player.position[1], player.position[2]))
   const smoothedSpeedRef = useRef<number>(0)
+  const powerjumpTrackerRef = useRef(createRemotePowerjumpTracker())
   const [speed, setSpeed] = useState(0)
   const color = player.color || '#38bdf8'
   // 4B: a seat with its own GLB shows a gallery body until that file is in (and if it never is).
@@ -273,9 +303,25 @@ function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: Multipla
     bodies.set(player.sessionId, groupRef)
     return () => { bodies.delete(player.sessionId) }
   }, [badge, bodies, player.sessionId])
-  const displayName = resolveVisitorDisplayName(player.playerId || player.sessionId, {
-    profileName: player.displayName,
-  })
+  const onlineVisit = useCollabSession(s => s.role === 'online' || (s.role === 'guest' && s.visitor))
+  useEffect(() => {
+    if (!player.isAgent || !onlineVisit) return
+    agents.set(player.sessionId, {
+      ref: groupRef,
+      agent: {
+        id: player.sessionId,
+        name: player.displayName || 'Agent',
+        ownerName: player.agentOwnerName || '',
+        color,
+      },
+    })
+    return () => { agents.delete(player.sessionId) }
+  }, [player.isAgent, player.sessionId, player.displayName, player.agentOwnerName, color, onlineVisit, agents])
+  const displayName = player.isAgent
+    ? formatRemoteAgentLabel(player.displayName, player.agentOwnerName)
+    : resolveVisitorDisplayName(player.playerId || player.sessionId, {
+        profileName: player.displayName,
+      })
 
   // One-shot seed: place the group at the player's incoming pose before the
   // first useFrame runs, so a new remote doesn't appear at world origin and
@@ -290,6 +336,15 @@ function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: Multipla
   }, [])
 
   useEffect(() => {
+    const tracker = powerjumpTrackerRef.current
+    tracker.reset()
+    return registerPowerjumpTarget(player.sessionId, () => {
+      const g = groupRef.current
+      return g ? [g.position.x, g.position.y, g.position.z] : null
+    })
+  }, [player.sessionId])
+
+  useEffect(() => {
     const localNow = typeof performance !== 'undefined' ? performance.now() : Date.now()
     const last = bufferRef.current[bufferRef.current.length - 1]
     if (last
@@ -299,13 +354,19 @@ function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: Multipla
       && Math.abs(last.yaw - player.yaw) < 0.0001) {
       return
     }
-    // Anchor server↔local time on the very first snapshot we see for this
-    // remote. Subsequent snapshots compute serverTime in the same domain.
-    if (!timeAnchorRef.current) {
-      timeAnchorRef.current = { firstLocal: localNow, firstServer: player.updatedAt || localNow }
+    // Anchor server↔local time on the first snapshot, and advance the anchor
+    // whenever a newer snapshot arrives ahead of our estimated server clock
+    // (a remote who joined before us starts with a stale updatedAt; without
+    // advancing, renderTime stays permanently behind buffer[0] and freezes the
+    // remote mid-arc whenever they stop moving or land from a Powerjump).
+    const prevAnchor = timeAnchorRef.current
+    const estimatedServerNow = prevAnchor ? (localNow - prevAnchor.firstLocal + prevAnchor.firstServer) : localNow
+    const snapServerTime = player.updatedAt || estimatedServerNow
+    if (!prevAnchor || snapServerTime > estimatedServerNow) {
+      timeAnchorRef.current = { firstLocal: localNow, firstServer: snapServerTime }
     }
     bufferRef.current.push({
-      serverTime: player.updatedAt || (localNow - timeAnchorRef.current.firstLocal + timeAnchorRef.current.firstServer),
+      serverTime: snapServerTime,
       position: [player.position[0], player.position[1], player.position[2]],
       yaw: player.yaw,
     })
@@ -370,9 +431,10 @@ function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: Multipla
       target.position[0],
       target.position[2],
     )
-    if (Math.abs(target.position[1] - terrainY) > 0.75) {
+    const resolvedY = resolveRemoteElevation(target.position[1], terrainY)
+    if (resolvedY !== target.position[1]) {
       target = {
-        position: [target.position[0], terrainY, target.position[2]],
+        position: [target.position[0], resolvedY, target.position[2]],
         yaw: target.yaw,
       }
     }
@@ -385,6 +447,21 @@ function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: Multipla
     // Just cast a bolt (remote-cast.ts): face where it went, not where the last pose said.
     const cast = getRemoteCast(player.sessionId)
     group.rotation.y += shortAngle(cast ? cast.yaw : target.yaw, group.rotation.y) * yawCatch
+
+    const pj = powerjumpTrackerRef.current.step(player.animState, group.position.y, localNow, delta)
+    if (pj.tookOff) {
+      const pos: [number, number, number] = [group.position.x, group.position.y, group.position.z]
+      window.dispatchEvent(new CustomEvent('oasis:sky-leap', {
+        detail: { x: pos[0], y: pos[1], z: pos[2], fizzle: false, sourceId: player.sessionId, remote: true },
+      }))
+      playSkyLeapSound(false, pos)
+    } else if (pj.landed) {
+      const pos: [number, number, number] = [group.position.x, group.position.y, group.position.z]
+      window.dispatchEvent(new CustomEvent('oasis:sky-leap-land', {
+        detail: { x: pos[0], y: pos[1], z: pos[2], impactSpeed: pj.impactSpeed, sourceId: player.sessionId, remote: true },
+      }))
+      playSkyLeapLandSound(pj.impactSpeed, pos)
+    }
 
     // ── Infer ground-plane speed from the SNAPSHOT BUFFER's most recent two
     // entries (server-domain), not from the group's catch-up displacement.
@@ -440,12 +517,13 @@ function RemotePresenceAvatar({ player, chatBubble, bodies }: { player: Multipla
       profileAvatarUrl={player.profileAvatarUrl}
       cacheKey={player.sessionId}
       combatId={`pvp:${player.sessionId}`}
-      displayName={badge ? badge + ' · ' + (sanitizeChatDisplayName(displayName) || 'Player') : displayName}
+      displayName={player.isAgent ? displayName : (badge ? badge + ' · ' + (sanitizeChatDisplayName(displayName) || 'Player') : displayName)}
       color={color}
       speed={speed}
       animState={player.animState}
       chatBubble={chatBubble?.text}
       chatBubbleId={chatBubble?.id}
+      nameOnly={nameOnly}
     />
   )
 }
@@ -454,7 +532,11 @@ export function MultiplayerPresenceLayer() {
   // What each player just said, over their heads for a few seconds.
   const chatMessages = useWorldChat(state => state.messages)
   const people = useRef<PersonBodies>(new Map())
+  const agentBodies = useRef<RemoteAgentBodies>(new Map())
   const onlinePeople = useCollabSession(s => s.role === 'online' || (s.role === 'guest' && s.visitor))
+  const isVisitor = useCollabSession(s => s.visitor)
+  const limitAgentBodies = isVisitor || (typeof window !== 'undefined' && isProbablyMobileDevice())
+  const [nearestAgentBodyIds, setNearestAgentBodyIds] = useState<Set<string>>(() => new Set())
   const threads = useRoomPeople(s => s.threads)
   const [chatNow, setChatNow] = useState(() => Date.now())
   useEffect(() => {
@@ -477,7 +559,8 @@ export function MultiplayerPresenceLayer() {
   // Latest avatarUrl read at connect time. After connect, we send profile
   // mutations on changes instead of reconnecting the whole room.
   const avatarUrlRef = useRef(avatarUrl)
-  useEffect(() => { avatarUrlRef.current = avatarUrl }, [avatarUrl])
+  avatarUrlRef.current = avatarUrl
+  const sentAvatarUrlRef = useRef<string | null>(null)
   const profileAvatarUrlRef = useRef('')
   const playerIdRef = useRef<string>('')
   const playerNameRef = useRef<string>('Visitor')
@@ -626,7 +709,7 @@ export function MultiplayerPresenceLayer() {
 
   useEffect(() => {
     const store = useOasisStore.getState()
-    return worldMutationBus.subscribe(mutation => {
+    return worldMutationBus.subscribe(mutation => runWithoutQuestTracking(() => {
       if (mutation.kind === 'object_added') {
         store.applyRemoteCatalogPlacement(mutation.payload)
       } else if (mutation.kind === 'object_updated') {
@@ -702,7 +785,7 @@ export function MultiplayerPresenceLayer() {
       } else if (mutation.kind === 'text3d_removed') {
         store.applyRemoteText3dRemoved(mutation.payload.id)
       }
-    })
+    }))
   }, [])
 
   useEffect(() => {
@@ -736,16 +819,37 @@ export function MultiplayerPresenceLayer() {
       const stopCollab = startCollabPresence({
         // The store's own id (or stable online visit key so home-world changes never restart an Online World visit).
         worldId: presenceRawWorldId,
-        me: () => ({
-          name: playerNameRef.current,
-          color: playerColorRef.current,
-          avatar: avatarUrlRef.current || (hostedOasisRef.current ? visitorAvatarForSeed(playerId) : DEFAULT_PROFILE_AVATAR_3D_URL),
-        }),
+        me: () => {
+          const avatar = outboundPresenceAvatarUrl(avatarUrlRef.current, {
+            hosted: hostedOasisRef.current,
+            playerId,
+          })
+          sentAvatarUrlRef.current = avatar
+          return {
+            name: playerNameRef.current,
+            color: playerColorRef.current,
+            avatar,
+          }
+        },
         setPlayers,
-        setConnection: next => { connectionRef.current = next; resetPose() },
+        setConnection: next => {
+          connectionRef.current = next
+          resetPose()
+          if (next) {
+            // Flush any avatar change (e.g. /api/profile finishing) that happened while the socket was connecting.
+            const latest = outboundPresenceAvatarUrl(avatarUrlRef.current, {
+              hosted: hostedOasisRef.current,
+              playerId: playerIdRef.current || playerId,
+            })
+            if (latest !== sentAvatarUrlRef.current) {
+              sentAvatarUrlRef.current = latest
+              next.sendProfile({ avatarUrl: latest })
+            }
+          }
+        },
         notice: text => showNotice(text, 'info'),
         // A village page shows its village agents (name, body, place, a status word), not placed agent windows.
-        agentCards: isVillageProfileClient() ? villageCollabCards : undefined,
+        agentCards: isLocalOasisPage() ? villageCollabCards : undefined,
       })
       return () => {
         stopCollab()
@@ -794,19 +898,26 @@ export function MultiplayerPresenceLayer() {
       }, delayMs)
     }
 
+    const initialWorldAvatar = outboundPresenceAvatarUrl(avatarUrlRef.current, {
+      hosted: hostedOasisRef.current,
+      playerId,
+    })
+    sentAvatarUrlRef.current = initialWorldAvatar
     connectToWorldRoom({
       worldId: activeWorldId,
       playerId,
       displayName: playerNameRef.current,
-      avatarUrl: avatarUrlRef.current || (hostedOasisRef.current ? visitorAvatarForSeed(playerId) : DEFAULT_PROFILE_AVATAR_3D_URL),
+      avatarUrl: initialWorldAvatar,
       profileAvatarUrl: profileAvatarUrlRef.current || undefined,
       color: playerColorRef.current,
       pvpEnabled: activeWorldPvpEnabled,
       maxHp: maxHpRef.current,
       mana: manaRef.current,
       maxMana: maxManaRef.current,
-      onPlayersChanged: next => {
-        if (!disposed) setPlayers(next)
+      onPlayersChanged: (next, seat) => {
+        if (disposed) return
+        setPlayers(next)
+        noteWorldRoomSeat({ worldId: activeWorldId, seat, others: next.map(p => p.position) })
       },
       onMutation: payload => {
         if (disposed) return
@@ -863,6 +974,14 @@ export function MultiplayerPresenceLayer() {
         }
         connection = next
         connectionRef.current = next
+        const latestWorldAvatar = outboundPresenceAvatarUrl(avatarUrlRef.current, {
+          hosted: hostedOasisRef.current,
+          playerId: playerIdRef.current || playerId,
+        })
+        if (latestWorldAvatar !== sentAvatarUrlRef.current) {
+          sentAvatarUrlRef.current = latestWorldAvatar
+          next.sendProfile({ avatarUrl: latestWorldAvatar })
+        }
         // The room chip (RoomChip) shows which room of this world this is and lets you move to another.
         useRoomChip.getState().setRoom(activeWorldId, next.roomId, next.sessionId)
         setWorldChatLocalSessionId(next.sessionId)
@@ -927,6 +1046,7 @@ export function MultiplayerPresenceLayer() {
         useOasisStore.getState().setWorldCommandAuthority(null)
       }
       useRoomChip.getState().setRoom(null, null)
+      noteWorldRoomSeat(null)
       if (connection) {
         void connection.dispose()
       }
@@ -952,12 +1072,20 @@ export function MultiplayerPresenceLayer() {
   // Push avatar/profile changes as a small mutation instead of reconnecting
   // the whole room. This decouples cosmetic changes from session lifecycle.
   useEffect(() => {
-    const connection = connectionRef.current
-    if (!connection) return
-    const fallback = hostedOasisRef.current && playerIdRef.current
-      ? visitorAvatarForSeed(playerIdRef.current)
-      : DEFAULT_PROFILE_AVATAR_3D_URL
-    connection.sendProfile({ avatarUrl: avatarUrl || fallback })
+    const syncAvatar = () => {
+      const connection = connectionRef.current
+      if (!connection) return
+      const nextAvatar = outboundPresenceAvatarUrl(avatarUrlRef.current, {
+        hosted: hostedOasisRef.current,
+        playerId: playerIdRef.current,
+      })
+      if (nextAvatar === sentAvatarUrlRef.current) return
+      sentAvatarUrlRef.current = nextAvatar
+      connection.sendProfile({ avatarUrl: nextAvatar })
+    }
+    syncAvatar()
+    window.addEventListener(ONLY_WHAT_SHIPS_CHANGED, syncAvatar)
+    return () => window.removeEventListener(ONLY_WHAT_SHIPS_CHANGED, syncAvatar)
   }, [avatarUrl])
 
   useFrame(() => {
@@ -1018,15 +1146,43 @@ export function MultiplayerPresenceLayer() {
     lastSentAtRef.current = now
   })
 
+  // Sync read-only remote agent card when agents enter/leave or slot identity changes, and cap VRM bodies to nearest 8 on phones & link visitors.
+  useEffect(() => {
+    const remoteAgents = players.filter(p => p.isAgent)
+    syncRoomAgents(new Map(remoteAgents.map(a => [a.sessionId, { name: a.displayName || 'Agent', ownerName: a.agentOwnerName || '', color: a.color }])))
+    if (!limitAgentBodies || remoteAgents.length <= PHONE_OR_VISITOR_MAX_AGENT_BODIES) {
+      setNearestAgentBodyIds(prev => (prev.size === 0 ? prev : new Set()))
+      return
+    }
+    const recompute = () => {
+      const pose = getLocalPose()
+      const next = pickNearestAgentBodyIds(remoteAgents, pose ? pose.position : null, PHONE_OR_VISITOR_MAX_AGENT_BODIES)
+      setNearestAgentBodyIds(prev => {
+        if (prev.size === next.size && [...next].every(id => prev.has(id))) return prev
+        return next
+      })
+    }
+    recompute()
+    const timer = window.setInterval(recompute, 500)
+    return () => window.clearInterval(timer)
+  }, [players, limitAgentBodies])
+
   if (!presenceWorldId || players.length === 0) return null
 
   const bubbles = recentChatBubbleBySession(chatMessages, chatNow)
+  const remoteAgentCount = limitAgentBodies ? players.reduce((n, p) => n + (p.isAgent ? 1 : 0), 0) : 0
   return (
     <group name="multiplayer-presence-layer">
-      {onlinePeople && <RoomPersonPicker bodies={people.current} />}
+      {onlinePeople && <RoomPersonPicker bodies={people.current} agents={agentBodies.current} />}
       {players.map(player => (
-        <RemotePresenceAvatar key={player.sessionId} player={player} bodies={people.current}
-          chatBubble={threads.get(player.sessionId)?.muted ? undefined : bubbles.get(player.sessionId)} />
+        <RemotePresenceAvatar
+          key={player.sessionId}
+          player={player}
+          bodies={people.current}
+          agents={agentBodies.current}
+          nameOnly={limitAgentBodies && Boolean(player.isAgent) && remoteAgentCount > PHONE_OR_VISITOR_MAX_AGENT_BODIES && !nearestAgentBodyIds.has(player.sessionId)}
+          chatBubble={threads.get(player.sessionId)?.muted ? undefined : bubbles.get(player.sessionId)}
+        />
       ))}
     </group>
   )

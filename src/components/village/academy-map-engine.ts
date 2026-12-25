@@ -12,9 +12,12 @@ import type { KeyState } from '../../lib/village/keychain'
 import {
   clampMapView,
   fitMapView,
+  fitMapViewInRect,
+  frameMapNodes,
   openMapView,
   pickMapNode,
   zoomMapView,
+  type AcademyMapInsets,
   type AcademyMapLayout,
   type AcademyMapPattern,
   type AcademyMapView,
@@ -35,6 +38,8 @@ export interface MapNodeSpec {
   perk: boolean
   flag: boolean
   look: AcademyNodeLook
+  /** Optional printed state label (e.g. 'TRIED' in browser-only hosted mode instead of 'VERIFIED'). */
+  stateWord?: string
   /** Not on the picked agent's path: drawn faint, no glow ("click on Tyler and have the Tyler skills light up"). */
   dim?: boolean
 }
@@ -247,7 +252,8 @@ function drawNodeTile(ctx: CanvasRenderingContext2D, node: MapNodeSpec, x: numbe
   ctx.font = `600 ${Math.round(lh * 0.24)}px ${FONT}`
   ctx.fillStyle = locked ? '#667085' : color
   const xp = node.xp ? `  ·  ${look === 'available' ? '+' : ''}${node.xp} XP` : ''
-  ctx.fillText(`${STATE_WORD[look]}${look === 'verified' ? ' ✓' : ''}${xp}`, cx, ly + lh * 0.76)
+  const stateWord = node.stateWord || STATE_WORD[look]
+  ctx.fillText(`${stateWord}${look === 'verified' ? ' ✓' : ''}${xp}`, cx, ly + lh * 0.76)
 
   // Its keys: gems on the label's upper edge (subscriptions gold, API keys blue).
   const gems = node.keys.slice(0, 8)
@@ -295,7 +301,7 @@ function drawLaneTile(ctx: CanvasRenderingContext2D, name: string, color: string
 
 /** What a node's tile shows: when this changes, the tile is printed again. */
 function tileSignature(spec: MapNodeSpec): string {
-  return `${spec.look}|${spec.keys.map(key => key.state[0]).join('')}`
+  return `${spec.look}|${spec.stateWord || ''}|${spec.keys.map(key => key.state[0]).join('')}`
 }
 
 // ─── shaders ────────────────────────────────────────────────────────────────
@@ -433,6 +439,7 @@ export class AcademyMapEngine {
 
   private view: AcademyMapView = { x: 0, y: 0, span: 40 }
   private goal: AcademyMapView = { x: 0, y: 0, span: 40 }
+  private insets: AcademyMapInsets = { left: 0, top: 0, right: 0, bottom: 0 }
   private parallax = { x: 0, y: 0, goalX: 0, goalY: 0 }
   private drag: { id: number; x: number; y: number; moved: boolean; at: number } | null = null
   private velocity = { x: 0, y: 0 }
@@ -484,9 +491,41 @@ export class AcademyMapEngine {
     this.wake()
   }
 
-  /** The whole board in view. */
+  /** Unobstructed canvas margins (e.g. space kept clear of overlays like the agent list). */
+  setInsets(insets: Partial<AcademyMapInsets>): void {
+    this.insets = {
+      left: Math.max(0, insets.left || 0),
+      top: Math.max(0, insets.top || 0),
+      right: Math.max(0, insets.right || 0),
+      bottom: Math.max(0, insets.bottom || 0),
+    }
+  }
+
+  /** The whole board in view, respecting any overlay insets. */
   fit(): void {
-    if (this.layout) this.goal = fitMapView(this.layout.radius)
+    if (!this.layout) return
+    const hasInsets = this.insets.left > 0 || this.insets.top > 0 || this.insets.right > 0 || this.insets.bottom > 0
+    this.goal =
+      hasInsets && this.size.width > 1 && this.size.height > 1
+        ? fitMapViewInRect(this.layout, this.size, this.insets)
+        : fitMapView(this.layout.radius)
+    this.wake()
+  }
+
+  /** Frame a set of nodes (or the whole wheel when null) inside the unobstructed canvas area. */
+  frameNodes(
+    ids: readonly string[] | null,
+    options: { immediate?: boolean; maxSpan?: number; minSpan?: number; pad?: number } = {},
+  ): void {
+    if (!this.layout) return
+    const target =
+      ids && ids.length
+        ? frameMapNodes(this.layout, ids, this.size, this.insets, options)
+        : fitMapViewInRect(this.layout, this.size, this.insets)
+    this.goal = target
+    if (options.immediate) {
+      this.view = { ...target, span: target.span * 1.12 }
+    }
     this.wake()
   }
 

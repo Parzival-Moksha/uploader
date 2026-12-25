@@ -95,13 +95,14 @@ interface MapPanel {
   paintedAt: number
 }
 
-export function WorldMapLayer() {
+export function WorldMapLayer({ initialOpen = false }: { initialOpen?: boolean } = {}) {
   const gl = useThree(state => state.gl)
   const worldId = useOasisStore(state => state.activeWorldId)
   const [panel, setPanel] = useState<MapPanel | null>(null)
   const panelRef = useRef<MapPanel | null>(null)
   const walkRef = useRef<MapWalk | null>(null)
   const kitRequested = useRef(false)
+  const initialOpenedRef = useRef(false)
 
   const endWalk = useCallback(() => {
     const walk = walkRef.current
@@ -203,6 +204,12 @@ export function WorldMapLayer() {
     closeMap()
     endWalk()
   }, [closeMap, endWalk, worldId])
+
+  useEffect(() => {
+    if (!initialOpen || initialOpenedRef.current) return
+    initialOpenedRef.current = true
+    openMap()
+  }, [initialOpen, openMap])
 
   useEffect(() => {
     let pendingOpen: KeyboardEvent | null = null

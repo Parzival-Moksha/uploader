@@ -105,7 +105,7 @@ export type AgentLogEntry =
       /** Who it came from, structured (Citizens, 3 Dec): owner | agent | sender | schedule | resume | unverified. */
       from?: { kind: string; name?: string | null; via?: string | null }
     })
-  | (LogBase & { type: 'text'; text: string; parentToolUseId: string | null })
+  | (LogBase & { type: 'text'; text: string; parentToolUseId: string | null; fileLinks?: Record<string, EngineAttachment> })
   | (LogBase & {
       type: 'tool'
       toolUseId: string | null
@@ -649,6 +649,7 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
   // Each snapshot describes the whole harness. An omitted runtime means Claude, even after a move.
   const runtime = snap.runtime && ENGINE_RUNTIMES.includes(snap.runtime) ? snap.runtime : 'claude'
   const moved = runtime !== agent.runtime
+  const clearClaudeOnly = moved || runtime !== 'claude'
   // buildOver records the failure line as an outcome immediately after stamping endedAt. These are
   // the same event, even when the clock ticks between the two writes. Only a later reply supersedes it.
   const failedBuild = snap.building?.state === 'failed' && snap.building.line && snap.lastOutcome?.reason === snap.building.line
@@ -685,17 +686,17 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     eyes: typeof snap.eyes === 'boolean' ? snap.eyes : agent.eyes,
     chrome: typeof snap.chrome === 'boolean' ? snap.chrome : agent.chrome,
     runtime,
-    modes: Array.isArray(snap.modes) ? snap.modes : agent.modes,
-    remoteHost: snap.remote !== undefined ? snap.remote?.host || null : agent.remoteHost,
+    modes: Array.isArray(snap.modes) ? snap.modes : moved ? null : agent.modes,
+    remoteHost: snap.remote !== undefined ? snap.remote?.host || null : moved ? null : agent.remoteHost,
     speak: typeof snap.speak === 'boolean' ? snap.speak : agent.speak,
     // Its helpers at work, as the engine knows them (a reload does not take a replayed start as running).
     subagents: kind === 'owned' && Array.isArray(snap.runningSubagents) ? mergeRunningSubagents(agent.subagents, snap.runningSubagents, at) : agent.subagents,
     voiceChoice: snap.voiceChoice !== undefined ? snap.voiceChoice || null : agent.voiceChoice,
     lastOutcomeAt: typeof outcomeAt === 'number' ? outcomeAt : agent.lastOutcomeAt,
     resumedAt: snap.resumedAt !== undefined ? snap.resumedAt ?? null : agent.resumedAt,
-    account: snap.account !== undefined ? snap.account ?? null : agent.account,
-    accountPin: snap.accountPin !== undefined ? snap.accountPin ?? null : agent.accountPin,
-    parked: snap.parked !== undefined ? snap.parked ?? null : agent.parked,
+    account: snap.account !== undefined ? snap.account ?? null : clearClaudeOnly ? null : agent.account,
+    accountPin: snap.accountPin !== undefined ? snap.accountPin ?? null : clearClaudeOnly ? null : agent.accountPin,
+    parked: snap.parked !== undefined ? snap.parked ?? null : clearClaudeOnly ? null : agent.parked,
     build: snap.build !== undefined ? cleanBuild(snap.build) : agent.build,
     buildOf: snap.buildOf !== undefined ? snap.buildOf || null : agent.buildOf,
     builds: snap.builds !== undefined ? cleanBuilds(snap.builds) : agent.builds,
@@ -707,12 +708,12 @@ export function applySnapshot(agent: EngineAgentState, snap: EngineAgentSnapshot
     // A snapshot leaves these out when false (agent.js snapshot): a missing field on a fresh snapshot is false.
     locked: snap.locked === true,
     allowedOnly: snap.allowedOnly === true,
-    buildProfile: snap.buildProfile !== undefined ? snap.buildProfile ?? null : agent.buildProfile,
+    buildProfile: snap.buildProfile !== undefined ? snap.buildProfile ?? null : clearClaudeOnly ? null : agent.buildProfile,
     buildBody: snap.building !== undefined ? (snap.building && snap.building.title && typeof snap.building.startedAt === 'number' ? { title: snap.building.title, startedAt: snap.building.startedAt, by: snap.building.by ?? null, model: snap.building.model ?? null } : null) : agent.buildBody,
     offline: snap.offline !== undefined ? snap.offline ?? null : agent.offline,
     asks: snap.asks !== undefined ? cleanAsks(snap.asks) : agent.asks,
     bookedMove: snap.bookedMove !== undefined ? snap.bookedMove ?? null : agent.bookedMove,
-    beforeStanding: snap.beforeStanding !== undefined ? snap.beforeStanding ?? null : agent.beforeStanding,
+    beforeStanding: snap.beforeStanding !== undefined ? snap.beforeStanding ?? null : moved ? null : agent.beforeStanding,
     schedule: snap.schedule !== undefined ? snap.schedule ?? null : agent.schedule,
     appointments: Array.isArray(snap.appointments) ? snap.appointments : agent.appointments,
     nextWake: snap.nextWake !== undefined ? snap.nextWake ?? null : agent.nextWake,
@@ -737,7 +738,7 @@ function normalizeContext(ctx: Partial<EngineContextUsage>): EngineContextUsage 
   const usedTokens = num(ctx.usedTokens)
   const maxTokens = num(ctx.maxTokens)
   const percent = num(ctx.percent) ?? (usedTokens !== null && maxTokens ? Math.round((100 * usedTokens) / maxTokens) : null)
-  return { usedTokens, maxTokens, percent, model: str(ctx.model) }
+  return { usedTokens, maxTokens, percent, model: str(ctx.model), ...(ctx.estimate === true ? { estimate: true } : {}) }
 }
 
 /** A subagent with no end counts as running for this long at most, so a lost notification can't hold an agent forever. */
@@ -765,15 +766,20 @@ export function hasOpenDecision(agent: Pick<EngineAgentState, 'decisions'> & { s
 
 const OPEN_CARD_REASONS = new Set(['permission', 'question', 'plan'])
 
+/** Claude usage parking (engine accounts.js) applies only to Claude agents, never to another runtime. */
+export function isClaudeParked(agent: { parked?: EngineAgentState['parked']; runtime?: EngineRuntime | null }): boolean {
+  return Boolean(agent.parked && (!agent.runtime || agent.runtime === 'claude'))
+}
+
 /**
  * Who is loud (the "?" or "!", "needs you", the chime, the tab title's count, N, walking up when "Come to me" is
  * on): 0 = an open decision card, 1 = an error. null: no. Missions (openMissions) are a quiet number over its head;
  * a finished turn is a quiet tick (finishedQuietly).
  */
-export function attentionRank(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions'> & { asks?: EngineOwnerAsk[]; statusReason?: string | null; openMissions?: number; subagents?: EngineSubagentState[]; lastEventAt?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): number | null {
+export function attentionRank(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions'> & { asks?: EngineOwnerAsk[]; statusReason?: string | null; openMissions?: number; subagents?: EngineSubagentState[]; lastEventAt?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; runtime?: EngineRuntime }): number | null {
   if (hasOpenDecision(agent) || agent.asks?.length) return 0
   // Waiting for an account's usage (engine accounts.js) is not stuck: it goes on by itself; no one walks up for it.
-  if (!agent.parked && !agent.offline && agent.status === 'error') return 1
+  if (!isClaudeParked(agent) && !agent.offline && agent.status === 'error') return 1
   return null
 }
 
@@ -807,12 +813,12 @@ export function finishedQuietly(agent: Pick<EngineAgentState, 'status' | 'unseen
  * The status to show (ring, label, chips): an open decision always reads as needs-decision, and
  * a finished agent the owner hasn't seen reads as waiting even after an engine restart (idle).
  */
-export function effectiveStatus(agent: Pick<EngineAgentState, 'status' | 'decisions' | 'unseen'> & { asks?: EngineOwnerAsk[]; statusReason?: string | null; openMissions?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): EngineAgentStatus {
+export function effectiveStatus(agent: Pick<EngineAgentState, 'status' | 'decisions' | 'unseen'> & { asks?: EngineOwnerAsk[]; statusReason?: string | null; openMissions?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; runtime?: EngineRuntime }): EngineAgentStatus {
   if (agent.decisions.length > 0 || agent.asks?.length) return 'needs-decision'
   // A turn that ended on a question in its text, or on a refusal by a safety check, is finished: no card waits.
   if (agent.status === 'needs-decision' && !hasOpenDecision(agent)) return 'waiting'
   // Waiting for usage: calm, not an error (the engine reports it as one so the agent's turn reads as cut off).
-  if (agent.parked || agent.offline) return 'waiting'
+  if (isClaudeParked(agent) || agent.offline) return 'waiting'
   if (agent.status === 'idle' && agent.unseen) return 'waiting'
   return agent.status
 }
@@ -1063,7 +1069,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
     case 'text': {
       if (!history && a.live && (a.live.messageId === (e.messageId ?? null) || !e.parentToolUseId)) a = { ...a, live: null }
       ;[key, a] = nextKey(a, 'x')
-      return pushLog(a, { type: 'text', key, ts, text: withoutRawData(e.text || ''), parentToolUseId: e.parentToolUseId || null, history })
+      return pushLog(a, { type: 'text', key, ts, text: withoutRawData(e.text || ''), parentToolUseId: e.parentToolUseId || null, history, ...(e.fileLinks ? { fileLinks: e.fileLinks } : {}) })
     }
 
     case 'tool.start': {
@@ -1217,7 +1223,7 @@ function foldAgentEventInner(agent: EngineAgentState, event: EngineEvent, ctx: F
             lastTurn: summary.usage,
           },
         }
-        if (summary.contextTokens !== null && (!a.context || a.context.usedTokens === null)) {
+        if (summary.contextTokens !== null && (!a.context || a.context.usedTokens === null || a.context.estimate)) {
           a = { ...a, context: normalizeContext({ usedTokens: summary.contextTokens, maxTokens: summary.contextWindow, model: summary.model }) }
         }
         const replayBurst = a.kind !== 'owned' && ts - a.firstSeenAt < OBSERVER_REPLAY_GRACE_MS
@@ -1816,10 +1822,6 @@ export function selectNextAgentForN(state: Pick<AgentEngineState, 'agents' | 'or
 
 export function isDecisionInFlight(state: Pick<AgentEngineState, 'inflightDecisions'>, requestId: string | null | undefined): boolean {
   return Boolean(requestId && state.inflightDecisions[requestId])
-}
-
-export function selectAgentList(state: Pick<AgentEngineState, 'agents' | 'order'>): EngineAgentState[] {
-  return state.order.map(id => state.agents[id]).filter((agent): agent is EngineAgentState => Boolean(agent))
 }
 
 // ─── slice ──────────────────────────────────────────────────────────────────

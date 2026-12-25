@@ -21,7 +21,15 @@ import { getVoiceOutQuality } from './voice-out-setting'
 import { detectSpokenLanguage } from '../../lib/village/spoken-language'
 import * as THREE from 'three'
 import { getAudioListener } from '../CameraController'
-import { registerLipSync, unregisterLipSync, type LipSyncController } from '../../lib/lip-sync'
+import {
+  DEFAULT_LIP_SYNC_TUNING,
+  createLipSyncController,
+  registerLipSync,
+  resumeLipSyncContext,
+  unregisterLipSync,
+  type LipSyncController,
+} from '../../lib/lip-sync'
+import { buildTextSpeechVisemes, sampleTextSpeechVisemes } from '../../lib/forge/living-faces'
 import type { ElevenLabsAlignment } from '../../lib/lip-sync-lab'
 import { buildVisemeTimeline, createVisemeLipSync } from '../../lib/village/village-visemes'
 import { FACE_MAX, faceHeightFrom } from '../../lib/village/village-layout'
@@ -714,6 +722,7 @@ function endPlayback(): void {
   playing = null
   current.release()
   unregisterLipSync(current.lipId, current.lip || undefined)
+  if (current.lip?.isActive) current.lip.detach()
   try {
     current.element.pause()
     current.element.removeAttribute('src')
@@ -801,10 +810,44 @@ export function knownVillageClip(rawText: string, settings: AgentVoiceSettings):
   return { seconds: buildVisemeTimeline(clip.alignment).duration, alignment: clip.alignment }
 }
 
+let browserLip: { id: string; ctrl: LipSyncController } | null = null
+
+function clearBrowserLip(): void {
+  if (!browserLip) return
+  unregisterLipSync(browserLip.id, browserLip.ctrl)
+  browserLip = null
+}
+
+function createBrowserSpeechLipSync(text: string, rate: number): LipSyncController {
+  const timeline = buildTextSpeechVisemes(text)
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  const speed = Number.isFinite(rate) && rate > 0 ? rate : 1
+  let active = Boolean(timeline && timeline.cues.length > 0)
+  return {
+    get isActive() { return active },
+    update() {
+      if (!active || !timeline) return { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 }
+      const elapsedSec = (((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt) / 1000) * speed
+      const sampled = sampleTextSpeechVisemes(timeline, elapsedSec)
+      if (!sampled) {
+        active = false
+        return { aa: 0, ih: 0, ou: 0, ee: 0, oh: 0 }
+      }
+      return sampled
+    },
+    attachAudio() {},
+    attachStream() {},
+    configure() {},
+    getTuning() { return { ...DEFAULT_LIP_SYNC_TUNING } },
+    detach() { active = false },
+  }
+}
+
 /** Stop whatever is being said (or fetched). */
 export function stopVillageSpeech(): void {
   speechToken += 1
   stopBrowserSpeech()
+  clearBrowserLip()
   endPlayback()
   if (speech) setSpeech(null)
 }
@@ -901,12 +944,20 @@ export async function speakVillageAgent(agentId: string, rawText: string, settin
         rate: settings.speed,
         lang: detectSpokenLanguage(text),
         onEnd: () => {
+          clearBrowserLip()
           if (token !== speechToken) return
           setSpeech(null)
           flushEndWaiters()
         },
       })
       if (!said) return fail('no voice: no ElevenLabs key, and this browser has no speech of its own')
+      clearBrowserLip()
+      const bLipId = villageLipSyncId(agentId)
+      const bLip = createBrowserSpeechLipSync(text, settings.speed)
+      if (bLip.isActive) {
+        registerLipSync(bLipId, bLip)
+        browserLip = { id: bLipId, ctrl: bLip }
+      }
       lastSpeech = { agentId, text, at: Date.now(), waitMs: Math.round(performance.now() - askedAt), result: `the browser's voice (no ElevenLabs key)` }
       setSpeech({ agentId, text, phase: 'speaking' })
       return true
@@ -940,11 +991,29 @@ export async function speakVillageAgent(agentId: string, rawText: string, settin
   audio.setVolume(1)
 
   // The mouth follows the element's clock (the clip's own seconds, whatever the rate), so it stays in step at any speed.
+  // If alignment is absent/empty, fall back to a read-only FFT tap on audio.gain so the avatar still lip-syncs.
   const timeline = buildVisemeTimeline(clip.alignment)
   let lip: LipSyncController | null = null
+  let lipTap: MediaStreamAudioDestinationNode | null = null
   if (timeline.cues.length) {
     lip = createVisemeLipSync(timeline)
     lip.attachAudio(element)
+  } else {
+    try {
+      lipTap = context.createMediaStreamDestination()
+      audio.gain.connect(lipTap)
+      const fft = createLipSyncController()
+      void resumeLipSyncContext().catch(() => {})
+      fft.attachStream(lipTap.stream)
+      if (fft.isActive) {
+        lip = fft
+      } else {
+        try { audio.gain.disconnect(lipTap) } catch { /* already gone */ }
+        lipTap = null
+      }
+    } catch {
+      lipTap = null
+    }
   }
   const lipId = villageLipSyncId(agentId)
   // The clip must never outlive a running context: a suspended one (a device change, the OS) plays on in silence,
@@ -986,6 +1055,10 @@ export async function speakVillageAgent(agentId: string, rawText: string, settin
     element.removeEventListener('seeked', armTimeout)
     context.removeEventListener('statechange', onState)
     window.clearTimeout(timeout)
+    if (lipTap) {
+      try { audio.gain.disconnect(lipTap) } catch { /* already gone */ }
+      lipTap = null
+    }
   }
   // In the scene only from here on (it schedules audio work every frame it is there).
   head.add(audio)

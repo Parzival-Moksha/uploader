@@ -7,6 +7,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { missionsDir } from '../oasis-settings'
+import { ownerMissionStem } from './ledger-stats-server'
+import { engineHttpBase } from '../agent-engine-http'
 import { askingAgent, formatAnswerForAsker, formatAnswerNote, resolveAsker, type CarbonMission } from './carbon-missions'
 
 /** OASIS_QUESTIONS_DIR, else `questions` next to the missions folder. */
@@ -36,7 +38,8 @@ export type Engine = { base: string; headers: Record<string, string>; agents: En
 
 /** The engine's address, its key, and who is in the village now. Never throws: no engine is an empty village. */
 export async function engine(): Promise<Engine> {
-  const base = (process.env.OASIS_ENGINE_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '')
+  const base = engineHttpBase('local')
+  if (!base) return { base: '', headers: {}, agents: [], error: 'Agent engine offline' }
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   try {
     const tokenFile = process.env.OASIS_TOKEN_FILE || path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'token')
@@ -47,16 +50,22 @@ export async function engine(): Promise<Engine> {
     const senderSecret = (await fs.readFile(path.join(process.env.OASIS_SENDERS_DIR || path.join(dataDir, 'senders'), 'Mindcraft.secret'), 'utf8').catch(() => '')).trim()
     if (senderSecret) headers['x-oasis-sender-secret'] = senderSecret
     type Snapshot = { id: string; name?: string; identity?: string; sessionId?: string }
-    const list = await (await fetch(`${base}/api/agents`, { headers, signal: AbortSignal.timeout(4000) })).json() as Snapshot[] | { agents?: Snapshot[] }
+    const list = await (await fetch(`${base}/api/agents`, { redirect: 'error', headers, signal: AbortSignal.timeout(4000) })).json() as Snapshot[] | { agents?: Snapshot[] }
     return { base, headers, agents: (Array.isArray(list) ? list : list.agents || []).map(a => ({ id: a.id, name: a.name || '', identity: a.identity || a.sessionId || a.id })) }
   } catch (error) {
     return { base, headers, agents: [], error: `engine not reached: ${error instanceof Error ? error.message : String(error)}` }
   }
 }
 
-export async function send(e: Engine, agent: EngineAgent, text: string): Promise<boolean> {
+/** Only carry the basename validated by the mission writer. The engine trims and removes .md
+ * at dispatch and again when taking the message. An alias must never charge a different file. */
+export async function send(e: Engine, agent: EngineAgent, text: string, file: string | null): Promise<boolean> {
+  if (!e.base) return false
+  const stem = ownerMissionStem(file)
+  const mission = stem && file?.replace(/\.md$/i, '') === stem && !/\.md$/i.test(stem) ? file : 'none'
   try {
-    const response = await fetch(`${e.base}/api/cmd`, { method: 'POST', headers: e.headers, body: JSON.stringify({ cmd: 'send', agentId: agent.id, text, priority: 'later', source: 'Mindcraft' }), signal: AbortSignal.timeout(6000) })
+    const body = JSON.stringify({ cmd: 'send', agentId: agent.id, text, mission, priority: 'later', source: 'Mindcraft' })
+    const response = await fetch(`${e.base}/api/cmd`, { redirect: 'error', method: 'POST', headers: e.headers, body, signal: AbortSignal.timeout(6000) })
     return response.ok
   } catch {
     return false
@@ -64,12 +73,12 @@ export async function send(e: Engine, agent: EngineAgent, text: string): Promise
 }
 
 /** Tell the agent named `by` (else Anorak) through the agent engine. Never throws. */
-export async function tellAgent(by: string, text: string): Promise<string> {
+export async function tellAgent(by: string, text: string, file: string | null): Promise<string> {
   const e = await engine()
   if (e.error) return e.error
   const target = askingAgent(by, e.agents)
   if (!target) return 'no such agent, and no Anorak in the village'
-  return (await send(e, target, text)) ? `sent to ${target.name}` : 'the engine did not take it'
+  return (await send(e, target, text, file)) ? `sent to ${target.name}` : 'the engine did not take it'
 }
 
 /**
@@ -84,7 +93,7 @@ export async function tellAnswer(mission: Pick<CarbonMission, 'file' | 'title' |
   const asker = resolveAsker(mission.by, e.agents)
   const anorak = askingAgent('Anorak', e.agents)
   let toldAsker = ''
-  if (asker.agent && !asker.isAnorak && (await send(e, asker.agent, formatAnswerForAsker(mission, answer, state)))) toldAsker = asker.agent.name
-  const toldAnorak = !toldAsker && anorak ? await send(e, anorak, formatAnswerNote(mission, answer, state, took)) : false
+  if (asker.agent && !asker.isAnorak && (await send(e, asker.agent, formatAnswerForAsker(mission, answer, state), mission.file))) toldAsker = asker.agent.name
+  const toldAnorak = !toldAsker && anorak ? await send(e, anorak, formatAnswerNote(mission, answer, state, took), mission.file) : false
   return [toldAsker && `sent to ${toldAsker}`, toldAnorak && anorak && `sent to ${anorak.name}`].filter(Boolean).join(', ') || 'nobody in the village to tell'
 }

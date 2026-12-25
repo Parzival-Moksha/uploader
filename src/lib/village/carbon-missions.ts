@@ -326,6 +326,9 @@ export function answerCarbonMission(text: string, input: CarbonAnswer): string {
     else header[at] = line
   }
   set('state', input.state)
+  // An earlier Done without a decision (mission-completion.ts) must not keep the missions that need this one waiting.
+  const undecided = header.findIndex(line => line.slice(0, line.indexOf(':')).trim().toLowerCase() === 'done-outcome')
+  if (undecided >= 0) header.splice(undecided, 1)
   if (input.state === 'answered') set('answered', input.date)
   else set('parked', input.date)
   if (input.state === 'answered' && input.time) set('done-at', `${input.date} ${input.time}`)

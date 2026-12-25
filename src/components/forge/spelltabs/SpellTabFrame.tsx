@@ -166,7 +166,7 @@ export function SpellTabFrame({
 
   const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
   const resizeRef = useRef<{ pointerId: number; startX: number; startY: number; startWidth: number; startHeight: number } | null>(null)
-  const prevOpenRef = useRef(isOpen)
+  const prevOpenRef = useRef(false)
 
   const persistPosition = useCallback((next: PanelPosition) => {
     try { localStorage.setItem(`oasis-spelltab-pos-${store}`, JSON.stringify(next)) } catch {}

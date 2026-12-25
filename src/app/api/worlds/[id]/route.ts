@@ -116,12 +116,22 @@ export async function PUT(request: Request, context: RouteContext) {
 
     const state = (checkpointBody ? checkpointBody.state : body) as Omit<WorldState, 'version' | 'savedAt'>
 
+    // With no loaded time the version guard lets a full save pass whatever was written since its sender read the world
+    // (world-server.ts). Logged to show who still sends such saves. Quoted: neither value can start a log line.
+    if (!clientLoadedAt) {
+      console.warn(`[Worlds] full save without a loaded time: world ${JSON.stringify(id.slice(0, 80))}, from ${JSON.stringify((request.headers.get('user-agent') || 'unknown').slice(0, 80))}${checkpointBody ? ', room checkpoint' : ''}`)
+    }
+
     const result = await withWorldMutationLock(id, () => {
       if (checkpointBody) {
         const events = Array.isArray(checkpointBody.events) ? checkpointBody.events : []
         return saveWorldCheckpointWithCommandEvents(id, userId, state, events, clientLoadedAt)
       }
-      return saveWorld(id, userId, state, clientLoadedAt)
+      // The page sends this when the empty state it saves is a real clear (world-server.ts assertNotEmptied).
+      const clearsWorld = request.headers.get('x-oasis-world-cleared') === '1'
+      return clearsWorld
+        ? saveWorld(id, userId, state, clientLoadedAt, { clearsWorld })
+        : saveWorld(id, userId, state, clientLoadedAt)
     })
     return NextResponse.json({
       ok: result.conflict ? false : true,

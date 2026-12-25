@@ -1,5 +1,5 @@
 import type { EngineAgentStatus } from '../../lib/agent-engine-types'
-import { effectiveStatus, hasOpenDecision, runningSubagentCount, type EngineAgentState } from '../../store/slices/agentEngineSlice'
+import { effectiveStatus, hasOpenDecision, isClaudeParked, runningSubagentCount, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { permissionSign } from '../../lib/village/village-decisions'
 import { watchSign } from '../../lib/village/watch-video'
 import { buildAgentStatusWord } from '../../lib/village/build-agents'
@@ -37,9 +37,9 @@ export function statusColor(status: string | null | undefined): string {
  * that ended normally is idle, read or not (the quiet tick over its head says it is new); a question in a reply to
  * another agent is not his, so idle too. Was 'finished' / 'waiting', which never meant waiting for him.
  */
-export function statusLabel(agent: Pick<EngineAgentState, 'status' | 'unseen'> & { parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; statusReason?: string | null; decisions?: EngineAgentState['decisions']; lastTurn?: { forOwner?: boolean } | null }): string {
+export function statusLabel(agent: Pick<EngineAgentState, 'status' | 'unseen'> & { parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; runtime?: EngineAgentState['runtime']; statusReason?: string | null; decisions?: EngineAgentState['decisions']; lastTurn?: { forOwner?: boolean } | null }): string {
   if (agent.offline) return 'waiting for the internet'
-  if (agent.parked) return 'waiting for usage'
+  if (isClaudeParked(agent)) return 'waiting for usage'
   if (agent.status === 'needs-decision' && agent.statusReason === 'question-text' && !(agent.decisions || []).length && agent.lastTurn?.forOwner === false) return 'idle'
   return VILLAGE_STATUS_LABEL[agent.status] || agent.status
 }
@@ -48,13 +48,13 @@ export function statusLabel(agent: Pick<EngineAgentState, 'status' | 'unseen'> &
  * Why it needs the owner, in a few words (after "needs you" over its head and in the Agents menu), or null when it
  * doesn't: a card (permission, question, plan), a turn that ended on one, an error, or the missions it wrote.
  */
-export function needsReason(agent: Pick<EngineAgentState, 'status' | 'decisions'> & { asks?: EngineAgentState['asks']; statusReason?: string | null; openMissions?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline'] }): string | null {
+export function needsReason(agent: Pick<EngineAgentState, 'status' | 'decisions'> & { asks?: EngineAgentState['asks']; statusReason?: string | null; openMissions?: number; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; runtime?: EngineAgentState['runtime'] }): string | null {
   if (hasOpenDecision(agent)) {
     const card = agent.decisions[0]
     return card?.requestKind === 'question' ? 'a question' : card?.requestKind === 'plan' ? 'a plan to approve' : `permission${card?.toolName ? ` for ${card.toolName}` : ''}`
   }
   if (agent.asks?.length) return 'your Yes or No'
-  if (agent.status === 'error' && !agent.parked && !agent.offline) return agent.statusReason ? tagReason(agent.statusReason) : 'stopped'
+  if (agent.status === 'error' && !isClaudeParked(agent) && !agent.offline) return agent.statusReason ? tagReason(agent.statusReason) : 'stopped'
   return null
 }
 
@@ -91,7 +91,7 @@ export function buildLabel(build: EngineAgentState['build'] | null | undefined):
   return build.step ? `building · ${build.step.length > 40 ? `${build.step.slice(0, 39)}…` : build.step}` : 'building'
 }
 
-export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions' | 'subagents' | 'lastEventAt'> & { asks?: EngineAgentState['asks']; statusReason?: string | null; openMissions?: number; resumedAt?: number | null; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; build?: EngineAgentState['build']; watch?: EngineAgentState['watch']; building?: EngineAgentState['building']; lastTurn?: { forOwner?: boolean; ts?: number } | null; lastOutcomeAt?: number | null }, now?: number): VillageAgentLook {
+export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unseen' | 'decisions' | 'subagents' | 'lastEventAt'> & { asks?: EngineAgentState['asks']; statusReason?: string | null; openMissions?: number; resumedAt?: number | null; parked?: EngineAgentState['parked']; offline?: EngineAgentState['offline']; runtime?: EngineAgentState['runtime']; build?: EngineAgentState['build']; watch?: EngineAgentState['watch']; building?: EngineAgentState['building']; lastTurn?: { forOwner?: boolean; ts?: number } | null; lastOutcomeAt?: number | null }, now?: number): VillageAgentLook {
   const status = effectiveStatus(agent)
   const helpers = runningSubagentCount(agent, now)
   // Its build runs: the sign says so for the whole build (a card for him still wins, below).
@@ -121,7 +121,7 @@ export function villageAgentLook(agent: Pick<EngineAgentState, 'status' | 'unsee
   // Needs you: why, in a few words. Working with a mission out: it says so too.
   const reason = needsReason(agent)
   const why = reason ? ` · ${reason}` : ''
-  return { status, color: statusColor(status), label: `${statusLabel({ status, unseen: agent.unseen, parked: agent.parked, offline: agent.offline, statusReason: agent.statusReason, decisions: agent.decisions, lastTurn: agent.lastTurn })}${resumed}${why}${missionsNote(agent)}`, helpers }
+  return { status, color: statusColor(status), label: `${statusLabel({ status, unseen: agent.unseen, parked: agent.parked, offline: agent.offline, runtime: agent.runtime, statusReason: agent.statusReason, decisions: agent.decisions, lastTurn: agent.lastTurn })}${resumed}${why}${missionsNote(agent)}`, helpers }
 }
 
 /** Agents the Oasis runs, and desktop-app sessions running the Oasis plugin (bridged), get a text box. */

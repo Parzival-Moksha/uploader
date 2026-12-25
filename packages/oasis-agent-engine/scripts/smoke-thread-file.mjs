@@ -21,7 +21,7 @@ function pageKind(file) {
   if (['md', 'markdown', 'mdx', 'txt'].includes(ext)) return 'text';
   return 'file';
 }
-import { readTextFile, serveAttachment, writeTextFile } from '../src/files.js';
+import { readTextFile, sentPageOpener, serveAttachment, writeTextFile } from '../src/files.js';
 
 const dir = await fs.mkdtemp(path.resolve('thread-file-fixtures-'));
 const cwd = path.join(dir, 'project');
@@ -41,7 +41,8 @@ const note = path.join(cwd, 'Wizard notes.md');
 const picture = path.join(scratch, 'scene.png');
 const video = path.join(cwd, 'clip.mp4');
 const outsider = path.join(outside, 'outside.md');
-const unsafeType = path.join(cwd, 'page.html');
+const unsafeType = path.join(cwd, 'script.ps1');
+const pageHtml = path.join(cwd, 'page.html');
 const link = path.join(cwd, 'linked.md');
 const junction = path.join(cwd, 'junction');
 await Promise.all([
@@ -49,7 +50,8 @@ await Promise.all([
   fs.writeFile(picture, Buffer.from([137, 80, 78, 71])),
   fs.writeFile(video, '0123456789'),
   fs.writeFile(outsider, 'outside fixture'),
-  fs.writeFile(unsafeType, '<h1>fixture</h1>'),
+  fs.writeFile(unsafeType, 'Write-Output fixture\n'),
+  fs.writeFile(pageHtml, '<h1>fixture</h1>'),
 ]);
 await fs.link(outsider, link);
 await fs.symlink(outside, junction, process.platform === 'win32' ? 'junction' : 'dir');
@@ -134,6 +136,19 @@ try {
   assert.equal(partial.status, 206);
   assert.equal(partial.headers.get('content-type'), 'video/mp4');
   assert.equal(await partial.text(), '2345');
+
+  handle(pageHtml, agent.secret);
+  const [page] = events.at(-1)[2].attachments;
+  assert.equal(page.isImage, false);
+  assert.equal(page.mediaType, 'text/html');
+  assert.equal(pageKind(page), 'file');
+  assert.equal(sentPageOpener(page.id).path, await fs.realpath(pageHtml));
+  const pageFetch = await fetch(`${base}/file/${page.id}`);
+  assert.equal(pageFetch.status, 200);
+  assert.equal(pageFetch.headers.get('content-type'), 'application/octet-stream');
+  assert.match(pageFetch.headers.get('content-disposition') || '', /^attachment;/);
+  assert.match(pageFetch.headers.get('content-security-policy') || '', /sandbox/);
+  await pageFetch.text();
 
   await fs.rename(note, path.join(cwd, 'original.md'));
   await fs.writeFile(note, 'replacement');

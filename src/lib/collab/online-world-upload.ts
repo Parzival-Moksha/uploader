@@ -1,7 +1,7 @@
 'use client'
 
 /**
- * Slice 3B, the owner's side: a local world's own models go up with it (Import, and Send models to go on after a pause).
+ * Slice 3B, the owner's side: a local world's own models go up with it (Import, and the settings of the online world for what is missing in it).
  *
  * Only from the owner's saved local world, only on their click, and only the models they left ticked in the list: that list
  * opens before every sending, with the last ticks in it. What they ticked last is only a start for the list: it sends nothing
@@ -121,16 +121,22 @@ function requestsOf(rows: readonly Row[]): Row[][] {
   return out
 }
 
-/** Never rejects: what went, what cannot go, and whether to come back. `chosen`: the paths the owner left ticked. */
+/**
+ * Never rejects: what went, what cannot go, and whether to come back. `chosen`: the paths the owner left ticked.
+ * `only`: the placements that stand there without a model. Another copy that has one keeps it, also when the file on this
+ * PC has changed since.
+ */
 export async function sendWorldModels(
   worldId: string,
   world: Record<string, unknown>,
   chosen: readonly string[],
-  given: Pick<SendDeps, 'api'> & Partial<SendDeps>,
+  given: Pick<SendDeps, 'api'> & Partial<SendDeps> & { only?: readonly string[] },
   progress: (done: number, total: number) => void = () => {},
 ): Promise<SendResult> {
   const deps: SendDeps = { ...defaults(), ...given }
+  const { only } = given
   const models = modelsToSend(world).filter(m => chosen.includes(m.path))
+    .map(m => only ? { ...m, placementIds: m.placementIds.filter(id => only.includes(id)) } : m).filter(m => m.placementIds.length)
   const result: SendResult = { total: models.length, sent: 0, refused: [], paused: false }
   const placed = sentOf(worldId)
   let waiting: Row[] = []
@@ -271,15 +277,16 @@ export function sendResultLine(r: SendResult): string {
     const first = r.refused.slice(0, 2).map(x => `${x.name}: ${x.why}`).join('; ')
     parts.push(`Not sent: ${first}${r.refused.length > 2 ? ` (and ${r.refused.length - 2} more)` : ''}.`)
   }
-  if (r.broken) parts.push('The connection broke: the server may have refused the file, or the line was too slow for it. Send models goes on with what is missing.')
-  else if (r.full) parts.push('The rest had to stop: the places for uploads are taken at the moment. In a minute, open its settings and press Send models to go on.')
-  else if (r.paused) parts.push(`The rest had to stop: the server takes about 25 models in ten minutes, and 30 models or 128 MB in an hour. In about ten minutes, open its settings and press Send models to go on; if nothing more goes then, wait an hour.`)
+  if (r.broken) parts.push('The connection broke: the server may have refused the file, or the line was too slow for it. The settings of this world offer what is still missing.')
+  else if (r.full) parts.push('The rest had to stop: the places for uploads are taken at the moment. In a minute, open the settings of this world and send what is missing.')
+  else if (r.paused) parts.push(`The rest had to stop: the server takes about 25 models in ten minutes, and 30 models or 128 MB in an hour. In about ten minutes, open the settings of this world and send what is missing; if nothing more goes then, wait an hour.`)
   return parts.join(' ')
 }
 
 // ─── The list the owner sees before anything is sent ────────────────────────────────────────────────────────────────
 
-export interface ListedModel { path: string; name: string; copies: number; bytes: number | null; missing: boolean; chosen: boolean }
+/** missing: the file is gone from this PC. */
+export interface ListedModel { path: string; name: string; copies: number; placementIds: string[]; bytes: number | null; missing: boolean; chosen: boolean }
 
 /** A world's own models with the size of each file. Asks only this PC, and only for the size. */
 export async function listModels(
@@ -294,7 +301,7 @@ export async function listModels(
       missing = res.status === 404
       bytes = res.ok ? Number(res.headers.get('content-length')) || null : null
     } catch { /* the size stays unknown */ }
-    return { path, name, copies: placementIds.length, bytes, missing, chosen: !missing && (chosen ? chosen.includes(path) : true) }
+    return { path, name, copies: placementIds.length, placementIds, bytes, missing, chosen: !missing && (chosen ? chosen.includes(path) : true) }
   }))
 }
 
@@ -344,6 +351,19 @@ export function sentOf(worldId: string): Sent {
   const all = kept<Sent>(SENT)
   const one = Object.hasOwn(all, worldId) ? all[worldId] : null
   return one && typeof one === 'object' ? one : {}
+}
+/**
+ * The ids of what stands in an Online World without its model: the server sends no path of a file on somebody's PC, so
+ * such a placement has neither a model of the world nor a path. What was removed online is not in the list at all.
+ */
+export function withoutModel(placements: readonly { id: string; glbPath?: string; onlineAssetId?: string; imageUrl?: string; videoUrl?: string; audioUrl?: string }[]): string[] {
+  return placements.filter(p => !p.onlineAssetId && !p.glbPath && !p.imageUrl && !p.videoUrl && !p.audioUrl).map(p => p.id)
+}
+/** These stand there without a model, whatever was noted: they go again. */
+export function forgetSent(worldId: string, placementIds: readonly string[]): void {
+  const sent = sentOf(worldId)
+  for (const one of Object.values(sent)) one.on = one.on.filter(id => !placementIds.includes(id))
+  rememberSent(worldId, sent)
 }
 /** Null: an older version was restored, so which models stand there is not known any more. */
 export function rememberSent(worldId: string, sent: Sent | null): void {

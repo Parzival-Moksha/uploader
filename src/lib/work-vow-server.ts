@@ -9,6 +9,7 @@ import path from 'node:path'
 import { withMissionLock } from '../../packages/oasis-agent-engine/src/mission-file-lock.js'
 import { headerValue, missionAgent, setHeader, threadStamp } from '../../packages/oasis-agent-engine/src/mission-thread.js'
 import { completionMessage, completionSource, finishMissionText, missionFinished, type FinishRequest } from './village/mission-completion'
+import { closingOwnerWords, dropOwnerWords } from './village/owner-words'
 
 import { missionsDir } from './oasis-settings'
 import { backupBeforeWrite, bookWriteRefusal, droppedDays } from './work-book-guard'
@@ -68,6 +69,9 @@ export function workVowPath(): string {
   if (!process.env.OASIS_WORK_VOW_STATE && (process.env.VITEST || process.env.VITEST_WORKER_ID || process.env.NODE_ENV === 'test')) throw new Error('a test run must set OASIS_WORK_VOW_STATE (the data fence does)')
   return process.env.OASIS_WORK_VOW_STATE || path.join(process.cwd(), 'data', 'work-vow.local.json')
 }
+
+/** His Sends from the page, by fingerprint (owner-words.ts); beside the book, so a test run's fence holds it too. */
+export const ownerWordsPath = () => path.join(path.dirname(workVowPath()), 'mission-owner-words.local.json')
 
 /** No file yet is an empty book. A file that cannot be read is an error: never overwrite days with nothing. */
 async function readBook(): Promise<WorkFile> {
@@ -742,10 +746,11 @@ export function completeWorkMission(input: FinishRequest, agents: EngineAgent[])
     if (lane === 'carbon' && next.commits?.some(c => c.file === file && commitStateAt(c, now) === 'pending')) {
       next = { ...next, commits: next.commits.map(c => c.file === file && commitStateAt(c, now) === 'pending' ? { ...c, state: 'cancelled' } : c) }
     }
-    const result = finishMissionText(input, current, receipt, agent, threadStamp(new Date(now)), ended?.result ?? null)
+    const result = finishMissionText(input, current, receipt, agent, threadStamp(new Date(now)), ended?.result ?? null,
+      carbon ? await closingOwnerWords(ownerWordsPath(), file, current) : '')
     const messages = []
     if (agent) messages.push({ agent, text: completionMessage(input, carbon?.title || silicon?.title || file, result.noAnswer,
-      notesAgent?.id === agent.id ? result.runNote : '', { tools: meScript(), file: target }) })
+      notesAgent?.id === agent.id ? result.runNote : '', { tools: meScript(), file: target }, result.taken) })
     if (notesAgent && notesAgent.id !== agent?.id && result.runNote) messages.push({ agent: notesAgent, text: result.runNote })
     // Stage before stopping the timer. On a failed publish restore the book while still holding
     // the serial chain. No engine call or slow board rebuild runs under either lock.
@@ -762,6 +767,7 @@ export function completeWorkMission(input: FinishRequest, agents: EngineAgent[])
         throw error
       }
     } finally { await fs.rm(temp, { force: true }).catch(() => {}) }
+    if (carbon) await dropOwnerWords(ownerWordsPath(), file)
     return { ok: true, duplicate: false, snapshot: snapshotOf(next, now), receipt, messages }
   }))
 }
@@ -799,7 +805,7 @@ async function afterRun(result: RunResult, notify: string | null, forFile?: stri
     if (notify) {
       const taskPath = ownMissionPath(forFile)
       const notes = taskPath ? await withFile(taskPath, async () => { try { return ownNotes(await readText(taskPath)) } catch { return [] as string[] } }) : []
-      const sent = await tellAgent(notify, formatRunNote(result, notes))
+      const sent = await tellAgent(notify, formatRunNote(result, notes), taskPath ? forFile : null)
       told = sent.startsWith('sent to ') ? sent.slice('sent to '.length) : ''
     }
     await rewriteBoard()
@@ -812,7 +818,7 @@ async function afterRun(result: RunResult, notify: string | null, forFile?: stri
   }
   let told = ''
   if (notify) {
-    const sent = await tellAgent(notify, formatRunNote(result, notes))
+    const sent = await tellAgent(notify, formatRunNote(result, notes), target ? result.file : null)
     told = sent.startsWith('sent to ') ? sent.slice('sent to '.length) : ''
   }
   if (target) {
@@ -984,7 +990,7 @@ async function remindDueCommits(now = Date.now()): Promise<void> {
   if (!from) return
   for (const c of due) {
     try {
-      await fetch(`${e.base}/api/cmd`, { method: 'POST', headers: e.headers, body: JSON.stringify({ cmd: 'tellOwner', agentId: from.id, text: commitReminder(c) }), signal: AbortSignal.timeout(6000) })
+      await fetch(`${e.base}/api/cmd`, { redirect: 'error', method: 'POST', headers: e.headers, body: JSON.stringify({ cmd: 'tellOwner', agentId: from.id, text: commitReminder(c) }), signal: AbortSignal.timeout(6000) })
     } catch { /* the page rings when he comes back */ }
   }
 }

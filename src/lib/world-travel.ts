@@ -10,7 +10,7 @@
 
 import type { PortalGate, PortalGateVariant } from './portal-gates'
 import type { PlayerAvatarPose } from './player-avatar-runtime'
-import type { WorldSpawn } from './world-spawn'
+import { spawnPose, type WorldSpawn } from './world-spawn'
 
 export const TRAVEL = {
   /** The portal opens this far ahead of him: one step. */
@@ -64,9 +64,11 @@ export function departurePortal(pose: PlayerAvatarPose, worldId: string, id: str
 
 /** Where he arrives in a world reached from the World menu: its own spawn when it has one (lib/world-spawn.ts), else
  *  its middle, facing along +z. The middle can be inside something: the Amethyst Choir's is under its stairs, inside the
- *  crystal core (the owner's recording, 19 Dec; Merge Kid found the World menu still landed there after the spawn). */
+ *  crystal core (the owner's recording, 19 Dec; Merge Kid found the World menu still landed there after the spawn).
+ *  A spawn lands with the landing camera, as opening the world directly does: a portal's 45-degree look-down hid what
+ *  the spawn was composed for (The Sun's Keyhole, 23 Dec: its ring and sun were above the top of the picture). */
 export function arrivalPose(spawn?: WorldSpawn | null): PlayerAvatarPose {
-  if (spawn) return { position: [spawn.position[0], spawn.position[1], spawn.position[2]], yaw: spawn.yaw, forward: [Math.sin(spawn.yaw), 0, Math.cos(spawn.yaw)] }
+  if (spawn) return spawnPose(spawn)
   return { position: [0, 0, 0], yaw: 0, forward: [0, 0, 1] }
 }
 

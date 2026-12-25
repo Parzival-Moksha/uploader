@@ -1,4 +1,5 @@
 import type { WorldMeta } from './forge/world-persistence'
+import { CONJURE_ARENA_URL } from './oasis-origins'
 
 export const WELCOME_HUB_WORLD_ID = 'world-welcome-hub-system'
 export const ROOKIE_WIZARD_WORLD_ID = 'world-rookie-wizard-system'
@@ -184,7 +185,6 @@ export const PORTAL_AREA_MIN_SPACING = 4
 const WELCOME_HUB_DIRECTORY_LIMIT = 8
 const WELCOME_HUB_PUBLIC_PORTAL_PREFIX = 'portal-zero-public-world-'
 const WELCOME_HUB_FFA_PORTAL_PREFIX = 'portal-zero-ffa-world-'
-const CONJURE_ARENA_URL = 'https://conjure.04515.xyz'
 const OASIS_RETURN_URL = 'https://04515.xyz'
 
 export const WELCOME_HUB_CONJURE_PORTAL_GATE: PortalGate = {

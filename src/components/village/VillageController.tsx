@@ -2,7 +2,7 @@
 
 // Wiring for the village (every local Oasis): keys, proximity, focus hand-off, and the picture viewer.
 
-import { useEffect } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { useInputManager } from '../../lib/input-manager'
 import { useOasisStore } from '../../store/oasisStore'
 import { adoptSessionChoices, getVillageIdentityVersion, isVillageIdentityReady, subscribeVillageIdentity } from '../../lib/village/village-identity-client'
@@ -11,7 +11,8 @@ import { effectiveStatus, selectAttentionQueue } from '../../store/slices/agentE
 import { playVillageChime, unlockVillageAudio } from './village-sound'
 import { loadSeen, markSeen, planUnseenRestore, saveSeen } from '../../lib/village/village-seen'
 import { applyVillageMissionCounts, refreshVillageMissions } from './village-missions-client'
-import { watchVillageHomeWorlds } from './village-worlds'
+import { resolveOnlineTravelArrival, watchVillageHomeWorlds } from './village-worlds'
+import { registerOnlineTravelArrivalHook } from '../../lib/collab/online-travel'
 import { startVillageCome } from './village-come'
 import { startVillageCheck } from './village-check'
 import { startQuestSignals } from '../../lib/village/quest-signals'
@@ -19,7 +20,8 @@ import { VillageComingStrip } from './ComeWhenDone'
 import { setLocalVillageVoices, type VillageVoice } from '../../lib/village/village-voices'
 import { setAgentPanelTab } from './AgentPanelTabs'
 import { VillageImageViewer } from './VillageImageViewer'
-import { MarkdownReader } from './MarkdownReader'
+import { MarkdownReader } from '../forge/lazy-panels'
+import { closeMdReader, getMdReaderTarget, subscribeMdReader } from '../../lib/village/md-reader'
 import { VillageMissionReader } from './VillageMissionReader'
 import { WorkVowHud } from './WorkVowHud'
 import { showNotice } from '../forge/GlobalNotice'
@@ -202,6 +204,9 @@ export function VillageController() {
   // Agents live in worlds: the village's world when unset, and a new agent's home where it was summoned.
   useEffect(() => watchVillageHomeWorlds(), [])
 
+  // Online travel arrival seam (docs/missions/agents-online.md): report which local agents arrived or stayed home.
+  useEffect(() => registerOnlineTravelArrivalHook(resolveOnlineTravelArrival), [])
+
   // Come when done (village-come.ts): who he asked to come to him when done, and who is on the way.
   useEffect(() => startVillageCome(), [])
 
@@ -259,11 +264,13 @@ export function VillageController() {
     return () => window.clearInterval(timer)
   }, [])
 
+  const mdTarget = useSyncExternalStore(subscribeMdReader, getMdReaderTarget, () => null)
+
   // The one full-screen picture viewer (it portals itself into <body>), and the mission wall's prompt and reader.
   return (
     <>
       <VillageImageViewer />
-      <MarkdownReader />
+      {mdTarget && <MarkdownReader onLazyError={closeMdReader} />}
       <VillageMissionReader />
       {/* Who is on the way to him (come when done), each with a wave-off. */}
       <VillageComingStrip />

@@ -7,6 +7,7 @@
 // An image placement's position is the BOTTOM CENTRE of the board (ImagePlaneRenderer lifts the plane by h/2).
 
 import type { CatalogPlacement, CraftedPrimitive, CraftedScene } from './conjure/types'
+import { clamp } from './math'
 
 export type SlideStyle = 'boards' | 'stars'
 /** Where the slides stand: 'circle' (Hemisphere Circle, a curved amphitheatre), 'alley' (Arched Alley, a straight corridor with slides on both walls)
@@ -54,10 +55,6 @@ export function isSlideStyle(value: unknown): value is SlideStyle {
 
 export function isSlideLayoutKind(value: unknown): value is SlideLayoutKind {
   return value === 'circle' || value === 'alley' || value === 'zigzag'
-}
-
-function clamp(value: number, lo: number, hi: number): number {
-  return Math.min(hi, Math.max(lo, value))
 }
 
 /** The ground is 100 x 100 m around the centre; a circle's boards stay within this reach of it (board half-width and the star platform's rim fit in the rest). */

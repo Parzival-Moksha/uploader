@@ -8,7 +8,8 @@ import { agentAvatarLabel } from '../../lib/agent-avatar-catalog'
 import { avatarPortraitUrlForAvatar } from '../../lib/multiplayer-identity'
 import type { AgentWindow } from '../../lib/agent-window-types'
 import { getViewerUserIdClient } from '../../lib/viewer-identity-client'
-import { canListVoiceWindow, useVoiceInfo, voiceModelLine } from '../../lib/village/voice-window-menu'
+import { canListVoiceWindow, getVoiceInfo, useVoiceInfo, useVoiceWindowLinesVersion, voiceModelLine, type VoiceInfo } from '../../lib/village/voice-window-menu'
+import { matchesVoiceWindowSearch, normalizeSearchQuery } from '../../lib/village/agents-search'
 import { focusVillageVoiceWindow, getVillageAvatar, subscribeVillageAvatars } from './village-actions'
 import { statusColor } from './village-status'
 
@@ -74,15 +75,37 @@ export function AgentMenuRow({ id, ...props }: Omit<MenuRowProps, 'avatar'> & { 
   return <MenuRow {...props} avatar={avatar} />
 }
 
-function VoiceRow({ win, onPicked }: { win: AgentWindow; onPicked: () => void }) {
+/** Shared projection of a voice window's searchable + display fields (single source of truth). */
+function describeVoiceWindow(
+  win: AgentWindow,
+  linked: { label?: string | null; avatar3dUrl?: string | null } | undefined,
+  info: VoiceInfo | undefined,
+) {
+  const status = info?.status || 'idle'
+  const fallbackLabel = win.agentType === 'gemini' ? 'Gemini Live' : 'Realtime Voice'
+  const name = win.label || linked?.label || fallbackLabel
+  const modelLine = voiceModelLine(win.agentType, info?.model)
+  const color = statusColor(status === 'error' ? 'error' : status === 'idle' || status === 'stopped' ? 'idle' : 'working')
+  const avatar = linked?.avatar3dUrl || info?.avatar
+  return { name, status, fallbackLabel, modelLine, rawModel: info?.model, linkedLabel: linked?.label, color, avatar }
+}
+
+function VoiceRow({ win, query, onPicked }: { win: AgentWindow; query?: string; onPicked: () => void }) {
   const info = useVoiceInfo(win.id)
   const linked = useOasisStore(s => s.placedAgentAvatars.find(a => a.id === win.linkedAvatarId || a.linkedWindowId === win.id))
   const focused = useOasisStore(s => s.focusedAgentWindowId === win.id)
-  const status = info?.status || 'idle'
-  const color = statusColor(status === 'error' ? 'error' : status === 'idle' || status === 'stopped' ? 'idle' : 'working')
-  const fallback = win.agentType === 'gemini' ? 'Gemini Live' : 'Realtime Voice'
-  return <MenuRow name={win.label || linked?.label || fallback} label={status} model={voiceModelLine(win.agentType, info?.model)}
-    color={color} missions={0} focused={focused} avatar={linked?.avatar3dUrl || info?.avatar}
+  const desc = describeVoiceWindow(win, linked, info)
+  if (query && !matchesVoiceWindowSearch({
+    label: win.label,
+    linkedLabel: desc.linkedLabel,
+    fallbackLabel: desc.fallbackLabel,
+    agentType: win.agentType,
+    status: desc.status,
+    modelLine: desc.modelLine,
+    rawModel: desc.rawModel,
+  }, query)) return null
+  return <MenuRow name={desc.name} label={desc.status} model={desc.modelLine}
+    color={desc.color} missions={0} focused={focused} avatar={desc.avatar}
     onPick={() => { if (focusVillageVoiceWindow(win.id)) onPicked() }} />
 }
 
@@ -91,12 +114,35 @@ export function useVoiceWindows(stage: boolean) {
   return useOasisStore(useShallow(s => stage ? [] : s.placedAgentWindows.filter(w => canListVoiceWindow(w, viewer, s.behaviors[w.id]?.visible))))
 }
 
-export function VoiceMenuRows({ voices, onPicked }: { voices: AgentWindow[]; onPicked: () => void }) {
+/**
+ * Single filtered voice result set shared by VillageAgentsMenu counts, headings, rows, empty state, and Enter-to-open.
+ * Reads live status/model from voice-window-menu and linked avatar names from the store via the same matcher as VoiceRow.
+ */
+export function useFilteredVoiceWindows(voices: AgentWindow[], query: string): AgentWindow[] {
+  useVoiceWindowLinesVersion()
+  const linkedAvatars = useOasisStore(s => s.placedAgentAvatars)
+  if (normalizeSearchQuery(query).length === 0) return voices
+  return voices.filter(win => {
+    const linked = linkedAvatars.find(a => a.id === win.linkedAvatarId || a.linkedWindowId === win.id)
+    const desc = describeVoiceWindow(win, linked, getVoiceInfo(win.id))
+    return matchesVoiceWindowSearch({
+      label: win.label,
+      linkedLabel: desc.linkedLabel,
+      fallbackLabel: desc.fallbackLabel,
+      agentType: win.agentType,
+      status: desc.status,
+      modelLine: desc.modelLine,
+      rawModel: desc.rawModel,
+    }, query)
+  })
+}
+
+export function VoiceMenuRows({ voices, query = '', onPicked }: { voices: AgentWindow[]; query?: string; onPicked: () => void }) {
   if (!voices.length) return null
   return (
     <div className="flex flex-col gap-1 mt-2" data-voice-agents>
       <div className="kit-label">Realtime voice</div>
-      {voices.map(win => <VoiceRow key={win.id} win={win} onPicked={onPicked} />)}
+      {voices.map(win => <VoiceRow key={win.id} win={win} query={query} onPicked={onPicked} />)}
     </div>
   )
 }

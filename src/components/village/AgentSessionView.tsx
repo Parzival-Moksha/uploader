@@ -11,7 +11,9 @@ import { useOasisStore } from '../../store/oasisStore'
 import { effectiveStatus, selectHistoryCursor, type AgentLogEntry, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { DecisionCard } from './DecisionCards'
 import { OwnerAskShort, OwnerAskThread } from './OwnerAskCard'
-import { ToolCallCard, renderMarkdown } from '../../lib/anorak-renderers'
+import { MdTargetContext, ToolCallCard, renderMarkdown } from '../../lib/anorak-renderers'
+import { keepsWebWidget, threadFileName, threadTarget } from '../../lib/village/thread-target'
+import type { EngineAttachment } from '../../lib/agent-engine-types'
 import { MediaImageViewerContext } from '../forge/MediaBubble'
 import { TOOL_ICONS_MAP } from '../../lib/anorak-engine'
 import {
@@ -30,7 +32,7 @@ import { openVillageImages, pressVillageView } from './village-actions'
 import { AgentPanelHeaderTabs, setAgentPanelTab } from './AgentPanelTabs'
 import { hasBuildView } from '../../lib/village/village-build-figures'
 import { ParkedBanner } from './ParkedBanner'
-import { agentEngineFileUrl, getAgentEngineClient } from '../../lib/agent-engine-client'
+import { agentEngineFileUrl, ENGINE_OLDER_THAN_PAGE, getAgentEngineClient } from '../../lib/agent-engine-client'
 import { groupThread, threadImages, toolRunShape, type ThreadItem } from '../../lib/village/village-thread'
 import { exchangeLabel, talkBody, turnFrom, turnSentAt, type TalkTurn } from '../../lib/village/village-talk'
 import { useTalkMode } from '../../lib/village/village-talk-setting'
@@ -39,7 +41,8 @@ import { getOlderHistoryState, loadOlderHistory, noteThreadScroll, retryOlderHis
 import { anchorKeyNow, anchorOf, firstOpenThisPage, readThreadAnchor, scrollToAnchor, writeThreadAnchor, type ThreadAnchor } from './thread-anchor'
 import { groupsByEntry, pinKeyOf, threadWindowFor, threadWindowGrown, threadWindowStart } from '../../lib/village/thread-window'
 import { formatMessageTime, fullMessageTime } from '../../lib/village/message-time'
-import { waitsLabel } from '../../lib/village/message-waits'
+import { messageStateLabel } from '../../lib/village/message-read'
+import { canInterrupt } from '../../lib/village/village-interrupt'
 import { hideSpokenLive, splitSpoken } from '../../lib/village/village-spoken'
 import { withoutRawData } from '../../lib/village/raw-data'
 import { SpokenAgentContext, SpokenReply } from './CompanionToggles'
@@ -49,6 +52,7 @@ import { openMdReader } from '../../lib/village/md-reader'
 import { showNotice as noticeForFiles } from '../forge/GlobalNotice'
 import { isAcpRuntime } from '../../lib/agent-engine-types'
 import { Roll } from '@/components/ui-kit/Roll'
+import { formatBytes } from '@/lib/format-bytes'
 
 /** 2d: the side panel · 3d: the desk window (recent lines) · screen: the desk window zoomed in with F */
 
@@ -67,13 +71,13 @@ export function ContextMeter({ agent, compact = false }: { agent: EngineAgentSta
   const percent = ctx?.percent ?? null
   const color = percent === null ? '#64748b' : percent >= 85 ? '#ef4444' : percent >= 60 ? '#f59e0b' : '#22c55e'
   return (
-    <div className="flex min-w-0 items-center gap-2" title={ctx ? `${ctx.usedTokens ?? '?'} / ${ctx.maxTokens ?? '?'} tokens` : 'context unknown until the first turn'}>
+    <div className="flex min-w-0 items-center gap-2" title={ctx?.estimate ? `about ${ctx.usedTokens ?? '?'} tokens: an estimate of what it brings along from the app it moved from. The real number comes with its first answer` : ctx ? `${ctx.usedTokens ?? '?'} / ${ctx.maxTokens ?? '?'} tokens` : 'context unknown until the first turn'}>
       <span className="shrink-0 text-[10px] uppercase tracking-[0.12em] text-white/65">ctx</span>
       <div className={`relative h-1.5 ${compact ? 'w-16' : 'w-24'} shrink-0 overflow-hidden rounded-full bg-white/10`}>
         <div className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${Math.min(100, Math.max(percent ?? 0, percent ? 2 : 0))}%`, background: color }} />
       </div>
       <span className="truncate text-[10px] tabular-nums text-white/75">
-        {ctx ? `${formatTokens(ctx.usedTokens)}${ctx.maxTokens ? ` / ${formatTokens(ctx.maxTokens)}` : ''}${percent !== null ? ` · ${percent}%` : ''}` : 'n/a'}
+        {ctx ? `${ctx.estimate ? '~' : ''}${formatTokens(ctx.usedTokens)}${ctx.maxTokens ? ` / ${formatTokens(ctx.maxTokens)}` : ''}${percent !== null ? ` · ${percent}%` : ''}` : 'n/a'}
       </span>
     </div>
   )
@@ -156,7 +160,7 @@ function ReadImages({ files }: { files: Array<{ id: string; name: string }> }) {
           type="button"
           onClick={() => openImage(file.id, file.name)}
           title={`${file.name} · open`}
-          className="overflow-hidden rounded-md border border-white/15 transition-transform duration-300 hover:scale-[1.02] hover:border-cyan-300/60"
+          className="overflow-hidden rounded-md border border-white/15 transition-transform duration-300 hover:scale-[1.02] hover:border-[color-mix(in_srgb,currentColor_55%,transparent)]"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- served by the local engine, not optimizable */}
           <img src={agentEngineFileUrl(file.id)} alt={file.name} loading="lazy" draggable={false} className="block cursor-zoom-in max-h-[220px] max-w-full object-contain" />
@@ -215,10 +219,65 @@ function ReminderPill({ reminders }: { reminders: string[] }) {
   )
 }
 
+/** Files already on a sent-files card in this thread, as name and size: a reply's link to one draws no second player. */
+const ThreadSentContext = createContext<string>('')
+const sentKey = (file: { name: string; size: number | null }) => `\n${file.name}|${file.size}\n`
+
 /** Claude's markdown (headings, lists, bold, code, tables), the same renderer as Anorak Pro's window. */
-function Markdown({ text, className = '' }: { text: string; className?: string }) {
+function Markdown({ text, className = '', fileLinks }: { text: string; className?: string; fileLinks?: Record<string, EngineAttachment> }) {
   const rendered = useMemo(() => renderMarkdown(text), [text])
-  return <div className={`break-words ${className}`}>{rendered}</div>
+  const openImage = useContext(ThreadImagesContext)
+  const sent = useContext(ThreadSentContext)
+  const draw = useCallback(({ image, url, label }: { image: boolean; url: string; label: string }) => {
+    const kind = threadTarget(url)
+    // A web link opens outside the Oasis; pictures, players and embedded pages from the web stay as they are.
+    if (kind === 'web') return keepsWebWidget(url, image) ? undefined : <WebLink url={url} label={label} />
+    if (kind !== 'file') return undefined
+    const file = fileLinks && Object.hasOwn(fileLinks, url) ? fileLinks[url] : undefined
+    return file ? <LinkedFile file={file} label={label} openImage={openImage} carded={sent.includes(sentKey(file))} /> : <span data-thread-file-name title={url} className="text-slate-300">📄 {threadFileName(label, url)}</span>
+  }, [fileLinks, openImage, sent])
+  return <MdTargetContext.Provider value={draw}><div className={`break-words ${className}`}>{rendered}</div></MdTargetContext.Provider>
+}
+
+/** The engine opens it in his default browser; without that (an older engine), a new tab as before. */
+function WebLink({ url, label }: { url: string; label: string }) {
+  const open = (event: React.MouseEvent) => {
+    // A phone or another machine opens the link itself: the engine would open it on the PC.
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname)) return
+    event.preventDefault()
+    void getAgentEngineClient().cmd('openExternalUrl', { url }).catch(error => {
+      const why = error instanceof Error ? error.message : String(error)
+      if (why === ENGINE_OLDER_THAN_PAGE) window.open(url, '_blank', 'noopener,noreferrer')
+      else noticeForFiles(`The link did not open: ${why}`, 'warn')
+    })
+  }
+  return <a href={url} target="_blank" rel="noopener noreferrer" onClick={open} title={url} className="underline" style={{ color: '#38bdf8' }}>{label || url}</a>
+}
+
+/** A file a reply points at, drawn once as what it is. */
+function LinkedFile({ file, label, openImage, carded }: { file: EngineAttachment; label: string; openImage: (fileId: string, name: string) => void; carded: boolean }) {
+  const kind = attachmentKind(file)
+  const url = agentEngineFileUrl(file.id)
+  if (carded && (file.isImage || kind === 'audio' || kind === 'video')) {
+    const show = () => (file.isImage ? openImage(file.id, file.name) : openVillageImages([{ url, name: file.name, kind: kind === 'video' ? 'video' : undefined }], 0))
+    // The card above plays it; here only its name (sound has no full-screen viewer).
+    return kind === 'audio' ? <span className="text-slate-300">📄 {label || file.name}</span> : <button type="button" onClick={show} title={file.name} className="underline" style={{ color: '#38bdf8' }}>{label || file.name}</button>
+  }
+  if (file.isImage) {
+    return (
+      <button type="button" onClick={() => openImage(file.id, file.name)} title={`${file.name} · open`} className="my-1 block">
+        {/* eslint-disable-next-line @next/next/no-img-element -- served by the local engine, not optimizable */}
+        <img src={url} alt={label || file.name} loading="lazy" draggable={false} className="block cursor-zoom-in max-h-[220px] max-w-full rounded object-contain" />
+      </button>
+    )
+  }
+  if (kind === 'audio') return <VoiceClip fileId={file.id} name={file.name} />
+  if (kind === 'video') return <video controls preload="metadata" src={url} className="my-1 max-w-full rounded" style={{ maxHeight: 240 }} />
+  const open = () => {
+    if (kind === 'text') openMdReader({ fileId: file.id, name: file.name })
+    else void openOrDownload(file).catch(error => noticeForFiles(`${file.name}: ${error instanceof Error ? error.message : String(error)}`, 'warn'))
+  }
+  return <button type="button" onClick={open} title={file.name} className="underline" style={{ color: '#38bdf8' }}>{label || file.name}</button>
 }
 
 function Clip({ text, limit, className = '' }: { text: string; limit: number; className?: string }) {
@@ -239,29 +298,12 @@ function Clip({ text, limit, className = '' }: { text: string; limit: number; cl
 
 // ─── log entries ────────────────────────────────────────────────────────────
 
-function userStateLabel(entry: Extract<AgentLogEntry, { type: 'user' }>): string {
-  switch (entry.state) {
-    case 'waiting': return waitsLabel(entry.waits)
-    case 'queued': return 'sent mid-turn, waiting for a tool boundary'
-    case 'folded': return 'folded into the running turn'
-    case 'taken': return entry.midTurn ? 'ran as the next turn' : ''
-    default: return ''
-  }
-}
-
-function formatBytes(n: number | null): string {
-  if (n === null) return ''
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`
-  return `${(n / 1024 / 1024).toFixed(1)} MB`
-}
-
 /** A sent web page opens in his default browser from where it is (the owner, 6 Dec 13:46: no download prompt); an
  *  engine from before openSentPage, and any other file: downloaded in place, as before. */
 async function openOrDownload(file: { id: string; name: string }): Promise<void> {
   if (isSentPage(file)) {
     try { await getAgentEngineClient().cmd('openSentPage', { fileId: file.id }); return } catch (error) {
-      if (!/unknown command/i.test(error instanceof Error ? error.message : String(error))) throw error
+      if (!(error instanceof Error && error.message === ENGINE_OLDER_THAN_PAGE)) throw error
     }
   }
   await downloadInPlace(agentEngineFileUrl(file.id), file.name)
@@ -288,7 +330,7 @@ function SentFilesCard({ entry, compact }: { entry: Extract<AgentLogEntry, { typ
   return (
     <div className="rounded-2xl p-[1.5px]" style={{ background: 'linear-gradient(135deg, #22d3ee, #a78bfa 55%, #f472b6)' }}>
       <div className="rounded-[14px] bg-slate-950/90 px-3 py-2.5">
-        <div className="mb-2 flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.16em] text-cyan-200/80">
+        <div className="mb-2 flex items-center gap-1.5 text-[10px] font-black uppercase tracking-[0.16em] text-slate-200/85">
           <span aria-hidden>📬</span>
           <span>{entry.status === 'running' ? 'sending you something…' : `sent you ${what}`}</span>
         </div>
@@ -327,7 +369,7 @@ function SentFilesCard({ entry, compact }: { entry: Extract<AgentLogEntry, { typ
                 data-video-attachment
                 onClick={() => openVillageImages([{ url: agentEngineFileUrl(file.id), name: file.name, kind: 'video' }], 0)}
                 title={`${file.name} · play`}
-                className="group relative block overflow-hidden rounded-md border border-cyan-300/30 bg-black"
+                className="group relative block overflow-hidden rounded-md border border-white/25 bg-black"
                 style={{ width: compact ? 128 : 200 }}
               >
                 <video src={`${agentEngineFileUrl(file.id)}#t=0.5`} muted preload="metadata" playsInline className="block w-full object-cover opacity-80" style={{ maxHeight: compact ? 80 : 120 }} />
@@ -340,13 +382,13 @@ function SentFilesCard({ entry, compact }: { entry: Extract<AgentLogEntry, { typ
         {texts.length > 0 && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {texts.map(file => (
-              <span key={file.id} className="inline-flex overflow-hidden rounded-full border border-cyan-300/30 bg-cyan-400/10 text-[11px] text-cyan-100">
+              <span key={file.id} className="inline-flex overflow-hidden rounded-full border border-white/25 bg-white/10 text-[11px] text-slate-100">
                 <button
                   type="button"
                   data-text-attachment
                   onClick={() => openMdReader({ fileId: file.id, name: file.name })}
                   title={`${file.name} · read it here (and edit)`}
-                  className="px-2.5 py-1 hover:bg-cyan-400/20"
+                  className="px-2.5 py-1 hover:bg-white/15"
                 >
                   📖 {file.name}{file.size !== null ? ` · ${formatBytes(file.size)}` : ''}
                 </button>
@@ -355,7 +397,7 @@ function SentFilesCard({ entry, compact }: { entry: Extract<AgentLogEntry, { typ
                   onClick={() => { void downloadInPlace(agentEngineFileUrl(file.id), file.name).catch(error => noticeForFiles(`${file.name}: ${error instanceof Error ? error.message : String(error)}`, 'warn')) }}
                   title={`Download ${file.name}`}
                   aria-label={`Download ${file.name}`}
-                  className="border-l border-cyan-300/25 px-2 py-1 hover:bg-cyan-400/20"
+                  className="border-l border-white/20 px-2 py-1 hover:bg-white/15"
                 >
                   ⬇
                 </button>
@@ -371,7 +413,7 @@ function SentFilesCard({ entry, compact }: { entry: Extract<AgentLogEntry, { typ
                 type="button"
                 onClick={() => { void openOrDownload(file).catch(error => noticeForFiles(`${file.name}: ${error instanceof Error ? error.message : String(error)}`, 'warn')) }}
                 title={isSentPage(file) ? `Open ${file.name} in your browser` : `Download ${file.name}`}
-                className="rounded-full border border-cyan-300/30 bg-cyan-400/10 px-2.5 py-1 text-[11px] text-cyan-100 hover:bg-cyan-400/20"
+                className="rounded-full border border-white/25 bg-white/10 px-2.5 py-1 text-[11px] text-slate-100 hover:bg-white/15"
               >
                 {isSentPage(file) ? '🌐' : '📄'} {file.name}{file.size !== null ? ` · ${formatBytes(file.size)}` : ''}
               </button>
@@ -446,7 +488,7 @@ function UseApiKeyNotice({ text, agentId, className }: { text: string; agentId: 
 }
 
 // mute: a build's read-only session (buildOf): its lines are never voiced, not even on a click (Citizens, 2 Dec).
-const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false, dormant = false }: { entry: AgentLogEntry; compact: boolean; mute?: boolean; dormant?: boolean }) {
+const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false, dormant = false, atTurnEnd = false }: { entry: AgentLogEntry; compact: boolean; mute?: boolean; dormant?: boolean; /** Its app reads a message only when the turn is over. */ atTurnEnd?: boolean }) {
   const dim = entry.history ? 'opacity-90' : ''
   switch (entry.type) {
     case 'session':
@@ -456,7 +498,7 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false, 
         </div>
       )
     case 'user': {
-      const state = userStateLabel(entry)
+      const state = messageStateLabel(entry, atTurnEnd)
       // Task notifications and system reminders are Claude Code talking, not the owner: pills, not a prompt.
       const injected = hasInjectedText(entry.text) ? parseInjectedUserText(entry.text) : null
       const text = injected ? injected.text : entry.text
@@ -498,7 +540,7 @@ const LogEntryView = memo(function LogEntryView({ entry, compact, mute = false, 
         <div className={`${entry.parentToolUseId ? 'ml-3 border-l border-violet-300/30 pl-2 text-slate-200' : 'text-slate-100'} text-[12.5px] leading-relaxed ${dim}`}>
           {entry.parentToolUseId && <span className="mr-1 text-[9px] font-black uppercase tracking-[0.12em] text-violet-200/90">subagent</span>}
           {!compact && !entry.parentToolUseId && <div className="-mb-0.5 text-right"><MessageTime ts={entry.ts} /></div>}
-          <Markdown text={compact && said.text.length > 600 ? `${said.text.slice(0, 600)}…` : said.text} />
+          <Markdown text={compact && said.text.length > 600 ? `${said.text.slice(0, 600)}…` : said.text} fileLinks={entry.fileLinks} />
           {said.spoken && !compact && !mute && !entry.parentToolUseId && <SpokenReply spoken={said.spoken} />}
         </div>
       )
@@ -846,6 +888,8 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
     ? agent.subagents.find(sub => sub.key === focusedSubagent.key) || null
     : null
   const subagentId = subagent ? subagent.toolUseId || subagent.key : null
+  // Its last calls stay open only while a turn runs (village-thread.ts).
+  const running = subagent ? subagent.status === 'running' : canInterrupt(agent)
   // How the talk between agents shows in a thread (Settings > Agents; village-talk-setting.ts).
   const talkMode = useTalkMode()
   const items = useMemo(() => {
@@ -853,13 +897,13 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
     if (subagentId) {
       // Its own text counts as "the last text" here, so its finished tool runs fold like the main thread's.
       const own = log.filter(entry => (entry.type === 'text' || entry.type === 'tool') && entry.parentToolUseId === subagentId)
-      return groupThread(own.map(entry => ({ ...entry, parentToolUseId: null })))
+      return groupThread(own.map(entry => ({ ...entry, parentToolUseId: null })), 'open', running)
     }
     // The desk window shows the recent conversation; the side panel and the screen show all of it.
     // Village talk folds as he chose (Settings > Agents: Folded, Open, Hidden).
-    const grouped = groupThread(compact ? log.slice(-60) : log, talkMode)
+    const grouped = groupThread(compact ? log.slice(-60) : log, talkMode, running)
     return compact ? grouped.slice(-10) : grouped
-  }, [log, compact, subagentId, talkMode])
+  }, [log, compact, subagentId, talkMode, running])
   const canLoadOlder = Boolean(agent && !compact && !subagentId && selectHistoryCursor(agent))
   // Only the newest groups are drawn, more as he scrolls up (thread-window.ts; Perf, 27 Nov: a long thread was tens
   // of thousands of elements and a 600 ms frame on every E). The window starts at an entry's key, fixed when the
@@ -892,6 +936,8 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
     const list = index === -1 ? [{ id: fileId, name }] : images
     openVillageImages(list.map(image => ({ url: agentEngineFileUrl(image.id), name: image.name })), Math.max(0, index))
   }, [agentId])
+  const sentFiles = useOasisStore(state => (state.agentEngine.agents[agentId]?.log || [])
+    .flatMap(entry => (entry.type === 'tool' && entry.attachments ? entry.attachments.map(sentKey) : [])).join(''))
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Scrolled near the top: load the piece before. The list is column-reverse, so what is added above leaves the view
@@ -981,6 +1027,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
   return (
     <MediaImageViewerContext.Provider value={openThreadMedia}>
     <ThreadImagesContext.Provider value={openImage}>
+    <ThreadSentContext.Provider value={sentFiles}>
     <SpokenAgentContext.Provider value={agent.id}>
     <div className={`flex h-full min-h-0 flex-col gap-2 ${VILLAGE_TYPE_CLASS}`} style={{ fontFamily: VILLAGE_FONT_BODY }}>
       {header}
@@ -1035,7 +1082,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
         )}
         {shownItems.map(item => (
           <div key={item.key} data-thread-key={item.key} data-thread-entries={item.kind !== 'entry' ? item.entries.map(entry => entry.key).join(' ') : item.key}>
-            {item.kind === 'tools' ? <ToolRunRow item={item} compact={compact} /> : item.kind === 'talk' ? <VillageTalkRow item={item} agentName={agentDisplayName(agent)} compact={compact} /> : <LogEntryView entry={item.entry} compact={compact} mute={Boolean(agent.buildOf)} />}
+            {item.kind === 'tools' ? <ToolRunRow item={item} compact={compact} /> : item.kind === 'talk' ? <VillageTalkRow item={item} agentName={agentDisplayName(agent)} compact={compact} /> : <LogEntryView entry={item.entry} compact={compact} mute={Boolean(agent.buildOf)} atTurnEnd={isAcpRuntime(agent.runtime)} />}
           </div>
         ))}
         {!subagent && agent.live?.text && (
@@ -1049,6 +1096,7 @@ export function AgentSessionView({ agentId, variant, header }: AgentSessionViewP
       </div>
     </div>
     </SpokenAgentContext.Provider>
+    </ThreadSentContext.Provider>
     </ThreadImagesContext.Provider>
     </MediaImageViewerContext.Provider>
   )

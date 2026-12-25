@@ -1,7 +1,7 @@
 // Spoken replies without any key: the browser's built-in voices (the Web Speech API, which uses the voices
 // of the operating system). The village falls back to this when the page server has no ElevenLabs key.
-// No file is made and nothing leaves the machine. The mouth does not follow these voices yet: the browser
-// gives the page no audio to listen to.
+// No file is made and nothing leaves the machine. The browser gives the page no audio to analyse,
+// so village-companion.ts drives the mouth from a text-derived viseme timeline while it speaks.
 
 export function browserSpeechAvailable(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'

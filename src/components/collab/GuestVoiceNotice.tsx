@@ -2,6 +2,7 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import styles from './voice-layout.module.css'
+import { useKitStyle } from '@/components/ui-kit'
 import { useCollabSession } from '@/lib/collab/collab-session'
 
 // Measure wrapping and font changes. CSS accounts for the safe inset separately
@@ -24,6 +25,7 @@ export function reserveNoticeHeight(node: HTMLElement) {
 // Mount above the splash before Scene starts presence. The voice flag only
 // arrives with the seat, which can wake a listener immediately.
 export function GuestVoiceNotice() {
+  const kit = useKitStyle()
   const entered = useCollabSession(s => s.guestWorldIn)
   const [readable, setReadable] = useState(true)
   useEffect(() => {
@@ -38,7 +40,8 @@ export function GuestVoiceNotice() {
   }, [visible])
   if (!visible) return null
   return (
-    <p ref={notice} role="status" className={styles.lane + ' pointer-events-none fixed z-[9001] mx-auto rounded-xl bg-black/90 px-4 py-2 text-center text-sm leading-5 text-white'}
+    <p ref={notice} role="status" data-kit-style={kit} data-notice-stage={entered ? 'world' : 'joining'}
+      className={styles.lane + ' ' + styles.notice + (!entered ? ' ' + styles.joining : '') + ' pointer-events-none fixed z-[9001] mx-auto'}
       style={{ top: 'var(--voice-notice-top)' }}>
       If voice is on: When you talk or listen here, the sound goes through LiveKit, a company in the USA.
     </p>

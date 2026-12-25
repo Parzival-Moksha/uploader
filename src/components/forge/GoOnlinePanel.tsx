@@ -1,7 +1,8 @@
 'use client'
 
 // Live controls only. Room entry and returning from an online visit belong to WorldScopes.
-import { seatLabel, useRoomPeople } from '@/lib/collab/room-people'
+import { seatLabel, selectPerson, useRoomPeople } from '@/lib/collab/room-people'
+import { useWorldChat } from '@/lib/world-chat'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { KitButton, KitCard, KitChip, KitSlider, KitToggle } from '@/components/ui-kit'
 import { useLayer } from '@/lib/ui-kit/layers'
@@ -14,7 +15,7 @@ import type { OnlineUI } from '../online/online-ui'
 import { OWN_OASIS_LINE } from '@/lib/collab/visit-lines'
 import { ONLINE_CSS } from '../online/OnlineScope'
 
-function InviteQr({ link, large }: { link: string; large?: boolean }) {
+function InviteQr({ link, large }: { link: string; large?: string }) {
   const drawn = useMemo(() => {
     try {
       const code = encodeQr(link)
@@ -25,7 +26,7 @@ function InviteQr({ link, large }: { link: string; large?: boolean }) {
   return (
     <svg
       viewBox={`0 0 ${drawn.box} ${drawn.box}`}
-      className={large ? 'size-[min(90vw,90dvh)] shrink-0' : 'h-full w-full'}
+      className={large ?? 'h-full w-full'}
       shapeRendering="crispEdges"
       role="img"
       aria-label="Invite QR code"
@@ -56,7 +57,7 @@ export function CardVisibility() {
     <KitToggle data-collab-cards={hidden ? 'hidden' : 'shown'} checked={hidden}
       onChange={hide => change({ cards: hide ? 'hidden' : 'shown' })}
       name="Hide my agents" label="Hide my agents"
-      hint={hidden ? 'Your agent cards stay private.' : 'Others can see up to four of your cards.'} />
+      hint={hidden ? 'Your agents stay private.' : 'Others can see your agents here.'} />
   )
 }
 
@@ -67,8 +68,12 @@ function VoiceVolume() {
   if (typeof navigator !== 'undefined' && /iPhone|iPod/.test(navigator.userAgent)) {
     return <p className="kit-hint">Use the volume buttons on your iPhone. You can still mute individual people.</p>
   }
-  return <KitSlider label="Voice volume" value={volume} min={0} max={100} format={n => n + '%'} onChange={changeRoomVolume}
-    hint="Mute someone in People to stop hearing them. They can still hear you." />
+  return (
+    <div className="online-voice-volume" data-voice-volume="">
+      <KitSlider label="Voice volume" value={volume} min={0} max={100} format={n => n + '%'} width={160} onChange={changeRoomVolume} />
+      <p className="kit-hint">Mute someone in People to stop hearing them. They can still hear you.</p>
+    </div>
+  )
 }
 
 function RoomSwitches({ host }: { host: boolean }) {
@@ -105,18 +110,59 @@ function RoomSeats() {
   return (
     <section className="online-section space-y-2" data-collab-seats="">
       <h3 className="kit-label">Guests</h3>
-      {guests.map(seat => (
-        <div key={seat.sid} className="flex items-center gap-2" data-collab-seat={seat.sid} data-collab-seat-ghost={seat.ghost ? 'on' : 'off'}>
-          <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: seat.color }} />
-          <span className="min-w-0 flex-1 truncate" title={cleanText(seat.name, 32)}>{cleanText(seat.name, 32)}</span>
-          {seat.role && <span className="kit-hint">{seatLabel(seat)}</span>}
-          {threads.get(seat.sid)?.muted && <span className="kit-hint">Muted</span>}
-          {seat.ghost && <span className="kit-hint">Ghost</span>}
-          <KitChip tone="danger" data-collab-kick="" aria-label={'Remove ' + cleanText(seat.name, 32)}
-            title="Remove from the room and replace the old invite for everyone else."
-            onClick={() => kickCollabSeat(seat.sid)}>Remove</KitChip>
-        </div>
-      ))}
+      {guests.map(seat => {
+        const name = cleanText(seat.name, 32)
+        const muted = threads.get(seat.sid)?.muted === true
+        return (
+          <div key={seat.sid} className="flex items-center gap-2" data-collab-seat={seat.sid} data-collab-seat-ghost={seat.ghost ? 'on' : 'off'}>
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: seat.color }} />
+            {seat.role && !seat.ghost ? (
+              <button type="button" className="min-w-0 flex-1 truncate text-left underline decoration-current/35 underline-offset-2 hover:decoration-current"
+                title={name} onClick={() => selectPerson(seat.sid)}>{name}</button>
+            ) : (
+              <span className="min-w-0 flex-1 truncate" title={name}>{name}</span>
+            )}
+            {seat.role && <span className="kit-hint">{seatLabel(seat)}</span>}
+            {muted && <span className="kit-hint">Muted</span>}
+            {seat.ghost && <span className="kit-hint">Ghost</span>}
+            <KitChip tone="danger" data-collab-kick="" aria-label={'Remove ' + name}
+              title="Remove from the room and replace the old invite for everyone else."
+              onClick={() => kickCollabSeat(seat.sid)}>Remove</KitChip>
+          </div>
+        )
+      })}
+    </section>
+  )
+}
+
+function RoomPeopleList() {
+  const mySid = useWorldChat(s => s.localSessionId)
+  const threads = useRoomPeople(s => s.threads)
+  const seats = useCollabSession(s => s.seats)
+  const others = seats.filter(seat => !seat.ghost && seat.sid !== mySid)
+  if (!others.length) return null
+  return (
+    <section className="online-section space-y-2" data-collab-people="">
+      <h3 className="kit-label">People</h3>
+      {others.map(seat => {
+        const name = cleanText(seat.name, 32)
+        const muted = threads.get(seat.sid)?.muted === true
+        return (
+          <div key={seat.sid} className="flex items-center gap-2" data-collab-person={seat.sid}>
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: seat.color }} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-semibold" title={name}>{name}</div>
+              {(seat.role || muted) && (
+                <div className="kit-hint">{[seat.role ? seatLabel(seat) : '', muted ? 'Muted' : ''].filter(Boolean).join(' · ')}</div>
+              )}
+            </div>
+            {seat.role && (
+              <KitChip data-collab-person-open={seat.sid} aria-label={'Open ' + name}
+                onClick={() => selectPerson(seat.sid)}>Open</KitChip>
+            )}
+          </div>
+        )
+      })}
     </section>
   )
 }
@@ -125,8 +171,9 @@ function RoomSeats() {
  * Render the QR locally. Only the host sees a link explicitly supplied for this room.
  * browser: the one link that opens the world in a browser and, pasted under Join, in an installed Oasis. Without it
  * (the server has browser visits off) the link and the code are for installed ones only.
+ * typed: the code for whoever has no camera, under the enlarged QR beside the bare address, never inside it.
  */
-function Invite({ link, code, browser, worldName }: { link: string | null; code: string | null; browser: boolean; worldName: string }) {
+function Invite({ link, code, browser, worldName, typed }: { link: string | null; code: string | null; browser: boolean; worldName: string; typed?: string | null }) {
   const [big, expand] = useState(false)
   const projector = useRef<HTMLDialogElement>(null)
   // The native top layer covers the HUD and escapes the menu's scrolling frame.
@@ -177,7 +224,11 @@ function Invite({ link, code, browser, worldName }: { link: string | null; code:
         className="pointer-events-auto fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden border-0 bg-white p-0 text-black backdrop:bg-white">
         <button type="button" aria-label="Close enlarged QR code" onClick={() => projector.current?.close()}
           className="flex h-full w-full cursor-zoom-out touch-manipulation flex-col items-center justify-center gap-[1dvh] bg-white font-sans text-black">
-          {big && <InviteQr link={link} large />}
+          {big && <InviteQr link={link} large={typed ? 'size-[min(90vw,62dvh)] shrink-0' : 'size-[min(90vw,90dvh)] shrink-0'} />}
+          {typed && <span className="text-center leading-tight" data-qr-typed="">
+            <span className="block text-[clamp(18px,5vmin,48px)]">Or open <strong>{new URL(COLLAB_PUBLIC_ORIGIN).host}</strong> and type</span>
+            <strong className="block font-mono text-[clamp(40px,13vmin,150px)] tracking-[.12em]" dir="ltr">{typed.slice(0, 3)} {typed.slice(3)}</strong>
+          </span>}
           <span dir="auto" className="max-w-[94vw] truncate text-[clamp(12px,2.4vmin,22px)] leading-tight">{cleanText(worldName, 64)}</span>
         </button>
       </dialog>}
@@ -232,12 +283,13 @@ export function GoOnlinePanel({ onlineRoom, settingsOpen = false, worldName }: {
       {/* Keep connection and microphone state visible while the owner adjusts the world. */}
       {settingsOpen ? <RoomVoice /> : <>
         {/* One link for everybody where browser visits are on. The code is in Settings then. */}
-        {visitorLink ? <Invite browser worldName={inviteName} key={visitorLink} link={visitorLink} code={null} />
+        {visitorLink ? <Invite browser worldName={inviteName} key={visitorLink} link={visitorLink} code={null} typed={code?.length === 6 ? code : null} />
           : host && live && <Invite browser={false} worldName={inviteName} key={JSON.stringify([link, code])} link={link && link.length > 6 && normalInvite(link, COLLAB_PUBLIC_ORIGIN) || null}
             code={code?.length === 6 ? code : null} />}
         {visiting !== null && live && <div className="kit-hint" data-own-oasis="">{OWN_OASIS_LINE}</div>}
         <RoomSwitches host={host} />
         {host && live && <RoomSeats />}
+        {!host && live && <RoomPeopleList />}
       </>}
     </div>
   )

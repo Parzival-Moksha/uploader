@@ -7,7 +7,7 @@
 // whatever stands in front of it, the same size at any distance in the world (it shrinks with distance like any object),
 // turning on its vertical axis to face the camera. Its button is a mesh (R3F pointer events). Not shown in the Studio.
 
-import { useRef, useState } from 'react'
+import { Suspense, useRef, useState } from 'react'
 import { useFrame, type ThreeEvent } from '@react-three/fiber'
 import { Text } from '@react-three/drei'
 import * as THREE from 'three'
@@ -107,7 +107,8 @@ export function PlazaSign3D({ position, title, titleColor = '#a7f3d0', button, l
           <planeGeometry args={[W, H]} />
           <meshBasicMaterial color="#020617" transparent opacity={0.88} toneMapped={false} />
         </mesh>
-        {elements}
+        {/* Its own boundary: while the font loads only the words wait, never the scene. */}
+        <Suspense fallback={null}>{elements}</Suspense>
       </group>
     </group>
   )

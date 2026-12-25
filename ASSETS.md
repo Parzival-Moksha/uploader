@@ -123,7 +123,7 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/oasislogo.jpg` | 1 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/portal-thumbs/` | 20 | the Oasis | Made for the Oasis; MIT with the code |
 | `public/skies/` | 22 | the Oasis | Made for the Oasis (generated panoramas, 2026-11-09); MIT with the code |
-| `public/sky-thumbs/` | 31 | the Oasis | Pictures of the skies this Oasis ships, cut at the horizon: of its own generated skies (MIT with the code) and of CC0 1.0 skies (Poly Haven, ambientCG) |
+| `public/sky-thumbs/` | 32 | the Oasis | Pictures of the skies this Oasis ships, cut at the horizon: of its own generated skies (MIT with the code) and of CC0 1.0 skies (Poly Haven, ambientCG) |
 | `public/splash/` | 15 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/studio-pack/captions-demo/` | 1 | the Oasis | Made by us: the Oasis owner's own screen recording (27 Nov 2026: his webcam and a still of an Oasis world), captions rendered by Tyler; no other person in it |
 | `public/studio-pack/fillers-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (2 Dec 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
@@ -145,8 +145,9 @@ Each avatar states its licence and author inside the file (VRM metadata); the cu
 | `public/studio-pack/thumbnails-demo/5_` | 1 | the Oasis | Made by us: drawn locally (no AI) from a frame of an Oasis village render; MIT with the code |
 | `public/studio-pack/vfx-demo/` | 1 | the Oasis | Made by us: the owner's own on-camera take (the Daily Pill of 29 Nov 2026), cut by Tyler; the founder's likeness, shipped on his own word of 1 Dec 2026; MIT with the code |
 | `public/thumbs/` | 2099 | the Oasis | Made for the Oasis (pictures of the models above); MIT with the code |
-| `public/ui/` | 239 | the Oasis | Made for the Oasis (generated art); MIT with the code |
+| `public/ui/` | 243 | the Oasis | Made for the Oasis (generated art); MIT with the code |
 | `public/ui/keys-open/` | 32 | https://github.com/simple-icons/simple-icons | Brand icons from Simple Icons 16.39.0, CC0-1.0; the marks belong to their owners and are not under the Oasis's licence (see NOTICE.md there) |
+| `public/vendor/draco/` | 5 | Google Draco glTF decoder (unmodified, from three.js 0.162.0; its licence beside it) | Apache-2.0 |
 | `public/vendor/livekit-client-` | 2 | LiveKit client SDK for the browser (livekit-client 2.26.3, unmodified UMD build; its licence beside it) | Apache-2.0 |
 | `public/vendor/pdfjs/` | 4 | Mozilla pdf.js (pdfjs-dist 4.10.38, unmodified build files) | Apache-2.0 |
 | `public/voice/` | 1 | the Oasis | Made for the Oasis; MIT with the code |
@@ -353,25 +354,6 @@ Why: personal recording.
 
 - `public/audio/04515/welcome-sam.json`
 - `public/audio/04515/welcome-sam.mp3`
-
-### test files of the asset pipeline (14 files, 88.1 MiB)
-
-Why: not part of the product.
-
-- `public/_quality-check/Anna_L1_1k.bin`
-- `public/_quality-check/Anna_L1_1k.vrm`
-- `public/_quality-check/Anna_L2_512.bin`
-- `public/_quality-check/Anna_L2_512.vrm`
-- `public/_quality-check/Prop_Crate_L1_1k.glb`
-- `public/_quality-check/Prop_Crate_L2_512.glb`
-- `public/_quality-check/Prop_Crate_Large_L1_1k.glb`
-- `public/_quality-check/Prop_Crate_Large_L2_512.glb`
-- `public/_quality-check/baseColor_1.jpg`
-- `public/_quality-check/conj_mn6ogn4ae05j_L1_1k.glb`
-- `public/_quality-check/conj_mn6ogn4ae05j_L2_512.glb`
-- `public/_quality-check/manifest.json`
-- `public/_quality-check/metallicRoughness_1.jpg`
-- `public/_quality-check/normal_1.png`
 
 ### uploaded pictures (12 files, 31.0 MiB)
 

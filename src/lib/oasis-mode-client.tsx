@@ -1,6 +1,7 @@
 'use client'
 
 import { createContext, useContext, type ReactNode } from 'react'
+import { isHostedBuild } from './hosted-build'
 
 export type ClientOasisMode = 'local' | 'hosted'
 export type ClientOasisRole = 'local' | 'hosted-user' | 'hosted-admin'
@@ -97,7 +98,7 @@ export function useIsHostedOasis(): boolean {
   const mode = useClientOasisMode()
   // A failed session init can leave the runtime context at its local default.
   // A hosted build must keep local account/key forms out even in that state.
-  return process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted' || mode === 'hosted'
+  return isHostedBuild() || mode === 'hosted'
 }
 
 export function useOasisCapabilities(): ClientOasisCapabilities {

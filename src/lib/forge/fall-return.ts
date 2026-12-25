@@ -1,7 +1,8 @@
 import { effectiveWorldSceneKey } from '../collab/collab-session'
 import type { WorldSpawn, ZoneStart } from '../world-spawn'
 import { isAirborne, type Body } from './jump'
-import { floorAt, standingClear, RADIUS, STEP, type SolidQuery } from './solids'
+import { guardStep } from './ground-guard'
+import { floorAt, moveWithSolids, standingClear, RADIUS, STEP, type SolidMove, type SolidQuery } from './solids'
 import { sampleTerrainHeightAt, TERRAIN_MIN_HEIGHT, TERRAIN_WORLD_SIZE } from './terrain-brush'
 
 /** Enough time to finish a jump or use Sky Leap. A real lower floor always wins, however far down. */
@@ -64,11 +65,14 @@ interface Course {
   terrainHeights: number[]
 }
 
-interface Step {
+interface ReturnContext {
   world: string
   course: Course
   relief: boolean
   solids: SolidQuery
+}
+
+interface Step extends ReturnContext {
   x: number
   z: number
   yaw: number
@@ -86,9 +90,9 @@ export function terrainCarries(groundTiles: Record<string, string>, relief: bool
     (relief && y > TERRAIN_MIN_HEIGHT && Math.max(Math.abs(x), Math.abs(z)) <= TERRAIN_WORLD_SIZE / 2)
 }
 
-const terrainHere = (s: Step, x: number, z: number, y: number) => terrainCarries(s.course.groundTiles, s.relief, x, z, y)
+const terrainHere = (s: ReturnContext, x: number, z: number, y: number) => terrainCarries(s.course.groundTiles, s.relief, x, z, y)
 
-function surface(s: Step, x: number, z: number, y: number) {
+function surface(s: ReturnContext, x: number, z: number, y: number) {
   const floor = floorAt(s.solids, x, z, y)
   if (floor !== null) return floor
   const terrain = sampleTerrainHeightAt(s.course.terrainHeights, x, z)
@@ -97,7 +101,7 @@ function surface(s: Step, x: number, z: number, y: number) {
 
 // Recheck the whole footprint at return time. A platform may have moved,
 // or a wall may have been built between take-off and landing.
-function safeAt(s: Step, at: WorldSpawn): WorldSpawn | null {
+function safeAt(s: ReturnContext, at: WorldSpawn): WorldSpawn | null {
   const [x, y, z] = at.position
   const feet = surface(s, x, z, y)
   if (feet === null || Math.abs(feet - y) > STEP || !standingClear(s.solids, x, z, feet)) return null
@@ -175,6 +179,42 @@ export class FallReturn {
     }
   }
 
+  /** Only a step from a floor into empty air needs a return search. Never
+   * trap someone already off the floor, e.g. after a jump on a deleted course. */
+  guardCourseStep(s: ReturnContext, fromX: number, fromZ: number, feetY: number, moved: SolidMove, walls = s.solids): SolidMove {
+    if (surface(s, moved.x, moved.z, moved.feetY) !== null || surface(s, fromX, fromZ, feetY) === null) return moved
+    if (this.world === s.world && !this.lost && this.returnSpot(s)) return moved
+
+    // Keep a supported component along the lip. This is a different move, so
+    // check it against the walking walls and recheck where they deflect it.
+    if (moved.x !== fromX && moved.z !== fromZ) {
+      const slide = guardStep(fromX, fromZ, moved.x, moved.z, (x, z) => surface(s, x, z, feetY) !== null)
+      if (slide.blocked && (slide.x !== fromX || slide.z !== fromZ)) {
+        const checked = moveWithSolids(walls, fromX, fromZ, slide.x, slide.z, feetY)
+        if (surface(s, checked.x, checked.z, checked.feetY) !== null) return { ...checked, blocked: true }
+      }
+    }
+    return { x: fromX, z: fromZ, feetY, blocked: true }
+  }
+
+  // Read only. Check again at the end of the fall, since floors and people can move.
+  private returnSpot(s: ReturnContext): WorldSpawn | null {
+    for (const point of [this.safe, this.zone, this.older, s.course.worldSpawn, this.entry, s.course.worldZoneStarts?.[0]]) {
+      if (!point) continue
+      let back = safeAt(s, point)
+      // Another walker may now occupy the checkpoint. Keep the same
+      // level and prefer a clear place nearby before losing progress.
+      for (let i = 0; !back && i < 16; i++) {
+        const a = i * Math.PI / 4
+        const r = i < 8 ? 0.75 : 1.5
+        const [px, py, pz] = point.position
+        back = safeAt(s, { position: [px + r * Math.cos(a), py, pz + r * Math.sin(a)], yaw: point.yaw })
+      }
+      if (back) return back
+    }
+    return null
+  }
+
   step(s: Step, now = performance.now()): { ground: number; back?: WorldSpawn } {
     if (s.world !== this.world) {
       this.reset()
@@ -206,18 +246,8 @@ export class FallReturn {
 
     const drop = this.lastFloor - body.y
     if (drop >= FALL_DISTANCE && body.vy < 0) {
-      for (const point of [this.safe, this.zone, this.older, s.course.worldSpawn, this.entry, s.course.worldZoneStarts?.[0]]) {
-        if (!point) continue
-        let back = safeAt(s, point)
-        // Another walker may now occupy the checkpoint. Keep the same
-        // level and prefer a clear place nearby before losing progress.
-        for (let i = 0; !back && i < 16; i++) {
-          const a = i * Math.PI / 4
-          const r = i < 8 ? 0.75 : 1.5
-          const [px, py, pz] = point.position
-          back = safeAt(s, { position: [px + r * Math.cos(a), py, pz + r * Math.sin(a)], yaw: point.yaw })
-        }
-        if (!back) continue
+      const back = this.returnSpot(s)
+      if (back) {
         this.returnedAt = now
         this.lastFloor = back.position[1]
         return { ground: this.lastFloor, back }

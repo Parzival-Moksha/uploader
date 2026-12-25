@@ -37,6 +37,12 @@ export interface MultiplayerRoomPlayer {
   updatedAt: number
   /** In an Online World, from the server: came by a link, or with their own Oasis. */
   role?: 'visitor' | 'installed'
+  /** Remote agent body relayed by a Collab Room (not a human player). */
+  isAgent?: boolean
+  /** Server-verified seat id of the human who owns this remote agent. */
+  agentOwnerSid?: string
+  /** Server-verified display name of the human who owns this remote agent. */
+  agentOwnerName?: string
 }
 
 export interface MultiplayerRoomJoinOptions {
@@ -110,6 +116,8 @@ interface RoomPlayerSchema {
   yaw: number
   animState: string
   updatedAt: number
+  /** The demo's rooms number their seats from 1; 0 or absent everywhere else. */
+  seat?: number
   // PvP fields — present once the server schema is updated.
   hp?: number
   maxHp?: number
@@ -246,7 +254,8 @@ export interface MultiplayerRoomConnection {
 }
 
 export interface MultiplayerRoomConnectArgs extends MultiplayerRoomJoinOptions {
-  onPlayersChanged: (players: MultiplayerRoomPlayer[]) => void
+  /** The others in the room, and this page's own seat number (0: this room has none). */
+  onPlayersChanged: (players: MultiplayerRoomPlayer[], seat: number) => void
   onConnectionState?: (state: 'connecting' | 'connected' | 'closed' | 'error', detail?: string) => void
   onMutation?: (payload: unknown) => void
   onChat?: (message: MultiplayerRoomChatMessage) => void
@@ -436,16 +445,19 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
   const emit = () => {
     const state = room.state as RoomStateSchema | undefined
     if (!state?.players) {
-      args.onPlayersChanged([])
+      args.onPlayersChanged([], 0)
       return
     }
     const players: MultiplayerRoomPlayer[] = []
     // Also build a PvP snapshot that includes the local player (HUD needs
     // its own HP/mana/alive flags from the room when in a PvP world).
     const pvpPlayers: PvpPlayerSnapshot[] = []
+    let seat = 0
     state.players.forEach((player: RoomPlayerSchema, sessionId: string) => {
       if (sessionId !== room.sessionId) {
         players.push(snapshotPlayer(sessionId, player))
+      } else {
+        seat = player.seat || 0
       }
       pvpPlayers.push({
         sessionId,
@@ -462,7 +474,7 @@ export async function connectToWorldRoom(args: MultiplayerRoomConnectArgs): Prom
       })
     })
     log('state change, peers=', players.length, 'total=', state.players.size)
-    args.onPlayersChanged(players)
+    args.onPlayersChanged(players, seat)
     notifyPlayerState(pvpPlayers)
   }
 

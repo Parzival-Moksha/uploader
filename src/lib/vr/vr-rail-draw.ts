@@ -46,7 +46,7 @@ export const VR_RAIL_DEFAULTS: Record<VrRailId, Omit<VrRailItem, 'id'>> = {
   world: { label: 'World', accent: '#22D3EE' },
   spells: { label: 'Spells', accent: '#FBBF24' },
   character: { label: 'Character', accent: '#C4B5FD' },
-  upgrade: { label: 'Upgrade', sublabel: 'new version ready', accent: '#34D399' },
+  upgrade: { label: 'Update', sublabel: 'ready', accent: '#34D399' },
   agents: { label: 'Agents', accent: '#34D399' },
 }
 
@@ -207,8 +207,10 @@ export interface VrRailPageState {
   id: VrRailPageId
   notice?: string
   upgradeReady?: boolean
-  /** The update's own words ("Building · 40%", "New version ready"), shown as its status. */
+  /** The update's own words ("Building · 40%", "Update · ready"), shown as its status. */
   upgradeLabel?: string
+  /** Current button word ("Build", "Building", "Update", "Updating", "Build failed", "Restart"). */
+  upgradeButtonLabel?: string
   hosted?: boolean
   hover?: VrMenuHitId | null
   pressed?: VrMenuHitId | null
@@ -226,10 +228,10 @@ export function vrRailPageText(state: VrRailPageState): { heading: string; lines
         ? { heading: 'No agents here', lines: ['No agents run on this Oasis. They live in your own Oasis, on your computer.'] }
         : { heading: 'The list is not in VR yet', lines: ['Point at an agent and press the right trigger to choose it, or X for the next one needing you.', 'The agent panel shows the one you chose.'] }
     case 'upgrade':
-      if (state.hosted) return { heading: 'Nothing to upgrade here', lines: ['New versions are for your own Oasis.'] }
+      if (state.hosted) return { heading: 'Nothing to update here', lines: ['New versions are for your own Oasis.'] }
       return state.upgradeReady
-        ? { heading: state.upgradeLabel || 'New version ready', lines: ['Switching reloads the page, so it happens on the desktop.', 'Take the headset off (or Exit VR), then press New version ready on the desktop.'] }
-        : { heading: state.upgradeLabel || 'No new version waiting', lines: ['When one is built, this page says so.'] }
+        ? { heading: state.upgradeLabel || 'Update · ready', lines: ['Updating reloads the page, so it happens on the desktop.', 'Take the headset off (or Exit VR), then press Update on the desktop.'] }
+        : { heading: state.upgradeLabel || 'No update waiting', lines: ['Building happens on the desktop. When a copy is ready, press Update on the desktop.'] }
   }
 }
 
@@ -246,7 +248,8 @@ export function drawVrRailPage(ctx: CanvasRenderingContext2D, state: VrRailPageS
     drawPlate(ctx, kind, label, x, y, w, h, u, { hover: state.hover === id, pressed: state.pressed === id, size: 13 * u })
     hits.push({ id, x, y, w, h })
   }
-  const item = { id: state.id, ...VR_RAIL_DEFAULTS[state.id] }
+  const baseItem = { id: state.id, ...VR_RAIL_DEFAULTS[state.id] }
+  const item = state.id === 'upgrade' && state.upgradeButtonLabel ? { ...baseItem, label: state.upgradeButtonLabel } : baseItem
   // The title, as the menu's pages have it.
   ctx.textAlign = 'center'
   ctx.font = forgedFont('title', 24 * u)

@@ -51,6 +51,8 @@ export interface SolidQuery {
   surfaces?: ModelSurfaces
   groundless?: boolean
   loading?: boolean
+  /** True when the world has authored floor-bearing geometry (even if pending or past PENDING_GIVE_UP_MS). */
+  hasAuthoredFloors?: boolean
 }
 
 const bottomOf = (s: Solid) => s.cy - s.hy
@@ -177,7 +179,13 @@ export class SolidIndex {
   private cells = new Map<string, number[]>()
   private seen: Uint32Array
   private stamp = 0
-  constructor(solids: Solid[], readonly surfaces?: ModelSurfaces, readonly groundless = false, readonly loading = false) {
+  constructor(
+    solids: Solid[],
+    readonly surfaces?: ModelSurfaces,
+    readonly groundless = false,
+    readonly loading = false,
+    readonly hasAuthoredFloors = false,
+  ) {
     this.solids = solids
     this.seen = new Uint32Array(solids.length)
     solids.forEach((s, i) => {

@@ -3,10 +3,11 @@
 import { matchesControl } from '@/lib/controls/keybindings'
 import { useControlKey } from '@/lib/controls/use-keybindings'
 
-import { type ClipboardEvent, FormEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type ClipboardEvent, type CSSProperties, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useAudioManager } from '@/lib/audio-manager'
 import { useUILayer } from '@/lib/input-manager'
+import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { removeWorldChatImagesOf, sanitizeChatDisplayName, sanitizeChatDisplayText, sendWorldChatImage, sendWorldChatMessage, useWorldChat } from '@/lib/world-chat'
 import { useCollabSession, type CollabRole } from '@/lib/collab/collab-session'
 import { chatClosedLine } from '@/lib/collab/speak'
@@ -15,7 +16,7 @@ import { resolveVisitorDisplayName } from '@/lib/multiplayer-identity'
 import { useWizardDockVersion, wizardDockInset } from '@/lib/forge/wizard-dock'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
 import { GameMenuButton } from '@/components/forge/GameMenuButton'
-import { PrivateNotice, RoomPersonCard } from './RoomPersonCard'
+import { PrivateNotice, RoomAgentCard, RoomPersonCard } from './RoomPersonCard'
 import { seatLabel, selectPerson, useRoomPeople } from '@/lib/collab/room-people'
 import { useKeyboardInset } from '@/lib/keyboard-inset'
 
@@ -31,8 +32,17 @@ const CHAT_CSS = `
 [data-world-chat-form][data-kit-style="parchment"] input { background: #fff8e2; border-color: #6b4a1e; color: #2b1a08; }
 [data-world-chat-form][data-kit-style="parchment"] input::placeholder { color: rgba(43,26,8,0.6); }
 [data-world-chat-form] .kit-btn { padding: 8px 12px 7px; font-size: 11px; letter-spacing: 0.08em; white-space: nowrap; }
+[data-world-chat-people-list] { background: rgba(10,12,18,0.96); border: 1px solid rgba(255,255,255,0.22); border-radius: 10px; color: #f5f1e6; box-shadow: 0 10px 28px rgba(0,0,0,0.68); }
+[data-world-chat-people-list][data-kit-style="glass"] { background: color-mix(in srgb, var(--kit-glass-bg, rgba(31,33,37,0.1)) 22%, rgba(10,13,20,0.94)); border-color: color-mix(in srgb, var(--kit-glass-border, rgba(255,255,255,0.18)) 65%, rgba(255,255,255,0.28)); color: #f4f8fc; }
+[data-world-chat-people-list][data-kit-style="forged"] { border: 2px solid #8a6a30; border-radius: 4px; background: linear-gradient(180deg, rgba(16,17,22,0.98), rgba(9,10,14,0.99)); color: #f1dca8; }
+[data-world-chat-people-list][data-kit-style="parchment"] { background: #e8d5a8; border: 2px solid #6b4a1e; color: #2b1a08; }
+[data-world-chat-people-list][data-kit-style="rune"] { background: linear-gradient(180deg, #352717, #1c140c); border: 1px solid #b89358; color: #f6e7c8; }
 /* On a phone the open box stands over the bottom edge, where the stick and the button column are: while you type they step aside (Citizens, 14 Dec: the box covered Jump and the top of Dash). */
 :root[data-world-chat-open] [data-mobile-joystick], :root[data-world-chat-open] [data-mobile-stack] { visibility: hidden !important; pointer-events: none !important; }
+/* Landscape phone with room voice: keep chat, person cards and remote agent cards to the right of TALK (left: 144..264px) and bounded by the smaller of keyboard-visible height and FULLSCREEN/FPS clearance. */
+@media (min-width: 480px) and (max-height: 540px) {
+  :root[data-world-chat-open][data-world-chat-voice] [data-world-chat-form] { left: 274px !important; right: 12px !important; width: auto !important; max-height: min(var(--chat-kb-max-h, calc(100dvh - 76px)), calc(100dvh - 76px)) !important; }
+}
 `
 
 export function isTypingTarget(target: EventTarget | null): boolean {
@@ -72,11 +82,13 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   const canRemoveImages = useWorldChat(state => state.canRemoveImages)
   const roomSeats = useCollabSession(state => state.seats)
   const person = useRoomPeople(state => state.selected)
+  const remoteAgent = useRoomPeople(state => state.selectedAgent)
   const threads = useRoomPeople(state => state.threads)
   const onlineHost = useCollabSession(s => s.onlineIsHost)
   const visiting = useCollabSession(s => s.visitor)
   const collabRole = useCollabSession(state => state.role)
   const collabTalk = useCollabSession(state => state.switches.talk)
+  const voiceOffered = useCollabSession(state => state.voiceOffered)
   const canSpeak = useCollabSession(state => state.canSpeak)
   const speak = useCollabSession(state => state.onlineWorld?.speak)
   const closedLine = chatClosedLine(canSpeak, speak)
@@ -88,6 +100,7 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   const dockInset = typeof window === 'undefined' ? 0 : wizardDockInset(window.innerWidth)
   const rightOfDock = dockInset > 0 ? { right: dockInset + 16 } : undefined
   const [draft, setDraft] = useState('')
+  const [peopleOpen, setPeopleOpen] = useState(false)
   const [now, setNow] = useState(Date.now())
   const inputRef = useRef<HTMLInputElement | null>(null)
   const kitLook = useKitStyle()
@@ -96,14 +109,29 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
   useEffect(() => { setTouch(window.matchMedia('(pointer: coarse)').matches) }, [])
   const keyboard = useKeyboardInset(touch && open)
   const lastSoundIdRef = useRef<string | null>(null)
+  const onlinePeople = collabRole === 'online' || (collabRole === 'guest' && visiting)
+  const otherSeats = useMemo(
+    () => (onlinePeople ? roomSeats.filter(seat => !seat.ghost && seat.role && seat.sid !== localSessionId) : []),
+    [onlinePeople, roomSeats, localSessionId],
+  )
+  const closeChat = useCallback(() => setOpen(false), [setOpen])
 
   useUILayer('world-chat', visible && open)
+  useRailMenuExclusion('chat', Boolean(visible && open), closeChat)
   // Tell the touch controls to step aside while the box is open (the page root carries it for as long as the box stands).
   useEffect(() => {
     if (!touch || !open) return
     document.documentElement.setAttribute('data-world-chat-open', '')
-    return () => document.documentElement.removeAttribute('data-world-chat-open')
-  }, [touch, open])
+    if (voiceOffered) document.documentElement.setAttribute('data-world-chat-voice', '')
+    else document.documentElement.removeAttribute('data-world-chat-voice')
+    return () => {
+      document.documentElement.removeAttribute('data-world-chat-open')
+      document.documentElement.removeAttribute('data-world-chat-voice')
+    }
+  }, [touch, open, voiceOffered])
+  useEffect(() => {
+    if (!open || !otherSeats.length) setPeopleOpen(false)
+  }, [open, otherSeats.length, roomEpoch])
 
   useEffect(() => {
     if (visible || !open) return
@@ -281,8 +309,15 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
         <>
           <style>{CHAT_CSS}</style>
           <RoomPersonCard key={roomEpoch + '-' + person} sid={person} style={touch
-            ? { left: 8, right: 8, width: 'auto', bottom: keyboard.inset + 8, maxHeight: keyboard.visibleHeight ? keyboard.visibleHeight - 16 : 'calc(100dvh - 16px)' }
+            ? ({ left: 8, right: 8, width: 'auto', bottom: keyboard.inset + 8, maxHeight: keyboard.visibleHeight ? Math.max(0, keyboard.visibleHeight - 16) : 'calc(100dvh - 16px)', '--chat-kb-max-h': keyboard.visibleHeight ? `${Math.max(0, keyboard.visibleHeight - 16)}px` : 'calc(100dvh - 16px)' } as CSSProperties)
             : { ...rightOfDock, maxHeight: 'calc(100dvh - 2rem)' }} />
+        </>
+      ) : open && remoteAgent ? (
+        <>
+          <style>{CHAT_CSS}</style>
+          <RoomAgentCard key={roomEpoch + '-' + remoteAgent.id} agent={remoteAgent} style={touch
+            ? ({ left: 8, right: 8, width: 'auto', bottom: keyboard.inset + 8, '--chat-kb-max-h': keyboard.visibleHeight ? `${Math.max(0, keyboard.visibleHeight - 16)}px` : 'calc(100dvh - 16px)' } as CSSProperties)
+            : rightOfDock} />
         </>
       ) : open ? (
         <form
@@ -291,11 +326,25 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
           data-kit-style={kitLook}
           onSubmit={submit}
           className="fixed bottom-4 right-4 z-[calc(var(--z-hud)_+_40)] flex w-[min(420px,calc(100vw-2rem))] items-center gap-2 p-2 font-mono shadow-[0_0_40px_rgba(0,0,0,0.5)]"
-          style={touch ? { left: 8, right: 8, width: 'auto', bottom: keyboard.inset + 8 } : rightOfDock}
+          style={touch ? ({ left: 8, right: 8, width: 'auto', bottom: keyboard.inset + 8, '--chat-kb-max-h': keyboard.visibleHeight ? `${Math.max(0, keyboard.visibleHeight - 16)}px` : 'calc(100dvh - 16px)' } as CSSProperties) : rightOfDock}
         >
           <style>{CHAT_CSS}</style>
           <KitButton type="button" aria-label="Close chat" onClick={() => setOpen(false)} className="!min-w-0 shrink-0 !px-3">x</KitButton>
-          <div className={`h-2 w-2 shrink-0 rounded-full ${connected ? 'bg-emerald-300' : 'bg-red-300'}`} />
+          {otherSeats.length > 0 ? (
+            <button
+              type="button"
+              data-world-chat-people-btn=""
+              aria-label={`People in this world (${otherSeats.length})`}
+              aria-expanded={peopleOpen}
+              onClick={() => setPeopleOpen(o => !o)}
+              className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-md border border-current/20 bg-white/10 px-2 py-1 text-[11px] font-bold"
+            >
+              <span className={`h-2 w-2 shrink-0 rounded-full ${connected ? 'bg-emerald-300' : 'bg-red-300'}`} />
+              <span>{otherSeats.length}</span>
+            </button>
+          ) : (
+            <div className={`h-2 w-2 shrink-0 rounded-full ${connected ? 'bg-emerald-300' : 'bg-red-300'}`} />
+          )}
           <input
             ref={inputRef}
             value={draft}
@@ -308,6 +357,41 @@ export function WorldChatOverlay({ visible = true }: { visible?: boolean }) {
             className="disabled:opacity-45"
           />
           <KitButton type="submit" variant="primary" disabled={!connected || closedLine !== null || !draft.trim()} className="shrink-0">Send</KitButton>
+          {peopleOpen && otherSeats.length > 0 ? (
+            <div
+              data-ui-panel
+              data-world-chat-people-list=""
+              data-kit-style={kitLook}
+              role="region"
+              aria-label="People in this world"
+              className="absolute bottom-full left-0 mb-2 flex max-h-[min(44dvh,220px)] w-[min(280px,100%)] flex-col gap-1.5 overflow-y-auto p-2.5 text-xs"
+            >
+              <div className="flex items-center justify-between border-b border-current/15 pb-1 text-[10px] font-black uppercase tracking-[0.14em] opacity-80">
+                <span>People</span>
+                <button type="button" aria-label="Close people list" onClick={() => setPeopleOpen(false)} className="px-1.5 py-0.5 text-xs font-bold">✕</button>
+              </div>
+              {otherSeats.map(seat => {
+                const name = sanitizeChatDisplayName(seat.name) || 'Player'
+                const muted = threads.get(seat.sid)?.muted === true
+                return (
+                  <button
+                    key={seat.sid}
+                    type="button"
+                    data-world-chat-person={seat.sid}
+                    onClick={() => { setPeopleOpen(false); selectPerson(seat.sid) }}
+                    className="flex min-h-[36px] w-full items-center gap-2 rounded-md border border-current/15 bg-current/[0.06] px-2 py-1 text-left transition hover:bg-current/[0.14]"
+                  >
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: seat.color }} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-bold"><bdi>{name}</bdi></span>
+                      <span className="block truncate text-[10px] opacity-75">{seatLabel(seat)}{muted ? ' · Muted' : ''}</span>
+                    </span>
+                    <span className="shrink-0 text-[10px] font-bold uppercase tracking-wider opacity-80">Open</span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
           {talkNotice ? (
             <div className="absolute -top-7 left-2 right-2 truncate rounded bg-amber-950/90 px-2 py-1 text-[11px] text-amber-100" data-world-chat-talk-note="" role="status">{talkNotice}</div>
           ) : null}

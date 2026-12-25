@@ -7,16 +7,27 @@
 // pass gives the same picture. Those are switched to a single pass. Closed shapes (boxes,
 // spheres) keep the two passes: there the back faces must be drawn first to look right.
 
-import type { Material, Object3D } from 'three'
+import type { BufferGeometry, Material, Object3D } from 'three'
 
 const DOUBLE_SIDE = 2
 const FLAT_GEOMETRIES = new Set(['PlaneGeometry', 'CircleGeometry', 'RingGeometry', 'ShapeGeometry'])
 
 type Drawable = Object3D & { isMesh?: boolean; geometry?: { type?: string }; material?: Material | Material[] }
+type RenderMaterial = Material & {
+  onBeforeRender: (...args: [unknown, unknown, unknown, BufferGeometry, ...unknown[]]) => void
+}
+const restoreDrawHook = new WeakMap<Material, () => void>()
 
 /** A material three would draw in two passes, each time marking it changed. */
 export function isTwoPassTransparent(material: Material): boolean {
   return material.transparent === true && material.side === DOUBLE_SIDE && material.forceSinglePass === false
+}
+
+function restoreTwoPass(material: Material): void {
+  material.forceSinglePass = false
+  delete material.userData.oasisSinglePass
+  restoreDrawHook.get(material)?.()
+  restoreDrawHook.delete(material)
 }
 
 /**
@@ -32,15 +43,28 @@ export function singlePassFlatTransparents(root: Object3D): number {
     if (!mesh.isMesh || !mesh.material) return
     const isFlat = FLAT_GEOMETRIES.has(mesh.geometry?.type ?? '')
     for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-      if (!isTwoPassTransparent(material)) continue
+      if (!isTwoPassTransparent(material) && !material.userData.oasisSinglePass) continue
       ;(isFlat ? flat : closed).add(material)
     }
   })
+  for (const material of closed) {
+    if (material.userData.oasisSinglePass) restoreTwoPass(material)
+  }
   let switched = 0
   for (const material of flat) {
-    if (closed.has(material)) continue
+    if (closed.has(material) || !isTwoPassTransparent(material)) continue
     material.forceSinglePass = true
     material.userData.oasisSinglePass = true
+    // Three checks forceSinglePass after this hook, including meshes added between scans.
+    const target = material as RenderMaterial
+    restoreDrawHook.get(material)?.()
+    const before = target.onBeforeRender
+    const guard: RenderMaterial['onBeforeRender'] = (...args) => {
+      if (!FLAT_GEOMETRIES.has(args[3].type)) restoreTwoPass(target)
+      before.apply(target, args)
+    }
+    target.onBeforeRender = guard
+    restoreDrawHook.set(material, () => { if (target.onBeforeRender === guard) target.onBeforeRender = before })
     switched += 1
   }
   return switched
@@ -58,9 +82,7 @@ export function setRenderHygieneEnabled(next: boolean, root: Object3D | null): v
     const material = (object as Drawable).material
     if (!material) return
     for (const m of Array.isArray(material) ? material : [material]) {
-      if (!m.userData.oasisSinglePass) continue
-      m.forceSinglePass = false
-      delete m.userData.oasisSinglePass
+      if (m.userData.oasisSinglePass) restoreTwoPass(m)
     }
   })
 }

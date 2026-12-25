@@ -32,6 +32,7 @@ import { ONLINE_SPEAK, type OnlineSpeak, type OnlineWorldMeta } from './collab-o
 import { COLLAB_GLB_ID, clearCollabAvatarAccess, isShippedGalleryAvatar, setCollabAvatarAccess, uploadOwnCollabAvatar } from './collab-avatar-client'
 import { COLLAB_IMAGE_ID, clearCollabImageAccess, setCollabImageAccess } from './collab-image-client'
 import { withoutOwnFiles, withPlainNames } from './own-files'
+import { startOnlineCombat, type OnlineCombat } from './collab-combat'
 import { cleanRoomMutation, cleanRoomWorld, closeOnlineModels, openOnlineModels, restOnlineModels } from './online-world-models'
 
 export interface CollabHello {
@@ -89,6 +90,8 @@ export interface CollabHandlers {
   onMutRefused?: (why: 'read-only' | 'too big') => void
   /** Online Oasis v1: Online Missions list changed; refetch GET /collab/missions. */
   onMissionsChanged?: (rev: number) => void
+  /** Online Worlds: the 24-body room cap trimmed this seat's agent list to `max`. */
+  onAgentsCap?: (max: number, roomMax: number) => void
   /** The room ended (the host stopped it, it expired, or the host was gone too long). */
   onEnded: (why: string) => void
   /** The socket dropped without the room ending. */
@@ -228,14 +231,19 @@ function finite(value: unknown, fallback = 0): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
 
-function playerFrom(raw: Record<string, unknown>, id: string, isAgent: boolean): MultiplayerRoomPlayer {
+function playerFrom(raw: Record<string, unknown>, id: string, isAgent: boolean, ownerFallback?: string): MultiplayerRoomPlayer {
   const p = Array.isArray(raw.p) ? raw.p : []
   const avatar = typeof raw.avatar === 'string' && isSafeStaticPath(raw.avatar) ? raw.avatar : undefined
-  const name = typeof raw.name === 'string' ? raw.name.slice(0, 40) : (isAgent ? 'Agent' : 'Guest')
+  const name = typeof raw.name === 'string' ? raw.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40) : ''
+  const ownerSid = isAgent && typeof raw.ownerSid === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(raw.ownerSid) ? raw.ownerSid : undefined
+  const rawOwnerName = isAgent && typeof raw.ownerName === 'string'
+    ? raw.ownerName.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40)
+    : ''
+  const ownerName = isAgent ? (rawOwnerName || ownerFallback || undefined) : undefined
   return {
     sessionId: isAgent ? `${AGENT_PREFIX}${id}` : id,
     playerId: isAgent ? `${AGENT_PREFIX}${id}` : `collab:${id}`,
-    displayName: name,
+    displayName: name || (isAgent ? 'Agent' : 'Guest'),
     avatarUrl: avatar,
     ...(!isAgent && typeof raw.glb === 'string' && COLLAB_GLB_ID.test(raw.glb) ? { collabGlb: raw.glb } : {}),
     color: typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color) ? raw.color : '#38bdf8',
@@ -244,6 +252,7 @@ function playerFrom(raw: Record<string, unknown>, id: string, isAgent: boolean):
     animState: typeof raw.anim === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(raw.anim) ? raw.anim : 'idle',
     updatedAt: Date.now(),
     ...(!isAgent && (raw.role === 'visitor' || raw.role === 'installed') ? { role: raw.role } : {}),
+    ...(isAgent ? { isAgent: true, ...(ownerSid ? { agentOwnerSid: ownerSid } : {}), ...(ownerName ? { agentOwnerName: ownerName } : {}) } : {}),
   }
 }
 
@@ -267,6 +276,9 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
     const isOnline = hello.role === 'online'
     const visitor = isOnline && hello.visitor === true
     let canEditOnline = false
+    /** Fights: an Online World whose server knows them (its welcome says so). */
+    let combat: OnlineCombat | null = null
+    const endCombat = () => { combat?.stop(); combat = null }
     let dm: DirectMode | undefined
     const directMode = (mode: unknown) => isOnline && (mode === 'free' || mode === 'ask') ? mode : undefined
     const otherSeat = (who: unknown): who is string => typeof who === 'string' && who !== sid
@@ -297,8 +309,18 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
       const list = people
         .filter(entry => entry.sid !== sid && typeof entry.sid === 'string')
         .map(entry => playerFrom(entry, entry.sid as string, false))
+      const ownerNames = new Map<string, string>()
+      for (const entry of people) {
+        if (typeof entry.sid === 'string' && typeof entry.name === 'string') {
+          const clean = entry.name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40)
+          if (clean) ownerNames.set(entry.sid, clean)
+        }
+      }
       for (const agent of agents) {
-        if (typeof agent.id === 'string') list.push(playerFrom(agent, agent.id, true))
+        if (typeof agent.id === 'string') {
+          const fallback = typeof agent.ownerSid === 'string' ? ownerNames.get(agent.ownerSid) : undefined
+          list.push(playerFrom(agent, agent.id, true, fallback))
+        }
       }
       handlers.onPlayers(list)
       const seats: CollabSeat[] = []
@@ -443,6 +465,10 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           const resume = !host && typeof msg.resume === 'string' && TOKEN.test(msg.resume) ? msg.resume : undefined
           const worldMeta = isOnline ? sanitizeOnlineWorldMeta(msg.world) ?? undefined : undefined
           canEditOnline = isOnline && msg.canEdit === true
+          if (worldMeta && sid && msg.combat === true) {
+            combat = startOnlineCombat(sid, (message, optional) => { if (!ended) send(message, optional) })
+            combat.setPvp(worldMeta.pvp === true)
+          }
           // 4B: this seat's token for the avatar routes (a header, never a URL), then its own body if it is not a gallery one.
           seat = typeof msg.seat === 'string' ? msg.seat : ''
           setCollabAvatarAccess(hello.endpoint, seat)
@@ -532,9 +558,9 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
                 void uploadOwnCollabAvatar(upload)
               }
             },
-            sendVitals() { /* no combat in a collab room */ },
+            sendVitals() { /* a fight's health is the room's (collab-combat.ts) */ },
             async dispose() {
-              ended = true; resetVoiceQueue()
+              ended = true; resetVoiceQueue(); endCombat()
               pendingAvatarUpload = null
               clearCollabAvatarAccess(seat)
               clearCollabImageAccess(seat)
@@ -608,15 +634,29 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
         case 'players':
           people = Array.isArray(msg.list) ? msg.list.filter(x => x && typeof x === 'object') as Record<string, unknown>[] : []
           hidden = Math.max(0, Math.min(99, Math.floor(finite(msg.hidden))))
+          combat?.setPeople(people)
           publish()
           return
         case 'left':
           people = people.filter(entry => entry.sid !== msg.sid)
+          combat?.setPeople(people)
           publish()
+          return
+        case 'bolt':
+        case 'hit':
+        case 'up':
+          combat?.frame(msg)
           return
         case 'agents':
           agents = Array.isArray(msg.list) ? msg.list.filter(x => x && typeof x === 'object') as Record<string, unknown>[] : []
           publish()
+          return
+        case 'agents-cap':
+          if (isOnline && !visitor && welcomed && !ended) {
+            const max = Math.max(0, Math.floor(finite(msg.max, 0)))
+            const roomMax = Math.max(1, Math.floor(finite(msg.roomMax, 24)))
+            handlers.onAgentsCap?.(max, roomMax)
+          }
           return
         // Private traffic has its own sink. No public chat, agent input, avatar bubble or logging.
         case 'dm-muted':
@@ -723,6 +763,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           canEditOnline = msg.canEdit === true
           dm = directMode(msg.dm)
           canTalk = voiceOffered && sanitizeCollabCanTalk(msg)
+          combat?.setPvp(worldMeta.pvp === true)
           handlers.onWorldMeta?.(worldMeta, canEditOnline, msg.canSpeak !== false)
           return
         }
@@ -792,7 +833,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           return
         }
         case 'ended':
-          ended = true; resetVoiceQueue()
+          ended = true; resetVoiceQueue(); endCombat()
           // A visitor whose time is up, or whose room server restarts, comes in again (collab-presence.ts).
           if (visitor && (msg.why === 'expired' || msg.why === 'stopped')) restOnlineModels(seat)
           else closeOnlineModels(seat)
@@ -800,7 +841,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
           return
         case 'kicked':
           if (!welcomed || ended) return
-          ended = true; resetVoiceQueue()
+          ended = true; resetVoiceQueue(); endCombat()
           closeOnlineModels(seat)
           handlers.onEnded('kicked')
           return
@@ -808,7 +849,7 @@ export function connectToCollabRoom(hello: CollabHello, handlers: CollabHandlers
     }
 
     ws.onclose = event => {
-      resetVoiceQueue()
+      resetVoiceQueue(); endCombat()
       if (!welcomed) {
         if (busy || event.code === 4503) {
           reject(new CollabBusy())

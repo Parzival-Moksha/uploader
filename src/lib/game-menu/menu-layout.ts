@@ -19,8 +19,9 @@ export interface MenuLayout {
 const REGION_WIDTH = 0.6
 const REGION_TOP = 0.33
 const REGION_BOTTOM = 0.91
-const TITLE_TOP = 0.105
-const TITLE_BOTTOM = 0.29
+const TITLE_WIDTH = 0.8
+const TITLE_TOP = 0.03
+const TITLE_BOTTOM = 0.32
 const MAX_ASPECT = 1.7 // widest a tile gets (w / h)
 const MIN_ASPECT = 0.85 // tallest
 const MAX_TILE_WIDTH = 460
@@ -29,7 +30,7 @@ export function menuLayout(viewW: number, viewH: number, count: number): MenuLay
   const w = Math.max(320, viewW)
   const h = Math.max(240, viewH)
   const region: MenuRect = { x: w * (1 - REGION_WIDTH) / 2, y: h * REGION_TOP, w: w * REGION_WIDTH, h: h * (REGION_BOTTOM - REGION_TOP) }
-  const title: MenuRect = { x: region.x, y: h * TITLE_TOP, w: region.w, h: h * (TITLE_BOTTOM - TITLE_TOP) }
+  const title: MenuRect = { x: w * (1 - TITLE_WIDTH) / 2, y: h * TITLE_TOP, w: w * TITLE_WIDTH, h: h * (TITLE_BOTTOM - TITLE_TOP) }
   const gap = Math.round(Math.max(8, Math.min(28, Math.min(w, h) * 0.022)))
   const n = Math.max(1, count)
 

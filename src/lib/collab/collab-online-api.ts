@@ -156,6 +156,7 @@ export function prepareImportSnapshot(rawWorld: Record<string, unknown>): Record
     lights: rawWorld.lights ?? rawWorld.worldLights,
     skyBackgroundId: rawWorld.skyBackgroundId ?? rawWorld.worldSkyBackground,
     spawn: rawWorld.spawn ?? rawWorld.worldSpawn,
+    zoneStarts: rawWorld.zoneStarts ?? rawWorld.worldZoneStarts,
     paintStrokes: rawWorld.paintStrokes,
     text3dObjects: rawWorld.text3dObjects,
   })
@@ -288,7 +289,7 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
     method: 'GET' | 'POST' | 'DELETE',
     path: string,
     body?: Record<string, unknown>,
-    options: { retried?: boolean; freshAssertion?: boolean } = {},
+    options: { retried?: boolean; freshAssertion?: boolean; noRetry?: boolean } = {},
   ): Promise<T> {
     const info = await ensureSession(options.retried)
     const payload = options.freshAssertion
@@ -311,12 +312,13 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
       throw new OnlineApiError(0, 'network', 'Could not reach Online Oasis right now.')
     }
     const json = await res.json().catch(() => null) as (T & { error?: string; what?: string }) | null
-    if (res.status === 401 && !options.retried) {
+    if (res.status === 401 && !options.retried && !options.noRetry) {
       cached = null
       return request<T>(method, path, body, { ...options, retried: true })
     }
     if (!res.ok || !json) {
-      throw new OnlineApiError(res.status, json?.error || 'error', safeErrorMessage(res.status, json?.error, json?.what))
+      const code = res.ok && !json ? 'malformed' : (json?.error || 'error')
+      throw new OnlineApiError(res.status, code, safeErrorMessage(res.status, json?.error, json?.what))
     }
     return json
   }
@@ -347,8 +349,16 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
       inflightHandshake = null
     },
     async listMyWorlds() {
-      const res = await request<{ worlds: OnlineWorldMeta[] }>('GET', '/worlds/mine')
-      return Array.isArray(res.worlds) ? res.worlds : []
+      const res = await request<{ worlds?: unknown }>('GET', '/worlds/mine')
+      const validEntry = (entry: unknown): entry is OnlineWorldMeta => {
+        if (!entry || typeof entry !== 'object') return false
+        const w = entry as Record<string, unknown>
+        return typeof w.id === 'string' && w.id.trim().length > 0 && typeof w.name === 'string' && w.mine === true
+      }
+      if (!Array.isArray(res.worlds) || !res.worlds.every(validEntry)) {
+        throw new OnlineApiError(200, 'malformed', 'Could not read your Online Worlds list.')
+      }
+      return res.worlds
     },
     async listPublicWorlds(page = 0) {
       const p = Math.max(0, Math.floor(page))
@@ -383,7 +393,10 @@ export function createOnlineApiClient(customDeps: Partial<OnlineApiDeps> = {}): 
       return res.world
     },
     async deleteWorld(id) {
-      await request<{ ok: true }>('POST', `/worlds/${encodeURIComponent(id)}/delete`, {}, { freshAssertion: true })
+      const res = await request<{ ok?: unknown }>('POST', `/worlds/${encodeURIComponent(id)}/delete`, {}, { freshAssertion: true, noRetry: true })
+      if (res.ok !== true) {
+        throw new OnlineApiError(200, 'malformed', 'Could not read the server reply.')
+      }
     },
     async listRevisions(id) {
       const res = await request<{ revisions: OnlineWorldRevision[] }>('GET', `/worlds/${encodeURIComponent(id)}/revisions`)

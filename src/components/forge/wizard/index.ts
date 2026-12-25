@@ -1,1 +1,0 @@
-export { WizardConsole } from '../WizardConsole'

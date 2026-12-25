@@ -27,6 +27,7 @@ import { MindcraftVoiceCards } from './VillageVoiceWidget'
 import { MindcraftWindowScope } from './mindcraft-window-scope'
 import { CompanyMindcraft } from './CompanyMindcraft'
 import { formatClock, type MindcraftBook, type WorkSnapshot } from '../../lib/village/work-vow'
+import { workingWords } from '../../lib/village/message-read'
 
 export const MINDCRAFT_TABS = [
   { id: 'carbon' as const, label: 'Carbon' },
@@ -54,7 +55,7 @@ function TodayBox({ tab, snapshot, mine, theirs, working }: { tab: 'carbon' | 's
     const helper = a && a.status !== 'working' ? a.subagents?.find(h => h.status === 'running') : undefined
     if (helper) return `${w.name}\u0001${`helper: ${helper.description || 'working'}`.slice(0, 90)}`
     const todo = a?.todos?.find(t => t.status === 'in_progress')
-    return `${w.name}\u0001${(todo?.activeForm || todo?.content || a?.statusReason || '').slice(0, 90)}`
+    return `${w.name}\u0001${(todo?.activeForm || todo?.content || (a ? workingWords(a) : '')).slice(0, 90)}`
   }).join('\u0002'))
   const list = doing ? doing.split('\u0002').map(item => { const [name, what] = item.split('\u0001'); return { name, what } }) : []
   const carbon = tab === 'carbon'

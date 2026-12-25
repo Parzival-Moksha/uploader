@@ -1,3 +1,5 @@
+import { clamp } from '../math'
+
 export type TerrainBrushDirection = 'up' | 'down'
 export type TerrainBrushMode = 'texture' | 'sculpt'
 
@@ -127,10 +129,6 @@ export function applyTerrainBrush(
   }
 
   return next
-}
-
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value))
 }
 
 function getTerrainGridHeight(heights: number[], ix: number, iz: number): number {

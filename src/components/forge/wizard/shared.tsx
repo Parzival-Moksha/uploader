@@ -8,7 +8,41 @@ import { useEffect, useState } from 'react'
 import type { ConjureStatus, ConjuredAsset, RemeshQuality } from '../../../lib/conjure/types'
 import { PROVIDERS, REMESH_PRESETS } from '../../../lib/conjure/types'
 import { useThumbnailStore } from '../../../lib/thumbnail-store'
-import { kitConfirm } from '@/components/ui-kit'
+import { KitCard, KitChip, kitConfirm, useKitStyle } from '@/components/ui-kit'
+import type { MenuStyleId } from '@/lib/ui-kit/menu-look'
+
+/** Solid theme-matched surface for the floating Remesh preset menu so card thumbnails/text never bleed through. */
+export const REMESH_MENU_SURFACES: Record<MenuStyleId, { background: string; color: string; borderColor: string }> = {
+  glass: { background: '#141821', color: '#eef1f5', borderColor: 'rgba(255, 255, 255, 0.22)' },
+  forged: { background: '#181410', color: '#f4e3be', borderColor: '#b98a3a' },
+  parchment: { background: '#f5e6c4', color: '#2d1b07', borderColor: '#6e4a22' },
+  rune: { background: '#1b130b', color: '#f0d199', borderColor: '#b89358' },
+}
+
+export function RemeshPresetMenu({ onSelect }: { onSelect: (quality: RemeshQuality) => void }) {
+  const kitStyle = useKitStyle()
+  return (
+    <KitCard
+      data-remesh-menu="1"
+      className="absolute bottom-full right-0 mb-1 !p-1 overflow-hidden z-10 shadow-xl"
+      style={REMESH_MENU_SURFACES[kitStyle]}
+    >
+      {(Object.entries(REMESH_PRESETS) as [RemeshQuality, { polycount: number; label: string }][]).map(([quality, preset]) => (
+        <button
+          key={quality}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            onSelect(quality)
+          }}
+          className="block w-full text-left text-[10px] px-3 py-1.5 font-mono rounded hover:bg-[color-mix(in_srgb,currentColor_12%,transparent)] transition-colors whitespace-nowrap"
+        >
+          {preset.label}
+        </button>
+      ))}
+    </KitCard>
+  )
+}
 
 export const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
@@ -357,32 +391,21 @@ export function GalleryItem({ asset, onDelete, isInWorld, onPlace, onRemove: _on
             {/* Remesh button — for textured meshy assets */}
             {canRemesh && onRemesh && (
               <div className="relative">
-                <button
+                <KitChip
+                  pressed={remeshOpen}
                   onClick={(e) => { e.stopPropagation(); setRemeshOpen(!remeshOpen) }}
-                  className="text-[10px] py-0.5 px-1.5 rounded border transition-colors font-mono text-cyan-400/80 border-cyan-500/20 hover:text-cyan-300 hover:border-cyan-500/40 bg-cyan-500/5"
+                  className="!py-0.5 !px-1.5 !text-[10px]"
                   title={`Retopologize (${pricing?.post_remesh ?? 0.25} cr)`}
                 >
                   Remesh <span className="text-[8px] opacity-60">{pricing?.post_remesh ?? 0.25}cr</span> &#9660;
-                </button>
+                </KitChip>
                 {remeshOpen && (
-                  <div
-                    className="absolute bottom-full right-0 mb-1 rounded-lg border border-gray-700/50 overflow-hidden z-10"
-                    style={{ background: 'rgba(15, 15, 15, 0.95)' }}
-                  >
-                    {(Object.entries(REMESH_PRESETS) as [RemeshQuality, { polycount: number; label: string }][]).map(([quality, preset]) => (
-                      <button
-                        key={quality}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setRemeshOpen(false)
-                          onRemesh(asset.id, quality)
-                        }}
-                        className="block w-full text-left text-[10px] px-3 py-1.5 font-mono text-gray-400 hover:text-cyan-300 hover:bg-cyan-500/10 transition-colors whitespace-nowrap"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
+                  <RemeshPresetMenu
+                    onSelect={(quality) => {
+                      setRemeshOpen(false)
+                      onRemesh(asset.id, quality)
+                    }}
+                  />
                 )}
               </div>
             )}

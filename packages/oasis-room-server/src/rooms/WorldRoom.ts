@@ -19,12 +19,14 @@ import { applyRoomWorldCommand } from '../world-reducer.js'
 import { joinerNeedsSnapshot } from '../join-snapshot.js'
 import { HeldSeats } from '../held-seats.js'
 import { freeRoomNumber, takeRoomNumber } from '../room-numbers.js'
-import { COPY_FULL, COPY_FULL_CODE, claimCopyRoom, copyNumberOf, readCommonsCopies, releaseCopyRoom } from '../commons-copies.js'
+import { COPY_FULL, COPY_FULL_CODE, claimCopyRoom, copyNumberOf, maxClientsForWorld, readCommonsCopies, readCommonsMaxClients, releaseCopyRoom } from '../commons-copies.js'
+import { freeSeatNumber } from '../seat-number.js'
 import { RoomMinuteStats, minuteStartOf, statsWorldName, writeRoomMinute } from '../room-stats.js'
 import { seatReservationSeconds } from '../seat-reservation.js'
 import { PendingSeats, TOO_MANY_PENDING, TOO_MANY_PENDING_CODE, matchmakeAddress } from '../pending-seats.js'
 
 const COMMONS_COPIES = readCommonsCopies()
+const COMMONS_MAX_CLIENTS = readCommonsMaxClients()
 const SEAT_RESERVATION_S = seatReservationSeconds(process.env.OASIS_ROOM_SEAT_RESERVATION_S)
 /** Matchmade seats not yet taken, per visitor and address (pending-seats.ts). */
 const PENDING_SEATS = new PendingSeats(SEAT_RESERVATION_S * 1000)
@@ -998,11 +1000,11 @@ export class WorldRoom extends Room<WorldRoomState> {
   }
 
   override onCreate(options: JoinOptions): void {
-    this.maxClients = resolveMaxClients()
     const worldId = sanitizeWorldId(options.worldId)
     if (!worldId) {
       throw new Error('worldId is required to create a WorldRoom')
     }
+    this.maxClients = maxClientsForWorld(worldId, resolveMaxClients(), COMMONS_COPIES, COMMONS_MAX_CLIENTS)
     // A commons copy holds one room (commons-copies.ts): its room is full, so this join goes to another copy.
     if (!claimCopyRoom(worldId, COMMONS_COPIES)) {
       PENDING_SEATS.release(options.pendingSeat)
@@ -1519,6 +1521,7 @@ export class WorldRoom extends Room<WorldRoomState> {
     player.mana = clampResource(options.mana, player.maxMana, player.maxMana)
     player.alive = true
     player.respawnAt = 0
+    if (COMMONS_COPIES) player.seat = freeSeatNumber(this.state.players.values())
     this.state.players.set(client.sessionId, player)
     this.minuteStats.seen(client.sessionId, player)
     this.minuteStats.players(this.state.players.size)

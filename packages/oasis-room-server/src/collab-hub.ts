@@ -88,6 +88,9 @@
  *   visitor's seat, whatever the key, the world owner's included. It is never a host, may only do what
  *   collab-capabilities.ts says, and is handed only that file's frames, each one only while the pass lives. One pass has
  *   one seat, and seat, rejoin token and downloads end with it (visitEnded).
+ * - Fights (24 Dec): people may shoot each other in an Online World while its owner has PvP on; the room keeps the health
+ *   and the damage (collab-combat.ts). Off: every such message is dropped. A ghost neither shoots nor is struck. In a
+ *   shared local world, and for a peer, there is no such thing.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { CollabSocket, CollabSocketHandlers } from './collab-ws.js'
@@ -100,6 +103,7 @@ import type { CollabVoiceRuntime } from './collab-voice-runtime.js'
 import type { CollabOnline, OnlineDoor } from './collab-online.js'
 import { capabilitiesOf, may, mayMessage, visitorFrame, type CollabRole } from './collab-capabilities.js'
 import { DmBook } from './collab-dm.js'
+import { CollabCombat, type HitFrame, type PlaceOf, type UpFrame } from './collab-combat.js'
 import type { Visit, VisitEnd } from './collab-identity.js'
 import { canonicalizeOnlinePlacement } from './collab-world-assets.js'
 import { OnlineWorldCopy } from './collab-world-apply.js'
@@ -148,6 +152,12 @@ export const COLLAB_DEFAULTS = {
   peerAgents: 4,
   peerAgentsGapMs: 2000,
   peerAgentsMaxBytes: 2048,
+  /** Online World agents: up to 8 for the world owner, 4 per installed guest, 24 total per room. */
+  onlineOwnerAgents: 8,
+  onlineGuestAgents: 4,
+  onlineRoomMaxAgents: 24,
+  onlineAgentsGapMs: 2000,
+  onlineAgentsMaxBytes: 4096,
   /** A host rotates the invite at most this often (6A). */
   rotateGapMs: 5000,
   /** A seat's switches change at most this often (about 4 a second); a change inside the gap waits and the latest
@@ -195,9 +205,14 @@ interface Member {
   host: boolean
   /** A local Oasis in its own world: pose and agents' cards only (see the header). */
   peer: boolean
-  /** A peer's agents, cleaned (empty for host and guests: the host's are the room's). */
+  /** A peer's or Online World seat's agents, cleaned. */
   agents: CollabAgent[]
   agentsAt: number
+  /** An Online World agent list that came inside the send gap: applied when the gap ends (latest wins). */
+  agentsPending: { raw: unknown; rawBytes: number } | null
+  agentsTimer: ReturnType<typeof setTimeout> | null
+  /** Last room-cap allowance sent to this seat when trimmed (null when uncapped). */
+  agentsCapNotified: number | null
   persona: CollabPersona
   /** The card as it came (cleaned). `persona` is what the room is shown: a visitor who may not write has no words there. */
   card: CollabPersona
@@ -274,6 +289,8 @@ interface Room {
   stats: string | null
   statsAt: number
   playersDirty: boolean
+  /** Online World owner rename/recolor: coalesce agent list broadcasts onto the 10 Hz players tick. */
+  agentsDirty: boolean
   rotatedAt: number
   /** 8B: the LiveKit room's name, collab-<128 random bits>; never the invite, new after every removal. */
   voiceRoom: string
@@ -293,6 +310,8 @@ interface OnlineRoom {
   visitorNumbers: Map<string, number>
   /** Who may write a private line to whom. */
   dm: DmBook
+  /** Health, bolts in the air and who is down; it answers only while the world has PvP on. */
+  combat: CollabCombat
   saveTimer: ReturnType<typeof setTimeout> | null
   /** When the last seat left (the room closes onlineEmptyMs later); null while someone is in. */
   emptySince: number | null
@@ -499,7 +518,7 @@ export class CollabHub {
         // A host's world chunks have their own cap (one world a second, 80 chunks, 1.5 MB), not the message rate:
         // one world is dozens of chunks at once.
         if (!(member.host && msg.t === 'snap' && !room.online) && !this.allowMessage(member)) return
-        this.onMemberMessage(room, member, msg)
+        this.onMemberMessage(room, member, msg, Buffer.byteLength(text, 'utf8'))
       },
       onClose: () => {
         if (closed) return
@@ -594,7 +613,7 @@ export class CollabHub {
     if (room.online) {
       // An Online World: the world's card and what this seat may do; the invite only to the owner's tabs.
       const world = this.online?.store.world(room.online.worldId) ?? null
-      socket.send(JSON.stringify({ t: 'welcome', sid: member.sid, host: member.host, seat, ...(resume ? { resume } : {}), ...(member.host ? { room: room.id } : {}), world: world ? this.metaFor(room, member, world) : null, canEdit: this.mayEdit(member, world), canSpeak: this.maySpeak(room, member, world), dm: this.dmFor(member, world), canTalk: this.mayTalk(room, member, world), ...(member.visit ? { role: 'visitor', capabilities: capabilitiesOf('visitor'), exp: member.visit.exp } : {}), ...(this.voice && !member.peer ? { voice: true } : {}) }))
+      socket.send(JSON.stringify({ t: 'welcome', sid: member.sid, host: member.host, seat, ...(resume ? { resume } : {}), ...(member.host ? { room: room.id } : {}), world: world ? this.metaFor(room, member, world) : null, canEdit: this.mayEdit(member, world), canSpeak: this.maySpeak(room, member, world), dm: this.dmFor(member, world), canTalk: this.mayTalk(room, member, world), combat: true, ...(member.visit ? { role: 'visitor', capabilities: capabilitiesOf('visitor'), exp: member.visit.exp } : {}), ...(this.voice && !member.peer ? { voice: true } : {}) }))
     } else {
       socket.send(JSON.stringify({ t: 'welcome', room: member.host ? room.id : member.known, sid: member.sid, host: member.host, seat, ...(resume ? { resume } : {}), ...(peer ? { peer: true } : this.voice ? { voice: true } : {}) }))
     }
@@ -781,6 +800,7 @@ export class CollabHub {
       stats: null,
       statsAt: 0,
       playersDirty: true,
+      agentsDirty: false,
       rotatedAt: 0,
       voiceRoom: `collab-${token16()}`,
       voiceAwakeUntil: 0,
@@ -794,6 +814,7 @@ export class CollabHub {
         kicked: new Set(),
         visitorNumbers: new Map(),
         dm: new DmBook(),
+        combat: new CollabCombat(this.now, world?.pvp ?? false),
         saveTimer: null,
         emptySince: this.now(),
         gone: false,
@@ -1050,6 +1071,8 @@ export class CollabHub {
     const ruleChanged = room.online.voiceSpeak !== world.speak || room.online.voiceVisitorVoice !== world.visitorVoice
     room.online.voiceSpeak = world.speak
     room.online.voiceVisitorVoice = world.visitorVoice
+    // Before the card: a page that hears "PvP is off" finds everybody up and whole in the next list.
+    room.online.combat.setOn(world.pvp)
     for (const member of room.members.values()) {
       if (!member.peer) this.sendWorldCard(room, member, world)
       // Who may write here may have changed, and with it what a visitor is called.
@@ -1125,6 +1148,7 @@ export class CollabHub {
       stats: null,
       statsAt: 0,
       playersDirty: true,
+      agentsDirty: false,
       rotatedAt: 0,
       voiceRoom: `collab-${token16()}`,
       voiceAwakeUntil: 0,
@@ -1148,6 +1172,9 @@ export class CollabHub {
       peer,
       agents: [],
       agentsAt: 0,
+      agentsPending: null,
+      agentsTimer: null,
+      agentsCapNotified: null,
       persona: card,
       card,
       pose: null,
@@ -1349,7 +1376,10 @@ export class CollabHub {
     if (room.members.get(member.sid) !== member) return
     room.members.delete(member.sid)
     this.seats.delete(member.seatKey)
+    room.online?.combat.forget(member.sid)
     if (member.switchesTimer) { clearTimeout(member.switchesTimer); member.switchesTimer = null }
+    member.agentsPending = null
+    if (member.agentsTimer) { clearTimeout(member.agentsTimer); member.agentsTimer = null }
     // Its rejoin token stays good for a while (a reload, a dropped link); a kick deletes it first.
     const back = member.resumeKey ? this.resumes.get(member.resumeKey) : undefined
     if (back) {
@@ -1368,10 +1398,11 @@ export class CollabHub {
     // A ghost was in no list but the host's: only the host hears it leave.
     if (!member.switches.ghost) this.broadcast(room, { t: 'left', sid: member.sid })
     else this.sendToHosts(room, { t: 'left', sid: member.sid })
-    // A peer's agents leave with it.
+    // A peer's or Online World seat's agents leave with it.
     if (member.agents.length) {
       member.agents = []
       this.sendAgents(room)
+      if (room.online) this.refreshOnlineAgentCaps(room)
     }
     this.removeVoice(room, member)
     if (room.online && room.members.size === 0) room.online.emptySince = this.now()
@@ -1391,7 +1422,7 @@ export class CollabHub {
     return typeof raw === 'string' ? raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, this.options.chatChars) : ''
   }
 
-  private onMemberMessage(room: Room, member: Member, msg: Record<string, unknown>): void {
+  private onMemberMessage(room: Room, member: Member, msg: Record<string, unknown>, rawBytes = 0): void {
     // The one table: a message that is not in it, or not this role's, is dropped.
     if (!mayMessage(roleOf(member), msg.t)) return
     switch (msg.t) {
@@ -1410,12 +1441,17 @@ export class CollabHub {
       }
       case 'me': {
         const before = member.persona.avatar
+        const beforeName = member.persona.name
+        const beforeColor = member.persona.color
         member.card = this.personaOf(msg.me, member.card.name, roleOf(member))
         member.persona = this.shownCard(room, member)
         // Another body chosen (a gallery one, or another file): the uploaded one goes, so nobody is sent the old file
         // under the new choice (Merge Kid's 4254). The new file, if any, comes in its own upload.
         if (member.persona.avatar !== before) this.avatars.dropSeat(member.sid, true)
         room.playersDirty = true
+        if (room.online && member.agents.length && (member.persona.name !== beforeName || member.persona.color !== beforeColor)) {
+          room.agentsDirty = true
+        }
         return
       }
       case 'chat': {
@@ -1453,8 +1489,10 @@ export class CollabHub {
         if (member.host && !room.online) this.takeSnapshotPart(room, member, msg)
         return
       case 'agents':
-        if (member.host) this.setAgents(room, msg.list)
-        else if (member.peer) this.setPeerAgents(room, member, msg.list)
+        if (room.online) {
+          if (!member.visit) this.setOnlineAgents(room, member, msg.list, rawBytes)
+        } else if (member.host) this.setAgents(room, msg.list)
+        else if (member.peer) this.setPeerAgents(room, member, msg.list, rawBytes)
         return
       case 'say': {
         if (!member.host) return
@@ -1466,6 +1504,22 @@ export class CollabHub {
       case 'switches':
         this.setSwitches(room, member, msg.sw)
         return
+      case 'cast': {
+        const bolt = room.online?.combat.cast(member.sid, msg, this.placesIn(room))
+        if (bolt) this.broadcastInRoom(room, bolt, member)
+        return
+      }
+      case 'hit':
+        this.struck(room, room.online?.combat.hit(member.sid, msg, this.placesIn(room)))
+        return
+      case 'shot':
+        this.struck(room, room.online?.combat.shot(member.sid, msg, this.placesIn(room)))
+        return
+      case 'stand-up': {
+        const up = room.online?.combat.standUp(member.sid)
+        if (up) { this.gotUp(room, up); room.playersDirty = true }
+        return
+      }
       case 'voice':
       case 'voice-wake':
       case 'voice-ready': {
@@ -1493,6 +1547,28 @@ export class CollabHub {
       default:
         return // unknown types are dropped
     }
+  }
+
+  /** Who takes part in a fight, and where: a ghost does not, nor a seat the room has not heard a place from. */
+  private placesIn(room: Room): PlaceOf {
+    return sid => {
+      const m = room.members.get(sid)
+      return m && !m.peer && !m.switches.ghost ? m.pose?.p ?? null : null
+    }
+  }
+
+  /** Somebody is up again. One who has gone ghost since the fall is in nobody's list, so only their own page hears it (Hacker). */
+  private gotUp(room: Room, up: UpFrame): void {
+    const member = room.members.get(up.sid)
+    if (member?.switches.ghost) member.socket.send(JSON.stringify(up))
+    else this.broadcastInRoom(room, up)
+  }
+
+  /** Everybody sees a hit, the one who made it too: its page waits for the room's word. */
+  private struck(room: Room, hit: HitFrame | null | undefined): void {
+    if (!hit) return
+    this.broadcastInRoom(room, hit)
+    room.playersDirty = true
   }
 
   private takeSnapshotPart(room: Room, member: Member, msg: Record<string, unknown>): void {
@@ -1558,32 +1634,132 @@ export class CollabHub {
     this.sendAgents(room)
   }
 
-  /** A peer's own agents: at most 4, one list in 2 s, under 2 KB, keyed by the server's id for that peer. */
-  private setPeerAgents(room: Room, member: Member, raw: unknown): void {
+  /** A peer's own agents: at most 4, one list in 2 s, under 2 KB UTF-8, keyed by the server's id for that peer. */
+  private setPeerAgents(room: Room, member: Member, raw: unknown, rawBytes: number): void {
+    if (rawBytes > this.options.peerAgentsMaxBytes) return
     const now = this.now()
     if (member.agentsAt && now - member.agentsAt < this.options.peerAgentsGapMs) return
     const list = sanitizeCollabAgents(raw, this.options.peerAgents, `p${member.sid}-`)
     if (!list) return
-    while (list.length && JSON.stringify(list).length > this.options.peerAgentsMaxBytes) list.pop()
+    while (list.length && Buffer.byteLength(JSON.stringify(list), 'utf8') > this.options.peerAgentsMaxBytes) list.pop()
     member.agentsAt = now
     if (JSON.stringify(list) === JSON.stringify(member.agents)) return
     member.agents = list
-    this.sendAgents(room)
+    if (!this.cardsHidden(member)) this.sendAgents(room)
   }
 
-  /** Are that seat's agent cards hidden from this viewer? Hidden cards from everyone; a ghost's from all but the host
-   *  (its cards carry its name and where it stands). */
-  private cardsHidden(owner: Member, viewer: Member): boolean {
-    return owner.switches.cards === 'hidden' || (owner.switches.ghost && !viewer.host)
+  /**
+   * How many agent bodies this Online World seat may currently hold under the 8 owner / 4 guest / 24 room caps.
+   * The owner's 8 slots are reserved in the 24-body room so guests (16 pool) can never starve the world owner.
+   */
+  private onlineAgentAllowance(room: Room, member: Member): number {
+    const { onlineOwnerAgents, onlineGuestAgents, onlineRoomMaxAgents } = this.options
+    let otherAll = 0
+    let otherHosts = 0
+    let otherGuests = 0
+    for (const other of room.members.values()) {
+      if (other === member) continue
+      const n = other.agents.length
+      otherAll += n
+      if (other.host) otherHosts += n
+      else otherGuests += n
+    }
+    const roomLeft = Math.max(0, onlineRoomMaxAgents - otherAll)
+    if (member.host) {
+      return Math.max(0, Math.min(onlineOwnerAgents - otherHosts, roomLeft))
+    }
+    const guestPool = Math.max(0, onlineRoomMaxAgents - onlineOwnerAgents)
+    return Math.max(0, Math.min(onlineGuestAgents, guestPool - otherGuests, roomLeft))
   }
 
-  /** The room's agents as this member sees them: the host's and every peer's, but never its own (it has them), and
-   *  none of a seat whose cards are hidden from it (a hidden host hides the room's). */
+  /** Tells any previously capped seat when room space opens up so it can send its waiting agents. */
+  private refreshOnlineAgentCaps(room: Room): void {
+    const { onlineOwnerAgents, onlineGuestAgents, onlineRoomMaxAgents } = this.options
+    for (const seat of room.members.values()) {
+      if (seat.visit || seat.agentsCapNotified === null) continue
+      const seatCap = seat.host ? onlineOwnerAgents : onlineGuestAgents
+      const allowance = this.onlineAgentAllowance(room, seat)
+      if (allowance > seat.agentsCapNotified) {
+        seat.agentsCapNotified = allowance >= seatCap ? null : allowance
+        seat.socket.send(JSON.stringify({ t: 'agents-cap', max: allowance, roomMax: onlineRoomMaxAgents }))
+      }
+    }
+  }
+
+  /** An Online World seat's agents: up to 8 for the world owner (reserved), 4 per installed guest, 24 total per room,
+   *  owner-bound ids, UTF-8 byte-limited on both input and normalized list, queued when inside the 2 s gap so the
+   *  latest update is never lost, and cleared when the seat leaves. */
+  private setOnlineAgents(room: Room, member: Member, raw: unknown, rawBytes: number): void {
+    if (!Array.isArray(raw)) return
+    const maxBytes = member.host ? this.options.onlineAgentsMaxBytes : this.options.peerAgentsMaxBytes
+    if (rawBytes > maxBytes) return
+    const now = this.now()
+    const wait = member.agentsAt ? member.agentsAt + this.options.onlineAgentsGapMs - now : 0
+    if (wait > 0) {
+      member.agentsPending = { raw, rawBytes }
+      if (member.agentsTimer) return
+      member.agentsTimer = setTimeout(() => {
+        member.agentsTimer = null
+        const pending = member.agentsPending
+        member.agentsPending = null
+        if (!pending || room.members.get(member.sid) !== member || member.visit) return
+        this.applyOnlineAgents(room, member, pending.raw, pending.rawBytes)
+      }, wait)
+      member.agentsTimer.unref?.()
+      return
+    }
+    this.applyOnlineAgents(room, member, raw, rawBytes)
+  }
+
+  private applyOnlineAgents(room: Room, member: Member, raw: unknown, rawBytes: number): void {
+    member.agentsPending = null
+    if (member.agentsTimer) { clearTimeout(member.agentsTimer); member.agentsTimer = null }
+    const maxBytes = member.host ? this.options.onlineAgentsMaxBytes : this.options.peerAgentsMaxBytes
+    if (rawBytes > maxBytes) return
+    const seatCap = member.host ? this.options.onlineOwnerAgents : this.options.onlineGuestAgents
+    const cap = this.onlineAgentAllowance(room, member)
+    const list = sanitizeCollabAgents(raw, cap, `o${member.sid}-`)
+    if (!list) return
+    while (list.length && Buffer.byteLength(JSON.stringify(list), 'utf8') > maxBytes) list.pop()
+    member.agentsAt = this.now()
+    const requested = Array.isArray(raw) ? Math.min(raw.length, seatCap) : 0
+    if (cap < requested && !member.visit) {
+      member.agentsCapNotified = cap
+      member.socket.send(JSON.stringify({ t: 'agents-cap', max: cap, roomMax: this.options.onlineRoomMaxAgents }))
+    } else if (member.agentsCapNotified !== null && cap >= requested) {
+      member.agentsCapNotified = cap >= seatCap ? null : cap
+    }
+    const prevCount = member.agents.length
+    if (JSON.stringify(list) === JSON.stringify(member.agents)) return
+    member.agents = list
+    if (!this.cardsHidden(member)) this.sendAgents(room)
+    if (list.length < prevCount) this.refreshOnlineAgentCaps(room)
+  }
+
+  /** Hidden or ghosted means nobody else gets this seat's agent cards — not even the host (Anorakdev, 23 Dec). */
+  private cardsHidden(owner: Member): boolean {
+    return owner.switches.cards === 'hidden' || owner.switches.ghost
+  }
+
+  /** The room's agents as this member sees them: never its own (it has them), and none of a seat whose cards are
+   *  hidden or ghosted. In Online Worlds, every agent carries server-verified ownerSid, ownerName, and owner color. */
   private agentsFor(room: Room, member: Member): CollabAgent[] {
-    const hostHidden = [...room.members.values()].some(m => m.host && this.cardsHidden(m, member))
+    if (room.online) {
+      const list: CollabAgent[] = []
+      const cap = this.options.onlineRoomMaxAgents
+      for (const other of room.members.values()) {
+        if (other === member || !other.agents.length || this.cardsHidden(other)) continue
+        for (const agent of other.agents) {
+          if (list.length >= cap) return list
+          list.push({ ...agent, color: other.persona.color, ownerSid: other.sid, ownerName: other.persona.name })
+        }
+      }
+      return list
+    }
+    const hostHidden = [...room.members.values()].some(m => m.host && this.cardsHidden(m))
     const list: CollabAgent[] = member.host || hostHidden ? [] : [...room.agents]
     for (const other of room.members.values()) {
-      if (other !== member && other.agents.length && !this.cardsHidden(other, member)) list.push(...other.agents)
+      if (other !== member && other.agents.length && !this.cardsHidden(other)) list.push(...other.agents)
     }
     return list
   }
@@ -1618,18 +1794,9 @@ export class CollabHub {
   /**
    * One change every switchesGapMs, so a seat flipping its cards fast cannot make the hub fan out to every member; a
    * change inside the gap waits and the latest one is applied when the gap ends (nothing the page shows is dropped).
-   * Hiding (ghost on) and a stricter "who can talk to me" never wait: those protect the person (Goat's hold of d899ce30).
+   * Hiding (ghost on, cards hidden) and a stricter "who can talk to me" never wait: those protect the person.
    */
-  private setSwitches(room: Room, member: Member, raw: unknown): void {
-    const change = sanitizeCollabSwitches(raw)
-    if (!change) return
-    if (member.visit) delete change.ghost
-    const before = member.switches
-    const next = { ...(member.switchesPending || before), ...change }
-    const urgent = (next.ghost && !before.ghost) || TALK_RANK[next.talk] > TALK_RANK[before.talk]
-    const now = this.now()
-    const wait = member.switchesAt ? member.switchesAt + this.options.switchesGapMs - now : 0
-    if (urgent || wait <= 0) { this.applySwitches(room, member, next); return }
+  private scheduleSwitches(room: Room, member: Member, next: CollabSwitches, wait: number): void {
     member.switchesPending = next
     if (member.switchesTimer) return
     member.switchesTimer = setTimeout(() => {
@@ -1639,6 +1806,44 @@ export class CollabHub {
       this.applySwitches(room, member, pending)
     }, wait)
     member.switchesTimer.unref?.()
+  }
+
+  private setSwitches(room: Room, member: Member, raw: unknown): void {
+    const change = sanitizeCollabSwitches(raw)
+    if (!change) return
+    if (member.visit) delete change.ghost
+    const before = member.switches
+    const next = { ...(member.switchesPending || before), ...change }
+    const now = this.now()
+    const wait = member.switchesAt ? member.switchesAt + this.options.switchesGapMs - now : 0
+    if (wait <= 0) { this.applySwitches(room, member, next); return }
+    const urgentGhost = change.ghost === true && !before.ghost
+    const urgentHideCards = change.cards === 'hidden' && before.cards !== 'hidden'
+    const urgentTalk = change.talk !== undefined && TALK_RANK[change.talk] > TALK_RANK[before.talk]
+    if (urgentGhost || urgentHideCards || urgentTalk) {
+      // Apply only the stricter fields at once so a stricter change cannot let an unrelated pending loosening jump the gap.
+      const immediate: CollabSwitches = {
+        ghost: urgentGhost ? true : before.ghost,
+        cards: urgentHideCards ? 'hidden' : before.cards,
+        talk: urgentTalk ? (change.talk as CollabSwitches['talk']) : before.talk,
+      }
+      const remaining: CollabSwitches = {
+        ghost: change.ghost === true ? true : next.ghost,
+        cards: change.cards === 'hidden' ? 'hidden' : next.cards,
+        talk: urgentTalk ? immediate.talk : next.talk,
+      }
+      this.applySwitches(room, member, immediate)
+      if (remaining.ghost !== member.switches.ghost || remaining.cards !== member.switches.cards || remaining.talk !== member.switches.talk) {
+        this.scheduleSwitches(room, member, remaining, this.options.switchesGapMs)
+      }
+      return
+    }
+    if (next.ghost === before.ghost && next.cards === before.cards && next.talk === before.talk) {
+      member.switchesPending = null
+      if (member.switchesTimer) { clearTimeout(member.switchesTimer); member.switchesTimer = null }
+      return
+    }
+    this.scheduleSwitches(room, member, next, wait)
   }
 
   private applySwitches(room: Room, member: Member, next: CollabSwitches): void {
@@ -1997,6 +2202,8 @@ export class CollabHub {
       member.socket.close(4410, 'ended')
       this.seats.delete(member.seatKey)
       if (member.switchesTimer) { clearTimeout(member.switchesTimer); member.switchesTimer = null }
+      member.agentsPending = null
+      if (member.agentsTimer) { clearTimeout(member.agentsTimer); member.agentsTimer = null }
       member.voiceOn = false
     }
     room.members.clear()
@@ -2060,6 +2267,15 @@ export class CollabHub {
       if (room.snapshot || room.online) {
         for (const member of room.members.values()) if (member.wantsSnapshot) this.sendSnapshot(room, member)
       }
+      if (room.agentsDirty) {
+        room.agentsDirty = false
+        this.sendAgents(room)
+      }
+      if (room.online?.combat.on) {
+        const { up, healed } = room.online.combat.tick()
+        for (const frame of up) this.gotUp(room, frame)
+        if (up.length || healed) room.playersDirty = true
+      }
       if (!room.playersDirty) continue
       room.playersDirty = false
       const all = [...room.members.values()]
@@ -2067,7 +2283,7 @@ export class CollabHub {
       const entry = (m: Member) => {
         const glb = this.avatars.idOfSeat(m.sid)
         const canListen = this.mayListen(room, m, world)
-        return { sid: m.sid, host: m.host, ...m.persona, ...(m.pose || {}), ...(glb ? { glb } : {}), ...(m.switches.ghost ? { ghost: true } : {}), ...(room.online ? { role: roleOf(m) } : {}), ...(m.invited ? { invited: true } : {}), ...(m.readsDm ? { dm: true } : {}), voiceIdentity: m.voiceOn && !m.switches.ghost ? voiceIdOf(m) : null, ...(m.voiceOn && m.voiceReady ? { voiceReady: true } : {}), ...(canListen && !this.mayTalk(room, m, world) ? { listenOnly: true } : {}) }
+        return { sid: m.sid, host: m.host, ...m.persona, ...(m.pose || {}), ...(glb ? { glb } : {}), ...(m.switches.ghost ? { ghost: true } : {}), ...(room.online ? { role: roleOf(m) } : {}), ...(m.invited ? { invited: true } : {}), ...(m.readsDm ? { dm: true } : {}), ...(room.online?.combat.row(m.sid) ?? {}), voiceIdentity: m.voiceOn && !m.switches.ghost ? voiceIdOf(m) : null, ...(m.voiceOn && m.voiceReady ? { voiceReady: true } : {}), ...(canListen && !this.mayTalk(room, m, world) ? { listenOnly: true } : {}) }
       }
       const visible = all.filter(m => !m.switches.ghost).map(entry)
       const hidden = all.length - visible.length

@@ -11,14 +11,16 @@ export type WelcomeChoice = 'build' | 'shoot' | 'random'
 export const WELCOME = {
   header: 'A first question',
   title: 'What do you want to do?',
-  line: 'Build, shoot, or try something random. Skip does a bit of everything.',
+  line: 'Build, shoot, try something random, or just play.',
   choices: [
     { id: 'build' as const, label: 'Build', note: 'Make something and put it in the world.' },
     { id: 'shoot' as const, label: 'Shoot', note: 'A fire spell, and something to hit.' },
     { id: 'random' as const, label: 'Random', note: 'A little of each. Skip any you do not want.' },
   ],
+  /** The fourth, as big as the others: no quests at all (free-play.ts). Not a WelcomeChoice: it has no path. */
+  free: { label: 'Free Play', note: 'Explore on your own. All spells are in the menu.' },
   /** The painted tile on each answer's button (the owner, 13 Dec: short textured buttons, no reading). */
-  pictures: { build: '/ui/spellbook/tiles/catalog-place.gpt2.webp', shoot: '/ui/spellbook/tiles/firebolt.gpt2.webp', random: '/ui/spellbook/tiles/portal-create.gpt2.webp' } as const,
+  pictures: { build: '/ui/spellbook/tiles/catalog-place.gpt2.webp', shoot: '/ui/spellbook/tiles/firebolt.gpt2.webp', random: '/ui/spellbook/tiles/portal-create.gpt2.webp', free: '/ui/spellbook/tiles/free-play.webp' } as const,
 }
 
 const FULL: readonly QuestId[] = [
@@ -59,10 +61,10 @@ export function choiceFromSave(raw: unknown, started: boolean): WelcomeChoice | 
 }
 
 /**
- * Whether the first-arrival chooser (Build / Shoot / Random) is on screen. It waits while the Character menu is open:
- * it sits above every menu, and on the demo it covered the Keys cards' "Get it" and "Have it" until "skip all"
- * (Hacker's stage check, 15 Dec). It comes back, unanswered, when the menu closes.
+ * Whether the first-arrival chooser (Build / Shoot / Random) is on screen. It waits while any menu or panel is open:
+ * it sits above them all, and on the demo it covered Character's Keys cards (Hacker's stage check, 15 Dec) and the main
+ * menu's lower tiles (Innkeeper's, 25 Dec). It comes back, unanswered, when the menu closes.
  */
-export function welcomeChooserShows(welcoming: boolean, characterOpen: boolean): boolean {
-  return welcoming && !characterOpen
+export function welcomeChooserShows(welcoming: boolean, menuOpen: boolean): boolean {
+  return welcoming && !menuOpen
 }

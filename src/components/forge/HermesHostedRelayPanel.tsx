@@ -19,6 +19,7 @@ import { MediaBubble } from './MediaBubble'
 import { AvatarGallery } from './AvatarGallery'
 import { AgentVoiceInputButton } from './AgentVoiceInputButton'
 import { Roll } from '@/components/ui-kit/Roll'
+import { HOSTED_RELAY_COMMAND_ORIGIN } from '@/lib/oasis-origins'
 
 interface HermesHostedRelayPanelProps {
   isOpen: boolean
@@ -88,7 +89,6 @@ const SESSIONS_KEY = 'oasis-hermes-hosted-relay-sessions'
 const SETTINGS_KEY = 'oasis-hermes-hosted-relay-settings'
 const DEFAULT_HERMES_AVATAR_URL = '/avatars/gallery/CoolAlien.vrm'
 const HERMES_STREAM_IDLE_STALL_MS = 10 * 60_000
-const HOSTED_RELAY_COMMAND_ORIGIN = 'https://openclaw.04515.xyz'
 
 interface HermesRelayPanelSettings {
   bgColor: string
@@ -271,7 +271,7 @@ function buildHermesRelayPasteText(pairing: RelayPairingResult | null, origin: s
     `Connect this Hermes agent to Oasis as ${agentLabel.trim() || HERMES_AGENT_LABEL}.`,
     '',
     'If your Oasis/04515 skill is missing or stale, install or update it first:',
-    'hermes skills install https://openclaw.04515.xyz/skill.md --name oasis-04515 --force',
+    `hermes skills install ${HOSTED_RELAY_COMMAND_ORIGIN}/skill.md --name oasis-04515 --force`,
     '',
     'Then run this bridge command:',
     buildHermesRelayCommand(pairing, origin, agentLabel),

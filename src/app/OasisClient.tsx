@@ -30,6 +30,9 @@ import { isCollabGuest, isCollabSite, stripCollabLink } from '@/lib/collab/colla
 import { GuestVoiceNotice } from '@/components/collab/GuestVoiceNotice'
 import { CollabInviteCard } from '@/components/collab/CollabInviteCard'
 import { LocalOnlineUIProvider } from '@/components/online/LocalOnlineUIProvider'
+import { ProfilePill } from '@/components/auth/ProfilePill'
+import { isUnifiedAuthEnabled } from '@/lib/auth/unified-auth'
+import { isHostedBuild } from '../lib/hosted-build'
 
 const Scene = dynamic(() => import('@/components/Scene'), {
   ssr: false,
@@ -85,7 +88,7 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
   // What visitors do on the deployed Oasis, as counts (lib/demo-hits.ts; the owner, 2 Dec): started at once on mount,
   // from the build's own hosted flag, so the world's first load is never missed.
   useEffect(() => {
-    if (process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') startDemoHits()
+    if (isHostedBuild()) startDemoHits()
   }, [])
 
   useEffect(() => {
@@ -268,12 +271,13 @@ export default function OasisClient({ initialWorldId, fallbackWorldId }: { initi
     })
   }, [activeWorldId, capabilities.role, mode, ready])
 
-  const localOnlineEnabled = mounted && ready && mode === 'local' && process.env.NEXT_PUBLIC_OASIS_MODE !== 'hosted' && !isCollabSite()
+  const localOnlineEnabled = mounted && ready && mode === 'local' && !isHostedBuild() && !isCollabSite()
 
   return (
     <OasisModeProvider mode={mode} capabilities={capabilities}>
       <LocalOnlineUIProvider enabled={localOnlineEnabled}>
         <main className="w-full h-screen bg-black">
+          {mounted && isUnifiedAuthEnabled() && <ProfilePill />}
           {/* The world draws behind the intro until its shaders are ready. */}
           {collabBare ? <CollabInviteCard /> : (
             <>

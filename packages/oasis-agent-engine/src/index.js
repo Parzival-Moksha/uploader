@@ -19,27 +19,31 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { Agent, cleanAllowedTools } from './agent.js';
-import { HermesAgent, ACP_RUNTIMES, resolveHermesHome, runtimeModeFor, grokEventsFile, normalizeEndpoint, endpointForPiMove, scratchFolderFor } from './hermes.js';
+import { HermesAgent, ACP_RUNTIMES, resolveHermesHome, runtimeModeFor, normalizeEndpoint, endpointForPiMove, scratchFolderFor } from './hermes.js';
 import { modelKeyValues, modelKeysView, modelPairFor, resolveEndpointAddress, setModelKey } from './modelkeys.js';
 import { Observer } from './observe.js';
 import { buildView, buildsView, readAllBuilds } from './builds.js';
 import { ONLINE_MISSION_AGENTS_MAX, createCleanMissionCopy, formatOnlineMissionPrompt, makeOnlineMissionBuilding, removeCleanMissionCopy } from './online-mission.js';
 import { HookObserver } from './hooks.js';
 import { listSessions, isTranscriptPath, readLiveRegistry, readLiveEntries, pidAlive, findSessionFile } from './sessions.js';
+import { LateSummaries, lateFileFor } from './late-summary.js';
+import { SessionHolders } from './session-holders.js';
+import { dropKeptAgent, keepAgent, keptAgent, keptAgentsFileFor, returnProblem, specForReturn } from './kept-agents.js';
 import { orphanVerdict, processChain, readProcess } from './orphan.js';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { checkIn, isBridged, queueForBridge, aliveBridges, dumpInboxes, restoreInboxes } from './bridge.js';
 import { Journal, journalFileFor } from './journal.js';
 import { restartLine, transcriptTurnOpen, wasMidTurn } from './resume.js';
-import { Characters, QUESTIONS_DIR, characterNote, remoteCharacterNote, cardStamp, charactersDirFor } from './character.js';
+import { Characters, QUESTIONS_DIR, characterNote, detectBrowserMcp, remoteCharacterNote, cardStamp, charactersDirFor } from './character.js';
 import { allowedByRules } from './allow-rules.js';
 import { Looks } from './looks.js';
 import { Accounts, CACHE_COLD_MS, CLI, accountsFilesFor, inheritedPermissions, inheritedSettingsArgs, paceLine, readAuthStatus } from './accounts.js';
 import { tinyTurn } from './probe.js';
 import { LIMIT_RESUME_TEXT } from './agent.js';
-import { CHECK_EVERY_MS as NET_CHECK_EVERY_MS, Network, fileCheck, spanText } from './network.js';
+import { CHECK_EVERY_MS as NET_CHECK_EVERY_MS, Network, RECHECK_MS as NET_RECHECK_MS, breakLine, fileCheck, lineHolds } from './network.js';
 import { ProcWatch, RUNAWAY_WINDOW_MS, listOnce, workHelpers, helperText, processNote, stopTree, treeUnder } from './procs.js';
-import { originWords, readSenders, resolveOrigin, stampText, voiceOrigin, agentNameRefusal, originFrom, setKnownNames, nameSkeleton, jobMessageRefusal } from './origin.js';
+import { originWords, readSenders, resolveOrigin, stampText, voiceOrigin, agentNameRefusal, cleanAgentName, isLead, originFrom, placeAgentName, setKnownNames, jobMessageRefusal } from './origin.js';
+import { inboxOwner, markable } from './inbox.js';
 import { ASK_TTL_MS, Confirmations, asksNothing, isModeRaise, suggestionsToRules } from './confirm.js';
 import { startQuestionsWatch } from './questions-watch.js';
 import { HERMES_PAID_KEYS, hermesModel, hermesPaidKeys, missionFileStatus, paysPerToken, startMissionWake, WAKE_ORIGIN } from './mission-wake.js';
@@ -50,14 +54,14 @@ import { remoteGateTools } from './gate-tools.js';
 import { modelFitsHarness } from './models.js';
 import { ScratchKeeper, ensureDefaultMarker } from './scratch.js';
 import { BROWSER_CHECK_EVERY_MS, checkBrowsers } from './browsers.js';
-import { Scheduler, isQuiet, DEFAULT_PROMPT, EVERY, REPEATS, appointmentLabel, describeSchedule, localDate, normalizeAppointment, normalizeSchedule, parseWhen, scheduleSettingsFileFor, keptSchedulesFileFor, keepSchedule, takeKeptSchedule, wakeState } from './schedule.js';
+import { Scheduler, isQuiet, DEFAULT_PROMPT, EVERY, REPEATS, appointmentLabel, describeSchedule, localDate, normalizeAppointment, normalizeSchedule, parseWhen, scheduleSettingsFileFor, keptSchedulesFileFor, keepSchedule, takeKeptSchedule, setByOther, wakeSetBy, wakeSetterRefusal, wakeSettingsRefusal, wakeState } from './schedule.js';
 import os from 'node:os';
 import { readOlderHistory } from './history.js';
 import { threadLogDirFor, threadLogFile, threadLogStep, appendToLog, logHasEvents, readLogTail, readOlderFromLog, startNewLog } from './thread-log.js';
 import { loadRoster, saveRoster, saveRosterNow } from './roster.js';
 import { RestoreStarts, RESTORE_START_GAP_MS, RESTORE_IDENTITY_CHECK_MS, stillHoldsRestoreSession } from './restore-starts.js';
 import { loadWatched, saveWatched, watchedEntries, watchedToRestore } from './watched.js';
-import { keepVoiceTyping, openVoiceFolder, takeVoiceMessage, voiceKeptStats, messageEngineDefault, messageIsLocal, stopMessageEars, warmMessageEars } from './scribe.js';
+import { earlyVoicePiece, keepVoiceTyping, openVoiceFolder, takeVoiceMessage, voiceKeptStats, messageEngineDefault, messageIsLocal, stopMessageEars, warmMessageEars } from './scribe.js';
 import { handleVoiceSettings } from './voice-settings.js';
 import { conversation } from './conversation.js';
 import { takePictures } from './pictures.js';
@@ -65,8 +69,9 @@ import { resolveClaude } from './claude.js';
 import { poolKeyFor } from './pi-pool.js';
 import { listen as earsListen, warmEars, earsStatus, stopEars, startEarsInstall, earsSetupState, autoInstallEars, gpuAddonState, startGpuAddonInstall, cohereAddonState, startCohereAddonInstall, messageModelDefault } from './ears.js';
 import { listenScribe, hasLiveScribe, LIVE_SCRIBE_MODEL } from './scribe-live.js';
-import { readTextFile, registerAttachment, sentPageOpener, serveAttachment, writeTextFile } from './files.js';
-import { attachThreadFile, threadFileMode } from './thread-file.js';
+import { externalUrlOpener, readTextFile, registerAttachment, sentPageOpener, serveAttachment, writeTextFile } from './files.js';
+import { openProgram } from './open-program.js';
+import { attachThreadFile, canResolveThreadFiles, resolveMarkdownFiles, threadFileMode } from './thread-file.js';
 import { VIDEO_EXT, cleanDay, cleanTitle, closeVideo, comesByRole, pruneRecords, videoKey, watchStates, watchViewFor } from './watch-video.js';
 import { startClipWatchdog, stopClipWatchdog, clipWatchdogState } from './clip-watchdog.js';
 import { startTelegram } from './telegram.js';
@@ -75,6 +80,7 @@ import { StuckTurnWatch } from './stuck-turn.js';
 import { tokenHeaders } from './token.js';
 import { isVoiceKey, listVoices } from './voice.js';
 import { createStage, resolveStageAgent } from './stage.js';
+import { createOnlineTravel, isInstalledPageOrigin } from './online-travel.js';
 import { runtimesCached, runtimesView, setupRuntime, upgradeCodex } from './runtimes.js';
 import { claudeLoggedInNow, claudeSignInProblem } from './signin.js';
 import { claudePaysView } from './runtimes.js';
@@ -82,17 +88,25 @@ import { setPaysChoice } from './api-key.js';
 import { addEntry, entryFromEvent, logEntry, ownerLogView } from './owner-log.js';
 import { rulesText } from './allow-rules.js';
 import { appendRestartLog, formatWaitingLine, holdsForRestart, IDLE_WAIT_LOG_INTERVAL_MS, restartBlockers, shouldLogIdleWait, waitingWords } from './restart-wait.js';
-import { summarizeThread, summaryOn, setSummaryOn, summaryCoverage } from './move-summary.js';
-import { olderAcross, slotOf, stretchRecord } from './stretches.js';
+import { waitingForMove } from './waiting.js';
+import { summaryOn, setSummaryOn } from './move-summary.js';
+import { buildMoveBrief } from './move-brief.js';
+import { OVERFLOW_CHARS, briefTokens, readThread, sinceSession, threadEntries, threadStores, withNewest } from './thread-brief.js';
+import { localServers, runLocalSummary } from './local-model.js';
+import { runAcpSummary, summaryHarnessOrder } from './acp-summary.js';
+import { olderAcross, pastStores, slotOf, stretchRecord } from './stretches.js';
+import { isLocalEndpoint, parseContextInt, probeLlamaServerContext, resolvePiContextConfig } from './pi-context.js';
 import { bookedLine, bookingDecision, bookingDue, cleanBooking, failedLine, takenBackLine } from './booked-move.js';
-import { MOVE_MS, clockOf, moveTargets } from './agy-quota.js';
-import { condenseBrief, moveNote, namedRefs, olderAsks, openMissions, readHandover, recentWork } from './runtime-note.js';
+import { MOVE_MS, agyPools, clockOf } from './agy-quota.js';
+import { AppsOut, MAX_MOVES_PER_HOUR, NEW_AGENT_APPS, PLAN_APPS, backLine, claudeLeft, geminiStandingMode, hisOwnMode, homeNow, movedLine, planTargets, readCodexLeft, readNewAgent, readPlanMove, returnDue, stuckLine, writeNewAgent, writePlanMove } from './plan-move.js';
+import { OWNER_RULE_FILE, asksLine, carriedMode, keepsOwnerRule, modeItRan, wontAsk } from './move-mode.js';
+import { openMissions, readHandover } from './runtime-note.js';
 import { appendShipped, cleanShipped, readShipped } from './shipped.js';
 import { BUILD_JOB, buildAgentNameProblem, buildAskWords, buildCapProblem, buildChanges, buildExtrasAdded, buildStopLine, buildRulesWithin, cleanBuildProfile, hasUnseen, profileForJob, restsAfterBuild } from './build.js';
 import fs from 'node:fs';
 import net from 'node:net';
 import { stripPackageManagerEnv } from './pnpm-env.js';
-import { envSecretValues, redactSecrets, redactedLine } from './secrets.js';
+import { envSecretValues, redactSecrets, redactedLine, secretScrubber } from './secrets.js';
 import { warmCompactDue, warmCompactText } from './warm-compact.js';
 import { handoverSlug } from './runtime-note.js';
 import { judgePresence } from './presence-guard.js';
@@ -144,6 +158,8 @@ function prioritizeOwnerAgent(agent, origin) {
 }
 /** Schedules put aside when the engine lets go of a session, handed back when it is driven again (schedule.js). */
 const KEPT_SCHEDULES_FILE = keptSchedulesFileFor(ROSTER_FILE);
+/** Who an agent was when the engine let go of it (kept-agents.js), by session. */
+const KEPT_AGENTS_FILE = keptAgentsFileFor(ROSTER_FILE);
 /** Where scripts/detach.mjs keeps its jobs' status files (machineHours reads a job's times there). */
 const JOBS_DIR = process.env.OASIS_JOBS_DIR || path.join(ROOT, 'logs', 'jobs');
 /** When this engine run started (wakeStatus: a wake asked before it never went out of this run). */
@@ -210,16 +226,18 @@ const accounts = new Accounts({
   log: (...a) => console.log(new Date().toISOString().slice(11, 19), ...a),
   onChange: () => accountsChanged(),
 });
-// The internet line (network.js). Tests: OASIS_NETWORK_CHECK_FILE ("down" = offline); OASIS_NETWORK_EVERY_MS.
+// The internet line (network.js). Tests: OASIS_NETWORK_CHECK_FILE ("down" = offline); OASIS_NETWORK_EVERY_MS; OASIS_NETWORK_RECHECK_MS="200,200".
 const network = new Network({
+  blind: 'all',
   check: process.env.OASIS_NETWORK_CHECK_FILE ? fileCheck(process.env.OASIS_NETWORK_CHECK_FILE) : undefined,
+  recheck: process.env.OASIS_NETWORK_RECHECK_MS ? process.env.OASIS_NETWORK_RECHECK_MS.split(',').map(Number) : NET_RECHECK_MS,
   now,
   log: (...a) => console.log(new Date().toISOString().slice(11, 19), ...a),
-  onChange: (view) => { broadcast({ type: 'network', ...view }); scheduleSnapshot(); },
+  onChange: (view) => { broadcast({ type: 'network', ...view }); for (const a of ownedAgents()) try { a.lineChanged?.(); } catch (e) { hub.log(`[${a.name}] going on with the line failed: ${e.message}`); } scheduleSnapshot(); },
 });
 const scheduler = new Scheduler({
   // Held while every account is out or the line is down; a wake-up that came due goes out once afterwards.
-  blocked: () => accounts.allExhausted() || network.offline,
+  blocked: (a) => accounts.allExhausted() || lineHolds(a, network.reason, { wake: true }),
   agents: () => ownedAgents(),
   now,
   settingsFile: process.env.OASIS_SCHEDULE_SETTINGS || scheduleSettingsFileFor(ROSTER_FILE),
@@ -383,7 +401,13 @@ const hub = {
   strictOn: () => strictOn(),
   /** An agent took in a message sent with a credit intent (agent.js takeMessage): what its work counts on from `noteAt`. */
   takeCredit(agentId, credit, noteAt) { try { missionState.take(agentId, credit, Date.now(), noteAt); } catch { /* the books never break a turn */ } },
+  /** Turn-scoped online-travel tab binding (Citizens' rule 1): bound when his page message enters a turn, cleared at turn.end. */
+  takeOwnerTab(agentId, info) { try { onlineTravel.takeTurnTab(agentId, info); } catch { /* never break a turn */ } },
+  clearOwnerTab(agentId) { try { onlineTravel.clearOwnerTab(agentId); } catch { /* never break a turn */ } },
   emit(agentId, kind, payload = {}) {
+    if (kind === 'turn.end' || kind === 'exit' || kind === 'removed') {
+      try { onlineTravel?.clearOwnerTab(agentId); } catch { /* not set up yet */ }
+    }
     // Its claude exited (a restart, an account switch, a kill): the Git-Bash helpers left under it are stopped (procs.js).
     // (Guarded: both are declared further down, and an exit during start-up must not throw here.)
     if (kind === 'exit') { try { if (!shuttingDown) void procWatch?.agentExited(agentId).catch(() => {}); } catch { /* not set up yet */ } }
@@ -391,8 +415,11 @@ const hub = {
     // A turn's API calls (normalize.js) are for the books only: the pages, the backlog and Telegram get the turn without
     // them, and only the work book reads them (Merge Goat on 8e9632d4).
     const event0 = kind === 'turn.end' ? withoutCalls(full) : full;
+    // The summary still missing at its last move is of a thread it has left now (late-summary.js).
+    if (kind === 'thread' && agents.has(agentId)) lateSummaries.drop(agents.get(agentId));
     if (kind === 'removed') {
       // The agent is gone: drop its backlog and announce it once.
+      lateSummaries.forget(agentId);
       backlog.delete(agentId);
       stuckTurns.onEvent(full);
       broadcast({ type: 'event', event: event0 });
@@ -401,14 +428,15 @@ const hub = {
     }
     // Late events of a removed agent (a killed process exiting) would recreate its backlog forever.
     // Hook markers for a just-killed session (recentlyRemoved) still go out, but are never stored.
-    if (!agents.has(agentId)) {
+    const agent = agents.get(agentId);
+    if (!agent) {
       if (kind === 'hook') broadcast({ type: 'event', event: event0 });
       return;
     }
     // An ACP agent's thread (thread-log.js): replayed rows carry no time (it is not known), a replay of a past already
     // in its log is not shown again, and every thread event is written to the log as it happens.
-    let event = event0;
-    if (agents.get(agentId) instanceof HermesAgent) {
+    let event = withThreadFileLinks(event0, agent);
+    if (agent instanceof HermesAgent) {
       const file = threadLogFile(THREAD_LOG_DIR, agentId);
       if (kind === 'thread') {
         threadSeeded.delete(agentId);
@@ -449,6 +477,8 @@ const hub = {
   turnActivity: (agentId) => stuckTurns.touch(agentId),
   journal,
   stopping: () => shuttingDown,
+  /** False for an object a move replaced, or a dismissed agent's: it starts nothing and sends nothing. */
+  isCurrent: (agent) => agents.get(agent.id) === agent,
   // What runs under an agent's process, and stopping it after that process ended (agent.js endBuild stop).
   treeUnder,
   stopTree: (tree) => stopTree(tree, { log: (m) => hub.log(m) }),
@@ -482,6 +512,9 @@ const hub = {
   allAccountsOut: () => accounts.allExhausted(),
   // Antigravity's usage limits (agy-quota.js): the fallback is on unless he turns it off (agyFallback, OASIS_AGY_FALLBACK).
   agyFallbackOn: () => !/^(0|off|false|no)$/i.test(setting('agyFallback')),
+  // Any other app whose plan refused a turn (plan-move.js): it is out for everybody, and this agent moves on.
+  onPlanHold: (agent, refusal) => { appsOut.mark(agent.runtime, refusal, now()); setTimeout(planTick, 0).unref?.(); },
+  appWorked: (runtime) => appsOut.worked(runtime),
   onAgyHold: (agent) => { setTimeout(() => { moveOffAntigravity(agent).catch((e) => hub.log(`[${agent.name}] move off Antigravity failed: ${e.message}`)); }, 0).unref?.(); },
   // While a restart he asked for waits: hold what would start a new turn, unless it is his (drainHolds in sendNow).
   drainHolds: (_agent, opts = {}) => holdsForRestart(idleRestart && !idleRestart.stuck, opts.from),
@@ -501,14 +534,21 @@ const hub = {
   /** The internet (network.js). */
   isOffline: () => network.offline,
   offlineSince: () => network.offlineSince,
+  offlineReason: () => network.reason,
+  lineHolds: (agent) => lineHolds(agent, network.reason),
+  heardLine: (api) => { if (network.heard(api)) lineOpens(); },
+  lineProven: () => { if (network.proven()) lineOpens(); },
   checkNetworkNow: () => { void network.askedNow().then((r) => { if (r?.changed === 'up') void backOnline(r.offlineFor); }).catch(() => {}); },
   onNetworkFailure: (agent, failure) => onNetworkFailure(agent, failure),
+  onOtherNetworkFailure: (agent, text) => onOtherNetworkFailure(agent, text),
   /** The who-you-are note for an agent and what it was made from (agent.js sends it when due). */
   character: (agent) => characterFor(agent),
   /** A widening an agent's own code wants to apply (its always-allow card's Allow): only after the owner confirms. */
   requestWidening: ({ what, lines, apply, key }) => (strictOn() ? confirmations.request({ what, lines, apply, key }) : (apply(), { via: 'none' })),
   /** What a Claude villager knows by itself and another runtime is never told: who else is here, how to write to them, the village's notes. */
   village: (agent) => villageFor(agent),
+  /** Online Worlds travel: route an agent's travel request to the installed Oasis tab where the owner asked. */
+  onlineTravel: (agentId, req) => onlineTravel.request({ agentId, ...(req || {}) }),
   /** The tools an agent on another machine gets at its world gate (gate-tools.js). */
   gateTools: (agent) => remoteGateTools(agent, {
     agents: () => [...agents.values()].filter((a) => a.kind === 'owned').map((a) => ({ id: a.id, name: a.name })),
@@ -530,9 +570,48 @@ const hub = {
   },
 };
 
+/** Every value the engine knows to be secret: its own key-like variables, its token, the accounts' and stored keys, and what agents and senders sign with. */
+function knownSecrets() {
+  const fileToken = (() => { try { return fs.readFileSync(tokenFile(), 'utf8').trim(); } catch { return ''; } })();
+  // ...and what agents get that the engine itself does not hold in its env (Merge Goat's HOLD on d08eabd5): each
+  // account's login token (CLAUDE_CODE_OAUTH_TOKEN in an agent's env) and every key stored for Any model.
+  return new Set([...envSecretValues(process.env), requiredToken(), fileToken, ...accounts.all().map((x) => x.token), ...modelKeyValues(), ...[...agents.values()].map((x) => x.secret), ...readSenders().map((x) => x.secret)]);
+}
+
+/** The context, in tokens, an agent will have on the app it moves to, where that is known to be small; else null (a full-size one). */
+async function smallContextOf(runtime, { endpoint = null, hermesHome = null } = {}) {
+  if (runtime === 'pi') {
+    const local = isLocalEndpoint(endpoint?.baseUrl);
+    const pair = local && endpoint.keyName ? modelPairFor(endpoint.keyName) : null;
+    const probed = local && !endpoint.contextWindow ? await probeLlamaServerContext({ baseUrl: endpoint.baseUrl, apiKey: pair && pair.baseUrl === endpoint.baseUrl ? pair.key : null }).catch(() => null) : null;
+    const c = resolvePiContextConfig({ endpoint, probed, envPoolTokens: process.env.OASIS_PI_SHARED_POOL_TOKENS });
+    return local && c.source === 'default' ? 32_000 : c.contextWindow; // a local server that does not say: small, to be safe
+  }
+  if (runtime === 'hermes') {
+    const home = resolveHermesHome(hermesHome);
+    try {
+      const text = home.ok ? fs.readFileSync(path.join(home.path, 'config.yaml'), 'utf8') : '';
+      const said = parseContextInt(/^[ \t]+context_length:[ \t]*['"]?(\d+)/m.exec(text)?.[1]);
+      return said || (isLocalEndpoint(hermesModel(text).baseUrl) ? 64_000 : null); // Hermes starts no model below 64K
+    } catch { return null; }
+  }
+  return null;
+}
+
 /** Who sent a command, for the log's 'asked by': an agent's or sender's secret, his page's socket, else the owner here. */
 function whoAsks(ws, ctx) {
   return ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : (ws?.oasisPage ? { kind: 'owner', via: 'page' } : { kind: 'owner', via: 'oasis' });
+}
+/**
+ * The answer to a message for an agent that reads messages only when its turn ends (Codex, Gemini, Grok, Pi, Hermes;
+ * inbox.js): since when its turn runs and how many messages wait, so the sender knows (say.mjs prints it). The count
+ * only, never what the others wrote.
+ */
+function withBusy(a, r) {
+  // midTurn: it came while a turn ran, so it waits (a message to an idle agent starts its turn at once and waits for nothing).
+  if (!r || typeof r !== 'object' || r.parked || !r.midTurn || typeof a.inboxView !== 'function') return r;
+  const v = a.inboxView();
+  return v.inTurnSince ? { ...r, inTurnSince: v.inTurnSince, waiting: v.items.length } : r;
 }
 /**
  * A locked agent (Anorak 2 Dec 10:23): its mode, Chrome switch and allowed tools change only from the owner's page (or
@@ -561,6 +640,8 @@ function broadcast(obj) {
 function refreshKnownNames() {
   setKnownNames({ agents: [...agents.values()].map((a) => a.name).filter(Boolean), owner: setting('ownerNames').split(',').map((x) => x.trim()).filter(Boolean) });
 }
+/** The key of a move the engine makes for a used-up plan (plan-move.js): a symbol, so no message from outside can carry it. */
+const PLAN_MOVE = Symbol('plan move');
 const runtimeLabel = (r) => (r === 'claude' ? 'Claude' : ACP_RUNTIMES[r]?.label || r);
 
 function scheduleSnapshot() {
@@ -596,6 +677,15 @@ function captureEyes(agentId) {
 }
 
 const stage = createStage({ pages: () => [...clients], agents: () => agents.values(), log: (...a) => hub.log(...a) });
+const onlineTravel = createOnlineTravel({
+  pages: () => [...clients],
+  log: (...a) => hub.log(...a),
+  verifyTab: (ws) => {
+    if (isInstalledPageOrigin(ws.pageOrigin)) return true;
+    hub.log(`online travel: a tab at ${JSON.stringify(ws.pageOrigin)} is not this Oasis's own page, so it gets none`);
+    return false;
+  },
+});
 
 // ------------------------------------------------------------------ characters
 /** "Orion. You are a tall …" from the card's avatar and the description of that avatar, when there is one. */
@@ -639,7 +729,15 @@ function characterFor(agent) {
     write: (file_path) => allowedByRules(rules, 'Write', { file_path }, agent.cwd),
     tool: (name) => allowedByRules(rules, name, {}, agent.cwd),
   };
-  return { note: characterNote(card, { file: card.file, tools: ME_SCRIPT, showFiles, allows, memory: [agent.cwd ? memoryNote(memoryDirFor(agent.cwd), ME_SCRIPT, { kept: agent.allowedOnly === true }) : '', oasisTodayLine(agent.allowedOnly === true)].filter(Boolean).join(' ') }), stamp: cardStamp(card), card };
+  const runtime = agent.runtime || 'claude';
+  const browserMcp = agent.allowedOnly === true ? '' : detectBrowserMcp(runtime);
+  const harness = {
+    runtime,
+    ...(runtime === 'hermes' && agent.hermesHome ? { hermesHome: agent.hermesHome } : {}),
+    ...(runtime === 'pi' && agent.endpoint?.baseUrl ? { endpointUrl: agent.endpoint.baseUrl } : {}),
+    ...(browserMcp ? { browserMcp } : {}),
+  };
+  return { note: characterNote(card, { file: card.file, tools: ME_SCRIPT, showFiles, allows, harness, inbox: agent instanceof HermesAgent && !agent.remote, memory: [agent.cwd ? memoryNote(memoryDirFor(agent.cwd), ME_SCRIPT, { kept: agent.allowedOnly === true }) : '', oasisTodayLine(agent.allowedOnly === true)].filter(Boolean).join(' ') }), stamp: cardStamp(card, harness), card };
 }
 
 /**
@@ -780,6 +878,7 @@ function failover(agent, limit) {
     tellOutage();
     return;
   }
+  agent.oweCarryOn(LIMIT_RESUME_TEXT); // before the restart: a move made meanwhile takes it along
   agent.sendChain = agent.sendChain
     .then(async () => {
       await agent.switchAccount(`${accountLabel(from)} is out of usage`);
@@ -1000,7 +1099,7 @@ async function runBooked(a) {
   if (a.bookedMove !== b || !a.isIdle()) return; // a new pick, a take-back or a new turn while we looked
   a.bookedHelpersSince = helpers.length ? (a.bookedHelpersSince || Date.now()) : null;
   const label = runtimeLabel(b.runtime);
-  const d = bookingDecision({ booking: b, mode: a.permissionMode || null, helpers, helpersFor: a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0, graceMs: HELPER_GRACE_MS, restoring: hub.restoreSessionHeld(a.id), queued: a.agyHeld ? 0 : journal.queuedFor(a.id).length });
+  const d = bookingDecision({ booking: b, mode: a.permissionMode || null, helpers, helpersFor: a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0, graceMs: HELPER_GRACE_MS, restoring: hub.restoreSessionHeld(a.id), queued: a.agyHeld || a.planHeld || a.parked || a.offline ? 0 : journal.queuedFor(a.id).length });
   if (d.do === 'wait') {
     // A subagent holds with no time limit: every 30 s. Helper programs: not sooner than their grace ends, not later than 30 s.
     const left = helpers.some((h) => String(h).startsWith('subagent ')) ? 30_000 : HELPER_GRACE_MS - (a.bookedHelpersSince ? Date.now() - a.bookedHelpersSince : 0);
@@ -1030,10 +1129,177 @@ async function runBooked(a) {
     scheduleSnapshot();
   }
 }
-// A Gemini agent with no Antigravity quota left for it moves to another harness with its waiting messages (the owner,
-// 11 Dec): Claude when it is signed in and an account has fuel, else Codex when it is set up; only for a wait over 30
-// minutes. Its mode keeps what he gave it (changeRuntime); nothing to move to, or a refused move, leaves it waiting,
-// with the reason in its thread. No automatic way back.
+// ─── a plan that ran out: the agent carries on in another app (plan-move.js; the owner, 23 Dec) ──────────────
+// Both Claude accounts out, or any other app's plan refused, for more than 30 minutes, with work waiting: it moves to
+// the app his setting names, its messages go with it (changeRuntime), and it goes back when that plan has refilled. Its
+// mode keeps what he gave it. Nothing to move to: it waits, as before, with the reason in its thread.
+const PLAN_MOVE_FILE = path.join(path.dirname(ROSTER_FILE), 'agent-engine.plan-move.local.json');
+/** Only in the owner's village: moves by themselves keep the rule from before (move-mode.js). Read at every move. */
+const ownerRule = () => keepsOwnerRule(path.join(path.dirname(ROSTER_FILE), OWNER_RULE_FILE));
+const NEW_AGENT_FILE = path.join(path.dirname(ROSTER_FILE), 'agent-engine.new-agent.local.json');
+const appsOut = new AppsOut();
+const planStuck = new Map(); // agent id -> when it last could not move (said once per outage, tried again every 5 minutes)
+const planMoves = new Map(); // agent id -> times of its own moves in the last hour
+const homeTried = new Map(); // agent id -> when going back last failed
+const modelFits = (app, model) => modelFitsHarness(app, model, runtimesCached()?.[app]?.models);
+
+/** What holds it, when that is worth a move and something waits: { until } (null: a balance, which has no refill). */
+function planHold(a) {
+  if (a.kind !== 'owned') return null;
+  if (!(a instanceof HermesAgent)) {
+    if (!a.parked || !accounts.allExhausted() || !(a.parked.resume || journal.queuedFor(a.id).length)) return null;
+    const until = accounts.firstReset() ?? now() + 60 * 60_000;
+    return until - now() > MOVE_MS ? { until } : null;
+  }
+  if (!a.planHeld || !a.planLong || !a.queue.length) return null;
+  return { until: a.planKind === 'balance' ? null : appsOut.out(a.runtime, now()) || a.planHeld };
+}
+/** Bound to the app or the machine it runs on: changeRuntime would refuse it, or it would lose what it is. */
+const staysPut = (a) => Boolean(a.remote || a.locked || a.allowedOnly || a.command || a.building || a.buildProfile || a.buildFor);
+
+/**
+ * Does it bill by use? a: an agent, or { runtime } for an app nobody runs on yet. A Claude agent on the API key (its own
+ * payer, or the engine's when it is not running), a Pi or Hermes whose model is not local; a Hermes on the ChatGPT
+ * subscription is flat (Anorak). A Hermes here reads its config.yaml every time, its model block and its fallback and
+ * side-task routes (each must be flat or local); one on another machine is not known, so it counts as billed.
+ */
+function perTokenOf(a) {
+  const runtime = a.runtime || 'claude';
+  if (runtime === 'claude') return paysPerToken({ runtime, payer: a.payer || claudePaysView().payer });
+  let model = { baseUrl: null, provider: null };
+  if (runtime === 'pi') model = { baseUrl: a.endpoint?.baseUrl || null, provider: null };
+  else if (runtime === 'hermes' && !a.remote) {
+    const home = resolveHermesHome(a.hermesHome);
+    try { if (home.ok) model = hermesModel(fs.readFileSync(path.join(home.path, 'config.yaml'), 'utf8')); } catch { /* unknown: per token */ }
+    // Names only: a missing file is '', one that cannot be read is null (per token). The engine's own variables
+    // reach Hermes only through OASIS_KEEP_ENV (child-env.js), so only those are looked at.
+    const text = (f) => { try { return fs.readFileSync(path.join(home.path, f), 'utf8'); } catch (e) { return e?.code === 'ENOENT' ? '' : null; } };
+    const kept = [...keptNames(process.env)].filter((k) => HERMES_PAID_KEYS.has(k) && String(process.env[k] || '').trim());
+    model.paidKeys = home.ok ? [...hermesPaidKeys(text('.env'), text('auth.json')), ...kept] : ['unreadable'];
+  }
+  return paysPerToken({ runtime, ...model });
+}
+/** Codex, Grok and Gemini run on a plan unless a key for them stands in the engine's environment (child-env.js hands it on). */
+const APP_KEYS = { codex: ['OPENAI_API_KEY', 'CODEX_API_KEY'], grok: ['XAI_API_KEY'], gemini: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'] };
+const billsByUse = (id) => perTokenOf({ runtime: id }) || (APP_KEYS[id] || []).some((k) => String(process.env[k] || '').trim());
+
+/** Every app an agent could move to, with what rules it out. A stand-in program (OASIS_<APP>_BIN) decides its own sign-in. */
+async function planApps() {
+  const view = (await runtimesView().catch(() => null)) || {};
+  const fake = (id) => Boolean(process.env[`OASIS_${id.toUpperCase()}_BIN`]);
+  const claudeProblem = fake('claude') ? null : claudeSignInProblem({ installed: !/not found/.test(resolveClaude().how), loggedIn: claudeLoggedInNow(), accounts: accounts.tokens.length });
+  const claudeOut = accounts.allExhausted();
+  const usable = accounts.available().map((acc) => accounts.state[acc.id]?.windows);
+  const app = (id, problem, signedIn, left = null, outUntil = appsOut.out(id, now())) => ({ label: runtimeLabel(id), problem: fake(id) ? null : problem, signedIn: fake(id) || signedIn, left, outUntil, perToken: billsByUse(id) });
+  return {
+    claude: { ...app('claude', claudeProblem, true, claudeLeft(usable, now()), 0), problem: claudeProblem || (claudeOut ? 'every account is out of its limit' : null) },
+    codex: app('codex', view.codex?.ready === true ? null : 'not set up and signed in on this computer', true, readCodexLeft(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'))),
+    gemini: app('gemini', view.gemini?.found ? null : 'not installed on this computer', null, null, Math.max(appsOut.out('gemini', now()), agyPools.out('gemini'))),
+    grok: app('grok', !view.grok?.found ? 'not installed on this computer' : view.grok.loggedIn === false ? 'not signed in on this computer' : null, view.grok?.loggedIn === true ? true : null),
+    hermes: app('hermes', view.hermes?.found && view.hermes.home ? null : 'not set up on this computer', null),
+  };
+}
+
+/**
+ * Tries each app of the setting in turn. still: whether it can still move now; wanted: the
+ * same without "is it moving", asked again once the summary is written. -> { moved: app } | { why } | null (it no
+ * longer has to). The first home stays its home when the next app runs out too.
+ */
+async function movePlanAgent(a, hold, { setting, still, wanted }) {
+  const asked = setting;
+  const from = a.runtime || 'claude';
+  const { targets, why } = planTargets({ setting, from, apps: await planApps(), now: now() });
+  const recent = (planMoves.get(a.id) || []).filter((t) => Date.now() - t < 3600_000);
+  if (targets.length && recent.length >= MAX_MOVES_PER_HOUR) return { why: [`it already moved ${recent.length} times in the last hour`] };
+  // The mode it gets there: bypass only when it really ran in bypass, else the app's asking mode (move-mode.js). In the
+  // owner's village as he ordered on 25 Dec 00:43: explicit modes go along, and one with no mode of its own takes Gemini's
+  // standing bypass unless Strict/locked/allowedOnly. On Gemini that standing bypass is not its own mode: noted apart.
+  const homeOf = () => {
+    const own = !(from === 'gemini' && a.permissionMode === 'bypassPermissions' && a.beforeStanding);
+    return homeNow(a.planHome, a.permissionMode) || (hold.until == null ? null : {
+      runtime: from, until: hold.until, ...(from !== 'claude' && a.model ? { model: a.model } : {}), ...(from !== 'claude' && a.effort ? { effort: a.effort } : {}),
+      ...(own && a.permissionMode ? { mode: a.permissionMode } : {}), ...(own ? {} : { standing: { mode: a.beforeStanding.mode || null } }), ...(a.hermesHome ? { hermesHome: a.hermesHome } : {}), ...(a.endpoint ? { endpoint: a.endpoint } : {}),
+    });
+  };
+  const same = () => { const is = readPlanMove(PLAN_MOVE_FILE); return is.mode === asked.mode && is.app === asked.app && is.model === asked.model; };
+  for (const to of targets) {
+    if (!still() || !same()) return null;
+    const home = homeOf(); // read at every try: he may have changed something while the last one waited
+    if (home && home.runtime === to) { // its own app can take it after all: back as it was, not a new move
+      if (await planGoHome(a)) return { moved: to };
+      why.push(`${runtimeLabel(to)}: it could not go back yet`);
+      continue;
+    }
+    try {
+      const pick = setting.mode === 'app' && setting.model ? { model: setting.model } : to === 'claude' ? claudeModelFor(a) : {};
+      const r = await commands.changeRuntime({ agentId: a.id, runtime: to, ...pick, askedBy: `the Oasis (${runtimeLabel(from)}'s plan ran out)`, [PLAN_MOVE]: { home, away: true, keepMode: true, allowed: same, wanted } }, null, undefined);
+      planMoves.set(a.id, [...recent, Date.now()]);
+      planStuck.delete(a.id);
+      const asks = asksLine({ to: runtimeLabel(to), app: to, mode: r.data?.permissionMode || null });
+      hub.emit(a.id, 'notice', { subtype: 'move-booked', text: movedLine({ asks, from: runtimeLabel(from), to: runtimeLabel(to), home: home && runtimeLabel(home.runtime), until: home?.until, now: now() }) });
+      hub.log(`[${a.name}] ${from}'s plan ran out: moved to ${to}`);
+      return { moved: to };
+    } catch (e) { why.push(`${runtimeLabel(to)}: ${e.message}`); }
+  }
+  return { why };
+}
+
+/** Back where it came from, with the mode it had there unless he changed its mode since. -> true when it went. */
+async function planGoHome(a) {
+  const home = homeNow(a.planHome, a.permissionMode);
+  const from = a.runtime || 'claude';
+  if (home.runtime === from) { a.planHome = null; a.persist(); return false; }
+  const mode = home.changed ? { keepMode: true } : { back: true, mode: home.mode || null, standing: home.standing || null };
+  try {
+    await commands.changeRuntime({ agentId: a.id, runtime: home.runtime, model: home.model, effort: home.effort, endpoint: home.endpoint, askedBy: `the Oasis (${runtimeLabel(home.runtime)} has usage again)`, [PLAN_MOVE]: { ...mode, hermesHome: home.hermesHome } }, null, undefined);
+    homeTried.delete(a.id);
+    hub.emit(a.id, 'notice', { subtype: 'move-booked', text: backLine({ home: runtimeLabel(home.runtime), from: runtimeLabel(from) }) });
+    return true;
+  } catch (e) {
+    if (!homeTried.has(a.id)) hub.emit(a.id, 'notice', { subtype: 'move-booked', text: `It could not go back to ${runtimeLabel(home.runtime)} (${e.message}): it carries on here and tries again.` });
+    homeTried.set(a.id, Date.now());
+    hub.log(`[${a.name}] could not go back to ${home.runtime} yet: ${e.message}`);
+    return false;
+  }
+}
+
+async function planStep(a) {
+  if (a.movingOff || a.movingNow || a.switchingNow || a.bookedMove || !a.isIdle()) return;
+  const hold = planHold(a);
+  if (!hold) planStuck.delete(a.id);
+  const home = a.planHome;
+  const goHome = home && Date.now() - (homeTried.get(a.id) || 0) > 10 * 60_000
+    && returnDue(home, { now: now(), outUntil: appsOut.out(home.runtime, now()), claudeBack: !accounts.allExhausted() });
+  if (!goHome && (!hold || staysPut(a) || Date.now() - (planStuck.get(a.id) || 0) < 5 * 60_000)) return;
+  const setting = readPlanMove(PLAN_MOVE_FILE);
+  if (!goHome && setting.mode === 'wait') return;
+  a.movingOff = true;
+  try {
+    if (goHome) { await planGoHome(a); return; }
+    const still = () => agents.get(a.id) === a && !a.switchingNow && !a.bookedMove && !hub.stopping?.() && a.isIdle() && Boolean(planHold(a));
+    const r = await movePlanAgent(a, hold, { setting, still, wanted: () => Boolean(planHold(a)) });
+    if (!r?.why || !still()) return;
+    if (!planStuck.has(a.id)) hub.emit(a.id, 'notice', { subtype: 'move-booked', text: stuckLine({ from: runtimeLabel(a.runtime || 'claude'), why: r.why, until: hold.until, now: now() }) });
+    planStuck.set(a.id, Date.now());
+  } finally { a.movingOff = false; }
+}
+function planTick() {
+  if (hub.stopping?.() || (idleRestart && !idleRestart.stuck)) return; // a restart he asked for goes first
+  for (const a of ownedAgents()) void planStep(a).catch((e) => hub.log(`[${a.name}] move to another app failed: ${e.message}`));
+}
+setInterval(planTick, Number(process.env.OASIS_PLAN_TICK_MS || 5_000)).unref();
+
+/**
+ * The Claude model a move to Claude runs on: the one it had there, else the Claude model it used in Antigravity
+ * ('claude-opus-5-5-medium' is Claude Code's claude-opus-5-5 at medium effort), else Sonnet 5.6 (21 Dec).
+ */
+function claudeModelFor(a, { home = false } = {}) {
+  if (home && a.keptClaude?.model) return {};
+  const same = a.runtime === 'gemini' ? /^(claude-[a-z]+(?:-\d+)+)-(low|medium|high|xhigh|max)$/i.exec(a.agyOwn()) : null;
+  return same ? { model: same[1], effort: same[2] } : a.keptClaude?.model ? {} : { model: 'claude-sonnet-5-6' };
+}
+
+// A Gemini agent with no Antigravity quota left for it moves the same way (the owner, 11 Dec), by the same setting.
 // One that came from a Claude account (agyHomeDue, 22 Dec) goes back there as soon as the Claude quota is out, on the
 // model and effort it had there; when no account can take it, it carries on with Gemini here (agyStayHere), not Codex.
 async function moveOffAntigravity(a) {
@@ -1044,29 +1310,31 @@ async function moveOffAntigravity(a) {
 }
 async function moveOffNow(a) {
   const waits = () => agents.get(a.id) === a && !a.switchingNow && a.agyHeld - Date.now() > MOVE_MS && a.queue.length > 0;
-  if (!waits() || !hub.agyFallbackOn() || hub.stopping?.()) return;
+  const home = Boolean(a.agyHomeHold);
+  const setting = home ? { mode: 'app', app: 'claude', model: null } : readPlanMove(PLAN_MOVE_FILE);
+  if (!waits() || !hub.agyFallbackOn() || hub.stopping?.() || setting.mode === 'wait' || staysPut(a)) return;
   // A send still being handed over (or a decision open): ask again in a moment, not "could not move".
   if (!a.isIdle()) { setTimeout(() => { moveOffAntigravity(a).catch((e) => hub.log(`[${a.name}] move off Antigravity failed: ${e.message}`)); }, 2000).unref?.(); return; }
-  const own = a.agyOwn();
-  // Antigravity's 'claude-opus-5-5-medium' is Claude Code's claude-opus-5-5 at medium effort (5.6 alike). With no
-  // Claude model of its own: Sonnet 5.6 (21 Dec; was Sonnet 5.5).
-  const same = /^(claude-[a-z]+(?:-\d+)+)-(low|medium|high|xhigh|max)$/i.exec(own);
-  const home = Boolean(a.agyHomeHold);
-  const claude = { runtime: 'claude', ...(home && a.keptClaude?.model ? {} : same ? { model: same[1], effort: same[2] } : a.keptClaude?.model ? {} : { model: 'claude-sonnet-5-6' }) };
-  // Only to what can run here (a newcomer may have Antigravity alone). Codex's `ready`: signed in AND its adapter is
-  // already downloaded, so no 540 MB download starts unasked. A stand-in claude (OASIS_CLAUDE_BIN) decides its own sign-in.
-  const claudeProblem = process.env.OASIS_CLAUDE_BIN ? null : claudeSignInProblem({ installed: !/not found/.test(resolveClaude().how), loggedIn: claudeLoggedInNow(), accounts: accounts.tokens.length });
-  const codexReady = (await runtimesView().catch(() => null))?.codex?.ready === true;
-  const { targets, why } = moveTargets({ claudeProblem, claudeOut: accounts.allExhausted(), codexReady: codexReady && !home });
-  for (const to of targets.map((t) => (t === 'claude' ? claude : { runtime: 'codex' }))) {
-    if (!waits()) return;
-    try {
-      await commands.changeRuntime({ agentId: a.id, ...to, askedBy: 'the Oasis (Antigravity usage limit)' }, null, undefined);
-      const next = agents.get(a.id);
-      hub.emit(a.id, 'notice', { subtype: 'move-booked', text: `Antigravity's usage limit: moved to ${runtimeLabel(to.runtime)}, with the messages that were waiting.` });
-      hub.log(`[${next?.name || a.name}] moved off Antigravity to ${to.runtime}`);
-      return;
-    } catch (e) { why.push(`${runtimeLabel(to.runtime)}: ${e.message}`); }
+  let why = [];
+  if (home) {
+    const claude = (await planApps()).claude;
+    if (claude.problem) why.push(`Claude: ${claude.problem}`);
+    else if (!waits()) return;
+    else if (!ownerRule() && a.planHome?.runtime === 'claude') { // the Oasis moved it here: back as it was there
+      if (await planGoHome(a)) return;
+      why.push('Claude: not yet');
+    } else {
+      try {
+        await commands.changeRuntime({ agentId: a.id, runtime: 'claude', ...claudeModelFor(a, { home }), askedBy: 'the Oasis (Antigravity usage limit)' }, null, undefined);
+        hub.emit(a.id, 'notice', { subtype: 'move-booked', text: "Antigravity's usage limit: moved to Claude, with the messages that were waiting." });
+        hub.log(`[${a.name}] moved off Antigravity to claude`);
+        return;
+      } catch (e) { why.push(`Claude: ${e.message}`); }
+    }
+  } else {
+    const r = await movePlanAgent(a, { until: a.agyHeld }, { setting, still: () => waits() && a.isIdle(), wanted: () => a.agyHeld - Date.now() > MOVE_MS && a.queue.length > 0 });
+    if (!r?.why) return;
+    why = r.why;
   }
   if (!why.length || !waits()) return;
   if (home) {
@@ -1116,17 +1384,20 @@ const NET_BLIP_WINDOW_MS = 30 * 60_000;
 let netResuming = false;
 
 /**
- * A turn of `agent` died on the network (agent.js afterResult). The agent waits (it is carried on later); the engine
- * checks the line. Down: the village is offline since that turn. Up (a blip): it is carried on now, at most
+ * A turn of `agent` died on the network (agent.js afterResult). The engine checks the line, for up to about a
+ * minute; until it is sure, nobody is told and nothing is held. Down: the village is offline since that turn, and the
+ * agent waits (it is carried on later). Up (a blip): it is carried on now, at most
  * NET_BLIP_RETRIES times in half an hour; after that it stays in error, as before, for the owner to look at.
  */
 function onNetworkFailure(agent, failure) {
   const at = now();
   hub.log(`[${agent.name}] the turn died on the network (${failure.text || failure.kind})`);
-  agent.goOffline(network.offlineSince ?? at, true);
+  if (network.offline) agent.goOffline(network.offlineSince, true, network.reason);
+  else agent.netUnsure(at);
   void network.checkNow({ since: at }).then((r) => {
-    if (r.changed === 'up') return backOnline(r.offlineFor);
-    if (!r.online) return;
+    if (r.changed === 'up' && !agent.offline?.unsure) return backOnline(r.offlineFor);
+    if (!r.online) { if (agent.offline && network.offline) agent.goOffline(network.offlineSince, true, network.reason); return; }
+    if (!agent.offline) return; // it was moved, or carried on with the others
     agent.netRetries = (agent.netRetries || []).filter((t) => at - t < NET_BLIP_WINDOW_MS);
     if (agent.netRetries.length >= NET_BLIP_RETRIES) {
       agent.offline = null;
@@ -1142,21 +1413,18 @@ function onNetworkFailure(agent, failure) {
 /**
  * The line is back: the agents that waited go on, NET_RESUME_GROUP at a time with NET_RESUME_GAP_MS between groups
  * (each with the carry-on note if its turn died; held messages go out), held wake-ups go out once (the scheduler), and
- * the owner gets one Telegram line: offline from when to when, who was carried on.
+ * the owner gets one Telegram line after a break of five minutes or more (network.js breakLine); the log has them all.
  */
 async function backOnline(offlineFor) {
   if (netResuming) return;
   netResuming = true;
   try {
-    const waiting = ownedAgents().filter((a) => a.offline);
+    const waiting = ownedAgents().filter((a) => a.offline && !a.offline.unsure);
     const carried = waiting.filter((a) => a.offline.resume).map((a) => a.name);
-    const from = offlineFor?.from ? new Date(offlineFor.from).toTimeString().slice(0, 5) : '?';
-    const to = offlineFor?.to ? new Date(offlineFor.to).toTimeString().slice(0, 5) : new Date(now()).toTimeString().slice(0, 5);
-    const span = offlineFor?.from && offlineFor?.to ? ` (${spanText(offlineFor.to - offlineFor.from)})` : '';
     const who = carried.length ? `carrying on ${carried.length > 6 ? `${carried.slice(0, 6).join(', ')} and ${carried.length - 6} more` : carried.join(', ')}` : 'no turn had died on it';
-    const line = `🌐 This PC was offline from ${from} to ${to}${span}. The line is back: ${who}; held wake-ups go out once.`;
-    hub.log(`network: ${line}`);
-    try { telegram?.say(line); } catch { /* no Telegram: the HUD said it */ }
+    const line = breakLine(offlineFor, who);
+    hub.log(`network: ${line.text}${line.tell ? '' : ' (short: only in this log)'}`);
+    if (line.tell) try { telegram?.say(line.text); } catch { /* no Telegram: the HUD said it */ }
     for (let i = 0; i < waiting.length; i += NET_RESUME_GROUP) {
       if (network.offline) break; // down again: the rest keep waiting
       const group = waiting.slice(i, i + NET_RESUME_GROUP);
@@ -1169,13 +1437,45 @@ async function backOnline(offlineFor) {
   }
 }
 
+/** An answer came through a line that is held: look again now, and let the others go on. */
+function lineOpens() {
+  hub.log('network: an answer came through while the line was held');
+  void network.checkNow().then((r) => { if (r.changed === 'up') void backOnline(r.offlineFor); }).catch((e) => hub.log(`network: check failed: ${e.message}`));
+}
+
+/** A cloud non-Claude agent (Codex/Gemini/Grok) failed on the network: clear blind and check the line (Hacker 2097). */
+function onOtherNetworkFailure(agent, text) {
+  const at = now();
+  hub.log(`[${agent.name}] ${agent.label} turn failed on the network (${String(text || '').slice(0, 200)})`);
+  void network.checkNow({ since: at, all: true }).then((r) => { if (r.changed === 'up') return backOnline(r.offlineFor); }).catch((e) => hub.log(`network: check failed: ${e.message}`));
+}
+
+/** Held for a while: one waiting agent of each app tries, the one that has waited longest for its turn to try. */
+function tryLine() {
+  if (!network.trialDue) return;
+  // Never trial a LAN endpoint (held on hotel signin so keys/threads stay off a stranger's network; Hacker 2097).
+  const waits = ownedAgents().filter((a) => (a instanceof HermesAgent
+    ? a.netHeld && a.queue.length && !a.turnRunning && !a.planHeld && a.proc && a.isReady && !a.piCompacting && !a.restartPending && !isLocalEndpoint(a.endpoint?.baseUrl)
+    : a.offline && !a.offline.unsure && !a.parked && (a.offline.resume || journal.queuedFor(a.id).length)));
+  const firstOf = new Map();
+  for (const a of waits.sort((x, y) => (x.lineTriedAt || 0) - (y.lineTriedAt || 0))) if (!firstOf.has(a.runtime || 'claude')) firstOf.set(a.runtime || 'claude', a);
+  if (!firstOf.size) return;
+  network.trialTaken();
+  for (const a of firstOf.values()) {
+    a.lineTriedAt = now();
+    hub.log(`[${a.name}] the line has been held for a while: it tries once`);
+    if (a instanceof HermesAgent) a.tryLine();
+    else a.sendChain = a.sendChain.then(() => a.backOnline({ trial: true })).catch((e) => hub.log(`[${a.name}] the trial failed: ${e.message}`));
+  }
+}
+
 // While offline, the line is checked every minute (OASIS_NETWORK_EVERY_MS for tests); while online, every 5 minutes
 // (a name lookup and a HEAD: a few hundred bytes), so an idle village knows too, holds its wake-ups, and /network is
 // never more than 5 minutes stale for anything else on this PC that asks.
 const NET_ONLINE_EVERY_MS = Number(process.env.OASIS_NETWORK_ONLINE_EVERY_MS || 5 * 60_000);
 setInterval(() => {
   if (!network.offline && network.checkedAt && now() - network.checkedAt < NET_ONLINE_EVERY_MS) return;
-  void network.checkNow().then((r) => { if (r.changed === 'up') void backOnline(r.offlineFor); }).catch(() => {});
+  void network.checkNow().then((r) => { if (r.changed === 'up') void backOnline(r.offlineFor); else tryLine(); }).catch((e) => hub.log(`network: check failed: ${e.message}`));
 }, Number(process.env.OASIS_NETWORK_EVERY_MS || NET_CHECK_EVERY_MS)).unref();
 
 function tellOutage() {
@@ -1300,14 +1600,26 @@ function freshenAccounts({ force = false } = {}) {
 }
 setInterval(() => { void freshenAccounts().catch((e) => hub.log(`accounts: refreshing usage failed: ${e.message}`)); }, Number(process.env.OASIS_ACCOUNTS_FRESH_EVERY_MS || 5 * 60_000)).unref();
 
+/** The summaries that could not be written at a move (late-summary.js): only with room to spare, after everyone who waits for an account. */
+const lateSummaries = new LateSummaries({
+  file: (id) => lateFileFor(ROSTER_FILE, id), agents: ownedAgents, now: () => now(), log: (m) => hub.log(m),
+  on: () => summaryOn(process.env, SUMMARY_FILE), clean: (t) => secretScrubber(knownSecrets())(t),
+  account: () => {
+    if (shuttingDown || network.offline || ownedAgents().some((a) => a.parked)) return null;
+    const acc = accounts.chooseAmong({});
+    return acc && accounts.hasRoom(acc.id) ? accounts.envFor(acc.id) : null;
+  },
+});
 /** Every 15 s, and when the test clock moves: an account is back, so the agents that waited go on. */
 async function accountsTick() {
+  lateSummaries.dropOld();
   if (accounts.allExhausted()) return;
   if (outageTold) { outageTold = false; hub.log('accounts: an account is back'); accountsChanged(); }
   for (const a of ownedAgents()) {
     if (!a.parked) continue;
     a.sendChain = a.sendChain.then(() => a.unpark()).catch((e) => hub.log(`[${a.name}] resume after the outage failed: ${e.message}`));
   }
+  await lateSummaries.tick().catch((e) => hub.log(`late summary: ${e.message}`));
 }
 setInterval(() => { accounts.reload(); void accountsTick(); void checkOutAccounts().catch((e) => hub.log(`accounts: check failed: ${e.message}`)); }, 15_000).unref();
 
@@ -1326,6 +1638,15 @@ function scheduleAgent(ref) {
 function confirmAsker(o) {
   if (o?.kind === 'owner') return o.via === 'page' ? 'from an Oasis page connection' : 'from inside the Oasis';
   return `by ${originWords(o)}`;
+}
+
+/** Whoever changes an agent's wake-ups, or a refusal (schedule.js wakeSetterRefusal). null: the engine's own call. */
+function wakeSetter(a, ctx) {
+  if (!ctx) return null;
+  const o = resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() });
+  const why = wakeSetterRefusal(o, a);
+  if (why) throw new Error(why);
+  return o;
 }
 
 /** Who asked for a schedule change, as the engine knows it (origin.js), for the log. */
@@ -1395,6 +1716,15 @@ const commands = {
     if (!messageIsLocal(transcriber)) return { warming: false, ready: false };
     return warmMessageEars({ model: typeof localModel === 'string' ? localModel : null, log: (m) => hub.log(m) });
   },
+  /** A second of the recording he is still making, to be heard already (scribe.js earlyVoicePiece). His page only;
+   *  nothing is kept from here: the whole recording comes with the message. */
+  voicePiece({ take, seq, audio, cancelled, transcriber, localModel } = {}, ws, ctx) {
+    const client = ctx || (ws ? { via: 'ws', browser: Boolean(ws.oasisPage) } : null);
+    const o = voiceOrigin({ ctx: client, agents: ownedAgents(), senders: readSenders() });
+    if (o.kind !== 'owner') throw new Error(`only his page sends pieces of a recording, not ${originWords(o)}`);
+    if (!messageIsLocal(transcriber)) return { early: false };
+    return earlyVoicePiece({ take, seq, data: audio, cancelled: cancelled === true, model: typeof localModel === 'string' ? localModel : null });
+  },
   listAgents: () => snapshots(),
   /** The Summon circle: which agents this machine can run (Claude Code, Codex, Hermes, Grok, Gemini), signed in or not, and the line to install what is missing (runtimes.js). */
   // claude.signIn: the sentence a summon would be refused with now (signin.js; the engine's own login read now, and the
@@ -1418,6 +1748,14 @@ const commands = {
   // runtime: 'claude' (default) or 'hermes' (hermes.js: a Hermes Agent over ACP; command / hermesHome say which one and where).
   // remote {host, hermes?, home?, cwd?, worldPort?}: a Hermes on another machine over SSH; its local cwd defaults to the home folder.
   async spawnAgent({ name, cwd, sessionId, model, permissionMode, effort, fork, force, move, createCwd, worldTools, chrome, runtime, command, hermesHome, remote, allowedTools, allowedOnly, allowRules, endpoint } = {}, _ws, ctx) {
+    // 'default': his choice in Settings > Agents (newAgentDefault). A summon that names no runtime is Claude, as before;
+    // a session is resumed on the runtime it belongs to, never on the default.
+    if (runtime === 'default') {
+      if (sessionId) throw new Error("a session keeps its own runtime: name it instead of 'default'");
+      const std = readNewAgent(NEW_AGENT_FILE);
+      runtime = std.runtime;
+      if (!model && std.model) model = std.model;
+    }
     // Any model (Pi): its endpoint is given at the summon; refused before any agent exists when it can't run here.
     if (runtime === 'pi') {
       if (!endpoint && !command) throw new Error('an Any model agent needs an endpoint: { baseUrl, model, api, keyName? }');
@@ -1430,7 +1768,9 @@ const commands = {
     if (runtime && runtime !== 'claude' && !ACP_RUNTIMES[runtime]) throw new Error(`unknown runtime ${runtime} (claude, ${Object.keys(ACP_RUNTIMES).join(', ')})`);
     if (!cwd) throw new Error('cwd is required');
     // Never named as the owner, nor as Anorak (Anorak 3 Dec 11:52): refused with why.
-    if (name) { refreshKnownNames(); const why = agentNameRefusal(name); if (why) throw new Error(why); }
+    name = cleanAgentName(name);
+    refreshKnownNames();
+    if (name) { const why = agentNameRefusal(name); if (why) throw new Error(why); }
     // A model of another harness is refused at the summon (the owner, 2 Dec 07:4x; models.js). Claude is judged here;
     // an ACP runtime's list is its own side's (hermes.js) once its session lists them.
     if (model && (!runtime || runtime === 'claude')) { const fit = modelFitsHarness('claude', model); if (!fit.ok) throw new Error(fit.why); }
@@ -1464,24 +1804,39 @@ const commands = {
       const why = claudeSignInProblem({ installed: !/not found/.test(resolveClaude().how), loggedIn: claudeLoggedInNow(), accounts: accounts.tokens.length });
       if (why) { hub.log(`summon refused: ${why}`); throw new Error(why); }
     }
+    let was = null;
     if (sessionId && !fork) {
-      const dup = ownedAgents().find((a) => a.sessionId === sessionId);
-      if (dup) throw new Error(`session ${sessionId} is already driven by agent ${dup.name}; use fork:true for a copy`);
-      // Open in another process (desktop app, terminal)? Two writers fork the transcript (see README).
-      const live = readLiveRegistry().get(sessionId);
-      const ours = new Set(ownedAgents().map((a) => a.proc?.pid).filter(Boolean));
-      if (live && !ours.has(live.pid) && !force) {
-        if (!move) throw new Error(`session is open in pid ${live.pid} (${live.entrypoint || live.kind}, ${live.status}); close it there, or spawn with move:true (same session, the other process stops), fork:true (copy) or force:true`);
-        await stopOtherHolders(sessionId, ours);
+      // Looking who has it open takes a moment, and stopping them a few seconds: a second summon of the same session
+      // meanwhile (a double press, a person and an agent) is refused, or two agents would write one thread (Hacker on 64494048).
+      const taken = () => { const dup = ownedAgents().find((a) => a.sessionId === sessionId); if (dup) throw new Error(`session ${sessionId} is already driven by agent ${dup.name}; use fork:true for a copy`); };
+      taken();
+      if (summoning.has(sessionId)) throw new Error(`session ${sessionId} is being summoned right now`);
+      // The engine let go of this session earlier: the same agent comes back (kept-agents.js), not a new one on its thread.
+      if (!ACP_RUNTIMES[runtime]) {
+        try { was = keptAgent(KEPT_AGENTS_FILE, sessionId); } catch (e) { hub.log(`could not read the kept agents: ${e.message}`); }
+        const why = was && returnProblem(was, cwd);
+        if (why) throw new Error(why);
       }
+      // Open in another process (desktop app, terminal)? Two writers fork the transcript (see README).
+      summoning.add(sessionId);
+      try {
+        const [live] = force ? [] : await holders.strangers(sessionId, { sure: true });
+        if (live) {
+          if (!move) throw new Error(`session is open in pid ${live.pid} (${where(live)}, ${live.status}); close it there, or spawn with move:true (same session, the other process stops), fork:true (copy) or force:true`);
+          await stopOtherHolders(sessionId);
+        }
+      } finally { summoning.delete(sessionId); }
+      taken(); // from here to addAgent nothing waits
     }
     // His standing pick on Gemini (standing-mode.js): a fresh summon with no mode asks nothing, as a move there does. A move
     // away later starts from no mode (beforeStanding), as a move there remembers the mode it had.
     const standing = summonStandingMode({ runtime, permissionMode, strict: strictOn() });
     if (standing) permissionMode = standing;
     const agent = ACP_RUNTIMES[runtime]
-      ? new HermesAgent({ id: newId('agent'), runtime, ...(standing ? { beforeStanding: { mode: null } } : {}), name: name || (remote?.host ?? path.basename(cwd)), cwd, sessionId, continueSession: Boolean(sessionId), model, permissionMode, worldTools, command, hermesHome, remote, ...(runtime === 'pi' && endpoint ? { endpoint } : {}) }, hub)
-      : new Agent({ id: newId('agent'), name: name || path.basename(cwd), cwd, sessionId, model, permissionMode, effort, fork, worldTools, chrome: chrome === true,
+      ? new HermesAgent({ id: newId('agent'), runtime, ...(standing ? { beforeStanding: { mode: null } } : {}), name: name || placeAgentName(remote?.host ?? path.basename(cwd)), cwd, sessionId, continueSession: Boolean(sessionId), model, permissionMode, worldTools, command, hermesHome, remote, ...(runtime === 'pi' && endpoint ? { endpoint } : {}) }, hub)
+      : was ? new Agent({ id: newId('agent'), ...specForReturn(was, { name, model, permissionMode, effort, worldTools, chrome,
+        ...(allowedTools && !strictOn() ? { allowedTools } : {}), ...(allowRules && !strictOn() ? { allowRules } : {}), ...(allowedOnly === true ? { allowedOnly: true } : {}) }, { idTaken: (id) => agents.has(id) }), cwd, sessionId }, hub)
+      : new Agent({ id: newId('agent'), name: name || placeAgentName(path.basename(cwd)), cwd, sessionId, model, permissionMode, effort, fork, worldTools, chrome: chrome === true,
         // Its allowed list at the summon (Anorak, 2 Dec: Summon Tyler; the person's press is the yes). With Strict
         // permissions on, it starts with none and the list waits for his YES like any widening.
         ...(allowedTools && !strictOn() ? { allowedTools } : {}), ...(allowRules && !strictOn() ? { allowRules } : {}), ...(allowedOnly === true ? { allowedOnly: true } : {}) }, hub);
@@ -1495,15 +1850,23 @@ const commands = {
       if (kept.wake && typeof kept.wake === 'object') agent.wake = { lastAt: typeof kept.wake.lastAt === 'number' ? kept.wake.lastAt : null, day: typeof kept.wake.day === 'string' ? kept.wake.day : null, count: Number(kept.wake.count) || 0 };
     }
     // An agent summoned in bypass is the same widening by another door (Anorak 1 Dec): the owner hears of it.
-    if (permissionMode === 'bypassPermissions' && strictOn()) confirmations.notice(`${agent.name} summoned in bypass (by ${ctx ? originWords(resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() })) : 'the Oasis'})`);
+    if ((permissionMode || agent.permissionMode) === 'bypassPermissions' && strictOn()) confirmations.notice(`${agent.name} summoned in bypass (by ${ctx ? originWords(resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() })) : 'the Oasis'})`);
     if (allowedTools && strictOn() && typeof agent.setAllowedTools === 'function') {
       const list = cleanAllowedTools(allowedTools);
       if (list) { try { confirmations.request({ key: `${agent.id}:allowed-tools`, what: `${agent.name}, just summoned, would always run, without asking each time:`, lines: list, apply: () => agent.setAllowedTools(list) }); } catch (e) { hub.log(`[${agent.name}] allowed tools not asked: ${e.message}`); } }
     }
     if (kept) hub.log(`[${agent.name}] schedule: given back from when the engine let go of it (${describeSchedule(agent.schedule)}, ${agent.appointments.length} appointment(s))`);
+    if (was) {
+      // Its watched copy goes, and what waited for it goes out once it runs.
+      for (const o of [...agents.values()]) if (o.kind === 'observer' && o.sessionId === sessionId) commands.kill({ agentId: o.id });
+      for (const e of was.waiting) journal.queue(agent.id, e);
+      try { dropKeptAgent(KEPT_AGENTS_FILE, sessionId); } catch (e) { hub.log(`kept agents: ${e.message}`); }
+      hub.log(`[${agent.name}] back from when the engine let go of it: identity ${String(agent.identity).slice(0, 8)}, ${was.waiting.length} message(s) waited`);
+    }
     addAgent(agent);
     hub.log(`[${agent.name}] summoned in ${cwd}${permissionMode ? `, mode ${permissionMode}` : ''}${chrome === true ? ', Claude in Chrome' : ''} (asked by ${originWords(whoAsks(_ws, ctx))})`);
     agent.start();
+    if (was?.waiting.length) agent.sendChain = agent.sendChain.then(() => agent.flushLeftovers()).catch((e) => hub.log(`[${agent.name}] waiting messages: ${e.message}`));
     hub.persist();
     scheduleSnapshot();
     return agent.snapshot();
@@ -1559,6 +1922,23 @@ const commands = {
   canStage({ on = true } = {}, ws) { if (ws) { ws.canStage = !!on; ws.stageAt = Date.now(); } return { ok: true }; },
   /** A page's answer to stage.request. */
   stageResult(msg) { return stage.result(msg); },
+  /** Online Worlds travel (online-travel.js): installed Oasis tabs register here and answer bound travel requests. */
+  canOnlineTravel(msg, ws) { return onlineTravel.canTravel(msg, ws); },
+  onlineTravelResult(msg, ws) { return onlineTravel.result(msg, ws); },
+  onlineTravel(msg, ws, ctx) {
+    // Asking agent comes ONLY from its own agentSecret (never msg.agentId, never ws.oasisPage, never senderSecret).
+    const o = resolveOrigin({ ctx: ctx || wsContext(ws), agents: ownedAgents(), senders: readSenders() });
+    if (o.kind !== 'agent' || !o.id) {
+      throw new Error('onlineTravel requires an authenticated agent secret');
+    }
+    return onlineTravel.request({
+      agentId: o.id,
+      action: msg?.action,
+      worldId: msg?.worldId,
+      query: msg?.query,
+      newest: msg?.newest,
+    });
+  },
 
   /** images: pictures pasted or dropped in the Oasis ([{ data: base64, mediaType, name }], pictures.js). */
   /** Restart this engine at the first moment no agent has work in flight (idleRestartCheck); cancel: true stops waiting. */
@@ -1588,11 +1968,7 @@ const commands = {
     // replaced before delivery, and the answer tells the sender.
     let redacted = 0;
     if (origin.kind !== 'owner' && typeof text === 'string' && text) {
-      const fileToken = (() => { try { return fs.readFileSync(tokenFile(), 'utf8').trim(); } catch { return ''; } })();
-      // ...and what agents get that the engine itself does not hold in its env (Merge Goat's HOLD on d08eabd5): each
-      // account's login token (CLAUDE_CODE_OAUTH_TOKEN in an agent's env) and every key stored for Any model.
-      const values = new Set([...envSecretValues(process.env), requiredToken(), fileToken, ...accounts.all().map((x) => x.token), ...modelKeyValues(), ...[...agents.values()].map((x) => x.secret), ...readSenders().map((x) => x.secret)]);
-      const r = redactSecrets(text, values);
+      const r = redactSecrets(text, knownSecrets());
       if (r.count) { text = r.text; redacted = r.count; hub.log(`[${a.name}] ${r.count} secret value(s) removed from a message by ${originWords(origin)}`); }
     }
     const told = (p) => (redacted ? Promise.resolve(p).then((r) => ({ ...(r && typeof r === 'object' ? r : {}), redacted, redactedLine: redactedLine(redacted) })) : p);
@@ -1612,9 +1988,10 @@ const commands = {
     if (credit && a instanceof HermesAgent) missionState.take(a.id, credit);
     // Who it is from, by the channel the engine received it on (origin.js originFrom; Anorak 3 Dec 11:52), never parsed from a name.
     const from = originFrom(origin);
+    const ownerTab = origin.kind === 'owner' && ws?.oasisPage && !ws.carriesSecret ? ws : null;
     prioritizeOwnerAgent(a, origin);
-    if (a.kind === 'owned' && !(a instanceof HermesAgent)) return told(a.send(text, { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), origin, from, ...(credit ? { credit } : {}) }));
-    if (a.kind === 'owned') return told(a.send(stampText(text || '', origin), { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), from }));
+    if (a.kind === 'owned' && !(a instanceof HermesAgent)) return told(a.send(text, { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), origin, from, ownerTab, ...(credit ? { credit } : {}) }));
+    if (a.kind === 'owned') return told(Promise.resolve(a.send(stampText(text || '', origin), { priority, images: hasPictures ? takePictures(images) : [], ...(typeof source === 'string' ? { source } : {}), from, ownerTab })).then((r) => withBusy(a, r)));
     // A watched session: only if it runs the Oasis mod, which submits it there as a prompt of that same session.
     if (!text || !text.trim()) throw new Error('empty message');
     if (!isBridged(a.sessionId)) throw new Error('watching only: this session runs somewhere else without the Oasis plugin; use Move it here to talk to it');
@@ -1647,6 +2024,7 @@ ${you.note}` : text);
     const local = messageIsLocal(transcriber);
     const { fileId, mime: type, transcript } = await takeVoiceMessage({ audioBase64: audio, mime, keyterms: names, local, localModel: typeof localModel === 'string' ? localModel : null, agent: a.name, mic, durationMs, log: (m) => hub.log(m) });
     if (!transcript) return { ok: false, error: local ? 'The local transcription heard no words in that recording.' : 'Scribe heard no words in that recording.' };
+    const ownerTab = fromVoice.kind === 'owner' && ws?.oasisPage && !ws.carriesSecret ? ws : null;
     prioritizeOwnerAgent(a, fromVoice);
     const voice = { fileId, mime: type, ...(typeof durationMs === 'number' ? { durationMs: Math.round(durationMs) } : {}) };
     // ACP agents (Codex and the others) take no origin option: their text is stamped here, as send does (Merge Goat's NOTE).
@@ -1654,8 +2032,8 @@ ${you.note}` : text);
     // he asked for waited (drainHolds; Gina 8 Dec: three of his voice messages parked until the restart).
     const from = originFrom(fromVoice);
     const sent = a instanceof HermesAgent
-      ? await a.send(stampText(transcript, fromVoice), { priority, voice, from })
-      : await a.send(transcript, { priority, voice, origin: fromVoice, from });
+      ? await a.send(stampText(transcript, fromVoice), { priority, voice, from, ownerTab })
+      : await a.send(transcript, { priority, voice, origin: fromVoice, from, ownerTab });
     return { ok: true, data: { transcript, fileId, uuid: sent?.uuid } };
   },
   /**
@@ -1688,12 +2066,24 @@ ${you.note}` : text);
   /** The md reader (files.js): a text file an agent sent, read and saved back. */
   readFile({ fileId }, _ws, ctx) { return readTextFile(fileId, { ownerPage: fromOwnersPage(ctx) }); },
   /** A sent web page opens in his default browser from where it is (files.js sentPageOpener); his page only: it starts a program. */
-  openSentPage({ fileId }, ws, ctx) {
-    const o = whoAsks(ws, ctx);
-    if (o.kind !== 'owner') throw new Error(`a page opens on his click only, not for ${originWords(o)}`);
+  async openSentPage({ fileId }, ws, ctx) {
+    if (!fromOwnersPage(ctx)) {
+      const o = whoAsks(ws, ctx);
+      throw new Error(`a page opens on his click only (his Oasis page), not for ${originWords(o)}`);
+    }
     const { command, args, path: p } = sentPageOpener(fileId);
-    try { spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch (e) { throw new Error(`it did not open: ${e.message}`); }
+    await openProgram(command, args, { windowsHide: true, shell: false });
     return { ok: true, path: p };
+  },
+  /** An http(s) web link opens in his system default browser (e.g. Brave) without passing through a shell; his Oasis page only. */
+  async openExternalUrl({ url }, ws, ctx) {
+    if (!fromOwnersPage(ctx)) {
+      const o = whoAsks(ws, ctx);
+      throw new Error(`a web link opens on his click only (his Oasis page), not for ${originWords(o)}`);
+    }
+    const { command, args, url: safeUrl, windowsHide } = externalUrlOpener(url);
+    await openProgram(command, args, { windowsHide: windowsHide === true, shell: false });
+    return { ok: true, url: safeUrl };
   },
   writeFile({ fileId, text, expectedMtimeMs, force }, _ws, ctx) {
     return writeTextFile(fileId, text, { expectedMtimeMs: typeof expectedMtimeMs === 'number' ? expectedMtimeMs : null, force: force === true, ownerPage: fromOwnersPage(ctx) });
@@ -1707,7 +2097,23 @@ ${you.note}` : text);
   },
   interrupt({ agentId, cancelQueued }, _ws, ctx) {
     const byOwner = !ctx || resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }).kind === 'owner';
-    return getAgent(agentId, { owned: true }).interrupt({ cancelQueued, byOwner });
+    const a = getAgent(agentId, { owned: true });
+    onlineTravel.cancelAgent(a.id, 'cancelled');
+    return a.interrupt({ cancelQueued, byOwner });
+  },
+  /**
+   * An agent reads what waits for it while its turn runs (me.mjs inbox; inbox.js; Anorakdev 22 Dec). Only the agent
+   * itself: the secret the engine gave it names the inbox, no agent id is taken. The read messages stay queued and
+   * arrive at the turn's end marked as read. A Claude agent reads its messages during the turn: nothing waits there.
+   */
+  inbox(_args, ws, ctx) {
+    const a = agents.get(inboxOwner(whoAsks(ws, ctx)));
+    if (!a || a.kind !== 'owned') throw new Error('this agent is not in the village');
+    if (typeof a.inboxView !== 'function') return { ok: true, data: { readsInTurn: true, inTurnSince: null, items: [] } };
+    const view = a.inboxView();
+    const read = markable(view.items);
+    if (read.length) a.markInboxSeen(read);
+    return { ok: true, data: view };
   },
   setModel({ agentId, model }) { return getAgent(agentId, { owned: true }).setModel(model); },
   /**
@@ -1810,7 +2216,7 @@ ${you.note}` : text);
     if (typeof on !== 'boolean') throw new Error('on: true or false');
     lockGuard(a, ws, ctx, 'warm compaction');
     const o = whoAsks(ws, ctx);
-    const lead = o.kind === 'agent' && /anorak/i.test(String(findAgent(o.id)?.name || '').replace(/[^a-z]/gi, ''));
+    const lead = isLead(o);
     if (!(o.kind === 'owner' || o.kind === 'sender' || lead || (o.kind === 'agent' && o.id === a.id))) throw new Error(`${a.name}'s warm compaction is set by ${originWords(o)}: only ${a.name} itself, Anorak, the owner or a named sender may`);
     const r = a.setWarmCompact(on);
     hub.log(`[${a.name}] warm compaction ${r.warmCompact ? 'on' : 'off'} (asked by ${originWords(o)})`);
@@ -1924,8 +2330,9 @@ ${you.note}` : text);
     const a = findAgent(agentId ?? agent);
     if (!a) throw new Error(`unknown agent ${agentId ?? agent ?? ''}`);
     if (a.kind !== 'owned') throw new Error(`${a.name} runs in another window: only agents the Oasis runs can be renamed here`);
-    { refreshKnownNames(); const why = agentNameRefusal(name, { current: a.name }); if (why) throw new Error(why); }
-    const next = String(name ?? '').replace(/\s+/g, ' ').trim();
+    // Cleaned first, then judged: what is checked is what is kept (as spawnAgent does).
+    const next = cleanAgentName(name);
+    { refreshKnownNames(); const why = agentNameRefusal(next, { current: a.name }); if (why) throw new Error(why); }
     if (!next) throw new Error('a name is needed');
     if (next.length > RENAME_MAX) throw new Error(`a name of at most ${RENAME_MAX} characters`);
     const clash = ownedAgents().find((x) => x !== a && (x.name || '').trim().toLowerCase() === next.toLowerCase());
@@ -1957,7 +2364,7 @@ ${you.note}` : text);
    * process stops. A key name uses the address saved with that key.
    * Asked by the owner, a named sender or Anorak; not by another agent.
    */
-  async changeRuntime({ agentId, agent, runtime, model, effort, sessionId, endpoint, mode: pickedMode, book, askedBy } = {}, _ws, ctx) {
+  async changeRuntime({ agentId, agent, runtime, model, effort, sessionId, endpoint, mode: pickedMode, book, askedBy, [PLAN_MOVE]: plan } = {}, _ws, ctx) {
     const a = findAgent(agentId ?? agent);
     if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} runs in another window: only agents the Oasis runs change runtime` : `unknown agent ${agentId ?? agent ?? ''}`);
     if (a.building?.onlineMission) throw new Error(`${a.name} is an isolated online-mission builder and stays on Claude`);
@@ -1968,14 +2375,8 @@ ${you.note}` : text);
     if (from === to) throw new Error(`${a.name} already runs on ${to}`);
     if (a.remote) throw new Error(`${a.name} runs on another machine: its runtime is that machine's`);
     const asker = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : { kind: 'owner', via: 'oasis' };
-    const lead = asker.kind === 'agent' && asker.id && nameSkeleton(asker.name || '').includes(nameSkeleton('anorak'));
+    const lead = isLead(asker);
     if (!(asker.kind === 'owner' || asker.kind === 'sender' || lead)) throw new Error(`${a.name}'s runtime is changed by ${originWords(asker)}: only the owner, a named sender or Anorak may`);
-    // Its restrictions never fall off by a move (Merge Goat's MEDIUM on 16c968d3). A locked agent's settings change only
-    // from his page; an agent kept to its allowed list, or locked, stays on Claude, the only runtime that keeps either.
-    lockGuard(a, _ws, ctx, 'runtime');
-    if (to !== 'claude' && a.locked) throw new Error(`${a.name} is locked, and only Claude keeps a lock: it stays on Claude`);
-    if (to !== 'claude' && a.allowedOnly) throw new Error(`${a.name} runs on its allowed list only, and only Claude keeps that limit: it stays on Claude`);
-    // Its mode keeps what the owner gave it (Anorak 6 Dec): the other runtime's equivalent, never wider; none: refused.
     const CLAUDE_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions', 'auto'];
     const BACK = { 'agent-full-access': 'bypassPermissions', agent: 'default', 'read-only': 'default', accept_edits: 'acceptEdits', dont_ask: 'dontAsk', 'accept-edits': 'acceptEdits' };
     // The mode of a move is his: one he picks in the menu (the target's own modes) is used; the engine never picks one, and
@@ -1986,15 +2387,49 @@ ${you.note}` : text);
       if (to === 'claude') throw new Error('a move to Claude keeps its mode; pick a mode for another runtime');
       chosen = String(pickedMode);
     }
-    // His standing pick (voice to Anorak, 10 Dec 00:08 and 09:40): a move to Gemini (Antigravity) asks nothing unless he
-    // picks otherwise in the menu. It is the engine's, whoever asks for the move; with strict permissions on it is not applied.
-    const standing = !chosen && to === 'gemini' && !strictOn() ? 'bypassPermissions' : null;
-    // A bypass that only the standing pick gave stays on Gemini: a move away starts from the mode it had before it.
-    const widened = from === 'gemini' && a.permissionMode === 'bypassPermissions' && a.beforeStanding;
-    const mode = chosen || standing || (widened ? a.beforeStanding.mode : a.permissionMode) || null;
-    const nextMode = to === 'claude' ? (!mode || CLAUDE_MODES.includes(mode) ? mode : BACK[mode] || undefined) : mode;
-    if (nextMode === undefined) throw new Error(`${a.name}'s mode ${mode} has no equivalent on Claude: choose its mode on its runtime first`);
-    if (to !== 'claude') { const fit = runtimeModeFor(to, mode); if (!fit.ok) throw new Error(`${a.name}'s mode ${fit.why}`); }
+    // Everything he can change while a move waits (the summary, the old process stopping) is judged here, and judged
+    // again after every wait: a lock, an allowed list, Strict or a mode set meanwhile holds (Hacker 1922, 24 Dec).
+    const startMode = a.permissionMode || null;
+    const ran = modeItRan(a); // read now: after the move began its process is gone
+    const decide = () => {
+      if (agents.get(a.id) !== a) throw new Error(`${a.name} is no longer here`);
+      if (plan?.allowed && !plan.allowed()) throw new Error('the setting changed meanwhile');
+      // Its restrictions never fall off by a move (Merge Goat's MEDIUM on 16c968d3). A locked agent's settings change only
+      // from his page; an agent kept to its allowed list, or locked, stays on Claude, the only runtime that keeps either.
+      lockGuard(a, _ws, ctx, 'runtime');
+      if (to !== 'claude' && a.locked) throw new Error(`${a.name} is locked, and only Claude keeps a lock: it stays on Claude`);
+      if (to !== 'claude' && a.allowedOnly) throw new Error(`${a.name} runs on its allowed list only, and only Claude keeps that limit: it stays on Claude`);
+      // A mode he set while the move waited is his newest word: it goes before the move's own.
+      const changed = (a.permissionMode || null) !== startMode;
+      // Its mode keeps what the owner gave it (Anorak 6 Dec): the other runtime's equivalent, never wider; none: refused.
+      // His standing pick (voice to Anorak, 10 Dec 00:08 & 09:40; reaffirmed for auto-moves 25 Dec 00:43): a move to
+      // Gemini (Antigravity) asks nothing unless he picks otherwise, Strict/locked/allowedOnly is set, or an automatic
+      // plan move carries an explicit restrictive mode (permissionMode != null).
+      const asOwner = !plan || ownerRule();
+      // By itself away from a used-up app, or back from one with a mode picked meanwhile: never more than it had, and a
+      // mode not known asks (move-mode.js). Back on Claude its own later pick stays word for word.
+      if (!asOwner && (plan.away || (to !== 'claude' && (plan.keepMode || changed)))) {
+        const nextMode = carriedMode({ from, ran: changed ? { mode: a.permissionMode || null, own: true } : ran, strict: strictOn(), fits: (m) => to === 'claude' || runtimeModeFor(to, m).ok });
+        const never = nextMode === 'default' && to !== 'claude' ? wontAsk(to, { cwd: a.cwd, hermesHome: to === 'hermes' ? resolveHermesHome(plan.hermesHome || null).path : null }) : null;
+        if (never) throw new Error(never);
+        return { nextMode, standing: null, changed, held: nextMode === 'default' && to !== 'claude' };
+      }
+      // Home again as it was there, no mode included; on Gemini the standing pick only where it stood before.
+      if (!asOwner && plan.back && !changed && !plan.mode) {
+        const stood = to === 'gemini' && plan.standing;
+        const again = stood ? geminiStandingMode({ to, plan, strict: strictOn(), locked: Boolean(a.locked), allowedOnly: Boolean(a.allowedOnly) }) : null;
+        return { nextMode: again || (stood && stood.mode) || null, standing: again, before: stood || null, changed };
+      }
+      const standing = geminiStandingMode({ to, permissionMode: a.permissionMode, chosen, plan, changed, strict: strictOn(), locked: Boolean(a.locked), allowedOnly: Boolean(a.allowedOnly) });
+      // A bypass that only the standing pick gave stays on Gemini: a move away starts from the mode it had before it.
+      const widened = from === 'gemini' && a.permissionMode === 'bypassPermissions' && a.beforeStanding;
+      const mode = (changed ? null : plan?.mode || chosen) || standing || (widened ? a.beforeStanding.mode : a.permissionMode) || null;
+      const nextMode = to === 'claude' ? (!mode || CLAUDE_MODES.includes(mode) ? mode : BACK[mode] || undefined) : mode;
+      if (nextMode === undefined) throw new Error(`${a.name}'s mode ${mode} has no equivalent on Claude: choose its mode on its runtime first`);
+      if (to !== 'claude') { const fit = runtimeModeFor(to, mode); if (!fit.ok) throw new Error(`${a.name}'s mode ${fit.why}`); }
+      return { nextMode, standing, changed };
+    };
+    decide();
     // Busy: a move asked for (book) is kept and happens at its next pause (booked-move.js); otherwise it is refused as before.
     const busy = typeof a.isIdle === 'function' && !a.isIdle();
     if (busy && !book) throw new Error(`${a.name} is busy (a turn, a queued message or an open decision): its runtime changes between turns`);
@@ -2018,13 +2453,71 @@ ${you.note}` : text);
     }
     a.bookedMove = null; // a move made now replaces any booking
     a.switchingNow = true; // until it has moved (the old process stops for up to 8 s): a new pick or a take-back meanwhile is refused, not lost
+    let stopped = false;
     try {
     const identity = a.identity || a.sessionId || null;
     const oldSession = a.sessionId || null;
+    // The lost thread is the felt difference of a move (Anorak 6 Dec): the new session gets a note (runtime-note.js) with
+    // about 40k tokens of its thread, owner first, and a summary of the rest (the owner, 24 Dec; move-brief.js).
+    // What takes time in it (reading, the summary) comes first; the note itself is put together with the new agent below.
+    let noteFor = () => null;
+    let missing = null; // the questions for the summary no model could write now
+    try {
+      const back = !!sessionId;
+      const today = oasisTodayFile();
+      const clean = secretScrubber(knownSecrets()); // on every raw text before it is cut, and once more on what leaves (Hacker 1950)
+      const budget = briefTokens(await smallContextOf(to, { endpoint: piEndpoint, hermesHome: plan?.hermesHome || null }));
+      const handover = today ? readHandover(path.dirname(today), a.name, { maxChars: Math.min(12000, budget) }) : null;
+      const log = a instanceof HermesAgent ? threadLogFile(THREAD_LOG_DIR, a.id) : null;
+      const file = log ? (logHasEvents(log) ? log : null) : oldSession ? findSessionFile(oldSession, a.cwd) : null;
+      const read = await readThread({
+        stores: threadStores({ current: file ? { runtime: from, sessionId: oldSession, file } : null, stretches: a.stretches, backTo: back ? String(sessionId) : null }),
+        agentId: a.id, want: budget * 3 + OVERFLOW_CHARS, wantOwner: budget * 5, clean,
+      }).catch((e) => { hub.log(`[${a.name}] its thread could not be read from disk (${e.message}): the rows in memory go along`); return { entries: [], complete: false }; });
+      // In memory: the stretch it runs on now (a move starts that list anew), without the rows that were themselves read
+      // back from its file (history: they carry the time of the reading). Whole only when that file was there too.
+      const entries = withNewest(read.entries, threadEntries((backlog.get(a.id) || []).filter((e) => !e.history), { clean }));
+      // Fallback harnesses when Claude and local Qwen cannot summarize: destination first, then other usable harnesses in usage order (the owner, 25 Dec 00:52).
+      // In a test engine using fake Claude, only harnesses mocked for the test run (never a real CLI on PATH).
+      const summaryApps = summaryHarnessOrder({ to, apps: await planApps().catch(() => ({})), now: now() })
+        .filter((id) => !process.env.OASIS_CLAUDE_BIN || Boolean(process.env[`OASIS_${id.toUpperCase()}_BIN`]));
+      const made = await buildMoveBrief({
+        entries, budget, clean, complete: Boolean(file) && read.complete,
+        // Older than all that was read: only the brief of the move before this one still tells of it. A session it goes back to has had that one.
+        earlier: back ? null : a.lastMoveNote || null,
+        facts: {
+          name: a.name, from, to, back, handover, fromModel: a.resolvedModel || a.model || null, missions: today ? openMissions(path.dirname(today), a.name) : [],
+          oldThread: oldSession ? { runtime: from, sessionId: oldSession, file } : null,
+        },
+        summary: {
+          file: SUMMARY_FILE, login: () => { const acc = accounts.choose({}); return acc ? accounts.envFor(acc.id) : null; },
+          // No Claude to ask (often why it moves at all): local Qwen when running, then destination / other usable harnesses, else code excerpts + late summary.
+          local: (prompt, o) => runLocalSummary(prompt, { servers: localServers(), log: (m) => hub.log(m), ...o }),
+          harnesses: summaryApps.map((id) => ({ id, run: (prompt, o) => runAcpSummary(id, prompt, o) })),
+        },
+      });
+      const st = made.stats;
+      hub.log(`[${a.name}] hand-over: ${st.messages} messages word for word (${st.owner} of the owner's), ${st.cut} cut short, ${st.older} not whole${st.by ? `, in a summary (${st.by})` : ''}${st.his ? `, his in one of their own (${st.his})` : ''}`);
+      missing = made.late;
+      noteFor = (next, files) => made.noteFor(next.model || null, files);
+    } catch (e) { hub.log(`[${a.name}] move note: ${e.message}`); }
+    decide();
+    if (plan?.wanted && !plan.wanted()) throw new Error('it no longer has to move');
+    // The old process ends first (its exit is quiet, as for a new thread), so nothing of it lands under the new one.
+    if (a.proc) {
+      stopped = true;
+      a.switching = true;
+      a.kill();
+      const until = Date.now() + 8000;
+      while (a.proc && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
+      if (a.proc) { a.kill({ now: true }); await new Promise((r) => setTimeout(r, 500)); }
+    }
+    // From here to addAgent nothing waits: what he has set by now is what the new one starts with.
+    const { nextMode, standing, changed, held, before } = decide();
     // Its Claude settings (allowed tools and rules, account pin, model, effort) ride along on the other runtime and
     // come back with it, so there and back gives back what it had.
     const claudeSide = from === 'claude'
-      ? { model: a.model || null, effort: a.effort || null, allowedTools: a.allowedTools || null, allowRules: a.allowRules || null, account: a.accountPin || null }
+      ? { model: a.model || null, effort: a.effort || null, allowedTools: a.allowedTools || null, allowRules: a.allowRules || null, account: a.accountPin || null, ...(a.autocompact ? { autocompact: a.autocompact } : {}), ...(a.warmCompact ? { warmCompact: true } : {}), ...(a.chrome ? { chrome: true } : {}) }
       : a.keptClaude ? { ...a.keptClaude, agyStays: undefined } : null; // a new move decides anew where it lives
     const spec = {
       id: a.id, name: a.name, cwd: a.cwd, identity, model: piEndpoint ? piEndpoint.model : (model || null), permissionMode: nextMode || null,
@@ -2040,34 +2533,22 @@ ${you.note}` : text);
       if (claudeSide.allowedTools) spec.allowedTools = claudeSide.allowedTools;
       if (claudeSide.allowRules) spec.allowRules = claudeSide.allowRules;
       if (claudeSide.account) spec.account = claudeSide.account;
+      for (const k of ['autocompact', 'warmCompact', 'chrome']) if (claudeSide[k]) spec[k] = claudeSide[k];
     }
     if (to !== 'claude' && claudeSide) spec.keptClaude = claudeSide;
-    if (standing && a.permissionMode !== 'bypassPermissions') spec.beforeStanding = { mode: a.permissionMode || null };
-    // The lost thread is the felt difference of a move (Anorak 6 Dec): the new session gets a note (runtime-note.js).
-    try {
-      const events = backlog.get(a.id) || [];
-      const back = !!sessionId;
-      const today = oasisTodayFile();
-      const handover = today ? readHandover(path.dirname(today), a.name) : null;
-      let file = null;
-      try { file = !oldSession ? null : from === 'claude' ? findSessionFile(oldSession, a.cwd) : from === 'grok' ? grokEventsFile(oldSession) : null; } catch { file = null; }
-      const messages = recentWork(events, { limit: 20, maxChars: 4000 });
-      const asks = olderAsks(events, { window: 0, limit: 10 });
-      // Step two, off unless OASIS_MOVE_SUMMARY=1: a cheap model pass over a long thread; any failure leaves the code brief alone.
-      const summary = await summarizeThread(events, { file: SUMMARY_FILE, login: () => { const acc = accounts.choose({}); return acc ? accounts.envFor(acc.id) : null; } }).catch(() => null);
-      spec.moveNote = moveNote({ name: a.name, from, to, summary, coverage: summary ? summaryCoverage(events) : null, earlier: a.lastMoveNote || null, toModel: spec.model || null, fromModel: a.resolvedModel || a.model || null, handover, messages, missions: today ? openMissions(path.dirname(today), a.name) : [], refs: namedRefs(messages), asks, oldThread: oldSession ? { runtime: from, sessionId: oldSession, file } : null, back });
-    } catch (e) { hub.log(`[${a.name}] move note: ${e.message}`); }
-    if (spec.moveNote) spec.lastMoveNote = condenseBrief(spec.moveNote).slice(0, 9000);
+    if (to === 'hermes' && plan?.hermesHome) spec.hermesHome = plan.hermesHome;
+    if (standing && (before || a.permissionMode !== 'bypassPermissions')) spec.beforeStanding = { mode: before ? before.mode : a.permissionMode || null };
+    if (held) spec.askingHeld = true;
+    // Set on it while it was on its way to Claude, which keeps both.
+    if (to === 'claude' && a.locked) spec.locked = true;
+    if (to === 'claude' && a.allowedOnly) spec.allowedOnly = true;
     const next = to === 'claude' ? new Agent(spec, hub) : new HermesAgent({ ...spec, runtime: to, ...(piEndpoint ? { endpoint: piEndpoint } : {}) }, hub);
-    const carry = Boolean(a.agyHeld); // messages that waited for Antigravity's quota go with it
-    // The old process ends first (its exit is quiet, as for a new thread), so nothing of it lands under the new one.
-    if (a.proc) {
-      a.switching = true;
-      a.kill();
-      const until = Date.now() + 8000;
-      while (a.proc && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
-      if (a.proc) { a.kill({ now: true }); await new Promise((r) => setTimeout(r, 500)); }
-    }
+    // Moved because a plan ran out: where it goes back to. Any other move is somebody's choice, and it stays there.
+    next.planHome = plan?.home ? { ...(changed ? hisOwnMode(plan.home) : plan.home), awayMode: next.permissionMode || null } : null;
+    // What still waited for it goes with it, read once the old process is gone (its transcript is complete then).
+    const carry = waitingForMove(journal, a.id, { transcript: from === 'claude' ? a.transcriptTail() : '', cutOff: Boolean(a.parked?.resume || a.offline?.resume) });
+    a.parked = null; // read: a wake-up already on its way to the old object finds nothing to wake
+    a.offline = null;
     a.schedule = null; // its schedule went to the new one: the old object never fires it
     // The stretch it leaves stays readable on his page (stretches.js): a Claude transcript where it lies; an ACP thread log
     // is put aside under its end time now (the new thread of an ACP agent would do it later, and a move to Claude never would).
@@ -2077,11 +2558,20 @@ ${you.note}` : text);
       else if (oldSession) file = findSessionFile(oldSession, a.cwd) || null;
       next.stretches = [...(a.stretches || []), ...(file ? [stretchRecord({ runtime: from, sessionId: oldSession, file, model: a.resolvedModel || a.model || null })] : [])].slice(-12);
     } catch (e) { hub.log(`[${a.name}] stretch not kept: ${e.message}`); }
+    // The note names the files by where they lie now (the log was put aside just above).
+    try {
+      const files = pastStores(sinceSession(next.stretches, sessionId ? String(sessionId) : null)).filter((f, i, all) => all.findIndex((x) => x.file === f.file) === i).slice(0, 4);
+      const made = noteFor(next, files);
+      if (made) { next.moveNote = made.note; next.lastMoveNote = made.brief; next.lastContext = next.withNote(null); }
+    } catch (e) { hub.log(`[${a.name}] move note: ${e.message}`); }
     addAgent(next);
     hub.emit(next.id, 'thread', { from: oldSession, why: `runtime ${from} -> ${to}` });
+    if (next.moveNote) try { lateSummaries.keep(next, missing, { from: runtimeLabel(from), to: runtimeLabel(to) }); } catch (e) { hub.log(`[${a.name}] the summary for later was not kept: ${e.message}`); }
+    if (next.lastContext) hub.emit(next.id, 'context', next.lastContext); // its bar starts with the note it holds, not with n/a
     hub.log(`[${next.name}] runtime ${from} -> ${to} (old session ${oldSession ? oldSession.slice(0, 8) : 'none'} kept on disk; same id and identity ${String(identity).slice(0, 8)}; asked by ${ctx ? originWords(asker) : String(askedBy || 'the owner').slice(0, 100)})`);
     next.start();
-    if (carry) {
+    if (a.drainHeld) next.drainHeld = true; // held for the engine restart he asked for: they go out after it (releaseHeld)
+    else if (carry) {
       next.sendChain = next.sendChain
         .then(async () => { if (!next.proc && next.settingUp) await next.setupDone; await next.flushLeftovers(); })
         .catch((e) => hub.log(`[${next.name}] waiting messages: ${e.message}`));
@@ -2089,7 +2579,16 @@ ${you.note}` : text);
     hub.persist();
     scheduleSnapshot();
     return { ok: true, from, to, oldSession, data: next.snapshot() };
-    } finally { a.switchingNow = false; }
+    } finally {
+      a.switchingNow = false;
+      // The move did not happen: what was held for it goes out where the agent still is. Stopped for it already: it starts
+      // again (a parked or offline one is started when its account or the line is back). One whose turn died while the line
+      // was being checked is carried on here: the answer may have come during the move, when nobody could take it.
+      if (agents.get(a.id) === a && !a.parked && (!a.offline || a.offline.unsure)) {
+        if (stopped) { a.switching = false; if (!a.proc) a.start(); }
+        if (a.proc || stopped) { a.pump?.(); a.sendChain = a.sendChain.then(async () => { if (!a.proc && a.settingUp) await a.setupDone; await (a.offline?.unsure ? a.backOnline() : a.flushLeftovers()); }).catch(() => {}); }
+      } else if (stopped) a.switching = false;
+    }
   },
   /** Takes a booked runtime move back (the panel's "Take it back"). Asked by the owner, a named sender or Anorak, as the move itself. */
   cancelRuntimeMove({ agentId, agent } = {}, _ws, ctx) {
@@ -2097,7 +2596,7 @@ ${you.note}` : text);
     if (!a || a.kind !== 'owned') throw new Error(a ? `${a.name} runs in another window` : `unknown agent ${agentId ?? agent ?? ''}`);
     if (a.switchingNow) throw new Error(`${a.name} is moving now: it cannot be taken back`);
     const asker = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : { kind: 'owner', via: 'oasis' };
-    const lead = asker.kind === 'agent' && asker.id && nameSkeleton(asker.name || '').includes(nameSkeleton('anorak'));
+    const lead = isLead(asker);
     if (!(asker.kind === 'owner' || asker.kind === 'sender' || lead)) throw new Error(`${a.name}'s booked move is taken back by ${originWords(asker)}: only the owner, a named sender or Anorak may`);
     if (a.bookedMove) {
       const label = runtimeLabel(a.bookedMove.runtime);
@@ -2437,6 +2936,32 @@ ${you.note}` : text);
     const models = list.map((m) => (typeof m === 'string' ? m : m?.id || m?.name)).filter((m) => typeof m === 'string').slice(0, 2000);
     return { models };
   },
+  /**
+   * When a plan runs out (plan-move.js): { mode?, app?, model? } -> { mode, app, model, apps }. mode 'most': the app with
+   * the most usage left; 'app': the chosen one, on `model` (null: its own default); 'wait': no move. apps: every app
+   * with what rules it out now (null: it can take an agent) and how much is left (0..1, null: it does not say);
+   * perToken: it bills by use, so 'most' never picks it.
+   */
+  async planMove({ mode, app, model } = {}, _ws, ctx) {
+    if (mode !== undefined || app !== undefined || model !== undefined) {
+      if (!fromOwnersPage(ctx)) throw new Error('only the owner can choose this, on his Oasis page (Settings > Agents)');
+      const to = writePlanMove(PLAN_MOVE_FILE, { mode, app, model }, { modelFits });
+      planStuck.clear(); // agents that had nowhere to go look again
+      hub.log(`when a plan runs out: ${to.mode === 'app' ? `move to ${to.app}${to.model ? ` (${to.model})` : ''}` : to.mode === 'most' ? 'move to the app with the most usage left' : 'wait'}, by the owner's page`);
+    }
+    const apps = await planApps();
+    const outNow = (a) => (a.outUntil > now() ? `out of usage until ${clockOf(a.outUntil, now())}` : null);
+    return { ok: true, data: { ...readPlanMove(PLAN_MOVE_FILE), apps: PLAN_APPS.map((id) => ({ id, label: apps[id].label, problem: apps[id].problem || outNow(apps[id]), left: apps[id].left, perToken: apps[id].perToken })) } };
+  },
+  /** What a summon with runtime 'default' starts: { runtime?, model? } -> { runtime, model, runtimes }. Set on his page only. */
+  newAgentDefault({ runtime, model } = {}, _ws, ctx) {
+    if (runtime !== undefined || model !== undefined) {
+      if (!fromOwnersPage(ctx)) throw new Error('only the owner can choose this, on his Oasis page (Settings > Agents)');
+      const to = writeNewAgent(NEW_AGENT_FILE, { runtime, model }, { modelFits });
+      hub.log(`new agents start on ${to.runtime}${to.model ? ` (${to.model})` : ''}, by the owner's page`);
+    }
+    return { ok: true, data: { ...readNewAgent(NEW_AGENT_FILE), runtimes: NEW_AGENT_APPS.map((id) => ({ id, label: runtimeLabel(id) })) } };
+  },
   async claudePays({ choice, retryAgentId } = {}, _ws, ctx) {
     if (choice === undefined) return { ok: true, data: claudePaysView() };
     if (!fromOwnersPage(ctx)) throw new Error('only the owner can choose what Claude runs on, on his Oasis page (Settings > Agents)');
@@ -2597,6 +3122,7 @@ ${you.note}` : text);
    */
   setSchedule({ agentId, agent, every, at, day, prompt, fresh }, _ws, ctx) {
     const a = scheduleAgent(agentId ?? agent);
+    wakeSetter(a, ctx);
     const old = a.schedule || {};
     if (every !== undefined && !EVERY.includes(every)) throw new Error(`every: one of ${EVERY.join(', ')}`);
     // fresh cuts its working context at every wake-up: the same who-may as newThread (the agent itself, the owner or a
@@ -2765,7 +3291,7 @@ ${you.note}` : text);
     const a = findAgent(agentId ?? agent);
     if (!a) throw new Error(`unknown agent ${agentId ?? agent ?? ''}`);
     const asker = ctx ? resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() }) : { kind: 'owner', via: 'oasis' };
-    const lead = asker.kind === 'agent' && asker.id && nameSkeleton(asker.name || '').includes(nameSkeleton('anorak'));
+    const lead = isLead(asker);
     if (!(asker.kind === 'owner' || asker.kind === 'sender' || lead)) throw new Error(`whether ${a.name} comes to him is set by the owner, a named sender or Anorak, not ${originWords(asker)}`);
     const key = agentKeyOf(a);
     const next = { ...comesSet };
@@ -2786,10 +3312,12 @@ ${you.note}` : text);
     return { ok: true, data: videoRecords.map((r) => ({ ...r, state: videoStates.get(r.id), file: videoFileUrl(r) })) };
   },
   /** A one-off or repeating appointment: at ("16:20", "wed 16:20", "2026-11-25 16:20", "in 30m", ms), repeat (daily, weekly), note, prompt, by. */
-  addAppointment({ agentId, agent, at, repeat, note, prompt, by }, _ws, ctx) {
+  addAppointment({ agentId, agent, at, repeat, note, prompt, by: said }, _ws, ctx) {
     const a = scheduleAgent(agentId ?? agent);
+    const asker = wakeSetter(a, ctx);
+    const by = wakeSetBy(asker, said);
     if (repeat != null && repeat !== '' && !REPEATS.includes(repeat)) throw new Error(`repeat: ${REPEATS.join(' or ')} (or leave it out)`);
-    const appt = normalizeAppointment({ at, repeat, note, prompt, by }, now());
+    const appt = { ...normalizeAppointment({ at, repeat, note, prompt, by }, now()), ...setByOther(asker, a) };
     if (appt.at < now() - 60_000) throw new Error(`that time has passed (${new Date(appt.at).toString().slice(0, 21)})`);
     if (a.appointments.length >= 50) throw new Error('50 appointments at most per agent');
     a.appointments = [...a.appointments, appt].sort((x, y) => x.at - y.at);
@@ -2799,8 +3327,11 @@ ${you.note}` : text);
     scheduleSnapshot();
     return { ok: true, data: { appointment: { ...appt, label: appointmentLabel(appt) }, ...scheduleView(a) } };
   },
-  removeAppointment({ agentId, agent, id }, _ws, ctx) {
+  /** appointmentId, as the page says it: over a socket `id` is the message's own number, so his page's x never found one. */
+  removeAppointment({ agentId, agent, id: given, appointmentId }, _ws, ctx) {
+    const id = appointmentId ?? given;
     const a = scheduleAgent(agentId ?? agent);
+    wakeSetter(a, ctx);
     const gone = a.appointments.find((x) => x.id === id);
     const before = a.appointments.length;
     a.appointments = a.appointments.filter((x) => x.id !== id);
@@ -2817,12 +3348,14 @@ ${you.note}` : text);
    * Wake an agent now. fresh: true starts it on a new thread first (newThread; it must be between turns). The answer
    * carries appointmentId and since: give them to wakeStatus to learn how that turn went.
    */
-  async wakeNow({ agentId, agent, prompt, note, by, fresh }, _ws, ctx) {
+  async wakeNow({ agentId, agent, prompt, note, by: said, fresh }, _ws, ctx) {
     const a = scheduleAgent(agentId ?? agent);
+    const asker = wakeSetter(a, ctx);
+    const by = wakeSetBy(asker, said);
     hub.log(`[${a.name}] schedule: woken now${fresh ? ' on a new thread' : ''}${by ? ` (set by ${by})` : ''} (asked by ${scheduleAsker(ctx)})`);
     if (fresh) await commands.newThread({ agentId: a.id, why: note || 'woken on a new thread' }, _ws, ctx);
     const since = now();
-    const appt = normalizeAppointment({ at: since, note: note || 'woken now', prompt: prompt || a.schedule?.prompt || DEFAULT_PROMPT, by }, since);
+    const appt = { ...normalizeAppointment({ at: since, note: note || 'woken now', prompt: prompt || a.schedule?.prompt || DEFAULT_PROMPT, by }, since), ...setByOther(asker, a) };
     a.appointments = [...a.appointments, appt];
     a.persist();
     const result = scheduler.check(a);
@@ -2850,6 +3383,7 @@ ${you.note}` : text);
     const patch = {};
     if (quiet !== undefined) patch.quiet = quiet;
     if (dailyCap !== undefined) patch.dailyCap = dailyCap;
+    if (Object.keys(patch).length && ctx) { const why = wakeSettingsRefusal(resolveOrigin({ ctx, agents: ownedAgents(), senders: readSenders() })); if (why) throw new Error(why); }
     if (Object.keys(patch).length) hub.log(`schedule settings: ${JSON.stringify(patch)} (asked by ${scheduleAsker(ctx)})`);
     const settings = Object.keys(patch).length ? scheduler.setSettings(patch) : scheduler.settings;
     return { ok: true, data: { settings, defaultPrompt: DEFAULT_PROMPT } };
@@ -2902,7 +3436,7 @@ ${you.note}` : text);
     if (!sessionPath || !isTranscriptPath(sessionPath)) throw new Error('sessionPath must be a .jsonl under ~/.claude/projects');
     const existing = [...agents.values()].find((a) => a.kind === 'observer' && a.sessionPath.toLowerCase() === path.resolve(sessionPath).toLowerCase());
     if (existing) return existing.snapshot();
-    const obs = new Observer({ id: newId('obs'), name, sessionPath }, hub);
+    const obs = new Observer({ id: newId('obs'), name, sessionPath, identity: watchedIdentity(sessionPath) }, hub);
     addAgent(obs);
     await obs.start();
     persistWatched();
@@ -2941,10 +3475,11 @@ ${you.note}` : text);
       }
       return readStore(file, false, slotOf(before) === 0 ? before : null, anchor);
     };
-    return olderAcross({
+    const out = olderAcross({
       agentId: a.id, before, currentRuntime: a.runtime || 'claude', readCurrent, stretches: a.stretches,
       read: (file, runtime, off) => readStore(file, runtime !== 'claude', off),
     });
+    return { ...out, events: out.events.map((e) => withThreadFileLinks(e, a)) };
   },
 
   // Graceful stop that works on Windows too (signals from another process can't be caught there).
@@ -2957,7 +3492,10 @@ ${you.note}` : text);
 // same session here; when the session is opened somewhere else again (the owner types in the desktop app), the
 // Oasis lets go and watches the transcript instead. Both sides resume from the file, so neither loses a turn.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const where = (e) => (e.entrypoint === 'claude-desktop' ? 'the desktop app' : e.entrypoint === 'cli' ? 'a terminal' : `${e.entrypoint || e.kind || 'another process'}`);
+// The note is a file anyone here can write, and this goes into lines the engine signs: a few plain characters of it only.
+const where = (e) => (e.entrypoint === 'claude-desktop' ? 'the desktop app' : e.entrypoint === 'cli' ? 'a terminal' : String(e.entrypoint || e.kind || '').replace(/[^\w .-]+/g, ' ').trim().slice(0, 40) || 'another process');
+/** Sessions a summon is looking at right now (spawnAgent). */
+const summoning = new Set();
 
 function isClaudeProcess(pid) {
   try {
@@ -2968,12 +3506,22 @@ function isClaudeProcess(pid) {
   } catch { return false; }
 }
 
-async function stopOtherHolders(sessionId, ours) {
+/** Who else really has a session open (session-holders.js): not a process of this engine, not a note left behind. */
+const holders = new SessionHolders({ entries: readLiveEntries, read: readProcess, alive: pidAlive, looksLikeClaude: isClaudeProcess, log: (m) => hub.log(m) });
+
+/** Who a watched session belongs to, when the engine let go of it earlier (kept-agents.js). */
+function watchedIdentity(sessionPath) {
+  try { return keptAgent(KEPT_AGENTS_FILE, path.basename(sessionPath, '.jsonl'))?.spec.identity || null; } catch { return null; }
+}
+
+async function stopOtherHolders(sessionId) {
   // The registry flips to idle a moment after a turn ends, so give a busy holder a few seconds first.
   const patience = Date.now() + 6000;
   let others;
   for (;;) {
-    others = readLiveEntries().filter((e) => e.sessionId === sessionId && !ours.has(e.pid));
+    others = await holders.strangers(sessionId, { sure: true });
+    // Known by its name only (a slow PC): a leftover note's number may belong to any node program (Merge Goat on 64494048).
+    if (others.some((e) => e.unchecked)) { if (Date.now() > patience) throw new Error('could not check who holds this session: try again in a moment'); await sleep(300); continue; }
     const busy = others.find((e) => e.status && e.status !== 'idle');
     if (!busy) break;
     if (Date.now() > patience) throw new Error(`it is working in ${where(busy)} right now (${busy.status}); move it when it is done`);
@@ -2997,27 +3545,38 @@ const restoring = new Set();
 async function letGoOfSessionsOpenElsewhere() {
   const owned = ownedAgents();
   if (!owned.length) return;
-  const ours = new Set(owned.map((a) => a.proc?.pid).filter(Boolean));
   const entries = readLiveEntries();
-  for (const a of owned) {
-    if (!a.sessionId || a.forkPending() || releasing.has(a.id) || hub.restoreSessionHeld(a.id)) continue;
-    const other = entries.find((e) => e.sessionId === a.sessionId && !ours.has(e.pid));
-    if (!other) continue;
+  await Promise.all(owned.map(async (a) => {
+    const sessionId = a.sessionId;
+    const free = () => agents.get(a.id) === a && a.sessionId === sessionId && !a.forkPending() && !hub.restoreSessionHeld(a.id);
+    if (!sessionId || releasing.has(a.id) || !free() || !holders.candidates(sessionId, entries).length) return;
     releasing.add(a.id);
     try {
-      hub.log(`[${a.name}] session ${a.sessionId.slice(0, 8)} was opened in ${where(other)} (pid ${other.pid}): letting go, watching it instead`);
-      const sessionPath = findSessionFile(a.sessionId, a.cwd);
+      const [other] = await holders.strangers(sessionId);
+      if (!other || !free()) return;
+      hub.log(`[${a.name}] session ${sessionId.slice(0, 8)} was opened in ${where(other)} (pid ${other.pid}): letting go, watching it instead`);
+      const sessionPath = findSessionFile(sessionId, a.cwd);
       try {
         if (keepSchedule(KEPT_SCHEDULES_FILE, a)) hub.log(`[${a.name}] schedule: kept aside (${describeSchedule(a.schedule)}, ${a.appointments.length} appointment(s)); it comes back when the Oasis drives this session again`);
       } catch (e) { hub.log(`[${a.name}] schedule: could not keep it aside: ${e.message}`); }
+      let kept = false;
+      try { kept = keepAgent(KEPT_AGENTS_FILE, a, { waiting: journal.queuedFor(a.id) }); } catch (e) { hub.log(`[${a.name}] could not be kept aside: ${e.message}`); }
       commands.kill({ agentId: a.id, now: true });
       if (sessionPath) await commands.observe({ sessionPath, name: a.name });
+      tellLetGo(a, other, kept);
     } catch (e) {
       hub.log(`[${a.name}] letting go failed: ${e.message}`);
     } finally {
       releasing.delete(a.id);
     }
-  }
+  }));
+}
+/** One line to the lead agent, or into the owner's log when it is the lead itself (24 Dec: Tyler was away for an hour and nobody knew). */
+function tellLetGo(a, other, kept) {
+  const line = `${a.name} no longer runs in the Oasis: the same thread was opened in ${where(other)} (process ${other.pid}). It is only watched now and answers nobody.${kept ? ` Closed there, a summon of session ${a.sessionId} in ${a.cwd} brings back the same agent.` : ''}`;
+  const lead = ownedAgents().find((x) => x.id !== a.id && isLead({ kind: 'agent', id: x.id, name: x.name }));
+  if (!lead) { noteOwner({ kind: 'broke', text: `${a.name} was opened in ${where(other)} and no longer runs in the Oasis.`, agentName: a.name }); return; }
+  void Promise.resolve().then(() => commands.send({ agentId: lead.id, text: line, source: 'engine' })).catch((e) => hub.log(`[${a.name}] the lead could not be told: ${e.message}`));
 }
 // Only when spawns are direct: through the cmd.exe fallback our own claude pid is unknown and would look foreign.
 if (!resolveClaude().shell) setInterval(() => { void letGoOfSessionsOpenElsewhere(); }, 2000).unref();
@@ -3279,7 +3838,9 @@ const server = http.createServer(async (req, res) => {
     // ?fresh=1: check the line now first (at most every 15 s; otherwise the last check, at most 5 minutes old).
     if (req.method === 'GET' && url.pathname === '/network') {
       if (url.searchParams.get('fresh') === '1') {
-        try { const r = await network.askedNow(); if (r?.changed === 'up') void backOnline(r.offlineFor); } catch { /* the view says what is known */ }
+        // A line that fails is looked at again for up to a minute: whoever asks does not wait that long for the answer.
+        const asked = network.askedNow().then((r) => { if (r?.changed === 'up') void backOnline(r.offlineFor); }).catch(() => { /* the view says what is known */ });
+        await Promise.race([asked, new Promise((r) => { setTimeout(r, 9000); })]);
       }
       return sendJson(res, 200, { ok: true, ...network.view() });
     }
@@ -3382,6 +3943,7 @@ wss.on('connection', (ws, req) => {
   // is never his page, whatever Origin it sends (Merge Goat on a82d764e).
   ws.carriesSecret = Boolean(req?.headers?.['x-oasis-agent-secret'] || req?.headers?.['x-oasis-sender-secret']);
   ws.oasisPage = Boolean(req?.headers?.origin) && originAllowed(req.headers.origin) && !ws.carriesSecret;
+  ws.pageOrigin = req?.headers?.origin || null;
   // Kept so its commands resolve to that agent or sender (origin.js), never to his page (Merge Goat on a82d764e).
   const one = (h) => (Array.isArray(h) ? h[0] : h) || null;
   ws.agentSecret = one(req?.headers?.['x-oasis-agent-secret']);
@@ -3406,7 +3968,7 @@ wss.on('connection', (ws, req) => {
       ws.send(JSON.stringify({ type: 'reply', id: msg.id ?? null, cmd: msg.cmd, ok: false, error: e.message }));
     }
   });
-  ws.on('close', () => { clients.delete(ws); stage.pageClosed(ws); });
+  ws.on('close', () => { clients.delete(ws); stage.pageClosed(ws); onlineTravel.pageClosed(ws); });
 });
 
 // ------------------------------------------------------------------ boot + shutdown
@@ -3539,6 +4101,14 @@ function queueRestoredStart(agent, resume, prepare) {
   });
 }
 
+/** Resolve approved workspace Markdown file links on an assistant text event (opaque attachment IDs, zero arbitrary reads). */
+function withThreadFileLinks(event, agent) {
+  if (!event || event.kind !== 'text' || typeof event.text !== 'string' || !canResolveThreadFiles(agent)) return event;
+  if (event.fileLinks && typeof event.fileLinks === 'object' && Object.keys(event.fileLinks).length) return event;
+  const fileLinks = resolveMarkdownFiles(event.text, [agent.cwd, scratchFolderFor(agent.name)]);
+  return fileLinks ? { ...event, fileLinks } : event;
+}
+
 /**
  * An ACP agent's thread after a restart, read from its own log (thread-log.js) with the times it happened; its runtime's
  * session/load replay is then not shown again (hub.emit). Each event keeps its line's offset, so scrolling up reads on.
@@ -3547,7 +4117,7 @@ function seedThreadFromLog(a) {
   const file = threadLogFile(THREAD_LOG_DIR, a.id);
   if (!logHasEvents(file)) return;
   try {
-    backlog.set(a.id, readLogTail(file, a.id).slice(-BACKLOG).map((e) => ({ ...e, v: 1 })));
+    backlog.set(a.id, readLogTail(file, a.id).slice(-BACKLOG).map((e) => withThreadFileLinks({ ...e, v: 1 }, a)));
     threadSeeded.add(a.id);
   } catch (e) {
     hub.log(`[${a.name}] thread log not read: ${e.message}`);
@@ -3585,6 +4155,7 @@ async function restoreRoster() {
   const waiting = restoreInboxes(journal.bridgeInboxes());
   if (waiting) hub.log(`${waiting} message(s) wait again for their desktop sessions (bridge)`);
   restoreAsks();
+  lateSummaries.sweep();
   restart.line = restartLine(restart);
   if (entries.length) hub.log(`restored ${entries.length} agent(s) from ${ROSTER_FILE}`);
   restoreStarts.prefer(journal.data.lastOwnerAgentId);
@@ -3595,7 +4166,7 @@ async function restoreRoster() {
   // The watched ones too, as watched (no process, no tokens), after the owned ones so a session taken back stays owned.
   let watchedBack = 0;
   for (const w of watchedToRestore(watchedKept, { agents: [...agents.values()] })) {
-    try { const obs = new Observer({ id: w.id, name: w.name, sessionPath: w.sessionPath }, hub); addAgent(obs); await obs.start(); watchedBack++; }
+    try { const obs = new Observer({ id: w.id, name: w.name, sessionPath: w.sessionPath, identity: watchedIdentity(w.sessionPath) }, hub); addAgent(obs); await obs.start(); watchedBack++; }
     catch (e) { hub.log(`[${w.name}] watched agent not restored: ${e.message}`); }
   }
   if (watchedBack) hub.log(`restored ${watchedBack} watched agent(s) from ${WATCHED_FILE}`);
@@ -3711,26 +4282,6 @@ portProbe.close(() => server.listen(PORT, HOST, () => {
       if (a.accountId) return { key: a.accountId, ahead: accounts.pace(a.accountId)?.ahead === true };
       const open = accounts.available();
       return { key: 'claude', ahead: open.length > 0 && open.every((x) => accounts.pace(x.id)?.ahead === true) };
-    };
-    // Per token (never woken by the waker, only by a message): a Claude agent on the API key (its own payer, or the
-    // engine's when it is not running), a Pi or Hermes whose model is not local; a Hermes on the ChatGPT subscription
-    // is flat (Anorak). A Hermes here reads its config.yaml at every pass, its model block and its fallback and side-task
-    // routes (each must be flat or local; a switch to a key stops the wakes at the next one); one on another machine is
-    // not known, so not woken.
-    const perTokenOf = (a) => {
-      if (!(a instanceof HermesAgent)) return paysPerToken({ runtime: 'claude', payer: a.payer || claudePaysView().payer });
-      let model = { baseUrl: null, provider: null };
-      if (a.runtime === 'pi') model = { baseUrl: a.endpoint?.baseUrl || null, provider: null };
-      else if (a.runtime === 'hermes' && !a.remote) {
-        const home = resolveHermesHome(a.hermesHome);
-        try { if (home.ok) model = hermesModel(fs.readFileSync(path.join(home.path, 'config.yaml'), 'utf8')); } catch { /* unknown: per token */ }
-        // Names only: a missing file is '', one that cannot be read is null (per token). The engine's own variables
-        // reach Hermes only through OASIS_KEEP_ENV (child-env.js), so only those are looked at.
-        const text = (f) => { try { return fs.readFileSync(path.join(home.path, f), 'utf8'); } catch (e) { return e?.code === 'ENOENT' ? '' : null; } };
-        const kept = [...keptNames(process.env)].filter((k) => HERMES_PAID_KEYS.has(k) && String(process.env[k] || '').trim());
-        model.paidKeys = home.ok ? [...hermesPaidKeys(text('.env'), text('auth.json')), ...kept] : ['unreadable'];
-      }
-      return paysPerToken({ runtime: a.runtime, ...model });
     };
     const deliver = async (a, text) => {
       if (!a || a.kind !== 'owned') return false;

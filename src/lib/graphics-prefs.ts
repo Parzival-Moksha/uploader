@@ -5,6 +5,7 @@
 
 import { VIEW_DISTANCES, VIEW_DISTANCE_DEFAULT, type ViewDistance } from './forge/camera-range'
 import { FRAME_CAPS, FRAME_CAP_DEFAULT, type FrameCap } from './frame-cap'
+import { isHostedBuild } from './hosted-build'
 
 export type GroundSharpness = 1 | 2 | 4
 export type ShadowMode = 'off' | 'avatars' | 'all'
@@ -56,7 +57,7 @@ const STORAGE_KEY = 'oasis-graphics-prefs'
 // The hosted Oasis starts without sun shadows (the owner, 28 Nov: "on the deployed oasis let's make shadows by default
 // off"); Settings > Graphics turns them on. Every graphics change saves all prefs, shadows included, so a saved value
 // only counts once the visitor has chosen shadows themselves (this flag, set by the shadows setting alone).
-const HOSTED = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+const HOSTED = isHostedBuild()
 const SHADOWS_CHOSEN_KEY = 'oasis-shadows-chosen'
 /** The prefs as this Oasis starts them: on the hosted Oasis without sun shadows. */
 export function startingGraphicsPrefs(hosted = HOSTED): GraphicsPrefs {

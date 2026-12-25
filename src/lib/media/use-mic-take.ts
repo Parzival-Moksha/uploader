@@ -16,8 +16,9 @@ import {
   MIC_TAKE_DENIED_LINE, MIC_TAKE_EMPTY_LINE, MIC_TAKE_MAX_SECONDS, MIC_TAKE_UPLOAD_LINE,
   micTakeAvailable, micTakeClock, micTakeFileName, micTakeMimeType, type MicTakeState,
 } from './mic-take'
+import { isHostedBuild } from '../hosted-build'
 
-const HOSTED = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+const HOSTED = isHostedBuild()
 
 export function useMicTake() {
   const [state, setState] = useState<MicTakeState>('idle')

@@ -10,8 +10,8 @@ import { MusicBody } from './bodies/MusicBody'
 
 const SPELL_ID = 'text-to-music'
 
-export function GenerateMusicSpellTab() {
-  const [isOpen, setIsOpen] = useState(false)
+export function GenerateMusicSpellTab({ initialOpen = false }: { initialOpen?: boolean } = {}) {
+  const [isOpen, setIsOpen] = useState(initialOpen)
 
   useEffect(() => {
     const onOpen = (event: Event) => {

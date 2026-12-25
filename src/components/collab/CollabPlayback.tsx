@@ -2,19 +2,27 @@
 
 import { useEffect } from 'react'
 import styles from './voice-layout.module.css'
+import { useKitStyle } from '@/components/ui-kit'
 import { useCollabSession } from '@/lib/collab/collab-session'
 import { roomTalk, setCollabVoice, useRoomSpeakers, useRoomTalk } from '@/lib/collab/collab-presence'
 import { TAP_TO_HEAR } from '@/lib/collab/collab-voice'
 import { registerRoomKey, talkKey } from '@/lib/collab/room-talk-key'
 import { isProbablyMobileDevice } from '@/lib/mobile-controls'
-import { getInputCapabilities } from '@/lib/input-manager'
+import { getInputCapabilities, useInputManager } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import { controlCode, keyLabel } from '@/lib/controls/keybindings'
 import { isTypingTarget } from '../forge/bolts/shared'
 
+export function shouldHidePhoneVoiceOverlay(layers: readonly string[], phase: string, locked: boolean): boolean {
+  if (locked || phase === 'live') return false
+  return layers.includes('world-menu') || layers.includes('settings-menu')
+}
+
 /** Outside settings so visitors can unlock sound while walking. */
 export function CollabPlayback() {
+  const kit = useKitStyle()
   const mobile = isProbablyMobileDevice()
+  const uiLayers = useInputManager(s => s._uiLayerStack)
   const offered = useCollabSession(s => s.voiceOffered)
   const blocked = useCollabSession(s => s.voiceLine === TAP_TO_HEAR)
   const { phase, locked, waiting, line } = useRoomTalk()
@@ -48,23 +56,44 @@ export function CollabPlayback() {
   const hint = mobile ? 'Hold Talk, slide up to lock' : key ? 'Hold ' + keyLabel(key) + ' to talk or click to lock' : 'Lock mic'
   const status = phase === 'live' ? 'You are heard' + (waiting ? ' · ' + waiting + ' connecting' : '')
     : phase === 'connecting' ? 'Connecting...' : line || hint
+  const voiceState = locked ? 'locked' : phase
+  const liveBars = phase === 'live' || locked
+  const hideBehindPhoneMenu = shouldHidePhoneVoiceOverlay(uiLayers, phase, locked)
   return (
-    <div className={styles.lane + ' pointer-events-none fixed z-[120] mx-auto flex w-fit flex-col items-center gap-1 text-center'}
-      style={{ top: 'max(4.5rem, calc(var(--voice-notice-top) + var(--guest-voice-clearance, 0px)))' }}>
+    <div
+      data-voice-overlay=""
+      data-kit-style={kit}
+      data-phone-menu-open={hideBehindPhoneMenu ? '1' : undefined}
+      className={styles.lane + ' ' + styles.overlay + ' pointer-events-none fixed ' + (liveBars ? 'z-[calc(var(--z-menu)_+_10)]' : 'z-[120]') + ' mx-auto flex w-fit flex-col items-center gap-2 text-center'}
+    >
       {mobile && !locked ? (
-        <span role="status" className={'rounded-full px-4 py-2 text-sm font-semibold text-white shadow-lg ' +
-          (phase === 'live' ? 'bg-emerald-800' : 'bg-slate-950/90')}>{line || status}</span>
+        <span role="status" data-kit-style={kit} data-voice-state={voiceState} className={styles.bubble}>
+          {liveBars ? (
+            <span aria-hidden="true" className={styles.wave}><i /><i /><i /></span>
+          ) : (
+            <span aria-hidden="true" className={styles.dot} />
+          )}
+          <span className={styles.bubbleText}>{line || status}</span>
+        </span>
       ) : (
       <button type="button" aria-pressed={locked} onClick={locked ? roomTalk.cancel : roomTalk.lock} title={locked ? 'Stop talking' : 'Click to lock the microphone on'}
-        className={'pointer-events-auto rounded-full px-4 py-2 text-sm font-semibold text-white shadow-lg focus-visible:ring-2 ' +
-          (locked ? 'bg-red-800' : phase === 'live' ? 'bg-emerald-800' : 'bg-slate-950/90')}>
-        <span role="status">{line || status}</span>{locked && ' · Stop'}
+        data-kit-style={kit} data-voice-state={voiceState} className={styles.bubble + ' pointer-events-auto'}>
+        {liveBars ? (
+          <span aria-hidden="true" className={styles.wave}><i /><i /><i /></span>
+        ) : (
+          <span aria-hidden="true" className={styles.dot} />
+        )}
+        <span role="status" className={styles.bubbleText}>{line || status}</span>
+        {locked && <span className={styles.stop}>Stop</span>}
       </button>
       )}
-      {blocked && <button type="button" onClick={() => setCollabVoice(true)}
-        className="pointer-events-auto rounded-full bg-slate-950 px-5 py-3 font-semibold text-white">{TAP_TO_HEAR}</button>}
-      {!!speakers.length && <span className="max-w-full truncate rounded-full bg-slate-950/90 px-3 py-1 text-sm text-white">
-        Speaking · {speakers.join(', ')}
+      {blocked && <button type="button" onClick={() => setCollabVoice(true)} data-kit-style={kit} data-voice-cta="1"
+        className={styles.cta + ' pointer-events-auto'}>{TAP_TO_HEAR}</button>}
+      {!!speakers.length && <span data-kit-style={kit} data-voice-speakers="" className={styles.speakers}>
+        <span aria-hidden="true" className={styles.wave}><i /><i /><i /></span>
+        <span className={styles.speakerLabel}>Speaking</span>
+        <span aria-hidden="true" className={styles.speakerSep}> · </span>
+        <span className={styles.speakerNames}><bdi>{speakers.join(', ')}</bdi></span>
       </span>}
     </div>
   )

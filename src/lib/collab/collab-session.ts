@@ -26,6 +26,7 @@ import type { CollabSeat } from './collab-client'
 import type { OnlineWorldMeta } from './collab-online-types'
 import { parseVisitLink, visitorPass, type VisitLink } from './visitor-pass'
 import type { VisitQuestion } from './visit-lines'
+import { takeStartChoice } from './start-page'
 import { COLLAB_SWITCHES_DEFAULT, sanitizeCollabSwitches, type CollabSwitches, type CollabTalk } from '../../../packages/oasis-room-server/src/collab-sanitize'
 
 export type CollabRole = 'host' | 'guest' | 'peer' | 'online'
@@ -178,6 +179,17 @@ export function isCollabWorldFenced(): boolean {
 export function collabOnlineWorldCanEdit(): boolean {
   const s = useCollabSession.getState()
   return s.role === 'online' && !s.restoringLocal && s.onlineCanEdit
+}
+
+// Who has a room's features. Always on the deployed Oasis; on a local page only while a Collab Room is joined (One Oasis
+// grill 1A, 19 Dec).
+/** Other players: their bodies, party combat, PvP. */
+export function roomPlayOn(localPage: boolean, role: CollabRole | null): boolean {
+  return !localPage || Boolean(role)
+}
+/** World chat, for the roles whose hub carries it: a peer stays in its own world and the hub sends it none. */
+export function roomChatOn(localPage: boolean, role: CollabRole | null): boolean {
+  return !localPage || role === 'host' || role === 'guest' || role === 'online'
 }
 
 /**
@@ -410,6 +422,9 @@ interface CollabSessionState {
   onlineWorld: OnlineWorldMeta | null
   onlineCanEdit: boolean
   onlineIsHost: boolean
+  /** When the 24-body room cap trims this seat below its 8/4 limit, the server tells us the current room allowance. */
+  onlineAgentsRoomCap: number | null
+  setOnlineAgentsRoomCap: (cap: number | null) => void
   /** Local world id stashed before entering an Online World; restored before unlatching the save fence. */
   returnLocalWorldId: string | null
   /** True between disconnecting an Online World and finishing local world load (zero-window save fence). */
@@ -467,7 +482,7 @@ function initialState(): InitialState {
   if (isCollabSite()) {
     // A guest's invite: read once at boot, kept for this tab, stripped from the address bar. The guest fence is up
     // before the page loads any world.
-    visitLink = parseVisitLink(window.location.hash)
+    visitLink = parseVisitLink(window.location.hash) ?? takeStartChoice()
     const fromHash = visitLink ? null : parseCollabJoinFragment(window.location.hash)
     // A new link takes the place of whatever this tab was in.
     if (visitLink) storage(GUEST_KEY, null)
@@ -512,6 +527,8 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
   onlineWorld: null,
   onlineCanEdit: false,
   onlineIsHost: false,
+  onlineAgentsRoomCap: null,
+  setOnlineAgentsRoomCap: cap => set({ onlineAgentsRoomCap: typeof cap === 'number' && Number.isFinite(cap) && cap >= 0 ? Math.floor(cap) : null }),
   returnLocalWorldId: null,
   restoringLocal: false,
   missionsVisible: false,
@@ -601,6 +618,7 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
       onlineCanEdit: false,
       canSpeak: true,
       onlineIsHost: false,
+      onlineAgentsRoomCap: null,
       returnLocalWorldId: state.returnLocalWorldId || returnLocalWorldId,
       restoringLocal: false,
       // Update switches.talk in the SAME set() as role so helloSwitches carries the exact kept choice on frame 1
@@ -644,6 +662,7 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
       onlineWorld: world,
       onlineCanEdit: canEdit,
       onlineIsHost: host,
+      onlineAgentsRoomCap: null,
       canSpeak,
       room: inviteRoom && isCollabRoomId(inviteRoom) ? inviteRoom : null,
       ...(effectiveTalk !== currentSwitches.talk ? { switches: { ...currentSwitches, talk: effectiveTalk } } : {}),
@@ -673,6 +692,7 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
       onlineCanEdit: false,
       canSpeak: true,
       onlineIsHost: false,
+      onlineAgentsRoomCap: null,
       restoringLocal: Boolean(state.returnLocalWorldId),
       switches: legacy,
       status: message ? 'ended' : 'idle',
@@ -718,6 +738,7 @@ export const useCollabSession = create<CollabSessionState>((set, get) => ({
       onlineCanEdit: false,
       canSpeak: true,
       onlineIsHost: false,
+      onlineAgentsRoomCap: null,
       restoringLocal: role === 'online' ? Boolean(state.returnLocalWorldId) : state.restoringLocal,
       switches: legacy,
       status: message ? 'ended' : 'idle',

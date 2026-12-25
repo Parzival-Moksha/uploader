@@ -9,6 +9,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { TerrainParams } from '../../../lib/forge/terrain-generator'
 import { isPremiumCraftModel } from '@/lib/demo-craft-budget'
 import { DEFAULT_CRAFT_MODEL, normalizeCraftModelId } from '../../../lib/craft-models'
+import { clamp } from '@/lib/math'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // SYSTEM PROMPT — teach the model to think in terrain parameters
@@ -51,10 +52,6 @@ The JSON must match the TerrainParams schema above.`
 // ═══════════════════════════════════════════════════════════════════════════════
 // VALIDATION
 // ═══════════════════════════════════════════════════════════════════════════════
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v))
-}
 
 function isHex(s: unknown): s is string {
   return typeof s === 'string' && /^#[0-9a-fA-F]{6}$/.test(s)

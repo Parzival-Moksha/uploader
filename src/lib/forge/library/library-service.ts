@@ -16,6 +16,7 @@ import { prisma } from '../../db'
 import { ASSET_CATALOG } from '../../../components/scene-lib/constants'
 import { GROUND_PRESETS } from '../ground-textures'
 import { SKY_BACKGROUNDS } from '../../../components/scene-lib/constants'
+import { isWorldOnlySky } from '../../sky-backgrounds'
 import type { LibraryAsset, AssetKind, AssetScope } from './types'
 import { canViewAsset } from './types'
 import { catalogThumbUrl } from '../../catalog-thumb-url'
@@ -90,7 +91,7 @@ function coreAssets(): LibraryAsset[] {
   }
 
   for (const sky of SKY_BACKGROUNDS) {
-    if (!('path' in sky) || !sky.path) continue
+    if (!('path' in sky) || !sky.path || isWorldOnlySky(sky.id)) continue
     out.push({
       id: `sky_${sky.id}`,
       kind: 'sky',

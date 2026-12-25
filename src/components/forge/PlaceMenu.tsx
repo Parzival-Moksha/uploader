@@ -13,9 +13,15 @@ import { PlacementPalette, type PaletteTab } from './PlacementPalette'
 
 const PLACE_MENU_TABS = new Set<PaletteTab>(['catalog', 'portal', 'spatial', 'conjured', 'crafted', 'media'])
 
-export function PlaceMenu() {
-  const [isOpen, setIsOpen] = useState(false)
-  const [initialTab, setInitialTab] = useState<PaletteTab>('catalog')
+export function PlaceMenu({
+  initialOpen = false,
+  initialTab: initTab = 'catalog',
+}: {
+  initialOpen?: boolean
+  initialTab?: PaletteTab
+} = {}) {
+  const [isOpen, setIsOpen] = useState(initialOpen)
+  const [initialTab, setInitialTab] = useState<PaletteTab>(PLACE_MENU_TABS.has(initTab) ? initTab : 'catalog')
   const menuRef = useRef<HTMLDivElement>(null)
   const { canUseFullWizard } = useOasisCapabilities()
   const isMobile = useIsMobileOasis()

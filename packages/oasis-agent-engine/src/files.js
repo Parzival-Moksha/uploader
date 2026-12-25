@@ -86,20 +86,25 @@ function fileIdentity(stat) {
   return stat.isFile() && stat.nlink === 1n ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}` : null;
 }
 
+export function isHtmlPage(name) {
+  return /^\.html?$/i.test(path.extname(String(name || '')));
+}
+
 /** Serving a shell attachment is limited to the exact regular file inside one of the agent's roots. */
 export function registerThreadAttachment(file, roots) {
   if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('an absolute file path is required');
   const requested = path.resolve(file);
   const ext = path.extname(requested).toLowerCase();
   const isImage = Object.hasOwn(IMAGE_TYPES, ext);
-  const mediaType = isImage ? IMAGE_TYPES[ext] : playableType(ext);
+  const isPage = isHtmlPage(requested);
+  const mediaType = isImage ? IMAGE_TYPES[ext] : isPage ? 'text/html' : playableType(ext);
   const allowed = Boolean(mediaType) || isReadableText(requested);
   for (const root of roots.filter(Boolean)) {
     const relative = path.relative(root, requested);
     if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ||
         (process.platform === 'win32' && relative.includes(':'))) continue;
     if (relative.split(/[\\/]/).some((part) => part.startsWith('.'))) throw new Error('a name that starts with a dot stays out of the thread');
-    if (!allowed) throw new Error('attach a Markdown or text document, picture, audio file or video');
+    if (!allowed) throw new Error('attach a Markdown or text document, web page (.html), picture, audio file or video');
     try {
       const realRoot = fs.realpathSync.native(root);
       if (path.relative(root, realRoot)) continue;
@@ -321,6 +326,12 @@ export function sentPageOpener(id, platform = process.platform) {
   try { p = fs.realpathSync.native(named); st = fs.statSync(p); } catch { /* gone */ }
   if (!p || !st || !st.isFile()) throw new Error(`${path.basename(named)} is gone`);
   if (!/^\.html?$/i.test(path.extname(p))) throw new Error(`${path.basename(named)} leads to ${path.basename(p)}, not a web page`);
+  if (f.identity) {
+    if (path.relative(named, p)) throw new Error('the attached file changed; send it again');
+    let lst = null;
+    try { lst = fs.lstatSync(p, { bigint: true }); } catch { /* gone */ }
+    if (!lst || fileIdentity(lst) !== f.identity) throw new Error('the attached file changed; send it again');
+  }
   // explorer.exe opens a file with its default program and shows no console; a path starting with '/' would be a switch.
   if (platform === 'win32') {
     if (!path.win32.isAbsolute(p) || p.startsWith('/')) throw new Error('not a full path');
@@ -329,4 +340,36 @@ export function sentPageOpener(id, platform = process.platform) {
     return { command: 'explorer.exe', args: [p], path: p };
   }
   return { command: platform === 'darwin' ? 'open' : 'xdg-open', args: [p], path: p };
+}
+
+const MAX_EXTERNAL_URL_LEN = 2048;
+
+/**
+ * Open an http(s) URL in the owner's system default browser (e.g. Brave) without passing through any shell.
+ * Accepts ONLY http:// or https:// with no control characters, whitespace, or embedded credentials.
+ */
+export function externalUrlOpener(raw, platform = process.platform) {
+  if (typeof raw !== 'string') throw new Error('a web address is required');
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_EXTERNAL_URL_LEN) throw new Error('web address is empty or too long');
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) throw new Error('invalid characters in web address');
+  let parsed;
+  try { parsed = new URL(trimmed); } catch { throw new Error('not a valid web address'); }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('only http and https web addresses can be opened');
+  }
+  if (parsed.username || parsed.password) throw new Error('web addresses with credentials cannot be opened');
+  if (!parsed.hostname) throw new Error('web address needs a host');
+  const url = parsed.href;
+  if (!/^https?:\/\//i.test(url) || /[\u0000-\u001f\u007f\s"]/.test(url)) {
+    throw new Error('not a safe web address');
+  }
+  // Never pass through cmd.exe or powershell.exe. rundll32 url.dll,FileProtocolHandler invokes Win32 ShellExecute
+  // directly on the validated http(s) URL and preserves commas, &, ?, # and % without splitting or shell expansion.
+  // windowsHide MUST be false on Windows: rundll32 forwards SW_HIDE to the browser it launches (Merge Goat 5569).
+  if (platform === 'win32') {
+    const sysRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+    return { command: path.win32.join(sysRoot, 'System32', 'rundll32.exe'), args: ['url.dll,FileProtocolHandler', url], url, windowsHide: false };
+  }
+  return { command: platform === 'darwin' ? 'open' : 'xdg-open', args: [url], url, windowsHide: false };
 }

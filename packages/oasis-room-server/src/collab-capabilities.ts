@@ -25,6 +25,8 @@ const TABLE = {
   /** A body that is not in the shipped gallery. */
   ownBody: INSTALLED,
   voice: BOTH,
+  /** Shoot and be shot, only where and while the world's owner has PvP on (collab-combat.ts). */
+  fight: BOTH,
   build: INSTALLED,
   agents: INSTALLED,
   missions: INSTALLED,
@@ -48,6 +50,7 @@ export function capabilitiesOf(role: CollabRole): Record<CollabAction, boolean> 
 export const MESSAGE_ACTIONS: ReadonlyMap<string, CollabAction> = new Map([
   ['pose', 'walk'], ['me', 'walk'], ['switches', 'walk'],
   ['chat', 'text'], ['dm', 'text'], ['dm-ask', 'text'], ['dm-allow', 'text'],
+  ['cast', 'fight'], ['hit', 'fight'], ['shot', 'fight'], ['stand-up', 'fight'],
   ['pass', 'renew'],
   ['mut', 'build'],
   ['agents', 'agents'], ['say', 'agents'],
@@ -83,6 +86,7 @@ export function routeAction(method: string, route: string): CollabAction | null 
 const VISITOR_FRAMES: ReadonlySet<string> = new Set([
   'welcome', 'world', 'players', 'left', 'agents', 'snap', 'snap-reset', 'mut', 'chat', 'image', 'images-gone', 'switches', 'chat-refused', 'pass', 'kicked', 'ended',
   'dm', 'dm-ask', 'dm-open', 'dm-muted', 'dm-refused',
+  'bolt', 'hit', 'up',
   'voice', 'voice-off', 'voice-allow', 'voice-wake', 'voice-refused',
 ])
 /** Every frame of the hub starts with its type. */

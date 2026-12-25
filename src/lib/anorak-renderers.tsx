@@ -3,7 +3,7 @@
 // ─═̷─═̷─ॐ─═̷─═̷─ Extracted for reuse across AnorakContent + AnorakProPanel ─═̷─═̷─ॐ─═̷─═̷─
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
-import React, { useState } from 'react'
+import React, { createContext, useContext, useState } from 'react'
 import { MediaBubble, type MediaType } from '../components/forge/MediaBubble'
 import { attachmentKind } from './village/mission-media'
 import { fmtTokens } from './anorak-engine'
@@ -509,6 +509,14 @@ function boldCloseIdx(text: string, from: number): number {
   return -1
 }
 
+/** A thread may draw a link or picture itself (the village thread does): undefined keeps the usual rendering. */
+export const MdTargetContext = createContext<((target: { image: boolean; url: string; label: string }) => React.ReactNode | undefined) | null>(null)
+
+function MdTarget({ image, url, label, children }: { image: boolean; url: string; label: string; children: React.ReactNode }) {
+  const own = useContext(MdTargetContext)?.({ image, url: url.trim(), label })
+  return <>{own === undefined ? children : own}</>
+}
+
 export function renderInline(text: string, allowItalic = true): React.ReactNode {
   const parts: React.ReactNode[] = []
   let remaining = text
@@ -529,8 +537,8 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
 
   while (remaining.length > 0) {
     // Find earliest match among: image ![...](url), link [...](url), `code`, **bold**, *italic*
-    const imgMatch = remaining.match(/!\[([^\]]*)\]\(([^)]+)\)/)
-    const linkMatch = remaining.match(/(?<!!)\[([^\]]*)\]\(([^)]+)\)/)
+    const imgMatch = remaining.match(/!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)/)
+    const linkMatch = remaining.match(/(?<!!)\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)/)
     const codeIdx = remaining.indexOf('`')
     const boldIdx = remaining.indexOf('**')
     if (cachedItalic === undefined) cachedItalic = findItalicSpan(remaining)
@@ -565,6 +573,7 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
       const alt = imgMatch[1]
       const url = imgMatch[2]
       const safeUrl = url.trim()
+      const drawnAt = parts.length
       if (!isSafeRenderUrl(url, false)) {
         parts.push(<span key={key++}>{alt || imgMatch[0]}</span>)
       } else {
@@ -581,12 +590,14 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
           parts.push(<MediaBubble key={key++} url={safeUrl} mediaType="image" prompt={alt || undefined} compact />)
         }
       }
+      parts[drawnAt] = <MdTarget key={key++} image url={url} label={alt}>{parts[drawnAt]}</MdTarget>
       advance(first.idx + imgMatch[0].length)
     } else if (first.type === 'link' && linkMatch) {
       const linkText = linkMatch[1]
       const url = linkMatch[2]
       const safeUrl = url.trim()
       const mt = isSafeRenderUrl(url, false) ? detectMediaType(safeUrl) : null
+      const drawnAt = parts.length
       if (mt === 'audio') {
         parts.push(
           <span key={key++}>
@@ -615,6 +626,7 @@ export function renderInline(text: string, allowItalic = true): React.ReactNode 
         // Disallowed URL scheme (e.g. javascript:, data:, vbscript:) renders as plain text
         parts.push(<span key={key++}>{linkText || url}</span>)
       }
+      parts[drawnAt] = <MdTarget key={key++} image={false} url={url} label={linkText}>{parts[drawnAt]}</MdTarget>
       advance(first.idx + linkMatch[0].length)
     } else if (first.type === 'code') {
       const closeIdx = remaining.indexOf('`', codeIdx + 1)

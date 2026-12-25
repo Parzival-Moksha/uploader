@@ -4,8 +4,10 @@
 // /api/demo/upload (scripts/demo/uploads.mjs: the bytes decide what it is; served back from /u/<id>), and only while
 // its switch is on (the owner, 1 Dec 23:30: visitors may upload; the Innkeeper's switch, off at deploy).
 
+import { isHostedBuild } from '../hosted-build'
+
 export type UploadKind = 'picture' | 'video' | 'sound'
-const HOSTED = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+const HOSTED = isHostedBuild()
 
 export interface UploadsHere { open: boolean; maxTakeSeconds: number | null }
 

@@ -16,6 +16,9 @@
 //                                         NVIDIA one, else the processor)
 //   agyFallback      OASIS_AGY_FALLBACK     "off": a Gemini agent over Antigravity's usage limit only waits (its
 //                                           messages are kept); no stand-in model, no move to Claude or Codex
+//   localModelUrl  OASIS_LOCAL_MODEL_URL  an OpenAI-style server on this PC or network (http://.../v1) that writes the
+//                                         hand-over summary of a move when no Claude account can (local-model.js)
+//   localModelName OASIS_LOCAL_MODEL_NAME its model; unset: the Qwen it lists
 //   voiceMessagesEngine OASIS_VOICE_MESSAGES_ENGINE  local: voice messages are heard on this machine when the page
 //                                         names no choice (scribe.js messageEngineDefault); unset: the cloud
 import fs from 'node:fs';
@@ -40,6 +43,8 @@ const ENV = {
   cohereDevice: 'OASIS_COHERE_DEVICE',
   voiceMessagesEngine: 'OASIS_VOICE_MESSAGES_ENGINE',
   agyFallback: 'OASIS_AGY_FALLBACK',
+  localModelUrl: 'OASIS_LOCAL_MODEL_URL',
+  localModelName: 'OASIS_LOCAL_MODEL_NAME',
 };
 
 let cache = { mtime: -1, value: {} };

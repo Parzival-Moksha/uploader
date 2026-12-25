@@ -1,9 +1,10 @@
 // ░▒▓ VILLAGE THREAD — what the thread shows: the text, the work in progress, and finished tool runs folded up ▓▒░
-// Like the Claude Code app: tool calls since the agent's last text are the work in progress and show as full cards.
-// Every earlier run of tool calls between two texts folds into one row that sums it up ("Ran 12 commands, read 8
-// files, edited 3 files") and opens on click. Pure, so it can be tested.
+// Like the Claude Code app: while a turn runs, its last calls are the work in progress and show as full cards. Every
+// earlier run of tool calls folds into one row that sums it up ("Ran 12 commands, read 8 files, edited 3 files") and
+// opens on click. Pure, so it can be tested.
 
 import type { AgentLogEntry } from '../../store/slices/agentEngineSlice'
+import { summarizeCalls } from './tool-kinds'
 import { splitVillageTalk, type TalkMode, type TalkTurn } from './village-talk'
 
 export type ToolLogEntry = Extract<AgentLogEntry, { type: 'tool' }>
@@ -14,21 +15,54 @@ export type ThreadItem =
   /** Village talk (village-talk.ts): turns from other agents, scripts, a schedule, folded into one row. */
   | { kind: 'talk'; key: string; turns: TalkTurn[]; entries: AgentLogEntry[] }
 
-/** A picture or file the agent sent you is content, not work: it never folds away. */
-function standsAlone(entry: ToolLogEntry): boolean {
-  return entry.name === 'SendUserFile'
-}
+/** What is for him, not work, never folds away: a picture or file the agent sent, a question it asked. */
+const FOR_HIM = new Set(['SendUserFile', 'AskUserQuestion', 'ExitPlanMode'])
+const standsAlone = (entry: ToolLogEntry): boolean => FOR_HIM.has(entry.name)
 
-export function groupThread(entries: readonly AgentLogEntry[], talk: TalkMode = 'open'): ThreadItem[] {
+/** The work in progress shows its last calls in full: the one that runs and the two before it. */
+const OPEN_CALLS = 3
+
+/**
+ * `live`: a turn may still be running at the end of these entries (else the last calls fold like all others).
+ * The same for every app (the owner, 24 Dec: Gina's and Codex's calls stood loose for good, they had wrapped only when
+ * the agent wrote a text after them, which Claude nearly always does and the others often do not). A call folds
+ * - when its turn is over;
+ * - when it has finished, and a text, a newer message or OPEN_CALLS newer calls stand after it.
+ */
+export function groupThread(entries: readonly AgentLogEntry[], talk: TalkMode = 'open', live = true): ThreadItem[] {
   // Village talk first (Anorak, 3 Dec 11:28): his conversation stays, what agents say to each other folds.
   const pieces = splitVillageTalk(entries, talk)
-  let lastText = -1
-  for (let i = pieces.length - 1; i >= 0; i--) {
-    const piece = pieces[i]
-    if (piece.kind === 'shown' && piece.entry.type === 'text' && !piece.entry.parentToolUseId) {
-      lastText = i
-      break
+  /** The last piece that ends or starts a turn: nothing before it still runs, whatever its card says. */
+  let turnEdge = -1
+  /** The last piece that closes a row: a text, a message, a turn's end, talk between agents. */
+  let rowEdge = -1
+  /** Turns of other agents that are over (their calls stand after the talk piece, as `work`). */
+  const overTurns = new Set<string>()
+  pieces.forEach((piece, i) => {
+    if (piece.kind === 'talk') {
+      rowEdge = i
+      for (const turn of piece.turns) if (turn.entries.some(entry => entry.type === 'turn')) overTurns.add(turn.key)
+      return
     }
+    const { entry } = piece
+    if (entry.type === 'turn' || (entry.type === 'user' && (entry.state === 'taken' || entry.state === 'sent'))) turnEdge = i
+    if (entry.type === 'turn' || entry.type === 'user' || (entry.type === 'text' && !entry.parentToolUseId)) rowEdge = i
+  })
+  /** From here on, the newest calls stay open. */
+  let openFrom = pieces.length
+  for (let i = pieces.length - 1, open = 0; i > rowEdge && open < OPEN_CALLS; i--) {
+    const piece = pieces[i]
+    if (piece.kind === 'shown' && !piece.work && piece.entry.type === 'tool' && !standsAlone(piece.entry)) {
+      open++
+      openFrom = i
+    }
+  }
+  const folds = (entry: ToolLogEntry, index: number, work: string | undefined): boolean => {
+    if (standsAlone(entry)) return false
+    if (!live || index < turnEdge || (work !== undefined && overTurns.has(work))) return true
+    if (entry.status === 'running') return false
+    // The calls of another agent's turn are one row as they finish.
+    return work !== undefined || index < openFrom
   }
   const items: ThreadItem[] = []
   let run: ToolLogEntry[] = []
@@ -49,9 +83,7 @@ export function groupThread(entries: readonly AgentLogEntry[], talk: TalkMode = 
     const entry = piece.entry
     if (piece.work !== owner) flush()
     owner = piece.work
-    // The calls of another agent's turn are one pill as they finish, with or without words after them; a running one stays.
-    const done = piece.work ? entry.type === 'tool' && entry.status !== 'running' : index < lastText
-    if (done && entry.type === 'tool' && !standsAlone(entry)) {
+    if (entry.type === 'tool' && folds(entry, index, piece.work)) {
       run.push(entry)
       return
     }
@@ -62,42 +94,9 @@ export function groupThread(entries: readonly AgentLogEntry[], talk: TalkMode = 
   return items
 }
 
-// ─── the summary line ───────────────────────────────────────────────────────
-
-interface ToolKind {
-  id: string
-  match: (name: string) => boolean
-  phrase: (n: number) => string
-}
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
-
-/** In this order in the summary. */
-const TOOL_KINDS: ToolKind[] = [
-  { id: 'command', match: n => /^(Bash|PowerShell|BashOutput|KillShell|KillBash|Monitor)$/.test(n), phrase: n => `ran ${plural(n, 'command', 'commands')}` },
-  { id: 'read', match: n => n === 'Read' || n === 'NotebookRead', phrase: n => `read ${plural(n, 'file', 'files')}` },
-  { id: 'edit', match: n => n === 'Edit' || n === 'MultiEdit' || n === 'NotebookEdit', phrase: n => `edited ${plural(n, 'file', 'files')}` },
-  { id: 'write', match: n => n === 'Write', phrase: n => `wrote ${plural(n, 'file', 'files')}` },
-  { id: 'search', match: n => n === 'Grep' || n === 'Glob' || n === 'ToolSearch', phrase: n => `searched ${n === 1 ? 'once' : `${n} times`}` },
-  { id: 'fetch', match: n => n === 'WebFetch', phrase: n => `fetched ${plural(n, 'page', 'pages')}` },
-  { id: 'web', match: n => n === 'WebSearch', phrase: n => `searched the web ${n === 1 ? 'once' : `${n} times`}` },
-  { id: 'world', match: n => n.startsWith('mcp__oasis__'), phrase: n => `used ${plural(n, 'world tool', 'world tools')}` },
-]
-
+/** The row's words (tool-kinds.ts), and how many of its calls failed. */
 export function summarizeToolRun(entries: readonly ToolLogEntry[]): { summary: string; failed: number } {
-  const counts = new Map<string, number>()
-  let other = 0
-  let failed = 0
-  for (const entry of entries) {
-    if (entry.status === 'error') failed++
-    const kind = TOOL_KINDS.find(k => k.match(entry.name))
-    if (kind) counts.set(kind.id, (counts.get(kind.id) || 0) + 1)
-    else other++
-  }
-  const parts = TOOL_KINDS.filter(k => counts.has(k.id)).map(k => k.phrase(counts.get(k.id) || 0))
-  if (other) parts.push(parts.length ? `used ${plural(other, 'other tool', 'other tools')}` : `used ${plural(other, 'tool', 'tools')}`)
-  const text = parts.join(', ')
-  return { summary: text.charAt(0).toUpperCase() + text.slice(1), failed }
+  return { summary: summarizeCalls(entries), failed: entries.filter(entry => entry.status === 'error').length }
 }
 
 // ─── how tall a folded run is: a little taller with more calls, never 50x ────

@@ -27,6 +27,7 @@
 // (src/lib/__tests__/agent-engine-character.test.ts).
 import { OASIS_ROOT, setting } from './settings.js';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const ENGINE_KEYS = ['name', 'session', 'voice', 'look', 'avatar', 'world', 'home', 'place'];
@@ -113,6 +114,132 @@ export const WHO_MAX = 1200;
 
 const oneLine = (s, max = 600) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 
+/** Strip credentials, query and fragment from an endpoint URL so no key/token can ever land in a character card. */
+export function safeEndpointUrl(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  try {
+    const u = new URL(raw.trim());
+    if (!/^https?:$/i.test(u.protocol)) return '';
+    return `${u.protocol}//${u.host}${u.pathname}`.replace(/\/+$/, '');
+  } catch { return ''; }
+}
+
+const HARNESS_SCRATCH = process.platform === 'win32' && fs.existsSync('C:/oasis-scratch') ? 'C:/oasis-scratch/' : '';
+
+const LOOPBACK_URL = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::(\d{1,5}))?(?:\/|$)/i;
+function loopbackOrigin(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  const m = LOOPBACK_URL.exec(raw.trim());
+  if (!m) return '';
+  try {
+    const u = new URL(raw.trim());
+    if (u.username || u.password || !/^(127\.0\.0\.1|localhost)$/i.test(u.hostname)) return '';
+    return `${u.protocol}//${u.host}`;
+  } catch { return ''; }
+}
+
+/**
+ * Inspect a harness MCP config (JSON or TOML text) for a chrome-devtools MCP server and return only its connection
+ * mode: 'autoConnect', a loopback origin ('http://127.0.0.1:9226'), or '' (absent / non-loopback). Never reads keys.
+ */
+export function browserMcpOf(text) {
+  const s = String(text || '');
+  if (!s.trim()) return '';
+  const fromArgs = (args) => {
+    if (!Array.isArray(args)) return '';
+    const list = args.map((x) => String(x || ''));
+    if (list.some((a) => /^--autoConnect$/i.test(a))) return 'autoConnect';
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (/^--browserUrl=/i.test(a)) return loopbackOrigin(a.slice('--browserUrl='.length));
+      if (/^--browserUrl$/i.test(a) && list[i + 1]) return loopbackOrigin(list[i + 1]);
+    }
+    return '';
+  };
+  try {
+    const parsed = JSON.parse(s);
+    const servers = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : null;
+    if (servers) {
+      for (const [name, cfg] of Object.entries(servers)) {
+        if (!cfg || typeof cfg !== 'object') continue;
+        const isDevtools = /chrome-devtools/i.test(name) || /chrome-devtools/i.test(String(cfg.command || '')) || (Array.isArray(cfg.args) && cfg.args.some((x) => /chrome-devtools/i.test(String(x))));
+        if (!isDevtools) continue;
+        const hit = fromArgs(cfg.args);
+        if (hit) return hit;
+      }
+      return '';
+    }
+  } catch { /* not JSON: try TOML */ }
+  // TOML (Codex/Grok config.toml): inspect only a [mcp_servers.*chrome-devtools*] section.
+  const sec = /\[[^\]]*chrome-devtools[^\]]*\]([\s\S]*?)(?=\n\[|$)/i.exec(s);
+  if (!sec) return '';
+  const body = sec[1];
+  if (/["']--autoConnect["']/i.test(body)) return 'autoConnect';
+  const eq = /["']--browserUrl=([^"']+)["']/i.exec(body);
+  if (eq) return loopbackOrigin(eq[1]);
+  const pair = /["']--browserUrl["']\s*,\s*["']([^"']+)["']/i.exec(body);
+  return pair ? loopbackOrigin(pair[1]) : '';
+}
+
+/** Read-only lookup of a harness's configured chrome-devtools MCP mode on disk ('autoConnect' | loopback URL | ''). */
+export function detectBrowserMcp(runtime, { homeDir = os.homedir() } = {}) {
+  const rt = String(runtime || 'claude').toLowerCase();
+  const files = {
+    gemini: [path.join(homeDir, '.gemini', 'config', 'mcp_config.json')],
+    claude: [path.join(homeDir, '.claude.json')],
+    codex: [path.join(homeDir, '.codex', 'config.toml')],
+    grok: [path.join(homeDir, '.grok', 'config.toml')],
+  }[rt];
+  if (!files) return '';
+  for (const f of files) {
+    try {
+      const hit = browserMcpOf(fs.readFileSync(f, 'utf8'));
+      if (hit) return hit;
+    } catch { /* missing or unreadable */ }
+  }
+  return '';
+}
+
+/**
+ * Compact 2-3 sentence situational-awareness block for the active local harness (the owner, 25 Dec 01:32).
+ * Kept agents (allows != null) receive only the harness name — no host config paths, scratch paths, browser MCP or restart claims.
+ */
+export function harnessNote(harness, { allows = null, scratchDir = HARNESS_SCRATCH } = {}) {
+  if (!harness || typeof harness !== 'object') return '';
+  const rt = String(harness.runtime || 'claude').toLowerCase();
+  const home = !allows && rt === 'hermes' && harness.hermesHome ? oneLine(String(harness.hermesHome).replace(/\\/g, '/').replace(/\/+$/, ''), 200) : '';
+  const ep = !allows && rt === 'pi' ? safeEndpointUrl(harness.endpointUrl) : '';
+  const names = {
+    claude: 'Claude Code (claude.exe)',
+    gemini: 'Antigravity CLI (agy.exe acp)',
+    codex: 'Codex (codex-acp)',
+    grok: 'Grok (grok.exe)',
+    hermes: `Hermes (hermes acp${home ? `, home ${home}` : ''})`,
+    pi: `Pi (pi-acp${ep ? `, endpoint ${ep}` : ''})`,
+    opencode: 'OpenCode (opencode acp)',
+  };
+  const label = names[rt] || rt;
+  if (allows) return `Your harness: ${label}.`;
+  const configs = {
+    claude: 'MCP/config ~/.claude.json and folder .mcp.json',
+    gemini: 'global MCP ~/.gemini/config/mcp_config.json, settings ~/.gemini/antigravity-cli/settings.json',
+    codex: 'config ~/.codex/config.toml',
+    grok: 'config ~/.grok/config.toml',
+    hermes: home ? 'config.yaml in profile home' : 'config ~/.hermes/config.yaml',
+    pi: 'per-session PI_CODING_AGENT_DIR holds models.json and mcp.json',
+    opencode: 'config ~/.config/opencode/opencode.json and folder opencode.json',
+  };
+  const mcp = rt === 'grok' ? 'oasis-world' : 'oasis';
+  const cfg = configs[rt] ? `; ${configs[rt]}` : '';
+  const scratch = scratchDir ? `; scratch: ${scratchDir}` : '';
+  const bm = harness.browserMcp === 'autoConnect'
+    ? ' Browser MCP: chrome-devtools (--autoConnect to Chrome).'
+    : loopbackOrigin(harness.browserMcp)
+      ? ` Browser MCP: chrome-devtools (isolated agent browser at ${loopbackOrigin(harness.browserMcp)}, not main Chrome).`
+      : '';
+  return `Your harness: ${label}${cfg}. Oasis attaches ${mcp} MCP at start; MCP/config edits apply after agent restart via your Oasis panel (the Oasis engine itself is restarted separately)${scratch}.${bm}`;
+}
+
 /** Text of a card file -> { fields: {name, session, voice, look, avatar, world, home, place, role, updated}, who }. */
 export function parseCard(text) {
   const fields = {};
@@ -137,7 +264,7 @@ export function serializeCard({ fields = {}, who = '' }) {
  * The note an agent reads: who it is, in a few lines. No `]` inside (the thread hides `[Oasis you: …]` blocks,
  * normalize.js). `tools`: the path of scripts/me.mjs, so the agent can look at itself and around, and edit its card.
  */
-export function characterNote(card, { file = '', tools = '', showFiles = true, memory = '', allows = null } = {}) {
+export function characterNote(card, { file = '', tools = '', showFiles = true, memory = '', allows = null, inbox = false, harness = null } = {}) {
   const f = card.fields || {};
   // A KEPT agent (its allowed list only; the summoned Tyler) is offered only what its list allows (Anorak 8 Dec, after
   // Hustler's ninth release test: the card said one thing, the list refused it, twice): `allows` is its list's judge,
@@ -154,16 +281,21 @@ export function characterNote(card, { file = '', tools = '', showFiles = true, m
   if (f.look) parts.push(`Your look: ${f.look}`);
   if (f.voice) parts.push(`Your voice: ${f.voice}`);
   if (f.world || f.place) parts.push(`Your place: ${[f.world ? `the world "${f.world}".` : '', f.place || ''].filter(Boolean).join(' ')}`);
+  const hLine = harnessNote(harness, { allows });
+  if (hLine) parts.push(hLine);
   if (tools) {
     parts.push(`In a shell, node "${tools}" look saves a front picture of your avatar, around saves four pictures of what is around you (read the files it prints), card prints this card${card.who ? '' : ', and who "<a few sentences>" writes your own who-you-are (nobody has yet)'}.`);
     // Come when done (the owner, 25 Nov: "come to me when you're finished with X, and they would come").
     parts.push(`With it: asked to come to the owner when something is done, your next turn end walks you to him (not done yet? run come later first); come "<why>" walks you there yourself: only with what he asked for or what blocks him.`);
     // His day view in Mindcraft shows these lines under each name; nobody was told the command (Quentin, 10 Dec).
     if (!allows || allows.command(`node "${tools}" shipped "x"`)) parts.push(`Made something he can use now? shipped "<one line a player understands>" puts it under your name in his Mindcraft.`);
+    // Not on Claude, messages wait for the turn's end (inbox.js; Anorakdev 22 Dec: Onlin0r worked 40 minutes past every
+    // reader's hold and sent the same faulty code twice).
+    if (inbox && (!allows || allows.command(`node "${tools}" inbox`))) parts.push(`Messages to you wait until your turn ends; node "${tools}" inbox shows them now (they still arrive at the end, marked as read): look into it before you hand work to a reader, and about every ten minutes in long work.`);
   }
   // Not for a session in another window: it may not have the tool, so the mod says it there only when it does.
   if (showFiles === true) parts.push(SHOW_FILES);
-  if (showFiles === 'shell' && tools) parts.push(`To attach a Markdown document, picture, audio file or video to your Oasis thread, run node "${tools}" send "<file path>" in your shell. Use a file in your working folder or your own Oasis scratch folder. It opens or plays in the thread.`);
+  if (showFiles === 'shell' && tools) parts.push(`To attach a Markdown document, web page (.html), picture, audio file or video to your Oasis thread, run node "${tools}" send "<file path>" in your shell. Use a file in your working folder or your own Oasis scratch folder. It opens or plays in the thread.`);
   // Its folder's memory, shared with every runtime working there (memory.js; the owner, 2 Dec: the exocortex).
   if (memory) parts.push(memory);
   if (!allows || allows.command('rm x')) parts.push(DELETE_LINE, SHELL_LINE);
@@ -194,10 +326,13 @@ export function remoteCharacterNote(card) {
   return `[Oasis you: ${parts.map((p) => (/[.!?]$/.test(p) ? p : `${p}.`)).join(' ').replace(/\]/g, ')')}]`;
 }
 
-/** What makes a card worth telling again: the owner's or the agent's words, its look, and the world it is in. */
-export function cardStamp(card) {
+/** What makes a card worth telling again: the owner's or the agent's words, its look, the world, and its active harness. */
+export function cardStamp(card, harness = null) {
   const f = card.fields || {};
-  return [f.name, f.role, card.who, f.look, f.world].map((x) => x || '').join('\u0001');
+  const h = harness && typeof harness === 'object' ? harness : null;
+  const rt = h ? String(h.runtime || 'claude').toLowerCase() : '';
+  const extra = h ? [rt, rt === 'hermes' ? String(h.hermesHome || '') : '', rt === 'pi' ? safeEndpointUrl(h.endpointUrl) : '', String(h.browserMcp || '')] : [];
+  return [f.name, f.role, card.who, f.look, f.world, ...extra].map((x) => x || '').join('\u0001');
 }
 
 /**

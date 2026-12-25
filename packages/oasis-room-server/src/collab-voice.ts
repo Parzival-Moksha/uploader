@@ -12,8 +12,9 @@
  *   anything more, or anything different, is never sent.
  * - No recording, egress or transcription: nothing here calls any of them.
  */
-import { createHmac } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { collabVoiceUrlOk } from './collab-sanitize.js'
+import { collabVoiceLine } from './collab-voice-line.js'
 
 export const COLLAB_VOICE_TTL_S = 120
 /** <seat id>.<join nonce>: 8 characters, a dot, 64 random bits in base64url. */
@@ -156,7 +157,7 @@ export class CollabVoiceRoomApi {
     private readonly config: CollabVoiceConfig,
     private readonly ownsRoom: (room: string) => boolean,
     private readonly now: () => number = Date.now,
-    private readonly request: typeof fetch = fetch,
+    private readonly request: typeof fetch = collabVoiceLine(),
     private readonly shutdown?: AbortSignal,
   ) {
     if (!collabVoiceUrlOk(config.url)) throw new Error('collab voice: invalid LiveKit address')
@@ -164,6 +165,12 @@ export class CollabVoiceRoomApi {
     this.endpoint.protocol = this.endpoint.protocol === 'wss:' ? 'https:' : 'http:'
     this.endpoint.pathname = this.endpoint.pathname.replace(/\/+$/, '') + '/twirp/livekit.RoomService/'
     this.cloudRevocation = this.endpoint.protocol === 'https:' && this.endpoint.hostname.endsWith('.livekit.cloud')
+  }
+
+  /** Asks LiveKit about a room name nobody ever used: throws unless the call got there and the key was accepted. */
+  async reach(): Promise<void> {
+    const body = await this.call('ListRooms', { names: ['collab-' + randomBytes(16).toString('base64url')] }, { roomList: true })
+    roomApiList(body, 'rooms', 'name')
   }
 
   async listRooms(names: readonly string[]): Promise<string[]> {

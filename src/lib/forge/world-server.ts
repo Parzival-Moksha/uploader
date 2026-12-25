@@ -43,6 +43,8 @@ import {
 
 import type { WorldMeta, WorldState } from './world-persistence'
 import { safeWorldThumbnail } from './world-thumbnail'
+import { countWorldContent } from './world-content'
+import { MAX_SNAPSHOTS_PER_WORLD, keepSafetyCopy } from './world-safety-copy'
 import type { WorldEventEnvelope } from '../world-commands/types'
 export type { WorldState, WorldMeta }
 
@@ -87,8 +89,6 @@ export type RoomCheckpointEventInput = Partial<WorldEventEnvelope> & {
   command?: WorldEventEnvelope['command']
 }
 
-const MAX_SNAPSHOTS_PER_WORLD = 20
-const SNAPSHOT_THROTTLE_MS = 5 * 60 * 1000
 const DEFAULT_WORLD_SEED_VISIBILITIES = new Set(['core', 'template', 'public'])
 
 function seedDefaultWorldLights(): WorldLight[] {
@@ -211,6 +211,27 @@ function assertNotPortalOnlyOverwrite(worldId: string, currentData: string | nul
       409,
     )
   }
+}
+
+/**
+ * A save that leaves nothing over a world that holds something is stored only when it says the world was really
+ * cleared (the page: the last thing deleted by hand). A bad load or a stale page sends the same empty state.
+ */
+function assertNotEmptied(worldId: string, currentData: string | null | undefined, nextState: WorldState, clearsWorld = false): void {
+  if (clearsWorld || !currentData || countWorldContent(nextState) > 0) return
+  let currentState: WorldState
+  try {
+    currentState = JSON.parse(currentData) as WorldState
+  } catch {
+    return
+  }
+  const held = countWorldContent(currentState)
+  if (held === 0) return
+  throw new WorldAccessError(
+    `Refusing to save ${worldId} empty: it holds ${held} thing(s) and the save does not say they were cleared.`,
+    'world_empty_save_blocked',
+    409,
+  )
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -455,7 +476,8 @@ export async function saveWorld(
   id: string,
   userId: string,
   state: Omit<WorldState, 'version' | 'savedAt'>,
-  clientLoadedAt?: string
+  clientLoadedAt?: string,
+  { clearsWorld = false }: { clearsWorld?: boolean } = {},
 ): Promise<SaveWorldResult> {
   const ctx = accessContext(userId)
   const now = new Date()
@@ -519,9 +541,10 @@ export async function saveWorld(
   }
 
   assertNotPortalOnlyOverwrite(id, target.data, worldData)
+  assertNotEmptied(id, target.data, worldData, clearsWorld)
 
   // Auto-snapshot before overwriting
-  await snapshotBeforeSave(id)
+  await keepSafetyCopy(id, target.data, worldData)
 
   const updateData = {
     data: JSON.stringify(worldData),
@@ -613,7 +636,7 @@ export async function saveWorldWithCommandEvent(
   }
 
   assertNotPortalOnlyOverwrite(id, target.data, worldData)
-  await snapshotBeforeSave(id)
+  await keepSafetyCopy(id, target.data, worldData)
 
   const updateData = {
     data: JSON.stringify(worldData),
@@ -754,9 +777,9 @@ export async function saveWorldCheckpointWithCommandEvents(
   }
 
   assertNotPortalOnlyOverwrite(id, target.data, worldData)
-  if (shouldSnapshotRoomCheckpoints()) {
-    await snapshotBeforeSave(id)
-  }
+  // A checkpoint with events is the room's commands applied, a deletion of the last thing included.
+  if (events.length === 0) assertNotEmptied(id, target.data, worldData)
+  await keepSafetyCopy(id, target.data, worldData, { routine: shouldSnapshotRoomCheckpoints() })
 
   const updateData = {
     data: JSON.stringify(worldData),
@@ -1084,8 +1107,9 @@ export async function savePublicEditWorld(
     select: { data: true },
   })
   assertNotPortalOnlyOverwrite(id, current?.data, worldData)
+  assertNotEmptied(id, current?.data, worldData)
 
-  await snapshotBeforeSave(id)
+  await keepSafetyCopy(id, current?.data, worldData)
 
   const result = await prisma.world.updateMany({
     where: { id, visibility: { in: FFA_VISIBILITIES } },
@@ -1225,57 +1249,6 @@ export async function countAssetUsageAcrossWorlds(
 // SNAPSHOTS — Auto-backup. Born from pain.
 // ═══════════════════════════════════════════════════════════════════════════
 
-async function snapshotBeforeSave(worldId: string, userId?: string): Promise<void> {
-  try {
-    // Throttle — skip if last snapshot is < 5 min old
-    const lastSnap = await prisma.worldSnapshot.findFirst({
-      where: { worldId },
-      orderBy: { createdAt: 'desc' },
-      select: { createdAt: true },
-    })
-
-    if (lastSnap?.createdAt) {
-      const elapsed = Date.now() - lastSnap.createdAt.getTime()
-      if (elapsed < SNAPSHOT_THROTTLE_MS) return
-    }
-
-    // Fetch current state
-    const where: { id: string; userId?: string } = { id: worldId }
-    if (userId) where.userId = userId
-    const current = await prisma.world.findFirst({ where, select: { data: true } })
-
-    if (!current?.data) return
-
-    const worldData = JSON.parse(current.data) as WorldState
-    const objectCount =
-      (worldData.conjuredAssetIds?.length || 0) +
-      (worldData.catalogPlacements?.length || 0) +
-      (worldData.craftedScenes?.length || 0)
-
-    // Skip empty worlds
-    if (objectCount === 0 && !worldData.terrain && (worldData.groundPresetId || 'none') === 'none') return
-
-    // Insert snapshot
-    await prisma.worldSnapshot.create({
-      data: { worldId, data: current.data, objectCount, source: 'auto' },
-    })
-
-    // Prune old snapshots
-    const allSnapshots = await prisma.worldSnapshot.findMany({
-      where: { worldId },
-      orderBy: { createdAt: 'desc' },
-      select: { id: true },
-    })
-
-    if (allSnapshots.length > MAX_SNAPSHOTS_PER_WORLD) {
-      const toDelete = allSnapshots.slice(MAX_SNAPSHOTS_PER_WORLD).map(s => s.id)
-      await prisma.worldSnapshot.deleteMany({ where: { id: { in: toDelete } } })
-    }
-  } catch (err) {
-    console.error(`[WorldServer] Snapshot failed for ${worldId}:`, err)
-  }
-}
-
 export async function listSnapshots(worldId: string, userId: string): Promise<SnapshotMeta[]> {
   const ctx = accessContext(userId)
   const world = await prisma.world.findFirst({
@@ -1318,7 +1291,7 @@ export async function restoreSnapshot(
   const ctx = accessContext(userId)
   const world = await prisma.world.findFirst({
     where: { id: worldId },
-    select: { id: true, userId: true, visibility: true },
+    select: { id: true, userId: true, visibility: true, data: true },
   })
   if (!world) return false
   assertCanEditWorldSettings(ctx, toAccessSubject(world))
@@ -1326,11 +1299,12 @@ export async function restoreSnapshot(
   const snapshotState = await loadSnapshot(snapshotId)
   if (!snapshotState) return false
 
-  // Snapshot current state first (undo safety)
-  await snapshotBeforeSave(worldId)
-
   const now = new Date()
   const worldData = normalizeSavedWorldState({ ...snapshotState, savedAt: now.toISOString() })
+
+  // Snapshot current state first (undo safety)
+  await keepSafetyCopy(worldId, world.data, worldData)
+
   await prisma.world.updateMany({
     where: { id: worldId },
     data: {

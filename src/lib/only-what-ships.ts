@@ -7,8 +7,54 @@
 // already know), refreshed by syncOnlyWhatShips() when the page starts. A cookie 'oasis-only-what-ships' of 'on'
 // or 'off' overrides both for this browser (an agent's test).
 
+import { isHostedBuild } from './hosted-build'
+
 const MIRROR_KEY = 'oasis-only-what-ships-view'
 export const ONLY_WHAT_SHIPS_CHANGED = 'oasis:only-what-ships-changed'
+
+/**
+ * Shipped stand-ins for the left-out gallery avatars (mirrors scripts/slim/stand-ins.json, asserted by test).
+ * Used synchronously before /api/oasis/shipped resolves so presence sends the exact body middleware serves.
+ */
+export const PACKAGED_AVATAR_STAND_INS: Readonly<Record<string, string>> = Object.freeze({
+  '/avatars/gallery/VIPE_Hero__2902.vrm': '/avatars/gallery/UnicornPerson.vrm',
+  '/avatars/gallery/VIPE_Hero__2723.vrm': '/avatars/gallery/CoolAlien.vrm',
+  '/avatars/gallery/Hacker.vrm': '/avatars/gallery/CosmicBot.vrm',
+  '/avatars/gallery/VIPE_Hero__2784.vrm': '/avatars/gallery/RippedJimbo.vrm',
+  '/avatars/gallery/VIPE_Hero__2799.vrm': '/avatars/gallery/EYEWizard.vrm',
+  '/avatars/gallery/VIPE_Hero__2770.vrm': '/avatars/gallery/Mr.vrm',
+  '/avatars/gallery/Harvester__Summer.vrm': '/avatars/gallery/EYECleric.vrm',
+  '/avatars/gallery/Mocking_Spit__Sea_Sick.vrm': '/avatars/gallery/CaptainLobster.vrm',
+  '/avatars/gallery/Mimic_Slime__Classic.vrm': '/avatars/gallery/Mushy.vrm',
+  '/avatars/gallery/Esktix__Magma.vrm': '/avatars/gallery/Crustybutt_da_king.vrm',
+})
+
+let liveStandIns: Readonly<Record<string, string>> | null = null
+
+function avatarStandInsKey(packaged: boolean, table: Readonly<Record<string, string>> | null): string {
+  if (!packaged) return ''
+  const source = table ?? PACKAGED_AVATAR_STAND_INS
+  const entries = Object.entries(source)
+    .filter(([from]) => from.startsWith('/avatars/gallery/'))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return JSON.stringify(entries)
+}
+
+/**
+ * Resolve an avatar URL to the body this Oasis actually serves under "Only what ships" (middleware.ts rewrites
+ * left-out gallery bodies to their stand-in, so outbound presence must name the stand-in too instead of the hidden file).
+ */
+export function resolvePackagedAvatarUrl(
+  url: string | null | undefined,
+  packaged = packagedView(),
+  standIns?: Readonly<Record<string, string>> | null,
+): string {
+  const trimmed = typeof url === 'string' ? url.trim() : ''
+  if (!trimmed || !packaged) return trimmed
+  const plain = trimmed.split(/[?#]/)[0]
+  const table = standIns !== undefined ? standIns : liveStandIns
+  return table ? (table[plain] ?? trimmed) : (PACKAGED_AVATAR_STAND_INS[plain] ?? trimmed)
+}
 
 export interface OnlyWhatShipsState {
   applies: boolean
@@ -28,7 +74,7 @@ function cookieChoice(): 'on' | 'off' | null {
 /** Whether this Oasis offers and plays only what the package ships. */
 export function packagedView(): boolean {
   if (process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim') return true
-  if (process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') return false
+  if (isHostedBuild()) return false
   if (typeof window === 'undefined') return false
   const choice = cookieChoice()
   if (choice) return choice === 'on'
@@ -36,6 +82,7 @@ export function packagedView(): boolean {
 }
 
 function mirror(state: OnlyWhatShipsState): void {
+  liveStandIns = state.applies && state.on && state.standIns ? state.standIns : null
   try { window.localStorage.setItem(MIRROR_KEY, state.applies && state.on ? '1' : '0') } catch { /* private mode */ }
 }
 
@@ -44,14 +91,20 @@ let syncing: Promise<OnlyWhatShipsState | null> | null = null
 /** Ask the server what this browser sees; keeps the copy packagedView() reads. Null where there is no switch. */
 export function syncOnlyWhatShips(force = false): Promise<OnlyWhatShipsState | null> {
   if (typeof window === 'undefined') return Promise.resolve(null)
-  if (process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim' || process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted') return Promise.resolve(null)
+  if (process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim' || isHostedBuild()) return Promise.resolve(null)
   if (syncing && !force) return syncing
-  const before = packagedView()
   syncing = fetch('/api/oasis/shipped', { cache: 'no-store' })
     .then(r => (r.ok ? r.json() as Promise<OnlyWhatShipsState> : null))
     .then(state => {
-      if (state) mirror(state)
-      if (packagedView() !== before) window.dispatchEvent(new CustomEvent(ONLY_WHAT_SHIPS_CHANGED))
+      if (!state) return null
+      const before = packagedView()
+      const beforeStandIns = avatarStandInsKey(before, liveStandIns)
+      mirror(state)
+      const after = packagedView()
+      const afterStandIns = avatarStandInsKey(after, liveStandIns)
+      if (after !== before || afterStandIns !== beforeStandIns) {
+        window.dispatchEvent(new CustomEvent(ONLY_WHAT_SHIPS_CHANGED))
+      }
       return state
     })
     .catch(() => null)

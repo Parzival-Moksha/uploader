@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { clientToken } from '../../packages/oasis-agent-engine/src/token.js'
 import { isLoopbackHost } from './local-token'
+import { engineHttpBase } from './agent-engine-http'
 import { claudeTranscriptPath, isProfTraineeKey } from './village/academy-prof'
 
 export interface ProfAgent { id: string; identity?: string; sessionId?: string; cwd?: string; runtime?: string }
@@ -35,7 +36,9 @@ export async function prepareProfEvidence(agent: ProfAgent, folder: string | nul
     const native = claudeTranscriptPath(home, folder, agent.sessionId)
     if (fs.existsSync(native)) return { transcript: native, cleanup: () => {} }
   }
-  const base = new URL(process.env.OASIS_ENGINE_URL || process.env.OASIS_ENGINE_HTTP_URL || 'http://127.0.0.1:4530')
+  const address = engineHttpBase()
+  if (!address) throw new Error('Agent engine offline')
+  const base = new URL(address)
   if (base.username || base.password || !isLoopbackHost(base.host) || !['http:', 'https:'].includes(base.protocol)) throw new Error('Prof needs this machine\'s agent engine to read the conversation.')
   const token = clientToken()
   const response = await fetch(new URL('/api/cmd', base), {

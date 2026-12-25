@@ -74,7 +74,8 @@ export function PortalZeroCanonicalButton() {
   const busyRef = useRef(false)
   const frameCountRef = useRef(0)
   const statusResetRef = useRef<number | null>(null)
-  const enabled = !hostedMode && activeWorldId === WELCOME_HUB_WORLD_ID
+  const roomWorld = useOasisStore(s => s._worldFromRoom)
+  const enabled = !hostedMode && !roomWorld && activeWorldId === WELCOME_HUB_WORLD_ID
   const inRange = distance <= INTERACTION_RADIUS
   const canInteract = enabled && worldReady && inRange && status !== 'saving'
 
@@ -116,7 +117,7 @@ export function PortalZeroCanonicalButton() {
     try {
       saveWorldState()
       const saveResult = await flushPendingSaveWorld(WELCOME_HUB_WORLD_ID)
-      if (!saveResult) {
+      if (!saveResult || saveResult.refusedEmpty) {
         throw new Error('Could not save the current Portal Zero world before exporting.')
       }
 

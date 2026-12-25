@@ -16,6 +16,23 @@ export function captureWorldId(visit: Visit): string | null {
   return visit._worldReady && visit.activeWorldId !== 'forge-default' ? visit.activeWorldId : null
 }
 
+export type OnlineVisit = {
+  role: string | null
+  status: string
+  onlineWorldIn: boolean
+  onlineWorld: { id: string } | null
+  restoringLocal?: boolean
+  missionsVisible?: boolean
+  visitor?: boolean
+}
+
+/** Captures an online world only after its first snapshot is in view and not while restoring local or browsing missions. */
+export function captureOnlineWorldId(session: OnlineVisit): string | null {
+  if (session.role !== 'online' || session.status !== 'live' || !session.onlineWorldIn) return null
+  if (session.restoringLocal || session.missionsVisible || session.visitor) return null
+  return session.onlineWorld?.id || null
+}
+
 export function cropPreview(width: number, height: number): [number, number, number, number] {
   const w = Math.min(width, height * 16 / 9)
   const h = Math.min(height, width * 9 / 16)
@@ -39,6 +56,11 @@ const isPreview = (value: string | null): value is string =>
 
 export function worldPreviewKey(hosted: boolean, viewerId: string, worldId: string) {
   return (hosted ? PREFIX + 'hosted:' : LOCAL) + JSON.stringify([viewerId, worldId])
+}
+
+/** Dedicated local-only cache key for an Online World (3-tuple under LOCAL so it persists on loopback and never collides with any local world id). */
+export function onlineWorldPreviewKey(viewerId: string, onlineWorldId: string) {
+  return LOCAL + JSON.stringify(['online', viewerId, onlineWorldId])
 }
 
 // Only a single-user loopback install keeps captures across reloads. Hosted, LAN and
@@ -94,3 +116,17 @@ export function createWorldPreviewCache(limit = 128) {
 }
 
 export const worldPreviews = createWorldPreviewCache()
+
+/** Seeds a freshly imported online world's cached thumbnail from its local source world's preview, if one exists. */
+export function seedOnlineWorldPreview(
+  viewerId: string,
+  localWorldId: string,
+  onlineWorldId: string,
+  cache: Pick<typeof worldPreviews, 'get' | 'set'> = worldPreviews,
+): boolean {
+  if (!localWorldId || !onlineWorldId) return false
+  const localCapture = cache.get(worldPreviewKey(false, viewerId, localWorldId))
+  if (!localCapture) return false
+  cache.set(onlineWorldPreviewKey(viewerId, onlineWorldId), localCapture)
+  return true
+}

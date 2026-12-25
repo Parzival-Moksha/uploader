@@ -149,3 +149,85 @@ export function completeQuest(id: QuestId): boolean {
 
   return true
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// WORLD-CHANGE TRACKING GUARD — never pay onboarding XP for world loads,
+// world switches, room snapshots, or another visitor's edits
+// ═══════════════════════════════════════════════════════════════════════════
+
+export interface QuestWorldTrackSlice {
+  _worldReady: boolean
+  _isReceivingRemoteUpdate: boolean
+  _worldFromRoom: boolean
+  _loadedObjectCount: number
+  _worldLoadedAt: string | null
+  _lastRoomSnapshotRevision: number
+  activeWorldId: string
+  isViewMode: boolean
+  viewingWorldId: string | null
+  viewingWorldMeta: unknown
+  placedCatalogAssets: readonly unknown[]
+  selectedObjectId: string | null
+  worldLights: readonly unknown[]
+  worldSkyBackground: string
+  groundPresetId: string
+}
+
+let questTrackingSuppressDepth = 0
+
+/** Runs a store update (room snapshot, load, or remote peer mutation) without awarding local onboarding quest XP. */
+export function runWithoutQuestTracking<T>(fn: () => T): T {
+  questTrackingSuppressDepth++
+  try {
+    return fn()
+  } finally {
+    questTrackingSuppressDepth--
+  }
+}
+
+export function isQuestTrackingSuppressed(): boolean {
+  return questTrackingSuppressDepth > 0
+}
+
+/**
+ * Which of the seven onboarding steps a store transition actually earned.
+ * World loads, switches, previews, and room snapshots fill objects, lights, sky, and ground in bulk
+ * without the visitor doing anything — only a real edit on an already-ready steady world earns XP.
+ */
+export function questsFromWorldChange(
+  prev: QuestWorldTrackSlice,
+  state: QuestWorldTrackSlice,
+): QuestId[] {
+  const earned: QuestId[] = []
+  if (state.selectedObjectId && !prev.selectedObjectId) {
+    earned.push('select-object')
+  }
+  const steadyWorld =
+    prev._worldReady &&
+    state._worldReady &&
+    !prev._isReceivingRemoteUpdate &&
+    !state._isReceivingRemoteUpdate &&
+    state.activeWorldId === prev.activeWorldId &&
+    state.isViewMode === prev.isViewMode &&
+    state.viewingWorldId === prev.viewingWorldId &&
+    state.viewingWorldMeta === prev.viewingWorldMeta &&
+    state._worldFromRoom === prev._worldFromRoom &&
+    state._loadedObjectCount === prev._loadedObjectCount &&
+    state._worldLoadedAt === prev._worldLoadedAt &&
+    state._lastRoomSnapshotRevision === prev._lastRoomSnapshotRevision
+  if (!steadyWorld) return earned
+
+  if (state.placedCatalogAssets.length > prev.placedCatalogAssets.length) {
+    earned.push('place-object')
+  }
+  if (state.worldLights.length > prev.worldLights.length) {
+    earned.push('add-light')
+  }
+  if (state.worldSkyBackground !== prev.worldSkyBackground && prev.worldSkyBackground) {
+    earned.push('set-sky')
+  }
+  if (state.groundPresetId !== prev.groundPresetId && prev.groundPresetId !== undefined) {
+    earned.push('set-ground')
+  }
+  return earned
+}

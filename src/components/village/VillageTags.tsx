@@ -14,7 +14,7 @@
 // no per-agent frame callbacks: one loop (VillageTagDriver) moves every tag.
 
 import { controlCode, keyShort } from '@/lib/controls/keybindings'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { Text } from '@react-three/drei'
 import * as THREE from 'three'
@@ -495,7 +495,8 @@ export function VillageTag({ agentId, name, color, rim, status, statusColor, mar
     <group ref={root} position-x={x} position-z={z} name="village-tag">
       <group ref={board}>
         {style === 'outline' ? (
-          <>
+          // Its own boundary: while the font file loads only these words wait, not the whole scene.
+          <Suspense fallback={null}>
             {plainStatus && (
               <Text name="village-tag-status" font={TROIKA_FONT} fontSize={TAG.statusSize * 1.05} color={statusColor} outlineWidth="14%" outlineColor="#000000" anchorX="center" anchorY="bottom" position={[0, TAG.statusAt, 0]} raycast={NO_RAYCAST} material-toneMapped={false}>
                 {plainStatus}
@@ -506,7 +507,7 @@ export function VillageTag({ agentId, name, color, rim, status, statusColor, mar
                 {plainName}
               </Text>
             )}
-          </>
+          </Suspense>
         ) : (
           <>
             {statusGeometry && <mesh name="village-tag-status" geometry={statusGeometry} material={tagMaterial} position={[0, TAG.statusAt, 0]} raycast={NO_RAYCAST} />}

@@ -22,7 +22,8 @@ export const THREAD_TEXT_MAX = 50_000;
 export const ANSWER_LINE_MAX = 200;
 
 const normalize = (text) => String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-const ENTRY = /^- (\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?) · ([^:\n]{1,80}): ?(.*)$/;
+// [^\n], not a dot: a dot stops at U+2028 and U+2029, and an entry with one would be skipped as if nobody wrote it.
+const ENTRY = /^- (\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?) · ([^:\n]{1,80}): ?([^\n]*)$/;
 
 /** The header: `key: value` lines up to the first blank line (or the first line that is not one). */
 function headerEnd(lines) {
@@ -117,7 +118,8 @@ export function cleanWho(who) {
  * several lines keeps them, indented two spaces, so nothing in it can start a heading or a new entry.
  */
 export function appendThread(markdown, { at, who, text }) {
-  const body = normalize(text).replace(/\s+$/, '').replace(/^\s*\n/, '');
+  // Every other line break too (vertical tab, U+2028 ...), so each reader of the file sees the same lines.
+  const body = normalize(text).replace(/[\v\f\x1c-\x1e\x85\u2028\u2029]/g, '\n').replace(/\s+$/, '').replace(/^\s*\n/, '');
   if (!body.trim()) throw new Error('an empty message');
   const [first, ...more] = body.split('\n');
   const entry = [`- ${at} · ${cleanWho(who)}: ${first.trim()}`, ...more.map((line) => (line.trim() ? `  ${line}` : ''))];
@@ -177,7 +179,7 @@ export function reopenMission(markdown, { lane, agentId, who, reason, at }) {
  */
 export function answeredInTalk(markdown, { via, text, at }) {
   const day = at.slice(0, 10);
-  const withEntry = appendThread(markdown, { at, who: `${OWNER} (told ${cleanWho(via)})`, text });
+  const withEntry = appendThread(removeHeader(markdown, 'done-outcome'), { at, who: `${OWNER} (told ${cleanWho(via)})`, text });
   return setHeader(withEntry, { state: 'answered', answered: day, 'done-at': at.slice(0, 16), answer: answerLine(text), 'answered-via': cleanWho(via), holder: 'silicon' });
 }
 

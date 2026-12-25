@@ -9,6 +9,12 @@
 
 import React, { useRef, useCallback, useContext, Suspense, useMemo, useEffect, useState } from 'react'
 import { WORLD_OBJECTS_KICK_MS, shouldKickWorldObjects, worldObjectsCommittedFor } from '../../lib/forge/world-objects-ready'
+import { getWorldLoadState } from '../../lib/world-load-progress'
+import {
+  advanceEnvironmentSyncState,
+  applyEnvironmentIntensityToScene,
+  createEnvironmentSyncState,
+} from '../../lib/forge/environment-intensity-sync'
 import { useFrame } from '@react-three/fiber'
 import * as THREE from 'three'
 import { useOasisStore } from '../../store/oasisStore'
@@ -21,14 +27,14 @@ import { useThumbnailGenerator } from '../../hooks/useThumbnailGenerator'
 import { PlayerAvatar } from '../forge/PlayerAvatar'
 import { PortalGateLayer } from '../forge/PortalGateLayer'
 import { WorldTravelDirector } from '../forge/WorldTravelDirector'
-import { useCollabSession } from '@/lib/collab/collab-session'
+import { roomPlayOn, useCollabSession } from '@/lib/collab/collab-session'
 import { MultiplayerPresenceLayer } from '../forge/MultiplayerPresenceLayer'
 import { PartyCombatLayer } from '../forge/PartyCombatLayer'
 import { PaintCursor } from '../forge/PaintCursor'
 import { colorForPlayerId } from '../../lib/multiplayer-color'
 import { SettingsContext } from '../scene-lib'
 import { useClientOasisMode, useOasisCapabilities } from '../../lib/oasis-mode-client'
-import { isVillageProfileClient } from '../../lib/oasis-profile'
+import { isLocalOasisPage } from '../../lib/oasis-profile'
 import { isPlayableAvatarUrl } from '../../lib/forge/glb-humanoid-vrm'
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -43,30 +49,32 @@ import { isPlayableAvatarUrl } from '../../lib/forge/glb-humanoid-vrm'
 import type { WorldLight } from '../../lib/conjure/types'
 
 function EnvironmentIntensitySync({ lights }: { lights: WorldLight[] }) {
-  const prevIntensity = useRef<number | null>(null)
-  const framesSinceTraverse = useRef(0)
+  const syncStateRef = useRef(createEnvironmentSyncState())
 
   useFrame(({ scene }) => {
     const env = lights.find(l => l.type === 'environment')
     const target = env?.intensity ?? 0
+    const store = useOasisStore.getState()
+    const contentKey =
+      store.placedCatalogAssets.length * 100003 +
+      store.craftedScenes.length * 10007 +
+      store.worldConjuredAssetIds.length * 1009 +
+      store.placedAgentAvatars.length * 101 +
+      store.portalGates.length * 17 +
+      store.text3dObjects.length * 3 +
+      (store.terrainParams ? 1 : 0)
 
-    // Only traverse when intensity changes OR periodically (every 60 frames) to catch newly loaded meshes
-    framesSinceTraverse.current++
-    if (target === prevIntensity.current && framesSinceTraverse.current < 60) return
-    prevIntensity.current = target
-    framesSinceTraverse.current = 0
+    if (!advanceEnvironmentSyncState(
+      syncStateRef.current,
+      target,
+      scene.environment,
+      getWorldLoadState().loaded,
+      scene.children.length,
+      store.activeWorldId,
+      contentKey,
+    )) return
 
-    scene.traverse((obj) => {
-      const mesh = obj as THREE.Mesh
-      if (!mesh.isMesh) return
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-      for (const mat of mats) {
-        const std = mat as THREE.MeshStandardMaterial
-        if (std && std.envMapIntensity !== undefined && std.envMapIntensity !== target) {
-          std.envMapIntensity = target
-        }
-      }
-    })
+    applyEnvironmentIntensityToScene(scene, target)
   })
   return null
 }
@@ -113,8 +121,9 @@ export function ForgeRealm() {
   )
   const terrainParams = useOasisStore(s => s.terrainParams)
   const { settings } = useContext(SettingsContext)
-  const villageProfile = useClientOasisMode() !== 'hosted' && isVillageProfileClient()
+  const localOasis = useClientOasisMode() !== 'hosted' && isLocalOasisPage()
   const collabRole = useCollabSession(s => s.role)
+  const roomPlay = roomPlayOn(localOasis, collabRole)
 
   // ░▒▓ Background thumbnail gen — renders missing thumbnails offscreen ▓▒░
   useThumbnailGenerator()
@@ -150,9 +159,9 @@ export function ForgeRealm() {
       {/* World menu trips: a portal a step ahead, the walk in, the travel view, the roll out (WorldTravelDirector). */}
       <WorldTravelDirector />
       {/* A local Oasis has no world room; it shows a Collab Room it hosts or joined (Go Online / Join room). */}
-      {(!villageProfile || collabRole) && <MultiplayerPresenceLayer />}
+      {roomPlay && <MultiplayerPresenceLayer />}
       {/* Party combat: hits on players (gore, flinch, knock-down) broadcast by the room under party rules. */}
-      {(!villageProfile || collabRole) && <PartyCombatLayer />}
+      {roomPlay && <PartyCombatLayer />}
 
       {/* ░▒▓ PAINT CURSOR — wand-tip raycaster + sparkler when paint mode active ▓▒░ */}
       <ForgePaintCursor />

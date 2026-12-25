@@ -44,7 +44,9 @@ async function chunk(audio: AudioBuffer, offset: number) {
 }
 
 export function localConversation() {
-  const host = new URL(getAgentEngineClient().url).hostname
+  const url = getAgentEngineClient().url
+  if (!url) return false
+  const host = new URL(url).hostname
   return ['localhost', '127.0.0.1', '[::1]'].includes(host)
 }
 

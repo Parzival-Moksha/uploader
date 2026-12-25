@@ -5,7 +5,7 @@
 // desk window and screen: why it waits, when it goes on, and that it does so by itself. The owner read the small
 // line under the name as "failed" (19 Nov, the packaged Oasis's walk-through, 35:50).
 
-import type { EngineAgentState } from '../../store/slices/agentEngineSlice'
+import { isClaudeParked, type EngineAgentState } from '../../store/slices/agentEngineSlice'
 
 const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5)
 
@@ -20,7 +20,7 @@ export function whenText(until: number, now = Date.now()): string {
   return `on ${d.toLocaleDateString('en', { weekday: 'short' })} at ${clock(until)}`
 }
 
-export function ParkedBanner({ agent, compact = false }: { agent: Pick<EngineAgentState, 'parked' | 'name'> & { offline?: EngineAgentState['offline'] }; compact?: boolean }) {
+export function ParkedBanner({ agent, compact = false }: { agent: Pick<EngineAgentState, 'parked' | 'name'> & { offline?: EngineAgentState['offline']; runtime?: EngineAgentState['runtime'] }; compact?: boolean }) {
   // No internet (engine network.js): said the same way, with since when.
   if (agent.offline) {
     return (
@@ -34,7 +34,7 @@ export function ParkedBanner({ agent, compact = false }: { agent: Pick<EngineAge
       </div>
     )
   }
-  if (!agent.parked) return null
+  if (!isClaudeParked(agent) || !agent.parked) return null
   const until = agent.parked.until
   return (
     <div

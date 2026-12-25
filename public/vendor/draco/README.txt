@@ -1,0 +1,1 @@
+Google Draco decoder (Apache-2.0), the unmodified glTF build files from three.js 0.162.0 (examples/jsm/libs/draco/gltf). The Oasis loads packed 3D models with them (src/lib/draco-path.ts) instead of asking www.gstatic.com.

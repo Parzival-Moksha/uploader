@@ -26,7 +26,7 @@ export const COLLAB_MUTATION_KINDS: ReadonlySet<string> = new Set([
  *  custom ground presets, conjured asset ids) stays home. */
 export const COLLAB_WORLD_KEYS: readonly string[] = [
   'terrain', 'groundPresetId', 'groundTiles', 'terrainHeights', 'craftedScenes', 'catalogPlacements', 'transforms',
-  'lights', 'skyBackgroundId', 'spawn', 'paintStrokes', 'text3dObjects', 'savedAt',
+  'lights', 'skyBackgroundId', 'spawn', 'zoneStarts', 'paintStrokes', 'text3dObjects', 'savedAt',
 ]
 
 /** Fields dropped wherever they appear: they open frames, call out, name agents, sessions or models, or carry prompts. */
@@ -136,6 +136,27 @@ export function sanitizeCollabMutation(raw: unknown): CollabMutation | null {
   return { kind, payload: payload as Record<string, unknown> }
 }
 
+/** Match readZoneStarts in the page. A valid checkpoint changes walking at edges, so check the
+ * original triple before cleaning (dropping a bad coordinate must never make a valid triple). */
+function cleanZoneStarts(raw: unknown) {
+  if (!Array.isArray(raw)) return
+  const starts = []
+  for (const entry of raw.slice(0, 256)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const { position, yaw, zone, name } = entry as Record<string, unknown>
+    if (!Array.isArray(position) || position.length !== 3) continue
+    const point = [position[0], position[1], position[2]]
+    if (!point.every(n => Number.isFinite(n) && Math.abs(n) <= 10_000)) continue
+    const label = typeof name === 'string' ? cleanString('name', name)?.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64) : undefined
+    starts.push({
+      position: point, yaw: Number.isFinite(yaw) ? yaw : 0,
+      ...(Number.isSafeInteger(zone) ? { zone } : {}),
+      ...(label ? { name: label } : {}),
+    })
+  }
+  return starts.length ? starts : undefined
+}
+
 /** A world snapshot cut down to what may cross, cleaned; null when it is not an object. */
 export function sanitizeCollabWorld(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
@@ -143,7 +164,7 @@ export function sanitizeCollabWorld(raw: unknown): Record<string, unknown> | nul
   for (const key of COLLAB_WORLD_KEYS) {
     const value = (raw as Record<string, unknown>)[key]
     if (value === undefined) continue
-    const cleaned = cleanCollabValue(value, key)
+    const cleaned = key === 'zoneStarts' ? cleanZoneStarts(value) : cleanCollabValue(value, key)
     if (cleaned !== undefined) out[key] = cleaned
   }
   return out
@@ -218,8 +239,17 @@ export function sanitizeCollabStats(raw: unknown): CollabStats | null {
   return JSON.stringify(stats).length <= L.maxBytes - 64 ? stats : null
 }
 
-/** A shown agent: its public card and where it stands. */
-export interface CollabAgent extends CollabPersona { id: string; p: [number, number, number]; yaw: number }
+/** A shown agent: its name, colour, static body path, place and heading (never status/work). Online rooms also attach server-verified ownerSid and ownerName. */
+export interface CollabAgent {
+  id: string
+  name: string
+  color: string
+  avatar: string
+  p: [number, number, number]
+  yaw: number
+  ownerSid?: string
+  ownerName?: string
+}
 
 function clampFinite(value: unknown, limit: number): number {
   const n = typeof value === 'number' && Number.isFinite(value) ? value : 0
@@ -227,10 +257,10 @@ function clampFinite(value: unknown, limit: number): number {
 }
 
 /**
- * Agents' bodies as a room shows them, rebuilt from scratch: a name, a colour, a body that is a static path, a status
- * of at most 80 characters, a place and a heading. Nothing else of what was sent passes. `idPrefix` is the server's
- * own key for whoever sent them (never a value the sender chose), so nobody can replace another member's agents.
- * Null when it is not a list.
+ * Agents' bodies as a room shows them, rebuilt from scratch: a name, a colour, a body that is a static path, a place
+ * and a heading. Status / work text and client-claimed owner fields never pass. `idPrefix` is the server's own key for
+ * whoever sent them (never a value the sender chose), so nobody can replace another member's agents. Null when it is
+ * not a list.
  */
 export function sanitizeCollabAgents(raw: unknown, max: number, idPrefix: string): CollabAgent[] | null {
   if (!Array.isArray(raw)) return null
@@ -240,7 +270,9 @@ export function sanitizeCollabAgents(raw: unknown, max: number, idPrefix: string
     const p = Array.isArray(r.p) ? r.p : []
     return {
       id: `${idPrefix}${index}`,
-      ...persona,
+      name: persona.name,
+      color: persona.color,
+      avatar: persona.avatar,
       p: [clampFinite(p[0], 5000), clampFinite(p[1], 5000), clampFinite(p[2], 5000)] as [number, number, number],
       yaw: clampFinite(r.yaw, 1000),
     }

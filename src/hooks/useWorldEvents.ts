@@ -357,6 +357,20 @@ function computeStandOffTarget(actorPosition: [number, number, number], targetPo
   ]
 }
 
+/**
+ * Another world stands on this page than the one these events are about: a room's (an Online World, or the host's on a
+ * guest page), or one he visits. The events name his home world, and activeWorldId stays that world's id all the while,
+ * so an agent working at home painted into the world on screen, and clear_world blanked it (Architect's Atlas, knot 1).
+ * Nothing is lost by leaving them out: they are in the home world's saved copy, which loads when he comes back.
+ */
+export function anotherWorldOnScreen(
+  state: { _worldFromRoom: boolean; isViewMode: boolean; viewingWorldId: string | null; activeWorldId: string } = useOasisStore.getState(),
+): boolean {
+  return state._worldFromRoom || (state.isViewMode && Boolean(state.viewingWorldId) && state.viewingWorldId !== state.activeWorldId)
+}
+/** A picture made for his library belongs to no world. */
+const eventIsForScreen = (event: { type: string }): boolean => event.type === 'generated_image_added' || !anotherWorldOnScreen()
+
 export function useWorldEvents() {
   const esRef = useRef<EventSource | null>(null)
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -365,6 +379,8 @@ export function useWorldEvents() {
   const eventQueueRef = useRef<RemoteWorldEvent[]>([])
   const processingQueueRef = useRef(false)
   const actorPositionRef = useRef(new Map<string, [number, number, number]>())
+  /** The newest cast each actor plays: only that one ends the actor's cast. */
+  const newestCastRef = useRef(new Map<string, object>())
   const needsRemoteReloadRef = useRef(false)
   /** These events carried a server save the page caught up with (its loaded time moved to it). */
   const caughtUpRef = useRef(false)
@@ -932,9 +948,10 @@ export function useWorldEvents() {
       actorAvatarId: string,
       targetPosition: [number, number, number],
       timeoutMs: number,
+      visit: { left: boolean },
     ): Promise<[number, number, number] | null> => {
       const deadline = Date.now() + Math.max(250, timeoutMs)
-      while (!disposedRef.current && Date.now() < deadline) {
+      while (!disposedRef.current && !visit.left && Date.now() < deadline) {
         const currentPosition = readKnownObjectPosition(actorAvatarId)
         if (currentPosition && planarDistance(currentPosition, targetPosition) <= 0.18) {
           return currentPosition
@@ -948,6 +965,7 @@ export function useWorldEvents() {
       event: RemoteWorldEvent,
       targetPosition: [number, number, number] | null,
       agentSettings: EmbodiedAgentSettings,
+      visit: { left: boolean },
     ) => {
       if (!targetPosition) return
       const actorAvatarId = resolveActorAvatarId(event)
@@ -981,7 +999,8 @@ export function useWorldEvents() {
       })
 
       const travelTimeMs = Math.max(250, (planarDistance(currentPosition, walkTarget) / moveSpeed) * 1000)
-      const arrivedPosition = await waitForActorArrival(actorAvatarId, walkTarget, travelTimeMs + 1200)
+      const arrivedPosition = await waitForActorArrival(actorAvatarId, walkTarget, travelTimeMs + 1200, visit)
+      if (visit.left) return
       actorPositionRef.current.set(actorAvatarId, arrivedPosition || walkTarget)
     }
 
@@ -990,10 +1009,11 @@ export function useWorldEvents() {
       manifestPosition: [number, number, number] | null,
       agentSettings: EmbodiedAgentSettings,
       materializedObjectId: string | null,
+      visit: { left: boolean },
     ) => {
       if (!manifestPosition) return
-      await maybeWalkActorIntoPlace(event, manifestPosition, agentSettings)
-      if (disposedRef.current) return
+      await maybeWalkActorIntoPlace(event, manifestPosition, agentSettings, visit)
+      if (disposedRef.current || visit.left) return
 
       if (materializedObjectId) {
         useOasisStore.getState().revealAgentMaterialization(materializedObjectId)
@@ -1001,7 +1021,10 @@ export function useWorldEvents() {
       useOasisStore.getState().spawnPlacementVfx(manifestPosition)
 
       const actorAvatarId = resolveActorAvatarId(event)
+      const cast = {}
+      const playbackId = `spellcast-${event.timestamp || Date.now()}`
       if (actorAvatarId) {
+        newestCastRef.current.set(actorAvatarId, cast)
         useOasisStore.setState(state => {
           const existing = state.behaviors[actorAvatarId]
           return {
@@ -1017,15 +1040,20 @@ export function useWorldEvents() {
           maxDistance: 14,
           state: 'playing',
           loop: true,
-          playbackId: `spellcast-${event.timestamp || Date.now()}`,
+          playbackId,
         })
       }
 
       await wait(Math.max(0, agentSettings.agentConjureDurationMs || SPELL_CAST_DURATION_MS))
-      if (disposedRef.current) return
+      // Once he has left, the avatar of that id is another world's, with its own cast and sound (Merge Kid 5260); every
+      // world's load starts both afresh, so nothing of this cast is left behind.
+      if (disposedRef.current || visit.left) return
 
-      if (actorAvatarId) {
-        useOasisStore.getState().setAgentAvatarAudio(actorAvatarId, null)
+      if (actorAvatarId && newestCastRef.current.get(actorAvatarId) === cast) {
+        newestCastRef.current.delete(actorAvatarId)
+        if (useOasisStore.getState().liveAgentAvatarAudio[actorAvatarId]?.playbackId === playbackId) {
+          useOasisStore.getState().setAgentAvatarAudio(actorAvatarId, null)
+        }
         useOasisStore.setState(state => {
           const existing = state.behaviors[actorAvatarId]
           const nextBehavior = withoutSpellCastAnimation(existing)
@@ -1042,6 +1070,7 @@ export function useWorldEvents() {
 
     const processRemoteEvent = async (event: RemoteWorldEvent) => {
       if (event.worldId && event.worldId !== getActiveWorldId()) return
+      if (!eventIsForScreen(event)) return // he left while it waited in the queue
 
       const agentSettings = readEmbodiedAgentSettingsFromStorage()
       const manifestPosition = resolveManifestPosition(event)
@@ -1067,10 +1096,21 @@ export function useWorldEvents() {
       }
       if (shouldManifest && manifestPosition && applied) {
         // Keep actor choreography from blocking remote world updates and input for seconds.
-        void playManifestSequence(event, manifestPosition, agentSettings, materializedObjectId).catch(error => {
+        // The moment another world comes on screen the show ends for good, also if he is back before its timers run out.
+        // Its object is un-hidden right then: the room's copy of this world can hold one with the same id.
+        const visit = { left: false }
+        const startedIn = useOasisStore.getState().activeWorldId
+        const stopWatching = useOasisStore.subscribe(state => {
+          // Another of his own worlds counts too (Merge Kid 5265): that is neither a room nor a visit.
+          if (visit.left || (state.activeWorldId === startedIn && !anotherWorldOnScreen(state))) return
+          visit.left = true
+          if (materializedObjectId) state.clearAgentMaterialization(materializedObjectId)
+        })
+        void playManifestSequence(event, manifestPosition, agentSettings, materializedObjectId, visit).catch(error => {
           console.warn('[WorldEvents] Manifest sequence failed:', error)
         }).finally(() => {
-          if (materializedObjectId) {
+          stopWatching()
+          if (materializedObjectId && !visit.left) {
             useOasisStore.getState().revealAgentMaterialization(materializedObjectId)
           }
         })
@@ -1110,6 +1150,7 @@ export function useWorldEvents() {
     }
 
     const enqueueRemoteEvent = (event: RemoteWorldEvent, released = false) => {
+      if (!eventIsForScreen(event)) return
       // A village agent is casting (components/village/village-cast.ts): its change lands on the spell's shoot.
       if (!released && holdForCast(event.type, event.data, () => { if (!disposedRef.current) enqueueRemoteEvent(event, true) })) return
       eventQueueRef.current.push(event)

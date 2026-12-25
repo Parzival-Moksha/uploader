@@ -55,6 +55,7 @@ export interface VillageStationPlacement {
  */
 interface VillagePlaces {
   stations: Map<string, VillageStationPlacement>
+  stationsVisitKey: string | null | undefined
   live: Map<string, VillageStationPlacement>
   avatars: Record<string, string>
   avatarListeners: Set<() => void>
@@ -87,13 +88,22 @@ const places: VillagePlaces = (() => {
   return record as VillagePlaces
 })()
 
-export function setVillageStations(next: Map<string, VillageStationPlacement>): void {
+export function setVillageStations(next: Map<string, VillageStationPlacement>, visitKey?: string | null): void {
   places.stations = next
+  places.stationsVisitKey = visitKey
 }
 
 /** Empties the desks, unless someone else registered theirs since `owner` (a remount registers before the old copy unmounts). */
 export function clearVillageStations(owner: Map<string, VillageStationPlacement>): void {
-  if (places.stations === owner) places.stations = new Map()
+  if (places.stations === owner) {
+    places.stations = new Map()
+    places.stationsVisitKey = undefined
+  }
+}
+
+/** Which visit (`local`, `online:<worldId>:<epoch>`, `null`, or `undefined` in direct tests) owns the current station map. */
+export function getVillageStationsVisitKey(): string | null | undefined {
+  return places.stationsVisitKey
 }
 
 /**

@@ -754,6 +754,7 @@ function DepartingGalleryPanel({ departure, onFinished }: { departure: GalleryDe
   const group = useRef<THREE.Group>(null)
   const panels = useMemo(() => [departure.panel], [departure.panel])
   const invalidate = useThree(state => state.invalidate)
+  const fadingMatsRef = useRef<{ childCount: number; materials: THREE.Material[] }>({ childCount: -1, materials: [] })
   useFrame(() => {
     const body = group.current
     if (!body?.visible) return
@@ -764,11 +765,22 @@ function DepartingGalleryPanel({ departure, onFinished }: { departure: GalleryDe
       onFinished(departure.panel.file)
       return
     }
-    body.traverse(child => {
-      if (child instanceof THREE.Mesh && child.material instanceof THREE.Material) {
-        child.material.opacity = pose.opacity
-      }
-    })
+    const cache = fadingMatsRef.current
+    if (cache.childCount !== body.children.length) {
+      const materials: THREE.Material[] = []
+      const seen = new Set<THREE.Material>()
+      body.traverse(child => {
+        if (child instanceof THREE.Mesh && child.material instanceof THREE.Material && !seen.has(child.material)) {
+          seen.add(child.material)
+          materials.push(child.material)
+        }
+      })
+      cache.childCount = body.children.length
+      cache.materials = materials
+    }
+    for (const material of cache.materials) {
+      material.opacity = pose.opacity
+    }
     invalidate()
   })
   return <group ref={group} name={`departing:${departure.panel.file}`}>

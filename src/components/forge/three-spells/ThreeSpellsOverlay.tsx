@@ -36,7 +36,7 @@ import {
 } from '@/lib/three-spells'
 import { trackOasisEvent } from '@/lib/oasis-telemetry-client'
 import { subscribePlayerSpellCasting } from '@/lib/player-avatar-runtime'
-import { SKY_BACKGROUNDS, skyPreviewPath } from '@/lib/sky-backgrounds'
+import { SKY_BACKGROUNDS, isWorldOnlySky, skyPreviewPath } from '@/lib/sky-backgrounds'
 import { ASSET_CATALOG } from '@/components/scene-lib/constants'
 import { GROUND_PRESETS } from '@/lib/forge/ground-textures'
 import { useOasisStore } from '@/store/oasisStore'
@@ -56,7 +56,7 @@ const NEVER_BUSY_MS = 10_000
 /** The row of skies with none picked: the next cards after this long. */
 const SKY_PICK_MS = 45_000
 /** The skies offered: the ones with a small picture to show (the generated five). */
-const SKY_CHOICES = SKY_BACKGROUNDS.filter(s => !s.id.endsWith('_sky') && s.path?.startsWith('/skies/'))
+const SKY_CHOICES = SKY_BACKGROUNDS.filter(s => !s.id.endsWith('_sky') && !isWorldOnlySky(s.id) && s.path?.startsWith('/skies/'))
 /** GROUND_CHOICE_IDS that this Oasis still has (a preset taken out is not offered). */
 const GROUND_CHOICES = GROUND_CHOICE_IDS.map(id => GROUND_PRESETS.find(p => p.id === id)).filter((p): p is NonNullable<typeof p> => Boolean(p))
 
@@ -107,7 +107,7 @@ const CARDS: Record<PoolSpellId, { title: string; line: string; tile: string }> 
   'machine-gun': { title: 'Machine gun', line: 'Hold to fire. 10 seconds.', tile: 'machine-gun' },
   'kick': { title: 'Kick', line: 'Click to kick what is close. 15 seconds.', tile: 'kick' },
   'punch': { title: 'Punch', line: 'Click to throw a jab. 15 seconds.', tile: 'punch' },
-  'sky-leap': { title: 'Sky Leap', line: 'Space again in the air. 20 seconds.', tile: 'sky-leap' },
+  'sky-leap': { title: 'Powerjump', line: 'Space again in the air. 20 seconds.', tile: 'sky-leap' },
   'brush-wand': { title: 'Brush wand', line: 'Paint in the air. 60 seconds.', tile: 'brush-wand' },
   'random-object': { title: 'Something unexpected', line: 'A surprise thing: tap where it goes.', tile: 'catalog-place' },
   'random-sky': { title: 'A new sky', line: 'Pick the sky over everyone.', tile: 'sky-background' },
@@ -127,11 +127,16 @@ const SPELLBOOK_ID: Partial<Record<PoolSpellId, string>> = { 'own-media': 'own-i
 const SIDEWAYS_CARDS_CSS = `
 @media (max-height: 480px) and (min-width: 561px) {
   [data-three-spells] { padding-left: 112px; padding-right: 144px; gap: 6px; }
-  [data-three-spells] [data-three-spells-card] { flex: 1 1 0; min-width: 0; max-width: 210px; }
-  [data-three-spells] [data-three-spells-card] img { aspect-ratio: auto; height: 27vh; }
-  [data-three-spells] [data-three-spells-card] > div { padding: 6px 8px 8px; }
-  [data-three-spells] [data-three-spells-card] > div > div:first-child { font-size: 13px; line-height: 16px; }
-  [data-three-spells] [data-three-spells-card] > div > div:last-child { font-size: 11px; line-height: 14px; }
+  [data-three-spells] [data-three-spells-card],
+  [data-three-spells] [data-three-spells-free] { flex: 1 1 0; min-width: 0; max-width: 210px; }
+  [data-three-spells] [data-three-spells-card] img,
+  [data-three-spells] [data-three-spells-free] [data-free-play-art] { aspect-ratio: auto; height: 27vh; }
+  [data-three-spells] [data-three-spells-card] > div,
+  [data-three-spells] [data-three-spells-free] > div:last-child { padding: 6px 8px 8px; }
+  [data-three-spells] [data-three-spells-card] > div > div:first-child,
+  [data-three-spells] [data-three-spells-free] > div:last-child > div:first-child { font-size: 13px; line-height: 16px; }
+  [data-three-spells] [data-three-spells-card] > div > div:last-child,
+  [data-three-spells] [data-three-spells-free] > div:last-child > div:last-child { font-size: 11px; line-height: 14px; }
   [data-spells-nudge] { visibility: hidden; }
 }
 @media (max-height: 480px) and (min-width: 701px) { [data-three-spells] { padding-left: 168px; } }`
@@ -382,31 +387,48 @@ export function ThreeSpellsOverlay() {
     </div>
   }
   if (state.phase === 'choosing') {
+    const cardCls = 'pointer-events-auto flex w-[210px] flex-1 max-w-[210px] flex-col overflow-hidden rounded-xl border-2 border-amber-200/60 bg-black/75 text-left shadow-[0_0_34px_rgba(251,191,36,0.35)] backdrop-blur-md transition hover:scale-[1.04] active:scale-95 max-[560px]:w-[min(320px,92vw)] max-[560px]:max-w-none max-[560px]:min-h-[80px] max-[560px]:flex-none max-[560px]:flex-row max-[560px]:items-center'
     return (
-      <div data-three-spells="" className="pointer-events-none fixed inset-0 z-[calc(var(--z-hud)_+_20)] flex flex-col items-center justify-center gap-3 px-3 max-[560px]:justify-start max-[560px]:gap-2 max-[560px]:pt-[256px]">
+      <div data-three-spells="" className="pointer-events-none fixed inset-0 z-[calc(var(--z-hud)_+_20)] flex flex-col items-center justify-center gap-3 px-3 max-[560px]:gap-2 max-[560px]:py-14">
         <style>{`@keyframes oasisThreeSpellsIn { 0% { opacity: 0; transform: translateY(18px) scale(0.92); } 100% { opacity: 1; transform: none; } }${SIDEWAYS_CARDS_CSS}`}</style>
         <div className="text-center text-[15px] font-black uppercase tracking-[0.22em] text-amber-100 [text-shadow:0_0_14px_rgba(0,0,0,0.9)]">Choose a spell</div>
-        <div className="flex w-full max-w-[720px] items-stretch justify-center gap-3 max-[560px]:flex-col max-[560px]:items-center">
+        <div className="flex w-full max-w-[920px] items-stretch justify-center gap-3 max-[560px]:flex-col max-[560px]:items-center max-[560px]:gap-2">
           {state.offer.map((id, i) => (
             <button
               key={`${state.rounds}-${id}`}
               type="button"
               data-three-spells-card={id}
               onClick={() => choose(id)}
-              className="pointer-events-auto flex w-[210px] flex-col overflow-hidden rounded-xl border-2 border-amber-200/60 bg-black/75 text-left shadow-[0_0_34px_rgba(251,191,36,0.35)] backdrop-blur-md transition hover:scale-[1.04] active:scale-95 max-[560px]:w-[min(320px,92vw)] max-[560px]:flex-row max-[560px]:items-center"
+              className={cardCls}
               style={{ animation: `oasisThreeSpellsIn 320ms ${i * 90}ms ease-out both` }}
             >
-              <img src={`/ui/spellbook/tiles/${CARDS[id].tile}.gpt2.webp`} alt="" draggable={false} className="aspect-square w-full object-cover max-[560px]:h-16 max-[560px]:w-16" />
+              <img src={`/ui/spellbook/tiles/${CARDS[id].tile}.gpt2.webp`} alt="" draggable={false} className="aspect-square w-full object-cover max-[560px]:h-16 max-[560px]:w-16 max-[560px]:shrink-0" />
               <div className="p-3 max-[560px]:px-3 max-[560px]:py-1.5">
                 <div className="text-[16px] font-black text-amber-50">{CARDS[id].title}</div>
                 <div className="mt-1 text-[12px] font-semibold text-white/75">{CARDS[id].line}</div>
               </div>
             </button>
           ))}
+          <button
+            type="button"
+            data-three-spells-free=""
+            onClick={freePlayNow}
+            className={cardCls}
+            style={{ animation: 'oasisThreeSpellsIn 320ms 270ms ease-out both' }}
+          >
+            <img
+              data-free-play-art=""
+              src="/ui/spellbook/tiles/free-play.webp"
+              alt=""
+              draggable={false}
+              className="aspect-square w-full object-cover max-[560px]:h-16 max-[560px]:w-16 max-[560px]:shrink-0"
+            />
+            <div className="p-3 max-[560px]:px-3 max-[560px]:py-1.5">
+              <div className="text-[16px] font-black text-amber-50">Free Play</div>
+              <div className="mt-1 text-[12px] font-semibold text-white/75">Explore freely. Open all spells anytime.</div>
+            </div>
+          </button>
         </div>
-        <button type="button" data-three-spells-free="" onClick={freePlayNow} className="pointer-events-auto mt-1 rounded-md px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.18em] text-white/70 underline decoration-dotted underline-offset-4 hover:text-white">
-          Free play
-        </button>
       </div>
     )
   }
@@ -463,7 +485,7 @@ export function ThreeSpellsOverlay() {
     // A phone's top row is the Menu row: the plate stands just left of the Fullscreen plate (8 px from the top like Menu), never in the middle of the
     // screen where it covered the selection plates. On a touch screen it gives way while an object is selected (BAR_CSS); a desktop keeps it.
     return (
-      <div data-three-spells-idle="" data-object-selected={objectSelected ? '' : undefined} className="pointer-events-none fixed inset-x-0 top-14 z-[calc(var(--z-hud)_+_12)] flex justify-center max-[700px]:top-2 max-[700px]:justify-end max-[700px]:pr-[110px] [@media(max-height:480px)_and_(pointer:coarse)]:top-2 [@media(max-height:480px)_and_(pointer:coarse)]:justify-end [@media(max-height:480px)_and_(pointer:coarse)]:pr-[110px]">
+      <div data-three-spells-idle="" data-object-selected={objectSelected ? '' : undefined} className="pointer-events-none fixed inset-x-0 top-14 z-[calc(var(--z-hud)_+_12)] flex justify-center max-[700px]:top-2 max-[700px]:justify-end max-[700px]:pr-[136px] [@media(max-height:480px)_and_(pointer:coarse)]:top-2 [@media(max-height:480px)_and_(pointer:coarse)]:justify-end [@media(max-height:480px)_and_(pointer:coarse)]:pr-[136px]">
         <style>{BAR_CSS}</style>
         <div data-three-spells-bar="" data-kit-style={kitLook} className="rounded-full bg-black/45 px-1.5 py-0.5 backdrop-blur-sm data-[kit-style=forged]:p-1">
           <KitButton data-three-spells-again="" onClick={() => restartThreeSpells()} title="Three spells to choose from again" className="pointer-events-auto">Three spells</KitButton>

@@ -180,6 +180,7 @@ export function worldSolidIndex(input: WorldSolidsInput, now = Date.now()): Soli
   const again = !!state && state.structure === structure && state.pending
   const tries = again && pending ? state!.tries + 1 : 0
   const since = again ? state!.since : now
-  state = { structure, transforms: transformKey, at: now, pending, tries, since, craftedKey, crafted, index: new SolidIndex(solids, surfaces, groundless, pending && now - since < PENDING_GIVE_UP_MS) }
+  const hasAuthoredFloors = pending || Boolean(surfaces) || solids.some(s => !s.blockingOnly)
+  state = { structure, transforms: transformKey, at: now, pending, tries, since, craftedKey, crafted, index: new SolidIndex(solids, surfaces, groundless, pending && now - since < PENDING_GIVE_UP_MS, hasAuthoredFloors) }
   return state.index
 }

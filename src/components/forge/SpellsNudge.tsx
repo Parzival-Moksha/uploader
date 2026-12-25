@@ -7,16 +7,23 @@
 // none); it is gone for good the first time the spell book opens (remembered in this browser). One nudge only.
 // Local Oasis: the same, but not for someone who has already used the Oasis (a menu style chosen counts as that).
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { useInputManager } from '@/lib/input-manager'
+import { LEFT_ALONE_EVENT } from '@/lib/first-quests/free-play'
+import { firstQuestionOwed, subscribeFirstQuests } from '@/lib/first-quests/state'
 
 const DONE_KEY = 'oasis-spells-nudge-done'
 const SPELLS_BUTTON = '[aria-label="Spells menu"]'
 const SPELL_BOOK_OPEN = '[data-spellbook-menu-panel]'
-// The first-quest card (QuestTracker; data-first-quests) hangs right of the button rail on a phone. The full pill is about 150 px wide
-// and would lie on its second line (Innkeeper, 14 Dec, 360x540). On the rail's wide plates (96 px, the Spells plate ends at x 104 and the card starts at
-// x 116) not even the arrow fits: then only the glow stays. Merge Kid, 14 Dec.
+// The first-quest card (QuestTracker; data-first-quests), the online room card (OnlineSign; data-online-sign),
+// connection warnings (ConnectionWarning; data-connection-warning), and the room voice overlay
+// (CollabPlayback; data-voice-overlay) hang right of the button rail on a phone. The full pill is about 150 px wide
+// and would lie on them (Innkeeper, 14 Dec; Citizens, 23 Dec). On the rail's wide plates (96 px, the Spells plate
+// ends at x 104 and the cards start at x 116) not even the arrow fits: then only the glow stays.
 const QUEST_CARD = '[data-first-quests]:not([data-first-quests="welcome"])'
+const ROOM_CARD = '[data-online-sign]'
+const WARNING_CARD = '[data-connection-warning] [data-warning]'
+const VOICE_OVERLAY = '[data-voice-overlay]'
 const FULL_PILL_W = 150
 const ARROW_PILL_W = 44
 const LEAN_PX = 7
@@ -25,9 +32,7 @@ const PILL_HALF_H = 18
 type Box = { left: number; right: number; top: number; bottom: number }
 export type PillShape = 'full' | 'arrow' | 'none'
 
-/** What stands beside the Spells button: the full "Cast a spell" pill, only its arrow, or nothing (the glow alone), by what the first-quest card leaves free on that row. */
-export function pillShape(button: Box, card: Box | null): PillShape {
-  if (!card) return 'full'
+function pillShapeForOne(button: Box, card: Box): PillShape {
   const left = button.right + 12
   const midY = button.top + (button.bottom - button.top) / 2
   const onRow = card.top < midY + PILL_HALF_H && card.bottom > midY - PILL_HALF_H
@@ -35,6 +40,33 @@ export function pillShape(button: Box, card: Box | null): PillShape {
   if (left + FULL_PILL_W + LEAN_PX <= card.left) return 'full'
   if (left + ARROW_PILL_W + LEAN_PX <= card.left) return 'arrow'
   return 'none'
+}
+
+/** What stands beside the Spells button: the full "Cast a spell" pill, only its arrow, or nothing (the glow alone), by what cards on that row leave free. */
+export function pillShape(button: Box, card: Box | readonly Box[] | null): PillShape {
+  if (!card) return 'full'
+  if (!Array.isArray(card)) return pillShapeForOne(button, card as Box)
+  let best: PillShape = 'full'
+  for (const box of card) {
+    const next = pillShapeForOne(button, box)
+    if (next === 'none') return 'none'
+    if (next === 'arrow') best = 'arrow'
+  }
+  return best
+}
+
+function blockingCardBoxes(): Box[] {
+  const boxes: Box[] = []
+  const push = (el: Element | null) => {
+    if (!el) return
+    const r = el.getBoundingClientRect()
+    if (r.width > 0 && r.height > 0) boxes.push(r)
+  }
+  document.querySelectorAll(QUEST_CARD).forEach(push)
+  document.querySelectorAll(ROOM_CARD).forEach(el => push(el.firstElementChild ?? el))
+  document.querySelectorAll(WARNING_CARD).forEach(push)
+  document.querySelectorAll(VOICE_OVERLAY).forEach(push)
+  return boxes
 }
 
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'])
@@ -54,6 +86,8 @@ function markDone(): void {
 
 export function SpellsNudge({ hosted }: { hosted: boolean }) {
   const studioOpen = useInputManager(state => state._uiLayerStack.includes('studio-station-panel'))
+  // One thing at a time: nothing points at Spells while the first question waits for its answer.
+  const questionOwed = useSyncExternalStore(subscribeFirstQuests, firstQuestionOwed, () => true)
   const [phase, setPhase] = useState<'waiting' | 'shown' | 'done'>('waiting')
   const [rect, setRect] = useState<DOMRect | null>(null)
   const [shape, setShape] = useState<PillShape>('full')
@@ -71,6 +105,13 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
     return () => { window.clearTimeout(timer); window.removeEventListener('keydown', onKey); window.removeEventListener('touchstart', onTouch) }
   }, [hosted])
 
+  // Free Play taken as the first answer: left alone, for good.
+  useEffect(() => {
+    const onFree = () => { markDone(); setPhase('done') }
+    window.addEventListener(LEFT_ALONE_EVENT, onFree)
+    return () => window.removeEventListener(LEFT_ALONE_EVENT, onFree)
+  }, [])
+
   // While shown: follow the button, and end for good when the spell book opens (or the button is pressed).
   useEffect(() => {
     if (phase !== 'shown') return
@@ -83,8 +124,8 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
       const button = document.querySelector(SPELLS_BUTTON)
       const box = button ? button.getBoundingClientRect() : null
       setRect(box)
-      const card = document.querySelector(QUEST_CARD)
-      setShape(box && card ? pillShape(box, card.getBoundingClientRect()) : 'full')
+      const cards = blockingCardBoxes()
+      setShape(box && cards.length ? pillShape(box, cards) : 'full')
     }
     tick()
     const interval = window.setInterval(tick, 400)
@@ -93,7 +134,7 @@ export function SpellsNudge({ hosted }: { hosted: boolean }) {
     return () => { window.clearInterval(interval); window.removeEventListener('click', onPress, true); window.removeEventListener('resize', tick) }
   }, [phase])
 
-  if (studioOpen || phase !== 'shown' || !rect || rect.width === 0) return null
+  if (studioOpen || questionOwed || phase !== 'shown' || !rect || rect.width === 0) return null
   const midY = rect.top + rect.height / 2
   return (
     <div aria-hidden className="pointer-events-none fixed inset-0" style={{ zIndex: 'calc(var(--z-hud) + 60)' }} data-spells-nudge>

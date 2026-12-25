@@ -11,6 +11,7 @@
 
 import { choiceFromSave, pathFor, type WelcomeChoice } from './welcome'
 import { BASIC_STEPS, type BasicStep } from './basics'
+import { isReturningVisitor } from '../first-visit'
 
 export type QuestId = 'walk-to-light' | 'place-thing' | 'cast-dummy' | 'change-body' | 'see-keys' | 'summon-agent' | 'talk-agent' | 'agent-builds' | 'pick-agent' | 'bring-session'
 export type QuestRuntime = 'claude' | 'codex' | null
@@ -102,6 +103,7 @@ function storage(): Storage | null {
 function load(): void {
   if (loaded) return
   loaded = true
+  isReturningVisitor() // asked before anything of this visit is saved: ?quests=1 saves at once (Merge Goat, 24 Dec)
   try {
     const raw = storage()?.getItem(STORAGE_KEY)
     if (raw) {
@@ -148,12 +150,9 @@ function derive(): FirstQuests {
   }
 }
 function emit(): void {
-  const before = snapshot
   snapshot = derive()
   save()
   for (const l of listeners) l()
-  if (typeof window === 'undefined') return
-  if (!before.finished && snapshot.finished && snapshot.active) window.dispatchEvent(new CustomEvent('oasis:quests-finished'))
 }
 
 /** The state; the same object until it changes (for useSyncExternalStore). */
@@ -173,6 +172,15 @@ export function walkToLightOpen(): boolean {
 export function firstQuestsRunning(): boolean {
   load()
   return stored.active && !stored.closed
+}
+
+/**
+ * The first question (build / shoot / random / free play) is owed an answer: on screen, or about to be (the world still
+ * loading, the Character menu over it). The "Cast a spell" pointer waits for it (Anorakdev, 24 Dec: one thing at a time).
+ */
+export function firstQuestionOwed(): boolean {
+  load()
+  return stored.active && !stored.closed && !stored.choice
 }
 
 /** The connection screen sits in front of the first-world choices on a fresh local install only. */
@@ -227,11 +235,17 @@ export function setQuestWorldWritable(writable: boolean): void {
 /**
  * Decide once whether a newcomer gets the welcome. On the deployed Oasis, every browser that has not answered gets it
  * (the owner, 7 Dec). On an install, only a fresh one (no agents, no worlds of one's own). Decided once per browser
- * (a later empty state does not start it); ?quests=1 overrides.
+ * (a later empty state does not start it); ?quests=1 overrides. Someone who was on the deployed Oasis before is not asked
+ * (the owner, 24 Dec: only for new users), also if they left the question unanswered; quests under way go on.
  */
 export function decideFirstQuests(input: { hosted: boolean; freshInstall: boolean }): boolean {
   load()
   if (input.hosted) hostedPage = true
+  if (input.hosted && isReturningVisitor() && !stored.replay && !stored.choice && !stored.closed) {
+    stored = { ...stored, decided: true, active: false, closed: true }
+    emit()
+    return false
+  }
   if (stored.decided) return stored.active && !stored.closed
   const start = input.hosted || input.freshInstall
   stored = { ...stored, decided: true, active: start, closed: false, replay: false, home: start && worldKind === 'open' ? here : null, choice: null }

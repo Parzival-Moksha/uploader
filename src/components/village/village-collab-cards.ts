@@ -1,43 +1,45 @@
 'use client'
 
 /**
- * A village page's agents as a Collab Room shows them (Peer-Join, 18 Dec): a name, a body that is a static path,
- * where the agent stands, and one fixed status word. Nothing else of an agent leaves the page: no prompt, no chat,
- * no session, no free text of any kind (the server rebuilds the cards from scratch too).
+ * A village page's agents as a Collab Room shows them: a name, a body that is a static path, where the agent stands,
+ * and its facing. Nothing else of an agent leaves the page: no status / work word, no prompt, no chat, no session,
+ * no free text of any kind (the server rebuilds the cards from scratch too).
  */
 import { useOasisStore } from '../../store/oasisStore'
-import type { EngineAgentStatus } from '../../lib/agent-engine-types'
+import { useCollabSession } from '../../lib/collab/collab-session'
 import { isSafeStaticPath } from '../../../packages/oasis-room-server/src/collab-sanitize'
 import type { CollabAgentCard } from '../../lib/collab/collab-world'
-import { getVillageAnchors, getVillageAvatar } from './village-actions'
-
-const STATUS_WORD: Record<EngineAgentStatus, string> = {
-  working: 'working',
-  waiting: 'waiting',
-  'needs-decision': 'waiting',
-  error: 'idle',
-  idle: 'idle',
-}
+import { cleanOnlineAgentName } from '../../lib/village/online-agents'
+import { getVillageAvatar, getVillageStation } from './village-actions'
+import { resolveOnlineAgentsForWorld } from './village-worlds'
 
 export function villageCollabCards(max: number): CollabAgentCard[] {
+  const cap = Math.max(0, Math.floor(max))
+  if (cap === 0) return []
+  const session = useCollabSession.getState()
+  if (session.role === 'online' && session.switches.cards === 'hidden') return []
   const engine = useOasisStore.getState().agentEngine
-  const anchors = getVillageAnchors()
+  const ids = session.role === 'online' && session.onlineWorld?.id
+    ? (session.onlineWorldIn
+        ? resolveOnlineAgentsForWorld(session.onlineWorld.id, session.onlineIsHost, session.onlineAgentsRoomCap).arrivedIds
+        : [])
+    : engine.order
   const cards: CollabAgentCard[] = []
-  for (const id of engine.order) {
-    if (cards.length >= max) break
+  for (const id of ids) {
+    if (cards.length >= cap) break
     const agent = engine.agents[id]
     if (!agent) continue
-    const name = String(agent.name || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40) || `Agent ${cards.length + 1}`
+    // Live station (following / coming / homed / seated): an agent not placed in this world is not sent.
+    const station = getVillageStation(id)
+    if (!station) continue
+    const at = station.anchor
+    const name = cleanOnlineAgentName(agent.name, `Agent ${cards.length + 1}`)
     const body = getVillageAvatar(id)
-    // An agent with no place in this village is not shown (it would stand at the origin and take a card).
-    const at = anchors[id]
-    if (!at) continue
     cards.push({
       name,
       avatar: body && isSafeStaticPath(body) ? body : '',
       p: [Number(at[0]) || 0, Number(at[1]) || 0, Number(at[2]) || 0],
-      yaw: 0,
-      status: STATUS_WORD[agent.status] || 'idle',
+      yaw: Number(station.rotationY) || 0,
     })
   }
   return cards

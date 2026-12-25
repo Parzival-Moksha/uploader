@@ -17,9 +17,9 @@ export const MEDIA_SPELL_KIND: Record<string, MediaKind> = {
  *  Mindcraft's small view at the bottom left (about 200 px kept for it), the usual width. */
 const soundWindowLayout = () => ({ x: 12, y: 12, width: 480, height: Math.max(420, window.innerHeight - 12 - 200) })
 
-export function MediaSpellTab({ spellId }: { spellId: 'own-audio-upload' | 'own-video-upload' | 'own-image-upload' }) {
+export function MediaSpellTab({ spellId, initialOpen = false }: { spellId: 'own-audio-upload' | 'own-video-upload' | 'own-image-upload'; initialOpen?: boolean }) {
   const kind = MEDIA_SPELL_KIND[spellId]
-  const [isOpen, setIsOpen] = useState(false)
+  const [isOpen, setIsOpen] = useState(initialOpen)
 
   useEffect(() => {
     const onOpen = (event: Event) => {

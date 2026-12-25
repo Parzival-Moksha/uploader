@@ -16,6 +16,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { smokeHome } from './smoke-home.mjs';
+import { asPage } from './smoke-page.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PKG = path.resolve(HERE, '..');
@@ -117,7 +118,7 @@ try {
 
   // ---- 3
   fake({ out: { a: { resetsAt: nowS() + 3 * 3600, window: 'five_hour' }, b: { resetsAt: nowS() + 6 * 3600, window: 'seven_day' }, cli: { resetsAt: nowS() + 8 * 3600, window: 'five_hour' } } });
-  await c.cmd('setSchedule', { agentId: y.id, every: 'hourly', prompt: 'Scheduled check.' });
+  await asPage(PORT, 'setSchedule', { agentId: y.id, every: 'hourly', prompt: 'Scheduled check.' });
   const from3 = c.events.length;
   await c.cmd('send', { agentId: x.id, text: 'the last task' });
   await c.next((e) => c.events.indexOf(e) >= from3 && e.agentId === x.id && e.kind === 'turn.end' && e.limit && e.limit.account === 'b');

@@ -30,8 +30,13 @@ import { registerWalkModel } from '../../lib/forge/walk-model'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { useOasisStore, type ConjureVfxType, CONJURE_VFX_LIST } from '../../store/oasisStore'
 import { CarryObject } from './CarryObject'
+import { Ultrahand } from './Ultrahand'
 import { geometryVersion, groundHeightAt } from '../../lib/forge/ground-guard'
-import { groundingStep, lowestSole, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
+import { groundingStep, lowestSole, MAX_SHIFT, measureSoleRest, type SoleRest } from '../../lib/forge/feet-on-ground'
+import { CHAIR_SIT, GROUND_SIT, sitKindOfClip } from '../../lib/village/agent-idles'
+import { seatedShare, sitShiftStep } from '../../lib/village/seat-fit'
+import { SEAT_NOTICE, sitFitThisFrame, type SeatNotice, type SitFit, type SitKind } from '../../lib/village/seat-measure'
+import { clamp } from '../../lib/math'
 import { isRetiredAgentWindow, type AgentWindow, type AgentWindowType } from '../../lib/agent-window-types'
 import { ConjuredObjectSafe } from './ConjuredObject'
 import { CraftedSceneRenderer, PrimitiveGeometry } from './CraftedSceneRenderer'
@@ -54,6 +59,7 @@ import { extractModelStats } from './ModelPreview'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { VRMLoaderPlugin, VRM, VRMUtils } from '@pixiv/three-vrm'
 import { createHumanoidVRM, disposeHumanoidVRM, hasHumanoidSkeleton, HUMANOID_GLB_ENVMAP_INTENSITY, isHumanoidGLBVRM } from '../../lib/forge/glb-humanoid-vrm'
+import { applyVrmIblMaterials } from '../../lib/forge/vrm-ibl-materials'
 import {
   applyLivingFaceFrame,
   applySoftEyeContact,
@@ -70,7 +76,7 @@ import { MindcraftWorld } from './MindcraftWorld'
 import { MindcraftGallery } from '../village/VillageMissionWall'
 import { MINDCRAFT_GALLERY_WORLD_ID } from '../../lib/village/mindcraft-gallery'
 import { useIsHostedOasis } from '../../lib/oasis-mode-client'
-import { AgentWindow3D } from './AgentWindow3D'
+import { AgentWindow3D } from './lazy-panels'
 import { SpatialWebObject3D } from './SpatialWebObject3D'
 import { PaintStrokeMesh } from './PaintStrokeMesh'
 import { Text3DObjectMesh } from './Text3DObjectMesh'
@@ -87,7 +93,11 @@ import { ModelLoadBoundary } from './ModelLoadBoundary'
 import { consumeRecentPointerLockRightClick, useInputManager } from '../../lib/input-manager'
 import { isProbablyMobileDevice, useMobileControls } from '../../lib/mobile-controls'
 import { isPlayModeActive } from '../../lib/play-mode'
-import { bindTouchGizmo, type TouchGizmo } from '../../lib/touch-gizmo'
+import { useGizmo } from '../../lib/forge/gizmo-skin/use-gizmo'
+import { beginTransformDrag } from '../../lib/forge/transform-drag'
+import { PLACE_AGAIN } from '../../lib/forge/object-grab'
+import { useMenuLook } from '../../lib/ui-kit/menu-look'
+import { GizmoSkinReady, SelectionRing } from './SelectionRing'
 import { createLipSyncController, registerLipSync, unregisterLipSync, getLipSync, lipSyncContextRunning, resumeLipSyncContext } from '../../lib/lip-sync'
 import { keepTryingToPlay, onEachSoundGesture } from '../../lib/media/speaker-playback'
 import { clearAvatarLocomotionReady, setAvatarLocomotionReady } from '../../lib/avatar-locomotion-ready'
@@ -286,17 +296,25 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
   useBodySolid(groupRef, solidBody)
   const materializeRef = useRef<THREE.Group>(null)
   const transformDraggingRef = useRef(false)
-  const transformUndoOpenRef = useRef(false)
+  const transformDragRef = useRef<(ReturnType<typeof beginTransformDrag> & { start?: { position: THREE.Vector3; rotation: THREE.Euler; scale: THREE.Vector3 } }) | null>(null)
+  /** Whether the world gave it a turn and a size the last time. */
+  const givenRef = useRef({ turn: false, size: false })
+  /** Counts up to put the thing where the world has it again. */
+  const [replace, setReplace] = useState(0)
+  useEffect(() => {
+    const group = groupRef.current
+    const again = () => setReplace(n => n + 1)
+    group?.addEventListener(PLACE_AGAIN as never, again)
+    return () => group?.removeEventListener(PLACE_AGAIN as never, again)
+  }, [])
   const { setIsDragging } = useContext(DragContext)
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
   const isReadOnly = useOasisStore(s => s.isViewMode && !s.isViewModeEditable)
   const { effectiveRp1Mode } = useContext(SettingsContext)
   const isRp1 = effectiveRp1Mode
   const touchSurface = useMobileControls(s => selected ? s.lookSurface : null)
-  const [touchGizmo, setTouchGizmo] = useState<TouchGizmo | null>(null)
-  useLayoutEffect(() => {
-    if (touchGizmo && touchSurface === touchGizmo.domElement) return bindTouchGizmo(touchGizmo)
-  }, [touchGizmo, touchSurface])
+  const menuStyle = useMenuLook().style
+  const setGizmo = useGizmo(menuStyle, touchSurface)
   useEffect(() => () => {
     if (touchSurface?.dataset.transforming === id) delete touchSurface.dataset.transforming
   }, [touchSurface, id, isRp1, allowTransform])
@@ -388,7 +406,8 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
 
   // Apply initial transforms from stored overrides (position + rotation + scale)
   useEffect(() => {
-    if (!groupRef.current || groupRef.current.userData.oasisGripped) return
+    // In his hand or on the gizmo: the world may be read again meanwhile, his hand has it until he lets go.
+    if (!groupRef.current || groupRef.current.userData.oasisGripped || transformDragRef.current) return
     wakeStaticMatrix(groupRef.current)
     if (initialPosition) {
       const [x, y, z] = initialPosition
@@ -476,7 +495,12 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
       }
       solidVyRef.current = 0
     }
+    // Undoing its first turn or its first size takes them out of the world: it stands as it came again.
+    const given = givenRef.current
     if (initialRotation) groupRef.current.rotation.set(...initialRotation)
+    else if (given.turn) groupRef.current.rotation.set(0, 0, 0)
+    if (initialScale == null && given.size) groupRef.current.scale.setScalar(1)
+    givenRef.current = { turn: Boolean(initialRotation), size: initialScale != null }
     if (initialScale != null) {
       if (typeof initialScale === 'number') {
         groupRef.current.scale.setScalar(initialScale)
@@ -484,7 +508,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         groupRef.current.scale.set(...initialScale)
       }
     }
-  }, [id, initialPosition, initialRotation, initialScale, groundToTerrain, resolveTerrainHeight])
+  }, [id, initialPosition, initialRotation, initialScale, groundToTerrain, resolveTerrainHeight, replace])
 
   // These three join the frame loop only while they have work (most objects never do).
   useFrameWhen(!!liveTransformResolver, () => {
@@ -585,10 +609,8 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
 
   // Callback ref for TransformControls — attaches dragging-changed listener
   // reliably, regardless of conditional mount timing
-  const beginUndoBatch = useOasisStore(s => s.beginUndoBatch)
-  const commitUndoBatch = useOasisStore(s => s.commitUndoBatch)
   const controlsCallbackRef = useCallback((controls: any) => {
-    setTouchGizmo(controls?.domElement?.hasAttribute('data-look-surface') ? controls : null)
+    setGizmo(controls ?? null)
     if (!controls) return
     if (controls.userData?.oasisSelectableWrapperId === id) return
     controls.userData = { ...(controls.userData || {}), oasisSelectableWrapperId: id }
@@ -600,9 +622,10 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
       if (controls.domElement?.hasAttribute('data-look-surface')) controls.domElement.dataset.transforming = id
       transformDraggingRef.current = true
       wakeStaticMatrix(groupRef.current)
-      if (!transformUndoOpenRef.current) {
-        transformUndoOpenRef.current = true
-        beginUndoBatch('Transform', 'T')
+      const from = groupRef.current
+      transformDragRef.current ??= {
+        ...beginTransformDrag(id),
+        start: from ? { position: from.position.clone(), rotation: from.rotation.clone(), scale: from.scale.clone() } : undefined,
       }
       setIsDragging(true)
     }
@@ -614,11 +637,15 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
       if (controls.domElement?.dataset.transforming === id) delete controls.domElement.dataset.transforming
       transformDraggingRef.current = false
       setIsDragging(false)
-      // When drag ends, sync transform back to store + commit undo
-      if (groupRef.current) {
-        const p = groupRef.current.position
-        const r = groupRef.current.rotation
-        const s = groupRef.current.scale
+      // Told twice at the end of a drag (dragging-changed and mouseUp): the first one ends it.
+      const drag = transformDragRef.current
+      transformDragRef.current = null
+      const group = groupRef.current
+      const ended = drag?.end(() => {
+        if (!group) return
+        const p = group.position
+        const r = group.rotation
+        const s = group.scale
         if (groundToTerrain) {
           p.y = resolveTerrainHeight(p.x, p.z)
         }
@@ -628,17 +655,19 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
           rotation: [r.x, r.y, r.z],
           scale: [s.x, s.y, s.z],
         })
-        // ░▒▓ Drag end — commit the batch undo command ▓▒░
-        if (transformUndoOpenRef.current) {
-          transformUndoOpenRef.current = false
-          setTimeout(() => commitUndoBatch(), 50)  // after setObjectTransform fires
-        }
+      })
+      // Not written: it goes where the world has it. Also after 'gone', as the next world may hold the same id.
+      if (ended && ended !== 'written' && group && drag?.start) {
+        group.position.copy(drag.start.position)
+        group.rotation.copy(drag.start.rotation)
+        group.scale.copy(drag.start.scale)
+        setReplace(n => n + 1)
       }
     }
     controls.addEventListener('dragging-changed', callback)
     controls.addEventListener('mouseDown', startTransformDrag)
     controls.addEventListener('mouseUp', callback.bind(null, { value: false }))
-  }, [id, setIsDragging, onTransformChange, beginUndoBatch, commitUndoBatch, groundToTerrain, resolveTerrainHeight])
+  }, [id, setIsDragging, onTransformChange, groundToTerrain, resolveTerrainHeight])
 
   // ─══ॐ══─ Respect visibility toggle from ObjectInspector ─══ॐ══─
   const isVisible = behavior?.visible !== false
@@ -686,12 +715,7 @@ export function SelectableWrapper({ id, children, selected, onSelect, transformM
         }}
       >
         {/* Selection highlight ring — on the ground, hidden in agent-focus */}
-        {selected && !isAgentFocused && (
-          <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.02, 0]} userData={{ noPlacementSurface: true }}>
-            <ringGeometry args={[1.5, 1.8, 32]} />
-            <meshBasicMaterial color="#3B82F6" transparent opacity={0.4} depthWrite={false} />
-          </mesh>
-        )}
+        {selected && !isAgentFocused && <SelectionRing style={menuStyle} />}
         <group ref={materializeRef}>
           {children}
         </group>
@@ -1959,7 +1983,9 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
   const groundShiftRef = useRef(0)
   /** The crafted floor's lift above the ground it stands on, last frame (stepping off a platform comes down). */
   const floorLiftRef = useRef(0)
-  const groundAt = useRef({ place: new THREE.Vector3(), scale: new THREE.Vector3() })
+  const groundAt = useRef({ place: new THREE.Vector3(), scale: new THREE.Vector3(), hip: new THREE.Vector3() })
+  /** Sitting: its seated loop, and where that loop puts this body on the ground or a seat (seat-measure.ts). */
+  const sitRef = useRef<{ kind: SitKind | null; clip: THREE.AnimationClip | null; fit: SitFit | null; settling: boolean }>({ kind: null, clip: null, fit: null, settling: false })
   const [vrm, setVrm] = useState<VRM | null>(null)
   const [hovered, setHovered] = useState(false)
   const catalogProxyRef = useRef<THREE.Mesh>(null)
@@ -2065,32 +2091,13 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     // Bones and rig nodes draw nothing: keep the renderer's per-frame walk out of them.
     hideUndrawnSubtrees(loadedVrm.scene)
     loadedVrm.scene.userData[AVATAR_FLAG] = true // casts in "Shadows: Avatars only"
-    // Capture standing rest-pose body metrics once for SitChair (hip height, hip/shoulder spans, torso height)
-    // before any sitting clip lowers the pelvis.
-    if (loadedVrm.humanoid) {
+    // How high the hips stand, for the way down to a seat (seat-fit.ts). A body worn before may be loaded mid-sit: the
+    // highest it was ever seen is the standing one.
+    const hipsNode = loadedVrm.humanoid?.getRawBoneNode('hips')
+    if (hipsNode) {
       loadedVrm.scene.updateMatrixWorld(true)
-      const rootPos = loadedVrm.scene.getWorldPosition(new THREE.Vector3())
-      const bonePos = (name: 'hips' | 'leftUpperLeg' | 'rightUpperLeg' | 'leftUpperArm' | 'rightUpperArm' | 'head') => {
-        const node = loadedVrm.humanoid.getNormalizedBoneNode(name) ?? loadedVrm.humanoid.getRawBoneNode(name)
-        return node ? node.getWorldPosition(new THREE.Vector3()) : null
-      }
-      const hipsPos = bonePos('hips')
-      const lLeg = bonePos('leftUpperLeg')
-      const rLeg = bonePos('rightUpperLeg')
-      const lArm = bonePos('leftUpperArm')
-      const rArm = bonePos('rightUpperArm')
-      const headPos = bonePos('head')
-      const prevFit = loadedVrm.scene.userData.oasisChairFit as { restHipY?: number } | undefined
-      const measuredHipY = hipsPos ? hipsPos.y - rootPos.y : 0
-      const restHipY = Math.max(prevFit?.restHipY ?? 0, measuredHipY)
-      if (restHipY > 0.05) {
-        loadedVrm.scene.userData.oasisChairFit = {
-          restHipY,
-          hipSpan: lLeg && rLeg ? lLeg.distanceTo(rLeg) : 0,
-          shoulderSpan: lArm && rArm ? lArm.distanceTo(rArm) : 0,
-          torsoHeight: headPos && hipsPos ? Math.max(0, headPos.y - hipsPos.y) : 0,
-        }
-      }
+      const hipY = hipsNode.getWorldPosition(new THREE.Vector3()).y - loadedVrm.scene.getWorldPosition(new THREE.Vector3()).y
+      loadedVrm.scene.userData.oasisStandingHipY = Math.max((loadedVrm.scene.userData.oasisStandingHipY as number | undefined) ?? 0, hipY)
     }
     // The normalized rig is animated through local rotations only; three-vrm fetches the one world position it needs itself.
     const rigRoot = loadedVrm.humanoid?.normalizedHumanBonesRoot
@@ -2100,6 +2107,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
     eyeStateRef.current.hasPrev = false
     soleRestRef.current = measureSoleRest(loadedVrm)
     groundShiftRef.current = 0
+    sitRef.current = { kind: null, clip: null, fit: null, settling: false }
     // With an environment the first frame swaps in IBL materials and precompiles those; without, these.
     shaderGateRef.current = sceneForGate.environment ? null : precompileObject(loadedVrm.scene)
     setVrm(loadedVrm)
@@ -2226,6 +2234,36 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
       cancelled = true
     }
   }, [animConfig?.clipName, clipCacheKey, vrm])
+
+  // Sitting down, seated or getting up: the pelvis and legs carry the body, not its soles, so it is measured in its
+  // seated loop. A chair comes only with an activity (the village puts one under it: SitChair.tsx).
+  const behaviorClipName = animConfig?.clipName
+  const sitKind: SitKind | null = isMoving ? null
+    : behaviorClipName ? (sitKindOfClip(behaviorClipName.replace(LIB_PREFIX, '')) === 'floor' ? 'floor' : null)
+    : sitKindOfClip(activityAnimationId)
+  useEffect(() => {
+    if (!vrm || !sitKind) return
+    const sit = sitRef.current
+    sit.kind = sitKind
+    sit.clip = null
+    sit.fit = null
+    sit.settling = true
+    let cancelled = false
+    const loopId = sitKind === 'chair' ? CHAIR_SIT.loop : GROUND_SIT.loop
+    loadAnimationClip(loopId).then(clip => {
+      if (!clip || cancelled) return
+      const retargeted = retargetUALClipForVRM(clip, vrm, `${clipCacheKey}::activity:${loopId}`)
+      if (retargeted.tracks.length > 0) sit.clip = retargeted
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+      sit.kind = null
+      sit.clip = null
+      sit.fit = null
+      // The next sit may be on another floor: its chair must not take this one's height.
+      delete vrm.scene.userData[SEAT_NOTICE]
+    }
+  }, [vrm, sitKind, clipCacheKey, scale])
 
   const [activityClip, setActivityClip] = useState<THREE.AnimationClip | null>(null)
   useEffect(() => {
@@ -2387,46 +2425,8 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
 
     // ░▒▓ IBL: swap MToon/Basic → Standard so IBL works (MToon is a ShaderMaterial, ignores scene.environment) ▓▒░
     if (!iblAppliedRef.current && state.scene.environment) {
-      const swaps: Array<{ mesh: THREE.Mesh; before: THREE.Material | THREE.Material[]; after: THREE.Material | THREE.Material[] }> = []
-      const replaced: THREE.Material[] = []
-      v.scene.traverse((child) => {
-        if (!(child as THREE.Mesh).isMesh) return
-        const mesh = child as THREE.Mesh
-        const before = mesh.material
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-        const newMats = mats.map(mat => {
-          const m = mat as any
-          if (m.type === 'MToonMaterial' || m.type === 'MeshBasicMaterial' || m.isMToonMaterial) {
-            const std = new THREE.MeshStandardMaterial({
-              map: m.map || m.uniforms?.map?.value || null,
-              normalMap: m.normalMap || m.uniforms?.normalMap?.value || null,
-              emissiveMap: m.emissiveMap || m.uniforms?.emissiveMap?.value || null,
-              emissive: m.emissive || new THREE.Color(0x000000),
-              color: m.color || new THREE.Color(0xffffff),
-              roughness: 0.8,
-              metalness: 0.0,
-              envMap: state.scene.environment,
-              envMapIntensity: 1.2,
-              side: m.side ?? THREE.FrontSide,
-              transparent: m.transparent ?? false,
-              opacity: m.opacity ?? 1,
-              alphaTest: m.alphaTest ?? 0,
-            })
-            std.needsUpdate = true
-            iblMaterials.current.push(std)
-            replaced.push(mat)
-            return std
-          }
-          if ('envMap' in m) {
-            m.envMap = state.scene.environment
-            m.envMapIntensity = isHumanoidGLBVRM(v) ? HUMANOID_GLB_ENVMAP_INTENSITY : 1.2
-            m.needsUpdate = true
-          }
-          return mat
-        })
-        mesh.material = Array.isArray(mesh.material) ? newMats : newMats[0]
-        swaps.push({ mesh, before, after: mesh.material })
-      })
+      const { created, replaced, swaps } = applyVrmIblMaterials(v, state.scene.environment)
+      iblMaterials.current.push(...created)
       iblAppliedRef.current = true
       // Compiled with the new materials in place; a body already on screen keeps its old look until they are ready.
       const gate = precompileObject(v.scene)
@@ -2440,12 +2440,23 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
       } else replaced.forEach(mat => mat.dispose())
     }
 
+    // Sitting: measured once per body, before anything else moves it (also out of view, so its chair is there when seen).
+    const sit = sitRef.current
+    if (sit.kind && sit.clip && !sit.fit) {
+      const fit = sitFitThisFrame(sit.kind, `${path}|${scale}`, v, sit.clip)
+      if (fit) {
+        sit.fit = fit
+        v.scene.userData[SEAT_NOTICE] = { seat: fit.seat, lift: floorLiftRef.current } satisfies SeatNotice
+      } else if (fit === null) sit.clip = null
+    }
+
     // Stone (Academy): once the idle clip has had a moment to take it out of the T-pose, it stops moving.
     if (still && currentActionRef.current) {
       stillForRef.current += delta
       if (stillForRef.current > 0.9) return
     } else if (!still) stillForRef.current = 0
 
+    let backInView = false
     // ░▒▓ Budget: a body out of the camera's view runs its mixer ~10x a second and nothing else
     // (src/lib/forge/vrm-update-budget.ts). In view, speaking, or mid once-clip: everything, every frame. ▓▒░
     if (isVrmBudgetEnabled()) {
@@ -2473,6 +2484,7 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
       }
       if (budget.background) {
         budget.background = false
+        backInView = true
         const pending = budget.stepper.take()
         if (pending > 0) mixerRef.current?.update(pending)
         // It moved while its hair and cloth were not simulated: start them from rest, not with a whip.
@@ -2537,7 +2549,22 @@ function VRMCatalogRendererLoaded({ path, scale, objectId, displayName, activity
         // The same rule as the player: when the floor under its feet drops, it comes down (nobody stays up).
         const groundNow = Math.max(place.y, floor ?? -Infinity)
         const lift = groundNow - place.y
-        groundShiftRef.current = groundingStep(groundShiftRef.current, groundNow - sole, delta, floorLiftRef.current - lift)
+        if (sit.fit || sit.settling) {
+          // Its soles carry it while it stands, its pelvis or the seat once it is down; between the two, by how far down
+          // the hips are. Kept a moment after it got up too: groundingStep would read a body still high as a jump.
+          const standing = clamp(groundShiftRef.current + groundNow - sole, -MAX_SHIFT, MAX_SHIFT)
+          let target = standing
+          const hipsNode = sit.fit ? v.humanoid?.getRawBoneNode('hips') : null
+          if (sit.fit && hipsNode) {
+            const hipY = (hipsNode.getWorldPosition(groundAt.current.hip).y - place.y) / parentScale.y - v.scene.position.y
+            const down = seatedShare(hipY, ((v.scene.userData.oasisStandingHipY as number | undefined) ?? 0) * 0.96, sit.fit.hipY)
+            target = standing + (lift + sit.fit.shift * parentScale.y - standing) * down
+            const notice = v.scene.userData[SEAT_NOTICE] as SeatNotice | undefined
+            if (notice) notice.lift = lift / parentScale.y
+          }
+          groundShiftRef.current = sitShiftStep(groundShiftRef.current, target, backInView ? 1 : delta)
+          sit.settling = Boolean(sit.kind) || Math.abs(groundShiftRef.current - target) > 0.01
+        } else groundShiftRef.current = groundingStep(groundShiftRef.current, groundNow - sole, delta, floorLiftRef.current - lift)
         floorLiftRef.current = lift
         v.scene.position.y = groundShiftRef.current / parentScale.y
       }
@@ -3737,6 +3764,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
   // Committed for this world, its objects loaded (a first load commits empty before they arrive): ForgeRealm stops
   // re-rendering us a few kicks after this has run (lib/forge/world-objects-ready.ts).
   const committedWorldId = useOasisStore(s => s.activeWorldId)
+  const roomWorld = useOasisStore(s => s._worldFromRoom)
   const committedWorldReady = useOasisStore(s => s._worldReady)
   useEffect(() => { if (committedWorldReady) markWorldObjectsCommitted(committedWorldId) }, [committedWorldId, committedWorldReady])
 
@@ -3945,6 +3973,7 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       {/* W/E/R keyboard shortcuts for transform modes + ESC for placement cancel */}
       <TransformKeyHandler />
       <StaticMatrixDriver />
+      <GizmoSkinReady />
       {/* ░▒▓ "COPIED!" floating 3D toasts ▓▒░ */}
       <CopyToastRenderer />
 
@@ -3972,8 +4001,8 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
       <MarchOrderVFXRenderer />
 
       {/* Mindcraft uses exact world IDs so renaming a world cannot change its content. */}
-      {hosted && committedWorldId === OLD_MINDCRAFT_MAP_WORLD_ID && <MindcraftWorld />}
-      {!hosted && committedWorldId === MINDCRAFT_GALLERY_WORLD_ID && <MindcraftGallery />}
+      {hosted && !roomWorld && committedWorldId === OLD_MINDCRAFT_MAP_WORLD_ID && <MindcraftWorld />}
+      {!hosted && !roomWorld && committedWorldId === MINDCRAFT_GALLERY_WORLD_ID && <MindcraftGallery />}
 
       {/* ░▒▓ Conjured objects — text-to-3D manifestations ▓▒░ */}
       {readyAssets.map(asset => {
@@ -4023,6 +4052,8 @@ export function WorldObjectsRenderer(_props: { kick?: number } = {}) {
 
       {/* ░▒▓ The thing he carries (G), from this world or another ▓▒░ */}
       <CarryObject />
+      {/* ░▒▓ The thing he holds at the end of the beam (G) ▓▒░ */}
+      <Ultrahand />
 
       {/* ░▒▓ Crafted scenes — LLM-procedural geometry ▓▒░ */}
       {craftedScenes.map(scene => {
@@ -4525,6 +4556,8 @@ function AgentAvatarsSection({ selectedObjectId, selectObject, transformMode, on
                 activityAnimationId={showWorkAnimation ? AGENT_WORK_ANIMATION_ID : null}
               />
               {audio?.url && (
+                // liveAgentAvatarAudio only plays the looped spell-cast SFX (useWorldEvents.ts) and shares avatar.id
+                // with Gemini Live / Realtime / Openclaw voice lip-sync; keep lipSyncEnabled false so casts never steal or clear voice.
                 <SpatialAudioAttachment
                   key={`${avatar.id}-${audio.playbackId || audio.url}`}
                   objectId={avatar.id}

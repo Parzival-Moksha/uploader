@@ -251,12 +251,12 @@ export const SPELL_DEFS: Record<SpellId, SpellDefinition> = {
   },
   'sky-leap': {
     id: 'sky-leap',
-    name: 'Sky Leap',
+    name: 'Powerjump',
     tier: 1,
     category: 'combat',
     achievementId: 'learn-sky-leap',
-    summary: 'Armed, press Space in the air to leap again. Fell off a terrace? Jump right back up.',
-    stats: ['1 mana per leap', 'Space in mid-air', 'Ground jump unchanged'],
+    summary: 'Armed, press Space in the air to powerjump again. Fell off a terrace? Jump right back up.',
+    stats: ['1 mana per jump', 'Space in mid-air', 'Ground jump unchanged'],
   },
   'brush-wand': {
     id: 'brush-wand',

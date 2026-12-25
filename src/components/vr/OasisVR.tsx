@@ -1089,7 +1089,7 @@ export function OasisVR() {
         const railContext = r.railCanvas.getContext('2d')
         if (railContext) {
           const active: VrRailId = r.railPage || (r.menuView === 'character' ? 'character' : 'menu')
-          const items = vrRailItems({ upgrade: { sublabel: upgrade.label, attention: upgrade.ready } }, hosted)
+          const items = vrRailItems({ upgrade: { label: upgrade.buttonLabel, sublabel: upgrade.sublabel, attention: upgrade.ready } }, hosted)
             .map(item => ({ ...item, active: item.id === active }))
           r.railButtons = drawVrRail(railContext, { items, hover: r.railHover, pressed: r.railPressed }).hits
             .map(hit => ({ ...hit, id: undefined, railId: hit.id, key: `rail:${hit.id}`, action: () => railPress(hit.id) }))
@@ -1137,7 +1137,7 @@ export function OasisVR() {
           return
         }
         const { hits } = r.railPage ? drawVrRailPage(ctx, { id: r.railPage, hosted, hover: r.hover as VrMenuHitId | null, pressed: r.pressed as VrMenuHitId | null,
-          notice, upgradeReady: upgrade.ready, upgradeLabel: upgrade.label }) :
+          notice, upgradeReady: upgrade.ready, upgradeLabel: upgrade.label, upgradeButtonLabel: upgrade.buttonLabel }) :
           drawVrMenu(ctx, { view: r.menuView, hosted, hover: r.hover as VrMenuHitId | null, pressed: r.pressed as VrMenuHitId | null,
           sharpness: getGraphicsPrefs().vrSharpness, activeScale: r.scale, showFps: r.input.showFps, domTest: r.domTest.on, domLine: r.domTest.line(), configPage: r.configPage, shadows: getGraphicsPrefs().shadows, viewDistance: getGraphicsPrefs().viewDistance, volumes: getVrVolumes(), alwaysSprint: r.input.alwaysSprint, turning: r.input.turnMode,
           controls: ['Left stick: move. Click or hold left grip to sprint.', 'Right stick: turn or scroll. Press to return to Hand.',

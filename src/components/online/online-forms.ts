@@ -32,6 +32,45 @@ export function onlineWorldsFor(worlds: readonly OnlineWorld[], tab: 'mine' | 'p
   return worlds.filter(w => tab === 'mine' ? w.owned : w.visibility === 'public')
 }
 
+export function worldIdSuffix(id: string): string {
+  const trimmed = id.trim()
+  return trimmed.length <= 6 ? trimmed : trimmed.slice(-6)
+}
+
+export function hasDuplicateWorldName(
+  world: Pick<OnlineWorld, 'id' | 'name'>,
+  worlds: readonly Pick<OnlineWorld, 'id' | 'name'>[],
+): boolean {
+  const key = cleanText(world.name, 64).trim().toLowerCase()
+  if (!key) return false
+  return worlds.some(w => w.id !== world.id && cleanText(w.name, 64).trim().toLowerCase() === key)
+}
+
+export interface DeleteConfirmationSpec {
+  id: string
+  name: string
+  suffix: string
+  needsSuffix: boolean
+  required: string
+}
+
+export function deleteConfirmationSpec(
+  world: Pick<OnlineWorld, 'id' | 'name'>,
+  worlds: readonly Pick<OnlineWorld, 'id' | 'name'>[] = [],
+): DeleteConfirmationSpec {
+  const name = cleanText(world.name, 64)
+  const suffix = worldIdSuffix(world.id)
+  const needsSuffix = hasDuplicateWorldName(world, worlds)
+  const required = !name ? suffix : needsSuffix ? `${name} #${suffix}` : name
+  return { id: world.id, name, suffix, needsSuffix, required }
+}
+
+export function deleteConfirmInputLabel(needsSuffix: boolean): string {
+  return needsSuffix
+    ? "Type the world's name and ID suffix to delete it"
+    : "Type the world's name to delete it"
+}
+
 export function worldCommand(draft: WorldOptions, editing: OnlineWorld | undefined, password: string, remove: boolean): OnlineAction | null {
   const { visibility, anyoneCanEdit, pvpEnabled, speak } = draft
   const name = cleanText(draft.name, 64).trim()

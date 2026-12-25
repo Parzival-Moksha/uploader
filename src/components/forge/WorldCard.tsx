@@ -130,8 +130,14 @@ export const WORLD_MENU_CSS = `
 }
 .world-here { font-size: 12px; font-weight: 700; color: var(--world-mark); }
 @media (max-width: 700px) {
-  .world-menu.kit-panel { left: 8px; right: 8px; top: 58px; width: auto; max-height: calc(100vh - 70px); max-height: calc(100dvh - 70px); }
+  /* Portrait phone: start below MENU + WORLD rail buttons (y=102) and stop cleanly above bottom joystick/ESC/DASH (~158px). */
+  .world-menu.kit-panel { left: 8px; right: 8px; top: 108px; width: auto; max-height: calc(100vh - 266px); max-height: calc(100dvh - 266px); }
   .world-menu .world-scroll { padding: 4px 8px 8px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  /* Landscape phone: sit cleanly between the left rail (<=118px) and right FULLSCREEN/FPS/controls (<=124px). */
+  .world-menu.kit-panel { left: 128px; right: 132px; top: 8px; width: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
+  .world-menu .world-scroll { padding: 4px 10px 8px; }
 }
 @media (max-width: 420px) {
   .world-menu .world-card.kit-card { gap: 8px; padding: 6px; }

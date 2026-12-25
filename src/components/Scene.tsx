@@ -16,11 +16,10 @@ import { WelcomeConnections } from './forge/first-quests/WelcomeConnections'
 import { QuestXpStrike } from './forge/first-quests/QuestXpStrike'
 import { LevelUpBanner } from './forge/LevelUpBanner'
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { KeyboardControls, Stars, Grid, Environment, Html, useProgress } from '@react-three/drei'
-import { EffectComposer, Bloom, Vignette, ChromaticAberration } from '@react-three/postprocessing'
-import { BlendFunction } from 'postprocessing'
-import React, { Fragment, Suspense, useState, useRef, useContext, useEffect, useMemo, useTransition, useCallback, useSyncExternalStore } from 'react'
+import { KeyboardControls, Stars, Grid, Environment, Html } from '@react-three/drei'
+import React, { Fragment, Suspense, useState, useRef, useContext, useEffect, useMemo, useTransition, useCallback, useSyncExternalStore, memo } from 'react'
 import * as THREE from 'three'
+import '../lib/draco-path'
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // ─═̷─═̷─🌐─═̷─═̷─{ BASEPATH ASSET RESOLVER }─═̷─═̷─🌐─═̷─═̷─
@@ -57,24 +56,37 @@ import { ViewportScreenshotBridge } from './forge/ViewportScreenshotBridge'
 import type { WizardMode } from './forge/WizardConsole'
 import { WizardDockViewOffset } from './forge/WizardDockViewOffset'
 // AssetExplorerWindow deleted — functionality lives in WizardConsole
-import { ObjectInspector } from './forge/ObjectInspector'
 import { ObjectHtmlOverlay } from './forge/ObjectHtmlOverlay'
 import { ActionLogPanel } from './forge/ActionLog'
 import { ProfileButton } from './forge/ProfileButton'
 import { OPENCLAW_CONNECTED_KEY } from './forge/openclaw-keys'
 // The big panels as their own chunks, off the first load (Innkeeper, 4 Dec; forge/lazy-panels.tsx).
-import { GeminiLivePanel, RealtimeCallPanel, SessionPicker, VillageWorld, WizardConsole } from './forge/lazy-panels'
+import {
+  AgentSessionPanel,
+  AgentWindowPortals,
+  ConfigMenu,
+  ConsolePanel,
+  FormsFrontDoor,
+  GeminiLivePanel,
+  HelpPanel,
+  ObjectInspector,
+  PillDeckLayer,
+  PostEffectsRig,
+  RealtimeCallPanel,
+  SessionPicker,
+  VillageWorld,
+  VRMediaControls,
+  WizardConsole,
+} from './forge/lazy-panels'
 import { LiveVideoSurfaces } from './realtime/LiveVideoSurfaces'
 import { requestRealtimeCall } from '../lib/realtime/realtime-call-request'
-import { HelpPanel } from './forge/HelpPanel'
-import { ConsolePanel } from './forge/ConsolePanel'
 import { useWorldLoader } from './forge/WorldObjects'
-import { completeQuest } from '@/lib/quests'
+import { completeQuest, isQuestTrackingSuppressed, questsFromWorldChange } from '@/lib/quests'
 import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
-import { canFocusAgentWindowForViewer } from '@/lib/agent-window-types'
+import { canFocusAgentWindowForViewer, isRetiredAgentWindow } from '@/lib/agent-window-types'
 import { useInputManager, useUILayer, getMouseLookDebugState, isPointerLocked } from '@/lib/input-manager'
 import { openSpelltabSoon } from '@/lib/open-spelltab-soon'
-import { isCollabGuest, isCollabSite, useCollabSession } from '@/lib/collab/collab-session'
+import { isCollabGuest, isCollabSite, roomChatOn, roomPlayOn, useCollabSession } from '@/lib/collab/collab-session'
 import { CollabPlayback } from './collab/CollabPlayback'
 import { CollabJoiningOverlay } from './collab/CollabJoiningOverlay'
 import { CollabMindcraftButtons } from './collab/CollabMindcraftButtons'
@@ -95,19 +107,18 @@ import { writeBrowserStorage } from '@/lib/browser-storage'
 import { isProbablyMobileDevice, useMobileControls } from '@/lib/mobile-controls'
 import { installHeldKeysRelease } from '@/lib/held-keys'
 import { useIsHostedOasis, useOasisCapabilities } from '@/lib/oasis-mode-client'
-import { isVillageProfileClient } from '@/lib/oasis-profile'
+import { isLocalOasisPage } from '@/lib/oasis-profile'
 import { BackgroundMusic } from './BackgroundMusic'
 import { BackgroundAmbience } from './BackgroundAmbience'
 import { VillageIdentityGate } from './village/VillageIdentityGate'
 import { VillageController } from './village/VillageController'
 import { AgentEngineMount } from './village/AgentEngineMount'
 import { VillageHud } from './village/VillageHud'
-import { AgentSessionPanel } from './village/AgentSessionPanel'
 import { MazedCallHost, MazedResidentsSync } from './village/MazedVillage'
 import { readLatestFps, trackFrame } from '../lib/fps-meter'
 import { ReloadResume } from './forge/ReloadResume'
 import { BrowserWindowFocus } from './forge/BrowserWindowFocus'
-import { CHROMATIC_BASE, VIGNETTE_BASE, chromaticOffset, postEffectsNeeded, sprintCanRun, sprintEffect, vignetteDarkness } from '../lib/post-effects'
+import { postEffectsNeeded } from '../lib/post-effects'
 import { VillageVoiceWidget } from './village/VillageVoiceWidget'
 import { VillageScreenBackdrop } from './village/VillageScreenBackdrop'
 import { ConnectionWarning } from './forge/ConnectionWarning'
@@ -123,7 +134,6 @@ import { HOSTED_USER_LOCKED_SPELL_IDS, REALTIME_SPELL_ID, SPELL_DEFS, SUMMON_HAR
 import { armCombatSpellSelection, createDeferredSpellSelection, playSpellSelectSoundSafe } from '@/lib/spell-select'
 import { mediaUploadsOnNow, useMediaUploadsOn } from '@/lib/media-uploads-client'
 import { useWorldEvents } from '@/hooks/useWorldEvents'
-import { AgentWindowPortals } from './forge/AgentWindowPortals'
 import { requestPortalGateReveal } from './forge/PortalGateLayer'
 import { PortalZeroCanonicalButton } from './forge/PortalZeroCanonicalButton'
 import { PortalTransitionOverlay } from './forge/PortalTransitionOverlay'
@@ -133,18 +143,12 @@ import { SkyPanel } from './forge/SkyPanel'
 import { LightsPanel } from './forge/LightsPanel'
 import { PaintBrushPanel } from './forge/PaintBrushPanel'
 import { Text3DPanel } from './forge/Text3DPanel'
-import { CraftSpellTab } from './forge/spelltabs/CraftSpellTab'
-import { GeneratePicSpellTab } from './forge/spelltabs/GeneratePicSpellTab'
-import { GenerateMusicSpellTab } from './forge/spelltabs/GenerateMusicSpellTab'
-import { GenerateVideoSpellTab } from './forge/spelltabs/GenerateVideoSpellTab'
-import { PortalCraftSpellTab } from './forge/spelltabs/PortalCraftSpellTab'
-import { MediaSpellTab } from './forge/spelltabs/MediaSpellTab'
-import { ConjureSpellTab } from './forge/spelltabs/ConjureSpellTab'
+import { SpellTabHost } from './forge/spelltabs/SpellTabHost'
 import { RoomChip } from './forge/RoomChip'
 import { OnlineSign } from './online/OnlineSign'
-import { WorldMenu } from './forge/WorldMenu'
+import { WorldMenuHost } from './forge/WorldMenuHost'
 import { WorldPreviewCapture } from './forge/WorldPreviewCapture'
-import { PlaceMenu } from './forge/PlaceMenu'
+import { PlaceMenuHost } from './forge/PlaceMenuHost'
 import { GameMenuButton } from './forge/GameMenuButton'
 import { GAME_HUD_TEXT, GameKeycap } from './forge/GameKeycap'
 import { VoiceTypeMic } from './forge/VoiceTypeMic'
@@ -158,18 +162,18 @@ import { AwayModeDriver, AwayOverlay, useAwayState } from './forge/AwayMode'
 import { CameraBlackbox } from './forge/CameraBlackbox'
 import { useFlopCaps } from '@/lib/use-flop-caps'
 import { GameMenu, OPEN_CONFIG_EVENT, OPEN_HELP_EVENT } from './game-menu/GameMenu'
-import { CharacterMenu } from './village/CharacterMenu'
+import { CharacterMenuHost } from './village/CharacterMenuHost'
 import { GameMenuRailButton } from './game-menu/GameMenuRailButton'
-import { WorldMapLayer } from './forge/WorldMapLayer'
+import { WorldMapHost } from './forge/WorldMapHost'
 import { CharacterRailButton } from './village/CharacterRailButton'
 import { SpellsNudge } from './forge/SpellsNudge'
 import { PhonePlacementBar } from './forge/PhonePlacementBar'
 import { DemoCreditsChip } from './forge/DemoCreditsChip'
 import { GameMenuCameraDrift } from './game-menu/GameMenuCameraDrift'
-import { OasisVR, VREntryButton } from './vr/OasisVR'
+import { OasisVRHost } from './vr/OasisVRHost'
+import { VREntryButton } from './vr/VREntryButton'
 import { SmoothUiFlag } from './ui-kit/SmoothUiFlag'
 import { publishVrVolumes, registerVrVolumeHandler } from '@/lib/vr/vr-sound-bridge'
-import { VRMediaControls } from './vr/VRMediaControls'
 import { DesktopHudCorner } from './forge/DesktopHudCorner'
 import { useOasisVR } from '@/lib/vr-state'
 import { FrameCapDriver, useFrameCapFps } from '@/components/forge/FrameCap'
@@ -184,11 +188,9 @@ import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { MobileOasisControls, useIsMobileOasis } from './forge/MobileOasisControls'
 import { EmoteDanceButton } from './forge/EmoteDanceButton'
 import { FormArrivalHint } from './forge/FormArrivalHint'
-import { FormsFrontDoor } from './forge/FormsFrontDoor'
 import { CombatBoltLayer } from './forge/CombatBoltLayer'
 import { MediaKeysPrompt } from './forge/MediaKeysPrompt'
 import { SkyLeapBurst } from './forge/SkyLeapBurst'
-import { PillDeckLayer } from './forge/pill-deck/PillDeckLayer'
 import { MachineGunLayer } from './forge/MachineGunLayer'
 import { MeleeLayer } from './forge/MeleeLayer'
 import { FirstMinuteLayer } from './forge/FirstMinuteLayer'
@@ -209,7 +211,6 @@ import { ForkWelcomeModal } from './forge/ForkWelcomeModal'
 import { UploadPanel } from './forge/UploadPanel'
 import { QuestProgressTracker } from './forge/QuestProgressTracker'
 import { QuestZeroNpcExclamation } from './forge/QuestZeroNpcExclamation'
-import { ConfigMenu } from './forge/config/ConfigMenu'
 import { WORLD_Z_RANGE, isLayerOpen, layerZ, subscribeLayers, useLayer } from '@/lib/ui-kit/layers'
 import { CANVAS_START_CAMERA_POSITION } from '@/lib/landing-camera'
 
@@ -748,7 +749,6 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
   // Which agent T / E / F go to (the one they float over): its name next to Talk (the owner, 27 Nov: "when there are
   // many agents, I want to see which one is ... the closest to me").
   const nearbyName = useOasisStore(s => (s.agentEngine.nearbyAgentId && s.agentEngine.agents[s.agentEngine.nearbyAgentId]?.name) || '')
-  const filmMode = useContext(SettingsContext).settings.villageFilmMode === true
   const villageAgents = useOasisStore(s => s.agentEngine.order.length > 0)
   const hasSlides = useOasisStore(s => s.placedCatalogAssets.some(asset => Boolean(asset.imageUrl || asset.videoUrl)))
   const flopLevel = useFlopCaps().level
@@ -812,11 +812,6 @@ function DesktopKeyHints({ village = false, fpsFontSize = null, showKeys = true 
       {canSit && hint(kb('sit'), 'Sit')}
       {(village || (!freeMouse && pointerLocked)) && hint('Esc', village ? 'Back' : 'Mouse')}
       {village && villageNearby && hint(kb('talk'), nearbyName ? `Talk · ${nearbyName}` : 'Talk')}
-      {village && filmMode && (
-        <span className="col-span-2 text-right text-[8.5px]" style={{ ...GAME_HUD_TEXT, color: '#fbbf24' }} title="Settings > Agents > Film mode">
-          Film mode: no keys over agents
-        </span>
-      )}
       {!village && hint(kb('dance'), 'Dance')}
       {village
         ? villageAgents && hint(kb('next-agent'), 'Next Agent')
@@ -834,65 +829,23 @@ function PostProcessing() {
   const { settings: saved } = useContext(SettingsContext)
   // Flop saver (src/lib/flop-saver.ts) holds post effects down while the frame rate is low.
   const caps = useFlopCaps()
-  const settings = {
-    ...saved,
-    bloomEnabled: saved.bloomEnabled && caps.bloom,
-    vignetteEnabled: saved.vignetteEnabled && caps.vignette,
-    chromaticEnabled: saved.chromaticEnabled && caps.chromatic,
-  }
-  const chromaticRef = useRef<any>(null)
-  const vignetteRef = useRef<any>(null)
-  const _offsetVec = useRef(new THREE.Vector2())
+  const bloomEnabled = saved.bloomEnabled && caps.bloom
+  const vignetteEnabled = saved.vignetteEnabled && caps.vignette
+  const chromaticEnabled = saved.chromaticEnabled && caps.chromatic
   // Phones choke on the sprint boost (60 → 12 FPS the moment Dash fires): no boost there. A sprint only strengthens
   // an effect that is switched on; it never turns one on, nor starts the stack (lib/post-effects.ts, 24 Nov).
   const mobileOasis = useIsMobileOasis()
 
-  useFrame(() => {
-    const input = useInputManager.getState()
-    const si = sprintEffect(sprintRef.current.intensity, sprintCanRun(input.inputState, input._previousCameraState))
-
-    // Imperatively update effect uniforms — no re-renders needed
-    if (chromaticRef.current) {
-      const val = chromaticOffset(settings.chromaticEnabled, si, !mobileOasis)
-      chromaticRef.current.offset = _offsetVec.current.set(val, val)
-    }
-    if (vignetteRef.current) {
-      const target = vignetteDarkness(settings.vignetteEnabled, si, !mobileOasis)
-      const u = vignetteRef.current.uniforms?.get?.('darkness')
-      if (u) u.value = target
-      else if ('darkness' in vignetteRef.current) (vignetteRef.current as any).darkness = target
-    }
-  })
-
-  if (vrActive || !postEffectsNeeded({ bloom: settings.bloomEnabled, vignette: settings.vignetteEnabled, chromatic: settings.chromaticEnabled })) return null
+  if (vrActive || !postEffectsNeeded({ bloom: bloomEnabled, vignette: vignetteEnabled, chromatic: chromaticEnabled })) return null
 
   return (
-    // An effect that is off is not in the stack at all (not there at strength 0).
-    <EffectComposer>
-      {settings.bloomEnabled ? (
-        <Bloom
-          intensity={settings.bloomIntensity ?? 0.4}
-          luminanceThreshold={0.85}
-          luminanceSmoothing={0.4}
-        />
-      ) : <></>}
-      {settings.vignetteEnabled ? (
-        <Vignette
-          ref={vignetteRef}
-          offset={0.3}
-          darkness={VIGNETTE_BASE}
-          blendFunction={BlendFunction.NORMAL}
-        />
-      ) : <></>}
-      {settings.chromaticEnabled ? (
-        <ChromaticAberration
-          ref={chromaticRef}
-          offset={[CHROMATIC_BASE, CHROMATIC_BASE] as any}
-          radialModulation
-          modulationOffset={0.5}
-        />
-      ) : <></>}
-    </EffectComposer>
+    <PostEffectsRig
+      bloomEnabled={bloomEnabled}
+      bloomIntensity={saved.bloomIntensity ?? 0.4}
+      vignetteEnabled={vignetteEnabled}
+      chromaticEnabled={chromaticEnabled}
+      mobileOasis={mobileOasis}
+    />
   )
 }
 
@@ -936,28 +889,9 @@ function useQuestTracker(enabled = true) {
   useEffect(() => {
     if (!enabled) return
     const unsub = useOasisStore.subscribe((state, prev) => {
-      // Quest: Place an object
-      if (state.placedCatalogAssets.length > prev.placedCatalogAssets.length) {
-        completeQuest('place-object')
-      }
-      // Quest: Select an object. After the gesture-pair change (single-click
-      // selects, double-click inspects), new users who only single-click
-      // would never complete this if it gated on inspectedObjectId.
-      // selectedObjectId is the canonical "I picked something" signal.
-      if (state.selectedObjectId && !prev.selectedObjectId) {
-        completeQuest('select-object')
-      }
-      // Quest: Add a light
-      if (state.worldLights.length > prev.worldLights.length) {
-        completeQuest('add-light')
-      }
-      // Quest: Change sky background
-      if (state.worldSkyBackground !== prev.worldSkyBackground && prev.worldSkyBackground) {
-        completeQuest('set-sky')
-      }
-      // Quest: Change ground preset
-      if (state.groundPresetId !== prev.groundPresetId && prev.groundPresetId !== undefined) {
-        completeQuest('set-ground')
+      if (isQuestTrackingSuppressed()) return
+      for (const questId of questsFromWorldChange(prev, state)) {
+        completeQuest(questId)
       }
     })
     return unsub
@@ -1218,8 +1152,196 @@ function useOnceTrue(flag: boolean): boolean {
   return seen || flag
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// SCENE CANVAS — the world, apart from the HUD (Debt Ledger #19). A panel opening, the pointer locking or the input
+// state changing re-renders Scene, not this: it draws again when one of these props changes. (R3F's Canvas also reads
+// every context above it, so Scene keeps those values stable.) Nothing in here may count on Scene re-rendering it.
+// ═══════════════════════════════════════════════════════════════════════════════
+
+type OasisStoreState = ReturnType<typeof useOasisStore.getState>
+
+interface SceneCanvasProps {
+  vrActive: boolean
+  awayResting: boolean
+  capFps: ReturnType<typeof useFrameCapFps>
+  selectObject: OasisStoreState['selectObject']
+  worldSkyBackground: OasisStoreState['worldSkyBackground']
+  skyAfterWalkable: boolean
+  playableWorldReady: boolean
+  playableWorldId: OasisStoreState['activeWorldId']
+  slideDeck: boolean
+  hostedMode: boolean
+  oldOnboarding: boolean
+  settings: OasisSettings
+  effectiveRp1Mode: boolean
+  localOasis: boolean
+  mobileOasis: boolean
+  activeWorldIsGoogleForm: boolean
+  collabPage: boolean
+  activeWorldId: OasisStoreState['activeWorldId']
+}
+
+const SceneCanvas = memo(function SceneCanvas({
+  vrActive, awayResting, capFps, selectObject, worldSkyBackground, skyAfterWalkable, playableWorldReady, playableWorldId, slideDeck, hostedMode, oldOnboarding, settings, effectiveRp1Mode, localOasis, mobileOasis, activeWorldIsGoogleForm, collabPage, activeWorldId,
+}: SceneCanvasProps) {
+  // Panels drawn in the world read the keys as they draw (controlCode), so a rebinding has to redraw the world.
+  useControlCodes()
+  return (
+    <Canvas
+      id="uploader-canvas"
+      // The visible viewport, the same box as the crosshair (fixed, inset 0): R3F's own inline size (100% of a
+      // 100vh parent) ran behind a phone browser's bars, so shots and bolts (along the camera's centre) landed
+      // below the drawn crosshair (the owner, 28 Nov, on his phone: "it doesn't shoot where the crosshair is").
+      style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, width: 'auto', height: 'auto' }}
+      // Away mode: R3F's Canvas re-applies its frameloop (default 'always') on every render, which undid a rest
+      // AwayModeDriver set (frames kept drawing under 'Resting', 2026-11-21). The Canvas follows the rest itself.
+      frameloop={vrActive ? 'always' : awayResting || capFps !== null ? 'never' : 'always'}
+      // The start position also tells the avatar's camera it was never placed (lib/landing-camera.ts).
+      camera={{ position: [...CANVAS_START_CAMERA_POSITION], fov: 50, near: 0.1, far: 500 }}
+      // No dpr prop: R3F re-applies it on every render of this Canvas, undoing FlopSaver's resolution steps (the
+      // canvas then resized back and forth). The phone cap (1.5 device pixels per CSS pixel) is in FlopSaverDriver.
+      gl={{ antialias: true, stencil: true }}
+      onCreated={({ gl }) => {
+        // Initial startup is signaled by ScenePlayableSignal after
+        // the world state is ready and the canvas has rendered that state.
+        gl.domElement.addEventListener?.('webglcontextrestored', () => {
+          window.dispatchEvent(new CustomEvent('oasis:world-playable', {
+            detail: { worldId: useOasisStore.getState().activeWorldId },
+          }))
+        }, { once: true })
+      }}
+      onPointerMissed={() => {
+        if (isPointerLocked()) return  // Noclip/TPS mode — click locks pointer, not deselects
+        selectObject(null)
+      }}
+    >
+        <color attach="background" args={['#07111a']} />
+
+        {/* The sky has its own boundary: loading it must never suspend the whole scene (black for a minute, 24 Nov). */}
+        {/* The full sky (0.4 MB picture + 0.5 MB light) waits until the world is walkable; the tiny preview stands in
+            until then, so it doesn't share the first seconds with the ground (Perf, 6 Dec, the Innkeeper's cold load). */}
+        {worldSkyBackground && skyAfterWalkable ? (
+          <>
+            {/* Outside the boundary: keeps the newest sky's picture through its whole suspension and lets it go
+                when this sky goes, committed or not (lib/sky-sphere.ts). */}
+            <SkyPictureIntent url={skyPictureUrl(worldSkyBackground)} />
+            <Suspense fallback={<SkyStandIn backgroundId={worldSkyBackground} />}>
+              <SkyBackground backgroundId={worldSkyBackground} />
+              {/* Mounts only once the full sky is in: the same 'sky on' signal as the preview (a cached sky skips it). */}
+              <SkyShownSignal />
+            </Suspense>
+          </>
+        ) : <SkyStandIn backgroundId={worldSkyBackground || undefined} />}
+        {/* A sky light and a sun until the world's own lights have arrived */}
+        <FirstLight />
+        {/* The sky and ground a world had last time, shown before its data arrives */}
+        <WorldLookPrimer />
+        {/* One sky melts, rips or glitches into the next (Settings > VFX > Sky change). */}
+        <SkyTransition />
+
+        {/* ─═̷─═̷─🎮 CAMERA CONTROLLER — ONE owner, ONE useFrame, ZERO fights ─═̷─═̷─🎮 */}
+        <CameraControllerComponent />
+        {/* After a reload: back where he was, the agent view he had open again (lib/reload-resume.ts). */}
+        <ReloadResume />
+        {/* The docked Wizard console: the view centre moves into what the panel leaves (forge/wizard-dock.ts). */}
+        {!vrActive && <WizardDockViewOffset />}
+        {/* Entry checks headset support. Heavy OasisVR rig lazy-loads only when a headset is available. */}
+        <OasisVRHost />
+        {/* -5s / Play / +15s over the nearest loudspeaker, music object or video, pressed with a controller ray. */}
+        {vrActive && <VRMediaControls />}
+        <PointerLockRaycaster />
+        <ScenePlayableSignal worldReady={playableWorldReady} worldId={playableWorldId} />
+        {skyAfterWalkable && !vrActive && !slideDeck && <WorldPreviewCapture hosted={hostedMode} />}
+        <CameraSettledSignal />
+        {oldOnboarding && <OnboardingSpawnPrimer controlMode={settings.controlMode} />}
+        {settings.controlMode === 'noclip' && <SprintParticles />}
+
+        {settings.showGrid && !effectiveRp1Mode && (
+          <Grid
+            position={[0, 0, 0]}
+            args={[50, 50]}
+            cellSize={1}
+            cellThickness={0.5}
+            cellColor="#1a1a2e"
+            sectionSize={5}
+            sectionThickness={1}
+            sectionColor="#2a2a4e"
+            fadeDistance={50}
+            fadeStrength={1}
+            infiniteGrid
+          />
+        )}
+
+        {/* ─═̷─═̷─🌍─═̷─═̷─ THE FORGE ─═̷─═̷─🌍─═̷─═̷─ */}
+        <Suspense fallback={null}>
+          <ForgeRealm />
+          {oldOnboarding && <RookieMerlinWorldPrompt />}
+        </Suspense>
+        {/* ─═̷─═̷─🏘 VILLAGE — engine agents at desks around the spawn point ─═̷─═̷─🏘 */}
+        {localOasis && <VillageIdentityGate><VillageWorld /></VillageIdentityGate>}
+        {/* The 3D Pill Deck: the world "ASI Pill <date>" shows that day's Daily Pill (local only; components/forge/pill-deck/). */}
+        {!hostedMode && <PillDeckLayer enabled />}
+        {!vrActive && !mobileOasis && <WorldMapHost />}
+        {/* ─═̷─═̷─⚔ Combat-bolt dispatcher — replaces the legacy FireboltLayer
+            and routes to the 10 designs in src/components/forge/bolts/ based
+            on settings.{spell}Design. Mounted only when RP1/exploration mode
+            is active. In the village too: bolts hit the agents there (cosmetic HP, village-combat.ts). ─═̷─═̷─⚔ */}
+        <CombatBoltLayer enabled={effectiveRp1Mode} settings={settings} warmOnLoad={!activeWorldIsGoogleForm && !slideDeck} />
+        <SkyLeapBurst />
+        <MediaKeysPrompt />
+        {/* Hold-to-fire hitscan gun (spellbook → Combat → Machine Gun). */}
+        <MachineGunLayer enabled={effectiveRp1Mode} />
+        <MeleeLayer enabled={effectiveRp1Mode} />
+        {/* The first-minute prototype (off unless ?first-minute=1): a straw dummy and a bolt in hand on landing. */}
+        {!collabPage && <FirstMinuteLayer />}
+        {/* Three spells to choose from (off unless its switch: src/lib/three-spells.ts): when the world has loaded. */}
+        {!activeWorldIsGoogleForm && !collabPage && <ThreeSpellsLoadWatch />}
+        {/* First quests on a fresh install (src/lib/first-quests/state.ts): decides once, ticks quests 1 to 3. */}
+        {!activeWorldIsGoogleForm && !collabPage && <FirstQuestsLayer hosted={hostedMode} />}
+        {/* Its target, the straw dummy you see (Wizard's; renders nothing until the switch places it). */}
+        {!collabPage && <TargetDummy />}
+        {/* The first quests' world side: the lit ring, the dummy's place, the summon circle (Wizard's; nothing unless the chain is on). */}
+        {!activeWorldIsGoogleForm && !collabPage && <QuestWorldLayer />}
+        {oldOnboarding && !collabPage && <QuestZeroNpcExclamation activeWorldId={activeWorldId} />}
+
+        {/* ─═̷─═̷─📸─═̷─═̷─ PANORAMA CAPTURE (Ctrl+Shift+P) ─═̷─═̷─📸─═̷─═̷─ */}
+        <PanoramaCapture />
+        <ViewportScreenshotBridge />
+        {!hostedMode && oldOnboarding && <PortalZeroCanonicalButton />}
+
+        <PostProcessing />
+        <FPSTracker />
+        {!hostedMode && <PerfHeartbeat readFps={readLatestFps} />}
+        {/* Soft shadows from the world's sun (Config → Graphics → Shadows) */}
+        <SunShadows />
+        {/* Scene-wide three.js cost fixes (see-through flat meshes drawn in one pass) */}
+        <RenderHygiene />
+        {/* Flop saver: effects off by tiers while the frame rate stays under 30 (Settings → Graphics) */}
+        <FlopSaverDriver />
+        {!vrActive && !awayResting && capFps !== null && <FrameCapDriver fps={capFps} />}
+        {/* Shaders, textures and geometry readied between frames, so turning around never meets them first */}
+        {!vrActive && <SceneWarmup />}
+        {/* Tells the wormhole when the next world draws steadily (travel-ready.ts). */}
+        <TravelReadyDriver />
+        {/* Near plane by height (no flicker from high up), far plane = Settings → Graphics → View distance */}
+        {!vrActive && <CameraRange />}
+        {/* Away mode: the world stops drawing while the owner is away (Settings → Graphics → Rest when away, F8) */}
+        {!vrActive && <AwayModeDriver />}
+        {/* Last: the camera black box records where every frame left the camera (saved on a spin). */}
+        <CameraBlackbox />
+        {/* The camera's slow drift behind the main menu (Esc). No frame callback while the menu is closed. */}
+        {!vrActive && <GameMenuCameraDrift />}
+        {/* The selected agent's effect and right-click-to-send. Nothing mounted while no agent is selected. */}
+        <AgentSelectionLayer />
+        {/* A realtime call's live video, on a surface above the avatar that speaks for it */}
+        <LiveVideoSurfaces />
+    </Canvas>
+  )
+})
+
 export default function Scene() {
   const vrActive = useOasisVR(s => s.active)
+  const hasActiveAgentWindows = useOasisStore(s => s.placedAgentWindows.some(w => !isRetiredAgentWindow(w)))
   // Away mode's rest drives the Canvas's frameloop (see the Canvas below).
   const awayResting = useAwayState().resting
   const skyAfterWalkable = useWorldWalkable()
@@ -1229,15 +1351,12 @@ export default function Scene() {
   // The public Oasis's upload spells follow the doorman's live switch (lib/media-uploads-client.ts).
   const mediaUploadsOn = useMediaUploadsOn(hostedMode)
   const hostedRefusals = useMemo(() => hostedNotInBuild(mediaUploadsOn), [mediaUploadsOn])
-  // ─═̷─ The village: every local page is the One Oasis (19 Dec, lib/oasis-profile.ts), engine agents at desks; a
-  // hosted page never is. ─═̷─
-  const villageProfile = !hostedMode && isVillageProfileClient()
-  // Room play (PvP, world chat): always on the deployed Oasis; on a local one while a Collab Room is joined (grill 1A).
+  // ─═̷─ Every local page is the One Oasis (19 Dec, lib/oasis-profile.ts), engine agents at desks; a hosted page never is. ─═̷─
+  const localOasis = !hostedMode && isLocalOasisPage()
+  // Room play (PvP) and world chat: who has them is decided in lib/collab/collab-session.ts.
   const collabRole = useCollabSession(s => s.role)
-  const roomPlay = !villageProfile || Boolean(collabRole)
-  // Chat in a local Oasis for every room role whose hub carries chat: host, guest, and Online World ('online').
-  // A peer stays in its own world and the hub sends it no chat, so it gets no chat box (Merge Kid, 19 Dec).
-  const roomChat = !villageProfile || collabRole === 'host' || collabRole === 'guest' || collabRole === 'online'
+  const roomPlay = roomPlayOn(localOasis, collabRole)
+  const roomChat = roomChatOn(localOasis, collabRole)
   const capabilities = useOasisCapabilities()
   const mobileOasis = useIsMobileOasis()
   const isAdmin = capabilities.admin
@@ -1288,7 +1407,7 @@ export default function Scene() {
     return deviceDefaults
   })
   // ─═̷─ The old onboarding chain: always on the deployed Oasis; on a local one only with Settings > Misc > Old onboarding. ─═̷─
-  const oldOnboarding = !villageProfile || settings.oldOnboarding === true
+  const oldOnboarding = !localOasis || settings.oldOnboarding === true
   // ─═̷─═̷─⚔️─═̷─═̷─{ QUEST TRACKER — auto-detect onboarding actions }─═̷─═̷─⚔️─═̷─═̷─
   useQuestTracker(oldOnboarding)
   const controlModeRef = useRef(settings.controlMode)
@@ -1313,7 +1432,6 @@ export default function Scene() {
   const inspectedObjectId = useOasisStore(s => s.inspectedObjectId)
   const setInspectedObject = useOasisStore(s => s.setInspectedObject)
   const worldSkyBackground = useOasisStore(s => s.worldSkyBackground)
-  const _focusedAgentWindowId = useOasisStore(s => s.focusedAgentWindowId)
   // InputManager is THE authority for what controls are active
   const inputState = useInputManager(s => s.inputState)
   const isAgentFocused = inputState === 'agent-focus'
@@ -1362,7 +1480,9 @@ export default function Scene() {
     if (store.terrainBrushPanelOpen) store.setTerrainBrushPanelOpen(false)
     if (store.paintMode) store.exitPaintMode()
   }, [effectiveRp1Mode])
-  const isPortalZeroWorld = activeWorldId === WELCOME_HUB_WORLD_ID
+  // Online, the active world is still the one this page came from: the Online World on screen is no welcome hub.
+  const worldFromRoom = useOasisStore(s => s._worldFromRoom)
+  const isPortalZeroWorld = activeWorldId === WELCOME_HUB_WORLD_ID && !worldFromRoom
   const playableWorldId = isViewMode ? (viewingWorldId || activeWorldId) : activeWorldId
   const playableWorldReady = isViewMode
     ? Boolean(viewingWorldMeta?.id || (isViewModeEditable && worldReady))
@@ -1894,20 +2014,20 @@ export default function Scene() {
 
 
   ownerModeWorldRef.current = activeWorldCanWrite && !readOnlyForcesRp1 ? (playableWorldId || activeWorldId || null) : null
-  const noteOwnerMode = (play: boolean) => {
-    const worldKey = ownerModeWorldRef.current
-    if (!worldKey) return
-    if (play) ownerPlayWorldsRef.current.add(worldKey)
-    else ownerPlayWorldsRef.current.delete(worldKey)
-  }
-  const updateSetting = <K extends keyof OasisSettings>(key: K, value: OasisSettings[K]) => {
+  // Stable, so the settings context (and the Canvas, which reads every context above it) changes only with the settings.
+  const updateSetting = useCallback(<K extends keyof OasisSettings>(key: K, value: OasisSettings[K]) => {
     // Sync InputManager when control mode changes
     if (key === 'controlMode') {
       useInputManager.getState().syncFromControlMode(value as ControlMode)
     }
-    if (key === 'rp1Mode' && typeof value === 'boolean') noteOwnerMode(value)
+    // Remember which worlds he set to play this session.
+    const worldKey = ownerModeWorldRef.current
+    if (key === 'rp1Mode' && typeof value === 'boolean' && worldKey) {
+      if (value) ownerPlayWorldsRef.current.add(worldKey)
+      else ownerPlayWorldsRef.current.delete(worldKey)
+    }
     setSettings(prev => ({ ...prev, [key]: value }))
-  }
+  }, [])
   // VR Settings > Sound reads and sets the four levels through a small bridge (the R3F canvas cannot see this React state).
   useEffect(() => {
     publishVrVolumes({ master: settings.masterVolume, music: settings.musicVolume, ambient: settings.ambientVolume, sfx: settings.sfxVolume })
@@ -1933,24 +2053,6 @@ export default function Scene() {
     }
     setSettings(prev => prev.rp1Mode ? { ...prev, rp1Mode: false } : prev)
   }, [activeWorldCanWrite, activeWorldId, playableWorldId, playableWorldReady, readOnlyForcesRp1])
-
-  useEffect(() => {
-    const handleMobileCameraMode = (event: Event) => {
-      const detail = (event as CustomEvent<{ mode?: string; rp1Mode?: boolean }>).detail
-      const mode = detail?.mode
-      if (mode !== 'orbit' && mode !== 'noclip' && mode !== 'third-person' && mode !== 'third-person-free') return
-      useInputManager.getState().syncFromControlMode(mode)
-      controlModeRef.current = mode
-      if (typeof detail?.rp1Mode === 'boolean') noteOwnerMode(detail.rp1Mode)
-      setSettings(prev => ({
-        ...prev,
-        controlMode: mode,
-        ...(typeof detail?.rp1Mode === 'boolean' ? { rp1Mode: detail.rp1Mode } : {}),
-      }))
-    }
-    window.addEventListener('oasis:set-camera-mode', handleMobileCameraMode)
-    return () => window.removeEventListener('oasis:set-camera-mode', handleMobileCameraMode)
-  }, [])
 
   // ─═̷─═̷─🎮─═̷─═̷─{ CAMERA KEYS: Shift+C cycles the walking views, Ctrl+Shift+C toggles noclip }─═̷─═̷─🎮─═̷─═̷─
   // The owner, 3 Dec 2026: C alone no longer cycles the views ("not something you accidentally hit and you're in
@@ -2118,158 +2220,12 @@ export default function Scene() {
     onLetGo: () => useMobileControls.getState().reset(),
   }), [fpsKeyboardMap])
 
-  // ─═̷─═̷─🎮─═̷─═̷─{ CANVAS }─═̷─═̷─🎮─═̷─═̷─
-  const CanvasContent = (
-    <Canvas
-      id="uploader-canvas"
-      // The visible viewport, the same box as the crosshair (fixed, inset 0): R3F's own inline size (100% of a
-      // 100vh parent) ran behind a phone browser's bars, so shots and bolts (along the camera's centre) landed
-      // below the drawn crosshair (the owner, 28 Nov, on his phone: "it doesn't shoot where the crosshair is").
-      style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, width: 'auto', height: 'auto' }}
-      // Away mode: R3F's Canvas re-applies its frameloop (default 'always') on every render, which undid a rest
-      // AwayModeDriver set (frames kept drawing under 'Resting', 2026-11-21). The Canvas follows the rest itself.
-      frameloop={vrActive ? 'always' : awayResting || capFps !== null ? 'never' : 'always'}
-      // The start position also tells the avatar's camera it was never placed (lib/landing-camera.ts).
-      camera={{ position: [...CANVAS_START_CAMERA_POSITION], fov: 50, near: 0.1, far: 500 }}
-      // No dpr prop: R3F re-applies it on every render of this Canvas, undoing FlopSaver's resolution steps (the
-      // canvas then resized back and forth). The phone cap (1.5 device pixels per CSS pixel) is in FlopSaverDriver.
-      gl={{ antialias: true, stencil: true }}
-      onCreated={({ gl }) => {
-        // Initial startup is signaled by ScenePlayableSignal after
-        // the world state is ready and the canvas has rendered that state.
-        gl.domElement.addEventListener?.('webglcontextrestored', () => {
-          window.dispatchEvent(new CustomEvent('oasis:world-playable', {
-            detail: { worldId: useOasisStore.getState().activeWorldId },
-          }))
-        }, { once: true })
-      }}
-      onPointerMissed={() => {
-        if (isPointerLocked()) return  // Noclip/TPS mode — click locks pointer, not deselects
-        selectObject(null)
-      }}
-    >
-        <color attach="background" args={['#07111a']} />
-
-        {/* The sky has its own boundary: loading it must never suspend the whole scene (black for a minute, 24 Nov). */}
-        {/* The full sky (0.4 MB picture + 0.5 MB light) waits until the world is walkable; the tiny preview stands in
-            until then, so it doesn't share the first seconds with the ground (Perf, 6 Dec, the Innkeeper's cold load). */}
-        {worldSkyBackground && skyAfterWalkable ? (
-          <>
-            {/* Outside the boundary: keeps the newest sky's picture through its whole suspension and lets it go
-                when this sky goes, committed or not (lib/sky-sphere.ts). */}
-            <SkyPictureIntent url={skyPictureUrl(worldSkyBackground)} />
-            <Suspense fallback={<SkyStandIn backgroundId={worldSkyBackground} />}>
-              <SkyBackground backgroundId={worldSkyBackground} />
-              {/* Mounts only once the full sky is in: the same 'sky on' signal as the preview (a cached sky skips it). */}
-              <SkyShownSignal />
-            </Suspense>
-          </>
-        ) : <SkyStandIn backgroundId={worldSkyBackground || undefined} />}
-        {/* A sky light and a sun until the world's own lights have arrived */}
-        <FirstLight />
-        {/* The sky and ground a world had last time, shown before its data arrives */}
-        <WorldLookPrimer />
-        {/* One sky melts, rips or glitches into the next (Settings > VFX > Sky change). */}
-        <SkyTransition />
-
-        {/* ─═̷─═̷─🎮 CAMERA CONTROLLER — ONE owner, ONE useFrame, ZERO fights ─═̷─═̷─🎮 */}
-        <CameraControllerComponent />
-        {/* After a reload: back where he was, the agent view he had open again (lib/reload-resume.ts). */}
-        <ReloadResume />
-        {/* The docked Wizard console: the view centre moves into what the panel leaves (forge/wizard-dock.ts). */}
-        {!vrActive && <WizardDockViewOffset />}
-        {/* Entry checks headset support. Hosted VR provides exploration without local agent controls. */}
-        <OasisVR />
-        {/* -5s / Play / +15s over the nearest loudspeaker, music object or video, pressed with a controller ray. */}
-        {vrActive && <VRMediaControls />}
-        <PointerLockRaycaster />
-        <ScenePlayableSignal worldReady={playableWorldReady} worldId={playableWorldId} />
-        {skyAfterWalkable && !vrActive && !slideDeck && <WorldPreviewCapture hosted={hostedMode} />}
-        <CameraSettledSignal />
-        {oldOnboarding && <OnboardingSpawnPrimer controlMode={settings.controlMode} />}
-        {settings.controlMode === 'noclip' && <SprintParticles />}
-
-        {settings.showGrid && !effectiveRp1Mode && (
-          <Grid
-            position={[0, 0, 0]}
-            args={[50, 50]}
-            cellSize={1}
-            cellThickness={0.5}
-            cellColor="#1a1a2e"
-            sectionSize={5}
-            sectionThickness={1}
-            sectionColor="#2a2a4e"
-            fadeDistance={50}
-            fadeStrength={1}
-            infiniteGrid
-          />
-        )}
-
-        {/* ─═̷─═̷─🌍─═̷─═̷─ THE FORGE ─═̷─═̷─🌍─═̷─═̷─ */}
-        <Suspense fallback={null}>
-          <ForgeRealm />
-          {oldOnboarding && <RookieMerlinWorldPrompt />}
-        </Suspense>
-        {/* ─═̷─═̷─🏘 VILLAGE — engine agents at desks around the spawn point ─═̷─═̷─🏘 */}
-        {villageProfile && <VillageIdentityGate><VillageWorld /></VillageIdentityGate>}
-        {/* The 3D Pill Deck: the world "ASI Pill <date>" shows that day's Daily Pill (local only; components/forge/pill-deck/). */}
-        <PillDeckLayer enabled={!hostedMode} />
-        {!vrActive && !mobileOasis && <WorldMapLayer />}
-        {/* ─═̷─═̷─⚔ Combat-bolt dispatcher — replaces the legacy FireboltLayer
-            and routes to the 10 designs in src/components/forge/bolts/ based
-            on settings.{spell}Design. Mounted only when RP1/exploration mode
-            is active. In the village too: bolts hit the agents there (cosmetic HP, village-combat.ts). ─═̷─═̷─⚔ */}
-        <CombatBoltLayer enabled={effectiveRp1Mode} settings={settings} warmOnLoad={!activeWorldIsGoogleForm && !slideDeck} />
-        <SkyLeapBurst />
-        <MediaKeysPrompt />
-        {/* Hold-to-fire hitscan gun (spellbook → Combat → Machine Gun). */}
-        <MachineGunLayer enabled={effectiveRp1Mode} />
-        <MeleeLayer enabled={effectiveRp1Mode} />
-        {/* The first-minute prototype (off unless ?first-minute=1): a straw dummy and a bolt in hand on landing. */}
-        {!collabPage && <FirstMinuteLayer />}
-        {/* Three spells to choose from (off unless its switch: src/lib/three-spells.ts): when the world has loaded. */}
-        {!activeWorldIsGoogleForm && !collabPage && <ThreeSpellsLoadWatch />}
-        {/* First quests on a fresh install (src/lib/first-quests/state.ts): decides once, ticks quests 1 to 3. */}
-        {!activeWorldIsGoogleForm && !collabPage && <FirstQuestsLayer hosted={hostedMode} />}
-        {/* Its target, the straw dummy you see (Wizard's; renders nothing until the switch places it). */}
-        {!collabPage && <TargetDummy />}
-        {/* The first quests' world side: the lit ring, the dummy's place, the summon circle (Wizard's; nothing unless the chain is on). */}
-        {!activeWorldIsGoogleForm && !collabPage && <QuestWorldLayer />}
-        {oldOnboarding && !collabPage && <QuestZeroNpcExclamation activeWorldId={activeWorldId} />}
-
-        {/* ─═̷─═̷─📸─═̷─═̷─ PANORAMA CAPTURE (Ctrl+Shift+P) ─═̷─═̷─📸─═̷─═̷─ */}
-        <PanoramaCapture />
-        <ViewportScreenshotBridge />
-        {!hostedMode && oldOnboarding && <PortalZeroCanonicalButton />}
-
-        <PostProcessing />
-        <FPSTracker />
-        {!hostedMode && <PerfHeartbeat readFps={readLatestFps} />}
-        {/* Soft shadows from the world's sun (Config → Graphics → Shadows) */}
-        <SunShadows />
-        {/* Scene-wide three.js cost fixes (see-through flat meshes drawn in one pass) */}
-        <RenderHygiene />
-        {/* Flop saver: effects off by tiers while the frame rate stays under 30 (Settings → Graphics) */}
-        <FlopSaverDriver />
-        {!vrActive && !awayResting && capFps !== null && <FrameCapDriver fps={capFps} />}
-        {/* Shaders, textures and geometry readied between frames, so turning around never meets them first */}
-        {!vrActive && <SceneWarmup />}
-        {/* Tells the wormhole when the next world draws steadily (travel-ready.ts). */}
-        <TravelReadyDriver />
-        {/* Near plane by height (no flicker from high up), far plane = Settings → Graphics → View distance */}
-        {!vrActive && <CameraRange />}
-        {/* Away mode: the world stops drawing while the owner is away (Settings → Graphics → Rest when away, F8) */}
-        {!vrActive && <AwayModeDriver />}
-        {/* Last: the camera black box records where every frame left the camera (saved on a spin). */}
-        <CameraBlackbox />
-        {/* The camera's slow drift behind the main menu (Esc). No frame callback while the menu is closed. */}
-        {!vrActive && <GameMenuCameraDrift />}
-        {/* The selected agent's effect and right-click-to-send. Nothing mounted while no agent is selected. */}
-        <AgentSelectionLayer />
-        {/* A realtime call's live video, on a surface above the avatar that speaks for it */}
-        <LiveVideoSurfaces />
-    </Canvas>
+  // The two contexts above the Canvas keep one value until what they carry changes (see SceneCanvas).
+  const settingsValue = useMemo(
+    () => ({ settings, effectiveRp1Mode, rp1Locked: readOnlyForcesRp1, updateSetting }),
+    [settings, effectiveRp1Mode, readOnlyForcesRp1, updateSetting],
   )
+  const dragValue = useMemo(() => ({ isDragging, setIsDragging }), [isDragging])
   const showCenterCrosshair = (
     ((settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person') && (pointerLocked || mobileOasis)) ||
     inputState === 'paint'
@@ -2277,14 +2233,33 @@ export default function Scene() {
   const touchLookEnabled = !presenting && (settings.controlMode === 'noclip' || baseCameraOf(settings.controlMode) === 'third-person')
 
   return (
-    <SettingsContext.Provider value={{ settings, effectiveRp1Mode, rp1Locked: readOnlyForcesRp1, updateSetting }}>
-    <DragContext.Provider value={{ isDragging, setIsDragging }}>
+    <SettingsContext.Provider value={settingsValue}>
+    <DragContext.Provider value={dragValue}>
       {/* The shipped CC0 tracks at Settings > Sound > Music; silent until the first click (src/lib/music.ts) */}
       <BackgroundMusic />
       {/* Wind, birds or a drone under everything, off unless chosen in Settings > Sound (src/lib/ambience.ts) */}
       <BackgroundAmbience />
       <KeyboardControls map={fpsKeyboardMap}>
-        {CanvasContent}
+        <SceneCanvas
+          vrActive={vrActive}
+          awayResting={awayResting}
+          capFps={capFps}
+          selectObject={selectObject}
+          worldSkyBackground={worldSkyBackground}
+          skyAfterWalkable={skyAfterWalkable}
+          playableWorldReady={playableWorldReady}
+          playableWorldId={playableWorldId}
+          slideDeck={slideDeck}
+          hostedMode={hostedMode}
+          oldOnboarding={oldOnboarding}
+          settings={settings}
+          effectiveRp1Mode={effectiveRp1Mode}
+          localOasis={localOasis}
+          mobileOasis={mobileOasis}
+          activeWorldIsGoogleForm={activeWorldIsGoogleForm}
+          collabPage={collabPage}
+          activeWorldId={activeWorldId}
+        />
       </KeyboardControls>
       <MobileOasisControls
         enabled={mobileOasis && touchLookEnabled}
@@ -2294,7 +2269,7 @@ export default function Scene() {
       {/* HP / mana / XP. In the village only while a combat spell is armed. */}
       <PlayerVitalsHud
         visible={effectiveRp1Mode && !isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
-        combatOnly={villageProfile}
+        combatOnly={localOasis}
         dockVisible={!isPortalZeroWorld && !activeWorldIsGoogleForm && !slideDeck}
         onCastSpell={pickSpell}
         // The hand: a Real-time key check still pending must not arm Real-time after it (the check answers later; cancel() makes it stale).
@@ -2308,8 +2283,8 @@ export default function Scene() {
       {roomChat && <WorldChatOverlay visible={Boolean(activeWorldId) && !activeWorldIsGoogleForm && !slideDeck} />}
       {/* The agent engine's socket: on every local page, whatever else mounts (One Oasis, 19 Dec). */}
       {/* Hardening (Hacker, 19 Dec): the village profile check carries the 04515.xyz hostname check too. */}
-      {villageProfile && <AgentEngineMount />}
-      {villageProfile && (
+      {localOasis && <AgentEngineMount />}
+      {localOasis && (
         <>
           <VillageController />
           <VillageHud />
@@ -2339,7 +2314,7 @@ export default function Scene() {
         notInBuild={hostedMode ? hostedRefusals : undefined}
         canOpenWizard={canShowWizardConsole}
       />
-      {!hideEditTools && <PlaceMenu />}
+      {!hideEditTools && <PlaceMenuHost />}
       <GlobalNotice />
       {/* Red, at the top, while the Oasis server, the agent engine or the relay is offline. */}
       <ConnectionWarning local={!hostedMode} />
@@ -2369,7 +2344,7 @@ export default function Scene() {
       <SmoothUiFlag />
       <DesktopHudCorner>
         <VREntryButton />
-        <DesktopKeyHints village={villageProfile} fpsFontSize={settings.fpsCounterEnabled ? settings.fpsCounterFontSize : null} showKeys={settings.showKeyHints === true} />
+        <DesktopKeyHints village={localOasis} fpsFontSize={settings.fpsCounterEnabled ? settings.fpsCounterFontSize : null} showKeys={settings.showKeyHints === true} />
       </DesktopHudCorner>
       <PortalTransitionOverlay />
       {/* The loading panel is a debugger: off unless Settings > Misc > Loading debugger (the owner, 28 Nov: 'by default, definitely off') */}
@@ -2391,7 +2366,7 @@ export default function Scene() {
 
         {!slideDeck && (<>
         {/* The Wizard button left the rail: the console opens from Spells (and `oasis:open-wizard`). */}
-        <WorldMenu
+        <WorldMenuHost
           actionLogControl={canUseLocalPanels && !hideEditTools ? (
             <button
               type="button"
@@ -2446,6 +2421,7 @@ export default function Scene() {
           <ConfigMenu
             menuOpacity={settingsMenuOpacity}
             onMenuOpacityChange={handleSettingsMenuOpacity}
+            onLazyError={() => window.dispatchEvent(new CustomEvent('oasis:close-config'))}
             consoleControl={(isAdmin || canUseLocalPanels) ? (
               <button
                 type="button"
@@ -2474,15 +2450,17 @@ export default function Scene() {
           isOpen={wizardOpen}
           initialTab={pendingWizardTab}
           onClose={() => { setWizardOpen(false); setPendingWizardTab(undefined) }}
+          onLazyError={() => { setWizardOpen(false); setPendingWizardTab(undefined) }}
           variant={canUseFullWizard ? 'local' : 'hosted'}
         />
       )}
 
-      {/* 🔍 Object Inspector — hidden in view mode + during agent-focus (zoomon fills viewport) */}
-      {!hideEditTools && (
+      {/* 🔍 Object Inspector — mounted only while an object is selected and editable (avoids 43 idle store subscriptions) */}
+      {!hideEditTools && !!inspectedObjectId && !isAgentFocused && (
         <ObjectInspector
-          isOpen={!!inspectedObjectId && !isAgentFocused}
+          isOpen
           onClose={() => setInspectedObject(null)}
+          onLazyError={() => setInspectedObject(null)}
         />
       )}
 
@@ -2492,21 +2470,8 @@ export default function Scene() {
       {!hideEditTools && <PaintBrushPanel />}
       {!hideEditTools && <Text3DPanel />}
 
-      {/* ─═̷─═̷─✨ PREMIUM SPELLTABS — Standalone popups for cast spells ─═̷─═̷─✨
-          Each spelltab listens for `oasis:open-spelltab` { spellId } and only opens
-          for its own spell. Mounted ungated so the spellbook can cast from any
-          mode. Mobile renders them as a top-right strip so the world center
-          (where the user targets) stays unobstructed. ─═̷─═̷─ */}
-      <CraftSpellTab />
-      <GeneratePicSpellTab />
-      <GenerateMusicSpellTab />
-      <GenerateVideoSpellTab />
-      <PortalCraftSpellTab />
-      <MediaSpellTab spellId="own-audio-upload" />
-      <MediaSpellTab spellId="own-video-upload" />
-      <MediaSpellTab spellId="own-image-upload" />
-      <ConjureSpellTab spellId="meshy-object" />
-      <ConjureSpellTab spellId="pic-to-3d" />
+      {/* ─═̷─═̷─✨ PREMIUM SPELLTABS — Single host lazy-loads each SpellTab chunk on first cast ─═̷─═̷─✨ */}
+      <SpellTabHost />
       {/* Which room of this world, and a way to a friend's (only while a room server is connected). */}
       {/* A slide deck is a presentation: the room chip would sit behind its Present button, and its rooms mean nothing there (the owner, 15 Dec). */}
       {!slideDeck && <RoomChip />}
@@ -2528,6 +2493,7 @@ export default function Scene() {
         <GeminiLivePanel
           isOpen={geminiOpen}
           onClose={() => setGeminiOpen(false)}
+          onLazyError={() => setGeminiOpen(false)}
           onRequestOpen={openGeminiPanel}
         />
       )}
@@ -2536,18 +2502,22 @@ export default function Scene() {
       {/* 🔮 Feedback — disabled in local mode (legacy from b7_oasis SaaS) */}
 
       {/* 📡 Console — Live Server Logs — admin only */}
-      {(isAdmin || canUseLocalPanels) && (
+      {(isAdmin || canUseLocalPanels) && consoleOpen && (
         <ConsolePanel
-          isOpen={consoleOpen}
+          isOpen
           onClose={() => setConsoleOpen(false)}
+          onLazyError={() => setConsoleOpen(false)}
         />
       )}
 
       {/* ❓ Help Panel — Controls, Guide, Glossary */}
-      <HelpPanel
-        isOpen={helpOpen}
-        onClose={() => setHelpOpen(false)}
-      />
+      {helpOpen && (
+        <HelpPanel
+          isOpen
+          onClose={() => setHelpOpen(false)}
+          onLazyError={() => setHelpOpen(false)}
+        />
+      )}
 
       {/* 🎙 Voice typing: a small mic on whichever text field has focus (needs the local agent engine). */}
       {!hostedMode && <VoiceTypeMic />}
@@ -2574,15 +2544,8 @@ export default function Scene() {
           play is the default, the switch is in the World menu (Build / Play), and every way into placing or moving
           things (a creation spell, Place, Wizard, Sky, Lights) leaves play by itself. */}
 
-      {/* ░▒▓ LOADING OVERLAY — removed. WorldLoadingBar (subscribe via
-          THREE.DefaultLoadingManager, mounted further up the tree) covers
-          the same data with less visual noise and no double-counting.
-          OasisLoader's useProgress() hook was reading the SAME aggregate
-          and rendering a parallel "channeling bytes" pill, which is why
-          both appeared simultaneously after a state-sync. ▓▒░ */}
-
-      {/* ░▒▓ AGENT WINDOW PORTALS — offscreen DOM for 3D window textures ▓▒░ */}
-      <AgentWindowPortals />
+      {/* ░▒▓ AGENT WINDOW PORTALS — offscreen DOM for 3D window textures (lazy-loaded when placed) ▓▒░ */}
+      {hasActiveAgentWindows && <AgentWindowPortals />}
 
       {/* ░▒▓ IMAGE DROP ZONE — drag & drop images into the world ▓▒░ */}
       {canUseLocalPanels && !hideEditTools && <ImageDropZone />}
@@ -2592,8 +2555,8 @@ export default function Scene() {
 
       {/* Main menu: Esc when nothing else is open. Renders nothing while closed. */}
       <GameMenu />
-      {/* The player menu: Character, Skills, Keys (village/CharacterMenu.tsx). */}
-      <CharacterMenu />
+      {/* The player menu: Character, Skills, Keys (village/CharacterMenuHost.tsx lazy-loads CharacterMenu). */}
+      <CharacterMenuHost />
       {/* Every `title` tooltip in the Oasis's own material instead of the browser's grey box. */}
       <GameTooltip />
       {/* Every clip we may ship, played on your avatar (Settings > Experiments > Animations). */}
@@ -2752,7 +2715,9 @@ function SettingsMenu({ children, opacity }: { children: React.ReactNode; opacit
           data-ui-panel
           data-rail-menu="settings"
           data-kit-style={settingsLook.style}
-          className="kit-panel fixed bottom-[104px] left-[10.25rem] right-4 top-4 z-[var(--z-place)] flex overflow-hidden text-white shadow-[0_0_54px_rgba(0,0,0,0.68)] max-[700px]:bottom-2 max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[58px] max-[700px]:w-auto [@media(max-height:480px)_and_(pointer:coarse)]:bottom-2 [@media(max-height:480px)_and_(pointer:coarse)]:left-[128px] [@media(max-height:480px)_and_(pointer:coarse)]:top-2"
+          className="kit-panel fixed bottom-[104px] left-[10.25rem] right-4 top-4 z-[var(--z-place)] flex overflow-hidden text-white max-[700px]:bottom-2 max-[700px]:left-2 max-[700px]:right-2 max-[700px]:top-[108px] max-[700px]:w-auto [@media(max-height:500px)_and_(orientation:landscape)]:bottom-[102px] [@media(max-height:500px)_and_(orientation:landscape)]:left-[128px] [@media(max-height:500px)_and_(orientation:landscape)]:right-[132px] [@media(max-height:500px)_and_(orientation:landscape)]:top-2 [@media(max-height:480px)_and_(pointer:coarse)]:bottom-[102px] [@media(max-height:480px)_and_(pointer:coarse)]:left-[128px] [@media(max-height:480px)_and_(pointer:coarse)]:right-[132px] [@media(max-height:480px)_and_(pointer:coarse)]:top-2"
+          // No shadow class of its own: Forged paints inside its box, and a shadow round the box left a pale square strip
+          // outside the frame (Citizens, 24 Dec). Glass and Rune bring theirs.
           // A kit panel: the menu style, and for Glass the see-through, blur and colour, from its top right (ui-kit). It reaches
           // all the way to the right (the owner, 3 Dec: "it could extend all the way to the right"); it was 960 px at most.
           onMouseDown={event => event.stopPropagation()}
@@ -2760,184 +2725,6 @@ function SettingsMenu({ children, opacity }: { children: React.ReactNode; opacit
           {children}
         </div>
       )}
-    </div>
-  )
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// OASIS LOADER — "channeling bytes" with REAL data units
-// ═══════════════════════════════════════════════════════════════════════════════
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1048576) return `${(bytes / 1024).toFixed(0)} KB`
-  return `${(bytes / 1048576).toFixed(1)} MB`
-}
-
-function formatSpeed(bytesPerSec: number): string {
-  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`
-  if (bytesPerSec < 1048576) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`
-  return `${(bytesPerSec / 1048576).toFixed(1)} MB/s`
-}
-
-const OASIS_LOADER_FIRST_LOAD_STALL_TIMEOUT_MS = 18000
-
-function OasisLoader() {
-  const { progress, active, loaded, total } = useProgress()
-  const [show, setShow] = useState(true)
-  const hasCompletedFirstLoad = useRef(false)
-
-  const [byteInfo, setByteInfo] = useState({ loaded: 0, total: 0, speed: 0 })
-  const normalizedProgress = Number.isFinite(progress)
-    ? Math.max(0, Math.min(progress, 100))
-    : total > 0 && loaded >= total
-      ? 100
-      : 0
-  const hasByteData = byteInfo.total > 0
-  const isSettled = normalizedProgress >= 100
-    || (total > 0 && loaded >= total)
-    || (hasByteData && byteInfo.loaded >= byteInfo.total)
-
-  useEffect(() => {
-    const origOpen = XMLHttpRequest.prototype.open as any
-    const origSend = XMLHttpRequest.prototype.send as any
-    const activeXhr = new Map<XMLHttpRequest, { loaded: number; total: number }>()
-    let prevLoaded = 0
-    let prevTime = performance.now()
-    let smoothSpeed = 0
-    let rafId = 0
-
-    XMLHttpRequest.prototype.open = function(this: any, ...args: any[]) {
-      const url = String(args[1] || '')
-      if (/\.(glb|gltf|hdr|exr|bin|jpg|png|ktx2)(\?|$)/i.test(url)) {
-        this._oasisTrack = true
-      }
-      return origOpen.apply(this, args)
-    }
-
-    XMLHttpRequest.prototype.send = function(this: any, ...args: any[]) {
-      if (this._oasisTrack) {
-        activeXhr.set(this, { loaded: 0, total: 0 })
-        this.addEventListener('progress', (e: ProgressEvent) => {
-          if (e.lengthComputable) {
-            activeXhr.set(this, { loaded: e.loaded, total: e.total })
-          }
-        })
-        const cleanup = () => activeXhr.delete(this)
-        this.addEventListener('loadend', cleanup)
-        this.addEventListener('error', cleanup)
-        this.addEventListener('abort', cleanup)
-      }
-      return origSend.apply(this, args)
-    }
-
-    const tick = () => {
-      let tLoaded = 0
-      let tTotal = 0
-      activeXhr.forEach(({ loaded: l, total: t }) => { tLoaded += l; tTotal += t })
-
-      const now = performance.now()
-      const dt = (now - prevTime) / 1000
-      if (dt >= 0.2) {
-        const instantSpeed = Math.max(0, (tLoaded - prevLoaded) / dt)
-        smoothSpeed = smoothSpeed * 0.6 + instantSpeed * 0.4
-        prevLoaded = tLoaded
-        prevTime = now
-      }
-
-      setByteInfo({ loaded: tLoaded, total: tTotal, speed: smoothSpeed })
-      rafId = requestAnimationFrame(tick)
-    }
-    rafId = requestAnimationFrame(tick)
-
-    return () => {
-      XMLHttpRequest.prototype.open = origOpen
-      XMLHttpRequest.prototype.send = origSend
-      cancelAnimationFrame(rafId)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const timer = window.setTimeout(() => {
-      if (hasCompletedFirstLoad.current) return
-      console.warn('[OasisLoader] First load timed out; hiding loader so the world remains usable.')
-      hasCompletedFirstLoad.current = true
-      setShow(false)
-    }, OASIS_LOADER_FIRST_LOAD_STALL_TIMEOUT_MS)
-    return () => window.clearTimeout(timer)
-  }, [])
-
-  useEffect(() => {
-    if (isSettled) {
-      const timer = setTimeout(() => {
-        setShow(false)
-        hasCompletedFirstLoad.current = true
-      }, 800)
-      return () => clearTimeout(timer)
-    }
-    if (active && !hasCompletedFirstLoad.current) setShow(true)
-  }, [active, isSettled])
-
-  if (!show) return null
-
-  return (
-    <div
-      style={{
-        position: 'fixed',
-        bottom: '24px',
-        left: '50%',
-        transform: 'translateX(-50%)',
-        display: 'flex',
-        alignItems: 'center',
-        gap: '12px',
-        padding: '8px 20px',
-        background: 'rgba(0, 0, 0, 0.75)',
-        backdropFilter: 'blur(8px)',
-        borderRadius: '8px',
-        border: '1px solid rgba(168, 85, 247, 0.25)',
-        zIndex: 'var(--z-splash)',
-        transition: 'opacity 0.6s ease',
-        opacity: active ? 1 : 0,
-        pointerEvents: 'none',
-      }}
-    >
-      <span style={{ color: '#A855F7', fontSize: '12px', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-        channeling bytes
-      </span>
-
-      <div style={{
-        width: '120px', height: '3px', background: 'rgba(168,85,247,0.2)',
-        borderRadius: '2px', overflow: 'hidden', flexShrink: 0,
-      }}>
-        <div style={{
-          width: `${normalizedProgress}%`, height: '100%',
-          background: 'linear-gradient(90deg, #A855F7, #06B6D4)',
-          transition: 'width 0.3s ease',
-          borderRadius: '2px',
-        }} />
-      </div>
-
-      <div style={{
-        color: '#666', fontSize: '11px', fontFamily: 'monospace',
-        display: 'flex', gap: '6px', alignItems: 'center', whiteSpace: 'nowrap',
-      }}>
-        {hasByteData ? (
-          <>
-            <span style={{ color: '#888' }}>
-              {formatBytes(byteInfo.loaded)} / {formatBytes(byteInfo.total)}
-            </span>
-            {byteInfo.speed > 1024 && (
-              <>
-                <span style={{ color: '#444' }}>|</span>
-                <span style={{ color: '#06B6D4' }}>{formatSpeed(byteInfo.speed)}</span>
-              </>
-            )}
-          </>
-        ) : (
-          <span>{loaded}/{total} | {Math.round(normalizedProgress)}%</span>
-        )}
-      </div>
     </div>
   )
 }

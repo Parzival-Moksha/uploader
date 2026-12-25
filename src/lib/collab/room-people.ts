@@ -14,12 +14,20 @@ interface Conversation {
 }
 const empty: Conversation = { allowed: false, asked: false, request: false, muted: false, unread: false, reason: null, lines: [] }
 
+export interface SelectedRemoteAgent {
+  id: string
+  name: string
+  ownerName: string
+  color: string
+}
+
 interface People {
   mode?: DirectMode
   selected: string | null
+  selectedAgent: SelectedRemoteAgent | null
   threads: ReadonlyMap<string, Conversation>
 }
-export const useRoomPeople = create<People>(() => ({ selected: null, threads: new Map() }))
+export const useRoomPeople = create<People>(() => ({ selected: null, selectedAgent: null, threads: new Map() }))
 
 // One in-memory inbox per connection. Never put the socket, a draft or a line into the world store.
 let current: CollabConnection | null = null
@@ -59,7 +67,8 @@ export function startRoomPeople(room: CollabConnection) {
   epoch = useCollabSession.getState().epoch
   useRoomPeople.setState({ mode: room.dm })
   unsubscribe = useWorldChat.subscribe(s => {
-    if (!s.open && useRoomPeople.getState().selected) useRoomPeople.setState({ selected: null })
+    const cur = useRoomPeople.getState()
+    if (!s.open && (cur.selected || cur.selectedAgent)) useRoomPeople.setState({ selected: null, selectedAgent: null })
   })
 }
 
@@ -68,8 +77,9 @@ export function stopRoomPeople(room?: CollabConnection) {
   current = null
   unsubscribe?.()
   unsubscribe = undefined
-  if (useRoomPeople.getState().selected) useWorldChat.getState().setOpen(false)
-  useRoomPeople.setState({ selected: null, mode: undefined, threads: new Map() })
+  const cur = useRoomPeople.getState()
+  if (cur.selected || cur.selectedAgent) useWorldChat.getState().setOpen(false)
+  useRoomPeople.setState({ selected: null, selectedAgent: null, mode: undefined, threads: new Map() })
 }
 
 export function syncRoomPeople(room: CollabConnection) {
@@ -86,10 +96,44 @@ export function syncRoomPeople(room: CollabConnection) {
 
 export function selectPerson(sid: string): boolean {
   if (!liveSeat(sid)) return false
-  useRoomPeople.setState({ selected: sid })
+  useRoomPeople.setState({ selected: sid, selectedAgent: null })
   if (useRoomPeople.getState().threads.get(sid)?.unread) patch(sid, { unread: false })
   useWorldChat.getState().setOpen(true)
   return true
+}
+
+/** Clicking another player's agent in an Online World opens a read-only card (name and whose it is, nothing to press). */
+export function selectRemoteAgent(agent: SelectedRemoteAgent): boolean {
+  const s = useCollabSession.getState()
+  if (!current || s.epoch !== epoch || s.status !== 'live' || s.restoringLocal
+    || !(s.role === 'online' || (s.role === 'guest' && s.visitor))) return false
+  if (!agent.id) return false
+  useRoomPeople.setState({ selected: null, selectedAgent: agent })
+  useWorldChat.getState().setOpen(true)
+  return true
+}
+
+export interface LiveRemoteAgent {
+  name: string
+  ownerName?: string
+  color?: string
+}
+
+export function syncRoomAgents(liveAgents: ReadonlyMap<string, LiveRemoteAgent>): void {
+  const currentAgent = useRoomPeople.getState().selectedAgent
+  if (!currentAgent) return
+  const live = liveAgents.get(currentAgent.id)
+  // Dismiss if the agent left OR if its server slot id was reused for a different agent (Merge Kid 5173).
+  if (!live || live.name !== currentAgent.name) {
+    useRoomPeople.setState({ selectedAgent: null })
+    if (!useRoomPeople.getState().selected) useWorldChat.getState().setOpen(false)
+    return
+  }
+  const nextOwner = live.ownerName !== undefined ? live.ownerName : currentAgent.ownerName
+  const nextColor = live.color || currentAgent.color
+  if (nextOwner !== currentAgent.ownerName || nextColor !== currentAgent.color) {
+    useRoomPeople.setState({ selectedAgent: { ...currentAgent, ownerName: nextOwner, color: nextColor } })
+  }
 }
 
 export function receiveDirect(room: CollabConnection, event: DirectEvent) {

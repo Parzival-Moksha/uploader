@@ -10,7 +10,8 @@ import {
   type PortalGate,
   type PortalGateVariant,
 } from '../../lib/portal-gates'
-import { fitPortalSign, layoutPortalLabel, PORTAL_LABEL_WIDTH } from '../../lib/portal-labels'
+import { fitPortalSign, layoutPortalLabel, portalLabelHeight, PORTAL_LABEL_WIDTH } from '../../lib/portal-labels'
+import { isHostedBuild } from '../../lib/hosted-build'
 
 interface PortalGateVisualProps {
   gate: PortalGate
@@ -53,9 +54,9 @@ function PortalLabel({ gate }: { gate: PortalGate }) {
   useFrame(() => {
     if (sign.current) fitPortalSign(sign.current)
   })
-  // Stack up from the existing clearance, centring each line independently.
+  // Stack up from the variant's arch clearance, centring each line independently.
   return (
-    <group ref={sign} position={[0, 5, 0]}>
+    <group ref={sign} position={[0, portalLabelHeight(gate.variant), 0]}>
       {lines.map(({ text, size }, i) => (
         <Center
           key={i}
@@ -550,7 +551,7 @@ void main() {
 // until a player approaches a gate. The 2K texture remains the close-up and desktop-local image.
 const PORTAL_SKY_HDRI_PATH = '/hdri/NightSkyHDRI001_2K_TONEMAPPED.jpg'
 const PORTAL_SKY_PREVIEW_PATH = '/hdri/NightSkyHDRI001_1K_TONEMAPPED.jpg'
-const STAGE_PORTAL_SKY = process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted'
+const STAGE_PORTAL_SKY = isHostedBuild()
 const PORTAL_SKY_BLEND_SECONDS = 0.22
 let portalSkyPreview: THREE.Texture | null = null
 let portalSkyFull: THREE.Texture | null = null

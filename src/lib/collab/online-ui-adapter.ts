@@ -19,21 +19,36 @@ import {
   waitForWorldSaves,
 } from '@/lib/forge/world-persistence'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
+import { seedOnlineWorldPreview } from '@/lib/forge/world-preview'
+import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
 import { cachedJsonInFlight, invalidateCachedJson } from '@/lib/cached-json'
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
 import { onlineApi, OnlineApiError, type OnlineApiClient } from './collab-online-api'
 import {
   collabInviteLink,
   collabVisitorLink,
+  isCollabSite,
   isCollabWorldFenced,
   parseOnlineJoinInput,
   setCollabMissionsVisible,
   useCollabSession,
 } from './collab-session'
+import {
+  classifyOnlineTravelFailure,
+  getOnlineTravelTabId,
+  resolveOnlineTravelTarget,
+  runOnlineTravelArrivalHook,
+  sortMineByCreatedAt,
+  toSafeOnlineTravelWorld,
+  type OnlineTravelBrought,
+  type OnlineTravelOutcome,
+  type OnlineTravelReply,
+  type OnlineTravelRequest,
+} from './online-travel'
 import { noteLeftHome } from './left-home'
 import { endCollabRoom, onCollabMissionsChanged } from './collab-presence'
 import {
-  listModels, localSourceOf, modelsToSend, rememberLocalSource, rememberSent, sendResultLine, sendWorldModels, staysHereLine, type ListedModel,
+  listModels, localSourceOf, forgetSent, modelsToSend, rememberLocalSource, rememberSent, sendResultLine, sendWorldModels, staysHereLine, type ListedModel,
 } from './online-world-upload'
 import {
   cleanOnlineText,
@@ -97,9 +112,9 @@ export type AdapterOnlineAction =
   | { type: 'settings'; id: string; options: AdapterWorldOptions; password?: string | null }
   | { type: 'list-revisions' | 'rotate-code'; id: string }
   | { type: 'restore-revision'; id: string; rev: number }
-  | { type: 'delete-world'; id: string }
+  | { type: 'delete-world'; id: string; expectedName?: string; expectedNeedsSuffix?: boolean }
   | { type: 'import'; localId: string; visibility: 'private'; models?: readonly string[] }
-  | { type: 'send-models'; id: string; models: readonly string[] }
+  | { type: 'send-models'; id: string; models: readonly string[]; missing?: readonly string[] }
   | { type: 'add-mission'; title: string; notes: string }
   | { type: 'claim'; id: string }
   | { type: 'status'; id: string; status: OnlineMissionStatus }
@@ -125,6 +140,10 @@ export interface AdapterOnlineUI {
   notice?: string
   /** Where the player is on the way to, from the click until the world is in. */
   going?: string
+  /** Where the Go Online button leads. */
+  to?: string
+  /** What its last press still needs from the player: a password, or a world to put online. A new object each time. */
+  asks?: { password: string } | { putOnline: true }
   /** The world made or imported last from this page. */
   fresh?: string
   worlds: readonly AdapterOnlineWorld[]
@@ -138,12 +157,20 @@ export interface AdapterOnlineUI {
 export const goingLine = (name: string) => `Going to ${name}…`
 
 const LAST_VISITED_KEY = 'oasis-online-last-world'
+const LAST_VISITED_NAME_KEY = 'oasis-online-last-world-name'
 /** Kept on this PC only. */
 export function lastOnlineWorld(): string | null {
   try { return window.localStorage.getItem(LAST_VISITED_KEY) } catch { return null }
 }
-export function rememberOnlineWorld(id: string): void {
-  try { window.localStorage.setItem(LAST_VISITED_KEY, id) } catch { /* the list then keeps its own order */ }
+export function rememberOnlineWorld(id: string, name: string): void {
+  try {
+    window.localStorage.setItem(LAST_VISITED_KEY, id)
+    window.localStorage.setItem(LAST_VISITED_NAME_KEY, name)
+  } catch { /* the list then keeps its own order */ }
+}
+/** For the button, before the lists are here. */
+export function lastOnlineWorldName(): string | null {
+  try { return window.localStorage.getItem(LAST_VISITED_NAME_KEY) } catch { return null }
 }
 
 export const ONLINE_XP_BATCH_MAX = 50
@@ -239,6 +266,7 @@ export interface OnlineUIControllerDeps {
   canEnterOnline?: () => { ok: true } | { ok: false; reason: string }
   /** The online world this PC was in last. It stands on top, and "Go Online" knows it. */
   lastVisited?: () => string | null
+  lastVisitedName?: () => string | null
   /** Flush any waiting local edit and wait for in-flight saves before raising the online save fence. */
   flushLocalSaves?: () => Promise<{ ok: true } | { ok: false; reason: string }>
   localDisplayName: () => string
@@ -249,6 +277,20 @@ export interface OnlineUIControllerDeps {
   bookOnlineMissions?: (input: { origin: string; missionIds: string[] }) => Promise<OnlineXpBookResult>
   /** Spawns a fresh isolated Claude builder in a clean git-archive copy via the local engine WebSocket. */
   runOnlineMission?: (input: { num: number; title: string; notes: string; author: string; confirmedPrompt: string }) => Promise<{ agentId: string; name: string; cwd: string; commit?: string }>
+  /** Active online world id when the tab already stands live inside an online world (for already-there detection). */
+  currentOnlineWorldId?: () => string | null
+  /** Current collab session epoch (bumped synchronously by startEnter). */
+  currentSessionEpoch?: () => number
+  /** Resolves once the tab actually stands in `targetWorldId` (`onlineWorldIn === true`), or fails/cancels cleanly. */
+  waitForOnlineArrival?: (
+    targetWorldId: string,
+    expectedEpoch: number,
+    signal: AbortSignal,
+  ) => Promise<{ ok: true; visitEpoch: number } | { ok: false; outcome: OnlineTravelOutcome }>
+  /** Optional Bring agents / followers arrival hook override (defaults to `runOnlineTravelArrivalHook`). */
+  onOnlineTravelArrived?: (info: { worldId: string; worldName: string; visitEpoch: number; agentId: string }) => Promise<OnlineTravelBrought>
+  /** Page-side deadline (ms) for an agent travel request so a hung sign-in/save can never enter after timeout. */
+  travelTimeoutMs?: number
   now?: () => number
   onChange: () => void
 }
@@ -364,6 +406,7 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
   let notice: string | undefined
   let going: string | undefined
   let fresh: string | undefined
+  let asks: AdapterOnlineUI['asks']
   /** The lists have come since the sign-in. A sign-in can stand while they failed. */
   let listed = false
   /** The last trip's failure or drop is still to be said here (the session holds the sentence). */
@@ -383,7 +426,50 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
   let bookingQueue: Promise<void> = Promise.resolve()
   let cappedUntil = 0
   let failedUntil = 0
+  let lastGoInFailure: 'save-blocked' | 'not-eligible' | 'cancelled' | null = null
+  let activeTravel: {
+    requestId: string | null
+    abort: AbortController
+    timedOut: boolean
+    entered: boolean
+    arrived: boolean
+    expectedEpoch: number | null
+    leftRoom: boolean
+  } | null = null
   const clock = () => (deps.now ? deps.now() : Date.now())
+
+  /** Race a promise against an AbortSignal so timeout/cancel settles immediately without waiting for hung I/O. */
+  function raceAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<{ aborted: true } | { aborted: false; value: T }> {
+    if (!signal) return work.then(value => ({ aborted: false as const, value }))
+    if (signal.aborted) {
+      work.catch(() => {})
+      return Promise.resolve({ aborted: true as const })
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        work.catch(() => {})
+        resolve({ aborted: true })
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      work.then(
+        value => {
+          if (settled) return
+          settled = true
+          signal.removeEventListener('abort', onAbort)
+          resolve({ aborted: false, value })
+        },
+        err => {
+          if (settled) return
+          settled = true
+          signal.removeEventListener('abort', onAbort)
+          reject(err)
+        },
+      )
+    })
+  }
 
   const emit = () => deps.onChange()
 
@@ -469,13 +555,15 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     }).catch(() => {})
   }
 
-  async function refreshLists(): Promise<void> {
+  async function refreshLists(isStale?: () => boolean): Promise<void> {
     const [mine, pub, miss] = await Promise.all([
       deps.api.listMyWorlds(),
       deps.api.listPublicWorlds(0),
       deps.api.listMissions(),
     ])
-    myWorlds = mine
+    if (isStale?.()) return
+    // Refresh Mine by creation time (newest created first; server still returns updated_at DESC).
+    myWorlds = sortMineByCreatedAt(mine)
     publicWorlds = pub.worlds
     missions = miss.missions
     listed = true
@@ -506,8 +594,8 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
   }
 
   /** Sends a local world's own models to its online copy and says in one line how it went. */
-  async function sendModels(worldId: string, state: Record<string, unknown>, chosen: readonly string[]): Promise<string> {
-    const result = await sendWorldModels(worldId, state, chosen, { api: deps.api }, (done, total) => {
+  async function sendModels(worldId: string, state: Record<string, unknown>, chosen: readonly string[], only?: readonly string[]): Promise<string> {
+    const result = await sendWorldModels(worldId, state, chosen, { api: deps.api, only }, (done, total) => {
       busy = done < total ? `Sending model ${done + 1} of ${total}…` : 'Putting the models in place…'
       emit()
     })
@@ -527,56 +615,84 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     return (world && cleanOnlineText(world.name, 64)) || 'the online world'
   }
 
-  /** The worlds "Go Online" may mean: the player's own, and the last one they were in. */
-  function destinations(): string[] {
+  /** Where "Go Online" leads: the world they were in last, as long as it can still be found; else their own that changed last. */
+  function destination(): { id: string; asksPassword: boolean } | null {
     const last = deps.lastVisited?.()
-    const ids = new Set(myWorlds.map(w => w.id))
-    if (last && publicWorlds.some(w => w.id === last)) ids.add(last)
-    return [...ids]
+    if (last && !myWorlds.some(w => w.id === last)) {
+      const theirs = publicWorlds.find(w => w.id === last)
+      if (theirs) return { id: last, asksPassword: theirs.hasPassword && !theirs.mine }
+    }
+    const own = myWorlds.find(w => w.id === last)
+      ?? myWorlds.reduce<OnlineWorldMeta | undefined>((best, w) => !best || w.updatedAt > best.updatedAt ? w : best, undefined)
+    return own ? { id: own.id, asksPassword: false } : null
   }
 
-  async function signIn(): Promise<string> {
+  async function signIn(isStale?: () => boolean): Promise<string> {
     const sess = await deps.api.ensureSession()
+    if (isStale?.()) return ''
     connected = true
     creator = sess.creator
     visitorLinks = sess.visitorLink === true
     return sess.session
   }
 
-  async function signInWithLists(): Promise<void> {
-    await signIn()
+  async function signInWithLists(isStale?: () => boolean): Promise<void> {
+    await signIn(isStale)
+    if (isStale?.()) return
     cappedUntil = 0
     failedUntil = 0
     cappedMissionIds.clear()
     generation += 1
-    await refreshLists()
+    await refreshLists(isStale)
   }
 
   /** Takes the player into an online world. True once the page is on its way: the room answers after that. */
-  async function goIn(where: { world?: string; code?: string; invite?: string; password?: string }, name: string): Promise<boolean> {
+  async function goIn(
+    where: { world?: string; code?: string; invite?: string; password?: string },
+    name: string,
+    signal?: AbortSignal,
+    isStale?: () => boolean,
+  ): Promise<boolean> {
+    if (isStale?.()) return false
+    lastGoInFailure = null
+    if (signal?.aborted) { lastGoInFailure = 'cancelled'; return false }
     const before = checkJoinEligible()
-    if (!before.ok) { notice = before.reason; return false }
+    if (!before.ok) { lastGoInFailure = 'not-eligible'; notice = before.reason; return false }
     going = name
     busy = goingLine(name)
     emit()
-    const session = await signIn()
+    const signed = await raceAbort(signIn(isStale), signal)
+    if (isStale?.()) return false
+    if (signed.aborted || signal?.aborted) { lastGoInFailure = 'cancelled'; return false }
+    const session = signed.value
     const mid = checkJoinEligible()
-    if (!mid.ok) { notice = mid.reason; return false }
+    if (!mid.ok) { lastGoInFailure = 'not-eligible'; notice = mid.reason; return false }
     let after: { ok: true; localWorldId: string } | null = null
     for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (isStale?.()) return false
+      if (signal?.aborted) { lastGoInFailure = 'cancelled'; return false }
       if (deps.flushLocalSaves) {
-        const flushed = await deps.flushLocalSaves()
-        if (!flushed.ok) { notice = flushed.reason; return false }
+        const racedFlush = await raceAbort(deps.flushLocalSaves(), signal)
+        if (isStale?.()) return false
+        if (racedFlush.aborted || signal?.aborted) { lastGoInFailure = 'cancelled'; return false }
+        if (!racedFlush.value.ok) { lastGoInFailure = 'save-blocked'; notice = racedFlush.value.reason; return false }
       }
       const eligible = checkJoinEligible()
-      if (!eligible.ok) { notice = eligible.reason; return false }
+      if (!eligible.ok) { lastGoInFailure = 'not-eligible'; notice = eligible.reason; return false }
       // Same-tick check right before startEnter (no await between): never enter while a fresh edit or save is pending.
       if (!deps.flushLocalSaves || (!hasPendingWorldSave() && !hasInFlightWorldSave())) {
         after = eligible
         break
       }
     }
-    if (!after) { notice = ONLINE_ENTER_SAVE_TIMEOUT_LINE; return false }
+    if (isStale?.()) return false
+    if (signal?.aborted) { lastGoInFailure = 'cancelled'; return false }
+    if (!after) { lastGoInFailure = 'save-blocked'; notice = ONLINE_ENTER_SAVE_TIMEOUT_LINE; return false }
+    // A manual entry is now committed to starting a new epoch: supersede any prior agent travel without calling leaveRoom on the new epoch (Merge Kid 5168 & 5169).
+    if (!isStale && activeTravel) {
+      activeTravel.leftRoom = true
+      abortActiveTravel(activeTravel, false)
+    }
     tripped = true
     deps.startEnter({ session, ...where }, after.localWorldId)
     return true
@@ -585,14 +701,16 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
   /** A world that has just come to be: in they go. It exists whatever the trip does, so the line about it stays. */
   async function goInNew(world: OnlineWorldMeta, said: string): Promise<true> {
     const went = await goIn({ world: world.id }, nameOf(world.id)).catch(err => safeFailure(err, 'Press Enter to go there.'))
-    if (!went) going = undefined
+    if (!went && !(activeTravel?.entered && !activeTravel.arrived)) going = undefined
     notice = went || !notice ? said : `${said} ${notice}`
     return true
   }
 
   async function run(action: AdapterOnlineAction): Promise<boolean> {
+    const pendingAgentGoing = activeTravel?.entered && !activeTravel.arrived ? going : undefined
     notice = undefined
-    going = undefined
+    asks = undefined
+    if (!pendingAgentGoing) going = undefined
     tripped = false
     try {
       switch (action.type) {
@@ -602,18 +720,24 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           await signInWithLists()
           return true
         }
-        // The button. With one place to go it goes; otherwise the list is on screen and asks.
+        // The button always leads somewhere: into a world, or to the one thing still missing for it. The list is for choosing another.
         case 'go-there': {
           busy = 'Finding your online worlds…'
           emit()
           await signInWithLists()
-          const [only, ...others] = destinations()
-          const asksPassword = !myWorlds.some(w => w.id === only) && publicWorlds.some(w => w.id === only && w.hasPassword)
-          return !only || others.length || asksPassword ? true : await goIn({ world: only }, nameOf(only))
+          const to = destination()
+          if (to && !to.asksPassword) return await goIn({ world: to.id }, nameOf(to.id))
+          if (to) asks = { password: to.id }
+          else if (creator) asks = { putOnline: true }
+          return true
         }
         case 'go-local': {
           busy = 'Returning to Local Oasis…'
           emit()
+          if (activeTravel) {
+            activeTravel.leftRoom = true
+            abortActiveTravel(activeTravel, false)
+          }
           deps.leaveRoom()
           await deps.api.revokeSession()
           connected = false
@@ -666,13 +790,15 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
             icon: loaded.meta?.icon,
             snapshot: loaded.state,
           })
+          // Seed the new online world's local preview cache immediately from the source local world's capture (if any).
+          seedOnlineWorldPreview(getViewerUserIdClient(), action.localId, world.id)
           myWorlds = [world, ...myWorlds.filter(w => w.id !== world.id)]
           fresh = world.id
           const chosen = [...action.models ?? []]
           const own = modelsToSend(loaded.state).length > 0
           const noted = rememberLocalSource(world.id, { from: action.localId, models: chosen }) || !own
           const models = await sendModels(world.id, loaded.state, chosen) || (own ? 'None of its models was sent.' : '')
-          const later = noted ? '' : 'This PC could not note which world it came from (its browser storage is full or blocked), so its settings have no Send models.'
+          const later = noted ? '' : 'This PC could not note which world it came from (its browser storage is full or blocked), so its settings cannot send what is missing later.'
           return await goInNew(world, [`Imported "${world.name}" as Private.`, models, later, staysHereLine(loaded.state)].filter(Boolean).join(' '))
         }
         case 'send-models': {
@@ -686,8 +812,12 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           }
           // Only what was ticked just now. The note of it is where the list starts next time, and never a permission.
           const chosen = [...action.models ?? []]
-          rememberLocalSource(action.id, { from: source.from, models: chosen })
-          notice = await sendModels(action.id, loaded.state, chosen)
+          // A list of only the missing ones says nothing about the others: their ticks stay as they were.
+          const { missing } = action
+          const unseen = missing ? modelsToSend(loaded.state).filter(m => !m.placementIds.some(id => missing.includes(id))).map(m => m.path) : []
+          rememberLocalSource(action.id, { from: source.from, models: [...(source.models ?? []).filter(path => unseen.includes(path)), ...chosen] })
+          if (missing) forgetSent(action.id, missing)
+          notice = await sendModels(action.id, loaded.state, chosen, missing)
             || (modelsToSend(loaded.state).length ? 'No model is ticked, so nothing was sent.' : 'Your local world has no models of its own to send.')
           return true
         }
@@ -728,18 +858,105 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
           const world = await deps.api.restoreRevision(action.id, action.rev)
           myWorlds = myWorlds.map(w => (w.id === world.id ? world : w))
           rememberSent(action.id, null)
-          notice = `Restored revision #${action.rev}.${localSourceOf(action.id) ? ' If models are missing in it, press Send models.' : ''}`
+          notice = `Restored revision #${action.rev}.${localSourceOf(action.id) ? ' If models are missing in it, its settings offer to send them.' : ''}`
           return true
         }
         case 'delete-world': {
+          // Hacker rule 2: refresh ownership and name before sending; if anything changed, cancel and ask again.
+          const isValidMineList = (list: unknown): list is OnlineWorldMeta[] =>
+            Array.isArray(list)
+            && list.every(
+              w => Boolean(w && typeof w === 'object' && typeof w.id === 'string' && w.id.trim().length > 0 && typeof w.name === 'string' && w.mine === true),
+            )
+          const asked = generation
+          busy = 'Checking world before deleting…'
+          emit()
+          const [freshMine, freshPub] = await Promise.all([
+            deps.api.listMyWorlds(),
+            deps.api.listPublicWorlds(0),
+          ])
+          if (generation !== asked) {
+            notice = 'Your sign-in changed while you were confirming, so nothing was deleted.'
+            return false
+          }
+          if (!isValidMineList(freshMine)) {
+            listed = false
+            notice = 'Could not read your Online Worlds list. Refresh before trying again.'
+            return false
+          }
+          myWorlds = freshMine
+          publicWorlds = freshPub.worlds
+          listed = true
+          const target = myWorlds.find(w => w.id === action.id)
+          if (!target || !target.mine) {
+            notice = 'You no longer own that Online World, or it was already removed. The list has been refreshed.'
+            return false
+          }
+          const freshName = cleanOnlineText(target.name, ONLINE_LIMITS.name) ?? ''
+          const expectedClean = action.expectedName !== undefined
+            ? (cleanOnlineText(action.expectedName, ONLINE_LIMITS.name) ?? '')
+            : undefined
+          const freshKey = freshName.trim().toLowerCase()
+          const freshNeedsSuffix = [...myWorlds, ...publicWorlds].some(
+            w => w.id !== target.id && (cleanOnlineText(w.name, ONLINE_LIMITS.name) ?? '').trim().toLowerCase() === freshKey,
+          )
+          if (
+            (expectedClean !== undefined && freshName !== expectedClean)
+            || (action.expectedNeedsSuffix !== undefined && freshNeedsSuffix !== action.expectedNeedsSuffix)
+          ) {
+            notice = 'This world changed while you were confirming. Review its updated name and ID, then confirm again.'
+            return false
+          }
+
           busy = 'Deleting Online World…'
           emit()
-          await deps.api.deleteWorld(action.id)
+          try {
+            await deps.api.deleteWorld(action.id)
+          } catch (err) {
+            // Hacker rule 2: send once, no automatic retry; on a lost or malformed reply refresh the list first.
+            const lostReply = !(err instanceof OnlineApiError)
+              || err.status === 0
+              || err.status >= 500
+              || (err.status >= 200 && err.status < 300)
+              || err.code === 'malformed'
+            if (lostReply) {
+              try {
+                const afterMine = await deps.api.listMyWorlds()
+                if (generation !== asked) return false
+                if (!isValidMineList(afterMine)) {
+                  listed = false
+                  notice = 'The reply was lost and we could not verify the world list yet. Refresh before trying again.'
+                  return false
+                }
+                const afterPub = await deps.api.listPublicWorlds(0).catch(() => null)
+                if (generation !== asked) return false
+                myWorlds = afterMine
+                if (afterPub) publicWorlds = afterPub.worlds
+                listed = true
+                if (!myWorlds.some(w => w.id === action.id)) {
+                  publicWorlds = publicWorlds.filter(w => w.id !== action.id)
+                  revisionsByWorld.delete(action.id)
+                  rememberLocalSource(action.id, null)
+                  if (fresh === action.id) fresh = undefined
+                  notice = 'The reply was lost, so we checked the server: the Online World was deleted.'
+                  return true
+                }
+                notice = 'The reply was lost. The list has been refreshed and the world is still there; try again if you still want to delete it.'
+                return false
+              } catch {
+                listed = false
+                notice = 'The reply was lost and we could not verify the world list yet. Refresh before trying again.'
+                return false
+              }
+            }
+            return safeFailure(err, 'Could not delete that Online World.')
+          }
           myWorlds = myWorlds.filter(w => w.id !== action.id)
           publicWorlds = publicWorlds.filter(w => w.id !== action.id)
           revisionsByWorld.delete(action.id)
           rememberLocalSource(action.id, null)
-          notice = 'Online World deleted.'
+          if (fresh === action.id) fresh = undefined
+          notice = `“${freshName || 'Online World'}” deleted.`
           return true
         }
         case 'add-mission': {
@@ -823,9 +1040,13 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     } catch (err) {
       return safeFailure(err, 'Could not complete that Online Oasis action.')
     } finally {
+      if (pendingAgentGoing && activeTravel?.entered && !activeTravel.arrived) {
+        going = pendingAgentGoing
+      }
       busy = undefined
       emit()
     }
+    return false
   }
 
   function snapshot(sessionState: {
@@ -858,8 +1079,10 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     }
 
     const inRoom = sessionState.role === 'online'
-    const onTheWay = inRoom ? !sessionState.onlineWorld || sessionState.onlineWorldIn === false : Boolean(busy && going)
+    const onTheWay = Boolean(busy && going) || (inRoom && (!sessionState.onlineWorld || sessionState.onlineWorldIn === false))
     const last = deps.lastVisited?.() ?? null
+    const goes = listed ? destination() : null
+    const to = goes ? nameOf(goes.id) : listed ? null : deps.lastVisitedName?.()
     const worlds = mergeWorlds(myWorlds, publicWorlds, revisionsByWorld, inRoom ? sessionState.onlineWorld : null)
     return {
       generation,
@@ -871,8 +1094,10 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
       // Back in the local world the reason of a failed trip stays on the list until the next action, behind what was made before it.
       notice: tripped ? [notice, sessionState.message].filter(Boolean).join(' ') || undefined
         : notice || (sessionState.role === 'online' ? sessionState.message || undefined : undefined),
-      ...(onTheWay ? { going: sessionState.onlineWorld?.name || going || 'the online world' } : {}),
+      ...(onTheWay ? { going: (busy && going) ? going : (sessionState.onlineWorld?.name || going || 'the online world') } : {}),
       ...(fresh ? { fresh } : {}),
+      ...(to ? { to } : {}),
+      ...(asks ? { asks } : {}),
       worlds: worlds.sort((a, b) => Number(b.id === last) - Number(a.id === last)),
       missions: mapMissions(missions, cappedMissionIds),
       ...(deps.runOnlineMission ? { canRunMissionAgent: true } : {}),
@@ -882,7 +1107,318 @@ export function createOnlineUIController(deps: OnlineUIControllerDeps) {
     }
   }
 
-  return { run, snapshot, refreshMissionsOnly }
+  /** Only roll back a still-pending travel entry that has NOT arrived yet and is STILL on its own session epoch (Merge Kid 5168). */
+  function canRollbackPendingVisit(target: NonNullable<typeof activeTravel>): boolean {
+    if (!target.entered || target.arrived || target.leftRoom) return false
+    if (target.expectedEpoch !== null && deps.currentSessionEpoch && deps.currentSessionEpoch() !== target.expectedEpoch) {
+      return false
+    }
+    return true
+  }
+
+  function abortActiveTravel(target: NonNullable<typeof activeTravel>, timedOut: boolean): void {
+    if (timedOut) target.timedOut = true
+    const wasActive = activeTravel === target
+    if (wasActive) activeTravel = null
+    if (!target.abort.signal.aborted) target.abort.abort()
+    if (wasActive) {
+      if (canRollbackPendingVisit(target)) {
+        target.leftRoom = true
+        going = undefined
+        deps.leaveRoom()
+        emit()
+      } else if (!target.entered) {
+        going = undefined
+        busy = undefined
+        emit()
+      }
+    }
+  }
+
+  /**
+   * Agent-driven Online Worlds travel (docs/missions/agents-online.md):
+   * Refreshes Mine by creation time, resolves newest/query/worldId with zero local-gallery fallback,
+   * shows Entering until the player stands in the target online world, enforces both engine cancel and
+   * a page-side deadline (settling and releasing immediately while fencing late completions from any
+   * replacement travel), and runs the arrival seam bound to the visit epoch.
+   */
+  async function travel(req: OnlineTravelRequest & { agentId?: string; requestId?: string }): Promise<OnlineTravelReply> {
+    if (busy || activeTravel) return { ok: false, outcome: 'busy' }
+    const abort = new AbortController()
+    const state = {
+      requestId: req.requestId || null,
+      abort,
+      timedOut: false,
+      entered: false,
+      arrived: false,
+      expectedEpoch: null as number | null,
+      leftRoom: false,
+    }
+    activeTravel = state
+    const isCurrent = () => activeTravel === state && !abort.signal.aborted
+    const isStale = () => !isCurrent()
+    const timeoutMs = deps.travelTimeoutMs ?? PAGE_TRAVEL_TIMEOUT_MS
+    const deadlineTimer = setTimeout(() => {
+      if (activeTravel !== state || abort.signal.aborted) return
+      abortActiveTravel(state, true)
+    }, timeoutMs)
+    notice = undefined
+    tripped = false
+
+    const finishTravel = () => {
+      clearTimeout(deadlineTimer)
+      if (activeTravel === state) activeTravel = null
+    }
+    const clearIfCurrent = (clearGoing = false) => {
+      if (activeTravel !== state) return
+      if (clearGoing) going = undefined
+      busy = undefined
+      emit()
+    }
+    const abortedOutcome = (): OnlineTravelOutcome => (state.timedOut ? 'timeout' : 'cancelled')
+
+    if (req.action === 'list') {
+      busy = 'Finding your online worlds…'
+      emit()
+      try {
+        const listedRes = await raceAbort(signInWithLists(isStale), abort.signal)
+        if (listedRes.aborted || isStale()) return { ok: false, outcome: abortedOutcome() }
+        const candidates = sortMineByCreatedAt(myWorlds)
+          .map(toSafeOnlineTravelWorld)
+          .filter((w): w is NonNullable<typeof w> => w !== null)
+        return { ok: true, outcome: 'listed', candidates }
+      } catch (err) {
+        if (isStale()) return { ok: false, outcome: abortedOutcome() }
+        safeFailure(err, 'Could not refresh your online worlds right now.')
+        return { ok: false, outcome: connected ? 'offline' : 'auth-failed' }
+      } finally {
+        clearIfCurrent(false)
+        finishTravel()
+      }
+    }
+
+    const pre = checkJoinEligible()
+    if (!pre.ok) {
+      notice = pre.reason
+      emit()
+      finishTravel()
+      return { ok: false, outcome: 'not-eligible' }
+    }
+
+    going = req.query ? (cleanOnlineText(req.query, 64) || 'the online world') : 'your newest online world'
+    busy = 'Entering…'
+    emit()
+
+    try {
+      const signed = await raceAbort(signInWithLists(isStale), abort.signal)
+      if (signed.aborted || isStale()) {
+        clearIfCurrent(true)
+        finishTravel()
+        return { ok: false, outcome: abortedOutcome() }
+      }
+    } catch (err) {
+      if (isStale()) {
+        finishTravel()
+        return { ok: false, outcome: abortedOutcome() }
+      }
+      safeFailure(err, 'Could not sign in to Online Oasis right now.')
+      clearIfCurrent(true)
+      finishTravel()
+      return { ok: false, outcome: connected ? 'offline' : 'auth-failed' }
+    }
+
+    const currentOnlineId = deps.currentOnlineWorldId?.() ?? null
+    const resolved = resolveOnlineTravelTarget(myWorlds, {
+      worldId: req.worldId,
+      query: req.query,
+      newest: req.newest,
+      currentOnlineWorldId: currentOnlineId,
+    })
+
+    if (resolved.outcome === 'none') {
+      clearIfCurrent(true)
+      finishTravel()
+      return { ok: true, outcome: 'none' }
+    }
+    if (resolved.outcome === 'not-found') {
+      clearIfCurrent(true)
+      finishTravel()
+      return { ok: false, outcome: 'not-found' }
+    }
+    if (resolved.outcome === 'ambiguous') {
+      clearIfCurrent(true)
+      finishTravel()
+      return { ok: true, outcome: 'ambiguous', candidates: resolved.candidates }
+    }
+    if (resolved.outcome === 'already-there') {
+      clearIfCurrent(true)
+      finishTravel()
+      const epoch = deps.currentSessionEpoch?.()
+      return {
+        ok: true,
+        outcome: 'already-there',
+        world: resolved.world,
+        ...(typeof epoch === 'number' ? { visitEpoch: epoch } : {}),
+      }
+    }
+
+    const epochBefore = deps.currentSessionEpoch?.() ?? 0
+    let started = false
+    try {
+      started = await goIn({ world: resolved.world.id }, resolved.world.name, abort.signal, isStale)
+    } catch (err) {
+      if (isStale()) {
+        finishTravel()
+        return { ok: false, outcome: abortedOutcome() }
+      }
+      safeFailure(err, 'Could not enter that online world right now.')
+      clearIfCurrent(true)
+      finishTravel()
+      return { ok: false, outcome: 'failed' }
+    }
+
+    if (!started) {
+      if (isStale()) {
+        finishTravel()
+        return { ok: false, outcome: abortedOutcome() }
+      }
+      const outcome: OnlineTravelOutcome = lastGoInFailure === 'cancelled'
+        ? abortedOutcome()
+        : lastGoInFailure === 'save-blocked'
+          ? 'save-blocked'
+          : 'not-eligible'
+      clearIfCurrent(true)
+      finishTravel()
+      return { ok: false, outcome }
+    }
+
+    state.entered = true
+    const expectedEpoch = deps.currentSessionEpoch ? deps.currentSessionEpoch() : epochBefore + 1
+    state.expectedEpoch = expectedEpoch
+    // Release `busy` now that `startEnter` is underway: `OnlineSign` keeps showing `Going to <name>…` until
+    // `onlineWorldIn === true`, while Go Local remains clickable if the owner decides to cancel.
+    clearIfCurrent(false)
+
+    try {
+      const arrival = deps.waitForOnlineArrival
+        ? await deps.waitForOnlineArrival(resolved.world.id, expectedEpoch, abort.signal)
+        : { ok: true as const, visitEpoch: expectedEpoch }
+
+      if (!arrival.ok) {
+        // Undo the pending entry (as Go Local does) ONLY if still on that pending visit epoch (Merge Goat #2 + Merge Kid 5168).
+        if ((abort.signal.aborted || arrival.outcome === 'timeout') && canRollbackPendingVisit(state)) {
+          state.leftRoom = true
+          if (activeTravel === state) {
+            going = undefined
+            emit()
+          }
+          deps.leaveRoom()
+        }
+        return { ok: false, outcome: abort.signal.aborted ? abortedOutcome() : arrival.outcome }
+      }
+
+      // Visit has arrived: never roll back this (or any later manual) visit on a subsequent cancel.
+      state.arrived = true
+      const stillOnArrivedVisit = () =>
+        !isStale()
+        && (!deps.currentSessionEpoch || deps.currentSessionEpoch() === arrival.visitEpoch)
+        && (!deps.currentOnlineWorldId || deps.currentOnlineWorldId() === resolved.world.id)
+
+      if (!stillOnArrivedVisit()) return { ok: false, outcome: abortedOutcome() }
+
+      const runBring = deps.onOnlineTravelArrived ?? runOnlineTravelArrivalHook
+      const broughtRes = await raceAbort(
+        runBring({
+          worldId: resolved.world.id,
+          worldName: resolved.world.name,
+          visitEpoch: arrival.visitEpoch,
+          agentId: req.agentId || '',
+        }),
+        abort.signal,
+      )
+      if (broughtRes.aborted || !stillOnArrivedVisit()) return { ok: false, outcome: abortedOutcome() }
+
+      return {
+        ok: true,
+        outcome: 'entered',
+        world: resolved.world,
+        visitEpoch: arrival.visitEpoch,
+        brought: broughtRes.value,
+      }
+    } catch {
+      return { ok: false, outcome: abort.signal.aborted ? abortedOutcome() : 'failed' }
+    } finally {
+      finishTravel()
+    }
+  }
+
+  function cancelTravel(requestId?: string): void {
+    if (!activeTravel) return
+    if (requestId && activeTravel.requestId && activeTravel.requestId !== requestId) return
+    abortActiveTravel(activeTravel, false)
+  }
+
+  return { run, travel, cancelTravel, snapshot, refreshMissionsOnly }
+}
+
+const TRAVEL_ARRIVAL_TIMEOUT_MS = 25_000
+const PAGE_TRAVEL_TIMEOUT_MS = 28_000
+
+/** Wait until the Zustand collab session actually stands inside `targetWorldId` for `expectedEpoch`. */
+export function waitForCollabOnlineArrival(
+  targetWorldId: string,
+  expectedEpoch: number,
+  signal: AbortSignal,
+  timeoutMs = TRAVEL_ARRIVAL_TIMEOUT_MS,
+): Promise<{ ok: true; visitEpoch: number } | { ok: false; outcome: OnlineTravelOutcome }> {
+  return new Promise(resolve => {
+    let settled = false
+    let unsub: (() => void) | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const finish = (res: { ok: true; visitEpoch: number } | { ok: false; outcome: OnlineTravelOutcome }) => {
+      if (settled) return
+      settled = true
+      if (timer !== null) clearTimeout(timer)
+      if (unsub) unsub()
+      signal.removeEventListener('abort', onAbort)
+      resolve(res)
+    }
+
+    const onAbort = () => finish({ ok: false, outcome: 'cancelled' })
+
+    const inspect = () => {
+      const s = useCollabSession.getState()
+      if (s.epoch !== expectedEpoch) {
+        finish({ ok: false, outcome: 'cancelled' })
+        return
+      }
+      if (s.restoringLocal || s.role !== 'online') {
+        finish({ ok: false, outcome: s.message ? classifyOnlineTravelFailure(s.message) : 'cancelled' })
+        return
+      }
+      if (s.status === 'ended' || s.status === 'error') {
+        finish({ ok: false, outcome: classifyOnlineTravelFailure(s.message) })
+        return
+      }
+      if (s.status === 'live' && s.onlineWorldIn && s.onlineWorld) {
+        if (s.onlineWorld.id === targetWorldId) {
+          finish({ ok: true, visitEpoch: s.epoch })
+        } else {
+          finish({ ok: false, outcome: 'failed' })
+        }
+      }
+    }
+
+    if (signal.aborted) {
+      onAbort()
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    timer = setTimeout(() => finish({ ok: false, outcome: 'timeout' }), timeoutMs)
+    unsub = useCollabSession.subscribe(() => inspect())
+    inspect()
+  })
 }
 
 /** React hook producing the `OnlineUI` value for `<OnlineUIProvider value={...}>` on local Oasis pages. */
@@ -928,6 +1464,7 @@ export function useOnlineUIAdapter(localDisplayName: () => string): AdapterOnlin
           return { ok: true }
         },
         lastVisited: lastOnlineWorld,
+        lastVisitedName: lastOnlineWorldName,
         flushLocalSaves: () => flushLocalSavesBeforeOnline(),
         localDisplayName: () => nameRef.current() || 'Player',
         startEnter: (payload, returnLocalId) => {
@@ -955,6 +1492,13 @@ export function useOnlineUIAdapter(localDisplayName: () => string): AdapterOnlin
           return { bookedIds, cappedIds, xpAwarded, capped: data.capped === true }
         },
         runOnlineMission: async payload => getAgentEngineClient().cmd('runOnlineMission', payload),
+        currentOnlineWorldId: () => {
+          const s = useCollabSession.getState()
+          return s.role === 'online' && !s.restoringLocal && s.onlineWorldIn ? (s.onlineWorld?.id ?? null) : null
+        },
+        currentSessionEpoch: () => useCollabSession.getState().epoch,
+        waitForOnlineArrival: (targetWorldId, expectedEpoch, signal) =>
+          waitForCollabOnlineArrival(targetWorldId, expectedEpoch, signal),
         onChange: () => setTick(t => t + 1),
       }),
     [setMissionsFence],
@@ -962,8 +1506,29 @@ export function useOnlineUIAdapter(localDisplayName: () => string): AdapterOnlin
 
   useEffect(() => onCollabMissionsChanged(() => { void controller.refreshMissionsOnly() }), [controller])
 
+  useEffect(() => {
+    if (isCollabSite()) return
+    const unregister = getAgentEngineClient().setOnlineTravelHandler(
+      req => controller.travel({
+        requestId: req.requestId,
+        action: req.action,
+        agentId: req.agentId,
+        worldId: req.worldId,
+        query: req.query,
+        newest: req.newest,
+      }),
+      getOnlineTravelTabId(),
+      requestId => controller.cancelTravel(requestId),
+    )
+    return () => {
+      controller.cancelTravel()
+      unregister()
+    }
+  }, [controller])
+
   const visited = role === 'online' && onlineWorldIn ? onlineWorld?.id : undefined
-  useEffect(() => { if (visited) rememberOnlineWorld(visited) }, [visited])
+  const visitedName = visited ? onlineWorld?.name ?? '' : ''
+  useEffect(() => { if (visited) rememberOnlineWorld(visited, visitedName) }, [visited, visitedName])
 
   return controller.snapshot({ role, restoringLocal, onlineWorld, onlineIsHost, room, message, onlineWorldIn })
 }

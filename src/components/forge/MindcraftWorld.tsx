@@ -21,7 +21,6 @@ import { useGLTF } from '@react-three/drei'
 import * as THREE from 'three'
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 import { MissionCard3D, MATURITY_ACCENTS, type MissionData } from './MissionCard3D'
-import { useOasisStore } from '../../store/oasisStore'
 import { useAudioManager, type SoundEvent } from '../../lib/audio-manager'
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -438,13 +437,12 @@ class MissionImageErrorBoundary extends React.Component<
 // CLICKABLE MISSION — click selects the mission in the store
 // ═══════════════════════════════════════════════════════════════════════════
 
-function ClickableMission({ mission, position, rotation }: {
+function PlacedMission({ mission, position, rotation }: {
   mission: MissionData; position: [number, number, number]; rotation: [number, number, number]
 }) {
-  const setMissionId = useOasisStore(s => s.setMindcraftSelectedMissionId)
   return (
     <group position={position} rotation={new THREE.Euler(...rotation)}
-      onClick={(e) => { e.stopPropagation(); setMissionId(mission.id) }}>
+      onClick={(e) => e.stopPropagation()}>
       <MissionImageErrorBoundary fallback={
         <mesh position={[0, 1, 0]}>
           <boxGeometry args={[2, 2, 0.1]} />
@@ -544,7 +542,7 @@ export function MindcraftWorld() {
       </Suspense>
 
       {placed.map(({ mission, position, rotation }) => (
-        <ClickableMission
+        <PlacedMission
           key={`mission-${mission.id}`}
           mission={mission}
           position={position}

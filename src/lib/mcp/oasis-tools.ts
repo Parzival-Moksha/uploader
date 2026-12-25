@@ -9,6 +9,7 @@
 // ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 
 import 'server-only'
+import { engineHttpBase } from '../agent-engine-http'
 
 import { modelGuide, readModel, storeModel, withModelImport } from './model-import'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -20,12 +21,15 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isLoopbackHost } from '../local-token'
 import { CRAFT_TEXTURE_PRESETS as CRAFT_TEXTURE_LIBRARY } from '../forge/craft-textures'
 
 import { prisma } from '../db'
 import { ASSET_CATALOG, resolveCatalogAssetDefinition } from '@/components/scene-lib/constants'
 import type { WorldState } from '../forge/world-persistence'
+import { keepSafetyCopy } from '../forge/world-safety-copy'
 import type { CatalogPlacement, CraftedScene, WorldLight } from '../conjure/types'
 import { DEFAULT_FRAME_ID, offeredFrameIds, resolveFrameId } from '../frames/frame-registry.js'
 import type { ConjuredAsset, PostProcessAction, ProviderName } from '../conjure/types'
@@ -84,8 +88,6 @@ import { panelTakesAnyValue } from '../studio/station-panel'
 const CATALOG_MAP = new Map(ASSET_CATALOG.map(a => [a.id, a]))
 // This page server's own address (oasis.mjs sets OASIS_URL; Next's -p port as PORT otherwise): never another copy's.
 const INTERNAL_OASIS_BASE_URL = process.env.OASIS_URL || `http://127.0.0.1:${process.env.PORT || 4516}`
-/** This copy's engine (oasis.mjs sets both names): a job runner tells only its own engine (0.7.8 gate, 6 Dec). */
-const INTERNAL_ENGINE_URL = (process.env.OASIS_ENGINE_URL || process.env.OASIS_ENGINE_HTTP_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '')
 // Inherit userId from env so MCP-created worlds match the browser's userId filter.
 // Falls back to 'local-user' for fresh installs without ADMIN_USER_ID.
 const LOCAL_USER_ID = process.env.ADMIN_USER_ID || 'local-user'
@@ -337,6 +339,8 @@ function parseSpatialWebOptions(value: unknown): SpatialWebOption[] | undefined 
 export interface OasisToolContext {
   /** Granted by the local transports for agent requests, never accepted in args. */
   allowModelImport?: boolean
+  /** Granted only by local loopback MCP headers for engine-bound online travel, never accepted in args. */
+  agentSecret?: string
   source?: 'local' | 'api' | 'relay' | 'mcp' | 'merlin' | 'smoke' | string
   userId?: string
   worldId?: string
@@ -350,6 +354,7 @@ export interface OasisToolContext {
 
 interface ResolvedOasisToolContext {
   allowModelImport?: boolean
+  agentSecret?: string
   source: string
   userId: string
   mode: OasisMode
@@ -422,6 +427,9 @@ function resolveToolContext(
     requireExplicitWorld: context.requireExplicitWorld ?? (mode === 'hosted' && source === 'relay'),
     mutating: MUTATING_TOOLS.has(name),
     allowModelImport: mode === 'local' && context.allowModelImport === true && (source === 'api' || source === 'mcp'),
+    ...(mode === 'local' && (source === 'api' || source === 'mcp') && typeof context.agentSecret === 'string' && context.agentSecret.trim()
+      ? { agentSecret: context.agentSecret.trim() }
+      : {}),
     system: Boolean(context.system),
     admin: Boolean(context.admin),
     forkedWorldIds: new Map(),
@@ -1106,6 +1114,7 @@ async function saveWorldState(worldId: string, state: WorldState): Promise<void>
       creatorName: true,
       creatorAvatar: true,
       thumbnailUrl: true,
+      data: true,
     },
   })
   if (!target) {
@@ -1134,6 +1143,8 @@ async function saveWorldState(worldId: string, state: WorldState): Promise<void>
   const updatedAt = new Date()
   // The saved world's own time is the row's (a page that loads it takes the row's time; one save, one time).
   state.savedAt = updatedAt.toISOString()
+  // A tool that empties the world (clear_world, the last remove) leaves a copy behind.
+  await keepSafetyCopy(worldId, target.data, state, { routine: false })
   try {
     await prisma.world.update({
       // Only if nobody saved the world since this tool loaded it (atomic: the row must still carry that time).
@@ -2273,7 +2284,7 @@ tools.studio_run = async (args) => {
   const r = await startStudioRun(ty, verb, args.job, {
     studioRoot: root,
     base: INTERNAL_OASIS_BASE_URL,
-    engine: INTERNAL_ENGINE_URL,
+    engine: engineHttpBase(),
     agent: studioAgentName(),
     build: studioBuildTarget(key, verb, args.job, startedAt),
   })
@@ -3859,7 +3870,99 @@ tools.clear_world = async (args) => {
 
 // ─═̷─═̷─ WORLD MANAGEMENT ─═̷─═̷─
 
+function isOnlineTravelToolArgs(toolName: 'load_world' | 'list_worlds', args: Record<string, unknown>): boolean {
+  if (toolName === 'list_worlds') return args.online === true
+  if (args.online === true) return true
+  const hasWorldId = validStr(args.worldId, '').trim().length > 0
+  return !hasWorldId && (args.newest === true || validStr(args.query || args.search || args.name, '').trim().length > 0)
+}
+
+function readLocalEngineToken(): string {
+  const envToken = (process.env.OASIS_LOCAL_TOKEN || '').trim()
+  if (envToken) return envToken
+  const file = process.env.OASIS_TOKEN_FILE || join(process.env.OASIS_DATA_DIR || join(homedir(), '.oasis'), 'token')
+  try {
+    return readFileSync(file, 'utf-8').trim()
+  } catch {
+    return ''
+  }
+}
+
+async function callEngineOnlineTravel(
+  action: 'enter' | 'list',
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  const context = currentToolContext()
+  if (context.mode !== 'local' || !context.agentSecret) {
+    return {
+      ok: false,
+      message: 'Online travel is only available from an agent on your local Oasis engine tied to the installed tab where you asked. Not falling back to the local gallery.',
+      data: { outcome: 'no-tab' },
+    }
+  }
+  const base = engineHttpBase()
+  if (!base) {
+    return { ok: false, message: 'Local agent engine URL is invalid. Not falling back to the local gallery.', data: { outcome: 'offline' } }
+  }
+  if (!isLoopbackHost(new URL(base).host)) {
+    return { ok: false, message: 'Online travel refuses non-loopback engine addresses. Not falling back to the local gallery.', data: { outcome: 'denied' } }
+  }
+  const worldId = validStr(args.worldId, '').trim()
+  const query = validStr(args.query || args.search || args.name, '').trim().slice(0, 64)
+  const newest = args.newest === true || (action === 'enter' && !worldId && !query)
+  const token = readLocalEngineToken()
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    'x-oasis-agent-secret': context.agentSecret,
+    ...(token ? { 'x-oasis-token': token } : {}),
+  }
+  try {
+    const res = await fetch(`${base}/api/cmd`, {
+      redirect: 'error',
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        cmd: 'onlineTravel',
+        action,
+        ...(worldId ? { worldId } : {}),
+        ...(query ? { query } : {}),
+        ...(newest ? { newest: true } : {}),
+      }),
+      signal: AbortSignal.timeout(35_000),
+    })
+    const body = await res.json().catch(() => null) as { ok?: boolean; data?: { ok?: boolean; outcome?: string; message?: string; world?: unknown; candidates?: unknown; visitEpoch?: number; brought?: unknown } } | null
+    const payload = body?.data && typeof body.data === 'object' ? body.data : null
+    if (payload && typeof payload.outcome === 'string' && typeof payload.message === 'string') {
+      return {
+        ok: Boolean(payload.ok),
+        message: payload.message,
+        data: {
+          outcome: payload.outcome,
+          ...(payload.world ? { world: payload.world } : {}),
+          ...(payload.candidates ? { candidates: payload.candidates } : {}),
+          ...(payload.visitEpoch !== undefined ? { visitEpoch: payload.visitEpoch } : {}),
+          ...(payload.brought ? { brought: payload.brought } : {}),
+        },
+      }
+    }
+    return {
+      ok: false,
+      message: 'Could not complete online travel through the local agent engine. Not falling back to the local gallery.',
+      data: { outcome: 'failed' },
+    }
+  } catch {
+    return {
+      ok: false,
+      message: 'Local agent engine could not be reached for online travel. Not falling back to the local gallery.',
+      data: { outcome: 'offline' },
+    }
+  }
+}
+
 tools.list_worlds = async (args) => {
+  if (isOnlineTravelToolArgs('list_worlds', args)) {
+    return callEngineOnlineTravel('list', args)
+  }
   const query = validStr(args.query || args.search || args.name, '')
   const limit = Math.max(1, Math.min(50, Math.floor(validNum(args.limit, 50))))
   const visibleWorlds = (query
@@ -3880,6 +3983,9 @@ tools.list_worlds = async (args) => {
 }
 
 tools.load_world = async (args) => {
+  if (isOnlineTravelToolArgs('load_world', args)) {
+    return callEngineOnlineTravel('enter', args)
+  }
   const worldId = validStr(args.worldId, '')
   if (!worldId) return { ok: false, message: 'worldId is required.' }
   const state = await loadWorldById(worldId)

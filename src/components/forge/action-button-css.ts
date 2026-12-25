@@ -14,9 +14,15 @@ export const ACTION_BUTTON_CSS = `
 [data-mab="blue"] { --mab-accent: #7dd3fc; --mab-plate: url(/ui/rail/plate-blue.png); }
 [data-mab="violet"] { --mab-accent: #c4b5fd; --mab-plate: url(/ui/rail/plate-violet.png); }
 [data-mab="silver"] { --mab-accent: #e2e8f0; --mab-plate: url(/ui/rail/plate-silver.png); }
-[data-kit-style="forged"] .mab { border: 0; border-radius: 4px; background: var(--mab-plate) center / 100% 100% no-repeat; color: #f1dca8; font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; font-weight: 700; text-shadow: 0 1px 0 rgba(0,0,0,0.95), 0 0 6px rgba(0,0,0,0.8); filter: drop-shadow(0 4px 6px rgba(0,0,0,0.55)); }
+[data-kit-style="forged"] .mab { border: 0; border-radius: 4px; padding-inline: 18px; letter-spacing: 0.07em; background: var(--mab-plate) center / 100% 100% no-repeat; color: #f1dca8; font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; font-weight: 700; text-shadow: 0 1px 0 rgba(0,0,0,0.95), 0 0 6px rgba(0,0,0,0.8); filter: drop-shadow(0 4px 6px rgba(0,0,0,0.55)); }
 [data-kit-style="forged"] .mab::after { border-radius: 6px; }
 [data-kit-style="forged"] .mab[data-mab-big] { font-size: 13px; }
+[data-kit-style="parchment"] .mab { border: 1.5px solid #6e4a22; border-radius: 5px; padding-inline: 14px; letter-spacing: 0.08em; background: linear-gradient(180deg, #efe0b9 0%, #dcc18b 100%); color: #34210a; font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; font-weight: 800; box-shadow: inset 0 1px 0 rgba(255,250,232,0.75), 0 3px 8px rgba(42,24,6,0.45); }
+[data-kit-style="parchment"] .mab[data-mab="gold"] { border-color: #4a2d0c; background: linear-gradient(180deg, #8a5a26 0%, #6a4116 100%); color: #fbecc8; }
+[data-kit-style="parchment"] .mab[data-mab="red"] { border-color: #7b1d14; background: linear-gradient(180deg, #9f2d21 0%, #7b1d14 100%); color: #fff0ea; }
+[data-kit-style="rune"] .mab { border: 1.5px solid #b89358; border-radius: 5px; padding-inline: 14px; letter-spacing: 0.08em; background: #1b130b; color: #f0d199; font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; font-variant: small-caps; font-weight: 700; box-shadow: inset 0 0 0 1px rgba(214,178,116,0.22), 0 3px 10px rgba(0,0,0,0.65); }
+[data-kit-style="rune"] .mab[data-mab="gold"] { border-color: #f0d199; background: #362511; color: #fff2cf; }
+[data-kit-style="rune"] .mab[data-mab="red"] { border-color: #c0553f; background: #3a1712; color: #ffd4ca; }
 @media (max-height: 480px) and (pointer: coarse) { .mab[data-mab-big] { height: 52px; } }
 @media (prefers-reduced-motion: reduce) { .mab { transition: none; animation: none !important; } .mab:active:not(:disabled) { scale: none; } .mab[data-flash]::after { animation: none; } }
 `

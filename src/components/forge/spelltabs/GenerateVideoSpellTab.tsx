@@ -10,8 +10,8 @@ import { VideoBody } from './bodies/VideoBody'
 
 const SPELL_ID = 'text-to-video'
 
-export function GenerateVideoSpellTab() {
-  const [isOpen, setIsOpen] = useState(false)
+export function GenerateVideoSpellTab({ initialOpen = false }: { initialOpen?: boolean } = {}) {
+  const [isOpen, setIsOpen] = useState(initialOpen)
 
   useEffect(() => {
     const onOpen = (event: Event) => {

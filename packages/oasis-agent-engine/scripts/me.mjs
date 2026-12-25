@@ -5,6 +5,9 @@
 //                                    agents share it. Files only:
 //                                    no engine needed. Refuses anything shaped like a key or a token.
 //   node me.mjs card                 who you are: name, role, voice, look, place, your own words; and the card's file
+//   node me.mjs inbox                the messages waiting for you while your turn runs, oldest first, who and what
+//                                    (not on Claude, a message reaches you only when your turn ends). They still
+//                                    arrive then, marked as read. Only your own inbox (inbox.js)
 //   node me.mjs look                 a front picture of your avatar, saved as a file (read it to see it)
 //   node me.mjs around               four pictures of what is around you: ahead, right, behind, left
 //   node me.mjs who "<text>"         your own who-you-are, a few sentences ("" clears it)
@@ -66,6 +69,7 @@ import { OASIS_ROOT, setting } from '../src/settings.js';
 import { withMissionLock } from '../src/mission-file-lock.js';
 import { THREAD_TEXT_MAX, agentReplies, answeredInTalk, formatAnsweredInTalkNote, headerValue, holderOf, parseThread, reopenMission, threadStamp } from '../src/mission-thread.js';
 import { commandForms } from '../src/shell-arg.js';
+import { formatInbox } from '../src/inbox.js';
 const args = process.argv.slice(2);
 const flag = (name) => { const i = args.indexOf(name); if (i === -1) return null; const value = args[i + 1]; args.splice(i, 2); return value || null; };
 // Only the agent this runs in (origin.js, 28 Nov): no --agent or --session, so nobody speaks for another.
@@ -236,6 +240,10 @@ try {
   if (action === 'card') {
     need();
     printCard(await cmd({ cmd: 'getCharacter', agent }));
+  } else if (action === 'inbox') {
+    need();
+    const r = await cmd({ cmd: 'inbox' });
+    console.log(r?.readsInTurn ? 'You read your messages during your turn (Claude): nothing waits here.' : formatInbox(r || {}));
   } else if (action === 'who' || action === 'role') {
     need();
     if (!rest.length) throw new Error(`what should it say? node me.mjs ${action} "<text>"`);
@@ -365,7 +373,7 @@ try {
     need();
     await come(rest);
   } else {
-    console.log('usage: node me.mjs card | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | send "<file>" | video "<title>" <file> [--until YYYY-MM-DD] | shipped "<line>" [--area X] | compact ["<what to keep>"] | window <200k|default> | thread <carbon|silicon> <file> "<answer>" [--needs-you] | answered <file> "<his words>" | reopen <carbon|silicon> <file> "<reason>" | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
+    console.log('usage: node me.mjs card | inbox | look | around | who "<text>" | role "<sentence>" | home [here | <x> <z> | clear] | come "<why>" | come later | send "<file>" | video "<title>" <file> [--until YYYY-MM-DD] | shipped "<line>" [--area X] | compact ["<what to keep>"] | window <200k|default> | thread <carbon|silicon> <file> "<answer>" [--needs-you] | answered <file> "<his words>" | reopen <carbon|silicon> <file> "<reason>" | remember "<title>" "<hook>" --fact "<fact>"   (always about the agent it runs in)');
     process.exitCode = action ? 1 : 0;
   }
 } catch (error) {

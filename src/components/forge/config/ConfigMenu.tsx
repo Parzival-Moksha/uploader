@@ -19,6 +19,7 @@ import { ExperimentsTab } from './tabs/ExperimentsTab'
 import { MiscTab } from './tabs/MiscTab'
 import { CONFIG_TAB_EVENT, takeRequestedConfigTab } from './config-tab-request'
 import { SettingsLookControls } from './SettingsLookControls'
+import { useIsHostedOasis } from '@/lib/oasis-mode-client'
 
 export interface ConfigMenuProps {
   /** Settings menu opacity slider (lives in Scene.tsx state). */
@@ -43,6 +44,20 @@ const WIDE_CSS = `
   .oasis-settings-body[data-flow="columns"] > div > :not(section) > * { break-inside: avoid; }
   .oasis-settings-body[data-flow="columns"] > div > * { margin-top: 0 !important; margin-bottom: 14px; }
   .oasis-settings-body { padding: 16px 22px 24px; }
+}
+@media (max-width: 700px) {
+  /* Portrait phone: balanced 4x2 grid for the 8 tabs (never a 7+1 orphan row at Medium/Large text). */
+  .oasis-settings .oasis-settings-tabs { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 4px; overflow-x: visible !important; }
+  .oasis-settings .oasis-settings-tabs > button { flex: none !important; justify-content: center; min-width: 0; padding: 6px 4px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  /* Landscape phone: compact single-row header + single scrollable tab strip so the 390px viewport stays generous for settings content. */
+  .oasis-settings .oasis-settings-head { padding: 6px 8px 5px !important; }
+  .oasis-settings .oasis-settings-head-row { margin-bottom: 4px !important; gap: 6px !important; }
+  .oasis-settings .oasis-settings-crest, .oasis-settings .oasis-settings-subtitle { display: none !important; }
+  .oasis-settings .oasis-settings-tabs { display: flex !important; flex-wrap: nowrap !important; overflow-x: auto !important; gap: 4px; }
+  .oasis-settings .oasis-settings-tabs > button { flex: 0 0 auto !important; padding: 4px 7px !important; }
+  .oasis-settings .oasis-settings-tabs > button > span:last-child { font-size: 10px !important; }
 }
 `
 
@@ -76,17 +91,26 @@ function SettingsCrest() {
 }
 
 export function ConfigMenu({ menuOpacity, onMenuOpacityChange, consoleControl, initialTab = 'graphics' }: ConfigMenuProps) {
-  const [activeTab, setActiveTab] = useState<ConfigTabId>(() => takeRequestedConfigTab() || initialTab)
+  const hosted = useIsHostedOasis()
+  const visibleTabs = hosted ? CONFIG_TABS.filter(t => t.id !== 'agents') : CONFIG_TABS
+  const [activeTab, setActiveTab] = useState<ConfigTabId>(() => {
+    const requested = takeRequestedConfigTab() || initialTab
+    return hosted && requested === 'agents' ? 'graphics' : requested
+  })
   // Asked for a tab while open (the main menu's service lights: Misc).
   useEffect(() => {
     const onTab = (event: Event) => {
       const tab = (event as CustomEvent<{ tab?: ConfigTabId }>).detail?.tab
-      if (tab) { takeRequestedConfigTab(); setActiveTab(tab) }
+      if (tab) {
+        takeRequestedConfigTab()
+        setActiveTab(hosted && tab === 'agents' ? 'graphics' : tab)
+      }
     }
     window.addEventListener(CONFIG_TAB_EVENT, onTab)
     return () => window.removeEventListener(CONFIG_TAB_EVENT, onTab)
-  }, [])
+  }, [hosted])
 
+  const effectiveTab: ConfigTabId = hosted && activeTab === 'agents' ? 'graphics' : activeTab
   const tabProps = { menuOpacity, onMenuOpacityChange, consoleControl }
   const settingsZoom = useSettingsZoom()
 
@@ -96,13 +120,13 @@ export function ConfigMenu({ menuOpacity, onMenuOpacityChange, consoleControl, i
       <style>{[settingsTextCss('.oasis-settings', settingsZoom), parchmentInkCss('.oasis-settings'), settingsSelectCss('.oasis-settings')].join(' ')}</style>
       <style>{WIDE_CSS}</style>
       {/* ─═̷─═̷─ HEADER ─═̷─═̷─ */}
-      <div className="shrink-0 bg-black/20 border-b border-white/10 px-3 pt-3 pb-2 max-[700px]:px-2 max-[700px]:pt-2">
-        <div className="flex flex-wrap items-center gap-3 mb-2">
-          <SettingsCrest />
+      <div className="oasis-settings-head shrink-0 bg-black/20 border-b border-white/10 px-3 pt-3 pb-2 max-[700px]:px-2 max-[700px]:pt-2">
+        <div className="oasis-settings-head-row flex flex-wrap items-center gap-3 mb-2">
+          <div className="oasis-settings-crest shrink-0"><SettingsCrest /></div>
           <div className="min-w-0 min-w-[120px] flex-1 [@media(max-width:700px)_and_(min-height:481px)]:order-1">
             <div className="text-[12px] font-black uppercase tracking-[0.18em] text-white">Settings</div>
-            <div className="mt-0.5 text-[10px] uppercase tracking-[0.12em] text-white/42 truncate">
-              {CONFIG_TABS.find(t => t.id === activeTab)?.tooltip}
+            <div className="oasis-settings-subtitle mt-0.5 text-[10px] uppercase tracking-[0.12em] text-white/42 truncate">
+              {visibleTabs.find(t => t.id === effectiveTab)?.tooltip}
             </div>
           </div>
           {/* On a phone held upright the text size takes a row of its own under the title (it was squeezing the title to nothing and sitting behind it). */}
@@ -124,12 +148,13 @@ export function ConfigMenu({ menuOpacity, onMenuOpacityChange, consoleControl, i
 
         {/* ─═̷─═̷─ TAB ROW ─═̷─═̷─ */}
         <div className="oasis-settings-tabs flex items-center gap-1 overflow-x-auto" style={{ scrollbarWidth: 'thin' }}>
-          {CONFIG_TABS.map(tab => {
-            const active = activeTab === tab.id
+          {visibleTabs.map(tab => {
+            const active = effectiveTab === tab.id
             return (
               <button
                 key={tab.id}
                 type="button"
+                data-config-tab={tab.id}
                 title={tab.tooltip}
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex-shrink-0 flex items-center gap-1.5 rounded-md border px-2 py-1.5 transition-all cursor-pointer ${
@@ -147,15 +172,15 @@ export function ConfigMenu({ menuOpacity, onMenuOpacityChange, consoleControl, i
       </div>
 
       {/* ─═̷─═̷─ CONTENT ─═̷─═̷─ */}
-      <div data-flow={ONE_COLUMN_TABS.has(activeTab) ? 'one' : 'columns'} className="oasis-settings-body min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 pb-5 max-[700px]:p-2 max-[700px]:pb-[calc(env(safe-area-inset-bottom)+1rem)]" style={{ scrollbarWidth: 'thin' }}>
-        {activeTab === 'graphics' && <GraphicsTab {...tabProps} />}
-        {activeTab === 'fonts' && <FontsTab />}
-        {activeTab === 'sound' && <SoundTab />}
-        {activeTab === 'controls' && <ControlsTab />}
-        {activeTab === 'vfx' && <WorldVfxTab />}
-        {activeTab === 'agents' && <AgentsTab />}
-        {activeTab === 'experiments' && <ExperimentsTab />}
-        {activeTab === 'misc' && <MiscTab {...tabProps} />}
+      <div data-flow={ONE_COLUMN_TABS.has(effectiveTab) ? 'one' : 'columns'} className="oasis-settings-body min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 pb-5 max-[700px]:p-2 max-[700px]:pb-[calc(env(safe-area-inset-bottom)+1rem)]" style={{ scrollbarWidth: 'thin' }}>
+        {effectiveTab === 'graphics' && <GraphicsTab {...tabProps} />}
+        {effectiveTab === 'fonts' && <FontsTab />}
+        {effectiveTab === 'sound' && <SoundTab />}
+        {effectiveTab === 'controls' && <ControlsTab />}
+        {effectiveTab === 'vfx' && <WorldVfxTab />}
+        {effectiveTab === 'agents' && !hosted && <AgentsTab />}
+        {effectiveTab === 'experiments' && <ExperimentsTab />}
+        {effectiveTab === 'misc' && <MiscTab {...tabProps} />}
       </div>
     </div>
   )

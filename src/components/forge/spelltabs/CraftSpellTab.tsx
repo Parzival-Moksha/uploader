@@ -15,8 +15,8 @@ import { useCraftSpellContent } from './bodies/CraftSpellBody'
 
 const SPELL_ID = 'text-to-3d'
 
-export function CraftSpellTab() {
-  const [isOpen, setIsOpen] = useState(false)
+export function CraftSpellTab({ initialOpen = false }: { initialOpen?: boolean } = {}) {
+  const [isOpen, setIsOpen] = useState(initialOpen)
   const frameOnClose = useFrameOnClose(isOpen, 'craft')
   const content = useCraftSpellContent({
     active: isOpen,

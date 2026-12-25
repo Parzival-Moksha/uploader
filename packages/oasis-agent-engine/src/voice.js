@@ -87,7 +87,7 @@ export function villageNoteFor(from, canSay, ownerOpen = false, ownTurn = false)
 }
 
 /** A text block that is one of the engine's own notes (eyes caption, voice note, who-you-are note): for the model, not for the thread. */
-export const ENGINE_NOTE = /^\[Oasis (eyes|voice|you|schedule|account|process|memory): [^\]]*\]$/;
+export const ENGINE_NOTE = /^\[Oasis (eyes|voice|you|schedule|account|process|memory|inbox): [^\]]*\]$/;
 
 /** A reply without its spoken line, for places that only show text (Telegram). */
 export function stripSpoken(text) {

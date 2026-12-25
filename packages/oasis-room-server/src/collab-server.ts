@@ -28,6 +28,7 @@ import { bodyWithin } from './collab-body-clock.js'
 import { WORLD_ASSET_LIMITS } from './collab-world-assets.js'
 import { CollabHub, COLLAB_DEFAULTS, type CollabOptions, type CollabSeatRef } from './collab-hub.js'
 import { CollabVoice, collabVoiceConfigFromEnv } from './collab-voice.js'
+import { COLLAB_VOICE_SOCKET, collabVoiceLine } from './collab-voice-line.js'
 import { CollabVoiceRuntime } from './collab-voice-runtime.js'
 import { CollabOnline, onlineRoute } from './collab-online.js'
 import { CreatorList } from './collab-identity.js'
@@ -333,7 +334,9 @@ async function main(): Promise<void> {
   } else {
     console.log('[collab] online worlds off: no COLLAB_DATA_DIR or DEMO_DATA')
   }
-  const { stop } = await startCollabServer({ createSecret, bind, port, publicOrigin, voice, voiceDataDir: dataDir, online })
+  // On the live machine (the doorman always hands down its public https address) LiveKit is reached by the line only.
+  const voiceRequest = publicOrigin.startsWith('https://') ? collabVoiceLine(COLLAB_VOICE_SOCKET, null) : undefined
+  const { stop } = await startCollabServer({ createSecret, bind, port, publicOrigin, voice, voiceDataDir: dataDir, voiceRequest, online })
   console.log(`[collab] listening on ${bind}:${port} (rooms ${COLLAB_DEFAULTS.maxRooms}, people ${COLLAB_DEFAULTS.maxPeople}, payload ${COLLAB_DEFAULTS.maxPayload})`)
   const quit = () => { void stop().finally(() => { store?.close(); process.exit(0) }) }
   process.on('SIGTERM', quit)

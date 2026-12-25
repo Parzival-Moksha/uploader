@@ -28,6 +28,7 @@ import { ASSET_CATALOG } from '../components/scene-lib/constants'
 import { useOasisStore } from '../store/oasisStore'
 import { useThumbnailStore } from '../lib/thumbnail-store'
 import { isProceduralPath } from '@/lib/procedural-objects'
+import { isHostedBuild } from '../lib/hosted-build'
 
 const OASIS_BASE = process.env.NEXT_PUBLIC_BASE_PATH || ''
 const THUMB_SIZE = 192
@@ -52,7 +53,7 @@ function shouldRunUnifiedThumbnailQueue(): boolean {
   } catch {
     return false
   }
-  return process.env.NEXT_PUBLIC_OASIS_MODE !== 'hosted'
+  return !isHostedBuild()
 }
 
 // ░▒▓ First sight: the catalog asks for its pictures; the ids it shows go first ▓▒░

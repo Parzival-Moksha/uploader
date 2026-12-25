@@ -25,6 +25,8 @@ export function smokeHome(tmp, { keep = [] } = {}) {
     OASIS_GRILL_FILE: path.join(tmp, 'open.md'),
     OASIS_TODAY_FILE: path.join(tmp, 'oasis-today.md'),
     CLAUDE_CONFIG_DIR: path.join(tmp, 'claude'),
+    OASIS_PLAN_MOVE: 'wait', // no agent of a test moves by itself to an app that is really installed here (plan-move.js)
+    OASIS_CONFIRM_DIALOG: 'no', // a test never opens a Yes/No window on the desktop of whoever is at the PC (confirm.js; 24 Dec)
     OASIS_KEEP_ENV: ['FAKE_CLAUDE_STATE', 'FAKE_CLAUDE_LOG', ...keep].join(','),
   };
 }

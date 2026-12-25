@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
     const result = await completeWorkMission(input, village.agents)
     if (!result.ok) return fail(result.status, result.error)
     const { snapshot, duplicate, messages } = result
-    const sent = await Promise.all(messages.map(({ agent, text }) => send(village, agent, text)))
+    const sent = await Promise.all(messages.map(({ agent, text }) => send(village, agent, text, input.file)))
     if (sent.length && sent.every(Boolean)) await confirmCompletion(input, result.receipt).catch(() => {})
     const warning = sent.includes(false) || result.unconfirmed ? 'Done saved. Agent delivery could not be confirmed.' : ''
     const board = !duplicate && lane === 'carbon' ? await rewriteBoard() : ''

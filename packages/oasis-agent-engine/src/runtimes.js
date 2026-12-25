@@ -87,6 +87,7 @@ function run(file, args, ms = 8000, extraEnv = null) {
         if (err && err.code !== 0 && !out) return finish(null);
         finish(String(out || errOut || '').trim());
       });
+      child.stdin?.on('error', () => { /* it is gone */ });
       child.stdin?.end();
     } catch { finish(null); }
   });

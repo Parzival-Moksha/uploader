@@ -1415,7 +1415,6 @@ export function RealtimePanel({
                 toolOk = response.ok && result.ok !== false
                 if (typeof window !== 'undefined') {
                   window.dispatchEvent(new CustomEvent('oasis:player-progression', { detail: result.progression || result }))
-                  window.dispatchEvent(new CustomEvent('oasis:npc-judgement', { detail: result }))
                   const resultRecord = recordFrom(result.result)
                   const xpRecords = [
                     recordFrom(recordFrom(resultRecord?.questStart)?.xp),

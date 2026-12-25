@@ -9,13 +9,14 @@
 //     menu (AgentSettingsMenu.tsx).
 
 import { createContext, useContext, useState, useSyncExternalStore } from 'react'
-import { storedChoicesKey } from '../../lib/village/village-identity-client'
+import { getVillageIdentityVersion, storedChoicesKey, subscribeVillageIdentity } from '../../lib/village/village-identity-client'
 import { useOasisStore } from '../../store/oasisStore'
 import type { EngineAgentState } from '../../store/slices/agentEngineSlice'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import { showNotice } from '../forge/GlobalNotice'
 import { SpokenPlayer } from './SpokenPlayer'
-import { pressVillageFollow, useVillageFollowView } from './follow-view'
+import { pressVillageFollow, setVillageFollowFor, useVillageFollowView } from './follow-view'
+import { isVillageFollowAcrossWorlds, setVillageFollowAcrossWorlds } from './village-worlds'
 import { KitToggle } from '@/components/ui-kit'
 import {
   getAgentAutoSpeakVersion,
@@ -80,19 +81,86 @@ export function FollowToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | '
   )
 }
 
+export type UnifiedFollowState = 'on' | 'local-only' | 'worlds-only' | 'off'
+
+export function describeUnifiedFollow(view: ReturnType<typeof useVillageFollowView>, acrossWorlds: boolean): {
+  checked: boolean
+  state: UnifiedFollowState
+  hint: string
+} {
+  const localOn = view !== 'off'
+  if (localOn && acrossWorlds) {
+    const hint = view === 'parked'
+      ? 'On, but parked where you sent it: press to follow beside you again (already travels across worlds).'
+      : view === 'council'
+        ? "On; stands in the Council's circle until it ends, and travels with you across worlds."
+        : 'Walks beside you here and travels with you across local and online worlds.'
+    return { checked: true, state: 'on', hint }
+  }
+  if (localOn && !acrossWorlds) {
+    const hint = view === 'parked'
+      ? 'Walks in this world only (parked where you sent it; stays behind when you change worlds). Press to follow beside you and across worlds.'
+      : view === 'council'
+        ? "Walks in this world only (in the Council's circle; stays behind when you change worlds). Press to also travel across local and online worlds."
+        : 'Walks beside you in this world only (stays behind when you change worlds). Press to also travel across local and online worlds.'
+    return { checked: false, state: 'local-only', hint }
+  }
+  if (!localOn && acrossWorlds) {
+    return {
+      checked: false,
+      state: 'worlds-only',
+      hint: 'Travels with you across local and online worlds, but stays at its place here. Press to also walk beside you here.',
+    }
+  }
+  return {
+    checked: false,
+    state: 'off',
+    hint: 'Stays at its place; the Agents menu can still call it.',
+  }
+}
+
+export function applyUnifiedFollowPress(
+  agentId: string,
+  key: string,
+  name: string | null | undefined,
+  view: ReturnType<typeof useVillageFollowView>,
+  acrossWorlds: boolean,
+): void {
+  const localOn = view !== 'off'
+  if (localOn && acrossWorlds) {
+    if (view === 'parked') {
+      pressVillageFollow(agentId, key, name)
+      return
+    }
+    setVillageFollowFor(agentId, key, name, false)
+    setVillageFollowAcrossWorlds(key, false)
+    return
+  }
+  // Off, local-only, or worlds-only: one press turns both on (and unparks if parked).
+  setVillageFollowFor(agentId, key, name, true)
+  setVillageFollowAcrossWorlds(key, true)
+}
+
 /**
- * Follow me and Voice as the kit's toggles, for the agent's Settings tab (AgentControls): the same switches as the
- * chips above, in the shared look.
+ * Unified Follow switch for an agent's Settings tab (AgentControls): toggles both walking beside you in this world
+ * and traveling with you across local & online worlds in one control. Mixed legacy states (only one saved on) stay
+ * truthful without mutating saved choices until pressed, and one press turns both on.
  */
 export function FollowKitToggle({ agent }: { agent: Pick<EngineAgentState, 'id' | 'name' | 'sessionId' | 'identity'> }) {
+  useSyncExternalStore(subscribeVillageIdentity, getVillageIdentityVersion, () => 0)
   const key = agent.identity || agent.sessionId || agent.id
   const view = useVillageFollowView(agent.id, key, agent.name)
-  const hint = view === 'parked'
-    ? 'On, but parked where you sent it: switch it to have it follow again.'
-    : view === 'council'
-      ? "On; it stands in the Council's circle until the Council ends."
-      : view === 'off' ? 'It stays at its place.' : 'It walks beside you in this world.'
-  return <KitToggle checked={view !== 'off'} onChange={() => pressVillageFollow(agent.id, key, agent.name)} label="Follow me" hint={hint} />
+  const acrossWorlds = isVillageFollowAcrossWorlds(key, agent.name)
+  const { checked, state, hint } = describeUnifiedFollow(view, acrossWorlds)
+  return (
+    <KitToggle
+      checked={checked}
+      data-agent-follow-unified={state}
+      onChange={() => applyUnifiedFollowPress(agent.id, key, agent.name, view, acrossWorlds)}
+      label="Follow me"
+      hint={hint}
+    />
+  )
 }
 
 export function VoiceKitToggle({ agent }: { agent: EngineAgentState }) {

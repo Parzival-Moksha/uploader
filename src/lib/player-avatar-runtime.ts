@@ -37,6 +37,8 @@ const DEFAULT_CAST_DISTANCE = 3
 const DEFAULT_GROUND_Y = 0
 
 let latestPlayerAvatarPose: PlayerAvatarPlacement | null = null
+let latestOnlineVisitArrival: { visitKey: string; pose: PlayerAvatarPose; seq: number } | null = null
+const onlineVisitArrivalListeners = new Set<() => void>()
 let playerSpellCasting = false
 let playerManaRecharging = false
 let playerAnimationState = 'idle'
@@ -216,6 +218,40 @@ export function requestPlayerAvatarTeleport(pose: PlayerAvatarPose): void {
   publishPlayerAvatarTeleport(pose, false)
 }
 
+export function markOnlineVisitArrival(visitKey: string, pose: PlayerAvatarPose): void {
+  latestOnlineVisitArrival = {
+    visitKey,
+    pose: {
+      position: cloneVec3(pose.position),
+      yaw: pose.yaw,
+      forward: cloneVec3(pose.forward),
+    },
+    seq: publishedPoseCount,
+  }
+  for (const listener of onlineVisitArrivalListeners) listener()
+}
+
+export function getOnlineVisitArrivalPose(visitKey: string): PlayerAvatarPose | null {
+  if (!latestOnlineVisitArrival || latestOnlineVisitArrival.visitKey !== visitKey) return null
+  if (latestPlayerAvatarPose && publishedPoseCount > latestOnlineVisitArrival.seq) {
+    return {
+      position: cloneVec3(latestPlayerAvatarPose.position),
+      yaw: latestPlayerAvatarPose.yaw,
+      forward: cloneVec3(latestPlayerAvatarPose.forward),
+    }
+  }
+  return {
+    position: cloneVec3(latestOnlineVisitArrival.pose.position),
+    yaw: latestOnlineVisitArrival.pose.yaw,
+    forward: cloneVec3(latestOnlineVisitArrival.pose.forward),
+  }
+}
+
+export function subscribeOnlineVisitArrival(listener: () => void): () => void {
+  onlineVisitArrivalListeners.add(listener)
+  return () => { onlineVisitArrivalListeners.delete(listener) }
+}
+
 function publishPlayerAvatarTeleport(pose: PlayerAvatarPose, keepHeldMovement: boolean): void {
   const next: PlayerAvatarPlacement = {
     position: cloneVec3(pose.position),
@@ -227,6 +263,13 @@ function publishPlayerAvatarTeleport(pose: PlayerAvatarPose, keepHeldMovement: b
     ...(keepHeldMovement ? { keepHeldMovement: true } : {}),
   }
   latestPlayerAvatarPose = next
+  if (latestOnlineVisitArrival) {
+    latestOnlineVisitArrival.pose = {
+      position: cloneVec3(next.position),
+      yaw: next.yaw,
+      forward: cloneVec3(next.forward),
+    }
+  }
   for (const listener of teleportListeners) {
     listener(next)
   }

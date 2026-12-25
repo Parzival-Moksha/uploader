@@ -1,6 +1,7 @@
 'use client'
 
 import { KitButton, KitCard, KitTabs } from '@/components/ui-kit'
+import { cleanText } from './online-forms'
 import type { OnlineControls, OnlineUI } from './online-ui'
 
 export function ScopeSwitch({ worlds = false, online, choose, ui, controls }: {
@@ -20,7 +21,7 @@ export function ScopeSwitch({ worlds = false, online, choose, ui, controls }: {
       {worlds && <KitButton variant="primary" disabled={controls.busy} onClick={() => {
         choose(true)
         void controls.send({ type: 'go-there' })
-      }}>Go Online</KitButton>}
+      }}>{ui.to ? `Go Online: ${cleanText(ui.to, 32)}` : 'Go Online'}</KitButton>}
       {!worlds && online && !ui.connected && <KitButton variant="primary" disabled={controls.busy}
         onClick={() => void controls.send({ type: 'go-online' })}>Open the shared board</KitButton>}
       {ui.connected && !worlds && <span className="kit-hint">{online ? 'Shared across all online worlds' : 'Private on this PC'}</span>}
@@ -85,6 +86,84 @@ export const ONLINE_CSS = `
 }
 .online-room .online-section { margin-top: 16px; }
 .online-header > :first-child { flex: 1 1 220px; }
+.online-header-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: stretch; }
+.online-area .kit-btn.online-action-lg {
+  display: inline-flex; align-items: center; justify-content: center; gap: 9px;
+  min-height: 54px; min-width: 156px; padding: 12px 24px;
+  font-size: 14.5px; font-weight: 800; letter-spacing: 0.08em; line-height: 1.15;
+  text-transform: uppercase; white-space: nowrap;
+  transition: transform 120ms ease-out, filter 140ms ease-out, box-shadow 140ms ease-out, border-color 140ms ease-out;
+}
+.online-area .kit-btn.online-action-lg:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-1px); }
+.online-area .kit-btn.online-action-lg:active:not(:disabled) { transform: scale(0.98); }
+/* Theme-tailored prominence for Settings & Go Local across Glass, Forged, Parchment, and Rune */
+.online-area .kit-btn.online-action-lg[data-kit-style="glass"] {
+  border-radius: 12px;
+  border: 1.5px solid color-mix(in srgb, var(--kit-accent, #8fd3ff) 58%, rgba(255,255,255,0.28));
+  background: color-mix(in srgb, var(--kit-glass-bg, rgba(20, 24, 34, 0.72)) 22%, rgba(10, 13, 20, 0.94));
+  color: #f4f8fc;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.online-area .kit-btn.online-action-settings[data-kit-style="glass"][data-pressed] {
+  border-color: var(--kit-accent, #8fd3ff);
+  box-shadow: 0 0 0 1px var(--kit-accent, #8fd3ff), 0 0 20px -4px var(--kit-accent, #8fd3ff);
+}
+.online-area .kit-btn.online-action-local[data-kit-style="glass"] {
+  border-color: rgba(251, 191, 36, 0.68);
+  color: #fef3c7;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.42), 0 0 16px -6px rgba(251, 191, 36, 0.4), inset 0 1px 0 rgba(254, 243, 199, 0.2);
+}
+.online-area .kit-btn.online-action-lg[data-kit-style="forged"] {
+  padding-inline: 30px;
+  border-radius: 6px;
+  font-size: 14.5px;
+  color: #fff3cf;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.95);
+  box-shadow: 0 8px 22px rgba(0,0,0,0.58), inset 0 1px 0 rgba(255, 236, 190, 0.24);
+}
+.online-area .kit-btn.online-action-settings[data-kit-style="forged"][data-pressed] {
+  filter: brightness(1.18) drop-shadow(0 0 10px rgba(245, 201, 106, 0.65));
+}
+.online-area .kit-btn.online-action-local[data-kit-style="forged"] {
+  box-shadow: 0 8px 22px rgba(0,0,0,0.6), 0 0 14px -4px rgba(251, 146, 60, 0.45), inset 0 1px 0 rgba(255, 236, 190, 0.28);
+}
+.online-area .kit-btn.online-action-lg[data-kit-style="parchment"] {
+  border-radius: 5px;
+  border: 2px solid #6e4a22;
+  background: linear-gradient(180deg, #f6ead0 0%, #dfc48e 100%);
+  color: #2f1e0b;
+  box-shadow: 0 5px 14px rgba(48, 28, 8, 0.34), inset 0 1px 0 rgba(255, 250, 232, 0.9);
+}
+.online-area .kit-btn.online-action-settings[data-kit-style="parchment"][data-pressed] {
+  border-color: #9b2a1c;
+  background: linear-gradient(180deg, #f8e4bc 0%, #e5be74 100%);
+  color: #4a150b;
+}
+.online-area .kit-btn.online-action-local[data-kit-style="parchment"] {
+  border-color: #8b3a1a;
+  background: linear-gradient(180deg, #f8e7c2 0%, #e3bd7d 100%);
+  color: #3f1909;
+}
+.online-area .kit-btn.online-action-lg[data-kit-style="rune"] {
+  border-radius: 4px;
+  border: 1.5px solid #c9a256;
+  background: linear-gradient(180deg, #362717 0%, #1d140c 65%, #120c06 100%);
+  color: #f6e7c8;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.62), inset 0 0 0 2px #120c06, inset 0 0 0 3px rgba(214, 178, 116, 0.38);
+}
+.online-area .kit-btn.online-action-settings[data-kit-style="rune"][data-pressed] {
+  border-color: #f5d89e;
+  box-shadow: 0 8px 22px rgba(0,0,0,0.62), 0 0 16px -3px rgba(240, 209, 153, 0.55), inset 0 0 0 2px #120c06, inset 0 0 0 3px rgba(245, 216, 158, 0.55);
+}
+.online-area .kit-btn.online-action-local[data-kit-style="rune"] {
+  border-color: #e09c5a;
+  color: #ffebd0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .online-area .kit-btn.online-action-lg { transition: none; }
+  .online-area .kit-btn.online-action-lg:hover:not(:disabled),
+  .online-area .kit-btn.online-action-lg:active:not(:disabled) { transform: none; }
+}
 .world-menu .online-header .kit-panel-title { font-size: clamp(18px,2vw,24px); letter-spacing: .08em; line-height: 1.25; }
 .online-room[data-collab-status="live"] > .online-row .online-heading::before {
   content: ""; display: inline-block; vertical-align: middle; width: 7px; height: 7px; margin-right: 8px;
@@ -130,7 +209,155 @@ export const ONLINE_CSS = `
 .online-area .online-listing .world-picture { width: min(33%,126px); }
 .online-area [data-online-settings] .kit-label { margin-bottom: 6px; }
 .online-area [data-owner-tools] .kit-label { margin-bottom: 0; }
+.online-voice-volume { margin-bottom: 6px; }
+.online-voice-volume .kit-slider { max-width: 100%; }
+.online-progress {
+  position: relative; overflow: hidden; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;
+}
+.online-progress-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.online-progress-orb {
+  position: relative; flex: none; width: 40px; height: 40px; display: grid; place-items: center;
+}
+.online-progress-ring {
+  position: absolute; inset: 0; border-radius: 50%; border: 2px solid transparent;
+}
+.online-progress-ring-outer { animation: onlineSpin 1.15s linear infinite; }
+.online-progress-ring-inner { inset: 5px; animation: onlineSpinReverse 1.7s linear infinite; }
+.online-progress-icon { position: relative; font-size: 16px; line-height: 1; }
+.online-progress-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.online-progress-title { font-size: 15px; font-weight: 800; line-height: 1.25; }
+.online-progress-badge {
+  font-size: 10px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase;
+  padding: 2px 7px; border-radius: 999px; white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.online-progress-status {
+  margin-top: 2px; font-size: 13px; line-height: 1.35; opacity: 0.9;
+  font-family: var(--font-space-grotesk), 'Segoe UI', system-ui, sans-serif;
+}
+.online-progress-track {
+  position: relative; height: 8px; overflow: hidden; border-radius: 999px;
+}
+.online-progress-fill {
+  position: relative; display: block; height: 100%; border-radius: inherit;
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1); overflow: hidden;
+}
+.online-progress-fill::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.48) 50%, transparent 100%);
+  transform: translateX(-100%); animation: onlineSheen 1.35s ease-in-out infinite;
+}
+@keyframes onlineSpin { to { transform: rotate(360deg); } }
+@keyframes onlineSpinReverse { to { transform: rotate(-360deg); } }
+@keyframes onlineSheen { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) {
+  .online-progress-ring-outer, .online-progress-ring-inner, .online-progress-fill::after { animation: none; }
+  .online-progress-fill { transition: none; }
+}
+/* Glass (contrast-safe over white scenes and solid white Glass tint) */
+.online-progress[data-kit-style="glass"] {
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--kit-accent, #8fd3ff) 52%, rgba(255,255,255,0.22));
+  background: color-mix(in srgb, var(--kit-glass-bg, rgba(20, 24, 34, 0.72)) 22%, rgba(10, 13, 20, 0.94));
+  -webkit-backdrop-filter: var(--kit-glass-blur, blur(6px));
+  backdrop-filter: var(--kit-glass-blur, blur(6px));
+  box-shadow: 0 12px 28px rgba(0,0,0,0.42), 0 0 22px -8px var(--kit-accent, #8fd3ff), inset 0 1px 0 rgba(255,255,255,0.14);
+  color: #f4f8fc;
+}
+.online-progress[data-kit-style="glass"] .online-progress-ring-outer {
+  border-top-color: var(--kit-accent, #8fd3ff); border-right-color: color-mix(in srgb, var(--kit-accent, #8fd3ff) 45%, transparent);
+}
+.online-progress[data-kit-style="glass"] .online-progress-ring-inner {
+  border-bottom-color: #fde68a; border-left-color: rgba(253,230,138,0.35);
+}
+.online-progress[data-kit-style="glass"] .online-progress-badge {
+  background: rgba(143,211,255,0.18); border: 1px solid rgba(143,211,255,0.45); color: #e0f2fe;
+}
+.online-progress[data-kit-style="glass"] .online-progress-track { background: rgba(255,255,255,0.16); }
+.online-progress[data-kit-style="glass"] .online-progress-fill {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--kit-accent, #8fd3ff) 70%, #38bdf8), #fde68a);
+  box-shadow: 0 0 12px -2px var(--kit-accent, #8fd3ff);
+}
+/* Forged */
+.online-progress[data-kit-style="forged"] {
+  border-radius: 6px; border: 1px solid #c9a256;
+  background: linear-gradient(180deg, #2b292e 0%, #17161a 58%, #0d0c10 100%);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.6), 0 0 18px -6px rgba(245,201,106,0.4), inset 0 1px 0 rgba(255,236,190,0.2);
+  color: #f1dca8;
+}
+.online-progress[data-kit-style="forged"] .online-progress-title {
+  font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; letter-spacing: 0.04em; color: #fff3cf;
+}
+.online-progress[data-kit-style="forged"] .online-progress-ring-outer {
+  border-top-color: #f5c96a; border-right-color: rgba(245,201,106,0.4);
+}
+.online-progress[data-kit-style="forged"] .online-progress-ring-inner {
+  border-bottom-color: #e3c27a; border-left-color: rgba(185,138,58,0.4);
+}
+.online-progress[data-kit-style="forged"] .online-progress-badge {
+  background: rgba(245,201,106,0.16); border: 1px solid rgba(201,162,86,0.75); color: #fff3cf;
+  font-family: var(--font-cinzel), Georgia, serif;
+}
+.online-progress[data-kit-style="forged"] .online-progress-track {
+  border-radius: 3px; background: #0b0907; box-shadow: inset 0 1px 3px #000, 0 0 0 1px rgba(201,162,86,0.55);
+}
+.online-progress[data-kit-style="forged"] .online-progress-fill {
+  background: linear-gradient(90deg, #9a6a24, #f5c96a);
+}
+/* Parchment */
+.online-progress[data-kit-style="parchment"] {
+  border-radius: 4px; border: 1.5px solid #6e4a22;
+  background: linear-gradient(180deg, #f4e6c2 0%, #e0c792 100%);
+  box-shadow: 0 6px 16px rgba(48,28,8,0.34), inset 0 1px 0 rgba(255,250,232,0.85);
+  color: #34230f;
+}
+.online-progress[data-kit-style="parchment"] .online-progress-title {
+  font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; color: #3f270c;
+}
+.online-progress[data-kit-style="parchment"] .online-progress-ring-outer {
+  border-top-color: #9b2a1c; border-right-color: rgba(155,42,28,0.35);
+}
+.online-progress[data-kit-style="parchment"] .online-progress-ring-inner {
+  border-bottom-color: #6e4a22; border-left-color: rgba(110,74,34,0.35);
+}
+.online-progress[data-kit-style="parchment"] .online-progress-badge {
+  background: rgba(155,42,28,0.12); border: 1px solid rgba(110,74,34,0.65); color: #5e120a;
+  font-family: var(--font-cinzel), Georgia, serif;
+}
+.online-progress[data-kit-style="parchment"] .online-progress-track {
+  border-radius: 3px; background: #c8b083; box-shadow: inset 0 1px 2px rgba(60,35,10,0.45);
+}
+.online-progress[data-kit-style="parchment"] .online-progress-fill {
+  background: linear-gradient(90deg, #8a5a26, #9b2a1c);
+}
+/* Rune */
+.online-progress[data-kit-style="rune"] {
+  border-radius: 4px; border: 1px solid #b89358;
+  background: linear-gradient(180deg, #302315 0%, #1b130b 65%, #120c06 100%);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.6), inset 0 0 0 2px #120c06, inset 0 0 0 3px rgba(214,178,116,0.3);
+  color: #f6e7c8;
+}
+.online-progress[data-kit-style="rune"] .online-progress-title {
+  font-family: var(--font-cinzel), 'Palatino Linotype', Palatino, Georgia, serif; font-variant: small-caps; letter-spacing: 0.05em; color: #f0d199;
+}
+.online-progress[data-kit-style="rune"] .online-progress-ring-outer {
+  border-top-color: #f0d199; border-right-color: rgba(240,209,153,0.4);
+}
+.online-progress[data-kit-style="rune"] .online-progress-ring-inner {
+  border-bottom-color: #b89358; border-left-color: rgba(184,147,88,0.4);
+}
+.online-progress[data-kit-style="rune"] .online-progress-badge {
+  background: rgba(240,209,153,0.14); border: 1px solid #b89358; color: #fff0cc;
+  font-family: var(--font-cinzel), Georgia, serif; font-variant: small-caps;
+}
+.online-progress[data-kit-style="rune"] .online-progress-track {
+  border-radius: 2px; background: #140e07; box-shadow: inset 0 0 0 1px #b89358;
+}
+.online-progress[data-kit-style="rune"] .online-progress-fill {
+  background: linear-gradient(90deg, #8a6a34, #f0d199);
+}
 @media (max-width: 540px) {
+  .online-header-actions { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); }
+  .online-area .kit-btn.online-action-lg { min-height: 56px; min-width: 0; padding: 12px 14px; font-size: 13.5px; }
   .online-invite { flex-direction: column; align-items: start; gap: 4px; }
   .online-qr { display: flex; align-items: center; width: auto; }
   .online-qr svg { width: 48px; }

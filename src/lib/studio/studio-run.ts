@@ -114,7 +114,7 @@ export interface StartOptions {
   studioRoot: string
   /** This page server's own address and the engine's, for the runner. */
   base: string
-  engine: string
+  engine: string | null
   /** The Studio's agent, by name (the setting studioAgent). */
   agent: string
   /** Its small figure beside that agent (studio-build-file.ts): the file and its body, or null. */

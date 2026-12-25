@@ -73,26 +73,35 @@ export function pluginShipsWorldTools(cwd, configDir = process.env.CLAUDE_CONFIG
   return false;
 }
 
-export function worldToolsConfig() {
+export function worldToolsConfig({ agentSecret = null } = {}) {
   // With a local key the page server asks for it on its tool route too.
+  // With an agent secret (Claude villagers), /api/mcp/oasis can route online travel through the engine bound to that agent.
   const token = requiredToken();
-  return { mcpServers: { [WORLD_SERVER]: { type: 'http', url: worldToolsUrl(), ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}) } } };
+  const headers = {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(agentSecret ? { 'X-Oasis-Agent-Secret': agentSecret } : {}),
+  };
+  return { mcpServers: { [WORLD_SERVER]: { type: 'http', url: worldToolsUrl(), ...(Object.keys(headers).length ? { headers } : {}) } } };
 }
 
 let file = null;
 /** Path of the --mcp-config file (a file, not inline JSON, so the cmd.exe fallback spawn can't mangle quotes).
- *  Named after its content, so engine restarts reuse one temp file instead of leaving a new one each time. */
-export function worldToolsConfigFile() {
-  if (file) return file;
-  const json = JSON.stringify(worldToolsConfig(), null, 2);
-  file = writePrivateFile(`mcp-${createHash('sha1').update(json).digest('hex').slice(0, 8)}.json`, json);
-  return file;
+ *  Shared config is named after its content; per-agent config (with secret) is keyed by agentId so at most one file exists per agent. */
+export function worldToolsConfigFile({ agentId = null, agentSecret = null } = {}) {
+  if (!agentSecret && file) return file;
+  const json = JSON.stringify(worldToolsConfig({ agentSecret }), null, 2);
+  const name = agentSecret && agentId
+    ? `mcp-agent-${createHash('sha1').update(String(agentId)).digest('hex').slice(0, 10)}.json`
+    : `mcp-${createHash('sha1').update(json).digest('hex').slice(0, 8)}.json`;
+  const written = writePrivateFile(name, json);
+  if (!agentSecret) file = written;
+  return written;
 }
 
 /** Spawn args that give an agent the world tools: the server unless the plugin brings it, and its free tools pre-allowed. */
 /** configDir: the Claude folder this agent runs with (an account with a full login of its own, accounts.js). */
-export function worldToolsArgs({ cwd, configDir, viaPlugin = pluginShipsWorldTools(cwd, configDir || undefined) } = {}) {
-  return [...(viaPlugin ? [] : ['--mcp-config', worldToolsConfigFile()]), '--allowedTools', WORLD_TOOLS_ALLOWED.join(',')];
+export function worldToolsArgs({ cwd, configDir, viaPlugin = pluginShipsWorldTools(cwd, configDir || undefined), agentId = null, agentSecret = null } = {}) {
+  return [...(viaPlugin ? [] : ['--mcp-config', worldToolsConfigFile({ agentId, agentSecret })]), '--allowedTools', WORLD_TOOLS_ALLOWED.join(',')];
 }
 
 /**

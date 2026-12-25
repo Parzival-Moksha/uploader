@@ -81,10 +81,10 @@ export function collectPlacementSurfaces(root: THREE.Object3D, out: THREE.Object
   return out
 }
 
-/** The spot on the first standable surface along the raycaster's ray, or null (then use the ground). */
-export function placementSurfacePoint(raycaster: THREE.Raycaster, root: THREE.Object3D): Vec3 | null {
+/** The spot on the first standable surface along the raycaster's ray, or null (then use the ground). `surfaces`: from an
+ *  earlier collectPlacementSurfaces, for a caller that asks every frame. */
+export function placementSurfacePoint(raycaster: THREE.Raycaster, root: THREE.Object3D, surfaces = collectPlacementSurfaces(root)): Vec3 | null {
   raycaster.far = MAX_DISTANCE
-  const surfaces = collectPlacementSurfaces(root)
   const hits = raycaster instanceof PlacementRaycaster ? [] as THREE.Intersection[] : raycaster.intersectObjects(surfaces, false)
   if (raycaster instanceof PlacementRaycaster) {
     for (const object of surfaces) {

@@ -23,6 +23,8 @@ export interface MissionSendResult {
   ok?: boolean
   thread?: MissionThreadEntry[]
   holder?: 'carbon' | 'silicon'
+  /** Done with an empty box would take his last words as the answer. */
+  takesWords?: boolean
   told?: string
   error?: string
 }
@@ -61,7 +63,7 @@ export async function postMissionThreadMessage({
     if (countedAtSend && !countedAtSend.run && activeIsMission(countedAtSend, file, lane)) void stopMissionWork(file, lane, countedAtSend.startedAt)
     if (lane === 'carbon') void refreshVillageMissions()
     const holder = data.holder === 'silicon' || data.holder === 'carbon' ? data.holder : undefined
-    return { ok: true, thread: data.thread || [], holder, told: data.told || 'Sent' }
+    return { ok: true, thread: data.thread || [], holder, takesWords: data.takesWords === true, told: data.told || 'Sent' }
   } catch (problem) {
     return { ok: false, error: problem instanceof Error ? problem.message : String(problem) }
   } finally {

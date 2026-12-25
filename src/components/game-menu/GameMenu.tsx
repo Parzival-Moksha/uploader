@@ -13,7 +13,7 @@ import { useInputManager } from '@/lib/input-manager'
 import { useOasisStore } from '@/store/oasisStore'
 import { openMindcraft } from '@/components/village/MindcraftView'
 import { openCharacter } from '@/components/village/character-store'
-import { cellsPath, textCells, textWidth } from '@/components/forge/splash/intro-overlay'
+import { INTRO_EMBLEM_SIZE, menuEmblemUrl } from '@/components/forge/splash/intro-overlay'
 import { useGameMenu } from '@/lib/game-menu/menu-store'
 import { getSelectedVillageAgent, selectVillageAgent } from '@/lib/village/agent-selection'
 import { menuShouldOpenOnEscape } from '@/lib/game-menu/menu-escape'
@@ -41,8 +41,8 @@ import { PooledImage, keepImagesAfterWalkable } from '@/lib/ui-kit/image-pool'
 
 /** The slabs' depth, a share of their width (the owner, 24 Nov: "like 20% as deep as they are large"). */
 const TILE_DEPTH = 0.2
-/** Each tile's painting (public/ui/menu/tiles, generated 24 Nov in the spell book's style). */
-const tilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id === 'feedback' ? 'help' : id}.webp`
+/** Each tile's painting (public/ui/menu/tiles, generated in the spell book's style). */
+const tilePainting = (id: MenuTileId) => `/ui/menu/tiles/${id}.webp`
 import { ServicesLights } from '@/components/village/ServicesLights'
 import { requestConfigTab } from '@/components/forge/config/config-tab-request'
 import { useLayer } from '@/lib/ui-kit/layers'
@@ -223,52 +223,21 @@ function useMenuTriggers() {
   }), [])
 }
 
-// ── The title: dot-matrix letters with real depth (stacked layers in CSS 3D) ───────────────────
-
-const TITLE_TEXT = 'OASIS'
-const TITLE_LAYERS = 7
+// ── The title: the intro's forged runes (04515, D3BU9 Y0UR531F), tilting with the pointer ──────────
 
 function MenuTitle({ rect, tiltRef }: { rect: MenuRect; tiltRef: React.RefObject<HTMLDivElement> }) {
-  const path = useMemo(() => cellsPath(textCells(TITLE_TEXT, 0, 0, 1).flat(), 1, 'square', 0.86), [])
-  const cells = textWidth(TITLE_TEXT, 1)
-  const cellPx = Math.min(rect.h / 9.5, rect.w / (cells + 2))
-  const width = cells * cellPx
-  const height = 7 * cellPx
+  const [url] = useState(menuEmblemUrl)
+  // The version a packaged Oasis is (baked in by its start script), so a person can tell an update took.
+  const version = process.env.NEXT_PUBLIC_OASIS_VERSION
+  const { width, height } = INTRO_EMBLEM_SIZE
+  const w = Math.min(rect.w, Math.max(0, rect.h - (version ? 22 : 0)) * width / height)
   return (
     <div className="ogm-title" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
-      <div ref={tiltRef} className="ogm-title-tilt" style={{ width, height }}>
-        {Array.from({ length: TITLE_LAYERS }).map((_, i) => {
-          const depth = TITLE_LAYERS - 1 - i // drawn back to front
-          const front = depth === 0
-          return (
-            <svg
-              key={i}
-              viewBox={`0 0 ${cells} 7`}
-              width={width}
-              height={height}
-              className="ogm-title-layer"
-              style={{ transform: `translateZ(${(-depth * cellPx * 0.24).toFixed(2)}px)` }}
-              aria-hidden
-            >
-              {front && (
-                <defs>
-                  <linearGradient id="ogm-title-face" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0" stopColor="#ffffff" />
-                    <stop offset="0.55" stopColor="#c9f4ff" />
-                    <stop offset="1" stopColor="#6fd8ff" />
-                  </linearGradient>
-                </defs>
-              )}
-              <path d={path} fill={front ? 'url(#ogm-title-face)' : `rgb(${22 + depth * 3}, ${96 - depth * 9}, ${138 - depth * 11})`} />
-            </svg>
-          )
-        })}
+      <div ref={tiltRef} className="ogm-title-tilt">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={url} alt="04515 D3BU9 Y0UR531F" width={Math.round(w)} height={Math.round(w * height / width)} draggable={false} data-menu-emblem="" />
       </div>
-      <div className="ogm-tagline" style={{ fontSize: Math.max(10, Math.min(15, cellPx * 0.62)) }}>
-        04515 <span>·</span> D3BU9 Y0UR531F
-        {/* The version a packaged Oasis is (baked in by its start script), so a person can tell an update took. */}
-        {process.env.NEXT_PUBLIC_OASIS_VERSION ? <> <span>·</span> v{process.env.NEXT_PUBLIC_OASIS_VERSION}</> : null}
-      </div>
+      {version ? <div className="ogm-version">v{version}</div> : null}
     </div>
   )
 }
@@ -520,6 +489,22 @@ function GameMenuScreen({ closing }: { closing: boolean }) {
               openOnlineWorlds()
             }}>Multiplayer</KitButton>
         )}
+        {view === 'tiles' && (hosted || touch) && (
+          <button
+            type="button"
+            data-menu-action="close"
+            aria-label="Close menu"
+            title="Close menu"
+            disabled={closing}
+            onClick={() => {
+              if (clickTimer.current) window.clearTimeout(clickTimer.current)
+              close()
+            }}
+            className="ogm-close"
+          >
+            ✕
+          </button>
+        )}
         {view === 'tiles' && tiles.map((tile, i) => {
           const r = layout.tiles[i]
           return (
@@ -683,9 +668,13 @@ function closeMainMenuWithSound() {
 }
 
 export function GameMenu() {
+  const hosted = useIsHostedOasis()
   // The tiles' paintings, loaded at page start and kept (image-pool.ts): the menu never opens on empty tiles.
   // Once the world is walkable (image-pool.ts; Perf, 4 Dec: they were among 46 pictures ahead of a stranger's world).
-  useEffect(() => { keepImagesAfterWalkable(MENU_TILES.map(tile => tilePainting(tile.id))) }, [])
+  useEffect(() => {
+    const tiles = hosted ? HOSTED_MENU_TILES : MENU_TILES
+    keepImagesAfterWalkable(tiles.map(tile => tilePainting(tile.id)))
+  }, [hosted])
   useMenuTriggers()
   const phase = useGameMenu(s => s.phase)
   const openCount = useGameMenu(s => s.openCount)
@@ -721,9 +710,8 @@ const MENU_CSS = `
 
 .ogm-title { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; perspective: 900px; animation: ogmTitleIn 420ms cubic-bezier(0.2, 0.9, 0.25, 1) both; }
 .ogm-title-tilt { position: relative; transform-style: preserve-3d; transform: rotateX(6deg); filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.55)); }
-.ogm-title-layer { position: absolute; left: 0; top: 0; }
-.ogm-tagline { margin-top: 0.9em; font-family: ui-monospace, 'Cascadia Mono', Consolas, Menlo, monospace; font-weight: 700; letter-spacing: 0.42em; color: rgba(190, 240, 255, 0.82); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8); white-space: nowrap; }
-.ogm-tagline span { opacity: 0.5; }
+.ogm-title-tilt img { display: block; }
+.ogm-version { margin-top: 4px; font-size: 13px; line-height: 18px; font-weight: 700; letter-spacing: 0.12em; color: rgba(190, 240, 255, 0.82); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8); white-space: nowrap; }
 @keyframes ogmTitleIn { from { opacity: 0; transform: translateY(-14px); } to { opacity: 1; transform: none; } }
 
 .ogm-slot { position: absolute; perspective: 1100px; pointer-events: auto; animation: ogmTileIn 380ms cubic-bezier(0.2, 0.9, 0.25, 1.1) both; }
@@ -767,12 +755,12 @@ const MENU_CSS = `
 .ogm-art svg { display: block; }
 .ogm-paint { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 /* Darkens the painting's lower part under the title. */
-.ogm-shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(0,0,0,0) 45%, rgba(0,0,0,0.55) 78%, rgba(0,0,0,0.8) 100%); }
-.ogm-text { position: absolute; left: 0.9em; right: 0.9em; bottom: 0.75em; display: flex; flex-direction: column; gap: 0.15em; pointer-events: none; }
+.ogm-shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, rgba(0,0,0,0) 38%, rgba(0,0,0,0.6) 72%, rgba(0,0,0,0.86) 100%); }
+.ogm-text { position: absolute; left: 0.9em; right: 0.9em; bottom: 0.7em; display: flex; flex-direction: column; gap: 0.15em; pointer-events: none; }
 .ogm-label { font-weight: 900; letter-spacing: 0.14em; text-transform: uppercase; line-height: 1.1; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.85); }
-.ogm-label::after { content: ''; display: block; width: 2.2em; height: 0.16em; margin-top: 0.4em; border-radius: 1em; background: var(--ogm-accent); transition: width 180ms ease-out; }
+.ogm-label::after { content: ''; display: block; width: 2.2em; height: 0.16em; margin-top: 0.35em; border-radius: 1em; background: var(--ogm-accent); transition: width 180ms ease-out; }
 .ogm-slot:hover .ogm-label::after, .ogm-slot:has(.ogm-tile:focus-visible) .ogm-label::after { width: 4.6em; }
-.ogm-sub { font-size: 0.62em; font-weight: 600; letter-spacing: 0.04em; color: rgba(255, 255, 255, 0.72); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ogm-sub { font-size: 0.62em; font-weight: 600; line-height: 1.25; letter-spacing: 0.03em; color: rgba(255, 255, 255, 0.78); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
 .ogm-invite { position: absolute; pointer-events: auto; overflow: auto; box-sizing: border-box; padding: 22px 24px; border-radius: 14px; border: 1px solid rgba(255, 157, 122, 0.5); background: rgba(20, 10, 16, 0.92); box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6); animation: ogmTileIn 300ms ease-out both; user-select: text; }
 .ogm-invite-title { font-weight: 900; letter-spacing: 0.14em; text-transform: uppercase; font-size: 16px; color: #ffc9ae; }
@@ -794,6 +782,20 @@ const MENU_CSS = `
 .ogm-btn:hover { background: rgba(255, 255, 255, 0.14); transform: scale(1.05); }
 .ogm-btn:active { transform: scale(0.96); }
 .ogm-btn-main { border-color: #ff9d7a; background: rgba(255, 157, 122, 0.2); }
+
+.ogm-close {
+  position: absolute; right: 14px; top: 14px; z-index: 6; pointer-events: auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.28); background: rgba(10, 14, 24, 0.72);
+  color: rgba(255, 255, 255, 0.92); font-size: 18px; font-weight: 700; line-height: 1;
+  cursor: pointer; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  transition: transform 120ms ease-out, border-color 120ms ease-out, background 120ms ease-out;
+}
+.ogm-close:hover { border-color: rgba(255, 214, 130, 0.75); background: rgba(24, 28, 42, 0.88); transform: scale(1.06); }
+.ogm-close:active { transform: scale(0.95); }
+@media (max-width: 700px) { .ogm-close { right: 10px; top: 10px; } }
 
 .ogm-foot { position: absolute; left: 0; right: 0; text-align: center; font-size: 11.5px; letter-spacing: 0.16em; text-transform: uppercase; color: rgba(255, 255, 255, 0.55); text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9); }
 .ogm-foot kbd { display: inline-block; margin-right: 0.6em; padding: 2px 7px; border-radius: 5px; border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(0, 0, 0, 0.45); font: inherit; color: #fff; }

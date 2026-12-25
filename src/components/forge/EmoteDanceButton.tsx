@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom'
 import { useKitStyle } from '@/components/ui-kit'
 import { ACTION_BUTTON_CSS } from './action-button-css'
 import { useInputManager, useUILayer } from '@/lib/input-manager'
+import { useRailMenuExclusion } from '@/hooks/useRailMenuExclusion'
 import { useLayer } from '@/lib/ui-kit/layers'
 import { useAudioManager } from '@/lib/audio-manager'
 import { pressIsDismissOnly, swallowDismissPress } from '@/lib/spell-dock'
@@ -21,10 +22,52 @@ import { PREVIEW_ANIMATION_EVENT } from './AnimationBrowser'
 
 const EMOTE_TRAY_STYLES = `
 [data-emote-tray] {
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.18);
+  background: #121621;
+  color: #eef1f5;
+  box-shadow: 0 12px 32px rgba(0,0,0,0.68);
+}
+[data-emote-tray][data-kit-style="forged"] {
   border: 3px solid transparent;
+  border-radius: 4px;
   border-image: url(/ui/rail/plate-gold.png) 46 / 14px / 2px stretch;
-  background: linear-gradient(180deg, rgba(14,15,20,0.96), rgba(8,9,13,0.98));
-  box-shadow: 0 10px 28px rgba(0,0,0,0.68);
+  background: linear-gradient(180deg, rgba(14,15,20,0.97), rgba(8,9,13,0.99));
+  color: #fff6e0;
+}
+[data-emote-tray][data-kit-style="parchment"] {
+  border: 2px solid #6e4a22;
+  border-radius: 6px;
+  background: #f5e6c4;
+  color: #2d1b07;
+  box-shadow: 0 12px 28px rgba(42,24,6,0.55);
+}
+[data-emote-tray][data-kit-style="rune"] {
+  border: 1.5px solid #b89358;
+  border-radius: 6px;
+  background: #1b130b;
+  color: #f0d199;
+  box-shadow: inset 0 0 0 1px rgba(214,178,116,0.2), 0 12px 30px rgba(0,0,0,0.75);
+}
+[data-emote-tray] .emote-item {
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: inherit;
+}
+[data-emote-tray] .emote-item:hover {
+  border-color: color-mix(in srgb, currentColor 50%, transparent);
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+[data-emote-tray] .emote-item[aria-pressed="true"] {
+  border-color: #f5c96a;
+  background: rgba(245,201,106,0.22);
+  box-shadow: 0 0 10px rgba(245,201,106,0.3);
+}
+[data-emote-tray][data-kit-style="parchment"] .emote-item[aria-pressed="true"] {
+  border-color: #4a2d0c;
+  background: linear-gradient(180deg, #7a4c1d 0%, #5c3611 100%);
+  color: #fbecc8;
+  box-shadow: none;
 }
 [data-emote-control="desktop"] .mab:hover {
   filter: brightness(1.16) drop-shadow(0 0 6px rgba(245,201,106,0.45));
@@ -85,6 +128,7 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
   }, [open, inputState, previousCameraState])
 
   useUILayer('emote-menu', open)
+  useRailMenuExclusion('emote', open, close)
   useLayer('emote-menu', 'hud', open, close)
 
   useEffect(() => {
@@ -134,17 +178,18 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
     <div
       ref={trayRef}
       data-emote-tray=""
+      data-kit-style={kitLook}
       role="dialog"
       aria-label="Emotes and Dances"
       className={
         variant === 'mobile'
-          ? 'pointer-events-auto fixed bottom-[calc(152px+var(--oasis-dock-h,0px))] right-4 z-[calc(var(--z-hud)_+_65)] w-[min(272px,calc(100vw-24px))] max-h-[min(60vh,340px)] overflow-y-auto p-2.5 text-amber-50 select-none [@media(max-height:480px)_and_(orientation:landscape)]:bottom-3 [@media(max-height:480px)_and_(orientation:landscape)]:right-[168px] [@media(max-height:480px)_and_(orientation:landscape)]:w-[min(272px,calc(100vw-312px))] [@media(max-height:480px)_and_(orientation:landscape)]:max-h-[calc(100vh-140px)] [@media(max-height:480px)_and_(orientation:portrait)]:right-2 [@media(max-height:480px)_and_(orientation:portrait)]:w-[min(272px,calc(100vw-128px))]'
-          : 'pointer-events-auto absolute bottom-full left-1/2 z-30 mb-2.5 w-[280px] -translate-x-1/2 p-2.5 text-amber-50'
+          ? 'pointer-events-auto fixed bottom-[calc(204px+var(--oasis-dock-h,0px))] right-4 z-[calc(var(--z-hud)_+_65)] flex w-[min(272px,calc(100vw-24px))] max-h-[min(calc(100dvh-224px-var(--oasis-dock-h,0px)),460px)] flex-col overflow-hidden p-2.5 select-none [@media(max-height:480px)_and_(orientation:landscape)]:bottom-[calc(82px+var(--oasis-dock-h,0px))] [@media(max-height:480px)_and_(orientation:landscape)]:right-[124px] [@media(max-height:480px)_and_(orientation:landscape)]:w-[min(288px,calc(100vw-280px))] [@media(max-height:480px)_and_(orientation:landscape)]:max-h-[calc(100dvh-146px)] [@media(max-height:480px)_and_(orientation:landscape)]:p-2 [@media(max-height:480px)_and_(orientation:portrait)]:bottom-[calc(152px+var(--oasis-dock-h,0px))] [@media(max-height:480px)_and_(orientation:portrait)]:right-2 [@media(max-height:480px)_and_(orientation:portrait)]:w-[min(272px,calc(100vw-128px))] [@media(max-height:480px)_and_(orientation:portrait)]:max-h-[calc(100dvh-168px)]'
+          : 'pointer-events-auto absolute bottom-full left-1/2 z-30 mb-2.5 flex w-[280px] -translate-x-1/2 flex-col overflow-hidden p-2.5'
       }
       onPointerDown={e => e.stopPropagation()}
     >
-      <div className="mb-2 flex items-center justify-between gap-2 border-b border-amber-200/20 pb-1.5">
-        <span className="text-[11px] font-black uppercase tracking-[0.12em] text-amber-200">
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2 border-b border-[color-mix(in_srgb,currentColor_20%,transparent)] pb-1.5">
+        <span className="text-[11px] font-black uppercase tracking-[0.12em]">
           Dance &amp; Emotes
         </span>
         {activeId ? (
@@ -152,7 +197,7 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
             type="button"
             data-emote-stop=""
             onClick={stop}
-            className="rounded border border-rose-300/60 bg-rose-950/85 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-rose-100 hover:bg-rose-900/90"
+            className="rounded border border-rose-300/60 bg-rose-950/90 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-rose-100 hover:bg-rose-900"
           >
             ■ Stop
           </button>
@@ -161,16 +206,16 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
             type="button"
             onClick={close}
             aria-label="Close emotes"
-            className="rounded px-1.5 py-0.5 text-[11px] font-bold text-amber-200/70 hover:text-amber-100"
+            className="rounded px-1.5 py-0.5 text-[11px] font-bold opacity-75 hover:opacity-100"
           >
             ×
           </button>
         )}
       </div>
 
-      <div className="space-y-2">
+      <div data-emote-scroll="" className="min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain pr-0.5 pb-0.5">
         <div>
-          <div className="mb-1 text-[9px] font-bold uppercase tracking-[0.14em] text-amber-300/75">
+          <div className="mb-1 text-[9px] font-bold uppercase tracking-[0.14em] opacity-70">
             Dances
           </div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -183,11 +228,7 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
                   data-emote-item={preset.id}
                   aria-pressed={isActive}
                   onClick={() => pick(preset)}
-                  className={`rounded-md border px-2 py-1.5 text-left text-[11px] font-bold transition-colors ${
-                    isActive
-                      ? 'border-amber-300 bg-amber-500/25 text-amber-100 shadow-[0_0_10px_rgba(245,201,106,0.35)]'
-                      : 'border-amber-200/25 bg-white/5 text-amber-50/90 hover:border-amber-300/60 hover:bg-amber-400/15'
-                  }`}
+                  className="emote-item rounded-md px-2 py-1.5 text-left text-[11px] font-bold transition-colors"
                 >
                   {preset.label}
                 </button>
@@ -197,7 +238,7 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
         </div>
 
         <div>
-          <div className="mb-1 text-[9px] font-bold uppercase tracking-[0.14em] text-amber-300/75">
+          <div className="mb-1 text-[9px] font-bold uppercase tracking-[0.14em] opacity-70">
             Emotes &amp; Idles
           </div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -210,11 +251,7 @@ export function EmoteDanceButton({ variant }: { variant: 'mobile' | 'desktop' })
                   data-emote-item={preset.id}
                   aria-pressed={isActive}
                   onClick={() => pick(preset)}
-                  className={`rounded-md border px-2 py-1.5 text-left text-[11px] font-bold transition-colors ${
-                    isActive
-                      ? 'border-amber-300 bg-amber-500/25 text-amber-100 shadow-[0_0_10px_rgba(245,201,106,0.35)]'
-                      : 'border-amber-200/25 bg-white/5 text-amber-50/90 hover:border-amber-300/60 hover:bg-amber-400/15'
-                  }`}
+                  className="emote-item rounded-md px-2 py-1.5 text-left text-[11px] font-bold transition-colors"
                 >
                   {preset.label}
                 </button>

@@ -28,6 +28,9 @@ export class CollabVoiceRuntime {
   private stopped = false
   private startupMarked = false
   private recovered = false
+  private toldUnreached = false
+  /** The first thing that went wrong in this round of cleanup, for the one log line about voice staying off. */
+  private failure: unknown = null
   private accountingBlocked = false
 
   constructor(config: CollabVoiceConfig, options: { dir: string; now?: () => number; limit?: number; request?: typeof fetch }) {
@@ -136,7 +139,7 @@ export class CollabVoiceRuntime {
         if (pending?.delete(identity) && !pending.size) this.unwrittenRemovals.delete(room)
       }
       return result ? 'revoked' : 'removed'
-    } catch { return 'failed' }
+    } catch (error) { this.failure ??= error; return 'failed' }
   }
 
   async retire(room: string, seats: VoiceSeats, found?: boolean): Promise<boolean> {
@@ -159,7 +162,7 @@ export class CollabVoiceRuntime {
       this.unwrittenRemovals.delete(room)
       this.chargeDue(seats)
       complete = true
-    } catch { /* Still revoke all known tokens, including seats that never connected. */ }
+    } catch (error) { this.failure ??= error } // Still revoke all known tokens, including seats that never connected.
     for (const { identity } of this.meter.leases(room)) {
       if (this.shutdown.signal.aborted) return false
       const result = await this.remove(room, identity)
@@ -170,16 +173,25 @@ export class CollabVoiceRuntime {
     try {
       await this.api.deleteRoom(room)
       if (complete) this.meter.forgetEmptyRoom(room)
-    } catch { return false } // Keep ownership and retry in the next reconciliation.
+    } catch (error) { this.failure ??= error; return false } // Keep ownership and retry in the next reconciliation.
     return complete
   }
 
   reconcile(seats: VoiceSeats): Promise<void> {
     if (this.reconciliation) return this.reconciliation
-    this.reconciliation = this.inspectRooms(seats).then(complete => {
-      if (complete) this.recovered = true
-    }).catch(() => {
+    this.failure = null
+    this.reconciliation = this.inspectRooms(seats).then(async complete => {
+      if (this.recovered) return
+      if (!complete) throw this.failure
+      // An empty ledger asks LiveKit nothing, so voice looked fine while no removal could ever get out (24 Dec 2026).
+      await this.api.reach()
+      this.recovered = true
+      if (this.toldUnreached) console.log('[collab] voice: LiveKit reached, startup cleanup done')
+    }).catch(error => {
       // Retry the startup gate if needed. The world server already listens.
+      if (this.recovered || this.toldUnreached || this.stopped) return
+      this.toldUnreached = true
+      console.warn(`[collab] voice stays off until LiveKit answers: ${error instanceof Error ? error.message : 'startup cleanup failed'}`)
     }).finally(() => { this.reconciliation = null })
     return this.reconciliation
   }

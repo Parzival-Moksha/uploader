@@ -9,9 +9,9 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { agoText, idleWaitText, pokeUpdatePolling, startUpdatePolling, upgradeReady, useOasisUpdate } from '@/lib/oasis-update-client'
 
 const PHASE_TEXT: Record<string, string> = {
-  building: 'Building the new version beside the one you run. Keep playing: a button flashes on your screen when it is ready.',
+  building: 'Building the new version beside the one you run. Keep playing: the Update button flashes on your screen when it is ready.',
   proving: 'Built. Trying it on the side before it is offered to you.',
-  swapping: 'Switching to the new version...',
+  swapping: 'Updating to the new version...',
 }
 
 /** `fallback`: shown where no update route answers (an older package, before the package half exists). */
@@ -30,6 +30,7 @@ export function OasisUpdateSection({ fallback = null }: { fallback?: ReactNode }
 
   const running = status.running
   const count = status.newer?.count ?? 0
+  const switching = local === 'switching' || status.phase === 'swapping'
   const active = status.phase === 'building' || status.phase === 'proving' || status.phase === 'swapping' || local === 'starting' || local === 'switching'
   const ready = upgradeReady(status)
   const canBuild = !active && !ready && !status.busy && (status.newer !== null || status.kind === 'package')
@@ -51,22 +52,22 @@ export function OasisUpdateSection({ fallback = null }: { fallback?: ReactNode }
           {status.kind === 'village' && <span className="text-[9px] text-gray-500"> (commits only; changes not yet committed are not counted)</span>}
         </div>
 
-        {ready ? (
+        {ready || switching ? (
           <button
             type="button"
-            onClick={() => { void switchNow() }}
-            disabled={local === 'switching'}
+            onClick={() => { if (!switching) void switchNow() }}
+            disabled={switching}
             data-update-switch
             className="animate-pulse w-full rounded-lg border-2 border-emerald-300/70 bg-emerald-400/15 px-4 py-3 text-[13px] font-black uppercase tracking-[0.14em] text-emerald-100 transition hover:bg-emerald-400/25 disabled:opacity-60"
           >
-            {local === 'switching' ? 'Switching... back in a few seconds' : `Switch to the new version${status.ready?.commit ? ` (${status.ready.commit})` : ''}`}
+            {switching ? 'Updating... back in a few seconds' : `Update to the new version${status.ready?.commit ? ` (${status.ready.commit})` : ''}`}
           </button>
         ) : (
           <button
             type="button"
             onClick={() => {
               // Never a dead button: a press either starts the build (Building at once) or says why it does not.
-              if (active || status.busy) { setNote(`Already building${status.startedAt ? ` (started ${agoText(status.startedAt)})` : ''}: the Upgrade button pulses when it is ready.`); return }
+              if (active || status.busy) { setNote(`Already building${status.startedAt ? ` (started ${agoText(status.startedAt)})` : ''}: the Update button pulses when it is ready.`); return }
               if (!canBuild) { setNote('Nothing newer to build: you run the newest commit.'); return }
               setNote(null)
               void build().then(pokeUpdatePolling)
@@ -105,7 +106,7 @@ export function OasisUpdateSection({ fallback = null }: { fallback?: ReactNode }
         {/* Why the restart would be refused right now, under the button (the owner, 6 Dec: 'Restart now' twice and a
             restart asked at 13:49, nothing restarted and nothing said why: unfinished engine files held it). */}
         {status.engine?.blocked && (status.engine.needsRestart || status.engine.idleRestart) && (
-          <div className="text-[10px] text-red-200" data-update-engine-blocked>It can't restart yet: {status.engine.blocked}.</div>
+          <div className="text-[10px] text-red-200" data-update-engine-blocked>It can&apos;t restart yet: {status.engine.blocked}.</div>
         )}
         {note && <div className="text-[10px] text-sky-200" data-update-note>{note}</div>}
         {error && <div className="text-[10px] text-red-300" data-update-error>{error}</div>}

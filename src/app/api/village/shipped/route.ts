@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { guardAgentRoute } from '@/lib/local-request-guard'
+import { engineHttpBase } from '@/lib/agent-engine-http'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -13,7 +14,8 @@ export async function GET(request: NextRequest) {
   if (denied) return denied
   const day = request.nextUrl.searchParams.get('day') || ''
   if (day && !/^\d{4}-\d{2}-\d{2}$/.test(day)) return NextResponse.json({ error: 'day must be YYYY-MM-DD' }, { status: 400 })
-  const base = (process.env.OASIS_ENGINE_URL || process.env.OASIS_ENGINE_HTTP_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '')
+  const base = engineHttpBase()
+  if (!base) return NextResponse.json({ entries: [] })
   try {
     const response = await fetch(`${base}/shipped${day ? `?day=${day}` : ''}`, { cache: 'no-store', signal: AbortSignal.timeout(4000) })
     if (!response.ok) return NextResponse.json({ entries: [] }) // an engine from before this feature: nothing shown, not an error

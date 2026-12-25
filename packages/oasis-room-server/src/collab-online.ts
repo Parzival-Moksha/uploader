@@ -3,7 +3,8 @@
  *
  * Routes live under /collab/... and /rooms/collab/... (the doorman's public path). JSON in and out; a POST must say
  * application/json. CORS as the avatar routes: an allowed Origin gets exactly itself back, any other Origin gets 403, no
- * credentials, the only extra header is x-collab-session. Every route but nonce and session needs a live session.
+ * credentials, the only extra header is x-collab-session. Every route but nonce, session, visit-pass and visit-worlds
+ * needs a live session.
  * Answers never carry a token, a nonce, an assertion or an ownerHash; logs carry an ownerHash cut to 8 hex at most.
  *
  * The room side (collab-hub.ts) asks admit() whether an 'enter' may take a seat. Every refusal there costs one scrypt
@@ -47,7 +48,7 @@ export function onlineRoute(path: string): string | null {
   for (const base of COLLAB_REST_BASES) {
     if (path.startsWith(base + '/')) {
       const rest = path.slice(base.length)
-      if (/^\/(nonce|session|visit-pass|worlds|missions)(\/|$)/.test(rest)) return rest
+      if (/^\/(nonce|session|visit-pass|visit-worlds|worlds|missions)(\/|$)/.test(rest)) return rest
     }
   }
   return null
@@ -164,6 +165,7 @@ export class CollabOnline {
   private readonly pwFailsWorldIp: RateWindow
   private readonly pwFailsIp: RateWindow
   private readonly pwFailsWorld: RateWindow
+  private readonly visitLists: RateWindow
   /** Address buckets with a scrypt queued or running: at most one each. */
   private readonly scryptBusy = new Set<string>()
   private stopping = false
@@ -207,6 +209,7 @@ export class CollabOnline {
     this.pwFailsWorldIp = w(15 * 60_000, 5)
     this.pwFailsIp = w(HOUR, 20)
     this.pwFailsWorld = w(HOUR, 50)
+    this.visitLists = w(60_000, 120)
   }
 
   /** Hooks the server fills in once the hub exists. */
@@ -547,6 +550,22 @@ export class CollabOnline {
     rs.pipe(res)
   }
 
+  /**
+   * The start page's list (Hacker's answer of 23 Dec): the public worlds for somebody without an Oasis or a sign-in, only
+   * while visitors may come by link. The fewest fields that still say where one goes; an id is no secret here, and
+   * whether the world is public is asked again at the door (openVisit). A hall is one address, so the limit is a hall's.
+   */
+  private visitWorlds(query: string, ip: string): Reply {
+    if (!this.visitorLink) return NOT_FOUND
+    const who = ipBucket(ip)
+    if (this.visitLists.full(who)) return slowFor(inSec(this.visitLists.waitMs(who)))
+    this.visitLists.note(who)
+    const page = Number(new URLSearchParams(query).get('page') || 0)
+    if (!Number.isInteger(page) || page < 0 || page > 1000) return BAD('page')
+    const got = this.store.publicWorlds(page)
+    return ok({ worlds: got.worlds.map(w => ({ id: w.id, name: w.name, icon: w.icon, hasPassword: Boolean(w.password), live: this.hooks.live(w.id) })), next: got.next })
+  }
+
   private async route(method: string, route: string, query: string, body: Json, req: http.IncomingMessage, ip: string): Promise<Reply> {
     if (method === 'POST' && route === '/nonce') {
       const got = this.nonces.issue(ip)
@@ -557,6 +576,7 @@ export class CollabOnline {
     const session = typeof header === 'string' ? header : undefined
     if (route.startsWith('/visit-pass') && !this.visitorLink) return NOT_FOUND
     if (route === '/visit-pass' && method === 'POST') return this.openVisit(body, ip)
+    if (route === '/visit-worlds' && method === 'GET') return this.visitWorlds(query, ip)
     if (route === '/session' && method === 'DELETE') {
       this.sessions.revoke(session)
       return ok({ ok: true })

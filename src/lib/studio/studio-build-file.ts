@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { studioAgentName } from './studio-server'
+import { engineHttpBase } from '../agent-engine-http'
 
 export type StudioRunKind = 'setup' | 'job' | 'thumbs'
 
@@ -31,10 +32,11 @@ function buildsDir(): string {
 /** The Studio agent's key on the engine (its identity, else its session, else its id), or null. */
 export async function studioAgentKey(name = studioAgentName()): Promise<string | null> {
   try {
-    const base = (process.env.OASIS_ENGINE_URL || process.env.OASIS_ENGINE_HTTP_URL || 'http://127.0.0.1:4530').replace(/\/+$/, '')
+    const base = engineHttpBase('local')
+    if (!base) return null
     const tokenFile = process.env.OASIS_TOKEN_FILE || path.join(process.env.OASIS_DATA_DIR || path.join(os.homedir(), '.oasis'), 'token')
     const token = (() => { try { return fs.readFileSync(tokenFile, 'utf8').trim() } catch { return '' } })()
-    const res = await fetch(`${base}/api/agents`, { headers: token ? { 'x-oasis-token': token } : {}, signal: AbortSignal.timeout(3000) })
+    const res = await fetch(`${base}/api/agents`, { redirect: 'error', headers: token ? { 'x-oasis-token': token } : {}, signal: AbortSignal.timeout(3000) })
     const list = (await res.json()) as Array<{ id: string; name?: string; kind?: string; identity?: string; sessionId?: string }>
     const want = String(name || '').trim().toLowerCase()
     const a = (Array.isArray(list) ? list : []).find((x) => x.kind === 'owned' && String(x.name || '').trim().toLowerCase() === want)

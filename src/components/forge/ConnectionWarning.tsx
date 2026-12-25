@@ -18,6 +18,7 @@ import { startUpdatePolling, useOasisUpdate } from '../../lib/oasis-update-clien
 import { showNotice } from './GlobalNotice'
 import { SecurityNotices } from './SecurityNotices'
 import { KitButton, useKitStyle } from '@/components/ui-kit'
+import { isHostedBuild } from '../../lib/hosted-build'
 
 /** The warning cards stay red (it is an alarm); in Forged they wear the red plate edge, their buttons are slim kit buttons. */
 const WARNING_CSS = `
@@ -142,7 +143,7 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     engineBlocked,
     keyMissing,
     packaged: process.env.NEXT_PUBLIC_OASIS_EDITION === 'slim',
-    hosted: process.env.NEXT_PUBLIC_OASIS_MODE === 'hosted',
+    hosted: isHostedBuild(),
     online,
   })
   if (!lines.length) return <SecurityNotices />
@@ -176,18 +177,22 @@ export function ConnectionWarning({ local }: { local: boolean }) {
     <>
     <SecurityNotices />
     <style>{WARNING_CSS}</style>
-    <div data-connection-warning className="pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_15)] flex w-max max-w-[min(760px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1.5" role="alert">
+    <div
+      data-connection-warning
+      className="pointer-events-none fixed left-1/2 top-3 z-[calc(var(--z-hud)_+_15)] flex w-max max-w-[min(760px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1.5 max-[700px]:left-[116px] max-[700px]:right-2 max-[700px]:top-[60px] max-[700px]:w-auto max-[700px]:max-w-none max-[700px]:translate-x-0 [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:left-[168px] [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:right-2 [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:top-[60px] [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:w-auto [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:max-w-none [@media(min-width:701px)_and_(max-height:480px)_and_(pointer:coarse)]:translate-x-0"
+      role="alert"
+    >
       {lines.map(line => (
         <div
           key={line.id}
           data-warning={line.id}
           data-kit-style={kitLook}
-          className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-red-400/70 bg-red-950/90 px-3 py-2 text-red-50 shadow-[0_10px_30px_rgba(0,0,0,0.5),0_0_24px_rgba(239,68,68,0.35)] backdrop-blur-md"
+          className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-red-400/70 bg-red-950/90 px-3 py-2 text-red-50 shadow-[0_10px_30px_rgba(0,0,0,0.5),0_0_24px_rgba(239,68,68,0.35)] backdrop-blur-md max-[700px]:flex-wrap max-[700px]:gap-x-2 max-[700px]:gap-y-1"
           title={line.id === 'engine' && connection.error ? connection.error : undefined}
         >
           <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-red-500 shadow-[0_0_10px_#ef4444]" />
           <span className="shrink-0 text-[12px] font-black uppercase tracking-[0.12em] max-[700px]:shrink">{line.title}</span>
-          <span className="text-[12px] text-red-100/85">{line.detail}</span>
+          <span className="min-w-0 text-[12px] text-red-100/85">{line.detail}</span>
           {button(line)}
         </div>
       ))}

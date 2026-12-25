@@ -5,8 +5,7 @@
 // the keyboard). The village's grammar instead: E focuses and zooms it, in play, no build mode; while focused the
 // wheel scrolls the page, Page Up / Down and typing go to the page; Esc leaves on the first press (E too, while the
 // Oasis has the keys), back where he stood with the mouse as it was.
-// Pure: which window E means, and what a key does while one is focused. components/forge/BrowserWindowFocus.tsx
-// does the rest (the listeners, the page's own Esc, the wheel).
+// Which window E means, and what a key does while one is focused.
 
 import { matchesControl } from '@/lib/controls/keybindings'
 import * as THREE from 'three'
@@ -170,6 +169,20 @@ export function focusedWindowKey(k: { code: string; typing: boolean; ctrl: boole
 export function pageKeyLeaves(k: { code: string; typing: boolean; ctrl: boolean; alt: boolean; meta: boolean; repeat?: boolean }): boolean {
   if (k.code === 'Escape') return true
   return matchesControl(k.code, 'use') && !k.typing && !k.ctrl && !k.alt && !k.meta && !k.repeat
+}
+
+// A frame's WindowProxy survives navigation. Even removing a listener from it can throw
+// after about:blank becomes a foreign site, including during React cleanup. Bind to the
+// individual document instead. contentDocument is null for a foreign or sandboxed page.
+export function browserPageKeys(onKey: (event: KeyboardEvent) => void) {
+  let page: Document | null = null
+  return (frame: HTMLIFrameElement | null) => {
+    page?.removeEventListener('keydown', onKey, true)
+    page = frame?.contentDocument ?? null
+    if (!page || page.URL === 'about:blank') return
+    page.addEventListener('keydown', onKey, true)
+    page.defaultView?.focus()
+  }
 }
 
 /** Enter leaves a picture or an agent window that Enter zoomed into (a browser window's Enter is its page's). */

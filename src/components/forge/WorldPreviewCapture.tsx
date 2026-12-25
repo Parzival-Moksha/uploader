@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { addAfterEffect, useThree } from '@react-three/fiber'
 import { collabRoomInView, isCollabGuest, isCollabSite, useCollabSession } from '@/lib/collab/collab-session'
-import { captureWorldId, cropPreview, MAX_PREVIEW_LENGTH, previewHasDetail, worldPreviewKey, worldPreviews } from '@/lib/forge/world-preview'
+import { captureOnlineWorldId, captureWorldId, cropPreview, MAX_PREVIEW_LENGTH, onlineWorldPreviewKey, previewHasDetail, worldPreviewKey, worldPreviews } from '@/lib/forge/world-preview'
 import { getViewerUserIdClient, VIEWER_FALLBACK } from '@/lib/viewer-identity-client'
 import { VIEWER_IDENTITY_EVENT } from '@/lib/viewer-identity-bootstrap'
 import { isWorldTravelActive } from '@/lib/world-travel-exit'
@@ -26,7 +26,8 @@ function postcard(source: HTMLCanvasElement): string | null {
  * movement, preserved WebGL buffer, DOM screenshot, upload or world save. */
 export function WorldPreviewCapture({ hosted }: { hosted: boolean }) {
   const gl = useThree(s => s.gl)
-  const worldId = useOasisStore(captureWorldId)
+  const localWorldId = useOasisStore(captureWorldId)
+  const onlineWorldId = useCollabSession(captureOnlineWorldId)
   const room = useCollabSession(s => !!s.role || ('restoringLocal' in s && !!s.restoringLocal)
     || ('missionsVisible' in s && !!s.missionsVisible))
   const focused = useOasisStore(s => Boolean(s.agentEngine.focusedAgentId))
@@ -39,14 +40,18 @@ export function WorldPreviewCapture({ hosted }: { hosted: boolean }) {
     return () => window.removeEventListener(VIEWER_IDENTITY_EVENT, sync)
   }, [])
 
-  useEffect(() => {
-    captured.current = undefined
-  }, [worldId, viewer, hosted])
+  const targetOnline = !hosted ? onlineWorldId : null
+  const targetKey = targetOnline
+    ? onlineWorldPreviewKey(viewer, targetOnline)
+    : (!room && localWorldId ? worldPreviewKey(hosted, viewer, localWorldId) : null)
 
   useEffect(() => {
-    if (!worldId || room || focused || isCollabSite() || isCollabGuest() || (hosted && viewer === VIEWER_FALLBACK)) return
-    const key = worldPreviewKey(hosted, viewer, worldId)
-    if (captured.current === key) return
+    captured.current = undefined
+  }, [targetKey, viewer, hosted])
+
+  useEffect(() => {
+    if (!targetKey || focused || isCollabSite() || isCollabGuest() || (hosted && viewer === VIEWER_FALLBACK)) return
+    if (captured.current === targetKey) return
     let stop: (() => void) | undefined
     let attempts = 0
 
@@ -58,14 +63,19 @@ export function WorldPreviewCapture({ hosted }: { hosted: boolean }) {
         if (gl.info.render.frame === frame || document.hidden) return
         stop?.()
         const state = useOasisStore.getState()
-        if (captureWorldId(state) !== worldId || getViewerUserIdClient() !== viewer ||
-          useCollabSession.getState().role || isCollabSite() || isCollabGuest() || gl.xr.isPresenting) return
-        if (!collabRoomInView() && !isWorldTravelActive() && !state.agentEngine.focusedAgentId) {
+        const session = useCollabSession.getState()
+        if (getViewerUserIdClient() !== viewer || isCollabSite() || isCollabGuest() || gl.xr.isPresenting) return
+        if (targetOnline) {
+          if (hosted || captureOnlineWorldId(session) !== targetOnline) return
+        } else {
+          if (captureWorldId(state) !== localWorldId || session.role || collabRoomInView()) return
+        }
+        if (!isWorldTravelActive() && !state.agentEngine.focusedAgentId) {
           try {
             const image = postcard(gl.domElement)
             if (image) {
-              worldPreviews.set(key, image)
-              captured.current = key
+              worldPreviews.set(targetKey!, image)
+              captured.current = targetKey!
               return
             }
           } catch { return } // A protected canvas must stay protected.
@@ -75,6 +85,6 @@ export function WorldPreviewCapture({ hosted }: { hosted: boolean }) {
     }
     let timer = window.setTimeout(arm, 2400)
     return () => { window.clearTimeout(timer); stop?.() }
-  }, [gl, hosted, room, focused, viewer, worldId])
+  }, [gl, hosted, localWorldId, targetOnline, targetKey, focused, viewer])
   return null
 }

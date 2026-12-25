@@ -30,10 +30,10 @@ import {
   type TokenTotals,
 } from '../../lib/village/ledger-stats'
 import type { LedgerStatsResponse } from '../../lib/village/ledger-stats-server'
-import { runtimeWord } from '../../lib/agent-engine-types'
 import { useLedgerPush } from '../../lib/village/ledger-push'
 import { useLiveWork } from './useLiveWork'
 import { carbonRows, siliconRows, useSecond, WorkRowList } from './WorkRows'
+import { StatsAgentName, StatsHarness } from './StatsAgentName'
 
 const CARBON = '#f1dca8'
 const SILICON = '#d8b4fe'
@@ -71,6 +71,13 @@ const LEDGER_CONTAINER_CSS = `
   text-align: right;
 }
 .mc-ledger-spacer { display: none; }
+/* On phones give the agent the full first line. Keep XP beside the figures when it fits. */
+@container (max-width: 319px) {
+  [data-ledger-agent] [data-stats-columns="row"] { display: flex; flex-wrap: wrap; }
+  [data-ledger-agent] [data-agent-name] { flex-basis: 100%; flex-wrap: wrap; }
+  [data-ledger-agent] [data-stats-agent] { max-width: calc(100% - 1.5rem); white-space: normal; overflow-wrap: anywhere; }
+  [data-ledger-agent] .mc-ledger-xp { margin-left: auto; }
+}
 @container (min-width: 500px) {
   .mc-ledger-header {
     display: grid;
@@ -342,10 +349,11 @@ function CompactAgentRow({
 
   return (
     <div className="flex flex-col" data-ledger-agent={`${scopeId}:${agent.who}`}>
-      <button
-        type="button"
-        onClick={() => canOpen && setOpen(v => !v)}
-        aria-expanded={open}
+      <div
+        onClick={canOpen ? event => {
+          // The arrow and the agent's name are independent native buttons. The figures also toggle the breakdown.
+          if (event.target instanceof Element && !event.target.closest('button, [data-stats-agent]')) setOpen(v => !v)
+        } : undefined}
         data-stats-columns="row"
         style={shade ? { background: 'rgba(255,255,255,0.035)' } : undefined}
         className={`mc-ledger-row w-full rounded px-1.5 py-1 text-left text-[12.5px] ${
@@ -353,17 +361,19 @@ function CompactAgentRow({
         }`}
       >
         <span
-          className="col-start-1 row-start-1 min-w-0 truncate font-bold"
+          className="col-start-1 row-start-1 flex min-w-0 items-baseline overflow-hidden font-bold"
           data-agent-name="1"
           style={{ color: isOwner ? CARBON : SILICON }}
         >
-          {canOpen ? (open ? '▾ ' : '▸ ') : ''}
-          {agent.name}
-          {agent.runtime && (
-            <span className="ml-1.5 text-[10.5px] font-normal text-white/45" data-agent-harness="1">
-              {runtimeWord(agent.runtime)}
-            </span>
+          {canOpen && (
+            <button type="button" aria-label={`Missions for ${agent.name}`} aria-expanded={open}
+              onClick={() => setOpen(v => !v)}
+              className="min-h-6 w-6 shrink-0 cursor-pointer touch-manipulation rounded-sm hover:bg-white/10 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-200">
+              {open ? '▾' : '▸'}
+            </button>
           )}
+          {isOwner ? agent.name : <StatsAgentName id={agent.who} name={agent.name} />}
+          <StatsHarness runtime={agent.runtime} />
         </span>
 
         <span
@@ -414,13 +424,14 @@ function CompactAgentRow({
         >
           {formatWholeXp(agent.xp)}
         </span>
-      </button>
+      </div>
 
       {canOpen && (
         <SmoothDisclosure open={open}>
           <div className="mb-1 flex flex-col gap-0.5 border-l border-white/15 py-0.5 pl-2">
             {agent.missions.map(m => {
               const mInfer = formatStatsInferClock(m)
+              const label = !isOwner && !m.mission ? 'No mission named' : formatMissionLabel(m.mission)
               return (
                 <div
                   key={m.mission ?? '__none__'}
@@ -430,9 +441,9 @@ function CompactAgentRow({
                 >
                   <span
                     className={`col-start-1 row-start-1 min-w-0 truncate pl-1.5 ${m.mission ? 'text-white/85' : 'italic text-white/50'}`}
-                    title={formatMissionLabel(m.mission)}
+                    title={label}
                   >
-                    {formatMissionLabel(m.mission)}
+                    {label}
                     {!isOwner && m.chainXp > 0 && (
                       <span
                         className="ml-1.5 text-[10.5px] text-sky-200/75"
@@ -521,7 +532,7 @@ function CollapsibleAgentSection({
         data-stats-toggle={id}
         aria-expanded={open}
         onClick={() => setOpen(v => !v)}
-        className="flex w-full items-baseline justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-white/5"
+        className="flex w-full flex-wrap items-baseline justify-between gap-x-2 px-2.5 py-1.5 text-left hover:bg-white/5"
       >
         <span className="mc-strong text-[13px] text-white">
           {open ? '▾ ' : '▸ '}

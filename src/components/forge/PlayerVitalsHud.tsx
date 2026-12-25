@@ -8,7 +8,8 @@ import { useAudioManager } from '@/lib/audio-manager'
 import { setPlayerManaRecharging } from '@/lib/player-avatar-runtime'
 import { useOasisStore } from '@/store/oasisStore'
 import { SPELL_DEFS } from '@/lib/spellbook'
-import { getLocalSessionId, getPvpEnabled, onPlayerState, sendPvpVitals } from '@/lib/pvp-bridge'
+import { getPvpEnabled, sendPvpVitals } from '@/lib/pvp-bridge'
+import { followRoomHealth } from '@/lib/room-health'
 import { SettingsContext } from '@/components/scene-lib/contexts'
 import { resolveFontFamily } from '@/lib/fonts'
 import { readProfile } from '@/lib/profile-client'
@@ -206,6 +207,15 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
   const rechargeActiveRef = useRef(false)
   const rechargeTimerRef = useRef<number | null>(null)
 
+  // An Online World with PvP keeps the health of its fights itself: a profile read or a cast's answer must not put the
+  // profile's back on the bar meanwhile. This is that own health, given back when the world lets go. (The Colyseus room
+  // takes this page's vitals instead, and never sets it.)
+  const ownHpRef = useRef<{ hp: number; maxHp: number } | null>(null)
+  const withRoomHp = useCallback((next: PlayerVitals): PlayerVitals => {
+    if (!ownHpRef.current) return next
+    return { ...next, hp: vitalsRef.current.hp, maxHp: vitalsRef.current.maxHp }
+  }, [])
+
   useEffect(() => {
     vitalsRef.current = vitals
   }, [vitals])
@@ -215,7 +225,9 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
       // One shared profile read for the page (src/lib/profile-client.ts).
       const data = await readProfile(fresh)
       if (!data) return
-      const nextVitals = guardServerMana(normalizeVitals(data, vitalsRef.current), vitalsRef.current)
+      const profile = guardServerMana(normalizeVitals(data, vitalsRef.current), vitalsRef.current)
+      if (ownHpRef.current && data.hp !== undefined) ownHpRef.current = { hp: profile.hp, maxHp: profile.maxHp }
+      const nextVitals = withRoomHp(profile)
       vitalsRef.current = nextVitals
       setVitals(nextVitals)
       publishPvpVitals(nextVitals)
@@ -223,7 +235,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
     } catch {
       // Keep the last known HUD state.
     }
-  }, [])
+  }, [withRoomHp])
 
   useEffect(() => {
     if (!visible) return
@@ -346,7 +358,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
     const onVitals = (event: Event) => {
       const detail = (event as CustomEvent<VitalsSource>).detail
       if (!detail) return
-      const nextVitals = guardServerMana(normalizeVitals(detail, vitalsRef.current), vitalsRef.current)
+      const nextVitals = withRoomHp(guardServerMana(normalizeVitals(detail, vitalsRef.current), vitalsRef.current))
       vitalsRef.current = nextVitals
       setVitals(nextVitals)
       publishPvpVitals(nextVitals)
@@ -356,7 +368,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
     const onCastFailed = (event: Event) => {
       const detail = (event as CustomEvent<{ error?: string; progression?: VitalsSource }>).detail
       if (detail?.progression) {
-        const nextVitals = guardServerMana(normalizeVitals(detail.progression, vitalsRef.current), vitalsRef.current)
+        const nextVitals = withRoomHp(guardServerMana(normalizeVitals(detail.progression, vitalsRef.current), vitalsRef.current))
         vitalsRef.current = nextVitals
         setVitals(nextVitals)
         publishPvpVitals(nextVitals)
@@ -387,7 +399,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
       window.removeEventListener('oasis:firebolt-failed', onCastFailed)
       window.removeEventListener('oasis:xp-awarded', onXpAwarded)
     }
-  }, [refresh])
+  }, [refresh, withRoomHp])
 
   // ─═̷─ Passive mana: a point comes back when the server said it would (0.5 a second at level 1); the bar's
   // edge moves meanwhile. In a combat room too (the deployed Oasis puts every visitor in one): it used to stop
@@ -418,25 +430,7 @@ export function PlayerVitalsHud({ visible: visibleProp, combatOnly = false, dock
   // (computed from skills), so the bars scale correctly.
   useEffect(() => {
     if (!visible) return
-    const unsubscribe = onPlayerState(players => {
-      if (!getPvpEnabled()) return
-      const localId = getLocalSessionId()
-      if (!localId) return
-      const me = players.find(player => player.sessionId === localId)
-      if (!me) return
-      setVitals(prev => {
-        const nextVitals = {
-        ...prev,
-        hp: Math.max(0, Math.min(me.maxHp || prev.maxHp, me.hp)),
-        maxHp: me.maxHp || prev.maxHp,
-        mana: Math.max(0, Math.min(me.maxMana || prev.maxMana, me.mana)),
-        maxMana: me.maxMana || prev.maxMana,
-        }
-        vitalsRef.current = nextVitals
-        return nextVitals
-      })
-    })
-    return unsubscribe
+    return followRoomHealth(ownHpRef, () => vitalsRef.current, change => setVitals(prev => (vitalsRef.current = { ...prev, ...change })))
   }, [visible])
 
   const spellText = useMemo(() => {

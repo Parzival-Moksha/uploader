@@ -1,18 +1,35 @@
 'use client'
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { KitButton, KitCard, KitChip, KitTextField } from '@/components/ui-kit'
 import { Roll } from '@/components/ui-kit/Roll'
 import { WorldPicture } from '@/components/forge/WorldCard'
 import { CardVisibility, GoOnlinePanel } from '@/components/forge/GoOnlinePanel'
+import { onlineWorldPreviewKey, worldPreviews } from '@/lib/forge/world-preview'
+import { getViewerUserIdClient } from '@/lib/viewer-identity-client'
+import { VIEWER_IDENTITY_EVENT } from '@/lib/viewer-identity-bootstrap'
 import { useOasisStore } from '@/store/oasisStore'
 import { isGoogleFormWorldObjects } from '@/lib/spatial-web'
 import { COLLAB_PUBLIC_ORIGIN, useCollabSession } from '@/lib/collab/collab-session'
 import { ImportLocalWorldMenu, type LocalChoice } from './ImportLocalWorldMenu'
+import { OnlineWorldProgress } from './OnlineWorldProgress'
 import { OnlineWorldSettings } from './OnlineWorldSettings'
 import { cleanText, normalInvite, onlineWorldsFor, roomPassword } from './online-forms'
 import { ONLINE_CSS, OfflineNotice, OnlineNotice, ScopeSwitch } from './OnlineScope'
 import { useOnlineAction, type OnlineControls, type OnlineUI, type OnlineWorld } from './online-ui'
+
+function OnlineWorldThumbnail({ id, icon, thumbnailUrl }: { id: string; icon: string; thumbnailUrl?: string | null }) {
+  const [viewer, setViewer] = useState(getViewerUserIdClient)
+  useEffect(() => {
+    const sync = () => setViewer(getViewerUserIdClient())
+    window.addEventListener(VIEWER_IDENTITY_EVENT, sync)
+    sync()
+    return () => window.removeEventListener(VIEWER_IDENTITY_EVENT, sync)
+  }, [])
+  const key = onlineWorldPreviewKey(viewer, id)
+  const capture = useSyncExternalStore(worldPreviews.subscribe, () => worldPreviews.get(key), () => undefined)
+  return <WorldPicture id={id} icon={icon} thumbnailUrl={thumbnailUrl} capture={capture} />
+}
 
 function Join({ controls, world, close }: { controls: OnlineControls; world?: OnlineWorld; close: () => void }) {
   const [invalid, setInvalid] = useState(false)
@@ -63,7 +80,8 @@ function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; ch
   const [tab, select] = useState<'mine' | 'public'>('mine')
   const [first, choose] = useState('')
   const [drawer, show] = useState<Drawer>(null)
-  const [row, expand] = useState<{ id: string; settings: boolean } | null>(null)
+  const [row, expand] = useState<{ id: string; settings: boolean; focusDelete?: number } | null>(null)
+  const deleteJump = useRef(0)
   const worlds = onlineWorldsFor(ui.worlds, tab)
   // Inside a room "this world" would be the room; the local one underneath is in the import list.
   const putHere = !inRoom && ui.creator && choices.some(w => w.id === here)
@@ -71,12 +89,25 @@ function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; ch
   const fresh = ui.worlds.find(w => w.id === ui.fresh && w.owned && !w.hasPassword)
   const close = () => { show(null); expand(null) }
   const created = () => { close(); select('mine') }
+  // Go Online had one thing to ask first: it is open already, with no second press.
+  const { asks } = ui
+  useEffect(() => {
+    if (!asks) return
+    if ('password' in asks) { select('public'); show(null); expand({ id: asks.password, settings: false }) }
+    else if (putHere) { expand(null); choose(here!); show('import') }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each press
+  }, [asks])
   function toggle(next: Drawer, localId = '') { choose(localId); expand(null); show(drawer === next ? null : next) }
-  function open(w: OnlineWorld, settings: boolean) {
+  function open(w: OnlineWorld, settings: boolean, jumpDelete = false) {
     show(null)
     if (!settings && (!w.hasPassword || w.owned)) {
       expand(null)
       void controls.send({ type: 'enter', id: w.id })
+      return
+    }
+    if (jumpDelete && w.owned) {
+      deleteJump.current += 1
+      expand({ id: w.id, settings: true, focusDelete: deleteJump.current })
       return
     }
     expand(row?.id === w.id && row.settings === settings ? null : { id: w.id, settings })
@@ -128,7 +159,7 @@ function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; ch
               <div className="online-summary">
                 {/* The picture is a shortcut for the mouse; "Enter" is the button for everybody. */}
                 <div className="contents" onClick={() => { if (canJoin && !controls.busy && !here) open(w, false) }}>
-                  <WorldPicture id={w.id} icon={cleanText(w.icon || '🌍', 8)} thumbnailUrl={w.thumbnailUrl} />
+                  <OnlineWorldThumbnail id={w.id} icon={cleanText(w.icon || '🌍', 8)} thumbnailUrl={w.thumbnailUrl} />
                 </div>
                 <div className="min-w-0">
                   <button type="button" className="online-heading block text-left" disabled={!canJoin || controls.busy || here}
@@ -139,11 +170,13 @@ function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; ch
                       : <KitChip disabled={!canJoin || controls.busy} onClick={() => open(w, false)} aria-label={'Enter ' + w.name}>Enter</KitChip>}
                     {w.owned && !here && <KitChip className="online-link" disabled={controls.busy} pressed={editing} onClick={() => open(w, true)}
                       aria-label={'Settings for ' + w.name}>Settings</KitChip>}
+                    {w.owned && !here && <KitChip className="online-link" disabled={controls.busy} onClick={() => open(w, true, true)}
+                      aria-label={'Delete ' + w.name} data-online-card-delete={w.id}>Delete…</KitChip>}
                   </div>
                 </div>
               </div>
               {w.owned && w.guessingLocked && <div role="alert" className="online-warning">Someone is guessing your password. Password entry is temporarily locked.</div>}
-              {(editing || joining) && (editing ? <OnlineWorldSettings world={w} controls={controls} close={close} />
+              {(editing || joining) && (editing ? <OnlineWorldSettings world={w} worlds={ui.worlds} controls={controls} close={close} focusDelete={row?.focusDelete} />
                 : <Join world={w} controls={controls} close={close} />)}
             </div>
           )
@@ -153,12 +186,41 @@ function Directory({ ui, choices, controls, inRoom = false }: { ui: OnlineUI; ch
   )
 }
 
-/** On the way, before the room has answered. */
-function GoingThere({ ui, controls, goLocal }: { ui: OnlineUI; controls: OnlineControls; goLocal: () => void }) {
+function SettingsIcon() {
   return (
-    <div className="online-row online-header" data-online-going="">
-      <h2 className="kit-panel-title" role="status">Going to {cleanText(ui.going || 'the online world', 64)}…</h2>
-      <KitChip disabled={controls.busy} onClick={goLocal}>Go Local</KitChip>
+    <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+      <circle cx="10" cy="10" r="3" />
+      <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
+    </svg>
+  )
+}
+
+function GoLocalIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+      <path d="M3 9.5L10 3l7 6.5" />
+      <path d="M5.5 8.5V17h9V8.5" />
+    </svg>
+  )
+}
+
+/** On the way, before the first snapshot has been applied. */
+function GoingThere({ ui, controls, goLocal }: { ui: OnlineUI; controls: OnlineControls; goLocal: () => void }) {
+  const dest = cleanText(ui.going || 'the online world', 64)
+  const status = /^(going to|opening)\b/i.test(controls.message) ? controls.message : `Opening ${dest}…`
+  return (
+    <div className="online-header" data-online-going="">
+      <OnlineWorldProgress
+        title={`Going to ${dest}…`}
+        message={status}
+        kind="enter"
+        action={
+          <KitButton data-online-action="go-local" className="online-action-lg online-action-local" disabled={controls.busy} onClick={goLocal}>
+            <GoLocalIcon />
+            <span>Go Local</span>
+          </KitButton>
+        }
+      />
     </div>
   )
 }
@@ -176,13 +238,33 @@ function ActiveRoom({ ui, choices, controls, goLocal }: { ui: OnlineUI; choices:
           <h2 className="kit-panel-title">{cleanText(ui.room?.name || 'Online room', 64)}</h2>
           {owned?.guessingLocked && <div role="alert" className="online-warning">Someone is guessing your password. Password entry is temporarily locked.</div>}
         </div>
-        <div className="online-actions">
-          {owned && <KitChip pressed={settings} disabled={controls.busy} onClick={() => show(!settings)}>Settings</KitChip>}
-          <KitChip disabled={controls.busy} onClick={goLocal}>Go Local</KitChip>
+        <div className="online-header-actions" data-online-header-actions="">
+          {owned && (
+            <KitButton
+              data-online-action="settings"
+              data-pressed={settings ? '' : undefined}
+              aria-pressed={settings}
+              className="online-action-lg online-action-settings"
+              disabled={controls.busy}
+              onClick={() => show(!settings)}
+            >
+              <SettingsIcon />
+              <span>Settings</span>
+            </KitButton>
+          )}
+          <KitButton
+            data-online-action="go-local"
+            className="online-action-lg online-action-local"
+            disabled={controls.busy}
+            onClick={goLocal}
+          >
+            <GoLocalIcon />
+            <span>Go Local</span>
+          </KitButton>
         </div>
       </div>
       <GoOnlinePanel onlineRoom={ui.room && { ...ui.room, code }} settingsOpen={settings} />
-      {owned && settings && <OnlineWorldSettings key={owned.id} world={{ ...owned, code }} controls={controls} close={() => show(false)} />}
+      {owned && settings && <OnlineWorldSettings key={owned.id} world={{ ...owned, code }} worlds={ui.worlds} controls={controls} close={() => show(false)} />}
       {ui.connected && <Directory ui={ui} choices={choices} controls={controls} inRoom />}
     </div>
   )
@@ -197,6 +279,7 @@ interface ScopeProps {
 
 export function WorldMenuContents({ ui, ...props }: ScopeProps & { ui: OnlineUI | null }) {
   const role: string | null = useCollabSession(s => s.role)
+  const onlineWorldIn = useCollabSession(s => s.onlineWorldIn)
   const restoring = useCollabSession(s => 'restoringLocal' in s && s.restoringLocal === true)
   // The client may unmount its provider before the local viewport is restored.
   if (!ui) {
@@ -204,13 +287,14 @@ export function WorldMenuContents({ ui, ...props }: ScopeProps & { ui: OnlineUI 
     return role === 'online' ? <GoOnlinePanel /> : <>{props.children}</>
   }
   if (role && role !== 'online' && !ui.room && !restoring) return <>{props.children}</>
-  return <WorldScopes ui={ui} active={!!(ui.room || role || restoring)} restoring={restoring} {...props} />
+  return <WorldScopes ui={ui} active={!!(ui.room || role || restoring)} onlineWorldIn={onlineWorldIn} restoring={restoring} {...props} />
 }
 
 /** Local controls unmount during the entire online visit, including the return transition. */
-function WorldScopes({ ui, choices, online, choose, children, active, restoring }: ScopeProps & {
+function WorldScopes({ ui, choices, online, choose, children, active, onlineWorldIn, restoring }: ScopeProps & {
   ui: OnlineUI
   active: boolean
+  onlineWorldIn: boolean
   restoring: boolean
 }) {
   const controls = useOnlineAction(ui)
@@ -222,7 +306,8 @@ function WorldScopes({ ui, choices, online, choose, children, active, restoring 
   // The list loads by itself, once each time it comes on screen, also after it failed while the sign-in stood.
   // Signed in is not "online"; the button above goes there.
   const asked = useRef(false)
-  const showsList = active ? !!ui.room && !restoring : online
+  const opening = active && (!ui.room || (Boolean(ui.going) && !onlineWorldIn))
+  const showsList = active ? !opening && !restoring : online
   useEffect(() => {
     if (!showsList) asked.current = false
     else if (!asked.current && (!ui.connected || ui.listed === false) && !controls.busy) {
@@ -237,10 +322,10 @@ function WorldScopes({ ui, choices, online, choose, children, active, restoring 
     <div ref={top}>
       <style>{ONLINE_CSS}</style>
       {!active && <ScopeSwitch worlds ui={ui} online={online} choose={next => { if (!controls.busy) choose(next) }} controls={controls} />}
-      {active || online ? <div className="online-area" key={ui.generation + '/' + (ui.room?.worldId || 'lobby')}>
+      {active || online ? <div className="online-area" key={ui.generation + '/' + (ui.room && !opening ? ui.room.worldId : 'lobby')}>
         <OnlineNotice controls={controls} />
         {restoring ? <KitCard role="status">Returning to your local world…</KitCard>
-          : active && !ui.room ? <GoingThere ui={ui} controls={controls} goLocal={goLocal} />
+          : opening ? <GoingThere ui={ui} controls={controls} goLocal={goLocal} />
           : active ? <ActiveRoom ui={ui} choices={choices} controls={controls} goLocal={goLocal} /> : ui.connected
           ? <Directory ui={ui} choices={choices} controls={controls} /> : <OfflineNotice />}
       </div> : children}

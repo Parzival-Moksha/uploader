@@ -109,6 +109,14 @@ function formatToolResult(result: Awaited<ReturnType<typeof callTool>>, toolName
   }
 }
 
+function localAgentSecret(headers?: Record<string, string | string[] | undefined>): string | undefined {
+  if (!localModelRequest(headers)) return undefined
+  const raw = headers?.['x-oasis-agent-secret']
+  const value = Array.isArray(raw) ? raw[0] : raw
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  return trimmed || undefined
+}
+
 export function createOasisMcpServer(context?: Pick<OasisToolContext, 'worldId' | 'agentType' | 'userId'>) {
   const server = new McpServer(
     { name: 'oasis-http-mcp', version: '1.0.0' },
@@ -136,6 +144,7 @@ export function createOasisMcpServer(context?: Pick<OasisToolContext, 'worldId' 
         {
           source: 'mcp',
           allowModelImport: localModelRequest(extra.requestInfo?.headers),
+          agentSecret: localAgentSecret(extra.requestInfo?.headers),
           userId: context?.userId,
           worldId: context?.worldId,
           agentType: context?.agentType,

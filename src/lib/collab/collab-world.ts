@@ -27,6 +27,7 @@ export interface CollabWorldSource {
   worldLights: unknown
   worldSkyBackground: unknown
   worldSpawn: unknown
+  worldZoneStarts?: unknown
   paintStrokes: unknown
   text3dObjects: unknown
   placedAgentAvatars: Array<{ id: string; agentType?: string; label?: string; avatar3dUrl?: string; position?: Vec3; rotation?: Vec3 }>
@@ -45,6 +46,7 @@ export function collabWorldText(state: CollabWorldSource): string | null {
     lights: state.worldLights,
     skyBackgroundId: state.worldSkyBackground,
     spawn: state.worldSpawn,
+    zoneStarts: state.worldZoneStarts,
     paintStrokes: state.paintStrokes,
     text3dObjects: state.text3dObjects,
   })
@@ -101,7 +103,7 @@ export function chunkCollabText(text: string, maxChars = COLLAB_SNAPSHOT_CHUNK_C
   return parts.length ? parts : ['']
 }
 
-export interface CollabAgentCard { name: string; avatar: string; p: Vec3; yaw: number; status?: string }
+export interface CollabAgentCard { name: string; avatar: string; p: Vec3; yaw: number }
 
 function shortName(value: string): string {
   const clean = value.replace(/[\u0000-\u001f\u007f]/g, '').trim()

@@ -8,7 +8,7 @@
 //   a node socket with no Origin         -> refused
 //   a socket with the page's Origin but a sender's secret -> refused (a secret is never his page)
 //   and the voice folder holds nothing new
-// warmVoiceMessage (he started recording: load the model) is his page's alone in the same way; from his page, for the
+// warmVoiceMessage (he started recording: load the model) and voicePiece (a second of it) are his page's alone in the same way; from his page, for the
 // cloud, it loads nothing.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -96,6 +96,9 @@ try {
   check('and from a socket with no Origin', s.ok === false && String(s.error).includes('only his page'), JSON.stringify(String(s.error).slice(0, 90)));
   s = await overSocket({ origin: 'http://127.0.0.1:4516' }, { ...WARM, transcriber: 'elevenlabs' });
   check('his page may, and for the cloud nothing loads', s.ok === true && !JSON.stringify(s).includes('"warming":true'), JSON.stringify(s).slice(0, 120));
+
+  h = await overHttp({ 'x-oasis-sender-secret': senderSecret }, { cmd: 'voicePiece', take: 't', seq: 0, audio: 'AAAA', transcriber: 'local' });
+  check("a piece of a recording with a sender's secret is refused", h.status === 400 && h.error.includes('only his page'), JSON.stringify(h.error.slice(0, 90)));
 
   check('and nothing was kept in the voice folder', kept() === before, `${before} -> ${kept()}`);
 } catch (e) {

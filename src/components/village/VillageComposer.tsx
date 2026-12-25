@@ -1,6 +1,6 @@
 'use client'
 
-import { keyShort, matchesControl } from '@/lib/controls/keybindings'
+import { keyShort, matchesControl, REBINDABLE } from '@/lib/controls/keybindings'
 import { useControlCodes } from '@/lib/controls/use-keybindings'
 
 // ░▒▓ VILLAGE COMPOSER — the text box under an open agent, in the side panel or on its screen (F) ▓▒░
@@ -43,6 +43,8 @@ import { VoiceSetupLine } from './VoiceSetupLine'
 import { ComeWhenDoneToggle } from './ComeWhenDone'
 import { micErrorLine, micStatusLine } from '../../lib/voice/mic-wait'
 import { isAcpRuntime } from '../../lib/agent-engine-types'
+import { useShallow } from 'zustand/react/shallow'
+import { inboxNote } from '../../lib/village/message-read'
 import { withStudioTurns } from '../../lib/studio/studio-notes'
 
 function describeError(error: unknown): string {
@@ -67,6 +69,8 @@ function useViewportHeight(): number {
   return height
 }
 
+const NO_NOTE = { his: '', others: '', hint: '' }
+
 /**
  * What the urgent switch does, in plain words (the owner asked, 2026-11-20). Measured on the engine with an agent
  * running six slow steps (2026-11-20): urgent stopped the running turn at once and the reply came as a new turn, the
@@ -81,6 +85,21 @@ Off: ${hermes
     : 'it reads this after the step it is on, and carries on.'}`
 }
 
+/** The talk key shown in both the listening hint and the footer: the main bound key, else its fallback key. */
+export function composerTalkKey(talkCode: string): string {
+  return keyShort(talkCode || REBINDABLE.talk.alt?.[0] || '')
+}
+
+export function composerListeningHint(talkKey: string): string {
+  return `listening… ${talkKey} stops · Enter sends · Esc leaves, the mic stays on`
+}
+
+export function composerMicTitle(listening: boolean, talkKey: string): string {
+  return listening
+    ? `Stop dictating (${talkKey}, Ctrl+Space, Esc)`
+    : `Dictate: words appear while you talk (${talkKey}, Ctrl+Space)`
+}
+
 export function VillageComposer({ agentId, large = false, containerHeight }: {
   agentId: string
   /** On the agent's screen (F): bigger type. */
@@ -89,13 +108,18 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   containerHeight?: number
 }) {
   const boundKeys = useControlCodes()
-  const [kT, kE, kF, kN] = (['talk', 'use', 'focus', 'next-agent'] as const).map(id => keyShort(boundKeys[id]))
+  const kT = composerTalkKey(boundKeys.talk)
+  const [kE, kF, kN] = (['use', 'focus', 'next-agent'] as const).map(id => keyShort(boundKeys[id]))
   const status = useOasisStore(s => s.agentEngine.agents[agentId]?.status || 'idle')
-  const pendingUser = useOasisStore(s => s.agentEngine.agents[agentId]?.pendingUser || 0)
   // A desktop-app session reached through the Oasis plugin: the app owns interrupt and priorities.
   const owned = useOasisStore(s => Boolean(s.agentEngine.agents[agentId]?.owned))
   const inStudio = useOasisStore(inStudioWorld)
   const hermes = useOasisStore(s => isAcpRuntime(s.agentEngine.agents[agentId]?.runtime))
+  // His own messages, sent and read; what others sent stands small beside them (message-read.ts).
+  const inbox = useOasisStore(useShallow(s => {
+    const agent = s.agentEngine.agents[agentId]
+    return agent ? inboxNote(agent.log, agent.pendingUser, isAcpRuntime(agent.runtime)) : NO_NOTE
+  }))
   // Only while a turn runs (village-interrupt.ts): not for a finished agent with a leftover status.
   const interruptible = useOasisStore(s => canInterrupt(s.agentEngine.agents[agentId]))
   const dictation = useVillageDictation(agentId)
@@ -267,7 +291,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   const voiceNote = voice.error
     ? micErrorLine(voice.error)
     : voice.listening
-      ? (voice.backendMessage ? micStatusLine(voice.backendMessage) : 'listening… T stops · Enter sends · Esc leaves, the mic stays on')
+      ? (voice.backendMessage ? micStatusLine(voice.backendMessage) : composerListeningHint(kT))
       : voice.transcribing ? 'settling the last words…' : ''
   // Waiting (the helper starts, sets up, downloads) or failed: typing is offered at once (Hustler's trip point 5).
   const micWaiting = Boolean(voice.error) || (voice.listening && Boolean(voice.backendMessage))
@@ -280,7 +304,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
   return (
     <div className={`flex shrink-0 flex-col gap-1.5 border-t border-white/10 pt-1 ${VILLAGE_TYPE_CLASS}`} style={{ fontFamily: VILLAGE_FONT_BODY }} {...pictures.dropProps}>
       {!owned && (
-        <div className={`pt-1 leading-snug text-cyan-100/90 ${large ? 'text-[13px]' : 'text-[11.5px]'}`}>
+        <div className={`pt-1 leading-snug opacity-85 ${large ? 'text-[13px]' : 'text-[11.5px]'}`}>
           Live in the desktop app too: what you say here goes to the same session.
         </div>
       )}
@@ -293,7 +317,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
         <span className="h-1 w-12 rounded-full bg-white/20 transition group-hover:bg-white/55" />
       </div>
       <PictureChips pictures={pictures.list} onRemove={pictures.remove} large={large} />
-      {attachment && <div className="flex items-center gap-2 text-sm text-cyan-100" title={attachment}>
+      {attachment && <div className="flex items-center gap-2 text-sm opacity-90" title={attachment}>
         <span className="truncate">Conversation.md</span>
         <button type="button" disabled={sending} className="underline" onClick={() => setAttachment(agentId)}>Remove attachment</button>
       </div>}
@@ -307,7 +331,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
             setText(event.target.value)
           }}
           onKeyDown={onKeyDown}
-          placeholder={working ? `Talk to it while it works: folds into the running turn… (${kT} talks, click to type)` : `Press ${kT} and talk, or click here to type…`}
+          placeholder={working ? `Talk to it while it works: it reads you ${hermes ? 'when it finishes this turn' : 'at its next step'}… (${kT} talks, click to type)` : `Press ${kT} and talk, or click here to type…`}
           style={{ minHeight }}
           className={`mc-input block w-full resize-none overflow-y-auto rounded-lg border bg-black/45 px-2.5 py-2 pr-11 leading-snug text-slate-50 [scrollbar-width:thin] placeholder:text-white/45 focus:outline-none ${large ? 'text-[15px]' : 'text-[13.5px]'} ${voice.listening ? 'border-rose-300/60' : 'border-white/20 focus:border-emerald-300/50'}`}
         />
@@ -315,7 +339,7 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
           type="button"
           onClick={toggleVoice}
           disabled={!voice.supported}
-          title={voice.listening ? 'Stop dictating (T, Ctrl+Space, Esc)' : 'Dictate: words appear while you talk (T, Ctrl+Space)'}
+          title={composerMicTitle(voice.listening, kT)}
           className="absolute right-1.5 top-1.5 flex h-8 w-8 items-center justify-center rounded-md border transition disabled:opacity-30"
           style={{
             borderColor: `${micColor}88`,
@@ -342,6 +366,13 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
       )}
       {/* Voice typing's local helper setting itself up: one plain line (VoiceSetupLine.tsx). */}
       <VoiceSetupLine />
+      {/* What waits for the agent, his words first; a line of its own so the buttons keep their places. */}
+      {(inbox.his || inbox.others) && (
+        <div className="flex flex-wrap items-baseline gap-x-2 leading-snug">
+          {inbox.his && <span data-inbox-his role="status" className="text-[11px] text-sky-100">{inbox.his}</span>}
+          {inbox.others && <span data-inbox-others title={inbox.hint} className="text-[10px] text-white/45">{inbox.others}</span>}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         {owned ? (
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -352,7 +383,6 @@ export function VillageComposer({ agentId, large = false, containerHeight }: {
           </span>
         ) : <span />}
         <div className="flex flex-wrap items-center gap-1.5">
-          {pendingUser > 0 && <span className="text-[10.5px] text-white/70">{pendingUser} queued</span>}
           {owned && <ConversationButton key={agentId} agentId={agentId} inStudio={inStudio} state={conversation} />}
           {/* A recorded voice message (ElevenLabs Scribe transcript), next to the live mic's typing. */}
           {owned && <VoiceMessageButton agentId={agentId} priority={urgent ? 'now' : undefined} large={large} />}

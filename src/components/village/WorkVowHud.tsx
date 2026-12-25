@@ -17,6 +17,8 @@ import { CommitDueBar, RunningMission, runningClock, TimeUpBar, type AlertPlace 
 import { useLiveWork, useSiliconNet } from './useLiveWork'
 import { MindcraftDailyPanel, statsPopupGeometry } from './MindcraftDailyPanel'
 import { MindcraftStatsPanel } from './MindcraftStatsPanel'
+import { StatsAgentOpened } from './StatsAgentName'
+import { addVillageKeyYield } from './village-actions'
 import type { EndedSplit } from './MindcraftChart'
 import { nowChanged } from './NowMissions'
 import { getWorkVowState, setWorkFocus, startWorkVow, subscribeWorkVow } from './work-vow-client'
@@ -64,6 +66,11 @@ export function WorkVowDetail({
   // Clicking the bottom-left timer opens Stats directly with the chart greeting him first.
   // Today and Past are merged into the second tab ("Daily"); top & width stay fixed so tabs never jump.
   const [panelTab, setPanelTab] = useState<'stats' | 'daily'>(initialTab)
+  // An agent may already be open. Enter here must press the focused button, never send its draft or approve a card.
+  useEffect(() => addVillageKeyYield(event =>
+    (event.key === 'Enter' || event.key === ' ') && event.target instanceof Element &&
+    Boolean(event.target.closest('[data-work-detail] button')),
+  ), [])
   // Beside the game rail, never under it (the owner, 2026-11-19 and 20): measured from the page.
   const [left, setLeft] = useState(12)
   const [viewportWidth, setViewportWidth] = useState(1280)
@@ -86,6 +93,9 @@ export function WorkVowDetail({
     <div
       data-ui-panel="village-work-vow"
       data-work-detail={panelTab}
+      onKeyDown={event => {
+        if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLButtonElement) event.stopPropagation()
+      }}
       data-work-anchor="top"
       style={{
         left,
@@ -97,7 +107,7 @@ export function WorkVowDetail({
       className="mc-scope oasis-frame fixed z-[var(--z-place)] overflow-y-auto overflow-x-hidden rounded-[8px] p-3 text-white shadow-[0_24px_70px_rgba(0,0,0,0.55)]"
     >
       <div className="sticky -top-3 z-10 -mx-3 -mt-3 mb-2 border-b border-white/10 bg-[#0b0c12]/95 px-3 pb-2 pt-3 backdrop-blur">
-        <div className="flex items-start justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <div className="mc-title text-[17px]">Mindcraft · Stats</div>
             {snapshot.vow && snapshot.targetSeconds !== null && (
@@ -106,7 +116,7 @@ export function WorkVowDetail({
               </div>
             )}
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex items-center gap-1.5">
             <button
               type="button"
               data-work-open="full"
@@ -115,7 +125,7 @@ export function WorkVowDetail({
             >
               Open Mindcraft
             </button>
-            <button type="button" onClick={onClose} className="mc-close shrink-0">✕</button>
+            <button type="button" aria-label="Close Stats" onClick={onClose} className="mc-close shrink-0">✕</button>
           </div>
         </div>
         {/* Running own mission stays visible on top regardless of tab so he never loses its controls. */}
@@ -145,11 +155,13 @@ export function WorkVowDetail({
           </button>
         </div>
       </div>
-      {panelTab === 'stats' ? (
-        <MindcraftStatsPanel snapshot={snapshot} today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents, siliconByHour: liveAgentsByHour, siliconRunning: liveAgentsRunning, siliconEnded: liveAgentsEnded }} />
-      ) : (
-        <MindcraftDailyPanel snapshot={snapshot} liveSeconds={liveSeconds} />
-      )}
+      <StatsAgentOpened.Provider value={onClose}>
+        {panelTab === 'stats' ? (
+          <MindcraftStatsPanel snapshot={snapshot} today={snapshot.date} liveToday={{ carbon: liveSeconds, silicon: liveAgents, siliconByHour: liveAgentsByHour, siliconRunning: liveAgentsRunning, siliconEnded: liveAgentsEnded }} />
+        ) : (
+          <MindcraftDailyPanel snapshot={snapshot} liveSeconds={liveSeconds} />
+        )}
+      </StatsAgentOpened.Provider>
     </div>
   )
 }

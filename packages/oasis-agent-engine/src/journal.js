@@ -129,6 +129,17 @@ export class Journal {
 
   queuedFor(agentId) { return [...(this.data.queued[agentId] || [])]; }
 
+  /** The agent read these while its turn ran (me.mjs inbox, inbox.js): they still go out, with a note that they were
+   *  read. The first reading counts; kept on the entry, so a restart in between still says so. */
+  markSeen(agentId, uuids, at = this.now()) {
+    const want = new Set(uuids || []);
+    let changed = false;
+    for (const e of this.data.queued[agentId] || []) {
+      if (want.has(e.uuid) && typeof e.seenAt !== 'number') { e.seenAt = at; changed = true; }
+    }
+    if (changed) this.save();
+  }
+
   /** The agent is gone from the village: nothing is owed to it any more. */
   forget(agentId) {
     const owed = this.data.telegram.owed.filter((x) => x !== agentId);
