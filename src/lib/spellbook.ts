@@ -5,7 +5,7 @@ export const SUMMON_HARNESSES = [
   { kind: 'claude', spellId: 'summon-claude-code', name: 'Claude Code', icon: '✦', summary: 'Start or continue an agent on your Claude Code plan.' },
   { kind: 'codex', spellId: 'summon-codex', name: 'Codex', icon: '◈', summary: 'Start or continue an agent on your Codex sign-in.' },
   { kind: 'hermes', spellId: 'summon-hermes', name: 'Hermes', icon: '☿', summary: 'An agent with its own model, soul and memory.' },
-  { kind: 'gemini', spellId: 'summon-gemini', name: 'Gemini', icon: '✧', summary: 'Run a Gemini agent through Antigravity CLI.' },
+  { kind: 'gemini', spellId: 'summon-gemini', name: 'Antigravity', icon: '✧', summary: 'Run a Gemini agent through Google\'s Antigravity.' },
   { kind: 'grok', spellId: 'summon-grok', name: 'Grok', icon: '𝕏', summary: 'Run an agent on your Grok Build sign-in.' },
   { kind: 'opencode', spellId: 'summon-opencode', name: 'OpenCode', icon: '⌬', summary: 'Run an agent on OpenCode, with the models and providers you set up there.' },
   { kind: 'pi', spellId: 'summon-any-model', name: 'Pi', icon: '◎', summary: 'Run an agent on any model through Pi, using a local or remote endpoint.' },

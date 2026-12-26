@@ -9,6 +9,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { installGuide, signInGuide, systemOf, type Guide } from './install-guides'
 
 export type RuntimeId = 'claude' | 'codex' | 'hermes'
 
@@ -55,15 +56,14 @@ function appData(e: Env): string {
   return e.env.APPDATA || path.join(e.home, 'AppData', 'Roaming')
 }
 
+/** The sentence and its line together, for a place that has no Copy button. */
+const inOneLine = (guide: Guide) => `${guide.say} \`${guide.line}\``
+
 export function claudeState(e: Env = realEnv()): RuntimeState {
   const names = e.platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude']
   const found = Boolean(e.env.OASIS_CLAUDE_BIN) || Boolean(onPath(e, names))
     || e.exists(path.join(e.home, '.local', 'bin', e.platform === 'win32' ? 'claude.exe' : 'claude'))
-  // The engine's own words (signin.js; the owner's first install, 4 Dec: the npm line failed for him), for a page that
-  // has no answer from the engine: Anthropic's native installer, never npm.
-  if (!found) return { ready: false, missing: e.platform === 'win32'
-    ? 'Claude Code is not on this computer yet (the Claude app alone is not enough): open PowerShell, paste `irm https://claude.ai/install.ps1 | iex`, then run `claude` once and sign in when it asks. Then press Look again.'
-    : 'Claude Code is not on this computer yet (the Claude app alone is not enough): open a terminal, paste `curl -fsSL https://claude.ai/install.sh | bash`, then run `claude` once and sign in when it asks. Then press Look again.' }
+  if (!found) return { ready: false, missing: inOneLine(installGuide('claude', systemOf(e.platform))) }
   return { ready: true, missing: '' }
 }
 
@@ -91,7 +91,7 @@ export function codexState(e: Env = realEnv()): RuntimeState {
   const login = codexLogin(e)
   const cli = Boolean(onPath(e, e.platform === 'win32' ? ['codex.cmd', 'codex.exe', 'codex'] : ['codex']))
   if (!login) {
-    return { ready: false, missing: cli ? 'Sign in to Codex once: run `codex login` in a terminal.' : `Install Codex (\`${e.platform === 'win32' ? 'npm.cmd' : 'npm'} install -g @openai/codex\`), then run \`codex login\` once.` }
+    return { ready: false, missing: cli ? `Sign in to Codex once: \`${signInGuide('codex', systemOf(e.platform)).line}\` in a terminal.` : inOneLine(installGuide('codex', systemOf(e.platform))) }
   }
   if (!codexAdapterFound(e)) {
     return { ready: false, missing: 'One step left: the Oasis installs its Codex bridge (about 540 MB, a few minutes).', setup: 'codex-adapter', detail: login }
@@ -106,11 +106,7 @@ export function hermesState(e: Env = realEnv()): RuntimeState {
     ? [path.join(local, 'hermes', 'bin', 'hermes.exe'), path.join(local, 'hermes', 'hermes-agent', 'venv', 'Scripts', 'hermes.exe')]
     : [path.join(e.home, '.hermes', 'bin', 'hermes'), path.join(e.home, '.hermes', 'hermes-agent', 'venv', 'bin', 'hermes')]
   const found = candidates.some(e.exists) || Boolean(onPath(e, e.platform === 'win32' ? ['hermes.exe', 'hermes.cmd'] : ['hermes']))
-  // The installer lines from Hermes Agent's own README (Quick Install), read 28 Nov 2026.
-  const install = e.platform === 'win32'
-    ? 'iex (irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1)'
-    : 'curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash'
-  if (!found) return { ready: false, missing: `Install Hermes Agent (\`${install}\`), then run \`hermes setup\` once.` }
+  if (!found) return { ready: false, missing: inOneLine(installGuide('hermes', systemOf(e.platform))) }
   return { ready: true, missing: '' }
 }
 

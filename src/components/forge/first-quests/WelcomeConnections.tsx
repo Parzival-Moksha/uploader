@@ -5,13 +5,16 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSyncExternalStore } from 'react'
-import { KitButton, KitPanel } from '@/components/ui-kit'
+import { KitButton, KitCard, KitChip, KitCopyLine, KitPanel } from '@/components/ui-kit'
 import { openKeychain } from '@/components/village/keychain-store'
 import { kindStates, useEngineRuntimes } from '@/components/village/summon-runtimes'
 import type { RuntimeReport } from '@/lib/village/runtime-check'
+import { askSummonDefaults } from '@/lib/village/ask-summon-defaults'
+import { isHandheld, signInGuide, type KnownSystem } from '@/lib/village/install-guides'
 import { getFirstQuests, subscribeFirstQuests, welcomeConnectionsApply } from '@/lib/first-quests/state'
 import { useOasisStore } from '@/store/oasisStore'
 import {
+  anyConnected,
   CONNECTION_XP,
   connectionTiles,
   keysStepNote,
@@ -44,32 +47,34 @@ export function WelcomeConnections() {
   const show = quests.welcoming && welcomeConnectionsApply() && !handed
   const connected = useOasisStore(s => s.agentEngine.connection.status === 'open')
   const engine = useEngineRuntimes(show, connected)
-  const [page, setPage] = useState<RuntimeReport | null>(null)
-  const [picked, setPicked] = useState<HarnessId | null>(null)
+  const [page, setPage] = useState<{ runtimes?: RuntimeReport; system: KnownSystem } | null>(null)
   const [step, setStep] = useState<'harness' | 'keys'>('harness')
   const [more, setMore] = useState(false)
   const [checking, setChecking] = useState(false)
   const [action, setAction] = useState('')
-  const canUse = picked !== null && canSendReply(picked) && !checking
+  const [needsSignIn, setNeedsSignIn] = useState(false)
 
-  async function onUse() {
-    if (!picked || !canSendReply(picked) || checking) return
+  /** One word from the program, on the person's own plan. Only this press sends anything. */
+  async function onTest(id: HarnessId) {
+    if (!canSendReply(id) || checking) return
     setChecking(true)
     setAction('')
+    setNeedsSignIn(false)
     try {
       const response = await fetch('/api/local/welcome-reply', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: picked }),
+        body: JSON.stringify({ id }),
       })
       const data = await response.json().catch(() => null) as { sent?: boolean; action?: string; outcome?: VerifyOutcome } | null
       if (!response.ok || !data?.sent || !data.outcome) {
-        setAction('That check did not send.')
+        setAction('The test did not start. Try it again.')
         return
       }
       setAction(typeof data.action === 'string' ? data.action : nextAction(data.outcome))
+      setNeedsSignIn(data.outcome === 'needs-sign-in')
     } catch {
-      setAction('That check did not send.')
+      setAction('The test did not start. Try it again.')
     } finally {
       setChecking(false)
     }
@@ -77,66 +82,58 @@ export function WelcomeConnections() {
 
   useEffect(() => {
     if (!show) return
-    let live = true
-    fetch('/api/local/summon-defaults', { cache: 'no-store' })
-      .then(response => (response.ok ? response.json() : null))
-      .then((data: { runtimes?: RuntimeReport } | null) => { if (live && data?.runtimes) setPage(data.runtimes) })
-      .catch(() => { /* the tiles stay on Checking */ })
-    return () => { live = false }
+    return askSummonDefaults<{ runtimes: RuntimeReport; platform?: string }>((data, system) => setPage({ runtimes: data?.runtimes, system }))
   }, [show])
 
+  const system = page?.system ?? null
+  const nobodyAnswers = Boolean(page && !page.runtimes && !connected && !engine.report)
   const tiles = useMemo(
-    () => connectionTiles(kindStates(engine.report, page, engine.refused)),
-    [engine.report, engine.refused, page],
+    () => connectionTiles(kindStates(engine.report, page?.runtimes, engine.refused, system, isHandheld()), nobodyAnswers),
+    [engine.report, engine.refused, page, system, nobodyAnswers],
   )
 
   if (!show) return null
 
   const leave = () => handOffConnections()
+  const ready = anyConnected(tiles)
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-[calc(var(--z-hud)_+_40)] flex items-center justify-center bg-black/45 p-6" data-welcome-connections={step}>
-      <div className="pointer-events-auto w-full max-w-[680px]">
+    <div className="pointer-events-none fixed inset-0 z-[var(--z-panel)] flex items-center justify-center bg-black/45 p-3 max-[700px]:p-1.5" data-welcome-connections={step}>
+      <div className={`pointer-events-auto flex max-h-full w-full ${step === 'harness' ? 'max-w-[860px]' : 'max-w-[620px]'}`}>
         <KitPanel
+          className="w-full"
           title={step === 'harness' ? 'What AI do you already use?' : 'Which API keys do you have?'}
-          headerExtra={<Quiet onClick={leave} data-welcome-connections-skip="">Skip</Quiet>}
+          headerExtra={<Quiet onClick={leave} data-welcome-connections-skip="">{ready ? 'Continue' : 'Skip'}</Quiet>}
         >
           {step === 'harness' ? (
-            <div className="flex flex-col gap-3">
-              <p className="text-[15px] leading-snug">Subscription choices use the native CLI. You can explore without an agent. Connect one to build with it.</p>
-              <div className="grid grid-cols-2 gap-2 max-[700px]:grid-cols-1">
+            <div className="flex flex-col gap-2">
+              <p className="text-[16px] leading-snug">{ready
+                ? 'You have one ready: press Continue. You can add another here, or later under Agents.'
+                : 'Agents in the Oasis run on an AI plan you already have. Set up the one you use, or press Skip and look around first: you can do this later under Agents.'}</p>
+              <div className="grid grid-cols-2 gap-2.5 max-[700px]:grid-cols-1">
                 {tiles.map(tile => (
-                  <Quiet
-                    key={tile.id}
-                    onClick={() => setPicked(tile.id)}
-                    data-connection-harness={tile.id}
-                    data-connection-presence={tile.presence}
-                    data-connection-picked={picked === tile.id ? '1' : '0'}
-                  >
-                    <span className="block text-left" style={{ opacity: tile.opacity }}>
-                      <span className="block text-[14px] font-bold">{tile.label}</span>
-                      <span className="block text-[12px] opacity-80">
-                        {tile.presence === 'checking' ? 'Checking' : tile.presence === 'installed' ? 'Installed' : tile.step || tile.note}
-                      </span>
-                    </span>
-                  </Quiet>
+                  <KitCard key={tile.id} className="!flex min-w-0 flex-col gap-1.5" data-connection-harness={tile.id} data-connection-presence={tile.presence}>
+                    <div className="flex min-w-0 items-baseline justify-between gap-3">
+                      <span className="kit-card-title !mb-0">{tile.label}</span>
+                      <span className="min-w-0 text-right text-[13px] leading-tight opacity-75">{tile.note}</span>
+                    </div>
+                    <p className="text-[15px] leading-snug" data-connection-step="">{action && tile.presence === 'installed' && canSendReply(tile.id) ? action : tile.step}</p>
+                    {tile.line ? <KitCopyLine line={tile.line} data-connection-line="" /> : null}
+                    {system && system !== 'unknown' && needsSignIn && tile.id === 'claude' && tile.presence === 'installed' ? <KitCopyLine line={signInGuide('claude', system).line} data-connection-line="" /> : null}
+                    {tile.presence === 'installed' && canSendReply(tile.id) ? (
+                      <div>
+                        <KitChip disabled={checking} data-connection-use="" title={`It answers on your own plan. The first answer earns ${CONNECTION_XP} XP.`} onClick={() => { void onTest(tile.id) }}>
+                          {checking ? 'Testing…' : 'Test it'}
+                        </KitChip>
+                      </div>
+                    ) : null}
+                  </KitCard>
                 ))}
               </div>
-              <p className="text-[13px] leading-snug">Claude Code is a useful place to start if you already have a plan. A present CLI and a working connection are separate. This test uses the selected provider. A first verified connection earns {CONNECTION_XP} XP. Checking the same one again earns nothing.</p>
-              <div className="flex flex-wrap gap-2">
-                <KitButton
-                  type="button"
-                  variant="primary"
-                  disabled={!canUse}
-                  data-connection-use=""
-                  title={canUse ? 'This test uses the selected provider.' : 'The reply check is the next step. Nothing is sent yet.'}
-                  onClick={() => { void onUse() }}
-                >
-                  {checking ? 'Checking' : 'Use this'}
-                </KitButton>
-                <Quiet onClick={() => setStep('keys')} data-connection-keys="">API keys</Quiet>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                {nobodyAnswers ? null : <p className="min-w-[220px] flex-1 text-[15px] leading-snug">When you are done there, the card here says Installed by itself, within a minute.</p>}
+                <Quiet onClick={() => setStep('keys')} data-connection-keys="">I have API keys</Quiet>
               </div>
-              {action ? <p className="text-[13px] leading-snug" data-connection-outcome="">{action}</p> : null}
             </div>
           ) : (
             <div className="flex flex-col gap-3">

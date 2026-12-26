@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { getAgentEngineClient } from '../../lib/agent-engine-client'
 import type { EngineHermesProfileState, EngineRuntimeReport, EngineRuntimeState } from '../../lib/agent-engine-types'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
+import { agyLogin, grokLogin, installGuide, openCodeLogin, LINE_COMING, SET_UP_THERE, signInGuide, type Guide, type KnownSystem, type System } from '../../lib/village/install-guides'
 
 export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok' | 'gemini' | 'pi' | 'opencode' | 'mazed'
 
@@ -13,8 +14,6 @@ export type SummonRuntime = 'claude' | 'codex' | 'hermes' | 'grok' | 'gemini' | 
 export const CODEX_BODY = '/avatars/gallery/CosmicBot.vrm'
 /** A Grok villager's own look (EYE Cleric, CC0: black and gold), for the same reason. */
 export const GROK_BODY = '/avatars/gallery/EYECleric.vrm'
-/** Grok Build signs in with the person's own Grok account (xAI); this is the line to type. */
-export const GROK_LOGIN = 'grok login'
 
 export interface KindState {
   /** null while nobody has answered yet. */
@@ -40,7 +39,7 @@ const LINES: Record<SummonRuntime, string> = {
   codex: 'Codes in a folder, on your ChatGPT plan',
   hermes: 'Its own model, soul and memory',
   grok: 'Codes in a folder, on your Grok plan',
-  gemini: "Runs on Google's Antigravity, on your Google plan",
+  gemini: 'Gemini models, on your Google plan',
   pi: 'Your own model, on Pi: Ollama, LM Studio, OpenRouter or any address',
   opencode: 'Codes in a folder, on the providers you set up in OpenCode',
   mazed: 'A live voice character you talk with',
@@ -61,36 +60,43 @@ function modelOptions(models: EngineRuntimeState['models']): Array<{ value: stri
   return list.map(model => ({ value: model.id, displayName: model.name }))
 }
 
-/**
- * Windows PowerShell refuses npm.ps1 by its execution policy (the owner's first install, 4 Dec: 'npm install -g' x3,
- * PSSecurityException); npm.cmd is no script to the policy (Tyler, d22a0229). On a Windows browser an npm line shown to
- * paste says npm.cmd; elsewhere it stays npm. Pure: the platform test is passed in for tests.
- */
-export function npmForShell(text: string, windows = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)): string {
-  return windows ? text.replace(/(^|`|\s)npm install /g, '$1npm.cmd install ') : text
-}
-
 const checking = (kind: SummonRuntime): KindState => ({ ready: null, line: LINES[kind], missing: '', hint: '', models: [], modes: [], defaultMode: '', profiles: [] })
+
+const notInstalled = (guide: Guide) => ({ ready: false, line: 'Not installed', missing: guide.say, copy: guide.line })
+const notSignedIn = (guide: Guide) => ({ ready: false, line: 'Sign in first', missing: guide.say, copy: guide.line })
 
 /**
  * The three tiles from the engine's report, else the page's own, else "checking". Codex comes from the page's own
  * report only once the engine has refused `runtimes` (an old engine); while its first answer is on the way, Codex
  * says "checking" (a new engine's first read takes a few seconds). Pure: tested.
+ * What to paste comes from lib/village/install-guides.ts for `system` (the page server's platform), never from the
+ * engine's own words: those were half sentences for some runtimes and held no line for others. While the system is not
+ * known (null), only the line waits: a wrong system's line is worse than none, but the program is as missing as before,
+ * so ready stays false and the summon form stays shut (Merge Kid, 26 Dec). 'unknown': nobody can say, so it says where to
+ * go instead. `away`: read on a phone or a headset.
  */
-export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused = true): Record<SummonRuntime, KindState> {
+export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused: boolean, system: KnownSystem | null, away = false): Record<SummonRuntime, KindState> {
+  if (system && system !== 'unknown') return statesFor(engine, page, engineRefused, system, away)
+  const states = statesFor(engine, page, engineRefused, 'linux', away)
+  for (const kind of Object.keys(states) as SummonRuntime[]) {
+    if (states[kind].copy) states[kind] = { ...states[kind], missing: system ? SET_UP_THERE : LINE_COMING, copy: undefined }
+  }
+  // What to type there depends on the system too.
+  states.opencode = { ...states.opencode, hint: '' }
+  states.gemini = { ...states.gemini, hint: '' }
+  return states
+}
+
+function statesFor(engine: EngineRuntimeReport | null, page: RuntimeReport | null | undefined, engineRefused: boolean, system: System, away: boolean): Record<SummonRuntime, KindState> {
   const out = { claude: checking('claude'), codex: checking('codex'), hermes: checking('hermes'), grok: checking('grok'), gemini: checking('gemini'), pi: checking('pi'), opencode: checking('opencode'), mazed: checking('mazed') }
   if (engine && (engine.claude || engine.codex || engine.hermes || engine.grok || engine.gemini || engine.pi || engine.opencode)) {
     const c = engine.claude
-    // The owner's first install (4 Dec): the Claude app only, and the circle's npm line failed for him. A newer engine
-    // says it in its own sentence (installText) with the native installer line to copy, and says a missing sign-in
-    // before he presses (signIn); an older engine's words stay as they were. Ready: who pays, in one line, when the
-    // engine says it (pays.line, Anorak's yes via Citizens: 'Claude agents run on your API key.' or '... subscription.').
+    // A missing sign-in is said before the press (signIn). Ready: who pays, in one line, when the engine says it
+    // (pays.line, Anorak's yes via Citizens: 'Claude agents run on your API key.' or '... subscription.').
     if (c) {
-      out.claude = !c.found
-        ? (c.installText
-          ? { ...out.claude, ready: false, line: 'Not installed', missing: c.installText, copy: c.install || undefined }
-          : { ...out.claude, ready: false, line: 'Not installed', missing: c.install || 'Install Claude Code, then run `claude` once to sign in.' })
-        : c.signIn ? { ...out.claude, ready: false, line: 'Sign in first', missing: c.signIn } : { ...out.claude, ready: true, ...(c.pays?.line ? { line: c.pays.line } : {}) }
+      out.claude = !c.found ? { ...out.claude, ...notInstalled(installGuide('claude', system, away)) }
+        : c.signIn ? { ...out.claude, ...notSignedIn(signInGuide('claude', system, away)) }
+          : { ...out.claude, ready: true, ...(c.pays?.line ? { line: c.pays.line } : {}) }
     }
     const x = engine.codex
     if (x) {
@@ -105,28 +111,28 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
           defaultMode: x.modes?.find(mode => mode.default)?.id || '',
         }
       }
-      else out.codex = { ...out.codex, ready: false, line: x.found ? 'Sign in first' : 'Not installed', missing: npmForShell((x.found ? x.login : x.install) || x.install || 'Install Codex (`npm install -g @openai/codex`), then run `codex login` once.') }
+      else out.codex = { ...out.codex, ...(x.found ? notSignedIn(signInGuide('codex', system, away)) : notInstalled(installGuide('codex', system, away))) }
     }
     // Grok Build (xAI's CLI, ACP 'grok agent stdio'): live once found and signed in; an engine that does not say whether it
     // is signed in yet: live, with the sign-in line as a hint (the summon would answer with Grok's own sign-in error).
     const k = engine.grok
     if (k) {
-      if (!k.found) out.grok = { ...out.grok, ready: false, line: 'Not installed', missing: k.install || "Install Grok Build, xAI's command-line agent, then run `grok login` once." }
-      else if (k.loggedIn === false) out.grok = { ...out.grok, ready: false, line: 'Sign in first', missing: `Sign in to Grok once: run \`${k.login || GROK_LOGIN}\` in a terminal (it needs a Grok plan that includes Grok Build).` }
-      else out.grok = { ...out.grok, ready: true, hint: k.loggedIn == null ? `If it says it is not signed in: run \`${GROK_LOGIN}\` in a terminal once.` : '', models: modelOptions(k.models), modes: (k.modes || []).map(mode => [mode.id, mode.name || mode.id] as [string, string]), defaultMode: k.modes?.find(mode => mode.default)?.id || '' }
+      if (!k.found) out.grok = { ...out.grok, ...notInstalled(installGuide('grok', system, away)) }
+      else if (k.loggedIn === false) out.grok = { ...out.grok, ...notSignedIn(signInGuide('grok', system, away)) }
+      else out.grok = { ...out.grok, ready: true, hint: k.loggedIn == null ? `If it says it is not signed in: run \`${grokLogin(system)}\` in a terminal once.` : '', models: modelOptions(k.models), modes: (k.modes || []).map(mode => [mode.id, mode.name || mode.id] as [string, string]), defaultMode: k.modes?.find(mode => mode.default)?.id || '' }
     }
     // Gemini = Google's own Antigravity CLI (agy) over ACP, on his own Google sign-in. The engine cannot tell whether he
     // signed in (agy keeps it in its keyring), so once installed it is live, with the sign-in steps as a hint; a summon
     // before signing in answers with those same steps (hermes.js GEMINI_SIGN_IN), never a browser opened for him.
     const gm = engine.gemini
-    if (gm) out.gemini = gm.found ? { ...out.gemini, ready: true, hint: gm.login ? `Signed in to Gemini yet? If not: ${gm.login}.` : '', models: modelOptions(gm.models) } : { ...out.gemini, ready: false, line: 'Not installed', missing: "Install Google's Antigravity CLI (agy): paste this line in PowerShell, then run agy once and sign in with Google.", copy: gm.install || undefined }
+    if (gm) out.gemini = gm.found ? { ...out.gemini, ready: true, hint: gm.login ? `Signed in to Antigravity yet? If not: run \`${agyLogin(system)}\` once in a terminal, choose 'Google OAuth' and sign in on the page it opens.` : '', models: modelOptions(gm.models) } : { ...out.gemini, ...notInstalled(installGuide('gemini', system, away)) }
     // OpenCode (sst/opencode) over ACP, `opencode acp`: live once found (it has free models with no sign-in); its own
     // providers are signed in with `opencode auth login`, said as a hint. Older engines do not report it: not offered.
     const oc = engine.opencode
     if (!oc) out.opencode = { ...out.opencode, ready: false, line: OLD_ENGINE_CODEX.line, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon OpenCode').replace('Codex support', 'OpenCode support') }
     else out.opencode = oc.found
-      ? { ...out.opencode, ready: true, hint: `Runs on the models OpenCode offers you. To add your own providers: \`${oc.login || 'opencode auth login'}\` in a terminal, once.`, models: modelOptions(oc.models) }
-      : { ...out.opencode, ready: false, line: 'Not installed', missing: 'Install OpenCode, then summon again. Its own installer line:', copy: npmForShell(oc.install || 'npm install -g opencode-ai') }
+      ? { ...out.opencode, ready: true, hint: `Runs on the models OpenCode offers you. To add your own providers: \`${openCodeLogin(system)}\` in a terminal, once.`, models: modelOptions(oc.models) }
+      : { ...out.opencode, ...notInstalled(installGuide('opencode', system, away)) }
     // Any model (Pi, Hermes builder): the engine sets Pi up once at the first summon, so it is live wherever this Node runs
     // it; an engine that answers runtimes without pi is older than it (restart).
     const pi = engine.pi
@@ -134,23 +140,23 @@ export function kindStates(engine: EngineRuntimeReport | null, page: RuntimeRepo
     else if (pi.nodeOk === false) out.pi = { ...out.pi, ready: false, line: 'Needs a newer Node.js', missing: pi.nodeLine || `Any model needs Node.js ${pi.nodeNeeds || '22.19'} or newer: install the current LTS from nodejs.org, then restart the Oasis.` }
     else out.pi = { ...out.pi, ready: true, hint: pi.installing || pi.error ? (pi.error ? `Getting Pi ready failed: ${pi.error}` : piProgressLine(pi.bytes, pi.expected, pi.download)) : pi.found ? '' : pi.setup || 'The first summon gets Pi ready for the Oasis, once (about 150 MB).' }
     const h = engine.hermes
-    if (h) out.hermes = h.found ? { ...out.hermes, ready: true, profiles: h.profiles || [] } : { ...out.hermes, ready: false, line: 'Not installed', missing: h.install || 'Install Hermes Agent, then run `hermes setup` once.' }
+    if (h) out.hermes = h.found ? { ...out.hermes, ready: true, profiles: h.profiles || [] } : { ...out.hermes, ...notInstalled(installGuide('hermes', system, away)) }
     return out
   }
   if (page) {
-    out.claude = page.claude.ready ? { ...out.claude, ready: true } : { ...out.claude, ready: false, line: 'Not installed', missing: page.claude.missing }
+    out.claude = page.claude.ready ? { ...out.claude, ready: true } : { ...out.claude, ...notInstalled(installGuide('claude', system, away)) }
     // The engine did not answer `runtimes`: never Codex (see OLD_ENGINE_CODEX). What is missing on this computer
     // still comes first, so a newcomer learns the install line before the restart one.
     const x = page.codex
     if (!engineRefused) out.codex = out.codex
     else out.codex = x.ready || x.setup
       ? { ...out.codex, ready: false, ...OLD_ENGINE_CODEX }
-      : { ...out.codex, ready: false, line: /sign in/i.test(x.missing) ? 'Sign in first' : 'Not installed', missing: x.missing }
-    out.hermes = page.hermes.ready ? { ...out.hermes, ready: true } : { ...out.hermes, ready: false, line: 'Not installed', missing: page.hermes.missing }
+      : { ...out.codex, ...(/^sign in/i.test(x.missing) ? notSignedIn(signInGuide('codex', system, away)) : notInstalled(installGuide('codex', system, away))) }
+    out.hermes = page.hermes.ready ? { ...out.hermes, ready: true } : { ...out.hermes, ...notInstalled(installGuide('hermes', system, away)) }
     if (engineRefused) out.grok = { ...out.grok, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Grok').replace('Codex support', 'Grok support') }
     if (engineRefused) out.pi = { ...out.pi, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Any model').replace('Codex support', 'Any model') }
     if (engineRefused) out.opencode = { ...out.opencode, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon OpenCode').replace('Codex support', 'OpenCode support') }
-    if (engineRefused) out.gemini = { ...out.gemini, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Gemini').replace('Codex support', 'Gemini support') }
+    if (engineRefused) out.gemini = { ...out.gemini, ready: false, ...OLD_ENGINE_CODEX, missing: OLD_ENGINE_CODEX.missing.replace('summon Codex', 'summon Antigravity').replace('Codex support', 'Antigravity support') }
   }
   return out
 }

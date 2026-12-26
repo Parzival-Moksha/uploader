@@ -18,6 +18,7 @@
 //   <KitTextField label value onChange multiline size="large" />  <KitSelectField label value onChange options />           a text box (title="…" on anything gives the Oasis tooltip)
 //   <KitDialog open title onClose actions>…</KitDialog>       a modal dialog;  await kitConfirm({ title, body, confirm, danger })
 //   <KitLookControls />                                       the shared style / see-through / blur / colour controls
+//   <KitCopyLine line="…" />                                a line for a terminal, with Copy (never a <code> of your own)
 //   <KitChip pressed tone="danger">Settings</KitChip>          a small header button (a panel's Settings, dismiss, close)
 // Layers: never a z-index number of your own. `const z = useLayer(id, 'panel', open, close)` from src/lib/ui-kit/layers.ts,
 // or a class z-[var(--z-place)]; with a close, Esc closes your overlay when it is the topmost thing.
@@ -31,6 +32,7 @@ import { MENU_BLUR_MAX, MENU_STYLES, MENU_SWATCHES, DEFAULT_MENU_LOOK, setMenuLo
 import { useLayer } from '@/lib/ui-kit/layers'
 import { CURSOR_SETS, type CursorSetId } from '@/lib/ui-kit/cursors'
 import { keepImagesAfterWalkable } from '@/lib/ui-kit/image-pool'
+import { copyText } from '@/lib/copy-text'
 
 // ── style plumbing ─────────────────────────────────────────────────────────────────────────────
 
@@ -164,6 +166,32 @@ export function KitPickTile({ picture, label, selected, accent, className, style
       <span className="kit-pick-pic" style={{ backgroundImage: `url(${picture})` }} />
       {label && <span className="kit-pick-label">{label}</span>}
     </button>
+  )
+}
+
+/** A line to paste into a terminal: shown exactly as it is typed, with a Copy button. It only copies; nothing is run. */
+export function KitCopyLine({ line, className, ...rest }: { line: string } & Omit<React.HTMLAttributes<HTMLDivElement>, 'children'>) {
+  const kit = useKitStyle()
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const box = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (state === 'idle') return
+    const timer = window.setTimeout(() => setState('idle'), 2500)
+    return () => window.clearTimeout(timer)
+  }, [state])
+  const copy = async () => {
+    const ok = await copyText(line)
+    // No clipboard here: mark the line, so that the keys do it.
+    if (!ok && box.current) window.getSelection()?.selectAllChildren(box.current)
+    setState(ok ? 'copied' : 'failed')
+  }
+  return (
+    <div {...rest} data-kit-style={kit} className={cx('kit-copy', className)}>
+      <code ref={box} className="kit-copy-line" translate="no">{line}</code>
+      <KitChip onClick={event => { event.stopPropagation(); void copy() }} aria-live="polite" title={state === 'failed' ? 'The line is marked: press Ctrl+C (Cmd+C on a Mac)' : 'Copy this line'}>
+        {state === 'copied' ? 'Copied' : state === 'failed' ? 'Ctrl+C' : 'Copy'}
+      </KitChip>
+    </div>
   )
 }
 

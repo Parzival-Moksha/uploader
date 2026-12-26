@@ -3159,7 +3159,7 @@ function AgentsTabContent({ enterPlacementMode, onCastSpell, selectObject, setIn
         <div className="grid grid-cols-3 gap-1.5 mt-2">
           {SUMMON_HARNESSES.map(harness => (
             <KitTileButton key={harness.kind} label={harness.name} picture={spellTileSrc(harness.spellId)}
-              sub={harness.kind === 'pi' ? 'Any model · through Pi' : undefined}
+              sub={harness.kind === 'pi' ? 'Any model · through Pi' : harness.kind === 'gemini' ? 'Gemini models' : undefined}
               title={harness.summary}
               className={village ? undefined : 'opacity-55'}
               onClick={() => onCastSpell(harness.spellId)} />

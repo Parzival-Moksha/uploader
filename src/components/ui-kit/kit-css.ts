@@ -238,6 +238,12 @@ export const KIT_CSS = `
 /* ── readable text inside every kit panel, also in menus written before the kit ── */
 .kit-panel[data-kit-style="glass"], .kit-dialog[data-kit-style="glass"] { text-shadow: 0 1px 2px rgba(0,0,0,0.85), 0 0 8px rgba(0,0,0,0.45); font-family: var(--font-space-grotesk), 'Segoe UI', system-ui, sans-serif; }
 .kit-panel .font-mono { font-family: inherit; }
+/* A line to paste into a terminal: a real typewriter face and its own case in every style (.font-mono above is not one). */
+.kit-copy { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.kit-copy-line { flex: 1 1 auto; min-width: 0; display: block; margin: 0; padding: 5px 8px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.14); background: rgba(0,0,0,0.42); color: #f2ede2; font-family: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace !important; font-size: 12px; font-weight: 400; font-variant: normal; font-variant-ligatures: none; line-height: 1.45; letter-spacing: 0; text-transform: none; text-shadow: none; white-space: pre-wrap; word-break: break-all; user-select: all; -webkit-user-select: all; }
+.kit-copy > .kit-chip { min-width: 62px; min-height: 28px; justify-content: center; }
+[data-kit-style="parchment"].kit-copy .kit-copy-line { border-color: rgba(107,74,30,0.6); background: rgba(255,250,234,0.75); color: #2c1c0a; }
+@media (max-width: 700px) { .kit-copy > .kit-chip { min-width: 68px; min-height: 44px; } }
 .kit-panel:not([data-kit-style="parchment"]) :is(.text-gray-400, .text-gray-500, .text-gray-600, .text-white\/35, .text-white\/40, .text-white\/42, .text-white\/45, .text-white\/50, .text-white\/55, .text-white\/60) { color: rgba(236, 232, 224, 0.8) !important; }
 .kit-panel:not([data-kit-style="parchment"]) :is(.text-gray-300, .text-white\/65, .text-white\/70, .text-white\/75) { color: rgba(246, 243, 236, 0.92) !important; }
 .kit-panel[data-kit-style="forged"] .text-sm, .kit-panel[data-kit-style="rune"] .text-sm { font-size: 15px; }

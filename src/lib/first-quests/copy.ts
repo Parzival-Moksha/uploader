@@ -77,7 +77,7 @@ export function questCopy(id: QuestId, runtime?: 'claude' | 'codex' | null, touc
       title: 'Summon your first agent',
       hint: runtime === null
         ? (install
-            ? ['An agent is an AI that lives here and builds with you. It needs Claude Code or Codex on this computer. In a terminal: ', { code: install }, ' Then come back here.']
+            ? [`An agent is an AI that lives here and builds with you. It needs Claude Code or Codex on ${touch ? 'your' : 'this'} computer. Paste this ${touch ? 'there, ' : ''}in a terminal (on Windows: PowerShell), sign in, then come back: `, { code: install }]
             : ['An agent is an AI that lives here and builds with you. It needs Claude Code or Codex on this computer: install one, sign in, then come back.'])
         // Two ways in (Anorak, 1 Dec; Battlemage's 0689b93b: E in the rune circle opens the same summon menu), worded
         // for what is on screen: the list open (an empty village opens it by itself) or closed.

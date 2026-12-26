@@ -6,22 +6,9 @@
 // Any greyed thing on the deployed Oasis (spells, agents, the browser window, uploads) calls showFullOasisNote.
 
 import { kitAlert, kitConfirm } from '@/components/ui-kit'
+import { copyText } from '@/lib/copy-text'
 
 export const FULL_OASIS_AGENT_SENTENCE = 'install the Oasis from github.com/Parzival-Moksha/uploader'
-
-async function copyText(text: string): Promise<boolean> {
-  try { await navigator.clipboard.writeText(text); return true } catch { /* below */ }
-  try {
-    const area = document.createElement('textarea')
-    area.value = text
-    area.style.cssText = 'position:fixed;left:-9999px;top:0'
-    document.body.appendChild(area)
-    area.select()
-    const ok = document.execCommand('copy')
-    area.remove()
-    return ok
-  } catch { return false }
-}
 
 export async function showFullOasisNote(what?: string): Promise<void> {
   const copy = await kitConfirm({

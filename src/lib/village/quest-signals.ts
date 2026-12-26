@@ -14,6 +14,8 @@ import { useOasisStore } from '@/store/oasisStore'
 import { getAgentEngineClient } from '@/lib/agent-engine-client'
 import defaultWorlds from '../../../prisma/default-worlds/manifest.json'
 import { codexSetupLine } from '@/components/village/summon-runtimes'
+import { hostSystem } from './ask-summon-defaults'
+import { installGuide, signInGuide, type System } from './install-guides'
 
 export type QuestSignal = 'summon-agent' | 'talk-agent' | 'agent-builds' | 'bring-session'
 export const QUEST_SIGNAL_EVENT = 'oasis:quest-signal'
@@ -56,20 +58,16 @@ export function questSignalsFrom(agents: Record<string, AgentLike>, baseline: Se
 
 /** For quest 4: the runtime to offer, from the engine's runtimes report. */
 type CodexAdapter = { found?: boolean; installing?: boolean; bytes?: number | null; expected?: number | null; error?: string | null }
-export function questRuntimeFrom(report: { claude?: { found?: boolean; loggedIn?: boolean; install?: string; login?: string; signIn?: string | null }; codex?: { found?: boolean; loggedIn?: boolean; install?: string; login?: string; adapter?: CodexAdapter | null } } | null): { runtime: 'claude' | 'codex' | null; install?: string; setup?: string } {
+export function questRuntimeFrom(report: { claude?: { found?: boolean; loggedIn?: boolean; install?: string; login?: string; signIn?: string | null }; codex?: { found?: boolean; loggedIn?: boolean; install?: string; login?: string; adapter?: CodexAdapter | null } } | null, system: System | null): { runtime: 'claude' | 'codex' | null; install?: string; setup?: string } {
   if (report?.claude?.found && report.claude.loggedIn) return { runtime: 'claude' }
   if (report?.codex?.found && report.codex.loggedIn) {
     // Codex's adapter (about 540 MB, once) may still be on its way: the hint says how far (Summoner, 30 Nov).
     const setup = codexSetupLine(report.codex.adapter)
     return setup ? { runtime: 'codex', setup } : { runtime: 'codex' }
   }
-  const c = report?.claude
-  // Anthropic's native installer, never npm (the owner's first install, 4 Dec: the npm line failed for him); a newer
-  // engine names its line for this computer (signin.js claudeInstallLine).
-  const NATIVE = 'irm https://claude.ai/install.ps1 | iex (Mac or Linux: curl -fsSL https://claude.ai/install.sh | bash)'
-  const SIGN_IN = 'then run claude once and sign in when it asks'
-  const install = c ? (c.found ? c.signIn || 'run claude once in a terminal and sign in when it asks' : `${c.install && !/^npm /.test(c.install) ? c.install : NATIVE}, ${SIGN_IN}`) : `${NATIVE}, ${SIGN_IN}`
-  return { runtime: null, install }
+  // Only the line itself: the hint draws it as code, and whoever pastes it pastes all of it. No system known: no line.
+  if (!system) return { runtime: null }
+  return { runtime: null, install: (report?.claude?.found ? signInGuide : installGuide)('claude', system).line }
 }
 
 const send = (detail: Record<string, unknown>) => { if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(QUEST_SIGNAL_EVENT, { detail })) }
@@ -90,12 +88,12 @@ export function startQuestSignals(): () => void {
       // Again every 10 s while Codex's adapter downloads (the hint counts up), for at most 30 minutes.
       const until = Date.now() + 30 * 60_000
       const ask = () => getAgentEngineClient().cmd('runtimes', {}, { timeoutMs: 30_000 })
-        .then(report => {
-          const r = questRuntimeFrom(report as Parameters<typeof questRuntimeFrom>[0])
+        .catch(() => null)
+        .then(async report => {
+          const r = questRuntimeFrom(report as Parameters<typeof questRuntimeFrom>[0], await hostSystem())
           send(r)
           if (r.setup && !stopped && Date.now() < until) setTimeout(() => { void ask() }, 10_000)
         })
-        .catch(() => send(questRuntimeFrom(null)))
       void ask()
     }
     const worldId = (state as unknown as { activeWorldId?: string }).activeWorldId || null

@@ -1,6 +1,8 @@
 // The welcome that asks which AI a newcomer already uses, before the first-world choices.
 // Discovery only reads a report that already exists. It never builds a prompt. A reply check is a separate press.
 
+import { LOOK_THERE } from '../village/install-guides'
+
 export type HarnessId = 'claude' | 'codex' | 'grok' | 'gemini' | 'hermes' | 'pi'
 
 export type Presence = 'checking' | 'installed' | 'missing' | 'sign-in'
@@ -8,16 +10,17 @@ export type Presence = 'checking' | 'installed' | 'missing' | 'sign-in'
 export interface HarnessChoice {
   id: HarnessId
   label: string
+  /** Which plan it runs on, in a few words. */
   note: string
 }
 
 export const HARNESSES: readonly HarnessChoice[] = [
-  { id: 'claude', label: 'Claude Code', note: 'The native CLI, on your Claude plan' },
-  { id: 'codex', label: 'Codex', note: 'The native CLI, on your ChatGPT plan' },
-  { id: 'grok', label: 'Grok Build', note: 'The native CLI, on your Grok plan' },
-  { id: 'gemini', label: 'Antigravity', note: 'Google’s Antigravity CLI, on your Google plan' },
-  { id: 'hermes', label: 'Hermes', note: 'The native Hermes CLI' },
-  { id: 'pi', label: 'Any model', note: 'An endpoint you already have, including OpenRouter and local Ollama' },
+  { id: 'claude', label: 'Claude Code', note: 'For a Claude plan' },
+  { id: 'codex', label: 'Codex', note: 'For a ChatGPT plan' },
+  { id: 'grok', label: 'Grok Build', note: 'For a Grok plan' },
+  { id: 'gemini', label: 'Antigravity', note: 'Gemini, on a Google plan' },
+  { id: 'hermes', label: 'Hermes', note: 'For any AI you pick in it' },
+  { id: 'pi', label: 'Any model', note: 'For an API key or a local model' },
 ]
 
 /** A first verified connection. Academy kept 20 (8 Dec). The same harness again pays nothing. */
@@ -29,6 +32,8 @@ export interface KindLike {
   ready: boolean | null
   line: string
   missing: string
+  /** The exact line to paste, when there is one. */
+  copy?: string
 }
 
 export interface ConnectionTile {
@@ -36,10 +41,10 @@ export interface ConnectionTile {
   label: string
   note: string
   presence: Presence
-  /** Installed choices stay at full opacity. The others stay selectable, dimmer. */
-  opacity: number
-  selectable: boolean
+  /** One short sentence: what to do, or that it is there. */
   step: string
+  /** The exact line to paste, '' when there is nothing to paste. */
+  line: string
 }
 
 export interface KeyChoice {
@@ -71,19 +76,31 @@ export function presenceOf(kind: KindLike | undefined): Presence {
   return 'missing'
 }
 
-/** Tiles from a runtime report. No prompt is built here. */
-export function connectionTiles(kinds: Partial<Record<HarnessId, KindLike>>): ConnectionTile[] {
+/**
+ * Tiles from a runtime report. No prompt is built here. `nobodyAnswers`: the page server said no and no engine is
+ * connected, as on every other device on the network (its own 127.0.0.1 has none). A tile nobody has looked for then
+ * sends the reader to the Oasis's computer instead of looking forever (Merge Kid, 25 Dec).
+ */
+export function connectionTiles(kinds: Partial<Record<HarnessId, KindLike>>, nobodyAnswers = false): ConnectionTile[] {
   return HARNESSES.map(choice => {
     const kind = kinds[choice.id]
     const presence = presenceOf(kind)
     return {
       ...choice,
       presence,
-      opacity: presence === 'installed' ? 1 : 0.72,
-      selectable: true,
-      step: presence === 'installed' || presence === 'checking' ? '' : (kind?.missing || ''),
+      step: presence === 'checking' ? (nobodyAnswers ? LOOK_THERE : 'Looking for it on this computer…')
+        : presence !== 'installed' ? (kind?.missing || '')
+          : choice.id === 'pi' ? 'Nothing to install. Pick it when you summon your first agent.'
+            : choice.id === 'claude' ? 'Installed. A test asks it for one word.'
+              : 'Installed. Summon it under Agents once you are in.',
+      line: presence === 'missing' || presence === 'sign-in' ? (kind?.copy || '') : '',
     }
   })
+}
+
+/** Something a newcomer had to bring is here: the way out then says Continue, not Skip. */
+export function anyConnected(tiles: readonly ConnectionTile[]): boolean {
+  return tiles.some(tile => tile.id !== 'pi' && tile.presence === 'installed')
 }
 
 /** The one reply check. Nothing calls it during discovery. */
@@ -100,12 +117,12 @@ export function pressUseThis(hasRunner: boolean, prompts: number): { prompts: nu
 export type VerifyOutcome = 'working' | 'missing-cli' | 'needs-sign-in' | 'unreachable' | 'timeout' | 'failed'
 
 export function nextAction(outcome: VerifyOutcome): string {
-  if (outcome === 'working') return 'This one can work. You can enter the world, or check another.'
-  if (outcome === 'missing-cli') return 'Install that CLI, then press Use this again.'
-  if (outcome === 'needs-sign-in') return 'Sign in with that CLI, then press Use this again.'
-  if (outcome === 'unreachable') return 'That endpoint did not answer. Check the address, then press Use this again.'
-  if (outcome === 'failed') return 'That reply was not the check. Press Use this again.'
-  return 'That check timed out. Press Use this again when it can answer.'
+  if (outcome === 'working') return 'It answered. You are ready to go in.'
+  if (outcome === 'missing-cli') return 'It is not on this computer yet. Install it, then test it again.'
+  if (outcome === 'needs-sign-in') return 'It is not signed in yet. Paste this line in a terminal, sign in, then test it again.'
+  if (outcome === 'unreachable') return 'It could not reach its server. Check your internet, then test it again.'
+  if (outcome === 'failed') return 'It answered something else. Test it again.'
+  return 'It took too long to answer. Test it again.'
 }
 
 /** First success pays. The same harness again pays nothing. */
@@ -131,7 +148,7 @@ export function replyXpBook(outcome: VerifyOutcome | null, id: HarnessId): { id:
 /** The line the screen shows. XP is named only when this success was the one that booked. */
 export function replyAction(outcome: VerifyOutcome, xp: number): string {
   const line = nextAction(outcome)
-  return xp > 0 ? `${line} ${xp} XP booked.` : line
+  return xp > 0 ? `${line} You earned ${xp} XP.` : line
 }
 
 /**
@@ -140,7 +157,7 @@ export function replyAction(outcome: VerifyOutcome, xp: number): string {
  * so this note never says that agents cannot read a saved key.
  */
 export function keysStepNote(): string {
-  return 'Optional. Paste a key in the Keychain, or edit your own environment file and press Check there.'
+  return 'You can leave this for later. A key goes into the Keychain: press its name, then paste the key there.'
 }
 
 /** Skip adds no prompt. The first-world choices come next. */

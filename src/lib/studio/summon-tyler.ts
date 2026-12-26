@@ -25,16 +25,9 @@ export const TYLER_SETUP_MB = 990
 const THEN = `Then ${STUDIO_DEFAULT_AGENT} starts by himself.`
 export const TYLER_SETUP_NOTICE = `${STUDIO_DEFAULT_AGENT} is here. Getting his tools ready, once (about ${TYLER_SETUP_MB} MB, about 5 minutes on an ordinary connection): the Make Video button shows how far. ${THEN}`
 export const TYLER_READY_LINE = `${STUDIO_DEFAULT_AGENT}'s tools are ready: he is starting your video.`
-/** Tyler's 'needs Claude Code or Codex' for this computer's system: never a line that leans on npm.ps1 (0.7.8 must-have 1, Anorak 5 Dec:
- * PowerShell's default policy refuses it, as on the owner's second laptop). Windows: Anthropic's native installer for Claude Code, and
- * npm.cmd for Codex (a .cmd is not a script to the policy); elsewhere the shell installer and plain npm. */
-export function tylerNeedsClaude(windows: boolean): string {
-  const claude = windows ? 'in PowerShell: irm https://claude.ai/install.ps1 | iex' : 'in a terminal: curl -fsSL https://claude.ai/install.sh | bash'
-  const codex = windows ? 'npm.cmd install -g @openai/codex' : 'npm install -g @openai/codex'
-  return `${STUDIO_DEFAULT_AGENT} needs Claude Code or Codex on this computer: install one (Claude Code ${claude}, then run claude once and sign in; or Codex: ${codex}, then codex login), then press Make Video again.`
-}
-const onWindows = typeof navigator !== 'undefined' && /win/i.test(navigator.userAgent || '')
-export const TYLER_NEEDS_CLAUDE = tylerNeedsClaude(onWindows)
+/** Neither is here. The plate shows 70 characters (SpatialStudioButton3D), so an install line never fitted on it: the
+ * summon window opens beside this sentence, on Claude Code, with the line for this computer and its Copy button. */
+export const TYLER_NEEDS_CLAUDE = `${STUDIO_DEFAULT_AGENT} needs Claude Code or Codex. Install one, then press again.`
 
 let offeredAt = 0
 let inFlight = false
@@ -63,6 +56,8 @@ export interface TylerDeps {
   wait: (ms: number) => Promise<void>
   /** A line on the page itself (the centre notice), for the moments that matter: the setup starts, ends or fails. */
   notice?: (line: string, tone: 'info' | 'error') => void
+  /** Opens the summon window on Claude Code: what to paste, for the computer the Oasis runs on (install-guides.ts). */
+  showInstall?: () => void
   /** His setup has just finished: the Academy's station plates read again at once (oasis:skill-needs-refresh, 5197010a). */
   toolsReady?: () => void
 }
@@ -78,7 +73,10 @@ export async function summonTylerAndSend(text: string, job: string, deps: TylerD
     // Codex's Auto review mode); else what to install. An engine that cannot say: Claude Code, as before.
     const runtimes = await deps.runtimes().catch(() => null)
     const onCodex = runtimes?.claude?.found === false && runtimes?.codex?.loggedIn === true
-    if (runtimes?.claude?.found === false && !onCodex) return { ok: false, line: TYLER_NEEDS_CLAUDE }
+    if (runtimes?.claude?.found === false && !onCodex) {
+      deps.showInstall?.()
+      return { ok: false, line: TYLER_NEEDS_CLAUDE }
+    }
     const pack = await deps.preparePack()
     if (!pack.ok) return { ok: false, line: pack.error }
     // Claude Code: his list from the pack (allow.json, filled by the route), only that, no card (the engine judges each
@@ -131,6 +129,7 @@ function browserDeps(): TylerDeps {
     send: async (agentId, text) => (await client()).send(agentId, text),
     readSetup,
     notice: (line, tone) => { window.dispatchEvent(new CustomEvent('oasis:notice', { detail: { message: line, tone } })) },
+    showInstall: () => { void import('@/components/village/summon-request').then(m => m.openSummonMenu('claude')) },
     toolsReady: () => { window.dispatchEvent(new CustomEvent('oasis:skill-needs-refresh')) },
     wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
   }

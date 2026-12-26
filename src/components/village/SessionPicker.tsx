@@ -29,13 +29,15 @@ import { CODEX_BODY, GROK_BODY, hermesProfileLabel, hermesProfileState, kindStat
 import { ACP_MODE_LABEL, CODEX_MODES } from './agent-mode'
 import { ENDPOINT_PICKS, endpointKeyName, endpointLine, endpointPick, endpointReach } from '../../lib/village/any-model'
 import type { RuntimeReport } from '../../lib/village/runtime-check'
+import { isHandheld, type KnownSystem } from '../../lib/village/install-guides'
+import { askSummonDefaults } from '../../lib/village/ask-summon-defaults'
 import { cwdLabel, formatAgo, formatBytes } from './village-status'
 import { FolderBrowser } from './FolderBrowser'
 import { REALTIME_SPELL_ID, SUMMON_HARNESSES, spellTileSrc } from '../../lib/spellbook'
 import { addMazedResident, getMazedResidents, MAZED_VOICES } from '../../lib/village/mazed-residents'
 import { useFeatureKey } from '../../lib/feature-keys-client'
 import { showNotice } from '../forge/GlobalNotice'
-import { KitButton, KitPanel, KitSelectField, KitTabs, KitTextField, KitTileButton, kitConfirm, kitPrompt } from '@/components/ui-kit'
+import { KitButton, KitCopyLine, KitPanel, KitSelectField, KitTabs, KitTextField, KitTileButton, kitConfirm, kitPrompt } from '@/components/ui-kit'
 import { CUSTOM_MODEL_VALUE, claudeModelOptions, cleanModelId, harnessOf, type ModelOption } from '../../lib/village/village-models'
 import { useLayer, zFor } from '@/lib/ui-kit/layers'
 
@@ -109,19 +111,16 @@ function readHermesForm(): HermesRemote {
   }
 }
 
-interface SummonDefaults { home: string; workspace: string; hermes: { home: string; profiles: HermesProfile[] }; runtimes?: RuntimeReport }
-let defaultsCache: SummonDefaults | null = null
+interface SummonDefaults { home: string; workspace: string; hermes: { home: string; profiles: HermesProfile[] }; runtimes?: RuntimeReport; platform?: string }
+let defaultsCache: { defaults: SummonDefaults | null; system: KnownSystem | null } = { defaults: null, system: null }
 
-function useSummonDefaults(open: boolean, nonce = 0): SummonDefaults | null {
-  const [value, setValue] = useState<SummonDefaults | null>(defaultsCache)
+/** What the menu starts from, and the system its install lines are for (null until known). */
+function useSummonDefaults(open: boolean, nonce = 0): typeof defaultsCache {
+  const [value, setValue] = useState(defaultsCache)
   useEffect(() => {
     if (!open) return
-    let live = true
-    fetch(`${BASE}/api/local/summon-defaults`, { cache: 'no-store' })
-      .then(response => (response.ok ? response.json() : null))
-      .then((data: SummonDefaults | null) => { if (data && live) { defaultsCache = data; setValue(data) } })
-      .catch(() => { /* the folder line falls back to sessions */ })
-    return () => { live = false }
+    // Until it answers, the folder line falls back to sessions.
+    return askSummonDefaults<SummonDefaults>((defaults, system) => { defaultsCache = { defaults: defaults ?? defaultsCache.defaults, system }; setValue(defaultsCache) })
   }, [open, nonce])
   return value
 }
@@ -198,11 +197,15 @@ function SummonFrame({ onClose, tall, children }: { onClose: () => void; tall: b
         onClose={onClose}
         className={`${tall ? 'h-[min(760px,88vh)]' : 'max-h-[88vh]'} w-[min(900px,100%)] max-[700px]:h-full max-[700px]:w-full`}
       >
-        <div className="flex h-full min-h-0 flex-col gap-3">{children}</div>
+        {/* A phone, upright or on its side: the whole window scrolls, tiles and all, never a strip under them. */}
+        <div className="flex h-full min-h-0 flex-col gap-3 max-[700px]:h-auto [@media(max-height:500px)]:h-auto">{children}</div>
       </KitPanel>
     </div>
   )
 }
+
+/** Names in full (Antigravity, Claude Code) in a seventh of the window; on a phone low tiles, so what they open has the room. */
+const KIND_TILE = '!min-h-[104px] [&_.kit-tile-label]:!text-[11px] [&_.kit-tile-label]:!tracking-normal [&_.kit-tile-text]:!px-2 max-[700px]:!min-h-[54px] max-[700px]:[&_.kit-tile-text]:!py-1.5 max-[700px]:[&_.kit-tile-icon]:hidden max-[700px]:[&_.kit-tile-badge]:hidden'
 
 function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<SummonRuntime, KindState>; onPick: (kind: SummonKind) => void }) {
   return (
@@ -222,12 +225,13 @@ function KindTabs({ kind, states, onPick }: { kind: SummonKind; states: Record<S
             picture={spellTileSrc(item.spellId)}
             icon={item.icon}
             label={item.name}
-            sub={state.ready === null ? 'checking…' : item.kind === 'pi' && state.ready ? 'Any model · through Pi' : state.line}
+            // Antigravity is what people install; "Gemini" stands under it for whoever looks for that (Anorakdev, 25 Dec).
+            sub={state.ready === null ? 'checking…' : item.kind === 'pi' && state.ready ? 'Any model · through Pi' : item.kind === 'gemini' && !usable ? <>Gemini<span className="min-[701px]:hidden"> · {state.line}</span></> : state.line}
             selected={on}
             badge={usable ? undefined : missingBadge(state)}
             accent={ACCENT}
-            title={usable ? `Summon a ${item.name} agent` : `${item.name}: ${state.missing}`}
-            className="!min-h-[104px]"
+            title={usable ? `Summon ${/^[AO]/.test(item.name) ? 'an' : 'a'} ${item.name} agent` : `${item.name}: ${state.copy ? `${state.line}. Pick it to see how.` : state.missing}`}
+            className={KIND_TILE}
             style={usable || on ? undefined : { opacity: 0.6 }}
           />
         )
@@ -247,12 +251,15 @@ function missingTitle(name: string, state: KindState): string {
 }
 
 /** A runtime this machine does not have yet: the one line that says what to do, and a way to look again. */
-function Missing({ name, state, onRecheck }: { name: string; state: KindState; onRecheck: () => void }) {
+function Missing({ name, state, picked, onRecheck }: { name: string; state: KindState; picked: boolean; onRecheck: () => void }) {
+  const box = useRef<HTMLDivElement>(null)
+  // Picked on a small screen: what to do comes into view under the tiles.
+  useEffect(() => { if (picked) box.current?.scrollIntoView?.({ block: 'nearest' }) }, [name, picked])
   return (
-    <div className="flex flex-col gap-3 px-1 py-1" data-summon-missing>
+    <div ref={box} className="flex flex-col gap-3 px-1 py-1" data-summon-missing>
       <div className="text-[14px] font-black uppercase tracking-[0.12em]">{missingTitle(name, state)}</div>
       <div className="text-[14px] leading-relaxed">{renderTicks(state.missing)}</div>
-      {state.copy ? <CopyLine line={state.copy} /> : null}
+      {state.copy ? <KitCopyLine line={state.copy} data-summon-copy-line="" /> : null}
       <div className="text-[12px] opacity-60">The circle notices by itself a few seconds after it is done.</div>
       <div><KitButton onClick={onRecheck}>Look again</KitButton></div>
     </div>
@@ -260,20 +267,6 @@ function Missing({ name, state, onRecheck }: { name: string; state: KindState; o
 }
 
 /** `code` spans in a one-line message, shown as code. */
-/** The one line to paste, and a Copy button that only copies it (nothing runs by itself; Anorak 4 Dec). */
-function CopyLine({ line }: { line: string }) {
-  const [copied, setCopied] = useState(false)
-  const copy = () => {
-    void navigator.clipboard?.writeText(line).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000) }, () => setCopied(false))
-  }
-  return (
-    <div className="flex items-center gap-2" data-summon-copy-line>
-      <code className="min-w-0 flex-1 select-all break-all rounded bg-black/30 px-2 py-1 font-mono text-[13px]">{line}</code>
-      <KitButton onClick={copy}>{copied ? 'Copied' : 'Copy'}</KitButton>
-    </div>
-  )
-}
-
 function renderTicks(text: string): ReactNode {
   return text.split('`').map((part, i) => (i % 2 ? <code key={i} className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[13px]">{part}</code> : <span key={i}>{part}</span>))
 }
@@ -1087,10 +1080,10 @@ export function SessionPicker() {
       .slice(0, 8)
   }, [sessions.items])
   const [recheck, setRecheck] = useState(0)
-  const summonDefaults = useSummonDefaults(open, recheck)
+  const { defaults: summonDefaults, system } = useSummonDefaults(open, recheck)
   const engineRuntimes = useEngineRuntimes(open, connected, recheck)
   const mazedState = useMazedState(open, recheck)
-  const states = useMemo(() => ({ ...kindStates(engineRuntimes.report, summonDefaults?.runtimes, engineRuntimes.refused), mazed: mazedState }), [engineRuntimes, summonDefaults, mazedState])
+  const states = useMemo(() => ({ ...kindStates(engineRuntimes.report, summonDefaults?.runtimes, engineRuntimes.refused, system, isHandheld()), mazed: mazedState }), [engineRuntimes, summonDefaults, system, mazedState])
   const [kind, setKind] = useState<SummonKind>('claude')
   const [realtimeChoice, setRealtimeChoice] = useState(false)
   const realtimeKey = useFeatureKey(REALTIME_SPELL_ID, open)
@@ -1354,7 +1347,7 @@ export function SessionPicker() {
             <KindTabs kind={kind} states={states} onPick={pickKind} />
           )}
           {states[kind].ready === false ? (
-            <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><Missing name={SUMMON_HARNESSES.find(item => item.kind === kind)?.name || kind} state={states[kind]} onRecheck={() => setRecheck(n => n + 1)} /></div>
+            <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]"><Missing name={SUMMON_HARNESSES.find(item => item.kind === kind)?.name || kind} state={states[kind]} picked={userPickedKindRef.current} onRecheck={() => setRecheck(n => n + 1)} /></div>
           ) : kind === 'grok' ? (
             <>
               <ErrorBox error={error} onClear={() => setError(null)} />
